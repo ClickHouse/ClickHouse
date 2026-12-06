@@ -4,82 +4,69 @@
 
 #if USE_AWS_S3
 
+#include <IO/AWS/Credentials.h>
+#include <IO/AWS/DateTime.h>
+#include <IO/AWS/Error.h>
+#include <IO/AWS/HTTPClient.h>
 #include <IO/HTTPHeaderEntries.h>
-#include <IO/S3/URI.h>
-#include <IO/S3/ProviderType.h>
 #include <IO/S3/ChecksumAlgorithm.h>
-
-#include <aws/core/endpoint/EndpointParameter.h>
-#include <aws/core/http/HttpRequest.h>
-#include <aws/s3/model/HeadObjectRequest.h>
-#include <aws/s3/model/ListObjectsV2Request.h>
-#include <aws/s3/model/ListObjectsRequest.h>
-#include <aws/s3/model/GetObjectRequest.h>
-#include <aws/s3/model/GetObjectTaggingRequest.h>
-#include <aws/s3/model/AbortMultipartUploadRequest.h>
-#include <aws/s3/model/CreateMultipartUploadRequest.h>
-#include <aws/s3/model/CompleteMultipartUploadRequest.h>
-#include <aws/s3/model/CopyObjectRequest.h>
-#include <aws/s3/model/PutObjectRequest.h>
-#include <aws/s3/model/PutObjectTaggingRequest.h>
-#include <aws/s3/model/UploadPartRequest.h>
-#include <aws/s3/model/UploadPartCopyRequest.h>
-#include <aws/s3/model/DeleteObjectRequest.h>
-#include <aws/s3/model/DeleteObjectsRequest.h>
-#include <aws/s3/model/ChecksumAlgorithm.h>
-#include <aws/s3/model/CompletedPart.h>
-#include <aws/core/utils/HashingUtils.h>
+#include <IO/S3/ProviderType.h>
+#include <IO/S3/URI.h>
 
 #include <base/defines.h>
-#include <Common/Exception.h>
+#include <base/types.h>
 
+#include <map>
 #include <optional>
+#include <string>
+#include <vector>
+
 
 namespace DB
 {
-namespace ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
+class ReadBuffer;
+class SeekableReadBuffer;
 }
 
-#include <string>
-
+/** The requests of the REST API of S3 that ClickHouse makes, and their results.
+  *
+  * A request is a plain structure. `toHTTPRequest` turns it into the method, the query string, the headers and
+  * the body of an HTTP request; the client adds the endpoint, the bucket and the key, and signs the request.
+  * A result is parsed from the response with its `parse` function.
+  */
 namespace DB::S3
 {
 
-namespace Model = Aws::S3::Model;
 struct S3RequestSettings;
 
+using Error = AWS::Error;
+using ErrorType = AWS::ErrorType;
+
+template <typename Result>
+using Outcome = AWS::Outcome<Result>;
+
+/// The metadata of an object that a user defines: the `x-amz-meta-` headers without the prefix.
+using Metadata = std::map<String, String>;
+
 /// Used for `S3Express` and user-requested upload checksums.
-/// `Algorithm` and the SDK-free helpers live in `IO/S3/ChecksumAlgorithm.h`.
+/// `Algorithm` and the helpers that do not depend on the requests live in `IO/S3/ChecksumAlgorithm.h`.
 namespace RequestChecksum
 {
-inline Aws::S3::Model::ChecksumAlgorithm toSDKFlexibleChecksumAlgorithm(Algorithm algorithm)
-{
-    switch (algorithm)
-    {
-        case Algorithm::CRC32:
-            return Model::ChecksumAlgorithm::CRC32;
-        case Algorithm::SHA256:
-            return Model::ChecksumAlgorithm::SHA256;
-        case Algorithm::MD5:
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "MD5 cannot be used as an AWS flexible checksum algorithm");
-    }
-    UNREACHABLE();
-}
 
-/// Set the flexible checksum on a request or a completed part; both expose `SetChecksumCRC32`/`SetChecksumSHA256`.
+/// The name of the algorithm as S3 knows it, e.g. in `x-amz-sdk-checksum-algorithm`.
+std::string_view getFlexibleChecksumName(Algorithm algorithm);
+
+/// Set the flexible checksum on a request or a completed part; both have `checksum_crc32` and `checksum_sha256`.
 template <typename T>
 inline void setChecksum(T & target, Algorithm algorithm, std::string_view checksum)
 {
     switch (algorithm)
     {
         case Algorithm::CRC32:
-            target.SetChecksumCRC32(checksum);
+            target.checksum_crc32 = checksum;
             return;
         case Algorithm::SHA256:
-            target.SetChecksumSHA256(checksum);
+            target.checksum_sha256 = checksum;
             return;
         case Algorithm::MD5:
             return;
@@ -87,22 +74,12 @@ inline void setChecksum(T & target, Algorithm algorithm, std::string_view checks
     UNREACHABLE();
 }
 
-inline Aws::String calculateFlexibleChecksum(Model::UploadPartRequest & req, Algorithm algorithm)
-{
-    const auto sdk_algorithm = toSDKFlexibleChecksumAlgorithm(algorithm);
+/// The base64-encoded checksum of the body, as it goes to `x-amz-checksum-crc32` or `x-amz-checksum-sha256`.
+/// Leaves the body at its beginning. An empty body is the one of a request without a body.
+String calculateFlexibleChecksum(SeekableReadBuffer * body, Algorithm algorithm);
 
-    chassert(req.GetChecksumAlgorithm() == sdk_algorithm);
-    switch (algorithm)
-    {
-        case Algorithm::CRC32:
-            return Aws::Utils::HashingUtils::Base64Encode(Aws::Utils::HashingUtils::CalculateCRC32(*(req.GetBody())));
-        case Algorithm::SHA256:
-            return Aws::Utils::HashingUtils::Base64Encode(Aws::Utils::HashingUtils::CalculateSHA256(*(req.GetBody())));
-        case Algorithm::MD5:
-            break;
-    }
-    UNREACHABLE();
-}
+/// The base64-encoded MD5 of the body: the value of `Content-MD5`.
+String calculateContentMD5(SeekableReadBuffer * body);
 
 Algorithm getUploadChecksumAlgorithm(const S3RequestSettings & request_settings, bool is_s3express_bucket);
 
@@ -114,79 +91,53 @@ bool hasExplicitDeleteChecksumAlgorithm(const S3RequestSettings & request_settin
 /// or `SHA256` when `MD5` is unavailable or the server already rejected it (`md5_rejected_by_server`).
 Algorithm getDeleteChecksumAlgorithm(const S3RequestSettings & request_settings, bool is_s3express_bucket, bool md5_rejected_by_server);
 
-template <typename R>
-inline void setChecksumAlgorithm(R & request, Algorithm algorithm)
-{
-    if constexpr (requires { request.SetChecksumAlgorithm(Model::ChecksumAlgorithm::CRC32); })
-    {
-        request.SetChecksumAlgorithm(toSDKFlexibleChecksumAlgorithm(algorithm));
-    }
 }
-};
 
 /// The `x-amz-storage-class` value for a storage class name; throws if the name contains CR or LF.
-Model::StorageClass getStorageClassForName(const std::string & name);
+String getStorageClassForName(const std::string & name);
 
 /// Replace the significant `x-amz-` headers with their `x-goog-` analogue; GCS ignores the
 /// `x-amz-` spelling silently. `If-None-Match: *` also gets `x-goog-if-generation-match: 0`.
-Aws::Http::HeaderValueCollection translateHeadersToGCS(Aws::Http::HeaderValueCollection headers);
+AWS::HTTPHeaders translateHeadersToGCS(AWS::HTTPHeaders headers);
 
-void translateHeadersToGCS(Aws::Http::HttpRequest & request);
+void translateHeadersToGCS(AWS::HTTPRequest & request);
 
 /// The `x-amz-` spelling of a header GCS answered with, or nullopt if we do not translate it. Mirror
-/// of `translateHeadersToGCS`; `PocoHTTPClient` applies it so the SDK can parse the response.
+/// of `translateHeadersToGCS`; `PocoHTTPClient` applies it so that the results are parsed from one spelling.
 std::optional<std::string> translateHeaderNameFromGCS(const std::string & name);
 
-template <typename BaseRequest>
-class ExtendedRequest : public BaseRequest
+/// Which digest of the body a request is sent with.
+enum class BodyChecksum : uint8_t
 {
-public:
-    Aws::Endpoint::EndpointParameters GetEndpointContextParams() const override
-    {
-        auto params = BaseRequest::GetEndpointContextParams();
-        if (!region_override.empty())
-            params.emplace_back("Region", region_override);
+    None,
+    /// The `Content-MD5` header.
+    ContentMD5,
+    /// The `x-amz-checksum-crc32` or `x-amz-checksum-sha256` header, by `upload_checksum_algorithm`.
+    Flexible,
+};
 
-        if (uri_override.has_value())
-        {
-            static const Aws::String AWS_S3_FORCE_PATH_STYLE = "ForcePathStyle";
-            params.emplace_back(AWS_S3_FORCE_PATH_STYLE, !uri_override->is_virtual_hosted_style);
-            params.emplace_back("Endpoint", uri_override->endpoint.c_str());
-        }
+/// What all requests have in common.
+struct Request
+{
+    String bucket;
 
-        return params;
-    }
+    virtual ~Request() = default;
 
-    /// TODO Understand what is it. Maybe we need it...
-    bool IsStreaming() const override
-    {
-        return false;
-    }
+    /// A header that is sent, and signed, in addition to the ones that the request makes of its fields.
+    /// The name is in lower case. Some requests do not accept some headers and skip them here.
+    virtual void setAdditionalHeader(const String & name, const String & value) { additional_headers[name] = value; }
+    const AWS::HTTPHeaders & getAdditionalHeaders() const { return additional_headers; }
 
-    const Aws::String & getRegionOverride() const
-    {
-        return region_override;
-    }
+    /// The client sets the following when it sends the request.
 
-    void overrideRegion(std::string_view region) const
-    {
-        region_override = region;
-    }
+    const String & getRegionOverride() const { return region_override; }
+    void overrideRegion(std::string_view region) const { region_override = region; }
 
-    void overrideURI(S3::URI uri) const
-    {
-        uri_override = std::move(uri);
-    }
+    void overrideURI(S3::URI uri) const { uri_override = std::move(uri); }
+    const std::optional<S3::URI> & getURIOverride() const { return uri_override; }
 
-    const auto & getURIOverride() const
-    {
-        return uri_override;
-    }
-
-    void setApiMode(ApiMode api_mode_) const
-    {
-        api_mode = api_mode_;
-    }
+    void setApiMode(ApiMode api_mode_) const { api_mode = api_mode_; }
+    ApiMode getApiMode() const { return api_mode; }
 
     void setIsS3ExpressBucket()
     {
@@ -202,43 +153,196 @@ public:
     {
         if (!RequestChecksum::usesFlexibleChecksumHeader(algorithm))
             return;
-
         upload_checksum_algorithm = algorithm;
-        RequestChecksum::setChecksumAlgorithm(*this, algorithm);
     }
 
-    bool hasFlexibleChecksum() const
-    {
-        return RequestChecksum::usesFlexibleChecksumHeader(upload_checksum_algorithm);
-    }
+    RequestChecksum::Algorithm getUploadChecksumAlgorithm() const { return upload_checksum_algorithm; }
+
+    bool hasFlexibleChecksum() const { return RequestChecksum::usesFlexibleChecksumHeader(upload_checksum_algorithm); }
+
+    virtual BodyChecksum getBodyChecksum() const { return BodyChecksum::None; }
+
+    /// The attempt of the request as ClickHouse counts it: the retries of network errors on top of the retries
+    /// of the errors of the service. It is sent in the `clickhouse-request` header.
+    void setClickHouseAttemptNumber(size_t attempt);
+    size_t getClickHouseAttemptNumber() const;
 
 protected:
-    mutable Aws::String region_override;
+    AWS::HTTPHeaders additional_headers;
+    mutable String region_override;
     mutable std::optional<S3::URI> uri_override;
     mutable ApiMode api_mode{ApiMode::AWS};
     bool is_s3express_bucket = false;
     RequestChecksum::Algorithm upload_checksum_algorithm = RequestChecksum::Algorithm::MD5;
 };
 
-using CopyObjectRequest = ExtendedRequest<Model::CopyObjectRequest>;
-
-class HeadObjectRequest: public ExtendedRequest<Model::HeadObjectRequest>
+/// The headers of a response that describe an object.
+struct ObjectHeaders
 {
-public:
-    void SetAdditionalCustomHeaderValue(const Aws::String& headerName, const Aws::String& headerValue) override;
+    size_t content_length = 0;
+    String etag;
+    AWS::TimePoint last_modified;
+    String version_id;
+    String content_type;
+    String storage_class;
+    Metadata metadata;
+
+    void parse(const AWS::HTTPHeaders & headers);
 };
 
-using ListObjectsV2Request = ExtendedRequest<Model::ListObjectsV2Request>;
-using ListObjectsRequest = ExtendedRequest<Model::ListObjectsRequest>;
-using GetObjectRequest = ExtendedRequest<Model::GetObjectRequest>;
-using GetObjectTaggingRequest = ExtendedRequest<Model::GetObjectTaggingRequest>;
-
-class UploadPartRequest : public ExtendedRequest<Model::UploadPartRequest>
+/// A request that has no result besides its success.
+struct NoResult
 {
-public:
-    void SetAdditionalCustomHeaderValue(const Aws::String& headerName, const Aws::String& headerValue) override;
-    bool RequestChecksumRequired() const override { return hasFlexibleChecksum(); }
-    bool ShouldComputeContentMd5() const override { return !hasFlexibleChecksum(); }
+    static Outcome<NoResult> parse(AWS::HTTPResponse &) { return {}; }
+};
+
+struct HeadObjectRequest : Request
+{
+    static constexpr std::string_view name = "HeadObject";
+
+    String key;
+    String version_id;
+    String if_match;
+    String if_none_match;
+    String range;
+
+    void setAdditionalHeader(const String & header_name, const String & value) override;
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+struct HeadObjectResult : ObjectHeaders
+{
+    static Outcome<HeadObjectResult> parse(AWS::HTTPResponse & response);
+};
+
+struct GetObjectRequest : Request
+{
+    static constexpr std::string_view name = "GetObject";
+
+    String key;
+    String version_id;
+    String if_match;
+    String if_none_match;
+    /// Such as `bytes=0-1023`.
+    String range;
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+struct GetObjectResult : ObjectHeaders
+{
+    String content_range;
+    /// The data of the object, read straight from the connection.
+    std::unique_ptr<ReadBuffer> body;
+
+    static Outcome<GetObjectResult> parse(AWS::HTTPResponse & response);
+};
+
+/// An object in the result of a listing.
+struct Object
+{
+    String key;
+    size_t size = 0;
+    AWS::TimePoint last_modified;
+    String etag;
+    String storage_class;
+};
+
+struct ListObjectsV2Request : Request
+{
+    static constexpr std::string_view name = "ListObjectsV2";
+
+    String prefix;
+    String delimiter;
+    String start_after;
+    String continuation_token;
+    /// Zero means the default of the service.
+    int max_keys = 0;
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+struct ListObjectsV2Result
+{
+    bool is_truncated = false;
+    std::vector<Object> contents;
+    std::vector<String> common_prefixes;
+    String next_continuation_token;
+    int key_count = 0;
+
+    static Outcome<ListObjectsV2Result> parse(AWS::HTTPResponse & response);
+};
+
+struct ListObjectsRequest : Request
+{
+    static constexpr std::string_view name = "ListObjects";
+
+    String prefix;
+    String delimiter;
+    String marker;
+    int max_keys = 0;
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+struct ListObjectsResult
+{
+    bool is_truncated = false;
+    std::vector<Object> contents;
+    std::vector<String> common_prefixes;
+    String next_marker;
+
+    static Outcome<ListObjectsResult> parse(AWS::HTTPResponse & response);
+};
+
+struct Tag
+{
+    String key;
+    String value;
+};
+
+struct GetObjectTaggingRequest : Request
+{
+    static constexpr std::string_view name = "GetObjectTagging";
+
+    String key;
+    String version_id;
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+struct GetObjectTaggingResult
+{
+    std::vector<Tag> tag_set;
+
+    static Outcome<GetObjectTaggingResult> parse(AWS::HTTPResponse & response);
+};
+
+struct PutObjectTaggingRequest : Request
+{
+    static constexpr std::string_view name = "PutObjectTagging";
+
+    String key;
+    String version_id;
+    std::vector<Tag> tag_set;
+
+    /// S3 does not take this request without a digest of its body.
+    BodyChecksum getBodyChecksum() const override { return hasFlexibleChecksum() ? BodyChecksum::Flexible : BodyChecksum::ContentMD5; }
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+using PutObjectTaggingResult = NoResult;
+
+/// The settings of the encryption with a key of AWS KMS, of the requests that create an object.
+struct ServerSideEncryptionFields
+{
+    /// Such as `aws:kms`.
+    String server_side_encryption;
+    String sse_kms_key_id;
+    String sse_kms_encryption_context;
+    std::optional<bool> bucket_key_enabled;
+
+    void addHeaders(AWS::HTTPHeaders & headers) const;
 };
 
 /// Custom object metadata key under which a writer stamps the id identifying itself.
@@ -254,84 +358,266 @@ class RequestWithIdempotencyId
 {
 public:
     void setIdempotencyId(std::string_view value) { idempotency_id = value; }
-    [[nodiscard]] const Aws::String & getIdempotencyId() const { return idempotency_id; }
+    [[nodiscard]] const String & getIdempotencyId() const { return idempotency_id; }
 
 private:
-    Aws::String idempotency_id;
+    String idempotency_id;
 };
 
-class PutObjectRequest : public ExtendedRequest<Model::PutObjectRequest>, public RequestWithIdempotencyId
+struct PutObjectRequest : Request, ServerSideEncryptionFields, RequestWithIdempotencyId
 {
-public:
-    bool RequestChecksumRequired() const override { return hasFlexibleChecksum(); }
-    bool ShouldComputeContentMd5() const override { return !hasFlexibleChecksum(); }
+    static constexpr std::string_view name = "PutObject";
+
+    String key;
+    /// The data of the object. It is read from its beginning every time the request is sent.
+    std::shared_ptr<SeekableReadBuffer> body;
+    size_t content_length = 0;
+    String content_type;
+    Metadata metadata;
+    String storage_class;
+    String if_match;
+    String if_none_match;
+    /// The base64-encoded checksums of the body. They are calculated when the request is sent if they are not set.
+    String checksum_crc32;
+    String checksum_sha256;
+
+    BodyChecksum getBodyChecksum() const override { return hasFlexibleChecksum() ? BodyChecksum::Flexible : BodyChecksum::ContentMD5; }
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
 };
 
-class CompleteMultipartUploadRequest : public ExtendedRequest<Model::CompleteMultipartUploadRequest>, public RequestWithIdempotencyId
+struct PutObjectResult
 {
-public:
-    void SetAdditionalCustomHeaderValue(const Aws::String& headerName, const Aws::String& headerValue) override;
+    String etag;
+    String version_id;
+
+    static Outcome<PutObjectResult> parse(AWS::HTTPResponse & response);
 };
 
-using CreateMultipartUploadRequest = ExtendedRequest<Model::CreateMultipartUploadRequest>;
-using AbortMultipartUploadRequest = ExtendedRequest<Model::AbortMultipartUploadRequest>;
-using UploadPartCopyRequest = ExtendedRequest<Model::UploadPartCopyRequest>;
-using PutObjectTaggingRequest = ExtendedRequest<Model::PutObjectTaggingRequest>;
-
-class DeleteObjectRequest : public ExtendedRequest<Model::DeleteObjectRequest>
+struct CreateMultipartUploadRequest : Request, ServerSideEncryptionFields
 {
-public:
-    bool RequestChecksumRequired() const override { return is_s3express_bucket; }
-    bool ShouldComputeContentMd5() const override { return !is_s3express_bucket; }
+    static constexpr std::string_view name = "CreateMultipartUpload";
+
+    String key;
+    String content_type;
+    Metadata metadata;
+    String storage_class;
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
 };
 
-class DeleteObjectsRequest : public ExtendedRequest<Model::DeleteObjectsRequest>
+struct CreateMultipartUploadResult
 {
-public:
-    bool RequestChecksumRequired() const override { return hasFlexibleChecksum(); }
-    bool ShouldComputeContentMd5() const override { return !hasFlexibleChecksum(); }
+    String upload_id;
+
+    static Outcome<CreateMultipartUploadResult> parse(AWS::HTTPResponse & response);
 };
 
-class ComposeObjectRequest : public ExtendedRequest<Aws::S3::S3Request>
+struct UploadPartRequest : Request
 {
-public:
-    const char * GetServiceRequestName() const override { return "ComposeObject"; }
+    static constexpr std::string_view name = "UploadPart";
 
-    AWS_S3_API Aws::String SerializePayload() const override;
+    String key;
+    String upload_id;
+    int part_number = 0;
+    std::shared_ptr<SeekableReadBuffer> body;
+    size_t content_length = 0;
+    String content_type;
+    String checksum_crc32;
+    String checksum_sha256;
 
-    AWS_S3_API void AddQueryStringParameters(Aws::Http::URI & uri) const override;
-
-    AWS_S3_API Aws::Http::HeaderValueCollection GetRequestSpecificHeaders() const override;
-
-    AWS_S3_API EndpointParameters GetEndpointContextParams() const override;
-
-    const Aws::String & GetBucket() const;
-    bool BucketHasBeenSet() const;
-    void SetBucket(const Aws::String & value);
-    void SetBucket(Aws::String && value);
-    void SetBucket(const char* value);
-
-    const Aws::String & GetKey() const;
-    bool KeyHasBeenSet() const;
-    void SetKey(const Aws::String & value);
-    void SetKey(Aws::String && value);
-    void SetKey(const char * value);
-
-    void SetComponentNames(Aws::Vector<Aws::String> component_names_);
-
-    void SetContentType(Aws::String value);
-private:
-    Aws::String bucket;
-    Aws::String key;
-    Aws::Vector<Aws::String> component_names;
-    Aws::String content_type;
+    void setAdditionalHeader(const String & header_name, const String & value) override;
+    BodyChecksum getBodyChecksum() const override { return hasFlexibleChecksum() ? BodyChecksum::Flexible : BodyChecksum::ContentMD5; }
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
 };
 
-size_t getSDKAttemptNumber(const Aws::Http::HttpRequest & request);
+struct UploadPartResult
+{
+    String etag;
 
-size_t getClickHouseAttemptNumber(const Aws::AmazonWebServiceRequest & request);
-size_t getClickHouseAttemptNumber(const Aws::Http::HttpRequest & request);
-void setClickHouseAttemptNumber(Aws::AmazonWebServiceRequest & request, size_t attempt);
+    static Outcome<UploadPartResult> parse(AWS::HTTPResponse & response);
+};
+
+struct UploadPartCopyRequest : Request
+{
+    static constexpr std::string_view name = "UploadPartCopy";
+
+    String key;
+    String upload_id;
+    int part_number = 0;
+    /// The bucket and the key of the source: `bucket/key`.
+    String copy_source;
+    /// Such as `bytes=0-1023`.
+    String copy_source_range;
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+struct UploadPartCopyResult
+{
+    String etag;
+
+    static Outcome<UploadPartCopyResult> parse(AWS::HTTPResponse & response);
+};
+
+struct CompletedPart
+{
+    String etag;
+    int part_number = 0;
+    String checksum_crc32;
+    String checksum_sha256;
+};
+
+struct CompleteMultipartUploadRequest : Request, RequestWithIdempotencyId
+{
+    static constexpr std::string_view name = "CompleteMultipartUpload";
+
+    String key;
+    String upload_id;
+    std::vector<CompletedPart> parts;
+    String if_match;
+    String if_none_match;
+
+    void setAdditionalHeader(const String & header_name, const String & value) override;
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+struct CompleteMultipartUploadResult
+{
+    String etag;
+    String version_id;
+
+    static Outcome<CompleteMultipartUploadResult> parse(AWS::HTTPResponse & response);
+};
+
+struct AbortMultipartUploadRequest : Request
+{
+    static constexpr std::string_view name = "AbortMultipartUpload";
+
+    String key;
+    String upload_id;
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+using AbortMultipartUploadResult = NoResult;
+
+struct CopyObjectRequest : Request, ServerSideEncryptionFields
+{
+    static constexpr std::string_view name = "CopyObject";
+
+    String key;
+    /// The bucket and the key of the source: `bucket/key`.
+    String copy_source;
+    String content_type;
+    Metadata metadata;
+    /// `COPY` or `REPLACE`: whether the metadata is taken from the source or from this request.
+    String metadata_directive;
+    String storage_class;
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+struct CopyObjectResult
+{
+    String etag;
+
+    static Outcome<CopyObjectResult> parse(AWS::HTTPResponse & response);
+};
+
+struct DeleteObjectRequest : Request
+{
+    static constexpr std::string_view name = "DeleteObject";
+
+    String key;
+    String version_id;
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+using DeleteObjectResult = NoResult;
+
+struct ObjectIdentifier
+{
+    String key;
+    String version_id;
+};
+
+struct DeleteObjectsRequest : Request
+{
+    static constexpr std::string_view name = "DeleteObjects";
+
+    std::vector<ObjectIdentifier> objects;
+    /// Report only the objects that could not be deleted.
+    bool quiet = false;
+
+    /// S3 does not take this request without a digest of its body.
+    BodyChecksum getBodyChecksum() const override { return hasFlexibleChecksum() ? BodyChecksum::Flexible : BodyChecksum::ContentMD5; }
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+struct DeleteObjectsResult
+{
+    struct DeleteError
+    {
+        String key;
+        String version_id;
+        String code;
+        String message;
+    };
+
+    std::vector<DeleteError> errors;
+
+    static Outcome<DeleteObjectsResult> parse(AWS::HTTPResponse & response);
+};
+
+struct HeadBucketRequest : Request
+{
+    static constexpr std::string_view name = "HeadBucket";
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+struct HeadBucketResult
+{
+    String bucket_region;
+
+    static Outcome<HeadBucketResult> parse(AWS::HTTPResponse & response);
+};
+
+/// The request of Google Cloud Storage that concatenates objects into one.
+struct ComposeObjectRequest : Request
+{
+    static constexpr std::string_view name = "ComposeObject";
+
+    String key;
+    std::vector<String> component_names;
+    String content_type;
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+using ComposeObjectResult = NoResult;
+
+/// Obtains the temporary credentials for the requests to a directory bucket of S3 Express One Zone.
+struct CreateSessionRequest : Request
+{
+    static constexpr std::string_view name = "CreateSession";
+
+    void toHTTPRequest(AWS::HTTPRequest & http_request) const;
+};
+
+struct CreateSessionResult
+{
+    AWS::Credentials credentials;
+
+    static Outcome<CreateSessionResult> parse(AWS::HTTPResponse & response);
+};
+
+/// The number of the attempt from the `amz-sdk-request` header: the retries of the errors of the service.
+size_t getSDKAttemptNumber(const AWS::HTTPRequest & request);
+
+/// The number of the attempt from the `clickhouse-request` header: the retries of the network errors.
+size_t getClickHouseAttemptNumber(const AWS::HTTPRequest & request);
 
 }
 

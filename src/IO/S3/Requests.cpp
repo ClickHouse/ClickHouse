@@ -1,28 +1,36 @@
 #include <IO/S3/Requests.h>
-#include <IO/S3/AwsFormat.h>
-#include <Common/StringUtils.h>
-
-#include <algorithm>
-#include <cctype>
 
 #if USE_AWS_S3
 
-#include <Common/Exception.h>
-#include <Common/logger_useful.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/Crypto/OpenSSLInitializer.h>
+#include <IO/AWS/XML.h>
+#include <IO/Deflate/Checksums.h>
+#include <IO/ReadHelpers.h>
 #include <IO/S3RequestSettings.h>
-#include <aws/core/endpoint/EndpointParameter.h>
-#include <aws/core/utils/xml/XmlSerializer.h>
+#include <IO/SeekableReadBuffer.h>
 
+#include <Common/Base64.h>
+#include <Common/Crypto/OpenSSLInitializer.h>
+#include <Common/Exception.h>
+#include <Common/MD5.h>
+#include <Common/OpenSSLHelpers.h>
+#include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <Poco/String.h>
+
+#include <algorithm>
+#include <cctype>
 #include <string_view>
+
 #include <fmt/format.h>
+
 
 namespace DB
 {
 namespace ErrorCodes
 {
     extern const int INVALID_SETTING_VALUE;
+    extern const int LOGICAL_ERROR;
 }
 }
 
@@ -35,12 +43,83 @@ namespace DB::S3RequestSetting
 namespace DB::S3
 {
 
-Model::StorageClass getStorageClassForName(const std::string & name)
+String getStorageClassForName(const std::string & name)
 {
-    /// An unknown name is sent as is, so it must not break the header line.
+    /// The name is sent as is, so it must not break the header line.
     if (name.find_first_of("\r\n") != std::string::npos)
         throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "Setting storage_class has invalid value: it contains CR or LF");
-    return Model::StorageClassMapper::GetStorageClassForName(Aws::String(name));
+    return name;
+}
+
+std::string_view RequestChecksum::getFlexibleChecksumName(Algorithm algorithm)
+{
+    switch (algorithm)
+    {
+        case Algorithm::CRC32:
+            return "CRC32";
+        case Algorithm::SHA256:
+            return "SHA256";
+        case Algorithm::MD5:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "MD5 cannot be used as an AWS flexible checksum algorithm");
+    }
+    UNREACHABLE();
+}
+
+namespace
+{
+
+/// Calls `f` for every piece of the body, and leaves the body at its beginning.
+template <typename F>
+void forEachChunkOfBody(SeekableReadBuffer * body, F && f)
+{
+    if (!body)
+        return;
+
+    body->seek(0, SEEK_SET);
+    while (!body->eof())
+    {
+        f(body->position(), body->available());
+        body->position() = body->buffer().end();
+    }
+    body->seek(0, SEEK_SET);
+}
+
+}
+
+String RequestChecksum::calculateFlexibleChecksum(SeekableReadBuffer * body, Algorithm algorithm)
+{
+    switch (algorithm)
+    {
+        case Algorithm::CRC32:
+        {
+            UInt32 crc = 0;
+            forEachChunkOfBody(body, [&](const char * data, size_t size) { crc = Deflate::crc32(crc, data, size); });
+            /// The checksum is sent in the network byte order.
+            String bytes(4, '\0');
+            bytes[0] = static_cast<char>(crc >> 24);
+            bytes[1] = static_cast<char>(crc >> 16);
+            bytes[2] = static_cast<char>(crc >> 8);
+            bytes[3] = static_cast<char>(crc);
+            return base64Encode(bytes);
+        }
+        case Algorithm::SHA256:
+        {
+            MessageDigest digest(EVP_sha256());
+            forEachChunkOfBody(body, [&](const char * data, size_t size) { digest.update(data, size); });
+            return base64Encode(digest.finalize());
+        }
+        case Algorithm::MD5:
+            break;
+    }
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "MD5 cannot be used as an AWS flexible checksum algorithm");
+}
+
+String RequestChecksum::calculateContentMD5(SeekableReadBuffer * body)
+{
+    MD5Hasher hasher;
+    forEachChunkOfBody(body, [&](const char * data, size_t size) { hasher.update(data, size); });
+    auto digest = hasher.finalize();
+    return base64Encode(String(reinterpret_cast<const char *>(digest.data()), digest.size()));
 }
 
 RequestChecksum::Algorithm RequestChecksum::getUploadChecksumAlgorithm(const S3RequestSettings & request_settings, bool is_s3express_bucket)
@@ -56,7 +135,7 @@ RequestChecksum::Algorithm RequestChecksum::getUploadChecksumAlgorithm(const S3R
                 "Setting upload_checksum_algorithm has invalid value {} which only supports {}",
                 name, supportedAlgorithms());
 
-        /// `MD5` selects the SDK's `Content-MD5` path, which `S3Express` and FIPS reject.
+        /// `MD5` selects the `Content-MD5` header, which `S3Express` and FIPS reject.
         if (*algorithm == RequestChecksum::Algorithm::MD5)
         {
             if (is_s3express_bucket)
@@ -77,7 +156,7 @@ RequestChecksum::Algorithm RequestChecksum::getUploadChecksumAlgorithm(const S3R
     if (is_s3express_bucket)
         return RequestChecksum::Algorithm::CRC32; /// flexible checksum is mandatory, `Content-MD5` not accepted
 
-    /// Default to the SDK's `Content-MD5` path. Under FIPS the SDK silently drops it, leaving the upload with no
+    /// Default to the `Content-MD5` header. Under FIPS it is not sent, leaving the upload with no
     /// checksum header - the pre-flexible-checksum behavior, which is kept as the default because support for
     /// `x-amz-checksum-*` outside AWS is inconsistent. Set the setting explicitly to attach one.
     return RequestChecksum::Algorithm::MD5;
@@ -123,7 +202,7 @@ RequestChecksum::Algorithm RequestChecksum::getDeleteChecksumAlgorithm(
         return Algorithm::CRC32; /// flexible checksum is mandatory, `Content-MD5` not accepted
 
     /// Most servers reject `DeleteObjects` without a digest. If the `MD5` digest is unavailable in the crypto library
-    /// (e.g. FIPS mode), the SDK would silently omit the header, so use a flexible checksum instead.
+    /// (e.g. FIPS mode), the `Content-MD5` header is not sent, so use a flexible checksum instead.
     if (!md5_available || md5_rejected_by_server)
         return Algorithm::SHA256;
 
@@ -161,7 +240,7 @@ std::optional<std::string> translateHeaderNameFromGCS(const std::string & name)
         if (equalsCaseInsensitive(name, gcs_header))
             return std::string(amz_header);
 
-    /// Lower-case the whole name: the SDK makes the part after the prefix a key in a case-sensitive map.
+    /// Lower-case the whole name: the part after the prefix becomes a key in a case-sensitive map.
     if (name.size() > GCS_META_PREFIX.size()
         && equalsCaseInsensitive(std::string_view(name).substr(0, GCS_META_PREFIX.size()), GCS_META_PREFIX))
     {
@@ -173,27 +252,18 @@ std::optional<std::string> translateHeaderNameFromGCS(const std::string & name)
     return {};
 }
 
-void translateHeadersToGCS(Aws::Http::HttpRequest & request)
+void translateHeadersToGCS(AWS::HTTPRequest & request)
 {
-    const auto before = request.GetHeaders();
-    const auto after = translateHeadersToGCS(before);
-
-    for (const auto & [name, _] : before)
-        if (!after.contains(name))
-            request.DeleteHeader(name.c_str());
-
-    for (const auto & [name, value] : after)
-        if (!before.contains(name))
-            request.SetHeaderValue(name, value);
+    request.headers = translateHeadersToGCS(std::move(request.headers));
 }
 
-Aws::Http::HeaderValueCollection translateHeadersToGCS(Aws::Http::HeaderValueCollection headers)
+AWS::HTTPHeaders translateHeadersToGCS(AWS::HTTPHeaders headers)
 {
     /// GCS supports same headers as S3 but with a prefix x-goog instead of x-amz
     /// we have to replace all the prefixes client set internally
     const auto replace_with_gcs_header = [&](std::string_view amz_header, std::string_view gcs_header)
     {
-        if (const auto it = headers.find(Aws::String(amz_header)); it != headers.end())
+        if (const auto it = headers.find(amz_header); it != headers.end())
         {
             auto header_value = std::move(it->second);
             headers.erase(it);
@@ -205,19 +275,20 @@ Aws::Http::HeaderValueCollection translateHeadersToGCS(Aws::Http::HeaderValueCol
         replace_with_gcs_header(amz_header, gcs_header);
 
     for (const auto & dropped_header : GCS_DROPPED_HEADERS)
-        headers.erase(Aws::String(dropped_header));
+        if (const auto it = headers.find(dropped_header); it != headers.end())
+            headers.erase(it);
 
     if (const auto it = headers.find("if-none-match"); it != headers.end() && it->second == "*")
         headers.emplace("x-goog-if-generation-match", "0");
 
     /// replace all x-amz-meta- headers
-    VectorWithMemoryTracking<std::pair<Aws::String, Aws::String>> new_meta_headers;
+    VectorWithMemoryTracking<std::pair<String, String>> new_meta_headers;
     for (auto it = headers.begin(); it != headers.end();)
     {
         if (it->first.starts_with(AMZ_META_PREFIX))
         {
             auto value = std::move(it->second);
-            auto header = Aws::String(GCS_META_PREFIX) + it->first.substr(AMZ_META_PREFIX.size());
+            auto header = String(GCS_META_PREFIX) + it->first.substr(AMZ_META_PREFIX.size());
             new_meta_headers.emplace_back(std::pair{std::move(header), std::move(value)});
             it = headers.erase(it);
         }
@@ -231,183 +302,588 @@ Aws::Http::HeaderValueCollection translateHeadersToGCS(Aws::Http::HeaderValueCol
     return headers;
 }
 
-void HeadObjectRequest::SetAdditionalCustomHeaderValue(const Aws::String& headerName, const Aws::String& headerValue)
+namespace
 {
-    // S3's HeadObject doesn't support `x-amz-server-side-encryption` headers so we skip adding them
-    // Docs: https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html
-    if (headerName != "x-amz-server-side-encryption")
-        Model::HeadObjectRequest::SetAdditionalCustomHeaderValue(headerName, headerValue);
+
+constexpr std::string_view XML_NAMESPACE = "http://s3.amazonaws.com/doc/2006-03-01/";
+
+void addQuery(AWS::HTTPRequest & http_request, const char * name, const String & value)
+{
+    if (!value.empty())
+        http_request.query[name] = value;
 }
 
-void CompleteMultipartUploadRequest::SetAdditionalCustomHeaderValue(const Aws::String& headerName, const Aws::String& headerValue)
+void addHeader(AWS::HTTPRequest & http_request, const char * name, const String & value)
 {
-    // S3's CompleteMultipartUpload doesn't support metadata headers so we skip adding them
-    if (!headerName.starts_with("x-amz-meta-") && (headerName != "x-amz-server-side-encryption"))
-        Model::CompleteMultipartUploadRequest::SetAdditionalCustomHeaderValue(headerName, headerValue);
+    if (!value.empty())
+        http_request.headers[name] = value;
 }
 
-void UploadPartRequest::SetAdditionalCustomHeaderValue(const Aws::String& headerName, const Aws::String& headerValue)
+void addMetadata(AWS::HTTPRequest & http_request, const Metadata & metadata)
 {
-    // S3's UploadPart doesn't support metadata headers so we skip adding them
-    if (!headerName.starts_with("x-amz-meta-") && (headerName != "x-amz-server-side-encryption"))
-        Model::UploadPartRequest::SetAdditionalCustomHeaderValue(headerName, headerValue);
+    for (const auto & [name, value] : metadata)
+        http_request.headers[String(AMZ_META_PREFIX) + Poco::toLower(name)] = value;
 }
 
-Aws::String ComposeObjectRequest::SerializePayload() const
+void setXMLBody(AWS::HTTPRequest & http_request, String body)
 {
-    if (component_names.empty())
+    http_request.setBody(std::move(body));
+    http_request.headers["content-type"] = "application/xml";
+}
+
+String openRootElement(std::string_view name)
+{
+    String res = "<?xml version=\"1.0\"?>\n<";
+    res += name;
+    res += " xmlns=\"";
+    res += XML_NAMESPACE;
+    res += "\">";
+    return res;
+}
+
+/// The document of the body of a response. `document` stays nullptr if the body is empty:
+/// a request whose result is a document can still be answered without one.
+std::optional<Error> readXMLBody(AWS::HTTPResponse & response, AWS::XML::DocumentPtr & document)
+{
+    String body = response.readBody();
+    if (body.empty())
         return {};
 
-    Aws::Utils::Xml::XmlDocument payload_doc = Aws::Utils::Xml::XmlDocument::CreateWithRootNode("ComposeRequest");
-    auto root_node = payload_doc.GetRootElement();
-
-    for (const auto & name : component_names)
+    document = AWS::XML::tryParse(body);
+    if (!document)
     {
-        auto component_node = root_node.CreateChildElement("Component");
-        auto name_node = component_node.CreateChildElement("Name");
-        name_node.SetText(name);
+        Error error(ErrorType::UNKNOWN, "Xml Parse Error", "Cannot parse the response as an XML document", false);
+        error.http_status = response.status;
+        error.headers = response.headers;
+        error.remote_address = response.remote_address;
+        return error;
     }
-
-    return payload_doc.ConvertToString();
+    return {};
 }
 
-
-void ComposeObjectRequest::AddQueryStringParameters(Aws::Http::URI & /*uri*/) const
+size_t parseSize(const String & text)
 {
+    UInt64 res = 0;
+    if (!text.empty() && !tryParse(res, text))
+        return 0;
+    return res;
 }
 
-Aws::Http::HeaderValueCollection ComposeObjectRequest::GetRequestSpecificHeaders() const
+AWS::TimePoint parseTime(const String & text)
 {
-    if (content_type.empty())
-        return {};
-
-    return {Aws::Http::HeaderValuePair(Aws::Http::CONTENT_TYPE_HEADER, content_type)};
+    return AWS::tryParseDateTime(text).value_or(AWS::TimePoint{});
 }
 
-Aws::Endpoint::EndpointParameters ComposeObjectRequest::GetEndpointContextParams() const
+Object parseObject(const AWS::XML::Node * node)
 {
-    EndpointParameters parameters;
-    if (BucketHasBeenSet())
-        parameters.emplace_back("Bucket", GetBucket(), Aws::Endpoint::EndpointParameter::ParameterOrigin::OPERATION_CONTEXT);
-
-    return parameters;
+    Object object;
+    object.key = AWS::XML::getChildText(node, "Key");
+    object.size = parseSize(AWS::XML::getChildText(node, "Size"));
+    object.last_modified = parseTime(AWS::XML::getChildText(node, "LastModified"));
+    object.etag = AWS::XML::getChildText(node, "ETag");
+    object.storage_class = AWS::XML::getChildText(node, "StorageClass");
+    return object;
 }
 
-const Aws::String & ComposeObjectRequest::GetBucket() const
+template <typename Result>
+void parseListing(const AWS::XML::Node * root, Result & result)
 {
-    return bucket;
+    result.is_truncated = AWS::XML::getChildText(root, "IsTruncated") == "true";
+
+    auto contents = AWS::XML::getChildren(root, "Contents");
+    result.contents.reserve(contents.size());
+    for (const auto * node : contents)
+        result.contents.push_back(parseObject(node));
+
+    for (const auto * node : AWS::XML::getChildren(root, "CommonPrefixes"))
+        result.common_prefixes.push_back(AWS::XML::getChildText(node, "Prefix"));
 }
 
-bool ComposeObjectRequest::BucketHasBeenSet() const
+size_t getAttemptFromInfo(const String & request_info)
 {
-    return !bucket.empty();
-}
-
-void ComposeObjectRequest::SetBucket(const Aws::String & value)
-{
-    bucket = value;
-}
-
-void ComposeObjectRequest::SetBucket(Aws::String && value)
-{
-    bucket = std::move(value);
-}
-
-void ComposeObjectRequest::SetBucket(const char * value)
-{
-    bucket.assign(value);
-}
-
-const Aws::String & ComposeObjectRequest::GetKey() const
-{
-    return key;
-}
-
-bool ComposeObjectRequest::KeyHasBeenSet() const
-{
-    return !key.empty();
-}
-
-void ComposeObjectRequest::SetKey(const Aws::String & value)
-{
-    key = value;
-}
-
-void ComposeObjectRequest::SetKey(Aws::String && value)
-{
-    key = std::move(value);
-}
-
-void ComposeObjectRequest::SetKey(const char * value)
-{
-    key.assign(value);
-}
-
-void ComposeObjectRequest::SetComponentNames(Aws::Vector<Aws::String> component_names_)
-{
-    component_names = std::move(component_names_);
-}
-
-void ComposeObjectRequest::SetContentType(Aws::String value)
-{
-    content_type = std::move(value);
-}
-
-
-static size_t getAttemptFromInfo(const Aws::String & request_info)
-{
-    static auto key = Aws::String("attempt=");
+    static constexpr std::string_view key = "attempt=";
 
     auto key_begin = request_info.find(key, 0);
-    if (key_begin == Aws::String::npos)
+    if (key_begin == String::npos)
         return 1;
 
     auto val_begin = key_begin + key.size();
     auto val_end = request_info.find(';', val_begin);
-    if (val_end == Aws::String::npos)
+    if (val_end == String::npos)
         val_end = request_info.size();
 
     if (val_begin == val_end)
         return 1;
 
-    auto value = request_info.substr(val_begin, val_end - val_begin);
-    try
-    {
-        return std::stol(String(value), nullptr, 10);
-    }
-    catch (const std::exception &)
-    {
+    UInt64 value = 0;
+    if (!tryParse(value, request_info.substr(val_begin, val_end - val_begin)))
         return 1;
-    }
+    return value;
 }
 
-static Aws::String getOrEmpty(const Aws::Http::HeaderValueCollection & map, const Aws::String & key)
+const String & getOrEmpty(const AWS::HTTPHeaders & map, std::string_view key)
 {
+    static const String empty;
     auto it = map.find(key);
     if (it == map.end())
-        return {};
+        return empty;
     return it->second;
 }
 
-void setClickHouseAttemptNumber(Aws::AmazonWebServiceRequest & request, size_t attempt)
+/// The headers that tell S3 the flexible checksum of the body. The value is calculated later,
+/// when the request is sent, unless the request has it already.
+void addFlexibleChecksumHeaders(AWS::HTTPRequest & http_request, const Request & request, const String & checksum_crc32, const String & checksum_sha256)
 {
-    request.SetAdditionalCustomHeaderValue("clickhouse-request", awsFormat("attempt={}", attempt));
+    if (!request.hasFlexibleChecksum())
+        return;
+
+    http_request.headers["x-amz-sdk-checksum-algorithm"] = String(RequestChecksum::getFlexibleChecksumName(request.getUploadChecksumAlgorithm()));
+    addHeader(http_request, "x-amz-checksum-crc32", checksum_crc32);
+    addHeader(http_request, "x-amz-checksum-sha256", checksum_sha256);
 }
 
-size_t getClickHouseAttemptNumber(const Aws::AmazonWebServiceRequest & request)
-{
-    return getAttemptFromInfo(getOrEmpty(request.GetHeaders(), "clickhouse-request"));
 }
 
-size_t getClickHouseAttemptNumber(const Aws::Http::HttpRequest & request)
+void Request::setClickHouseAttemptNumber(size_t attempt)
 {
-    return getAttemptFromInfo(getOrEmpty(request.GetHeaders(), "clickhouse-request"));
+    additional_headers["clickhouse-request"] = fmt::format("attempt={}", attempt);
 }
 
-size_t getSDKAttemptNumber(const Aws::Http::HttpRequest & request)
+size_t Request::getClickHouseAttemptNumber() const
 {
-       return getAttemptFromInfo(getOrEmpty(request.GetHeaders(), Aws::Http::SDK_REQUEST_HEADER));
+    return getAttemptFromInfo(getOrEmpty(additional_headers, "clickhouse-request"));
 }
+
+size_t getClickHouseAttemptNumber(const AWS::HTTPRequest & request)
+{
+    return getAttemptFromInfo(getOrEmpty(request.headers, "clickhouse-request"));
+}
+
+size_t getSDKAttemptNumber(const AWS::HTTPRequest & request)
+{
+    return getAttemptFromInfo(getOrEmpty(request.headers, "amz-sdk-request"));
+}
+
+void ObjectHeaders::parse(const AWS::HTTPHeaders & headers)
+{
+    content_length = parseSize(getOrEmpty(headers, "content-length"));
+    etag = getOrEmpty(headers, "etag");
+    last_modified = parseTime(getOrEmpty(headers, "last-modified"));
+    version_id = getOrEmpty(headers, "x-amz-version-id");
+    content_type = getOrEmpty(headers, "content-type");
+    storage_class = getOrEmpty(headers, "x-amz-storage-class");
+
+    for (auto it = headers.lower_bound(AMZ_META_PREFIX); it != headers.end() && it->first.starts_with(AMZ_META_PREFIX); ++it)
+        metadata[it->first.substr(AMZ_META_PREFIX.size())] = it->second;
+}
+
+void ServerSideEncryptionFields::addHeaders(AWS::HTTPHeaders & headers) const
+{
+    if (!server_side_encryption.empty())
+        headers["x-amz-server-side-encryption"] = server_side_encryption;
+    if (!sse_kms_key_id.empty())
+        headers["x-amz-server-side-encryption-aws-kms-key-id"] = sse_kms_key_id;
+    if (!sse_kms_encryption_context.empty())
+        headers["x-amz-server-side-encryption-context"] = sse_kms_encryption_context;
+    if (bucket_key_enabled)
+        headers["x-amz-server-side-encryption-bucket-key-enabled"] = *bucket_key_enabled ? "true" : "false";
+}
+
+void HeadObjectRequest::setAdditionalHeader(const String & header_name, const String & value)
+{
+    // S3's HeadObject doesn't support `x-amz-server-side-encryption` headers so we skip adding them
+    // Docs: https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html
+    if (header_name != "x-amz-server-side-encryption")
+        Request::setAdditionalHeader(header_name, value);
+}
+
+void HeadObjectRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Head;
+    addQuery(http_request, "versionId", version_id);
+    addHeader(http_request, "if-match", if_match);
+    addHeader(http_request, "if-none-match", if_none_match);
+    addHeader(http_request, "range", range);
+}
+
+Outcome<HeadObjectResult> HeadObjectResult::parse(AWS::HTTPResponse & response)
+{
+    HeadObjectResult result;
+    result.ObjectHeaders::parse(response.headers);
+    return result;
+}
+
+void GetObjectRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Get;
+    addQuery(http_request, "versionId", version_id);
+    addHeader(http_request, "if-match", if_match);
+    addHeader(http_request, "if-none-match", if_none_match);
+    addHeader(http_request, "range", range);
+}
+
+Outcome<GetObjectResult> GetObjectResult::parse(AWS::HTTPResponse & response)
+{
+    GetObjectResult result;
+    result.ObjectHeaders::parse(response.headers);
+    result.content_range = response.getHeader("content-range");
+    result.body = std::move(response.body);
+    return result;
+}
+
+void ListObjectsV2Request::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Get;
+    http_request.query["list-type"] = "2";
+    addQuery(http_request, "prefix", prefix);
+    addQuery(http_request, "delimiter", delimiter);
+    addQuery(http_request, "start-after", start_after);
+    addQuery(http_request, "continuation-token", continuation_token);
+    if (max_keys > 0)
+        http_request.query["max-keys"] = std::to_string(max_keys);
+}
+
+Outcome<ListObjectsV2Result> ListObjectsV2Result::parse(AWS::HTTPResponse & response)
+{
+    AWS::XML::DocumentPtr document;
+    if (auto error = readXMLBody(response, document))
+        return std::unexpected(std::move(*error));
+
+    ListObjectsV2Result result;
+    const auto * root = AWS::XML::getRoot(document);
+    parseListing(root, result);
+    result.next_continuation_token = AWS::XML::getChildText(root, "NextContinuationToken");
+    result.key_count = static_cast<int>(parseSize(AWS::XML::getChildText(root, "KeyCount")));
+    return result;
+}
+
+void ListObjectsRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Get;
+    addQuery(http_request, "prefix", prefix);
+    addQuery(http_request, "delimiter", delimiter);
+    addQuery(http_request, "marker", marker);
+    if (max_keys > 0)
+        http_request.query["max-keys"] = std::to_string(max_keys);
+}
+
+Outcome<ListObjectsResult> ListObjectsResult::parse(AWS::HTTPResponse & response)
+{
+    AWS::XML::DocumentPtr document;
+    if (auto error = readXMLBody(response, document))
+        return std::unexpected(std::move(*error));
+
+    ListObjectsResult result;
+    const auto * root = AWS::XML::getRoot(document);
+    parseListing(root, result);
+    result.next_marker = AWS::XML::getChildText(root, "NextMarker");
+    return result;
+}
+
+void GetObjectTaggingRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Get;
+    http_request.query["tagging"] = std::nullopt;
+    addQuery(http_request, "versionId", version_id);
+}
+
+Outcome<GetObjectTaggingResult> GetObjectTaggingResult::parse(AWS::HTTPResponse & response)
+{
+    AWS::XML::DocumentPtr document;
+    if (auto error = readXMLBody(response, document))
+        return std::unexpected(std::move(*error));
+
+    GetObjectTaggingResult result;
+    const auto * tag_set = AWS::XML::getChild(AWS::XML::getRoot(document), "TagSet");
+    for (const auto * node : AWS::XML::getChildren(tag_set, "Tag"))
+        result.tag_set.push_back(Tag{AWS::XML::getChildText(node, "Key"), AWS::XML::getChildText(node, "Value")});
+    return result;
+}
+
+void PutObjectTaggingRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Put;
+    http_request.query["tagging"] = std::nullopt;
+    addQuery(http_request, "versionId", version_id);
+
+    String body = openRootElement("Tagging");
+    body += "<TagSet>";
+    for (const auto & tag : tag_set)
+    {
+        body += "<Tag>";
+        AWS::XML::appendElement(body, "Key", tag.key);
+        AWS::XML::appendElement(body, "Value", tag.value);
+        body += "</Tag>";
+    }
+    body += "</TagSet></Tagging>";
+    setXMLBody(http_request, std::move(body));
+    addFlexibleChecksumHeaders(http_request, *this, {}, {});
+}
+
+void PutObjectRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Put;
+    http_request.body = body;
+    http_request.body_size = content_length;
+    addHeader(http_request, "content-type", content_type);
+    addMetadata(http_request, metadata);
+    addHeader(http_request, "x-amz-storage-class", storage_class);
+    addHeader(http_request, "if-match", if_match);
+    addHeader(http_request, "if-none-match", if_none_match);
+    ServerSideEncryptionFields::addHeaders(http_request.headers);
+    addFlexibleChecksumHeaders(http_request, *this, checksum_crc32, checksum_sha256);
+}
+
+Outcome<PutObjectResult> PutObjectResult::parse(AWS::HTTPResponse & response)
+{
+    PutObjectResult result;
+    result.etag = response.getHeader("etag");
+    result.version_id = response.getHeader("x-amz-version-id");
+    return result;
+}
+
+void CreateMultipartUploadRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Post;
+    http_request.query["uploads"] = std::nullopt;
+    addHeader(http_request, "content-type", content_type);
+    addMetadata(http_request, metadata);
+    addHeader(http_request, "x-amz-storage-class", storage_class);
+    ServerSideEncryptionFields::addHeaders(http_request.headers);
+    /// Tells S3 the checksum that the parts of the upload are going to have.
+    if (hasFlexibleChecksum())
+        http_request.headers["x-amz-checksum-algorithm"] = String(RequestChecksum::getFlexibleChecksumName(upload_checksum_algorithm));
+}
+
+Outcome<CreateMultipartUploadResult> CreateMultipartUploadResult::parse(AWS::HTTPResponse & response)
+{
+    AWS::XML::DocumentPtr document;
+    if (auto error = readXMLBody(response, document))
+        return std::unexpected(std::move(*error));
+
+    CreateMultipartUploadResult result;
+    result.upload_id = AWS::XML::getChildText(AWS::XML::getRoot(document), "UploadId");
+    return result;
+}
+
+void UploadPartRequest::setAdditionalHeader(const String & header_name, const String & value)
+{
+    // S3's UploadPart doesn't support metadata headers so we skip adding them
+    if (!header_name.starts_with("x-amz-meta-") && (header_name != "x-amz-server-side-encryption"))
+        Request::setAdditionalHeader(header_name, value);
+}
+
+void UploadPartRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Put;
+    http_request.query["partNumber"] = std::to_string(part_number);
+    http_request.query["uploadId"] = upload_id;
+    http_request.body = body;
+    http_request.body_size = content_length;
+    addHeader(http_request, "content-type", content_type);
+    addFlexibleChecksumHeaders(http_request, *this, checksum_crc32, checksum_sha256);
+}
+
+Outcome<UploadPartResult> UploadPartResult::parse(AWS::HTTPResponse & response)
+{
+    UploadPartResult result;
+    result.etag = response.getHeader("etag");
+    return result;
+}
+
+void UploadPartCopyRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Put;
+    http_request.query["partNumber"] = std::to_string(part_number);
+    http_request.query["uploadId"] = upload_id;
+    addHeader(http_request, "x-amz-copy-source", copy_source);
+    addHeader(http_request, "x-amz-copy-source-range", copy_source_range);
+}
+
+Outcome<UploadPartCopyResult> UploadPartCopyResult::parse(AWS::HTTPResponse & response)
+{
+    AWS::XML::DocumentPtr document;
+    if (auto error = readXMLBody(response, document))
+        return std::unexpected(std::move(*error));
+
+    UploadPartCopyResult result;
+    result.etag = AWS::XML::getChildText(AWS::XML::getRoot(document), "ETag");
+    return result;
+}
+
+void CompleteMultipartUploadRequest::setAdditionalHeader(const String & header_name, const String & value)
+{
+    // S3's CompleteMultipartUpload doesn't support metadata headers so we skip adding them
+    if (!header_name.starts_with("x-amz-meta-") && (header_name != "x-amz-server-side-encryption"))
+        Request::setAdditionalHeader(header_name, value);
+}
+
+void CompleteMultipartUploadRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Post;
+    http_request.query["uploadId"] = upload_id;
+    addHeader(http_request, "if-match", if_match);
+    addHeader(http_request, "if-none-match", if_none_match);
+
+    String body = openRootElement("CompleteMultipartUpload");
+    for (const auto & part : parts)
+    {
+        body += "<Part>";
+        AWS::XML::appendElement(body, "ETag", part.etag);
+        if (!part.checksum_crc32.empty())
+            AWS::XML::appendElement(body, "ChecksumCRC32", part.checksum_crc32);
+        if (!part.checksum_sha256.empty())
+            AWS::XML::appendElement(body, "ChecksumSHA256", part.checksum_sha256);
+        AWS::XML::appendElement(body, "PartNumber", std::to_string(part.part_number));
+        body += "</Part>";
+    }
+    body += "</CompleteMultipartUpload>";
+    setXMLBody(http_request, std::move(body));
+}
+
+Outcome<CompleteMultipartUploadResult> CompleteMultipartUploadResult::parse(AWS::HTTPResponse & response)
+{
+    AWS::XML::DocumentPtr document;
+    if (auto error = readXMLBody(response, document))
+        return std::unexpected(std::move(*error));
+
+    CompleteMultipartUploadResult result;
+    result.etag = AWS::XML::getChildText(AWS::XML::getRoot(document), "ETag");
+    result.version_id = response.getHeader("x-amz-version-id");
+    return result;
+}
+
+void AbortMultipartUploadRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Delete;
+    http_request.query["uploadId"] = upload_id;
+}
+
+void CopyObjectRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Put;
+    addHeader(http_request, "x-amz-copy-source", copy_source);
+    addHeader(http_request, "x-amz-metadata-directive", metadata_directive);
+    addHeader(http_request, "content-type", content_type);
+    addMetadata(http_request, metadata);
+    addHeader(http_request, "x-amz-storage-class", storage_class);
+    ServerSideEncryptionFields::addHeaders(http_request.headers);
+    /// Tells S3 the checksum to calculate for the copy.
+    if (hasFlexibleChecksum())
+        http_request.headers["x-amz-checksum-algorithm"] = String(RequestChecksum::getFlexibleChecksumName(upload_checksum_algorithm));
+}
+
+Outcome<CopyObjectResult> CopyObjectResult::parse(AWS::HTTPResponse & response)
+{
+    AWS::XML::DocumentPtr document;
+    if (auto error = readXMLBody(response, document))
+        return std::unexpected(std::move(*error));
+
+    CopyObjectResult result;
+    result.etag = AWS::XML::getChildText(AWS::XML::getRoot(document), "ETag");
+    return result;
+}
+
+void DeleteObjectRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Delete;
+    addQuery(http_request, "versionId", version_id);
+}
+
+void DeleteObjectsRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Post;
+    http_request.query["delete"] = std::nullopt;
+
+    String body = openRootElement("Delete");
+    for (const auto & object : objects)
+    {
+        body += "<Object>";
+        AWS::XML::appendElement(body, "Key", object.key);
+        if (!object.version_id.empty())
+            AWS::XML::appendElement(body, "VersionId", object.version_id);
+        body += "</Object>";
+    }
+    if (quiet)
+        body += "<Quiet>true</Quiet>";
+    body += "</Delete>";
+    setXMLBody(http_request, std::move(body));
+    addFlexibleChecksumHeaders(http_request, *this, {}, {});
+}
+
+Outcome<DeleteObjectsResult> DeleteObjectsResult::parse(AWS::HTTPResponse & response)
+{
+    AWS::XML::DocumentPtr document;
+    if (auto error = readXMLBody(response, document))
+        return std::unexpected(std::move(*error));
+
+    DeleteObjectsResult result;
+    for (const auto * node : AWS::XML::getChildren(AWS::XML::getRoot(document), "Error"))
+    {
+        result.errors.push_back(DeleteError{
+            .key = AWS::XML::getChildText(node, "Key"),
+            .version_id = AWS::XML::getChildText(node, "VersionId"),
+            .code = AWS::XML::getChildText(node, "Code"),
+            .message = AWS::XML::getChildText(node, "Message")});
+    }
+    return result;
+}
+
+void HeadBucketRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Head;
+}
+
+Outcome<HeadBucketResult> HeadBucketResult::parse(AWS::HTTPResponse & response)
+{
+    HeadBucketResult result;
+    result.bucket_region = response.getHeader("x-amz-bucket-region");
+    return result;
+}
+
+void ComposeObjectRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Put;
+    http_request.query["compose"] = std::nullopt;
+
+    if (!component_names.empty())
+    {
+        String body = "<?xml version=\"1.0\"?>\n<ComposeRequest>";
+        for (const auto & component_name : component_names)
+        {
+            body += "<Component>";
+            AWS::XML::appendElement(body, "Name", component_name);
+            body += "</Component>";
+        }
+        body += "</ComposeRequest>";
+        setXMLBody(http_request, std::move(body));
+    }
+
+    addHeader(http_request, "content-type", content_type);
+}
+
+void CreateSessionRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
+{
+    http_request.method = AWS::HTTPMethod::Get;
+    http_request.query["session"] = std::nullopt;
+    http_request.headers["x-amz-create-session-mode"] = "ReadWrite";
+}
+
+Outcome<CreateSessionResult> CreateSessionResult::parse(AWS::HTTPResponse & response)
+{
+    AWS::XML::DocumentPtr document;
+    if (auto error = readXMLBody(response, document))
+        return std::unexpected(std::move(*error));
+
+    CreateSessionResult result;
+    const auto * credentials = AWS::XML::getChild(AWS::XML::getRoot(document), "Credentials");
+    result.credentials.access_key_id = AWS::XML::getChildText(credentials, "AccessKeyId");
+    result.credentials.secret_access_key = AWS::XML::getChildText(credentials, "SecretAccessKey");
+    result.credentials.session_token = AWS::XML::getChildText(credentials, "SessionToken");
+    result.credentials.expiration = AWS::tryParseDateTime(AWS::XML::getChildText(credentials, "Expiration"));
+    return result;
+}
+
 }
 
 #endif

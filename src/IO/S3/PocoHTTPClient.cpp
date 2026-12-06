@@ -7,8 +7,8 @@
 #if USE_AWS_S3
 
 #include <IO/S3/PocoHTTPClient.h>
-#include <IO/S3/AwsFormat.h>
 #include <IO/S3/Requests.h>
+#include <IO/AWS/ProfileConfig.h>
 
 #include <algorithm>
 #include <functional>
@@ -26,18 +26,13 @@
 #include <IO/HTTPCommon.h>
 #include <IO/ReadHelpers.h>
 #include <IO/copyData.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <IO/S3/ProviderType.h>
 #include <IO/SocketPeerClosed.h>
 #include <Interpreters/Context.h>
 
-#include <aws/core/http/HttpRequest.h>
-#include <smithy/tracing/NoopTelemetryProvider.h>
-#include <aws/core/http/HttpResponse.h>
-#include <aws/core/utils/xml/XmlSerializer.h>
-#include <aws/core/monitoring/HttpClientMetrics.h>
-#include <aws/core/utils/ratelimiter/RateLimiterInterface.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/JSON/JSON.h>
@@ -123,40 +118,23 @@ bool isS3WrongSigningRegionBadRequest(int status_code, const Poco::Net::HTTPMess
     return !response.get("x-amz-bucket-region").empty();
 }
 
-String httpResponseCodeToString(Aws::Http::HttpResponseCode response_code)
+String httpResponseCodeToString(int response_code)
 {
-    if (response_code == Aws::Http::HttpResponseCode::REQUEST_NOT_MADE)
+    if (response_code <= 0)
         return "none (no response from the server)";
-    return std::to_string(static_cast<std::underlying_type_t<Aws::Http::HttpResponseCode>>(response_code));
+    return std::to_string(response_code);
 }
 
-String encodeRequestPath(const String & path)
+/// The region that a client uses if it is not told one: the same sources, in the same order, as the AWS tools have.
+static String getDefaultRegion()
 {
-    String encoded;
-    Poco::URI::encode(path, "?#:;+@&=%", encoded); /// Poco::URI::RESERVED_QUERY_PARAM without '/' plus percent sign.
-    return encoded;
-}
-
-String reencodeRequestPath(std::string_view encoded_path)
-{
-    String encoded;
-    String segment;
-    size_t pos = 0;
-    while (true)
-    {
-        const size_t end = std::min(encoded_path.find('/', pos), encoded_path.size());
-
-        /// Inside a segment a slash is one more character to encode.
-        segment.clear();
-        Poco::URI::decode(encoded_path.substr(pos, end - pos), segment);
-        Poco::URI::encode(segment, "?#:;+@&=%/", encoded);
-
-        if (end == encoded_path.size())
-            break;
-        encoded += '/';
-        pos = end + 1;
-    }
-    return encoded;
+    if (String region = AWS::getEnvironmentVariable("AWS_DEFAULT_REGION"); !region.empty())
+        return region;
+    if (String region = AWS::getEnvironmentVariable("AWS_REGION"); !region.empty())
+        return region;
+    if (String region = AWS::loadProfile(AWS::getProfileName()).getValue("region"); !region.empty())
+        return region;
+    return "us-east-1";
 }
 
 PocoHTTPClientConfiguration::PocoHTTPClientConfiguration(
@@ -187,17 +165,9 @@ PocoHTTPClientConfiguration::PocoHTTPClientConfiguration(
     , s3_use_adaptive_timeouts(s3_use_adaptive_timeouts_)
     , error_report(error_report_)
 {
-    /// This is used to identify configurations created by us.
-    userAgent = std::string(VERSION_FULL) + VERSION_OFFICIAL;
+    region = getDefaultRegion();
+    user_agent = std::string(VERSION_FULL) + VERSION_OFFICIAL;
     validateRetryStrategy();
-
-    /// NOTE: In some places AWS SDK expects it to be non-null.
-    telemetryProvider = smithy::components::tracing::NoopTelemetryProvider::CreateProvider();
-
-    /// NOTE: Without these settings AWS SDK enable transfer-encoding: chunked and content-encoding: aws-chunked
-    /// We don't use them and MinIO server doesn't support them.
-    checksumConfig.requestChecksumCalculation = Aws::Client::RequestChecksumCalculation::WHEN_REQUIRED;
-    checksumConfig.responseChecksumValidation = Aws::Client::ResponseChecksumValidation::WHEN_REQUIRED;
 
     // Make sure throttlers update DiskS3* profile events if necessary
     if (group == HTTPConnectionGroupType::DISK)
@@ -224,13 +194,13 @@ void PocoHTTPClientConfiguration::validateRetryStrategy()
 
 void PocoHTTPClientConfiguration::updateSchemeAndRegion()
 {
-    if (!endpointOverride.empty())
+    if (!endpoint_override.empty())
     {
         static const RE2 region_pattern(R"(^s3[.\-]([a-z0-9\-]+)\.amazonaws\.)");
         static const RE2 s3express_region_pattern(R"(^s3express(?:-[a-z0-9\-]+)?(?:\.dualstack)?\.([a-z0-9\-]+)\.amazonaws\.)");
-        Poco::URI uri(endpointOverride.c_str());
+        Poco::URI uri(endpoint_override);
         if (uri.getScheme() == "http")
-            scheme = Aws::Http::Scheme::HTTP;
+            scheme = "http";
 
         if (force_region.empty())
         {
@@ -244,8 +214,9 @@ void PocoHTTPClientConfiguration::updateSchemeAndRegion()
             }
             else
             {
-                /// In global mode AWS C++ SDK sends `us-east-1` but accepts switching to another one if being suggested.
-                region = Aws::Region::AWS_GLOBAL;
+                /// In the global mode the requests are signed for `us-east-1`, and the client switches to another region
+                /// if the service suggests one.
+                region = AWS_GLOBAL_REGION;
             }
         }
         else
@@ -267,11 +238,11 @@ static HTTPConnectionTransport getTransport(HTTPConnectionGroupType group)
 static ConnectionTimeouts getTimeoutsFromConfiguration(const PocoHTTPClientConfiguration & client_configuration)
 {
     return ConnectionTimeouts()
-        .withConnectionTimeout(Poco::Timespan(client_configuration.connectTimeoutMs * 1000))
-        .withSendTimeout(Poco::Timespan(client_configuration.requestTimeoutMs * 1000))
-        .withReceiveTimeout(Poco::Timespan(client_configuration.requestTimeoutMs * 1000))
+        .withConnectionTimeout(Poco::Timespan(client_configuration.connect_timeout_ms * 1000))
+        .withSendTimeout(Poco::Timespan(client_configuration.request_timeout_ms * 1000))
+        .withReceiveTimeout(Poco::Timespan(client_configuration.request_timeout_ms * 1000))
         .withTCPKeepAliveTimeout(Poco::Timespan(
-            client_configuration.enableTcpKeepAlive ? client_configuration.tcpKeepAliveIntervalMs * 1000 : 0))
+            client_configuration.enable_tcp_keep_alive ? client_configuration.tcp_keep_alive_interval_ms * 1000 : 0))
         .withHTTPKeepAliveTimeout(Poco::Timespan(client_configuration.http_keep_alive_timeout, 0))
         .withHTTPKeepAliveMaxRequests(client_configuration.http_keep_alive_max_requests);
 }
@@ -281,7 +252,7 @@ PocoHTTPClient::PocoHTTPClient(const PocoHTTPClientConfiguration & client_config
     , error_report(client_configuration.error_report)
     , timeouts(getTimeoutsFromConfiguration(client_configuration))
     , remote_host_filter(client_configuration.remote_host_filter)
-    , s3_max_redirects(client_configuration.s3_max_redirects)
+    , s3_max_redirects(client_configuration.follow_redirects ? client_configuration.s3_max_redirects : 0)
     , s3_use_adaptive_timeouts(client_configuration.s3_use_adaptive_timeouts)
     , http_max_fields(client_configuration.http_max_fields)
     , http_max_field_name_size(client_configuration.http_max_field_name_size)
@@ -294,70 +265,51 @@ PocoHTTPClient::PocoHTTPClient(const PocoHTTPClientConfiguration & client_config
 {
 }
 
-PocoHTTPClient::PocoHTTPClient(const Aws::Client::ClientConfiguration & client_configuration)
-    : timeouts(ConnectionTimeouts()
-       .withConnectionTimeout(Poco::Timespan(client_configuration.connectTimeoutMs * 1000))
-       .withSendTimeout(Poco::Timespan(client_configuration.requestTimeoutMs * 1000))
-       .withReceiveTimeout(Poco::Timespan(client_configuration.requestTimeoutMs * 1000))
-       .withTCPKeepAliveTimeout(Poco::Timespan(
-           client_configuration.enableTcpKeepAlive ? client_configuration.tcpKeepAliveIntervalMs * 1000 : 0))),
-    remote_host_filter(Context::getGlobalContextInstance()->getRemoteHostFilter()),
-    /// A client of the AWS SDK can ask not to follow redirects, as the clients of Amazon Bedrock do.
-    /// A request that is redirected is repeated at the new location with all of its headers, the
-    /// `Authorization` one included, and the new location can be a connection without TLS: an API key
-    /// that is sent as a bearer token only over TLS would get there. So for such a client a redirect
-    /// is an error, and nothing is sent to its location.
-    s3_max_redirects(client_configuration.followRedirects == Aws::Client::FollowRedirectsPolicy::NEVER ? 0 : DEFAULT_MAX_REDIRECTS),
-    /// The timeouts are the ones that this configuration asks for. The adaptive timeouts are a setting of the
-    /// clients that ClickHouse makes for S3: they cut the first attempt of a request short, at durations that
-    /// are chosen for the requests of S3 (half a second for the response to a `GET`, 30 seconds for the one to
-    /// a `POST`), and leave the rest to the retries. A model of Amazon Bedrock can take longer than that to
-    /// answer: its request would be given up and sent again while the model still works on the first one.
-    s3_use_adaptive_timeouts(false)
-{
-}
-
-void PocoHTTPClient::RetryRequestSleep(std::chrono::milliseconds sleep_time)
+void PocoHTTPClient::sleepBeforeRetry(std::chrono::milliseconds duration) const
 {
 #if USE_SILK
     if (Silk::isInsideFiber())
     {
         silk::FiberEvent::Future disabled;
         request_processing_disabled.wait(&disabled);
-        std::ignore = silk::FiberFuture::waitWithTimeout(&disabled, std::chrono::nanoseconds(sleep_time).count());
+        std::ignore = silk::FiberFuture::waitWithTimeout(&disabled, std::chrono::nanoseconds(duration).count());
         disabled.cancel();
         disabled.wait();
         return;
     }
 #endif
-    Aws::Http::HttpClient::RetryRequestSleep(sleep_time);
+    std::unique_lock lock(request_processing_mutex);
+    request_processing_disabled_condition.wait_for(
+        lock, duration, [this] { return request_processing_disabled_flag.load(std::memory_order_relaxed); });
 }
 
-void PocoHTTPClient::DisableRequestProcessing()
+void PocoHTTPClient::disableRequestProcessing()
 {
-    Aws::Http::HttpClient::DisableRequestProcessing();
+    {
+        std::lock_guard lock(request_processing_mutex);
+        request_processing_disabled_flag.store(true, std::memory_order_relaxed);
+    }
+    request_processing_disabled_condition.notify_all();
 #if USE_SILK
     request_processing_disabled.set();
 #endif
 }
 
-void PocoHTTPClient::EnableRequestProcessing()
+void PocoHTTPClient::enableRequestProcessing()
 {
 #if USE_SILK
     request_processing_disabled.reset();
 #endif
-    Aws::Http::HttpClient::EnableRequestProcessing();
+    std::lock_guard lock(request_processing_mutex);
+    request_processing_disabled_flag.store(false, std::memory_order_relaxed);
 }
 
-std::shared_ptr<Aws::Http::HttpResponse> PocoHTTPClient::MakeRequest(
-    const std::shared_ptr<Aws::Http::HttpRequest> & request,
-    Aws::Utils::RateLimits::RateLimiterInterface * readLimiter,
-    Aws::Utils::RateLimits::RateLimiterInterface * writeLimiter) const
+AWS::HTTPResponse PocoHTTPClient::makeRequest(AWS::HTTPRequest & request) const
 {
     try
     {
-        auto response = Aws::MakeShared<PocoHTTPResponse>("PocoHTTPClient", request);
-        makeRequestInternal(*request, response, readLimiter, writeLimiter);
+        AWS::HTTPResponse response;
+        makeRequestInternal(request, response);
         return response;
     }
     catch (const Exception &)
@@ -381,17 +333,17 @@ std::shared_ptr<Aws::Http::HttpResponse> PocoHTTPClient::MakeRequest(
 
 namespace
 {
-    bool isServerSideCopyRequest(const Aws::Http::HttpRequest & request)
+    bool isServerSideCopyRequest(const AWS::HTTPRequest & request)
     {
-        return request.HasHeader("x-amz-copy-source") || request.HasHeader("x-goog-copy-source");
+        return request.headers.contains("x-amz-copy-source") || request.headers.contains("x-goog-copy-source");
     }
 
     /// No comments:
     /// 1) https://aws.amazon.com/premiumsupport/knowledge-center/s3-resolve-200-internalerror/
     /// 2) https://github.com/aws/aws-sdk-cpp/issues/658
-    bool checkRequestCanReturn2xxAndErrorInBody(Aws::Http::HttpRequest & request)
+    bool checkRequestCanReturn2xxAndErrorInBody(const AWS::HTTPRequest & request)
     {
-        auto query_params = request.GetQueryStringParameters();
+        const auto & query_params = request.query;
         if (isServerSideCopyRequest(request))
         {
             /// CopyObject https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html
@@ -414,26 +366,23 @@ namespace
     }
 }
 
-PocoHTTPClient::S3MetricKind PocoHTTPClient::getMetricKind(const Aws::Http::HttpRequest & request)
+PocoHTTPClient::S3MetricKind PocoHTTPClient::getMetricKind(const AWS::HTTPRequest & request)
 {
-    switch (request.GetMethod())
+    switch (request.method)
     {
-        case Aws::Http::HttpMethod::HTTP_GET:
-        case Aws::Http::HttpMethod::HTTP_HEAD:
-        case Aws::Http::HttpMethod::HTTP_TRACE:
-        case Aws::Http::HttpMethod::HTTP_OPTIONS:
-        case Aws::Http::HttpMethod::HTTP_CONNECT:
+        case AWS::HTTPMethod::Get:
+        case AWS::HTTPMethod::Head:
             return S3MetricKind::Read;
-        case Aws::Http::HttpMethod::HTTP_POST:
-        case Aws::Http::HttpMethod::HTTP_DELETE:
-        case Aws::Http::HttpMethod::HTTP_PUT:
-        case Aws::Http::HttpMethod::HTTP_PATCH:
+        case AWS::HTTPMethod::Post:
+        case AWS::HTTPMethod::Delete:
+        case AWS::HTTPMethod::Put:
+        case AWS::HTTPMethod::Patch:
             return S3MetricKind::Write;
     }
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unsupported request method");
+    UNREACHABLE();
 }
 
-void PocoHTTPClient::addMetric(const Aws::Http::HttpRequest & request, S3MetricType type, ProfileEvents::Count amount) const
+void PocoHTTPClient::addMetric(const AWS::HTTPRequest & request, S3MetricType type, ProfileEvents::Count amount) const
 {
     static const ProfileEvents::Event events_map[static_cast<size_t>(S3MetricType::EnumSize)][static_cast<size_t>(S3MetricKind::EnumSize)] =
     {
@@ -460,7 +409,7 @@ void PocoHTTPClient::addMetric(const Aws::Http::HttpRequest & request, S3MetricT
         ProfileEvents::increment(disk_s3_events_map[static_cast<unsigned int>(type)][static_cast<unsigned int>(kind)], amount);
 }
 
-void PocoHTTPClient::observeLatency(const Aws::Http::HttpRequest & request, S3LatencyType type, HistogramMetrics::Value latency) const
+void PocoHTTPClient::observeLatency(const AWS::HTTPRequest & request, S3LatencyType type, HistogramMetrics::Value latency) const
 {
     if (latency == 0)
         return;
@@ -489,21 +438,7 @@ void PocoHTTPClient::observeLatency(const Aws::Http::HttpRequest & request, S3La
         }
     }(type);
 
-    const String http_method_label = [](const Aws::Http::HttpMethod m)
-    {
-        switch (m)
-        {
-            case Aws::Http::HttpMethod::HTTP_GET:      return "GET";
-            case Aws::Http::HttpMethod::HTTP_HEAD:     return "HEAD";
-            case Aws::Http::HttpMethod::HTTP_POST:     return "POST";
-            case Aws::Http::HttpMethod::HTTP_DELETE:   return "DELETE";
-            case Aws::Http::HttpMethod::HTTP_PUT:      return "PUT";
-            case Aws::Http::HttpMethod::HTTP_PATCH:    return "PATCH";
-            case Aws::Http::HttpMethod::HTTP_CONNECT:  return "CONNECT";
-            case Aws::Http::HttpMethod::HTTP_TRACE:    return "TRACE";
-            case Aws::Http::HttpMethod::HTTP_OPTIONS:  return "OPTIONS";
-        }
-    }(request.GetMethod());
+    const String http_method_label(AWS::toString(request.method));
 
     const HistogramMetrics::LabelValues first_byte_label_values = {http_method_label, attempt_label};
 
@@ -529,38 +464,9 @@ ConnectionTimeouts PocoHTTPClient::getTimeouts(const String & method, bool first
     return result;
 }
 
-void PocoHTTPClient::makeRequestInternal(
-    Aws::Http::HttpRequest & request,
-    std::shared_ptr<PocoHTTPResponse> & response,
-    Aws::Utils::RateLimits::RateLimiterInterface * readLimiter,
-    Aws::Utils::RateLimits::RateLimiterInterface * writeLimiter) const
+void PocoHTTPClient::makeRequestInternal(AWS::HTTPRequest & request, AWS::HTTPResponse & response) const
 {
-    makeRequestInternalImpl(request, response, readLimiter, writeLimiter);
-}
-
-static String getMethod(const Aws::Http::HttpRequest & request)
-{
-    switch (request.GetMethod())
-    {
-        case Aws::Http::HttpMethod::HTTP_GET:
-            return Poco::Net::HTTPRequest::HTTP_GET;
-        case Aws::Http::HttpMethod::HTTP_POST:
-            return Poco::Net::HTTPRequest::HTTP_POST;
-        case Aws::Http::HttpMethod::HTTP_DELETE:
-            return Poco::Net::HTTPRequest::HTTP_DELETE;
-        case Aws::Http::HttpMethod::HTTP_PUT:
-            return Poco::Net::HTTPRequest::HTTP_PUT;
-        case Aws::Http::HttpMethod::HTTP_HEAD:
-            return Poco::Net::HTTPRequest::HTTP_HEAD;
-        case Aws::Http::HttpMethod::HTTP_PATCH:
-            return Poco::Net::HTTPRequest::HTTP_PATCH;
-        case Aws::Http::HttpMethod::HTTP_CONNECT:
-            return Poco::Net::HTTPRequest::HTTP_CONNECT;
-        case Aws::Http::HttpMethod::HTTP_TRACE:
-            return Poco::Net::HTTPRequest::HTTP_TRACE;
-        case Aws::Http::HttpMethod::HTTP_OPTIONS:
-            return Poco::Net::HTTPRequest::HTTP_OPTIONS;
-    }
+    makeRequestInternalImpl(request, response);
 }
 
 PocoHTTPClient::S3LatencyType PocoHTTPClient::getFirstByteLatencyType(size_t sdk_attempt, size_t ch_attempt)
@@ -576,17 +482,22 @@ PocoHTTPClient::S3LatencyType PocoHTTPClient::getFirstByteLatencyType(size_t sdk
     return result;
 }
 
-void PocoHTTPClient::makeRequestInternalImpl(
-    Aws::Http::HttpRequest & request,
-    std::shared_ptr<PocoHTTPResponse> & response,
-    Aws::Utils::RateLimits::RateLimiterInterface *,
-    Aws::Utils::RateLimits::RateLimiterInterface *) const
+void PocoHTTPClient::makeRequestInternalImpl(AWS::HTTPRequest & request, AWS::HTTPResponse & response) const
 {
     LoggerPtr log = getLogger("AWSClient");
     constexpr UInt64 simulated_network_latency_ms = 50;
 
-    auto uri = request.GetUri().GetURIString();
-    auto method = getMethod(request);
+    if (!isRequestProcessingEnabled())
+    {
+        response.client_error = AWS::Error(AWS::ErrorType::USER_CANCELLED, "", "The processing of requests is disabled", false);
+        return;
+    }
+
+    /// The scheme and the authority of the request, and after a redirect, of its location.
+    String uri = request.getURL();
+    /// The path and the query string. A redirect replaces them with the ones of its location.
+    String path_and_query = request.getTarget();
+    const String method(AWS::toString(request.method));
 
     auto sdk_attempt = getSDKAttemptNumber(request);
     auto ch_attempt = getClickHouseAttemptNumber(request);
@@ -604,25 +515,22 @@ void PocoHTTPClient::makeRequestInternalImpl(
             "Make S3 request to: {}, aws sdk attempt: {}, clickhouse attempt: {}, kind: {}",
             uri, sdk_attempt, ch_attempt, getMetricKind(request) == S3MetricKind::Read ? "Read" : "Write");
 
-    switch (request.GetMethod())
+    switch (request.method)
     {
-        case Aws::Http::HttpMethod::HTTP_GET:
-        case Aws::Http::HttpMethod::HTTP_HEAD:
-        case Aws::Http::HttpMethod::HTTP_TRACE:
-        case Aws::Http::HttpMethod::HTTP_OPTIONS:
-        case Aws::Http::HttpMethod::HTTP_CONNECT:
+        case AWS::HTTPMethod::Get:
+        case AWS::HTTPMethod::Head:
             /// Limits get request per second rate for GET, SELECT and all other requests, excluding throttled by put throttler
             /// (i.e. throttles GetObject, HeadObject)
             request_throttler.throttleHTTPGet();
             break;
-        case Aws::Http::HttpMethod::HTTP_PUT:
-        case Aws::Http::HttpMethod::HTTP_POST:
-        case Aws::Http::HttpMethod::HTTP_PATCH:
+        case AWS::HTTPMethod::Put:
+        case AWS::HTTPMethod::Post:
+        case AWS::HTTPMethod::Patch:
             /// Limits put request per second rate for PUT, COPY, POST, LIST requests
             /// (i.e. throttles PutObject, CopyObject, ListObjects, CreateMultipartUpload, UploadPartCopy, UploadPart, CompleteMultipartUpload)
             request_throttler.throttleHTTPPut();
             break;
-        case Aws::Http::HttpMethod::HTTP_DELETE:
+        case AWS::HTTPMethod::Delete:
             /// DELETE and CANCEL requests are not throttled by either put or get throttler
             break;
     }
@@ -633,6 +541,8 @@ void PocoHTTPClient::makeRequestInternalImpl(
     UInt64 connect_time = 0;
     UInt64 first_byte_time = 0;
     bool latency_recorded = false;
+    /// In case of an error this address is written to the logs.
+    String remote_address;
     S3LatencyType first_byte_latency_type = getFirstByteLatencyType(sdk_attempt, ch_attempt);
 
     auto account_error = [&]()
@@ -645,13 +555,15 @@ void PocoHTTPClient::makeRequestInternalImpl(
         addMetric(request, S3MetricType::Errors);
     };
 
-    auto exception_handler = [&](Aws::Client::CoreErrors code)
+    auto exception_handler = [&](AWS::ErrorType code)
     {
         account_error();
 
-        response->SetClientErrorType(code);
-        auto with_stacktrace = code != Aws::Client::CoreErrors::NETWORK_CONNECTION;
-        response->SetClientErrorMessage(Aws::String(getCurrentExceptionMessage(with_stacktrace)));
+        /// Only a failure of the connection is worth sending the request again.
+        bool is_network_error = code == AWS::ErrorType::NETWORK_CONNECTION;
+        response = AWS::HTTPResponse{};
+        response.client_error = AWS::Error(code, "", getCurrentExceptionMessage(/* with_stacktrace */ !is_network_error), is_network_error);
+        response.client_error->remote_address = remote_address;
     };
 
     try
@@ -667,7 +579,7 @@ void PocoHTTPClient::makeRequestInternalImpl(
 
         for (size_t attempt = 0; attempt <= s3_max_redirects; ++attempt)
         {
-            Poco::URI target_uri(uri.c_str());
+            Poco::URI target_uri(uri);
 
             if (enable_s3_requests_logging && !proxy_configuration.isEmpty())
                 LOG_TEST(log, "Due to reverse proxy host name ({}) won't be resolved on ClickHouse side", uri);
@@ -688,49 +600,20 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 &connect_time,
                 getTransport(group));
 
-            /// In case of error this address will be written to logs
-            request.SetResolvedRemoteHost(Aws::String(session->getResolvedAddress()));
+            remote_address = session->getResolvedAddress();
 
             Poco::Net::HTTPRequest poco_request(Poco::Net::HTTPRequest::HTTP_1_1);
 
             poco_request.setSuppressKeepAliveHeader(true);
-            /** According to RFC-2616, Request-URI is allowed to be encoded.
-              * However, there is no clear agreement on which exact symbols must be encoded.
-              * Effectively, `Poco::URI` chooses smaller subset of characters to encode,
-              * whereas Amazon S3 and Google Cloud Storage expects another one.
-              * In order to successfully execute a request, a path must be exact representation
-              * of decoded path used by `AWSAuthSigner`.
-              * Therefore we shall encode some symbols "manually" to fit the signatures.
-              *
-              * The path is taken as the SDK has encoded it, not from `target_uri`, which keeps it decoded:
-              * a slash that the SDK has encoded (`%2F`) belongs to a path segment, such as the ARN of a model
-              * of Amazon Bedrock, and the signature is made for the path where it is encoded.
-              */
-
-            std::string path_and_query = reencodeRequestPath(Poco::URI(std::string(uri), /*enable_url_encoding=*/ false).getPath());
-            std::string_view query = target_uri.getRawQuery();
-
-            if (!query.empty())
-            {
-                path_and_query += '?';
-                path_and_query += query;
-            }
-
-            /// `target_uri.getPath()` could return an empty string, but a proper HTTP request must
-            /// always contain a non-empty URI in its first line (e.g. "POST / HTTP/1.1").
-            if (path_and_query.empty())
-                path_and_query = "/";
-
+            /// The path is sent exactly as the request has it: the signature is made for this very encoding of the path.
+            /// `target_uri` is not used for that, because it keeps the path decoded and encodes fewer characters:
+            /// a slash that is encoded (`%2F`) belongs to a path segment, such as the ARN of a model of Amazon Bedrock.
             poco_request.setURI(path_and_query);
             poco_request.setMethod(method);
 
-            /// Headers coming from SDK are lower-cased.
-            for (const auto & [header_name, header_value] : request.GetHeaders())
-            {
-                std::string lower_name(header_name);
-                boost::algorithm::to_lower(lower_name);
-                poco_request.set(lower_name, std::string(header_value));
-            }
+            /// The names of the headers of the request are in lower case.
+            for (const auto & [header_name, header_value] : request.headers)
+                poco_request.set(header_name, header_value);
             for (const auto & header : extra_headers)
             {
                 // AWS S3 canonical headers must include `Host`, `Content-Type` and any `x-amz-*`.
@@ -768,21 +651,26 @@ void PocoHTTPClient::makeRequestInternalImpl(
             /// Set when the server has already answered while the request body was being sent.
             std::unique_ptr<HTTPResponseReadBuffer> response_body;
 
-            if (request.GetContentBody())
+            if (request.body)
             {
                 if (enable_s3_requests_logging)
                     LOG_TEST(log, "Writing request body.");
 
-                /// Rewind content body buffer.
-                /// NOTE: we should do that always (even if `attempt == 0`) because the same request can be retried also by AWS,
-                /// see retryStrategy in Aws::Client::ClientConfiguration.
-                request.GetContentBody()->clear();
-                request.GetContentBody()->seekg(0);
+                /// Rewind the body.
+                /// NOTE: we should do that always (even if `attempt == 0`) because the same request is sent again when it is retried.
+                request.body->seek(0, SEEK_SET);
 
                 setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
                 try
                 {
-                    auto size = copyFromIStreamToWriteBuffer(*request.GetContentBody(), *request_body);
+                    size_t size = 0;
+                    while (!request.body->eof())
+                    {
+                        size_t chunk_size = request.body->available();
+                        request_body->write(request.body->position(), chunk_size);
+                        request.body->position() += chunk_size;
+                        size += chunk_size;
+                    }
                     request_body->finalize();
                     if (enable_s3_requests_logging)
                         LOG_TEST(log, "Written {} bytes to request body", size);
@@ -851,6 +739,10 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 auto location = poco_response.get("location");
                 remote_host_filter.checkURL(Poco::URI(location));
                 uri = location;
+                /// The location is taken as the server has encoded it.
+                path_and_query = Poco::URI(location, /* enable_url_encoding */ false).getPathAndQuery();
+                if (path_and_query.empty())
+                    path_and_query = "/";
                 if (enable_s3_requests_logging)
                     LOG_TEST(log, "Redirecting request to new location: {}", location);
 
@@ -858,16 +750,17 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 continue;
             }
 
-            response->SetResponseCode(static_cast<Aws::Http::HttpResponseCode>(status_code));
-            response->SetContentType(Aws::String(poco_response.getContentType()));
+            response.status = status_code;
+            response.remote_address = remote_address;
 
-            /// GCS answers in its own spelling and the SDK parses only the `x-amz-` one, so add
+            /// GCS answers in its own spelling and the results are parsed only from the `x-amz-` one, so add
             /// that alongside for the headers the request side renames. The original is kept too.
             const auto add_response_header = [&](const std::string & name, const std::string & value)
             {
-                response->AddHeader(Aws::String(name), Aws::String(value));
-                if (auto amz_name = translateHeaderNameFromGCS(name))
-                    response->AddHeader(Aws::String(*amz_name), Aws::String(value));
+                String lower_name = Poco::toLower(name);
+                if (auto amz_name = translateHeaderNameFromGCS(lower_name))
+                    response.headers[*amz_name] = value;
+                response.headers[std::move(lower_name)] = value;
             };
 
             if (enable_s3_requests_logging)
@@ -899,15 +792,15 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 if (auto it = std::search(response_string.begin(), response_string.end(), std::default_searcher(needle.begin(), needle.end())); it != response_string.end())
                 {
                     LOG_WARNING(log, "Response for the request contains an <Error> tag in the body, will treat it as an internal server error (code 500)");
-                    response->SetResponseCode(Aws::Http::HttpResponseCode::INTERNAL_SERVER_ERROR);
+                    response.status = Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR;
 
                     addMetric(request, S3MetricType::Errors);
                     if (error_report)
                         error_report(proxy_configuration);
                 }
 
-                /// Set response from string
-                response->SetResponseBody(response_string);
+                /// The body is read already: expose it from the memory.
+                response.body = std::make_unique<ReadBufferFromOwnString>(std::move(response_string));
             }
             else
             {
@@ -924,31 +817,27 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 }
 
                 /// expose the body, after that client reads data from it without built-in retries
-                const auto content_length = poco_response.getContentLength();
-                response->SetResponseBody(
-                    std::move(response_body),
-                    content_length == Poco::Net::HTTPMessage::UNKNOWN_CONTENT_LENGTH ? std::numeric_limits<size_t>::max()
-                                                                                    : static_cast<size_t>(content_length));
+                response.body = std::move(response_body);
             }
 
             return;
         }
-        throw Exception(ErrorCodes::TOO_MANY_REDIRECTS, "Too many redirects while trying to access {}", request.GetUri().GetURIString());
+        throw Exception(ErrorCodes::TOO_MANY_REDIRECTS, "Too many redirects while trying to access {}", request.getURL());
     }
     catch (Poco::Net::NetException &)
     {
         LOG_DEBUG(log, "Failed to make request to: {}: will be retried, Poco::Net::NetException: {}", uri, getCurrentExceptionMessage(/* with_stacktrace */ true));
-        exception_handler(Aws::Client::CoreErrors::NETWORK_CONNECTION);
+        exception_handler(AWS::ErrorType::NETWORK_CONNECTION);
     }
     catch (Poco::IOException &)
     {
         LOG_DEBUG(log, "Failed to make request to: {}: will be retried, Poco::IOException: {}", uri, getCurrentExceptionMessage(/* with_stacktrace */ true));
-        exception_handler(Aws::Client::CoreErrors::NETWORK_CONNECTION);
+        exception_handler(AWS::ErrorType::NETWORK_CONNECTION);
     }
     catch (Poco::TimeoutException &)
     {
         LOG_DEBUG(log, "Failed to make request to: {}: will be retried, Poco::TimeoutException: {}", uri, getCurrentExceptionMessage(/* with_stacktrace */ true));
-        exception_handler(Aws::Client::CoreErrors::NETWORK_CONNECTION);
+        exception_handler(AWS::ErrorType::NETWORK_CONNECTION);
     }
     catch (const NetException & e)
     {
@@ -957,7 +846,7 @@ void PocoHTTPClient::makeRequestInternalImpl(
             uri,
             dns_error ? "the error about DNS, " : "will be retried, ",
             getCurrentExceptionMessage(/* with_stacktrace */ true));
-        exception_handler(e.code() == ErrorCodes::DNS_ERROR ? Aws::Client::CoreErrors::ENDPOINT_RESOLUTION_FAILURE : Aws::Client::CoreErrors::NETWORK_CONNECTION);
+        exception_handler(dns_error ? AWS::ErrorType::ENDPOINT_RESOLUTION_FAILURE : AWS::ErrorType::NETWORK_CONNECTION);
     }
     catch (const Exception &)
     {
@@ -1035,14 +924,10 @@ PocoHTTPClientGCPOAuth::PocoHTTPClientGCPOAuth(const PocoHTTPClientConfiguration
     }
 }
 
-void PocoHTTPClientGCPOAuth::makeRequestInternal(
-    Aws::Http::HttpRequest & request,
-    std::shared_ptr<PocoHTTPResponse> & response,
-    Aws::Utils::RateLimits::RateLimiterInterface * readLimiter,
-    Aws::Utils::RateLimits::RateLimiterInterface * writeLimiter) const
+void PocoHTTPClientGCPOAuth::makeRequestInternal(AWS::HTTPRequest & request, AWS::HTTPResponse & response) const
 {
-    request.SetHeaderValue("Authorization", awsFormat("Bearer {}", getBearerToken()));
-    PocoHTTPClient::makeRequestInternal(request, response, readLimiter, writeLimiter);
+    request.headers["authorization"] = fmt::format("Bearer {}", getBearerToken());
+    PocoHTTPClient::makeRequestInternal(request, response);
 }
 
 SecretString PocoHTTPClientGCPOAuth::getBearerToken() const

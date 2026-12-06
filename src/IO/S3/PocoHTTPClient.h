@@ -16,15 +16,14 @@
 #include <IO/HTTPCommon.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/HTTPRequestThrottler.h>
-#include <IO/StdStreamFromReadBuffer.h>
+#include <IO/AWS/HTTPClient.h>
 #include <IO/S3Defines.h>
 
-#include <aws/core/client/ClientConfiguration.h>
-#include <aws/core/http/HttpClient.h>
-#include <aws/core/http/HttpRequest.h>
-#include <aws/core/http/standard/StandardHttpResponse.h>
-
 #include <base/types.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 
 #include <fmt/format.h>
 
@@ -32,11 +31,6 @@
 #include <silk/fibers/event.h>
 #endif
 
-
-namespace Aws::Http::Standard
-{
-class StandardHttpResponse;
-}
 
 namespace DB
 {
@@ -55,17 +49,9 @@ namespace DB::S3
 bool isS3WrongSigningRegionBadRequest(int status_code, const Poco::Net::HTTPMessage & response);
 
 /// Renders an HTTP response code for logs and error messages.
-/// The AWS SDK reports `REQUEST_NOT_MADE` (-1) when no response has been received at all, e.g. after a network error.
-/// Printing that as a number is confusing, and casting it to an unsigned type turns it into 18446744073709551615.
-String httpResponseCodeToString(Aws::Http::HttpResponseCode response_code);
-
-/// Percent-encodes a request path exactly as `PocoHTTPClient` writes it into the request line.
-String encodeRequestPath(const String & path);
-
-/// The same for a path that is percent-encoded already, the way the AWS SDK puts it into the URI of a request.
-/// The result is `encodeRequestPath` of the decoded path, except for an encoded slash (`%2F`): it is a part
-/// of a path segment, not a separator of segments, and it stays encoded.
-String reencodeRequestPath(std::string_view encoded_path);
+/// The status is zero when no response has been received at all, e.g. after a network error.
+/// Printing that as a number is confusing.
+String httpResponseCodeToString(int response_code);
 
 /// Bounds only the response wait of a credential-acquisition round trip; the connect timeout stays
 /// as the caller set it. An already tighter wait is kept, a non-positive one is unbounded downstream
@@ -76,7 +62,7 @@ class ClientFactory;
 class PocoHTTPClient;
 
 
-struct PocoHTTPClientConfiguration : public Aws::Client::ClientConfiguration
+struct PocoHTTPClientConfiguration
 {
     struct RetryStrategy
     {
@@ -85,6 +71,30 @@ struct PocoHTTPClientConfiguration : public Aws::Client::ClientConfiguration
         unsigned int max_delay_ms = DEFAULT_RETRY_MAX_DELAY_MS;
         double jitter_factor = DEFAULT_RETRY_JITTER_FACTOR;
     };
+
+    /// The endpoint of the service, such as `https://s3.us-east-1.amazonaws.com`.
+    String endpoint_override;
+    /// The region that the requests are signed for. By default it is taken from the environment (`AWS_DEFAULT_REGION`,
+    /// `AWS_REGION`), then from the profile, and otherwise it is `us-east-1`. See also `updateSchemeAndRegion`.
+    String region;
+    /// `http` or `https`.
+    String scheme = "https";
+    String user_agent;
+
+    UInt64 connect_timeout_ms = 1000;
+    UInt64 request_timeout_ms = 3000;
+    bool enable_tcp_keep_alive = true;
+    UInt64 tcp_keep_alive_interval_ms = 30000;
+
+    /// If it is set, it is used instead of the strategy that is made from `retry_strategy`,
+    /// e.g. by the clients of the credentials providers.
+    AWS::RetryStrategyPtr retry_strategy_override;
+
+    /// A request that is redirected is repeated at the new location with all of its headers, the `Authorization`
+    /// one included, and the new location can be a connection without TLS. A client whose credentials must not
+    /// get there turns the redirects off: a redirect is an error for it, and nothing is sent to its location.
+    bool follow_redirects = true;
+
     std::function<ProxyConfiguration()> per_request_configuration;
     String force_region;
     const RemoteHostFilter & remote_host_filter;
@@ -162,70 +172,25 @@ private:
         const HTTPRequestThrottler & request_throttler_,
         std::function<void(const ProxyConfiguration &)> error_report_);
 
-    /// Constructor of Aws::Client::ClientConfiguration must be called after AWS SDK initialization.
     friend ClientFactory;
 };
 
 
-class PocoHTTPResponse : public Aws::Http::Standard::StandardHttpResponse
-{
-public:
-    using SessionPtr = HTTPSessionPtr;
-
-    explicit PocoHTTPResponse(const std::shared_ptr<const Aws::Http::HttpRequest> request)
-        : Aws::Http::Standard::StandardHttpResponse(request)
-        , body_stream(request->GetResponseStreamFactory())
-    {
-    }
-
-    /// Takes the body of the response as a ReadBuffer, which reads from the socket of the
-    /// session. The buffer keeps the session alive, and is reachable through the `rdbuf` of the
-    /// stream, so that ClickHouse can read the body through the buffer while the AWS SDK, which
-    /// only accepts an `std::iostream`, can still parse it as a stream.
-    void SetResponseBody(std::unique_ptr<ReadBuffer> body, size_t body_size) /// NOLINT
-    {
-        body_stream = Aws::Utils::Stream::ResponseStream(
-            Aws::New<StdStreamFromReadBuffer>("http result streambuf", std::move(body), body_size));
-    }
-
-    void SetResponseBody(std::string & response_body) /// NOLINT
-    {
-        auto * stream = Aws::New<std::stringstream>("http result buf", response_body); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        stream->exceptions(std::ios::failbit);
-        body_stream = Aws::Utils::Stream::ResponseStream(std::move(stream));
-    }
-
-    [[nodiscard]] Aws::IOStream & GetResponseBody() const override
-    {
-        return body_stream.GetUnderlyingStream();
-    }
-
-    Aws::Utils::Stream::ResponseStream && SwapResponseStreamOwnership() override
-    {
-        return std::move(body_stream);
-    }
-
-private:
-    Aws::Utils::Stream::ResponseStream body_stream;
-};
-
-
-class PocoHTTPClient : public Aws::Http::HttpClient
+/// Sends the requests with the HTTP sessions of ClickHouse: with its connection pools, timeouts,
+/// proxy resolvers, throttlers, the filter of remote hosts, and the metrics.
+class PocoHTTPClient : public AWS::IHTTPClient
 {
 public:
     explicit PocoHTTPClient(const PocoHTTPClientConfiguration & client_configuration);
-    explicit PocoHTTPClient(const Aws::Client::ClientConfiguration & client_configuration);
     ~PocoHTTPClient() override = default;
 
-    std::shared_ptr<Aws::Http::HttpResponse> MakeRequest(
-        const std::shared_ptr<Aws::Http::HttpRequest> & request,
-        Aws::Utils::RateLimits::RateLimiterInterface * readLimiter,
-        Aws::Utils::RateLimits::RateLimiterInterface * writeLimiter) const override;
+    AWS::HTTPResponse makeRequest(AWS::HTTPRequest & request) const override;
 
-    void RetryRequestSleep(std::chrono::milliseconds sleep_time) override;
+    void sleepBeforeRetry(std::chrono::milliseconds duration) const override;
 
-    void DisableRequestProcessing() override;
-    void EnableRequestProcessing() override;
+    void disableRequestProcessing() override;
+    void enableRequestProcessing() override;
+    bool isRequestProcessingEnabled() const override { return !request_processing_disabled_flag.load(std::memory_order_relaxed); }
 
 private:
 
@@ -260,24 +225,16 @@ private:
 
     ConnectionTimeouts getTimeouts(const String & method, bool first_attempt, bool first_byte, bool server_side_copy) const;
 
-    void makeRequestInternalImpl(
-        Aws::Http::HttpRequest & request,
-        std::shared_ptr<PocoHTTPResponse> & response,
-        Aws::Utils::RateLimits::RateLimiterInterface * readLimiter,
-        Aws::Utils::RateLimits::RateLimiterInterface * writeLimiter) const;
+    void makeRequestInternalImpl(AWS::HTTPRequest & request, AWS::HTTPResponse & response) const;
 
     static S3LatencyType getFirstByteLatencyType(size_t sdk_attempt, size_t ch_attempt);
 
 protected:
-    virtual void makeRequestInternal(
-        Aws::Http::HttpRequest & request,
-        std::shared_ptr<PocoHTTPResponse> & response,
-        Aws::Utils::RateLimits::RateLimiterInterface * readLimiter,
-        Aws::Utils::RateLimits::RateLimiterInterface * writeLimiter) const;
+    virtual void makeRequestInternal(AWS::HTTPRequest & request, AWS::HTTPResponse & response) const;
 
-    static S3MetricKind getMetricKind(const Aws::Http::HttpRequest & request);
-    void addMetric(const Aws::Http::HttpRequest & request, S3MetricType type, ProfileEvents::Count amount = 1) const;
-    void observeLatency(const Aws::Http::HttpRequest & request, S3LatencyType type, HistogramMetrics::Value latency) const;
+    static S3MetricKind getMetricKind(const AWS::HTTPRequest & request);
+    void addMetric(const AWS::HTTPRequest & request, S3MetricType type, ProfileEvents::Count amount = 1) const;
+    void observeLatency(const AWS::HTTPRequest & request, S3LatencyType type, HistogramMetrics::Value latency) const;
 
     std::function<ProxyConfiguration()> per_request_configuration;
     std::function<void(const ProxyConfiguration &)> error_report;
@@ -296,8 +253,11 @@ protected:
 
     const NormalizedHTTPHeaderEntries extra_headers;
 
+    std::atomic<bool> request_processing_disabled_flag = false;
+    mutable std::mutex request_processing_mutex;
+    mutable std::condition_variable request_processing_disabled_condition;
 #if USE_SILK
-    silk::FiberEvent request_processing_disabled;
+    mutable silk::FiberEvent request_processing_disabled;
 #endif
 };
 
@@ -308,11 +268,7 @@ public:
 
     SecretString getBearerToken() const;
 private:
-    void makeRequestInternal(
-        Aws::Http::HttpRequest & request,
-        std::shared_ptr<PocoHTTPResponse> & response,
-        Aws::Utils::RateLimits::RateLimiterInterface * readLimiter,
-        Aws::Utils::RateLimits::RateLimiterInterface * writeLimiter) const override;
+    void makeRequestInternal(AWS::HTTPRequest & request, AWS::HTTPResponse & response) const override;
 
     struct BearerToken
     {
@@ -337,14 +293,5 @@ private:
 };
 
 }
-
-/// Without this, `{}` prints the underlying number, which is meaningless for `REQUEST_NOT_MADE`.
-template <> struct fmt::formatter<Aws::Http::HttpResponseCode> : fmt::formatter<std::string>
-{
-    auto format(Aws::Http::HttpResponseCode response_code, auto & ctx) const
-    {
-        return formatter<std::string>::format(DB::S3::httpResponseCodeToString(response_code), ctx);
-    }
-};
 
 #endif

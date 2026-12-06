@@ -1,0 +1,103 @@
+#pragma once
+
+#include "config.h"
+
+#if USE_AWS_S3
+
+#include <base/types.h>
+
+#include <map>
+#include <memory>
+#include <optional>
+#include <string_view>
+
+
+namespace DB
+{
+class ReadBuffer;
+class SeekableReadBuffer;
+}
+
+/** A client of the HTTP APIs of Amazon Web Services and of the services that speak the same protocols
+  * (S3-compatible object storages, Glue-compatible catalogs, and so on).
+  *
+  * It contains only what ClickHouse needs: the Signature Version 4, the sources of credentials,
+  * the conventions of error responses and retries. The requests are sent with the HTTP client of ClickHouse.
+  */
+namespace DB::AWS
+{
+
+enum class HTTPMethod : uint8_t
+{
+    Get,
+    Post,
+    Delete,
+    Put,
+    Head,
+    Patch,
+};
+
+std::string_view toString(HTTPMethod method);
+
+/// The names are in lower case.
+using HTTPHeaders = std::map<String, String, std::less<>>;
+
+/// Percent-encodes every byte except the unreserved characters of RFC 3986: letters, digits, `-`, `.`, `_` and `~`.
+/// This is the encoding that the Signature Version 4 prescribes.
+String encodeURIComponent(std::string_view value);
+
+/// Encodes every segment of a path with `encodeURIComponent`, and keeps the slashes.
+String encodePath(std::string_view path);
+
+/// The reverse of `encodeURIComponent`. A malformed escape sequence is left as is. The plus sign is not a space.
+String decodeURIComponent(std::string_view value);
+
+struct HTTPRequest
+{
+    HTTPMethod method = HTTPMethod::Get;
+
+    /// `http` or `https`.
+    String scheme = "https";
+    /// An IPv6 address is in square brackets.
+    String host;
+    /// Zero means the default port of the scheme.
+    UInt16 port = 0;
+    /// Percent-encoded already, begins with a slash. It is sent and signed as it is.
+    String path = "/";
+    /// Neither the names nor the values are encoded. A parameter without a value, such as the `uploads` of
+    /// `POST /key?uploads`, is sent without the equals sign. The parameters are sent in the order of their names.
+    std::map<String, std::optional<String>> query;
+
+    HTTPHeaders headers;
+
+    /// The body is read from its beginning every time the request is sent: a request that is retried is sent again.
+    std::shared_ptr<SeekableReadBuffer> body;
+    size_t body_size = 0;
+
+    /// Sets the scheme, the host, the port and the path from a URL such as `https://host:8443/prefix`.
+    void setEndpoint(const String & endpoint);
+
+    void setHeader(std::string_view name, String value);
+    bool hasHeader(std::string_view name) const;
+    /// An empty string if there is no such header.
+    const String & getHeader(std::string_view name) const;
+    void removeHeader(std::string_view name);
+
+    void setBody(String data);
+
+    /// Sets `content-length` to the size of the body. A `PUT` or a `POST` without a body gets a zero;
+    /// the other requests without a body get no such header.
+    void setContentLength();
+
+    /// The host, and the port if it is not the default one of the scheme. This is the value of the `Host` header.
+    String getAuthority() const;
+    /// The query string as it is sent, with the leading question mark; empty if there are no parameters.
+    String getQueryString() const;
+    /// The path and the query string.
+    String getTarget() const;
+    String getURL() const;
+};
+
+}
+
+#endif
