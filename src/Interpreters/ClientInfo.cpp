@@ -267,6 +267,9 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
             writeBinary(http_handler_name, out);
             writeBinary(http_request_url, out);
         }
+
+        if (with_trailing_fields && server_protocol_revision >= DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
+            writeBinary(http_host, out);
     }
 
     if (server_protocol_revision >= DBMS_MIN_REVISION_WITH_QUOTA_KEY_IN_CLIENT_INFO)
@@ -345,6 +348,10 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
         else
             writeBinary(static_cast<UInt8>(0), out);
     }
+
+    /// Sent for all interfaces: a connection of any of them can be secure.
+    if (with_trailing_fields && server_protocol_revision >= DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
+        writeBinary(tls_sni, out);
 }
 
 
@@ -431,6 +438,9 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
             readStringBinaryGrowing(http_handler_name, in);
             readStringBinaryGrowing(http_request_url, in);
         }
+
+        if (with_trailing_fields && client_protocol_revision >= DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
+            readStringBinaryGrowing(http_host, in);
     }
 
     if (client_protocol_revision >= DBMS_MIN_REVISION_WITH_QUOTA_KEY_IN_CLIENT_INFO)
@@ -500,6 +510,9 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
         else
             current_roles.reset();
     }
+
+    if (with_trailing_fields && client_protocol_revision >= DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
+        readStringBinaryGrowing(tls_sni, in);
 }
 
 
@@ -620,6 +633,7 @@ void ClientInfo::setFromHTTPRequest(const Poco::Net::HTTPRequest & request)
     else if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_HEAD)
         http_method = ClientInfo::HTTPMethod::HEAD;
 
+    http_host = request.get("Host", "");
     http_user_agent = request.get("User-Agent", "");
     http_referer = request.get("Referer", "");
     forwarded_for.clear();

@@ -41,6 +41,21 @@ namespace Poco {
 namespace Net {
 
 
+namespace
+{
+	/// Accepts the host name of the Server Name Indication (SNI) extension of a ClientHello.
+	///
+	/// OpenSSL keeps the requested name in the session only if a callback accepts it. A connection
+	/// that resumes a session of TLS 1.2 or older takes the name from that session, so without this
+	/// callback `SSL_get_servername` would return nothing for it, see
+	/// `SecureSocketImpl::getServerNameIndication`.
+	int acceptServerName(SSL * pSSL, int * /*alert*/, void * /*arg*/)
+	{
+		return SSL_get_servername(pSSL, TLSEXT_NAMETYPE_host_name) != nullptr ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_NOACK;
+	}
+}
+
+
 Context::Params::Params():
 	verificationMode(VERIFY_RELAXED),
 	verificationDepth(9),
@@ -736,6 +751,15 @@ void Context::createSSLContext()
 	Utility::clearErrorStack();
 	SSL_CTX_set_options(_pSSLContext, SSL_OP_ALL);
 	SSL_CTX_set_options(_pSSLContext, SSL_OP_IGNORE_UNEXPECTED_EOF);
+
+	if (isForServerUse())
+	{
+		/// The macro of OpenSSL passes the callback through a pointer to a function of another type.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-function-type-strict"
+		SSL_CTX_set_tlsext_servername_callback(_pSSLContext, &acceptServerName);
+#pragma clang diagnostic pop
+	}
 }
 
 
