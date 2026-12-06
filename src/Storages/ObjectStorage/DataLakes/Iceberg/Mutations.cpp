@@ -1229,7 +1229,10 @@ static bool writeMetadataFiles(
                     .spec = resolved_spec.spec,
                     .columns = resolved_spec.partition_columns,
                     .types = resolved_spec.partition_types},
-                persistent_table_components.schema_processor->getIcebergTableSchemaById(partition.schema_id));
+                /// An id that ClickHouse gave to a manifest schema without `schema-id` must not be written to a file.
+                IcebergSchemaProcessor::isSchemaIdWithoutExternalIdentity(partition.schema_id)
+                    ? nullptr
+                    : persistent_table_components.schema_processor->getIcebergTableSchemaById(partition.schema_id));
         }
         for (const auto & [partition_key, partition_files] : data_files.files_by_partition)
             write_manifest(
