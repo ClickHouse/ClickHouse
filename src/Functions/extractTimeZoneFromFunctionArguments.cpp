@@ -1,3 +1,4 @@
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -13,6 +14,7 @@
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
@@ -112,14 +114,22 @@ FunctionStability getStabilityOfTimeZoneFromFunctionArguments(
     if (arguments.size() == time_zone_arg_num + 1)
     {
         const auto & column = arguments[time_zone_arg_num].column;
-        const auto full_column = column ? column->convertToFullColumnIfLowCardinality() : nullptr;
-        const ColumnConst * time_zone_column = full_column ? checkAndGetColumnConstStringOrFixedString(full_column.get()) : nullptr;
 
         /// A time zone that is not a constant can be any time zone.
-        if (!time_zone_column)
+        if (!column || !isColumnConst(*column))
             return FunctionStability::DependsOnTimeZoneRules;
 
-        time_zone = time_zone_column->getValue<String>();
+        /// The constant can be `Nullable` or `LowCardinality`.
+        const Field value = assert_cast<const ColumnConst &>(*column).getField();
+
+        /// With a constant `NULL` time zone the result is `NULL` for every row: the functions propagate it.
+        if (value.isNull())
+            return FunctionStability::Stable;
+
+        if (value.getType() != Field::Types::String)
+            return FunctionStability::DependsOnTimeZoneRules;
+
+        time_zone = value.safeGet<String>();
     }
     else if (arguments.size() > datetime_arg_num)
     {
