@@ -423,6 +423,31 @@ La conversation conserve son contexte d&#39;une question à l&#39;autre au sein 
 
 Une conversation est liée à une seule connexion au serveur. Lorsque le client se reconnecte (après une erreur réseau, lorsque le serveur a fermé une connexion inactive ou pour utiliser un jeton d’accès renouvelé), il s&#39;agit d&#39;une nouvelle session, éventuellement sur un autre serveur derrière la même adresse, et ce que l&#39;assistant a appris lors de la précédente ne s&#39;y applique pas. Lorsqu&#39;une reconnexion est nécessaire, elle est effectuée avant que l&#39;assistant ne commence à répondre à une question. Une reconnexion survenant pendant qu&#39;il répond interrompt la réponse : aucune autre requête n&#39;est exécutée, le modèle n&#39;est plus appelé et aucune requête de l&#39;assistant n&#39;est envoyée sur la nouvelle connexion. La question suivante démarre une nouvelle conversation.
 
+### Corriger une requête qui a échoué {#ai-sql-generation-fix}
+
+Lorsqu&#39;une requête saisie dans le Prompt SQL échoue, qu&#39;il s&#39;agisse d&#39;une erreur de syntaxe, d&#39;une erreur côté serveur ou d&#39;une erreur côté client, le client ajoute après le message d&#39;erreur une ligne mentionnant l&#39;assistant :
+
+```text
+:) SELECT nmae FROM users
+
+Received exception from server (version 26.1.1):
+Code: 47. DB::Exception: Received from localhost:9000. DB::Exception: Unknown expression identifier `nmae` in scope SELECT nmae FROM users. Maybe you meant: ['name']. (UNKNOWN_IDENTIFIER)
+
+Type ? fix to have the AI agent fix the error.
+```
+
+Pour cela, tapez `? fix`. L&#39;assistant reçoit la requête en échec avec son erreur, ainsi que tout ce qu&#39;il a déjà vu de vos requêtes précédentes. Il identifie la cause, vous explique le problème et exécute la requête corrigée : automatiquement s&#39;il s&#39;agit d&#39;une requête en lecture seule sans risque, et après votre confirmation dans le cas contraire (voir [Ce que l&#39;assistant peut faire](#ai-sql-generation-usage)). Si la requête elle-même est correcte et que l&#39;erreur a une autre cause, comme un privilège manquant ou une limite, l&#39;assistant vous indique comment procéder.
+
+Si l&#39;assistant ne dispose encore d&#39;aucun fournisseur, la ligne mentionne d&#39;abord `? login` :
+
+```text
+Type ? login to set up the AI agent, and ? fix to have it fix the error.
+```
+
+Un fournisseur est considéré comme configuré lorsqu’il est défini dans le fichier de configuration du client, qu’il a été choisi avec `? login`, que son information d’authentification figure dans l’environnement ou qu’il est déjà utilisé par l’assistant dans cette session (voir [Fournisseurs](#ai-sql-generation-providers)). Les commandes à saisir s’affichent dans la couleur intense lorsque les erreurs sont envoyées vers un terminal, et entre accents graves dans le cas contraire ou lorsque l’option `highlight` est désactivée.
+
+`? fix` porte sur la dernière requête que vous avez saisie, si elle a échoué. Dans le cas contraire, ou si le client s’est reconnecté au serveur entre-temps, `fix` est transmis à l’assistant comme une question ordinaire.
+
 ### Ce que l’assistant peut faire {#ai-sql-generation-usage}
 
 Pour répondre à une question, l’assistant s’appuie sur un ensemble d’outils :

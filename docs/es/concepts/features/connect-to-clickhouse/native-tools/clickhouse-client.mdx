@@ -423,6 +423,31 @@ La conversación conserva su contexto entre preguntas dentro de la misma sesión
 
 Cada conversación está vinculada a una única conexión con el servidor. Cuando el Client vuelve a conectarse (tras un error de red, cuando el servidor ha cerrado una conexión inactiva o para usar un token de acceso renovado), se trata de una sesión nueva, posiblemente en otro servidor detrás de la misma dirección, y lo que el asistente aprendió sobre la anterior deja de ser válido. Si hay una reconexión pendiente, se realiza antes de que el asistente empiece a responder una pregunta. Si se produce una reconexión mientras está respondiendo, la respuesta se detiene: no se ejecutan más consultas, no se vuelve a llamar al modelo y no se envía ninguna consulta del asistente por la nueva conexión. La siguiente pregunta inicia una nueva conversación.
 
+### Corregir una consulta fallida {#ai-sql-generation-fix}
+
+Cuando una consulta que escribe en el Prompt de SQL falla, ya sea por un error de sintaxis, del servidor o del Client, el Client añade una línea sobre el asistente a continuación del mensaje de error:
+
+```text
+:) SELECT nmae FROM users
+
+Received exception from server (version 26.1.1):
+Code: 47. DB::Exception: Received from localhost:9000. DB::Exception: Unknown expression identifier `nmae` in scope SELECT nmae FROM users. Maybe you meant: ['name']. (UNKNOWN_IDENTIFIER)
+
+Type ? fix to have the AI agent fix the error.
+```
+
+Escriba `? fix` para hacerlo. El asistente recibe la consulta fallida junto con su error, además de todo lo que haya visto de sus consultas anteriores. Identifica la causa, le explica qué estaba mal y ejecuta la consulta corregida: automáticamente si se trata de una consulta segura de solo lectura y, en caso contrario, tras su confirmación (consulte [Qué puede hacer el asistente](#ai-sql-generation-usage)). Si la consulta en sí es correcta y el error se debe a otra causa, como la falta de un privilegio o un límite, el asistente le explica qué debe hacer en su lugar.
+
+Si el asistente aún no dispone de ningún provider, la línea indica primero `? login`:
+
+```text
+Type ? login to set up the AI agent, and ? fix to have it fix the error.
+```
+
+Un provider se considera configurado cuando está definido en el archivo de configuración del Client, se eligió con `? login`, tiene su credencial en el entorno o el asistente ya lo está usando en esta sesión (consulte [Proveedores](#ai-sql-generation-providers)). Los comandos que hay que escribir se muestran en el color intenso cuando los errores se envían a una terminal, y entre acentos graves en caso contrario o cuando la opción `highlight` está desactivada.
+
+`? fix` hace referencia a la última consulta que escribió, si ha fallado. Si no ha fallado, o si el Client se ha vuelto a conectar al servidor desde entonces, `fix` se envía al asistente como una pregunta normal.
+
 ### Qué puede hacer el asistente {#ai-sql-generation-usage}
 
 Para responder a una pregunta, el asistente utiliza un conjunto de herramientas:

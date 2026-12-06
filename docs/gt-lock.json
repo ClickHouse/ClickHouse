@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-06T01:29:53.327Z",
+          "updatedAt": "2026-12-06T01:32:46.025Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "es": {
-          "updatedAt": "2026-12-06T01:29:52.747Z",
+          "updatedAt": "2026-12-06T01:32:45.457Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "zh": {
-          "updatedAt": "2026-12-06T01:29:53.179Z",
+          "updatedAt": "2026-12-06T01:32:45.876Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-06T01:29:53.028Z",
+          "updatedAt": "2026-12-06T01:32:45.725Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ja": {
-          "updatedAt": "2026-12-06T01:29:52.852Z",
+          "updatedAt": "2026-12-06T01:32:45.561Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ru": {
-          "updatedAt": "2026-12-06T01:29:53.105Z",
+          "updatedAt": "2026-12-06T01:32:45.801Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ar": {
-          "updatedAt": "2026-12-06T01:29:53.254Z",
+          "updatedAt": "2026-12-06T01:32:45.951Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ko": {
-          "updatedAt": "2026-12-06T01:29:52.952Z",
+          "updatedAt": "2026-12-06T01:32:45.650Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         }
@@ -152924,47 +152924,47 @@
     },
     {
       "fileId": "ddf59dbb7fdb1bb08140deddfe035990e3467890e425818c29f186f608208f81",
-      "versionId": "9f9a91789eba0acb1704de9f57af90a29b6af229785c314a04c121158e89240f",
+      "versionId": "5eb5adb60a680e859ea83776648ee75c9c615a56acc765398c16936877091796",
       "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-06T01:32:48.126Z",
+          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "483a6dc85f6a7b228de208808265ca1f23e04137296381d6203dac72f97044c1"
+        },
         "ru": {
-          "updatedAt": "2026-12-05T20:41:14.235Z",
+          "updatedAt": "2026-12-06T01:32:48.127Z",
           "fileName": "ru/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "b62feb9334ef247632e76b11e2946a2b7d22b4db77221ccd5ada7ac28242e147"
-        },
-        "ar": {
-          "updatedAt": "2026-12-05T20:41:14.236Z",
-          "fileName": "ar/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "2be9cc5f2c1f11ce86479d12457583e94f54c17fa822c54840a1bf3c35f1d177"
-        },
-        "ja": {
-          "updatedAt": "2026-12-05T20:41:14.238Z",
-          "fileName": "ja/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "77be868e6a58089c1642bc18b81ff490e5804a34b83ea68ce0c2d885d2647553"
+          "postProcessHash": "721f1a055f873f5bff95e5141ca9b1232d0934669176fa8f690766f8955240bb"
         },
         "fr": {
-          "updatedAt": "2026-12-05T20:41:14.238Z",
+          "updatedAt": "2026-12-06T01:32:48.128Z",
           "fileName": "fr/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "99bf8f4c3696f8844668b9395c3be213d1e5b9c089c420ff2cd8f4a3b827f6c5"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-05T20:41:14.239Z",
-          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "224b949b7c481fac5809f3457cacdc3cffb0fb27fda46ed411a3c344101286f7"
+          "postProcessHash": "13d80322c0a97f269accc402a87353a97fe82c36e04e2110f0a2f4acff8378ef"
         },
         "zh": {
-          "updatedAt": "2026-12-05T20:41:14.239Z",
+          "updatedAt": "2026-12-06T01:32:48.128Z",
           "fileName": "zh/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "3501827289a8c979182f2439e83d7440e25d0b0ed73c7d12c23299c03ab70210"
+          "postProcessHash": "7d8eff146df900bb9a39592ae2cf4296b9301f821ab740984d01986d7f2f943a"
         },
         "ko": {
-          "updatedAt": "2026-12-05T20:41:14.240Z",
+          "updatedAt": "2026-12-06T01:32:48.129Z",
           "fileName": "ko/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "0dde8b4fbf429e2415de27e6d353936008e7b038178f082c6c1db156cbf808e8"
+          "postProcessHash": "1ea784144b2b5e0b6d5b61928450983475114f45918f99d198fc5a9aed79ae1b"
+        },
+        "ja": {
+          "updatedAt": "2026-12-06T01:32:48.129Z",
+          "fileName": "ja/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "3f39200500e14de547f43cb128f3bdc63cb45e28aa6e70de765b77bc62bc1ff9"
         },
         "es": {
-          "updatedAt": "2026-12-05T20:41:14.241Z",
+          "updatedAt": "2026-12-06T01:32:48.130Z",
           "fileName": "es/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "468e3506639035e57139ffccec9a94f8b062423345b7065da3c913fd1d004aae"
+          "postProcessHash": "17f9d8238efe861113a1fcf8cbe26b3780ceff50a94b8e08a188824fd0d9530c"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T01:32:48.131Z",
+          "fileName": "ar/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "41eed82a13859eb438821a02368c4562b09fbbcd459bb784b963bdb32241d5ef"
         }
       },
       "fileName": "concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx"

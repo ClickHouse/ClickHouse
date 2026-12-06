@@ -423,6 +423,31 @@ ClickHouse クライアントと `clickhouse-local` には組み込みのAIア�
 
 会話は、サーバーへの 1 つの接続に紐づきます。クライアントが再接続すると (ネットワークエラーの発生後、サーバーがアイドル状態の接続を閉じた場合、または更新されたアクセストークンを使用する場合) 、session は新しいものになり、同じアドレスの背後にある別のサーバーに接続している可能性もあります。そのため、アシスタントが以前の session について把握した内容は、新しい session には適用されません。必要な再接続は、アシスタントが質問への回答を開始する前に行われます。回答中に再接続が発生した場合は回答が中止され、以降のクエリは実行されず、モデルも再度呼び出されません。また、アシスタントのクエリが新規接続上で送信されることもありません。次の質問からは新しい会話が開始されます。
 
+### 失敗したクエリの修正 {#ai-sql-generation-fix}
+
+SQLプロンプトで入力したクエリが失敗すると、構文エラー、サーバーエラー、クライアントエラーのいずれの場合でも、クライアントはエラーメッセージの後にAssistantに関する1行を追加します。
+
+```text
+:) SELECT nmae FROM users
+
+Received exception from server (version 26.1.1):
+Code: 47. DB::Exception: Received from localhost:9000. DB::Exception: Unknown expression identifier `nmae` in scope SELECT nmae FROM users. Maybe you meant: ['name']. (UNKNOWN_IDENTIFIER)
+
+Type ? fix to have the AI agent fix the error.
+```
+
+`? fix` と入力すると修正を依頼できます。Assistantには、失敗したクエリとそのエラーに加え、これまでに把握しているあなたのクエリの情報が渡されます。Assistantは原因を特定し、何が問題だったかを説明したうえで、修正したクエリを実行します。安全な読み取り専用のクエリであれば自動で実行し、それ以外の場合は確認を得てから実行します ([Assistantでできること](#ai-sql-generation-usage)を参照) 。クエリ自体は正しく、権限の不足や制限など別の原因でエラーが発生している場合は、代わりにどう対処すべきかをAssistantが説明します。
+
+Assistantが使用できるプロバイダーがまだない場合は、その行に最初に `? login` が表示されます。
+
+```text
+Type ? login to set up the AI agent, and ? fix to have it fix the error.
+```
+
+プロバイダーは、クライアント設定ファイルで設定されている場合、`? login` で選択された場合、認証情報が環境変数に設定されている場合、またはこの session で Assistant がすでに使用している場合に、セットアップ済みとみなされます ([プロバイダー](#ai-sql-generation-providers)を参照) 。入力すべきコマンドは、エラーの出力先が端末の場合は強調色で表示され、それ以外の場合や `highlight` オプションが無効な場合はバッククォートで囲んで表示されます。
+
+`? fix` は、最後に入力したクエリが失敗した場合に、そのクエリを対象とします。クエリが失敗していない場合、またはその後クライアントがサーバーに再接続した場合は、`fix` は通常の質問として Assistant に渡されます。
+
 ### アシスタントでできること {#ai-sql-generation-usage}
 
 質問に回答するために、アシスタントは次のツールを使用します。

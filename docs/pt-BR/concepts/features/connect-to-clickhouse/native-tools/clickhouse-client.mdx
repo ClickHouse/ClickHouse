@@ -423,6 +423,31 @@ A conversa mantém o contexto entre as perguntas na mesma sessão, para que voc�
 
 Uma conversa pertence a uma única conexão com o servidor. Quando o cliente se reconecta (após um erro de rede, quando o servidor encerra uma conexão idle ou para usar um token de acesso renovado), trata-se de uma nova sessão, possivelmente em outro servidor por trás do mesmo endereço, e o que o assistente aprendeu na sessão anterior não se aplica a ela. Uma reconexão pendente é feita antes de o assistente começar a responder a uma pergunta. Uma reconexão durante a resposta a interrompe: nenhuma outra consulta é executada, o modelo não é chamado novamente e nenhuma consulta do assistente é enviada na nova conexão. A próxima pergunta inicia uma nova conversa.
 
+### Corrigindo uma consulta com falha {#ai-sql-generation-fix}
+
+Quando uma consulta digitada no prompt SQL falha, seja por um erro de sintaxe, do servidor ou do cliente, o cliente adiciona uma linha sobre o assistente após a mensagem de erro:
+
+```text
+:) SELECT nmae FROM users
+
+Received exception from server (version 26.1.1):
+Code: 47. DB::Exception: Received from localhost:9000. DB::Exception: Unknown expression identifier `nmae` in scope SELECT nmae FROM users. Maybe you meant: ['name']. (UNKNOWN_IDENTIFIER)
+
+Type ? fix to have the AI agent fix the error.
+```
+
+Digite `? fix` para fazer isso. O assistente recebe a consulta que falhou, junto com o erro, e tudo o que já viu das suas consultas anteriores. Ele identifica a causa, explica o que estava errado e executa a consulta corrigida: automaticamente, quando se trata de uma consulta read-only segura, e após a sua confirmação nos demais casos (consulte [O que o assistente pode fazer](#ai-sql-generation-usage)). Quando a consulta em si está correta e o erro tem outra causa, como a falta de um privilégio ou um limite atingido, o assistente explica o que fazer nesse caso.
+
+Se o assistente ainda não tiver um provedor para usar, a linha indica primeiro `? login`:
+
+```text
+Type ? login to set up the AI agent, and ? fix to have it fix the error.
+```
+
+Um provedor é considerado configurado quando está definido no arquivo de configuração do cliente, foi escolhido com `? login`, tem sua credencial no ambiente ou já está em uso pelo assistente nesta sessão (consulte [Provedores](#ai-sql-generation-providers)). Os comandos a serem digitados são exibidos na cor intensa quando os erros são enviados a um terminal; caso contrário, ou quando a opção `highlight` está desativada, eles aparecem entre backticks.
+
+`? fix` se refere à última consulta que você digitou, caso ela tenha falhado. Se ela não tiver falhado, ou se o cliente tiver se reconectado ao servidor desde então, `fix` é repassado ao assistente como uma pergunta comum.
+
 ### O que o assistente pode fazer {#ai-sql-generation-usage}
 
 Para responder a uma pergunta, o assistente usa um conjunto de ferramentas:

@@ -423,6 +423,31 @@ ClickHouse 客户端和 `clickhouse-local` 内置了 AI 助手，可直接在交
 
 一个对话只对应与服务器之间的一个连接。当客户端重新连接时 (例如发生网络错误后、服务器关闭了空闲连接后，或需要使用续期后的访问令牌时) ，会话即为新会话，且可能位于同一地址后的另一台服务器上，助手从之前会话中获得的信息不再适用。如需重新连接，会在助手开始回答问题之前完成。如果在助手回答过程中发生重新连接，回答将被中止：不再运行任何查询，也不会再次调用模型，助手的查询也不会通过新连接发送。下一个问题将开启新的对话。
 
+### 修复失败的查询 {#ai-sql-generation-fix}
+
+当你在 SQL 提示词下输入的查询执行失败时，无论是语法错误、服务器错误还是客户端错误，客户端都会在错误信息之后追加一行关于 AI 助手的提示：
+
+```text
+:) SELECT nmae FROM users
+
+Received exception from server (version 26.1.1):
+Code: 47. DB::Exception: Received from localhost:9000. DB::Exception: Unknown expression identifier `nmae` in scope SELECT nmae FROM users. Maybe you meant: ['name']. (UNKNOWN_IDENTIFIER)
+
+Type ? fix to have the AI agent fix the error.
+```
+
+输入 `? fix` 即可。助手会收到失败的查询及其错误信息，以及它此前看到过的你的所有查询。它会找出原因，告诉你问题出在哪里，并运行修正后的查询：如果是安全的只读查询，会直接运行；否则会在你确认后再运行 (参见[助手能做什么](#ai-sql-generation-usage)) 。如果查询本身没有问题，而错误由其他原因导致，例如缺少特权或触及某项限制，助手会告诉你应当如何处理。
+
+如果助手尚无可用的提供商，该行会首先提示 `? login`：
+
+```text
+Type ? login to set up the AI agent, and ? fix to have it fix the error.
+```
+
+满足以下任一条件时，提供商即视为已完成设置：已在客户端配置文件中设置、已通过 `? login` 选定、其凭证存在于环境变量中，或在本会话中已被助手使用 (参见[提供商](#ai-sql-generation-providers)) 。当错误输出到终端时，需要输入的命令会以醒目颜色显示；否则，或在 `highlight` 选项关闭时，这些命令会用反引号括起来显示。
+
+`? fix` 针对的是您最后输入且执行失败的查询。如果该查询并未失败，或客户端此后已重新连接到服务器，则 `fix` 会作为普通问题传递给助手。
+
 ### 助手能做什么 {#ai-sql-generation-usage}
 
 为了回答问题，助手会使用一组工具：

@@ -423,6 +423,31 @@ ClickHouse Client와 `clickhouse-local`에는 내장 AI 어시스턴트가 포�
 
 하나의 대화는 서버와의 연결 하나에 속합니다. 클라이언트가 다시 연결하면(네트워크 오류가 발생한 후, 서버가 유휴 상태의 연결을 닫은 경우, 또는 갱신된 액세스 토큰을 사용하기 위해) 새로운 세션이 시작되며, 이 세션은 같은 주소 뒤에 있는 다른 서버에 연결된 것일 수도 있습니다. 따라서 어시스턴트가 이전 세션에 대해 파악한 내용은 새 세션에 적용되지 않습니다. 재연결이 필요한 경우에는 어시스턴트가 질문에 답하기 시작하기 전에 재연결이 이루어집니다. 답변 도중 재연결이 발생하면 답변이 중단됩니다. 즉, 더 이상 쿼리가 실행되지 않고 모델도 다시 호출되지 않으며, 어시스턴트의 쿼리는 새 연결로 전송되지 않습니다. 다음 질문부터는 새 대화가 시작됩니다.
 
+### 실패한 쿼리 수정하기 {#ai-sql-generation-fix}
+
+SQL 프롬프트에 입력한 쿼리가 구문 오류, 서버 오류 또는 클라이언트 오류로 실패하면 클라이언트는 오류 메시지 뒤에 어시스턴트에 관한 안내를 한 줄 덧붙입니다.
+
+```text
+:) SELECT nmae FROM users
+
+Received exception from server (version 26.1.1):
+Code: 47. DB::Exception: Received from localhost:9000. DB::Exception: Unknown expression identifier `nmae` in scope SELECT nmae FROM users. Maybe you meant: ['name']. (UNKNOWN_IDENTIFIER)
+
+Type ? fix to have the AI agent fix the error.
+```
+
+`? fix`를 입력하면 됩니다. Assistant에는 실패한 쿼리와 해당 오류, 그리고 Assistant가 이전에 확인한 사용자의 쿼리가 전달됩니다. Assistant는 원인을 찾아 무엇이 잘못되었는지 설명하고 수정된 쿼리를 실행합니다. 안전한 읽기 전용 쿼리는 바로 실행하고, 그 밖의 쿼리는 사용자의 확인을 받은 후 실행합니다([Assistant가 수행할 수 있는 작업](#ai-sql-generation-usage) 참조). 쿼리 자체에는 문제가 없고 권한(privilege) 부족이나 제한 등 다른 원인으로 오류가 발생했다면, Assistant는 쿼리를 실행하는 대신 필요한 조치를 안내합니다.
+
+Assistant가 사용할 provider가 아직 없으면, 해당 줄에 `? login`이 먼저 표시됩니다:
+
+```text
+Type ? login to set up the AI agent, and ? fix to have it fix the error.
+```
+
+provider는 클라이언트 설정 파일에 지정되어 있거나, `? login`으로 선택되었거나, 인증 정보가 환경 변수에 있거나, 현재 세션에서 Assistant가 이미 사용 중이면 설정된 것으로 간주됩니다([서비스 제공업체](#ai-sql-generation-providers) 참조). 입력할 명령어는 오류가 터미널로 출력되면 강조 색상으로 표시되고, 그 밖의 경우나 `highlight` 옵션이 꺼져 있으면 백틱으로 감싸서 표시됩니다.
+
+`? fix`는 마지막으로 입력한 쿼리가 실패한 경우 그 쿼리를 대상으로 합니다. 쿼리가 실패하지 않았거나 그 이후 클라이언트가 서버에 다시 연결된 경우에는 `fix`가 일반 질문으로 Assistant에 전달됩니다.
+
 ### Assistant가 할 수 있는 작업 {#ai-sql-generation-usage}
 
 Assistant는 질문에 답하기 위해 다음 도구를 사용합니다.
