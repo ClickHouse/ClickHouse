@@ -75,7 +75,10 @@ public:
             throw;
         }
 
-        bytes += bytes_in_buffer;
+        /// `nextImpl` may have subtracted the size of a retained suffix from `bytes` in advance (see
+        /// `WriteBufferFromFileDescriptor::nextImpl`), which can wrap around temporarily; this addition
+        /// undoes that.
+        bytes = addBytesWrapping(bytes, bytes_in_buffer);
         pos = working_buffer.begin() + nextimpl_working_buffer_offset;
         nextimpl_working_buffer_offset = 0;
     }
@@ -178,6 +181,12 @@ private:
       * Throw an exception if something is wrong.
       */
     virtual void nextImpl();
+
+    /// `bytes` may hold a temporarily wrapped-around value while `next` runs (see the comment there).
+    ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW static size_t addBytesWrapping(size_t x, size_t y)
+    {
+        return x + y;
+    }
 
     bool isStackUnwinding() const
     {
