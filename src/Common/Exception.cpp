@@ -20,6 +20,7 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
+#include <Common/maskURIPassword.h>
 
 #include <algorithm>
 #include <atomic>
@@ -137,16 +138,20 @@ Exception::MessageMasked::MessageMasked(const std::string & msg_, std::string fo
     : msg(msg_)
     , format_string(std::move(format_string_))
 {
+    /// The configured rules first: they may match text that the built-in masking would change.
     if (auto masker = SensitiveDataMasker::getInstance())
         masker->wipeSensitiveData(msg);
+    maskSecretsInText(msg);
 }
 
 Exception::MessageMasked::MessageMasked(std::string && msg_, std::string format_string_)
     : msg(std::move(msg_))
     , format_string(std::move(format_string_))
 {
+    /// The configured rules first: they may match text that the built-in masking would change.
     if (auto masker = SensitiveDataMasker::getInstance())
         masker->wipeSensitiveData(msg);
+    maskSecretsInText(msg);
 }
 
 const Exception::ThreadFramePointersBase Exception::dummy_frame_pointers = {};
@@ -179,6 +184,15 @@ void Exception::recordToSystemErrors()
         error_index = ErrorCodes::increment(code(), remote, message(), std::string(message_format_string), getStackFramePointers());
 }
 
+/// A message that did not come through `MessageMasked`, masked the same way.
+static String maskedForeignMessage(String message)
+{
+    if (auto masker = SensitiveDataMasker::getInstance())
+        masker->wipeSensitiveData(message);
+    maskSecretsInText(message);
+    return message;
+}
+
 Exception::Exception(const PreformattedMessage & msg, int code)
     : Exception(msg.text, code, std::string(msg.format_string))
 {
@@ -205,7 +219,7 @@ Exception::Exception(FormatArgsTag, int code, std::string_view message_format_st
 }
 
 Exception::Exception(CreateFromPocoTag, const Poco::Exception & exc)
-    : Poco::Exception(exc.displayText(), ErrorCodes::POCO_EXCEPTION)
+    : Poco::Exception(maskedForeignMessage(exc.displayText()), ErrorCodes::POCO_EXCEPTION)
 {
     if (terminate_on_any_exception)
         std::_Exit(terminate_status_code);
@@ -223,7 +237,7 @@ static int getCodeForSTDException(const std::exception & exc)
 }
 
 Exception::Exception(CreateFromSTDTag, const std::exception & exc)
-    : Poco::Exception(demangle(typeid(exc).name()) + ": " + String(exc.what()), getCodeForSTDException(exc))
+    : Poco::Exception(maskedForeignMessage(demangle(typeid(exc).name()) + ": " + String(exc.what())), getCodeForSTDException(exc))
 {
     if (terminate_on_any_exception)
         std::_Exit(terminate_status_code);
@@ -598,7 +612,8 @@ PreformattedMessage getCurrentExceptionMessageAndPattern(
         catch (...) {} // NOLINT(bugprone-empty-catch) Ok: best-effort exception formatting, must not throw
     }
 
-    return PreformattedMessage{stream.str(), message_format_string, message_format_string_args};
+    /// The message of a `DB::Exception` is already masked, the others are not.
+    return PreformattedMessage{maskedForeignMessage(stream.str()), message_format_string, message_format_string_args};
 }
 
 
