@@ -892,16 +892,17 @@ std::pair<std::string_view, std::string_view> splitSubcolumnName(std::string_vie
 
 }
 
-bool DataTypeDynamic::mayHaveSubcolumn(std::string_view subcolumn_name, bool or_under)
+DataTypeDynamic::ParsedSubcolumnName DataTypeDynamic::parseSubcolumnName(std::string_view subcolumn_name)
 {
-    if (DataTypeFactory::instance().tryGet(String(splitSubcolumnName(subcolumn_name).first)))
-        return true;
-    if (!or_under)
-        return false;
+    auto [type_subcolumn_name, subcolumn_nested_name] = splitSubcolumnName(subcolumn_name);
+    ParsedSubcolumnName result;
+    result.type = DataTypeFactory::instance().tryGet(String(type_subcolumn_name));
+    result.nested_name = String(subcolumn_nested_name);
     /// The first component of a name under `subcolumn_name` is the same, unless `subcolumn_name` ends inside back quotes,
     /// where the first component of a deeper name continues past it.
     String deeper_name = String(subcolumn_name) + ".";
-    return splitSubcolumnName(deeper_name).first.size() > subcolumn_name.size();
+    result.first_component_may_continue = splitSubcolumnName(deeper_name).first.size() > subcolumn_name.size();
+    return result;
 }
 
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const

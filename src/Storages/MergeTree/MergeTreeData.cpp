@@ -6980,11 +6980,13 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             /// by the prefix type itself or by one of its subcolumns `s` for the names starting with `s.` (the keys of
             /// a `Map` element `m` of a `Tuple` are `m.key_...`), see `IDataType::getSubcolumnInfo`. A `Map`, also as
             /// the element of an `Array` or `Nullable`, resolves only the keys, all named `key_...`, `Dynamic` resolves
-            /// only the names starting with a type name (`d.UInt64`), while `JSON` may resolve any name. If `or_under` is
-            /// set, the names under `name` are considered as well.
-            auto may_resolve_dynamically = [](const DataTypePtr & type, const String & name, bool or_under)
+            /// only the names starting with a type name followed by a subcolumn of that type (`d.UInt64`, `d.Int64.null`,
+            /// `d.Tuple(x UInt64).x`), while `JSON` may resolve any name. If `or_under` is set, the names under `name` are
+            /// considered as well.
+            std::function<bool(const DataTypePtr &, const String &, bool)> may_resolve_dynamically;
+            may_resolve_dynamically = [&may_resolve_dynamically](const DataTypePtr & type, const String & name, bool or_under)
             {
-                auto is_source_of = [or_under](const DataTypePtr & source, std::string_view rest)
+                auto is_source_of = [&may_resolve_dynamically, or_under](const DataTypePtr & source, std::string_view rest)
                 {
                     if (!source || !source->hasDynamicSubcolumnsData())
                         return false;
@@ -7002,7 +7004,25 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     if (typeid_cast<const DataTypeMap *>(unwrapped))
                         return rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX);
                     if (typeid_cast<const DataTypeDynamic *>(unwrapped))
-                        return DataTypeDynamic::mayHaveSubcolumn(rest, or_under);
+                    {
+                        if (unwrapped->tryGetSubcolumnType(rest))
+                            return true;
+                        if (!or_under)
+                            return false;
+                        auto parsed = DataTypeDynamic::parseSubcolumnName(rest);
+                        if (!parsed.type)
+                            return parsed.first_component_may_continue;
+                        if (parsed.nested_name.empty())
+                            return true;
+                        /// A name `T.nested.x` under `T.nested` is the subcolumn `nested.x` of the type `T`.
+                        const auto & variant_type = parsed.type;
+                        if (variant_type->tryGetSubcolumnType(parsed.nested_name))
+                            return true;
+                        String nested_prefix = parsed.nested_name + ".";
+                        if (std::ranges::any_of(variant_type->getSubcolumnNames(), [&](const String & subcolumn_name) { return subcolumn_name.starts_with(nested_prefix); }))
+                            return true;
+                        return may_resolve_dynamically(variant_type, parsed.nested_name, /*or_under=*/ true);
+                    }
                     /// A nested type without dynamic subcolumn data of its own (a `Tuple` with a `Map` element) resolves
                     /// dynamic names only through its subcolumns, which are enumerated separately.
                     return unwrapped->hasDynamicSubcolumnsData();

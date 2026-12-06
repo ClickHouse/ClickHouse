@@ -44,10 +44,18 @@ public:
     bool hasDynamicStructure() const override { return true; }
     std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const override;
 
-    /// Whether `subcolumn_name` may name a subcolumn of a `Dynamic` column: its first component must be a valid type
-    /// name, as required by `getDynamicSubcolumnInfo`. If `or_under` is set, the names under `subcolumn_name` (those
-    /// starting with `subcolumn_name.`) are considered as well.
-    static bool mayHaveSubcolumn(std::string_view subcolumn_name, bool or_under);
+    struct ParsedSubcolumnName
+    {
+        /// The type named by the first component of the name, or nullptr if it is not a valid type name.
+        DataTypePtr type;
+        /// The name of the subcolumn of `type` that the rest of the name refers to (`null` is the null map).
+        String nested_name;
+        /// Whether the name ends inside back quotes, so the first component of a name under it continues past it.
+        bool first_component_may_continue = false;
+    };
+
+    /// Splits `subcolumn_name` in the same way as `getDynamicSubcolumnInfo` does.
+    static ParsedSubcolumnName parseSubcolumnName(std::string_view subcolumn_name);
 
     size_t getMaxDynamicTypes() const { return max_dynamic_types; }
 
