@@ -141,7 +141,7 @@ private:
             return Pipe(std::make_unique<NullSource>(std::make_shared<const Block>(header)));
         }
 
-        auto modified_context = Context::createCopy(file_log.filelog_context);
+        auto modified_context = configureContext(getContext());
 
         auto max_streams_number = std::min<UInt64>((*file_log.filelog_settings)[FileLogSetting::max_threads], file_log.file_infos.file_names.size());
 
