@@ -1356,10 +1356,10 @@ size_t Aggregator::adaptiveMergeBucketsPerClaim(
     /// Few threads merge more records each, into a table that grows with the claim. A claim converts to one chunk.
     size_t claim_records
         = std::min<size_t>(params.max_block_size, merge_threads > 4 ? adaptive_merge_unit_records : adaptive_merge_unit_records / 2);
-    /// The states of a result point into the arena of their claim, which their reader visits in table order. A record
-    /// counts as a group there, with the states of a row and the staged bytes of a record.
+    /// The states of a claim lie in its arena in merge order, and its conversion, and every reader of a result of states,
+    /// visit them in table order. A record counts as a group there, with the states of a row and the staged bytes of a record.
     constexpr size_t claim_state_bytes = 512 << 10;
-    if (std::ranges::any_of(aggregate_functions, &IAggregateFunction::isState))
+    if (!aggregate_functions.empty())
     {
         const size_t record_bytes
             = total_size_of_aggregate_states + (session.staged_records ? session.staged_bytes / session.staged_records : 0);

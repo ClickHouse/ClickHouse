@@ -5,6 +5,7 @@
     <query>SELECT number FROM numbers(300000) GROUP BY number FORMAT Null</query>
     <query>SELECT number AS k, count(), sum(number), max(number) FROM numbers(200000) GROUP BY k FORMAT Null</query>
     <query>SELECT number AS k, sumState(number) FROM numbers(200000) GROUP BY k FORMAT Null</query>
+    <query>SELECT number AS k, groupArray(repeat('q', 200)) FROM numbers(500000) GROUP BY k FORMAT Null</query>
     <query>SELECT number % 500000 AS k, count() FROM numbers_mt(2000000) GROUP BY k FORMAT Null</query>
     <query>SELECT number % 300000 AS k, uniqExact(number) FROM numbers_mt(3000000) GROUP BY k FORMAT Null</query>
     <query>SELECT number FROM numbers_mt(600000) GROUP BY number SETTINGS max_threads = 4 FORMAT Null</query>

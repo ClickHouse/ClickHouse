@@ -13,6 +13,9 @@ states	16
 wide states	200000	7756637173322740215
 wide states	200000	7756637173322740215
 wide states	128
+wide aggregates	200000	7756637173322740215
+wide aggregates	200000	7756637173322740215
+wide aggregates	128
 uniq states	200000	12216520637240329590
 uniq states	200000	12216520637240329590
 uniq states	64
@@ -41,6 +44,7 @@ states	1
 string keys	1
 uniq states	1
 unique keys	1
+wide aggregates	1
 wide keys	1
 wide repeated keys	1
 wide states	1
