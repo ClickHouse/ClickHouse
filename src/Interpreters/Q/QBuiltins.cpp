@@ -209,6 +209,19 @@ std::optional<Strings> constantSymbols(const QValue & value)
 }
 
 /// An atomic function of one argument.
+/// Whether an atom is a null of q. The null of a symbol is an empty string, and the other nulls are `NULL`.
+ASTPtr isQNull(ASTPtr atom, bool symbol)
+{
+    if (symbol)
+        return fn("empty", fn("ifNull", std::move(atom), lit(Field(String()))));
+    return fn("isNull", std::move(atom));
+}
+
+bool isSymbol(const QValue & value)
+{
+    return value.qtype == QType::Symbol;
+}
+
 QValue unary(Call & call, const String & function, std::optional<QType> qtype = std::nullopt, bool keep_qtype = false, bool string_result = false)
 {
     call.expectArgs(1);
@@ -1039,7 +1052,14 @@ QSelectBuilder buildJoin(Call & call, QJoinKind kind, const QTable & left, const
         {
             ASTPtr replace = cloneForQuery(matched);
             if (fill)
-                replace = fn("and", replace, fn("isNotNull", qualified(right_alias, column.name)));
+            {
+                /// A null of the right table does not replace the value: an empty string is the null of a symbol.
+                auto right_column = right.columns.tryGetByName(column.name);
+                bool is_string = false;
+                bool symbol = right_column && arrayDepth(right_column->type, is_string) == 0 && is_string
+                    && !(right.qtypes.contains(column.name) && right.qtypes.at(column.name) == QType::Char);
+                replace = fn("and", replace, fn("not", isQNull(qualified(right_alias, column.name), symbol)));
+            }
             builder.select.push_back(withAlias(fn("if", replace, qualified(right_alias, column.name), qualified(left_alias, column.name)), column.name));
         }
         else
@@ -1385,9 +1405,17 @@ QValue takeValue(Call & call)
     ASTPtr length = fn("length", value.ast);
     ASTPtr zero = lit(Field(static_cast<UInt64>(0)));
     ASTPtr start = from_the_end(fn("moduloOrZero", fn("minus", length, fn("moduloOrZero", size, length)), length), zero);
-    result.ast = fn("arrayMap",
-        makeLambda({index}, fn("arrayElement", value.ast, fn("plus", fn("modulo", fn("plus", ident(index), start), length), one()))),
+    ASTPtr taken = fn("arrayMap",
+        makeLambda({index}, fn("arrayElement", value.ast, fn("plus", fn("moduloOrZero", fn("plus", ident(index), start), length), one()))),
         fn("range", size));
+    /// The items taken from an empty list are nulls: `3#0#1` is `0N 0N 0N`. The null of a symbol is an empty string, and
+    /// a list cannot be `NULL`, so the items of those (and of a list of strings) are the default values: an empty string
+    /// and an empty list.
+    bool null_is_default = value.qtype == QType::Symbol || value.is_string || value.depth > 1;
+    String null_index = call.compiler.newLambdaParameter();
+    ASTPtr nulls = fn("arrayMap",
+        makeLambda({null_index}, fn(null_is_default ? "arrayElement" : "arrayElementOrNull", value.ast, one())), fn("range", size));
+    result.ast = fn("if", fn("empty", value.ast), nulls, taken);
     result.aggregated |= count.aggregated;
     return result;
 }
@@ -1530,23 +1558,39 @@ QValue movingWindow(Call & call, const String & function)
     if (!n || *n <= 0)
         call.fail(ErrorCodes::BAD_ARGUMENTS, "the window size must be a positive integer literal");
     UInt64 size = static_cast<UInt64>(*n);
+    /// A null is less than any other item in q, so a moving minimum is a null when there is a null in its window. A moving
+    /// maximum skips the nulls, like `max` does: `2 mmax 1 0N 0N` is `1 1 0N`, as `mmax` is `{(x-1)|':/y}` in q.
+    bool null_is_minimum = function == "min";
+    auto null_if_any = [](ASTPtr nulls, ASTPtr value) { return fn("if", fn("greater", nulls, lit(Field(static_cast<UInt64>(0)))), lit(Field()), value); };
     return uniform(call,
         [&](ASTPtr column)
         {
-            return call.compiler.makeWindowFunction(function, {column}, call.scope, size - 1, 0);
+            ASTPtr result = call.compiler.makeWindowFunction(function, {column}, call.scope, size - 1, 0);
+            if (null_is_minimum)
+                result = null_if_any(call.compiler.makeWindowFunction("sum", {fn("isNull", column)}, call.scope, size - 1, 0), result);
+            return result;
         },
         [&](ASTPtr list)
         {
             /// The moving sum takes a null for zero, like the running one.
             if (function == "sum")
                 list = nullsAsZeros(call.compiler, std::move(list));
-            return reduceInRanges(call.compiler, function, list,
-                [&](ASTPtr index)
-                {
-                    /// The window ends at the item: `(start, index - start + 1)`. The length must be unsigned.
-                    ASTPtr start = fn("greatest", one(), fn("minus", index, lit(Field(size - 1))));
-                    return fn("tuple", start, fn("toUInt64", fn("plus", fn("minus", index, start), one())));
-                });
+            auto windows = [&](ASTPtr index)
+            {
+                /// The window ends at the item: `(start, index - start + 1)`. The length must be unsigned.
+                ASTPtr start = fn("greatest", one(), fn("minus", index, lit(Field(size - 1))));
+                return fn("tuple", start, fn("toUInt64", fn("plus", fn("minus", index, start), one())));
+            };
+            ASTPtr result = reduceInRanges(call.compiler, function, list, windows);
+            if (null_is_minimum)
+            {
+                String item = call.compiler.newLambdaParameter();
+                ASTPtr nulls = reduceInRanges(call.compiler, "sum", fn("arrayMap", makeLambda({item}, fn("isNull", ident(item))), list), windows);
+                String minimum = call.compiler.newLambdaParameter();
+                String count = call.compiler.newLambdaParameter();
+                result = fn("arrayMap", makeLambda({minimum, count}, null_if_any(ident(count), ident(minimum))), result, nulls);
+            }
+            return result;
         });
 }
 
@@ -1927,6 +1971,8 @@ const std::unordered_map<String, Handler> & handlers()
         {
             if (c.args.size() == 1)
                 return handlers().at("null")(c);
+            if (isSymbol(c.arg(1)))
+                return binary(c, [](ASTPtr fill, ASTPtr x) { return fn("if", isQNull(x, true), fill, x); });
             return binary(c, [](ASTPtr fill, ASTPtr x) { return fn("ifNull", x, fill); });
         };
         h[","] = [](Call & c)
@@ -2051,7 +2097,16 @@ const std::unordered_map<String, Handler> & handlers()
             result.qtype = QType::Float;
             return result;
         };
-        h["null"] = [](Call & c) { return unary(c, "isNull", QType::Boolean); };
+        h["null"] = [](Call & c)
+        {
+            c.expectArgs(1);
+            bool symbol = isSymbol(c.arg(0));
+            QValue result = c.compiler.atomic(c.name, {c.scalarArg(0)}, [&](const ASTs & asts) { return isQNull(asts[0], symbol); }, c.scope);
+            result.qtype = QType::Boolean;
+            result.qtype_is_exact = true;
+            result.is_string = false;
+            return result;
+        };
         h["upper"] = [](Call & c) { return unary(c, "upper", std::nullopt, true, true); };
         h["lower"] = [](Call & c) { return unary(c, "lower", std::nullopt, true, true); };
         h["trim"] = [](Call & c) { return unary(c, "trimBoth", std::nullopt, true, true); };
@@ -2590,11 +2645,20 @@ const std::unordered_map<String, Handler> & handlers()
         h["fills"] = [](Call & c)
         {
             c.expectArgs(1);
-            return uniform(c, [&](ASTPtr column) { return c.compiler.makeWindowFunction("anyLast", {column}, c.scope, std::nullopt, 0); },
+            bool symbol = isSymbol(c.arg(0));
+            return uniform(c,
+                [&](ASTPtr column)
+                {
+                    if (!symbol)
+                        return c.compiler.makeWindowFunction("anyLast", {column}, c.scope, std::nullopt, 0);
+                    /// `anyLast` skips the `NULL`s, and the null of a symbol is an empty string.
+                    ASTPtr last = c.compiler.makeWindowFunction("anyLast", {fn("nullIf", column, lit(Field(String())))}, c.scope, std::nullopt, 0);
+                    return fn("ifNull", last, lit(Field(String())));
+                },
                 [&](ASTPtr list)
                 {
                     String item = c.compiler.newLambdaParameter();
-                    return fn("arrayFill", makeLambda({item}, fn("isNotNull", ident(item))), list);
+                    return fn("arrayFill", makeLambda({item}, fn("not", isQNull(ident(item), symbol))), list);
                 });
         };
         h["mavg"] = [](Call & c) { return movingWindow(c, "avg"); };

@@ -2330,6 +2330,8 @@ QValue QCompiler::compileSelect(const QSQLTemplate & sql, const QTable & source,
     Names inner_names;
 
     bool aggregate_mode = true;
+    /// The values do not depend on the rows of the source, which is not read then.
+    bool independent = false;
     if (!grouped)
         for (const auto & value : values)
             aggregate_mode &= value.kind == QValueKind::Scalar;
@@ -2383,14 +2385,16 @@ QValue QCompiler::compileSelect(const QSQLTemplate & sql, const QTable & source,
             aggregate_mode = false;
             outer.array_join.clear();
         }
-        else if (!any_aggregate && any_list)
+        else if (!any_aggregate)
         {
             /// A list without aggregates, like `select y:10 20 from t`: the list is the column of the result, and the
-            /// atoms are repeated for each of its items. The values do not depend on the rows, so one row is enough.
-            main.limit = makeLiteral(Field(static_cast<UInt64>(1)));
+            /// atoms are repeated for each of its items. The atoms of `exec 1 from t` are its result. The values do not
+            /// depend on the rows, so the source is not read: the result is the same for an empty one.
+            independent = true;
         }
         if (single_atom)
-            *single_atom = aggregate_mode && values.size() == 1 && values.front().depth == 0 && values.front().aggregated;
+            *single_atom = aggregate_mode && values.size() == 1 && values.front().depth == 0
+                && (values.front().aggregated || independent);
     }
     else
     {
@@ -2407,7 +2411,8 @@ QValue QCompiler::compileSelect(const QSQLTemplate & sql, const QTable & source,
         }
     }
 
-    main.from = buildSource(filtered, scope, pre);
+    if (!independent)
+        main.from = buildSource(filtered, scope, pre);
     if (scope.uses_row_number && !grouped && !aggregate_mode)
         main.order_by.emplace_back(makeIdentifier("__qrow"), false);
     outer.from = makeSubqueryTableExpression(main.build());
