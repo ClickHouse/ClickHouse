@@ -7086,6 +7086,37 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 return result;
             };
 
+            /// The key types of the `Map` types in a type and its subcolumns, also as the nested type of an `Array` or
+            /// `Nullable`, with the names of the subcolumns.
+            auto get_map_key_types = [](const DataTypePtr & type)
+            {
+                std::vector<String> result;
+                auto add = [&](const String & subcolumn_name, const DataTypePtr & subcolumn_type)
+                {
+                    const IDataType * unwrapped = subcolumn_type.get();
+                    while (true)
+                    {
+                        if (const auto * array = typeid_cast<const DataTypeArray *>(unwrapped))
+                            unwrapped = array->getNestedType().get();
+                        else if (const auto * nullable = typeid_cast<const DataTypeNullable *>(unwrapped))
+                            unwrapped = nullable->getNestedType().get();
+                        else
+                            break;
+                    }
+                    if (const auto * map = typeid_cast<const DataTypeMap *>(unwrapped))
+                        result.push_back(subcolumn_name + " " + map->getKeyType()->getName());
+                };
+                add("", type);
+                auto callback = [&](const ISerialization::SubstreamPath &, const String & subcolumn_name, const ISerialization::SubstreamData & data)
+                {
+                    if (data.type)
+                        add(subcolumn_name, data.type);
+                };
+                IDataType::forEachSubcolumn(callback, ISerialization::SubstreamData(type->getDefaultSerialization()).withType(type));
+                std::ranges::sort(result);
+                return result;
+            };
+
             const auto & new_columns = new_metadata.getColumns();
             for (const auto & column : new_columns.getAllPhysical())
             {
@@ -7111,8 +7142,13 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                             /// next to a `Tuple(x ...)` column `a`) are resolved through one column or the other depending
                             /// on the subcolumns of both. Changing them (`Tuple(x UInt64)` to `Tuple(x Dynamic)` for `a`,
                             /// or `String` to `Tuple(y Dynamic)` for `a.x`) would move these names from one column to the
-                            /// other, so they must stay the same.
+                            /// other, so they must stay the same. The keys of a `Map` cannot be listed, and which names
+                            /// are keys depends on the key type: `a.key_1.key_foo` is the key `1.key_foo` of a
+                            /// `Map(String, ...)` column `a`, but no key of a `Map(Float64, ...)` one, so it would be read
+                            /// from a column `a.key_1` after such a change. So the key types must stay the same as well.
                             if (old_shadowing_subcolumns == shadowing_subcolumns
+                                && (!may_resolve_dynamically(other_column->type, subcolumn)
+                                    || get_map_key_types(old_other_column->type) == get_map_key_types(other_column->type))
                                 && (!resolves_deeper_names(other_column->type, subcolumn)
                                     || get_own_subcolumns(old_column->type) == get_own_subcolumns(column.type)))
                                 continue;
