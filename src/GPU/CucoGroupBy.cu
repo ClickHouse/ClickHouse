@@ -11,6 +11,7 @@
 
 #include <cudf/detail/utilities/device_atomics.cuh>
 #include <cudf/detail/utilities/device_operators.cuh>
+#include <cudf/detail/utilities/grid_1d.cuh>
 
 #include <cooperative_groups.h>
 #include <cooperative_groups/reduce.h>
@@ -289,7 +290,7 @@ __global__ void addRowsKernel(
     unsigned long long * num_kept_aside)
 {
     const uint32_t states_per_slot = 1 + batch.aggregates.size();
-    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < rows; i += size_t(gridDim.x) * blockDim.x)
+    for (size_t i = cudf::detail::grid_1d::global_thread_id(); i < rows; i += cudf::detail::grid_1d::grid_stride())
     {
         const size_t row = indices ? indices[i] : i;
         if (batch.kept && !((batch.kept[row / 32] >> (row % 32)) & 1))
@@ -322,7 +323,7 @@ __global__ void rehashKernel(
     const unsigned long long * old_states,
     uint32_t states_per_slot)
 {
-    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i <= old_capacity; i += size_t(gridDim.x) * blockDim.x)
+    for (size_t i = cudf::detail::grid_1d::global_thread_id(); i <= old_capacity; i += cudf::detail::grid_1d::grid_stride())
     {
         size_t slot = capacity;
         if (i < old_capacity)
@@ -341,7 +342,7 @@ __global__ void gatherKernel(
     const Key * slots, size_t capacity, const unsigned long long * states, uint32_t states_per_slot, Output output,
     unsigned long long * num_gathered)
 {
-    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i <= capacity; i += size_t(gridDim.x) * blockDim.x)
+    for (size_t i = cudf::detail::grid_1d::global_thread_id(); i <= capacity; i += cudf::detail::grid_1d::grid_stride())
     {
         const Key key = i < capacity ? slots[i] : empty_slot;
         const unsigned long long * slot_states = states + i * states_per_slot;
