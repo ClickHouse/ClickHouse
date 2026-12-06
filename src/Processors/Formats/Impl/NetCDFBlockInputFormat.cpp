@@ -11,10 +11,10 @@
 #include <Formats/castColumnToRequestedType.h>
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
-#include <IO/ReadBufferFromString.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/SeekableReadBuffer.h>
 #include <IO/WithFileSize.h>
-#include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferFromVector.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -64,11 +64,19 @@ constexpr UInt64 default_max_chunk_bytes = 16 * 1024 * 1024;
 /// data, and a file descriptor has to be a regular file for that: a pipe reports zero. Format
 /// detection wraps the source in `PeekableReadBuffer`, which does not change the data, so the size
 /// of the wrapped source is the size of the data.
-std::optional<UInt64> tryGetSizeOfData(ReadBuffer & in)
+/// The source under the wrappers of `PeekableReadBuffer`, which format detection and schema
+/// inference put over the source and which do not change the data.
+ReadBuffer & unwrapPeekableReadBuffers(ReadBuffer & in)
 {
     ReadBuffer * source = &in;
     while (auto * peekable = dynamic_cast<PeekableReadBuffer *>(source))
         source = &peekable->getSubBuffer();
+    return *source;
+}
+
+std::optional<UInt64> tryGetSizeOfData(ReadBuffer & in)
+{
+    ReadBuffer * source = &unwrapPeekableReadBuffers(in);
 
     auto * seekable = dynamic_cast<SeekableReadBuffer *>(source);
     auto * descriptor = dynamic_cast<ReadBufferFromFileDescriptor *>(source);
@@ -628,13 +636,17 @@ void NetCDFBlockInputFormat::initialize()
     if (!in)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The input buffer of the NetCDF format is not set");
     ReadBuffer & input = *in;
-    auto * seekable = dynamic_cast<SeekableReadBuffer *>(&input);
-    if (seekable && format_settings.seekable_read && isBufferWithFileSize(input) && seekable->checkIfActuallySeekable())
+    /// The data is read by absolute offsets, so a `PeekableReadBuffer` left over a seekable source
+    /// by schema inference (as `StorageFile` does for a file descriptor) is bypassed: the source
+    /// under it still gives random access, and nothing is read through the wrapper afterwards.
+    ReadBuffer & source = unwrapPeekableReadBuffers(input);
+    auto * seekable = dynamic_cast<SeekableReadBuffer *>(&source);
+    if (seekable && format_settings.seekable_read && isBufferWithFileSize(source) && seekable->checkIfActuallySeekable())
     {
         seekable_in = seekable;
-        file_size = getFileSizeFromReadBuffer(input);
+        file_size = getFileSizeFromReadBuffer(source);
         seekable_in->seek(0, SEEK_SET);
-        netcdf_header = readNetCDFHeader(input);
+        netcdf_header = readNetCDFHeader(source);
     }
     else if (need_only_count)
     {
@@ -666,8 +678,10 @@ void NetCDFBlockInputFormat::initialize()
         /// The data of the variables is scattered over the file and is not read in the order in
         /// which it is stored, so an input that cannot be seeked has to be kept in memory.
         /// The copy stops when the query is cancelled, and a partially copied file is not parsed.
+        /// The buffer is tracked by the memory tracker, so a file that does not fit in the memory
+        /// limit fails here instead of being copied anyway.
         {
-            WriteBufferFromString content_out(content);
+            WriteBufferFromVector<PODArray<char>> content_out(content);
             while (!input.eof())
             {
                 if (isCancelled())
@@ -675,6 +689,7 @@ void NetCDFBlockInputFormat::initialize()
                 content_out.write(input.position(), input.available());
                 input.position() = input.buffer().end();
             }
+            content_out.finalize();
         }
 
         if (isCancelled())
@@ -685,7 +700,7 @@ void NetCDFBlockInputFormat::initialize()
         }
 
         file_size = content.size();
-        ReadBufferFromString content_in(content);
+        ReadBufferFromMemory content_in(content.data(), content.size());
         netcdf_header = readNetCDFHeader(content_in);
     }
 

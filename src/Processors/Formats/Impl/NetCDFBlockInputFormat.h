@@ -6,6 +6,7 @@
 #include <Formats/NetCDF.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
+#include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
@@ -156,7 +157,7 @@ private:
     VectorWithMemoryTracking<ColumnState> states;
 
     /// The whole file, when the input is not seekable and has to be read into memory.
-    String content;
+    PODArray<char> content;
     SeekableReadBuffer * seekable_in = nullptr;
     UInt64 file_size = 0;
 
