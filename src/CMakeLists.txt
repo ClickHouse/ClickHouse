@@ -821,7 +821,7 @@ if (TARGET ch_contrib::simdcomp)
 endif()
 
 target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::zstd)
-target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::xz)
+target_link_libraries(clickhouse_common_io PUBLIC clickhouse_lzma)
 
 if (TARGET ch_contrib::pocketfft)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::pocketfft)
@@ -981,10 +981,6 @@ endif()
 if (TARGET ch_contrib::libarchive)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::libarchive)
 endif()
-
-if (TARGET ch_contrib::minizip)
-    target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::minizip)
-endif ()
 
 if (TARGET ch_contrib::simdjson)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::simdjson)

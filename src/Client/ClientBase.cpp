@@ -1612,6 +1612,8 @@ void ClientBase::adjustSettings(ContextMutablePtr context)
 void ClientBase::initClientContext(ContextMutablePtr context)
 {
     client_context = context;
+    /// The client side parses only the data of its own user, e.g. of an inline `INSERT ... VALUES`.
+    client_context->allowExpressionsInInputData();
 
     client_context->setClientName(std::string(DEFAULT_CLIENT_NAME));
     client_context->setQuotaClientKey(getClientConfiguration().getString("quota_key", ""));
@@ -3899,7 +3901,11 @@ void ClientBase::processParsedSingleQuery(
     }
 
 #if USE_CLIENT_AI
-    if (is_interactive && ai_query_context)
+    /// A query that has failed without an exception of the client - with an exception of the
+    /// server - keeps its entry open for its error, which the caller records right after this
+    /// (see `recordErrorForAIContext`). Closed here, the entry would say that the query returned
+    /// no rows, and the error would make another entry of the same query after it.
+    if (is_interactive && ai_query_context && !have_error)
         ai_query_context->finishQuery(progress_indication.elapsedSeconds(), cancelled);
 #endif
 }
@@ -4939,7 +4945,7 @@ void ClientBase::initAIAgent()
             ai_saved_provider = std::move(saved_provider);
             ai_inferred_from_env = ai_result.inferred_from_env;
             ai_provider_name = ai_result.provider;
-            ai_unused_environment_key = ai_result.unused_environment_key;
+            ai_unused_environment_keys = ai_result.unused_environment_keys;
             ai_environment_variable = ai_result.environment_variable;
             ai_base_url = ai_result.base_url;
 
@@ -4989,7 +4995,7 @@ bool ClientBase::processAIChat(const String & text_)
     {
         const String command = trim(text.substr(1), [](char c) { return isWhitespaceASCII(c); });
         if (command == "clear" || command == "reset" || command == "login" || command == "logout"
-            || command == "model" || command.starts_with("model "))
+            || command == "model" || command.starts_with("model ") || command == "fix")
             text = command;
     }
 
@@ -5152,10 +5158,10 @@ bool ClientBase::processAIChat(const String & text_)
         }
 
         static constexpr auto other_ways
-            = "The other ways are the `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` environment variable,\n"
-              "the `ai` section of the client configuration, and default credentials for the `aiGenerate` function\n"
-              "on the server (the `ai_function_text_default_credentials` setting; AI functions must not be disabled\n"
-              "there with the `allow_ai_functions` setting).";
+            = "The other ways are an environment variable with a credential (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,\n"
+              "`ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY` or `GEMINI_API_KEY`), the `ai` section of the client configuration,\n"
+              "and default credentials for the `aiGenerate` function on the server (the `ai_function_text_default_credentials`\n"
+              "setting; AI functions must not be disabled there with the `allow_ai_functions` setting).";
 
         /// Nothing is configured anywhere. Instead of leaving the user with a list of things to
         /// configure, offer to set a provider up right here - once in a session, so that a user
@@ -5198,6 +5204,8 @@ bool ClientBase::processAIChat(const String & text_)
                          "the schema and the documentation, runs read-only queries on its own (with a 30 second\n"
                          "and 10 GiB limit) and asks for confirmation before anything else. The conversation\n"
                          "keeps its context between questions; type `? clear` to start over.\n"
+                         "\n"
+                         "After a query has failed, type `? fix` to have the agent fix it.\n"
                          "\n";
 
         /// The two claims above hold differently in a read-only session, where the agent cannot
@@ -5247,7 +5255,17 @@ bool ClientBase::processAIChat(const String & text_)
 
     try
     {
-        ai_agent->chat(text);
+        /// `? fix` is about the last query the user ran, when it has failed: the question is put
+        /// to the model in full, and the agent shows it that query and its error together with
+        /// the question, whatever of them the conversation has seen before. The query is looked up
+        /// here and not earlier, because a reconnect that was due has just forgotten the queries
+        /// of the previous session. Without such a query, `fix` is a word like any other, said to
+        /// the model as it is: it can be a reply to what the agent has proposed.
+        const UInt64 failed_query_seqno = text == "fix" && ai_query_context ? ai_query_context->failedLastUserQuerySeqno() : 0;
+        if (failed_query_seqno)
+            ai_agent->chat(AIPrompts::FIX_LAST_QUERY_QUESTION, failed_query_seqno);
+        else
+            ai_agent->chat(text);
 
         /// The provider does not serve the model to this credential: a default that the account
         /// has no access to, a model that was retired, a name with a typo. Nothing will work until
@@ -5273,6 +5291,68 @@ bool ClientBase::processAIChat(const String & text_)
 
     output_stream << std::endl;
     return true;
+}
+
+bool ClientBase::aiProviderIsSetUp()
+{
+    /// The agent of the session has what it uses, wherever it comes from. One that is about to be
+    /// created anew, after a reconnect, is looked for again below: the `aiGenerate` function it
+    /// may have used belongs to the server of the previous session.
+    if (ai_agent && !ai_agent_reset_pending)
+        return true;
+
+    /// The embedded client uses no client-side provider - see `initAIAgent`.
+    if (isEmbeeddedClient())
+        return false;
+
+    if (getClientConfiguration().has("ai.provider") || ai_session_provider)
+        return true;
+
+    std::error_code ec;
+    if (const auto saved_provider_path = AISavedProvider::getPath();
+        !saved_provider_path.empty() && std::filesystem::exists(saved_provider_path, ec))
+        return true;
+
+    return AIClientFactory::hasCredentialInEnvironment();
+}
+
+void ClientBase::suggestAIFix(UInt64 context_seqno_before_input)
+{
+    if (!is_interactive || !ai_query_context)
+        return;
+
+    /// The hint promises that `? fix` fixes the error above it, and `? fix` is about the query the
+    /// context of the agent holds as the last one of the user, when it has failed. So the hint is
+    /// shown when that query is of this input, and only then. It is not when the input has not
+    /// failed, and also when the client has connected again after the failure: the queries of
+    /// the previous session are forgotten then, the one that failed among them.
+    if (ai_query_context->failedLastUserQuerySeqno() <= context_seqno_before_input)
+        return;
+
+    const bool provider_is_set_up = aiProviderIsSetUp();
+
+    /// The embedded client has no provider to choose: the agent works there only through the
+    /// `aiGenerate` function of the server, and whether it can is not known before it does (see
+    /// `aiProviderIsSetUp`). Until then nothing is suggested, rather than a command that may
+    /// well answer that the agent is not available.
+    if (isEmbeeddedClient() && !provider_is_set_up)
+        return;
+
+    /// The commands to type stand out in the intense color. Where the terminal is not asked for
+    /// colors, they are quoted like in the other messages about the agent.
+    const bool use_colors = stderr_is_a_tty && ConfigHelper::getBool(getClientConfiguration(), "highlight", true);
+    const auto example = [&](std::string_view command)
+    {
+        return use_colors ? fmt::format("\033[1m{}\033[0m", command) : fmt::format("`{}`", command);
+    };
+
+    /// The error message above ends with an empty line, and so does the hint, like everything
+    /// that is printed before the prompt.
+    if (provider_is_set_up)
+        error_stream << "Type " << example("? fix") << " to have the AI agent fix the error.";
+    else
+        error_stream << "Type " << example("? login") << " to set up the AI agent, and " << example("? fix") << " to have it fix the error.";
+    error_stream << std::endl << std::endl;
 }
 
 String ClientBase::executeInternalQueryForAI(const String & query, const NameToNameMap & params)
@@ -5849,6 +5929,10 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
         if (connection && connection_needs_resynchronization)
             resynchronizeConnectionAfterError();
     }
+
+    /// The query is over, however it has ended: an entry that an exception of the client has left
+    /// open is not for the outcome of the next query of the agent.
+    ai_query_context->closeEntry();
 
     String summary = ai_query_context->format(seqno_before, /*skip_ai_initiated=*/ false);
     if (summary.empty())
@@ -6474,9 +6558,16 @@ void ClientBase::recordErrorForAIContext(std::string_view query_or_input, const 
     if (!is_interactive || !ai_query_context)
         return;
 
+    /// The message of an exception of the server carries the stack trace of the server when it has
+    /// sent one. It is recorded as it is shown to the user: without the stack trace, unless the
+    /// client was asked for it. Otherwise the stack trace would take the place of the message in
+    /// what is kept of an error.
     String message;
     if (server_exception)
-        message = errorMessageForAIContext(getExceptionMessage(*server_exception, false), server_exception->code(), parsed_query);
+        message = errorMessageForAIContext(
+            getExceptionMessage(*server_exception, print_stack_trace, /*check_embedded_stacktrace=*/ true),
+            server_exception->code(),
+            parsed_query);
     else if (client_exception)
         message = errorMessageForAIContext(getExceptionMessage(*client_exception, false), client_exception->code(), parsed_query);
     else
@@ -6486,6 +6577,9 @@ void ClientBase::recordErrorForAIContext(std::string_view query_or_input, const 
     /// standalone; it must keep the AI-initiated flag, so a failed query of the agent is not
     /// replayed into the conversation as if the user had typed it.
     ai_query_context->recordError(queryTextForAIContext(query_or_input, parsed_query), message, /*from_ai=*/ ai_running_query);
+
+    /// The query is over, and its entry is complete.
+    ai_query_context->closeEntry();
 }
 
 void ClientBase::sanitizeErrorOfUnconfirmedAIQuery()
@@ -7301,10 +7395,14 @@ bool ClientBase::checkAIProviderAcknowledgment()
         }
 
         String unused_key_note;
-        if (!ai_unused_environment_key.empty())
+        if (ai_unused_environment_keys.size() == 1)
             unused_key_note = fmt::format(
                 "\n({} is also set but is not used; to use it, set `ai.provider` in the client configuration.)",
-                ai_unused_environment_key);
+                ai_unused_environment_keys.front());
+        else if (!ai_unused_environment_keys.empty())
+            unused_key_note = fmt::format(
+                "\n({} are also set but are not used; to use one of them, set `ai.provider` in the client configuration.)",
+                fmt::join(ai_unused_environment_keys, " and "));
 
         /// A base URL of the environment or of the configuration sends the credential, and
         /// everything the agent sees, somewhere else than to the provider: say where.
@@ -7480,9 +7578,12 @@ bool ClientBase::chooseAIModel(const String & name_part, const String & reason)
 
     /// The API of OpenAI does not say in which order it lists the models, and it lists everything
     /// the account can use, the models for images and speech included. The newest generation
-    /// first is what puts the ones to choose from at the top. Another provider or service is
+    /// first is what puts the ones to choose from at the top. The same goes for the Gemini API of
+    /// Google, which does not say the order of its list either. Another provider or service is
     /// taken at its word: its order may mean something.
-    if (ai_provider_origin != AIProviderOrigin::Server && ai_provider_name == "openai" && AIClientFactory::isOpenAIItself(ai_base_url))
+    if (ai_provider_origin != AIProviderOrigin::Server
+        && ((ai_provider_name == "openai" && AIClientFactory::isOpenAIItself(ai_base_url))
+            || (ai_provider_name == "google" && ai_base_url.empty())))
         AIProviderSetup::sortModelsByVersion(models);
 
     if (!name_part.empty())
@@ -8246,6 +8347,15 @@ void ClientBase::runInteractive()
             break;
 
 #if USE_CLIENT_AI
+        /// Whatever the input does, nothing of it is left open in the context of the AI agent when
+        /// the next one is read: a query that has ended with an exception of the client leaves
+        /// its entry open, and the error of the next input would be taken for an error of that
+        /// query - and dropped, because it has one.
+        SCOPE_EXIT({
+            if (ai_query_context)
+                ai_query_context->closeEntry();
+        });
+
         /// In AI-chat mode (entered with a leading `?`) the whole line is a question for the
         /// agent, not SQL - route it directly, bypassing the SQL conveniences below.
         if (lr->inAIMode())
@@ -8355,6 +8465,12 @@ void ClientBase::runInteractive()
                 connection_needs_resynchronization = false;
         }
 
+#if USE_CLIENT_AI
+        /// What the context of the AI agent holds before this input, to tell afterwards whether a
+        /// query of this input has failed (see `suggestAIFix`).
+        const UInt64 ai_context_seqno_before_input = ai_query_context ? ai_query_context->latestSeqno() : 0;
+#endif
+
         try
         {
             if (!processQueryText(input))
@@ -8408,6 +8524,15 @@ void ClientBase::runInteractive()
             /// session state.
             resynchronizeConnectionAfterError();
         }
+
+#if USE_CLIENT_AI
+        /// A query of this input has failed: tell how to have the AI agent fix it. This is said
+        /// after the connection was looked at above, because a reconnect makes the agent forget
+        /// the query. An inline question to the agent (`? ...`) is not a query to fix, whatever
+        /// has failed in it.
+        if (!trim(input, [](char c) { return isWhitespaceASCII(c); }).starts_with("?"))
+            suggestAIFix(ai_context_seqno_before_input);
+#endif
     }
     while (true);
 
