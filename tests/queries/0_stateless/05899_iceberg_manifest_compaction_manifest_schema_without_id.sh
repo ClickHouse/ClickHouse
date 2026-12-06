@@ -71,3 +71,34 @@ $CLICKHOUSE_LOCAL --session_timezone UTC --allow_insert_into_iceberg 1 --query "
 " < /dev/null
 echo "manifests: $(count_manifests)"
 $CLICKHOUSE_LOCAL --session_timezone UTC --query "SELECT 'reopened', count(), sum(id), arraySort(groupUniqArray(user_name)) FROM icebergLocal('$T')" < /dev/null
+
+# A DELETE of a row of the kept manifest writes its delete manifest with the `schema-id` of the current schema.
+$CLICKHOUSE_LOCAL --session_timezone UTC --allow_insert_into_iceberg 1 --query "
+    CREATE TABLE t ENGINE = IcebergLocal('$T');
+    ALTER TABLE t DELETE WHERE id = 1 SETTINGS mutations_sync = 1;
+    SELECT 'deleted', count(), sum(id) FROM t;
+" < /dev/null
+python3 -c "
+import glob, sys
+def read_long(f):
+    shift = result = 0
+    while True:
+        byte = f.read(1)[0]
+        result |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            return (result >> 1) ^ -(result & 1)
+for path in glob.glob(sys.argv[1] + '/metadata/*.avro'):
+    with open(path, 'rb') as f:
+        assert f.read(4) == b'Obj\x01'
+        header = {}
+        while (count := read_long(f)) != 0:
+            if count < 0:
+                count = -count
+                read_long(f)
+            for _ in range(count):
+                key = f.read(read_long(f)).decode()
+                header[key] = f.read(read_long(f)).decode()
+    if header.get('content') == 'deletes':
+        print('delete manifest schema-id', header['schema-id'])
+" "$T"
