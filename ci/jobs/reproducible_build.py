@@ -7,9 +7,9 @@
 Both builds are release builds (`arm_release` on ARM, `amd_release` on x86) with the options of the official build of CI,
 including PGO and BOLT, and without a compiler cache, so that every object is compiled. The second build differs from the
 first in what must not change the binary:
-- the Linux distribution: Debian instead of Ubuntu, with the toolchain of the builder image (the compiler, CMake, the
-  assemblers, Rust and the profiles, see ci/jobs/scripts/reproducible_build/Dockerfile), so that the C library, the shell,
-  Ninja, Perl, Python and Git are other versions;
+- the Linux distribution: Debian instead of Ubuntu, with the toolchain of the builder image (the compiler, CMake, Rust
+  and the profiles, see ci/jobs/scripts/reproducible_build/Dockerfile), so that the C library, the shell, Ninja, Perl,
+  Python, Git and GCC are other versions;
 - the path of the checkout and the depth of the build directory in it;
 - the date and the time (shifted by `libfaketime`), the time zone, the locale, the host name, the user and the umask;
 - no network.
@@ -62,7 +62,19 @@ VARIED_ENVIRONMENT = {
     "LD_PRELOAD": "/usr/local/lib/libfaketimeMT.so.1",
     "FAKETIME": "+1500d",
     "FAKETIME_DONT_FAKE_MONOTONIC": "1",
+    # Without the shared memory of `libfaketime`, which a relative shift does not need, and without the lookups of the
+    # functions listed in the image (`FAKETIME_IGNORE_SYMBOLS`, see `build_varied`): otherwise `rustc` hangs at startup,
+    # see ci/jobs/scripts/reproducible_build/Dockerfile.
+    "FAKETIME_DISABLE_SHM": "1",
+    # Only the clock is shifted, not the times of files. `libfaketime` shifts the times of files in some functions
+    # (`stat`, `statx`) and not in others (`stat64`, `fstatat`), so Cargo would see other times of files than Ninja,
+    # Python and Perl. And it does not shift back the times that a program sets on a file, so a time that is read from
+    # one file and set on another would be shifted twice: the outputs of the build scripts of the Rust libraries and
+    # the headers that CMake copies would look 1500 days newer than the files built from them, and every next run of
+    # Cargo or Ninja would build these files again.
+    "NO_FAKE_STAT": "1",
 }
+FAKETIME_IGNORE_SYMBOLS_FILE = "/usr/local/lib/libfaketime-ignore-symbols"
 VARIED_UMASK = "0002"
 
 
@@ -71,13 +83,22 @@ def build_type():
 
 
 def cmake_options(source_dir):
-    """The cmake options of the official release build of CI, without the compiler cache and the ThinLTO cache."""
+    """The cmake options of the official release build of CI, without the compiler cache, the ThinLTO cache and the
+    heavy build check.
+
+    The heavy build check (`ENABLE_CHECK_HEAVY_BUILDS`) runs the compiler launcher under `prlimit`. In the build of CI
+    the launcher is the client of sccache, and the compiler is started by the server of sccache, outside of the limits.
+    Without the compiler cache the limits are on the compiler itself, and `src/Interpreters/Aggregator.cpp` of the release
+    build (ThinLTO with debug info) does not fit in them.
+    """
     command = BUILD_TYPE_TO_CMAKE[build_type()]
     command += flavor_cmake_options(command, official=True, is_private=False)
     options = []
     for option in shlex.split(command)[1:]:
         if option.startswith("-DCOMPILER_CACHE="):
             option = "-DCOMPILER_CACHE=disabled"
+        elif option.startswith("-DENABLE_CHECK_HEAVY_BUILDS="):
+            option = "-DENABLE_CHECK_HEAVY_BUILDS=0"
         options.append(option.replace(f"{repo_path_normalized}/", f"{source_dir}/"))
     options.append("-DENABLE_THINLTO_CACHE=0")
     return options
@@ -145,6 +166,7 @@ def build_varied(checkout_dir):
     environment = {**VARIED_ENVIRONMENT, **profile_environment()}
     script = (
         f"umask {VARIED_UMASK}"
+        f" && export FAKETIME_IGNORE_SYMBOLS=$(cat {FAKETIME_IGNORE_SYMBOLS_FILE})"
         f" && bash {VARIED_SOURCE_DIR}/{SCRIPTS_DIR}/build.sh {VARIED_SOURCE_DIR} {VARIED_BUILD_DIR} {VARIED_OUTPUT_DIR} "
         + " ".join(shlex.quote(option) for option in cmake_options(VARIED_SOURCE_DIR))
         # The build runs as root: give the files back to the user of the runner, who removes them.
@@ -189,14 +211,24 @@ def compare_listings(name, reference, varied, report):
 
 
 def compare():
+    """Returns the results for the binaries, the files for the report of the job, and the summary of the differences.
+
+    The results and the files are for the job itself, not for a row inside it: the report of the workflow shows only the
+    failed rows that have no rows inside, and the files of the job.
+    """
     compare_dir = f"{WORK_DIR}/compare"
     shutil.rmtree(compare_dir, ignore_errors=True)
     os.makedirs(compare_dir)
-    for variant, path in ARCHIVES.items():
+    for path in ARCHIVES.values():
         if not Shell.check(f"tar -C {compare_dir} -xf {path}", verbose=True):
-            return Result(name="Extract the fingerprints", status=Result.Status.ERROR, info=f"Cannot extract {path}")
+            error = Result(name="Extract the fingerprints", status=Result.Status.ERROR, info=f"Cannot extract {path}")
+            return [error], [], ""
     reference_dir, varied_dir = f"{compare_dir}/reference", f"{compare_dir}/varied"
-    environments = [f"{reference_dir}/environment.txt", f"{varied_dir}/environment.txt"]
+    # The files of a report are uploaded by their names, and the files of the two builds have the same names.
+    files = []
+    for variant in ARCHIVES:
+        files.append(f"{compare_dir}/environment_{variant}.txt")
+        shutil.copyfile(f"{compare_dir}/{variant}/environment.txt", files[-1])
 
     results = []
     reference_hashes = dict(reversed(line.split("  ", 1)) for line in read_lines(f"{reference_dir}/binaries.sha256"))
@@ -212,13 +244,12 @@ def compare():
         )
 
     if all(result.is_ok() for result in results):
-        return Result(name="Compare", status=Result.Status.OK, results=results, files=environments)
+        return results, files, ""
 
     # What differs, to find the cause.
-    files = list(environments)
     summary = []
     for name in ("sections.txt", "objects.sha256", "generated.sha256"):
-        report = f"{compare_dir}/differences_{name}.txt"
+        report = f"{compare_dir}/differences_{name.split('.')[0]}.txt"
         count = compare_listings(name, f"{reference_dir}/{name}", f"{varied_dir}/{name}", report)
         summary.append(f"{name}: {count} different lines")
         files.append(report)
@@ -229,13 +260,7 @@ def compare():
     summary.append(f"symbols: {count} different names")
     Shell.check(f"zstd -q -f -19 {report}")
     files.append(f"{report}.zst")
-    return Result(
-        name="Compare",
-        status=Result.Status.FAIL,
-        results=results,
-        files=files,
-        info="The builds are not reproducible. " + "; ".join(summary),
-    )
+    return results, files, "The builds are not reproducible. " + "; ".join(summary)
 
 
 def parse_args():
@@ -247,9 +272,9 @@ def parse_args():
 
 def main():
     args = parse_args()
-    results = []
+    results, files, info = [], [], ""
     if args.variant == "compare":
-        results.append(compare())
+        results, files, info = compare()
     else:
         results.append(Result.from_commands_run(name="Checkout Submodules", command=checkout_submodules))
         if args.variant == "reference":
@@ -275,7 +300,7 @@ def main():
                 results.append(
                     Result.from_commands_run(name="Build", command=build_varied, command_args=[checkout_dir])
                 )
-    Result.create_from(results=results).complete_job()
+    Result.create_from(results=results, files=files, info=info).complete_job()
 
 
 if __name__ == "__main__":
