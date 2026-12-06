@@ -24,3 +24,10 @@ SELECT arraySum([10000000000, 0.5]), arraySum(array(10000000000, 0.5));
 SELECT toTypeName([1, 'ClickHouse', 10000000000, 0.5]) = toTypeName(array(1, 'ClickHouse', 10000000000, 0.5));
 SELECT toTypeName([[10000000000, 0.5], [1]]) = toTypeName(array([10000000000, 0.5], [1]));
 SELECT [10000000000, 0.5] AS array, toTypeName(array), arraySum(array) FROM remote('127.0.0.{1,2}', system.one);
+
+-- Arrays nested in a literal are put together as the `array` function does, also when their elements are numbers of several types.
+SELECT [[1, 0.5], [10000000000, 0.5]] AS array, toTypeName(array) = toTypeName(array(array(1, 0.5), array(10000000000, 0.5)));
+SELECT [['', 1.5, 65535, [18446744073709551615, 1, 18446744073709551615, 1e300]], toDate('2020-01-01')] AS array, toString(array) = toString(array(array('', 1.5, 65535, array(18446744073709551615, 1, 18446744073709551615, 1e300)), toDate('2020-01-01')));
+SET allow_lossy_numeric_supertype = 0;
+SELECT [[1, 0.5], [10000000000, 0.5]] AS array, toTypeName(array) = toTypeName(array(array(1, 0.5), array(10000000000, 0.5)));
+SELECT [[1, 'ClickHouse'], [10000000000, 0.5]] AS array, toTypeName(array) = toTypeName(array(array(1, 'ClickHouse'), array(10000000000, 0.5)));

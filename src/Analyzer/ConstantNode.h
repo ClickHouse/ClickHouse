@@ -45,11 +45,8 @@ public:
     /** Construct constant query tree node from field and data type.
       *
       * Throws exception if value cannot be converted to value data type.
-      *
-      * With `keep_variant_alternatives_` the data type was inferred from a literal, so every element of an `Array(Variant(...))`
-      * is stored in the alternative of its own literal type. Without it the field is stored as is.
       */
-    explicit ConstantNode(Field value_, DataTypePtr value_data_type_, bool keep_variant_alternatives_ = false);
+    explicit ConstantNode(Field value_, DataTypePtr value_data_type_);
 
     /// Construct constant query tree node from field, data type will be derived from field value
     explicit ConstantNode(Field value_);
@@ -170,7 +167,7 @@ private:
 
     ConstantNode(std::shared_ptr<DeferredValue> deferred_value_, QueryTreeNodePtr source_expression_, bool is_deterministic_);
 
-    static ValueOrDeferred makeConstantValue(Field && value, DataTypePtr value_data_type, bool keep_variant_alternatives = false);
+    static ValueOrDeferred makeConstantValue(Field && value, DataTypePtr value_data_type);
     static ValueOrDeferred makeConstantValue(Field && value);
 
     const ConstantValue & getConstantValue() const

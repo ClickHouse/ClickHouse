@@ -4,14 +4,9 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Utils.h>
 
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnTuple.h>
-#include <Columns/ColumnVariant.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <Common/assert_cast.h>
 #include <Common/FieldVisitorToString.h>
 #include <DataTypes/FieldToDataType.h>
@@ -31,7 +26,6 @@
 
 #include <DataTypes/DataTypeTuple.h>
 
-#include <algorithm>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -100,60 +94,6 @@ bool canDeferColumn(const Field & value, const IDataType & type)
             return false;
 
     return true;
-}
-
-bool containsVariant(const IDataType & type)
-{
-    if (typeid_cast<const DataTypeVariant *>(&type))
-        return true;
-    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
-        return containsVariant(*array_type->getNestedType());
-    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
-    {
-        const auto & elements = tuple_type->getElements();
-        return std::any_of(elements.begin(), elements.end(), [](const auto & element) { return containsVariant(*element); });
-    }
-    return false;
-}
-
-/// `ColumnVariant::tryInsert` stores a `Field` in the first alternative that accepts it, so the `1` of the literal
-/// `[1, 'a', 256]` would end up in `UInt16`, not `UInt8`. Put every element into the alternative that a literal of the
-/// element has, as the `array` function does.
-void insertKeepingVariantAlternatives(IColumn & column, const IDataType & type, const Field & field)
-{
-    if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type); variant_type && !field.isNull())
-    {
-        auto element_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), field);
-        if (auto discriminator = variant_type->tryGetVariantDiscriminator(element_type->getName()))
-        {
-            const auto & alternative_type = variant_type->getVariant(*discriminator);
-            auto alternative_column = alternative_type->createColumn();
-            insertKeepingVariantAlternatives(*alternative_column, *alternative_type, field);
-            assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(*discriminator, *alternative_column, 0);
-            return;
-        }
-    }
-    else if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type); array_type && field.getType() == Field::Types::Array)
-    {
-        auto & array_column = assert_cast<ColumnArray &>(column);
-        const auto & elements = field.safeGet<Array>();
-        for (const auto & element : elements)
-            insertKeepingVariantAlternatives(array_column.getData(), *array_type->getNestedType(), element);
-        array_column.getOffsets().push_back(array_column.getOffsets().back() + elements.size());
-        return;
-    }
-    else if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type);
-             tuple_type && field.getType() == Field::Types::Tuple && field.safeGet<Tuple>().size() == tuple_type->getElements().size())
-    {
-        auto & tuple_column = assert_cast<ColumnTuple &>(column);
-        const auto & elements = field.safeGet<Tuple>();
-        for (size_t i = 0; i < elements.size(); ++i)
-            insertKeepingVariantAlternatives(tuple_column.getColumn(i), *tuple_type->getElement(i), elements[i]);
-        tuple_column.addSize(1);
-        return;
-    }
-
-    column.insert(field);
 }
 
 template <typename T>
@@ -242,9 +182,9 @@ ConstantNode::ConstantNode(ColumnConstPtr constant_column_)
     : ConstantNode(constant_column_, applyVisitor(FieldToDataType(), (*constant_column_)[0]))
 {}
 
-ConstantNode::ConstantNode(Field value_, DataTypePtr value_data_type_, bool keep_variant_alternatives_)
+ConstantNode::ConstantNode(Field value_, DataTypePtr value_data_type_)
     : IQueryTreeNode(children_size)
-    , constant_value(makeConstantValue(std::move(value_), std::move(value_data_type_), keep_variant_alternatives_))
+    , constant_value(makeConstantValue(std::move(value_), std::move(value_data_type_)))
 {}
 
 ConstantNode::ConstantNode(Field value_)
@@ -259,20 +199,11 @@ ConstantNode::ConstantNode(std::shared_ptr<DeferredValue> deferred_value_, Query
     , is_deterministic(is_deterministic_)
 {}
 
-ConstantNode::ValueOrDeferred ConstantNode::makeConstantValue(Field && value, DataTypePtr value_data_type, bool keep_variant_alternatives)
+ConstantNode::ValueOrDeferred ConstantNode::makeConstantValue(Field && value, DataTypePtr value_data_type)
 {
     if (canDeferColumn(value, *value_data_type))
         return std::make_shared<DeferredValue>(std::move(value), std::move(value_data_type));
-
-    auto converted_value = convertFieldToTypeOrThrow(value, *value_data_type);
-    if (keep_variant_alternatives && containsVariant(*value_data_type))
-    {
-        auto column = value_data_type->createColumn();
-        insertKeepingVariantAlternatives(*column, *value_data_type, converted_value);
-        ColumnConstPtr constant_column = ColumnConst::create(std::move(column), 1);
-        return ConstantValue{std::move(constant_column), std::move(value_data_type)};
-    }
-    return ConstantValue{converted_value, std::move(value_data_type)};
+    return ConstantValue{convertFieldToTypeOrThrow(value, *value_data_type), std::move(value_data_type)};
 }
 
 ConstantNode::ValueOrDeferred ConstantNode::makeConstantValue(Field && value)
