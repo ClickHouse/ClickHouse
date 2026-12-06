@@ -2558,6 +2558,82 @@ void IMergeTreeDataPart::removeMetadataVersion()
     getDataPartStorage().removeFileIfExists(METADATA_VERSION_FILE_NAME);
 }
 
+bool IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs(const String & column_name) const
+{
+    /// The headers of at most this number of compressed frames are read for a data file.
+    static constexpr size_t max_frames_to_check_codec = 1024;
+
+    std::lock_guard lock(columns_stored_with_general_purpose_codecs_mutex);
+    if (const auto it = columns_stored_with_general_purpose_codecs.find(column_name); it != columns_stored_with_general_purpose_codecs.end())
+        return it->second;
+
+    const auto is_general_purpose = [](const ICompressionCodec & codec)
+    {
+        return codec.isNone() || (codec.isGenericCompression() && !codec.isEncryption());
+    };
+
+    /// A Compact part keeps the columns in one file, whose first frame belongs to whichever column is the first.
+    bool has_data = false;
+    bool only_general_purpose = true;
+    const auto & part_columns = getColumns();
+    const auto part_column = std::ranges::find_if(part_columns, [&](const auto & column) { return column.name == column_name; });
+    if (getType() == MergeTreeDataPartType::Wide && part_column != part_columns.end())
+    {
+        getSerialization(column_name)->enumerateStreams([&](const ISerialization::SubstreamPath & substream_path)
+        {
+            if (!only_general_purpose)
+                return;
+
+            const auto stream_name = getStreamNameForColumn(*part_column, substream_path, ".bin", getDataPartStorage(), storage.getSettings());
+            if (!stream_name)
+                return;
+
+            /// A file can exist and be empty, e.g. `column_name.dict.null.bin` of `LowCardinality(Nullable(...))`.
+            const auto file_name = *stream_name + ".bin";
+            const size_t file_size = getDataPartStorage().getFileSize(file_name);
+            if (file_size == 0)
+                return;
+
+            has_data = true;
+
+            /// Each frame tells its own codec: adaptive codec selection (`enable_adaptive_codec_selection`) picks it per
+            /// frame, so a part written with it can have a general purpose first frame and specialized ones after it.
+            /// The part does not record whether it was written so, hence every frame header is read, seeking over the
+            /// compressed data in between. A frame is the checksum followed by the compressed block, whose size
+            /// includes its header.
+            ReadSettings read_settings;
+            /// Only the headers are read, so a buffer of a page avoids reading the data after each of them.
+            read_settings.local_fs_settings.buffer_size = 4096;
+            auto read_buffer = getDataPartStorage().readFile(file_name, read_settings, file_size);
+            size_t frame_offset = 0;
+            size_t frames = 0;
+            while (only_general_purpose && frame_offset < file_size)
+            {
+                /// Each frame header is a read, so a file of more frames is not checked, and the column is taken as not
+                /// stored by general purpose codecs.
+                if (++frames > max_frames_to_check_codec)
+                {
+                    only_general_purpose = false;
+                    break;
+                }
+                read_buffer->seek(frame_offset, SEEK_SET);
+                UInt32 size_compressed = 0;
+                UInt32 size_decompressed = 0;
+                const auto codec = getCompressionCodecForFile(*read_buffer, size_compressed, size_decompressed, false);
+                if (const auto * multiple = typeid_cast<const CompressionCodecMultiple *>(codec.get()))
+                    only_general_purpose = std::ranges::all_of(multiple->getCodecs(), [&](const auto & stage) { return is_general_purpose(*stage); });
+                else
+                    only_general_purpose = is_general_purpose(*codec);
+                frame_offset += sizeof(CompressedReadBufferBase::Checksum) + size_compressed;
+            }
+        });
+    }
+
+    const bool result = has_data && only_general_purpose;
+    columns_stored_with_general_purpose_codecs.emplace(column_name, result);
+    return result;
+}
+
 CompressionCodecPtr IMergeTreeDataPart::detectDefaultCompressionCodec(const std::function<CompressionCodecPtr()> & get_fallback_codec) const
 {
     /// Consult the metadata that actually describes this part's columns: for a projection part the
