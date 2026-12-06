@@ -1,0 +1,207 @@
+---
+description: 'Linux から Windows システム向けに ClickHouse をクロスコンパイルするためのガイド'
+sidebarTitle: 'Linux 上での Windows 向けビルド'
+slug: /development/build-cross-windows
+title: 'Linux 上での Windows 向けビルド'
+doc_type: 'guide'
+---
+
+このガイドは、Linux マシンを使用して Windows 上で動作する ClickHouse
+バイナリをビルドしたい場合を対象としています。Windows 上でのネイティブビルドは存在せず、Windows バイナリは
+macOS や FreeBSD と同様に常にクロスコンパイルされます。
+
+:::note
+Windows への移植は**未完成**です。CI は `master` へのすべてのプルリクエストで `clickhouse.exe` をリンクし
+(リリースブランチへのバックポートのプルリクエストは対象外)、Wine 上で実行します
+([CI](#ci) を参照)。ただし実行しているのは単純なクエリを `clickhouse-local` で処理することだけで、移植版の動作確認はこの段階にとどまっています。
+実際の Windows マシン上では一切実行されておらず、これを対象としたテストスイートも
+存在しません。[残りの作業](#remaining-work)では、未対応の項目をサブシステムごとに一覧にしています。
+:::
+
+Windows 向けのクロスビルドは [ビルド手順](/ja/resources/develop-contribute/build/build) をベースにしているため、
+まずそちらの手順を実施してください。
+
+## 仕組み {#how-it-works}
+
+ターゲットトリプルは `x86_64-w64-windows-gnu`、つまり MSVC ではなく mingw-w64 です。
+
+* 出力は通常のネイティブ PE 実行可能ファイルです。Cygwin のようなエミュレーションレイヤーは
+  介在せず、同梱が必要な追加のランタイム DLL もありません。バイナリは Windows API を
+  直接呼び出します。
+* mingw-w64 から取り込むのは、Win32 API ヘッダーと CRT インポートライブラリだけです。コンパイラ、
+  リンカー、C++ ランタイム全体は自前のものです。他のすべてのプラットフォームとまったく同じく、
+  `contrib/llvm-project` にある Clang、LLD、libc++、libc++abi、
+  LLVM libunwind、compiler-rt を使用します。
+* mingw-w64 はどの Linux ディストリビューションでもパッケージとして提供されており、自由に再配布できます。そのため、
+  MSVC をターゲットとするビルドとは異なり、Windows のインストール環境から何かを取り出す必要はなく、
+  Microsoft のライセンスも不要です。
+
+コードを読む際に知っておくべき点が 2 つあります。
+
+* **Windows は LLP64 です。** `long` の幅は 32 ビットです。ClickHouse が
+  サポートする他のすべてのプラットフォームでは 64 ビットであるのとは異なります。`sizeof(long) == 8` を前提とするコード
+  (`size_t` に対する `__builtin_clzl`、64 ビットを必要とする `L` 接尾辞付きの定数、ポインタ用の `long` typedef など) は、
+  エラーも警告も出ないまま誤った結果になります。ここまでの移植作業の中で、この種のバグがいくつも見つかりました。
+* **スレッドスタックのサイズは PE ヘッダーで決まります。** Windows には `RLIMIT_STACK` に相当する仕組みがなく、
+  デフォルトの 1 MiB では再帰下降パーサーには小さすぎるため、リンク時に 8 MiB の予約サイズを
+  設定しています。この設定はメインスレッドだけでなくすべてのスレッドに適用されるため、macOS の場合
+  (`src/Common/ThreadStackSize.h` を参照) とは異なり、スレッドごとのオーバーライドは不要です。
+
+## クロスコンパイル用ツールセットのインストール {#install-cross-compilation-toolset}
+
+```bash
+sudo apt-get install mingw-w64
+```
+
+これにより、ヘッダーとインポートライブラリが `/usr/x86_64-w64-mingw32` 配下にインストールされます。ここは
+ツールチェーンファイルがそれらを探す場所です。sysroot が別の場所にある場合は、`-DMINGW_SYSROOT=...` でその sysroot
+を指定してください。パッケージのそれ以外の部分は使用されません。特に、パッケージに含まれる GCC は使用しません。
+
+mingw-w64 12 以降が必要です。古いリリース (Ubuntu 24.04 に含まれる 11 など) では、libc++ のロケールサポートが
+呼び出す `_l` 接尾辞付きのロケール別 CRT 関数 (`_iswctype_l` など) が、ヘッダーと `libmsvcrt.a` のいずれにも含まれていません。お使いのディストリビューションのパッケージが古い場合は、
+`ci/docker/binary-builder/Dockerfile` と同様の方法で、より新しいリリースから `mingw-w64-common` および `mingw-w64-x86-64-dev` パッケージを
+インストールしてください。これらはデータのみのパッケージで、どの環境にも問題なくインストールできます。デフォルト以外の場所にインストールした場合は、`-DMINGW_SYSROOT` でその場所を指定してください。
+
+## ClickHouse のビルド {#build-clickhouse}
+
+```bash
+cd ClickHouse
+cmake -S . -B build-windows -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/windows/toolchain-x86_64.cmake \
+    -DENABLE_LIBRARIES=OFF \
+    -DENABLE_TESTS=OFF \
+    -DENABLE_UTILS=OFF \
+    -DENABLE_CLICKHOUSE_ALL=OFF
+ninja -C build-windows clickhouse
+```
+
+`ENABLE_LIBRARIES=OFF` は、Kafka、HDFS、クラウドストレージの SDK などのオプションのサードパーティ製ライブラリをビルドから除外するための設定です。これらはいずれも
+Windows 向けには検証されておらず、クライアントモードおよびローカルモードでは必要ありません。
+
+生成されるバイナリは PE フォーマットのため、Linux 上では実行できません。Windows マシンがない環境でテストするには
+Wine を使用してください。ただし、`x86_64` の PE バイナリを実行するには `x86_64` のホスト、または
+ARM 上の FEX などのエミュレーターが必要です。
+
+```bash
+wine build-windows/programs/clickhouse.exe local --query "SELECT 1"
+```
+
+## 現状 {#current-state}
+
+現在 Windows 向けにビルドできるもの:
+
+* C++ ランタイム: libc++、libc++abi、LLVM libunwind (`x86_64` で SEH を駆動) 、および
+  compiler-rt builtins
+* 117 個のサードパーティ製ライブラリ (OpenSSL、Boost、zlib-ng、zstd、LZ4、re2、Abseil、
+  cctz、c-ares、replxx、Snappy など)
+* Poco 全体 (Foundation、Net、XML、JSON、Util、NetSSL)
+* `src` 配下のすべてのライブラリおよび `programs`。これらはリンクされ、ネイティブな PE 形式の `clickhouse.exe` になります。
+
+`cmake/windows/ported_targets.cmake` で定義されている `clickhouse-windows-ported` は、上記のうち最初の 2 つに相当します。このターゲットは `clickhouse` に包含されず、`clickhouse` と並行してビルドされます。バイナリが実際にリンクしているものではなく contrib リストから導出されるため、まだどこからも依存されていないサードパーティ製ライブラリも引き続きカバー対象に含まれるからです。
+
+このターゲットは contrib リストを手作業で複製したものではなく contrib リストから導出されるため、新たに追加したサードパーティ製ライブラリも自動的にカバーされます。追加したライブラリが Windows 向けにビルドできず、かつクライアントモードやローカルモードで必要とされない場合は、同ファイル内の `WINDOWS_UNPORTED_TARGETS` に注記を付けて追加してください。カバー対象から黙って外さないでください。
+
+Windows 向けにビルドされないものとその理由:
+
+| コンポーネント                                                  | 理由                                                                                                                                  |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `libuv`                                                  | `src/win/` のソースを選択する必要があります。nats-io、Cassandra、AMQP-CPP 経由でのみ使用されます。                                                                 |
+| `libxml2`                                                | `iconv.h` を必要とし、`off_t` の使い方が LP64 を前提としています。libhdfs3 と Azure SDK 経由でのみ使用されます。                                                      |
+| `libarchive`                                             | `contrib/libarchive-cmake` 内の `config.h` は POSIX ホストを前提に記述されています。Windows 用のものが用意されるまで、Windows 上の `clickhouse-local` はアーカイブを読み込めません。 |
+| `jemalloc`                                               | ビルドは可能ですが、`pages_map` が当プロジェクトの `MADV_DONTNEED` ベースのパージに対応できません。クライアントにカスタムアロケータは不要です。                                              |
+| Keeper、JIT、DWARF パーサー、`libfiu`、`liburing`、`numactl`、Rust | サーバー側専用、Linux 固有、または CI イメージに Windows ターゲットが存在しないためです。`cmake/target.cmake` を参照してください。                                               |
+| `Poco::Net::NetworkInterface`、`MulticastSocket`          | アップストリームの Windows 実装には、当プロジェクトの Poco フォークで Windows サポートの他の部分とともに削除したメンバーが必要です。ClickHouse ではどちらも使用していません。                            |
+
+## 残りの作業 {#remaining-work}
+
+リンクが通るだけのバイナリと、実際に動作するバイナリとの間に残っている課題です。
+
+**より多くを実行する。** CI はすべてのプルリクエストで Wine 上で `clickhouse.exe local --query "SELECT 1"` を実行しており (起動パスと 1 つのパイプライン) 、
+さらに `utils/windows-selftest` の個別のチェックも実行しています。それ以外はまだ一度も実行されていません。具体的には、実際の
+サーバーに対するクライアント、実ファイルに対する `clickhouse-local`、各テストスイート、そして Wine ではなく実際の
+Windows マシン上でのバイナリです。Wine はプラットフォームのかなりの部分をスタブで置き換えているため、一部の動作は
+Wine 上ではまったく検証できません ([CI](#ci) を参照) 。開発ホストが
+`x86_64` でない場合の注意: `x86_64` の PE を実行するには `x86_64` ホスト、または FEX などのエミュレーターが必要ですが、ARM 版の Wine には
+これが同梱されていません。
+
+**デバッグ情報。** Windows ではビルドに `-g0` を指定しています。PE イメージは 4 GiB を超えられませんが、このバイナリの DWARF
+はそれ単体でその数倍のサイズがあります。また PE には、デバッグ情報を別ファイルに格納するための `.gnu_debuglink` と同等の仕組みがありません。
+そのため、クラッシュ時のシンボル解決はモジュールとオフセットまでにとどまり、ファイルと行までは特定できません。デバッグ情報を分離するには、
+PDB ライターか、独自の帯域外フォーマットのいずれかが必要です。
+
+**`Epoll` バックエンドがない。** `src/Common/Epoll.*` は Linux 専用であるため、これを介してソケットをポーリングする部分、
+つまり複数の接続を同時に待機するクライアントの各部分は、まだ動作しません。Windows には `WSAPoll` と I/O 完了ポートがあります。
+ウェイクアップパスについてはすでに `WakeupFd` に Windows 実装があり、Windows のパイプはソケットと一緒に待機できないため、
+ループバックのソケットペアを使って構築されています。
+
+**`NOT_IMPLEMENTED` を返すサブシステム。** それぞれの理由は該当箇所に記録されています。ローカル
+syslog、アーカイブの読み取り (`libarchive` には手書きの Windows 用 `config.h` が必要) 、ローカルのオブジェクトストレージへの条件付き
+書き込み (ディレクトリに対する `flock` と sub-second 精度の最終更新時刻が必要) 、そしてウェブターミナルです。
+
+**非ローカルディスクにおける `clickhouse-disks` のパス。** `DiskWithPath` は仮想パスの結合と正規化を
+`std::filesystem` で行っており、Windows ではこれが `\` も区切り文字として扱います。そのため、オブジェクトストレージのディスク上で
+名前にバックスラッシュを含むオブジェクトには、`clickhouse-disks.exe` で移動することも補完することもできません。対策としては、
+`clickhouse-disks` のパス処理を文字列として行い、`std::filesystem` は `local` ディスクにのみ使用することです。
+
+**`server` モードは起動前に拒否される。** `clickhouse server` は、Windows ではサーバーがサポートされていない旨を表示して終了します。
+サーバーの起動は `BaseDaemon` を経由し、これには POSIX シグナルと `fork` が必要なためです。`clickhouse-server` の別名はインストールされません。
+ただし `clickhouse-local` が必要とするため、`clickhouse-server-lib` 自体は引き続きビルドおよびリンクされます。
+
+**シンボリックリンクの別名がない。** Linux では、インストールツリーに `clickhouse-client`、`clickhouse-local`
+などが `clickhouse` への拡張子なしのシンボリックリンクとして用意されます。`clickhouse.exe` と並べた場合、そのようなシンボリックリンクは
+解決できないため、Windows では一切生成もインストールもされません。モードはマルチコール方式
+(`clickhouse.exe client`、`clickhouse.exe local`) で選択するか、バイナリを `clickhouse-local.exe` などの名前でコピーして選択します。
+ディスパッチャーは、`argv[0]` からディレクトリと `.exe` 接尾辞 (大文字と小文字を区別しない照合) を取り除いたうえで、モードを読み取ります。
+
+**コンパイル対象から除外されているもの (すべてサーバー側または POSIX 専用) :** サンプリングクエリプロファイラーとシグナル
+ハンドラー (Windows では代わりに SEH で障害が報告されます) 、`ThreadFuzzer`、`fork` ベースの
+ウォッチドッグ、`ShellCommand` およびそれを基盤とするすべての機能、疑似端末の機能、そして
+`su`/`docker-init`/`install` ツールです。Windows でこれらのいずれかを必要とする機能には、スタブではなく、まず
+Windows 向けの設計が必要です。
+
+**`std::filesystem::path` の変換。** `base/base/pathToString.h` にこの問題の説明があり、これまで必要となった
+すべての箇所で使用されています。しかしコードベースは依然として POSIX にしか存在しない暗黙の
+`path`/`std::string` 変換に依存しているため、新しく書かれたコードが同じエラーを再び持ち込んでしまいます。解決策は UTF-8 です。
+`path::string()` は有効なコードページを経由するため、解決策にはなりません。
+
+**POSIX の呼び出しと、それに対応する Windows の呼び出しが同じディスクリプタを受け付けるとは限りません。** バイナリを単にリンクするだけでなく初めて実行したとき、
+何も出力しないうちに例外がスローされました。
+`getTerminalSize` はコンソールのサイズを標準入力から読み取っていました。`ioctl(TIOCGWINSZ)`
+は端末のどのディスクリプタに対しても応答するためです。しかし、Windows の対応する呼び出しはそうではありません。サイズはコンソールの*スクリーンバッファ*が保持しており、
+それを持つのは出力ハンドルだけです。そのため、この実装では必然的に `ERROR_INVALID_HANDLE` で失敗していました。また、`_isatty` も「コンソールであるか」の判定には使えません。`NUL` やコンソール入力ハンドルを含め、
+あらゆる文字デバイスに対して true を返すため、実際に使える述語はコンソール呼び出し自体が成功するかどうかだけでした。今後も同じ形状の問題が出てくると想定してください。コンパイルは通り、
+POSIX のコードをそのままなぞっているのに、動作は誤っているというものです。
+
+## CI {#ci}
+
+`Build (amd_windows)` ジョブは `clickhouse`、`clickhouse-windows-ported`、
+`clickhouse-windows-selftest` をビルドします。このジョブは
+`ci/defs/defs.py` 内の `BuildTypes.AMD_WINDOWS` で定義され、cmake フラグは
+`ci/jobs/build_clickhouse.py` で指定されており、`mingw-w64` をインストールする
+`clickhouse/binary-builder` イメージ上で実行されます。このジョブはアーティファクトを公開しません。`clickhouse.exe` は、まだ他者に配布できる段階にはありません。
+
+このジョブは `PR` ワークフローにのみ含まれます。`BackportPR` ワークフローでは実行されないため、
+リリースブランチへの cherry-pick によって、CI で検知されないまま Windows ビルドが壊れる可能性があります。
+
+続いてこのジョブは、ビルドしたものを Wine 上で**実行**します。実行するのは `clickhouse.exe --version` と
+`clickhouse.exe local --query "SELECT 1"` です。ここで扱うクロスビルドの中でこのビルドだけが
+`amd64` ランナー上で実行されるのはこのためです。`x86_64` の PE には `x86_64` ホストが必要であり、Wine の ARM ビルドには `x86` エミュレーターが同梱されていません。`binary-builder` が `amd64` 上で `wine64` をインストールするのも同じ理由です。
+`clickhouse-local` が単純なクエリに応答できれば、起動パス全体、すなわち設定、
+一時データディレクトリ、スレッドプール、そして 1 つのクエリパイプラインがカバーされます。この移植が Windows 向けに実装しているもの (コンソールのクエリ、ソケットおよびファイルマッピングのラッパー、
+`setThreadName`、ループバックの `WakeupFd`) は、いずれもドキュメントだけを頼りに書かれたもので、このステップができるまで一度も実行されたことがありませんでした。そのため、それらの前提はここで検証されます。
+
+ただし、クエリへの応答だけではそのすべてを通るわけではありません。また、クロスビルドは
+`ENABLE_TESTS=0` で設定されるため、`SELECT` がたどるどのパスにも含まれない動作は、ほかに検証する場所がありません。その役割を担うのが `utils/windows-selftest` です。これは `_poco_net` と
+`common` のみをリンクする小さな実行ファイルで、同じステップ内で `clickhouse.exe` の直後に実行されます。Winsock に同等の機能が存在しない
+`MSG_DONTWAIT` のエミュレーションと、Windows コンテナがプロセスの上限を設ける手段であるジョブオブジェクトによるメモリ制限を検証します。この移植で実装したもののうち、クエリでは実行されない部分については、ここにチェックを追加してください。
+
+このステップでは `utils/windows-selftest/backup-non-ascii-names.sh` も実行します。このスクリプトは
+`clickhouse.exe local` を使って、名前が ASCII ではない `Disk` 宛先と `File` 宛先にテーブルをバックアップし、両方を復元した後、ホスト上でそのバックアップを UTF-8 の名前で探します。
+肝心なのは最後の部分です。`pathFromString` ではなく有効なコードページを経由して `std::filesystem::path` に渡された名前でも、往復とも同じように化けるため復元自体は正しく行われますが、バックアップは別の名前のディレクトリに格納されてしまいます。
+
+C ランタイムの `main` はコマンドラインを有効なコードページでデコードするため、
+`programs/main.cpp` 内の `main` は、どこからも読み取られる前に `GetCommandLineW` から `argv` を UTF-8 として再構築します。
+このステップでは、非 ASCII の `--query` を渡し、クエリが受け取った文字列の `hex` を比較することでこれを検証します。Wine は UTF-8 ロケールで実行されます。そうしないと、プログラムの起動前に Wine 自体が Unix のコマンドラインをより狭いコードページでデコードしてしまうためです。
+
+Windows ではなく Wine 上で実行することには制約があり、このようなチェックを書く前に知っておくべき点が 1 つあります。Wine は、成功を返しながらインターフェイス全体をスタブで済ませている場合があります。`JobObjectExtendedLimitInformation` を指定した `QueryInformationJobObject` は、呼び出し元の構造体をゼロで埋めて true を返します (Wine の `dlls/ntdll/unix/sync.c` 内の
+`NtQueryInformationJobObject` を参照) 。そのため、`SetInformationJobObject` で設定した制限は読み戻せず、`getMemoryAmountOrZero` 内のクランプを Wine 上でエンドツーエンドに確認することはできません。そこでセルフテストでは、判定ロジックである `windowsJobObjectMemoryLimit` (この理由から個別に宣言されています) を、オペレーティングシステムが返すはずの値で検証します。それとは別に、ジョブが報告する値が何であっても、メモリ量がその範囲内に収まることをアサートします。

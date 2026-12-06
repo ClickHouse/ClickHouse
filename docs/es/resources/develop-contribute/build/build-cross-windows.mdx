@@ -1,0 +1,245 @@
+---
+description: 'Guía para la compilación cruzada de ClickHouse desde Linux para sistemas Windows'
+sidebarTitle: 'Build en Linux para Windows'
+slug: /development/build-cross-windows
+title: 'Build en Linux para Windows'
+doc_type: 'guide'
+---
+
+Esta guía está pensada para cuando dispone de una máquina Linux y desea utilizarla para compilar binarios de ClickHouse
+que se ejecuten en Windows. No existe un build nativo para Windows: los binarios de Windows
+siempre se compilan de forma cruzada, al igual que ocurre con macOS y FreeBSD.
+
+:::note
+El puerto a Windows **no está terminado**. La CI enlaza `clickhouse.exe` en cada pull request a
+`master` (no en los pull requests de backport a ramas de lanzamiento) y luego lo ejecuta con Wine
+(consulte [CI](#ci)): `clickhouse-local` sobre una consulta trivial, que es lo más lejos que se ha llegado
+a ejecutar el puerto. No se ha ejecutado nada en una máquina Windows real ni se ejecuta ninguna suite de pruebas
+sobre ella. En [Trabajo pendiente](#remaining-work) encontrará un inventario de lo que queda por hacer, organizado por
+subsistema.
+:::
+
+El build cruzado para Windows se basa en las [instrucciones de build](/es/resources/develop-contribute/build/build),
+así que sígalas primero.
+
+## Cómo funciona {#how-it-works}
+
+La tripleta de destino es `x86_64-w64-windows-gnu`, es decir, mingw-w64 en lugar de MSVC:
+
+* La salida es un ejecutable PE nativo corriente. No interviene ninguna capa de emulación al estilo
+  de Cygwin, ni hay que distribuir ninguna DLL de tiempo de ejecución adicional: los binarios llaman directamente a la API
+  de Windows.
+* De mingw-w64 solo provienen los encabezados de la API Win32 y las bibliotecas de importación del CRT. El compilador,
+  el enlazador y todo el tiempo de ejecución de C++ son nuestros: Clang, LLD, y libc++, libc++abi,
+  LLVM libunwind y compiler-rt en `contrib/llvm-project`, exactamente igual que en todas las demás
+  plataformas.
+* mingw-w64 está empaquetado en todas las distribuciones de Linux y se puede redistribuir libremente, por lo que, a diferencia
+  de un build orientado a MSVC, no hace falta extraer nada de una instalación de Windows ni ninguna
+  licencia de Microsoft.
+
+Al leer el código, conviene tener en cuenta dos detalles:
+
+* **Windows es LLP64.** `long` tiene un ancho de 32 bits, a diferencia de todas las demás plataformas compatibles con ClickHouse,
+  donde tiene 64. El código que asume `sizeof(long) == 8` (`__builtin_clzl` sobre un
+  `size_t`, una constante con sufijo `L` que necesita 64 bits, un typedef `long` para un puntero)
+  falla de forma silenciosa. Durante el proceso se detectaron varios errores de software de este tipo.
+* **Los stacks de los threads se definen en el encabezado PE.** Windows no tiene un equivalente a `RLIMIT_STACK`, y
+  su valor predeterminado de 1 MiB es demasiado pequeño para nuestro analizador de descenso recursivo, por lo que el enlazado establece una
+  reserva de 8 MiB. Esto se aplica a todos los threads, no solo al principal, por lo que, a diferencia de
+  macOS (consulte `src/Common/ThreadStackSize.h`), no se necesita ninguna sobrescritura por thread.
+
+## Instalar el conjunto de herramientas de compilación cruzada {#install-cross-compilation-toolset}
+
+```bash
+sudo apt-get install mingw-w64
+```
+
+Esto instala los encabezados y las bibliotecas de importación en `/usr/x86_64-w64-mingw32`, que es
+donde el archivo de toolchain los busca. Si su sysroot se encuentra en otra ubicación, indíquelo con `-DMINGW_SYSROOT=...`.
+No se utiliza nada más del paquete; en particular, tampoco su GCC.
+
+Se requiere mingw-w64 12 o posterior: las versiones anteriores (como la 11 de Ubuntu 24.04) carecen de las
+funciones CRT por configuración regional con sufijo `_l` (`_iswctype_l`, ...) que invoca la compatibilidad con
+configuraciones regionales de libc++, tanto en los encabezados como en `libmsvcrt.a`. Si el paquete de su distribución es más antiguo,
+instale los paquetes `mingw-w64-common` y `mingw-w64-x86-64-dev` de una versión más reciente,
+tal como hace `ci/docker/binary-builder/Dockerfile` (son paquetes que solo contienen datos y se instalan
+sin problemas en cualquier sistema), y apunte `-DMINGW_SYSROOT` a ellos si no están en la ubicación predeterminada.
+
+## Compilar ClickHouse {#build-clickhouse}
+
+```bash
+cd ClickHouse
+cmake -S . -B build-windows -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/windows/toolchain-x86_64.cmake \
+    -DENABLE_LIBRARIES=OFF \
+    -DENABLE_TESTS=OFF \
+    -DENABLE_UTILS=OFF \
+    -DENABLE_CLICKHOUSE_ALL=OFF
+ninja -C build-windows clickhouse
+```
+
+`ENABLE_LIBRARIES=OFF` es lo que deja fuera del build las bibliotecas de terceros opcionales (Kafka, HDFS, los
+SDKS de almacenamiento en la nube, etc.). Ninguna de ellas se ha revisado para
+Windows, y los modos Client y local no las necesitan.
+
+Los binarios resultantes están en formato PE y no se pueden ejecutar en Linux. Para probarlos sin
+una máquina Windows, use Wine, aunque tenga en cuenta que un binary PE `x86_64` requiere un host `x86_64` o
+un emulador como FEX en ARM:
+
+```bash
+wine build-windows/programs/clickhouse.exe local --query "SELECT 1"
+```
+
+## Estado actual {#current-state}
+
+Lo que se compila hoy para Windows:
+
+* el tiempo de ejecución de C++: libc++, libc++abi, LLVM libunwind (que gestiona SEH en `x86_64`) y los
+  builtins de compiler-rt;
+* 117 bibliotecas de terceros, entre ellas OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
+  cctz, c-ares, replxx y Snappy;
+* todo Poco: Foundation, Net, XML, JSON, Util y NetSSL;
+* todas las bibliotecas de `src` y `programs`, que se enlazan en un `clickhouse.exe` PE nativo.
+
+`clickhouse-windows-ported`, definido en `cmake/windows/ported_targets.cmake`, abarca los dos primeros
+elementos. Se compila junto con `clickhouse` en lugar de quedar integrado en él, porque se
+deriva de la lista de contrib y no de lo que el binary enlace en un momento dado; así, una
+biblioteca de terceros de la que todavía no depende nada sigue cubierta.
+
+El target se deriva de la lista de contrib en lugar de ser una copia escrita a mano, por lo que
+cualquier biblioteca de terceros recién añadida queda cubierta automáticamente. Si la suya no se compila para Windows
+y nada en los modos Client o local la necesita, añádala a `WINDOWS_UNPORTED_TARGETS` en
+ese archivo con una nota; no elimine la cobertura sin dejar constancia.
+
+Lo que no se compila para Windows, y por qué:
+
+| Componente                                                                 | Motivo                                                                                                                                                                                    |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `libuv`                                                                    | Requiere seleccionar sus fuentes de `src/win/`. Solo se utiliza a través de nats-io, Cassandra y AMQP-CPP.                                                                                |
+| `libxml2`                                                                  | Requiere `iconv.h`, y su uso de `off_t` asume LP64. Solo se utiliza a través de libhdfs3 y el SDK de Azure.                                                                               |
+| `libarchive`                                                               | Su `config.h` en `contrib/libarchive-cmake` describe un host POSIX. Hasta que exista uno para Windows, `clickhouse-local` no puede leer archivos comprimidos en esa plataforma.           |
+| `jemalloc`                                                                 | Se compila, pero su `pages_map` no puede respetar nuestra purga basada en `MADV_DONTNEED`. Un Client no necesita un asignador de memoria personalizado.                                  |
+| Keeper, el JIT, el analizador DWARF, `libfiu`, `liburing`, `numactl`, Rust | Son del lado del servidor, específicos de Linux o carecen de target para Windows en la imagen de CI. Consulte `cmake/target.cmake`.                                                       |
+| `Poco::Net::NetworkInterface`, `MulticastSocket`                           | La implementación upstream para Windows necesita miembros que nuestra bifurcación de Poco eliminó junto con el resto de su soporte para Windows. Ninguno de los dos se usa en ClickHouse. |
+
+## Trabajo pendiente {#remaining-work}
+
+Lo que separa un binary que enlaza de uno que funciona.
+
+**Ejecutar más partes.** La CI ejecuta `clickhouse.exe local --query "SELECT 1"` bajo Wine en cada
+pull request (la ruta de inicio y una canalización), además de las comprobaciones específicas de
+`utils/windows-selftest`. Todo lo demás sigue sin ejecutarse: el Client contra un servidor
+real, `clickhouse-local` sobre archivos reales, cualquiera de las suites de pruebas y el binary en una máquina
+Windows real en lugar de en Wine, que simula tanta parte de la plataforma que cierto comportamiento
+no se puede comprobar allí en absoluto (consulte [CI](#ci)). Nota para un host de desarrollo que
+no sea `x86_64`: un PE `x86_64` necesita un host `x86_64` o un emulador como FEX, que Wine para
+ARM no incluye.
+
+**Información de depuración.** El build usa `-g0` en Windows. Una imagen PE no puede superar los 4 GiB, el DWARF
+de este binary ocupa por sí solo varias veces esa cantidad y PE no tiene un equivalente a `.gnu_debuglink` para
+guardarlo en un archivo aparte. Por lo tanto, al simbolizar un fallo solo se obtiene un módulo y un desplazamiento, no un
+archivo y una línea. Separar la información de depuración requiere un generador de PDB o un formato
+fuera de banda propio.
+
+**Sin backend `Epoll`.** `src/Common/Epoll.*` es exclusivo de Linux, por lo que todo lo que sondea sockets
+a través de él (las partes del Client que esperan en más de una conexión a la vez) aún
+no funciona. Windows dispone de `WSAPoll` y de puertos de finalización de E/S; la ruta de activación ya tiene una
+implementación para Windows en `WakeupFd`, construida sobre un par de sockets de loopback, porque en Windows no se puede
+esperar sobre una pipe junto con sockets.
+
+**Subsistemas que devuelven `NOT_IMPLEMENTED`,** cada uno con el motivo indicado en el propio código: syslog
+local, lectura de archivos comprimidos (`libarchive` necesita un `config.h` para Windows escrito a mano), escrituras
+condicionales en el almacenamiento de objetos local (requieren `flock` sobre un directorio y horas de modificación
+sub-second) y el terminal web.
+
+**Rutas de `clickhouse-disks` en discos no locales.** `DiskWithPath` une y normaliza sus rutas
+virtuales mediante `std::filesystem`, que en Windows también trata `\` como separador. Por ello, `clickhouse-disks.exe`
+no puede navegar hasta un objeto cuyo nombre contenga una barra invertida en un disco de almacenamiento de objetos, ni
+autocompletarlo. La solución consiste en gestionar las rutas de `clickhouse-disks`
+como cadenas, usando `std::filesystem` solo para el disco `local`.
+
+**El modo `server` se rechaza de entrada.** `clickhouse server` indica que el servidor no es
+compatible con Windows y termina: su inicio pasa por `BaseDaemon`, que necesita señales
+POSIX y `fork`. El alias `clickhouse-server` no se instala. `clickhouse-server-lib`
+en sí sigue compilándose y enlazándose, porque `clickhouse-local` lo necesita.
+
+**Sin alias mediante enlaces simbólicos.** En Linux, el árbol de instalación ofrece `clickhouse-client`, `clickhouse-local`
+y el resto como enlaces simbólicos sin extensión a `clickhouse`; junto a `clickhouse.exe`, un enlace así
+no puede resolverse, por lo que en Windows no se genera ni se instala ninguno. El modo se elige al estilo
+multillamada (`clickhouse.exe client`, `clickhouse.exe local`) o copiando el binary con un nombre como
+`clickhouse-local.exe`: el despachador lee el modo de `argv[0]` tras eliminar el directorio y
+el sufijo `.exe`, sin distinguir entre mayúsculas y minúsculas.
+
+**Excluido de la compilación, todo ello del lado del servidor o exclusivo de POSIX:** el perfilador de consultas por muestreo y los manejadores
+de señales (Windows notifica los fallos mediante SEH), `ThreadFuzzer`, el watchdog basado en `fork`,
+`ShellCommand` y todo lo construido sobre él, las funciones de pseudoterminal y las
+herramientas `su`/`docker-init`/`install`. Cualquier cosa que necesite alguno de estos elementos en Windows requiere primero un
+diseño específico para Windows, no un stub.
+
+**Conversiones de `std::filesystem::path`.** `base/base/pathToString.h` explica el problema y
+se usa en todos los lugares que lo han necesitado hasta ahora, pero el código sigue dependiendo de la conversión
+implícita `path`/`std::string`, que solo existe en POSIX, por lo que el código nuevo vuelve a introducir
+los errores. La solución es UTF-8, no `path::string()`, que pasa por la página de códigos
+activa.
+
+**Una llamada POSIX y su equivalente en Windows pueden no aceptar los mismos descriptores.** La primera
+vez que el binary se ejecutó en lugar de solo enlazarse, lanzó una excepción antes de imprimir nada:
+`getTerminalSize` leía el tamaño de la consola desde la entrada estándar, porque `ioctl(TIOCGWINSZ)`
+responde en cualquier descriptor del terminal. Su equivalente en Windows no: el tamaño reside en
+el *búfer de pantalla* de la consola, al que solo tiene acceso un identificador de salida, por lo que fallaba con
+`ERROR_INVALID_HANDLE` por diseño. Tampoco `_isatty` sirve para comprobar si algo «es una consola»: devuelve true
+para cualquier dispositivo de caracteres, incluidos `NUL` y el identificador de entrada de la consola, así que el único
+predicado utilizable era que la propia llamada a la consola tuviera éxito. Es de esperar que surjan más casos con esta forma: compila,
+replica el código POSIX y es incorrecto.
+
+## CI {#ci}
+
+El trabajo `Build (amd_windows)` compila `clickhouse`, `clickhouse-windows-ported` y
+`clickhouse-windows-selftest`. Está
+definido por `BuildTypes.AMD_WINDOWS` en `ci/defs/defs.py`, sus flags de cmake en
+`ci/jobs/build_clickhouse.py`, y se ejecuta en la imagen `clickhouse/binary-builder`, que
+instala `mingw-w64`. El trabajo no publica ningún artefacto: `clickhouse.exe` todavía no es algo que se pueda
+entregar a nadie.
+
+El trabajo forma parte únicamente del flujo de trabajo `PR`. El flujo de trabajo `BackportPR` no lo ejecuta, por lo que un
+cherry-pick a una rama de lanzamiento puede romper el build de Windows sin que CI dé ninguna señal.
+
+A continuación, el trabajo **ejecuta** lo que ha compilado, bajo Wine: `clickhouse.exe --version` y
+`clickhouse.exe local --query "SELECT 1"`. Por eso esta compilación cruzada, la única entre las
+descritas aquí, se ejecuta en un runner `amd64` (un PE `x86_64` necesita un host `x86_64`, y el build para ARM de
+Wine no incluye ningún emulador `x86`) y por eso `binary-builder` instala `wine64` en `amd64`.
+Que `clickhouse-local` responda a una consulta trivial cubre toda la ruta de inicio: la configuración, el
+directorio de datos temporales, los pools de hilos y un pipeline de ejecución de consultas. Todo lo que el puerto
+implementa para Windows (las consultas a la consola, los wrappers de sockets y de mapeo de archivos,
+`setThreadName`, el `WakeupFd` de loopback) se escribió basándose en la documentación y nunca
+se había ejecutado antes de que existiera este paso, así que es aquí donde se verifican esas suposiciones.
+
+Responder a una consulta no lo cubre todo, y la compilación cruzada se configura con
+`ENABLE_TESTS=0`, por lo que el comportamiento que queda fuera de cualquier ruta que recorra un `SELECT` no tiene otro lugar donde
+comprobarse. `utils/windows-selftest` es ese lugar: un pequeño ejecutable, que enlaza solo `_poco_net`
+y `common`, y que el mismo paso ejecuta justo después de `clickhouse.exe`. Cubre la emulación de
+`MSG_DONTWAIT`, para la que Winsock no tiene equivalente, y el memory limit que impone un job object,
+que es el mecanismo con el que un contenedor de Windows limita un proceso. Añada allí una comprobación para cualquier cosa que el puerto
+implemente y que una consulta no ejercite.
+
+El paso también ejecuta `utils/windows-selftest/backup-non-ascii-names.sh`, que hace que
+`clickhouse.exe local` realice una copia de seguridad de una tabla en un destino `Disk` y en un destino `File` cuyos nombres no son
+ASCII, restaure ambas y, a continuación, busque las copias de seguridad en el host con sus nombres en UTF-8.
+Lo importante es esta última parte: un nombre que entra en `std::filesystem::path` a través de la página de códigos
+activa en lugar de `pathFromString` se sigue restaurando correctamente, porque ambas direcciones se
+alteran de la misma manera, pero la copia de seguridad acaba en un directorio con un nombre distinto.
+
+El `main` del tiempo de ejecución de C decodifica la línea de comandos a través de la página de códigos activa, por lo que `main` en
+`programs/main.cpp` reconstruye `argv` a partir de `GetCommandLineW` como UTF-8 antes de que nada lo lea.
+El paso lo comprueba pasando un `--query` no ASCII y comparando el `hex` de la cadena que recibió la
+consulta. Ejecuta Wine con una configuración regional UTF-8, sin la cual el propio Wine decodificaría la
+línea de comandos de Unix mediante una página de códigos más restringida antes de que se iniciara el programa.
+
+Antes de escribir una comprobación de este tipo, conviene conocer una limitación de ejecutar en Wine en lugar de en Windows:
+Wine implementa interfaces completas como stubs que informan de éxito. `QueryInformationJobObject` para
+`JobObjectExtendedLimitInformation` pone a cero la estructura del llamador y devuelve true (véase
+`NtQueryInformationJobObject` en `dlls/ntdll/unix/sync.c` de Wine), por lo que un límite establecido con
+`SetInformationJobObject` no puede volver a leerse y la restricción de `getMemoryAmountOrZero` no puede
+observarse allí de extremo a extremo. Por ello, la autoprueba ejercita la decisión (`windowsJobObjectMemoryLimit`,
+que se declara por separado precisamente por este motivo) con los valores que proporcionaría el sistema operativo,
+y comprueba por separado que, sea cual sea el valor que informe el job, la cantidad no lo supera.
