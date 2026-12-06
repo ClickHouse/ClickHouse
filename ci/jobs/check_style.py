@@ -691,6 +691,59 @@ def server_statements_content(test_case, file_content):
     return strip_sql_comments(file_content)
 
 
+def executes_bulk_failpoint_reset(test_case, file_content):
+    def sql_resets_failpoints(sql):
+        # Ignore comments and quoted SQL, including arguments to `formatQuerySingleLine`.
+        sql = re.sub(
+            r"""'(?:\\.|''|[^'\\])*'|"(?:\\.|""|[^"\\])*"|`[^`]*`|--[^\n]*|/\*.*?\*/""",
+            " ",
+            sql,
+            flags=re.DOTALL,
+        )
+        return bool(
+            re.search(
+                r"(?:^|;)\s*SYSTEM\s+DISABLE\s+ALL\s+FAILPOINTS\b", sql, re.IGNORECASE
+            )
+        )
+
+    if test_case.endswith((".sql", ".sql.j2")):
+        return sql_resets_failpoints(file_content)
+    if not test_case.endswith(".sh"):
+        return False
+
+    # Check literal queries passed to a client as arguments or in a direct heredoc.
+    lines = iter(file_content.replace("\\\n", "").splitlines())
+    commands = []
+    for line in lines:
+        command = strip_shell_comment(line)
+        heredoc = re.search(
+            r"""(?<!<)<<(-)?\s*(?P<quote>["']?)(?P<end>\w+)(?P=quote)""", command
+        )
+        if not heredoc:
+            commands.append(command)
+            continue
+        body = []
+        for body_line in lines:
+            closing_line = body_line.lstrip("\t") if heredoc[1] else body_line
+            if closing_line == heredoc["end"]:
+                break
+            body.append(body_line)
+        command = command[:heredoc.start()] + command[heredoc.end():]
+        commands.append(command)
+        if SERVER_CLIENT_RE.search(
+            executable_shell_content([command])
+        ) and sql_resets_failpoints("\n".join(body)):
+            return True
+
+    content = executable_shell_content(commands)
+    if not SERVER_CLIENT_RE.search(content):
+        return False
+    queries = re.finditer(
+        r"""(?:\s-q\s+|\s--query[=\s]+)(?:"((?:\\.|[^"\\])*)"|'([^']*)')""", content
+    )
+    return any(sql_resets_failpoints(query[1] or query[2] or "") for query in queries)
+
+
 # The first `Tags:` comment line, parsed the same way as in `tests/clickhouse-test`.
 TEST_TAGS_LINE_RE = re.compile(r"^(?:--|#)\s*Tags:(.*)$", re.MULTILINE)
 
@@ -775,6 +828,8 @@ def check_failpoints_are_disabled(files):
     """
 
     errors = []
+    stress_exclusions_file = Path("tests/server-bulk-failpoint-reset-tests.txt")
+    stress_exclusions = set(stress_exclusions_file.read_text(encoding="utf-8").splitlines())
     for test_case in files:
         if "0_stateless" not in test_case:
             continue
@@ -787,6 +842,16 @@ def check_failpoints_are_disabled(files):
 
         if "FAILPOINT" not in file_content.upper():
             continue
+
+        if (
+            Path(test_case).name not in stress_exclusions
+            and "FAILPOINTS" in file_content.upper()
+            and executes_bulk_failpoint_reset(test_case, file_content)
+        ):
+            errors.append(
+                f"{test_case} executes `SYSTEM DISABLE ALL FAILPOINTS` on the shared server. "
+                f"Disable the test's own failpoints by name or list the test in {stress_exclusions_file}."
+            )
 
         content = server_statements_content(test_case, file_content)
         if content is None:

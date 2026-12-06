@@ -1566,6 +1566,8 @@ class JobConfigs:
                 "./ci/jobs/upgrade_job.py",
                 "./ci/jobs/stress_job.py",
                 "./ci/jobs/scripts/stress/stress.py",
+                "./tests/clickhouse-test",
+                "./tests/server-bulk-failpoint-reset-tests.txt",
                 "./tests/docker_scripts/",
                 "./ci/jobs/scripts/s3_key_lifecycle.py",
                 "./ci/docker/stress-test",

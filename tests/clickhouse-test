@@ -5389,16 +5389,15 @@ class TestSuite:
 
         # Compiled once: `re` caches only 512 patterns, so a longer list would be recompiled for every file.
         selectors = [re.compile(pattern) for pattern in self.args.test or []]
-        # `SYSTEM DISABLE ALL FAILPOINTS` would clear the failpoints armed for the shared Stress server.
-        stress_exclusions = (
-            {
-                "05223_system_disable_all_fault_injection_points.sql",
-                "05224_system_disable_all_fault_injection_points_access.sh",
-                "05225_system_disable_all_fault_injection_points_wakes_paused.sh",
-            }
-            if self.args.stress_tests and not self.args.upgrade_check
-            else set()
-        )
+        # Stress workers share one server, including before an upgrade. Use the current runner's
+        # list even when the query files come from the previous release. On rename, keep the old
+        # name while a previous release used for Upgrade Check still contains it.
+        stress_exclusions = set()
+        if self.args.stress_tests:
+            exclusions_file = Path(__file__).resolve().with_name(
+                "server-bulk-failpoint-reset-tests.txt"
+            )
+            stress_exclusions = set(exclusions_file.read_text(encoding="utf-8").splitlines())
         for test_name in os.listdir(self.suite_path):
             if not is_test_from_dir(self.suite_path, test_name):
                 continue
