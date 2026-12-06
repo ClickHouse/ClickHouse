@@ -1,6 +1,7 @@
 # pylint: disable=unused-argument
 # pylint: disable=redefined-outer-name
 
+import os
 import threading
 import time
 import uuid
@@ -1372,15 +1373,18 @@ def test_encrypted_disk_filelog_create_rejected_attach_kept():
 
     # Simulate a table that existed before the policy was enabled: put its stored definition into
     # the database metadata directory and replay it with a short `ATTACH`.
+    # `metadata_path` is relative to the database disk (the server data directory here), while
+    # `docker exec` runs in a different working directory, so make the path absolute.
     metadata_path = node_encrypted.query(
         "SELECT metadata_path FROM system.databases WHERE name = currentDatabase()"
     ).strip()
+    metadata_dir = os.path.join("/var/lib/clickhouse/", metadata_path)
     node_encrypted.exec_in_container(
         [
             "bash",
             "-c",
             f"echo \"ATTACH TABLE _ UUID '{uuid.uuid4()}' (x String) "
-            f"ENGINE = FileLog('filelog_enc_dir', 'CSV')\" > {metadata_path.rstrip('/')}/filelog_enc.sql",
+            f"ENGINE = FileLog('filelog_enc_dir', 'CSV')\" > {metadata_dir.rstrip('/')}/filelog_enc.sql",
         ]
     )
     node_encrypted.query("ATTACH TABLE filelog_enc")
