@@ -6465,7 +6465,7 @@ void MergeTreeData::checkStoredExpressions(const StorageInMemoryMetadata & metad
     for (const auto * key : {&metadata.partition_key, &metadata.sorting_key, &metadata.sampling_key, &metadata.unique_key})
     {
         if (key->definition_ast)
-            KeyDescription::getKeyFromAST(key->definition_ast, columns, virtuals, context);
+            KeyDescription::getKeyFromAST(key->definition_ast, columns, virtuals, context, {}, {}, key->use_pre_26_9_modulo);
     }
     if (metadata.primary_key.definition_ast)
         KeyDescription::getPrimaryKeyFromAST(metadata.primary_key.definition_ast, metadata.sorting_key, columns, virtuals, context);
@@ -7840,7 +7840,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             MergeTreeSettings::checkCanSet(setting_name, new_value);
             const Field * current_value = current_changes.tryGet(setting_name);
 
-            if ((!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
+            /// An upgraded table can persist the arithmetic it already uses from server
+            /// configuration. Switching arithmetic while parts exist is not supported.
+            const bool pinning_modulo = !current_value && setting_name == "use_pre_26_9_modulo_for_sorting_key"
+                && SettingFieldBool{new_value}.value == old_metadata.sorting_key.use_pre_26_9_modulo;
+            if ((!current_value || *current_value != new_value) && isReadonlySetting(setting_name) && !pinning_modulo)
             {
                 throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
             }
@@ -14669,7 +14673,11 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         return ast ? ast->formatIgnoringRedundantParentheses() : "";
     };
 
-    if (query_to_string(my_snapshot->getSortingKeyAST()) != query_to_string(src_snapshot->getSortingKeyAST()))
+    const auto & my_sorting_key = my_snapshot->getSortingKey();
+    const auto & src_sorting_key = src_snapshot->getSortingKey();
+    if (query_to_string(my_snapshot->getSortingKeyAST()) != query_to_string(src_snapshot->getSortingKeyAST())
+        || (my_sorting_key.use_pre_26_9_modulo != src_sorting_key.use_pre_26_9_modulo
+            && my_sorting_key.column_names != src_sorting_key.column_names))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different ordering");
 
     if (format_version != src_data->format_version)

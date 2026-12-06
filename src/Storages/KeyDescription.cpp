@@ -36,6 +36,7 @@ KeyDescription::KeyDescription(const KeyDescription & other)
     , data_types(other.data_types)
     , additional_columns(other.additional_columns)
     , sort_order_id(other.sort_order_id)
+    , use_pre_26_9_modulo(other.use_pre_26_9_modulo)
 {
     if (other.expression)
         expression = other.expression->clone();
@@ -71,6 +72,7 @@ KeyDescription & KeyDescription::operator=(const KeyDescription & other)
 
     additional_columns = other.additional_columns;
     sort_order_id = other.sort_order_id;
+    use_pre_26_9_modulo = other.use_pre_26_9_modulo;
     return *this;
 }
 
@@ -81,7 +83,7 @@ void KeyDescription::recalculateWithNewAST(
     const ContextPtr & context,
     const std::optional<Names> & hint_columns)
 {
-    *this = getKeyFromAST(new_ast, columns, virtuals, context, additional_columns, hint_columns);
+    *this = getKeyFromAST(new_ast, columns, virtuals, context, additional_columns, hint_columns, use_pre_26_9_modulo);
 }
 
 void KeyDescription::recalculateWithNewColumns(
@@ -89,7 +91,7 @@ void KeyDescription::recalculateWithNewColumns(
     const VirtualColumnsDescription & virtuals,
     const ContextPtr & context)
 {
-    *this = getKeyFromAST(definition_ast, new_columns, virtuals, context, additional_columns);
+    *this = getKeyFromAST(definition_ast, new_columns, virtuals, context, additional_columns, {}, use_pre_26_9_modulo);
 }
 
 bool KeyDescription::moduloToModuloLegacyRecursive(ASTPtr node_expr)
@@ -115,6 +117,43 @@ bool KeyDescription::moduloToModuloLegacyRecursive(ASTPtr node_expr)
     }
 
     return modulo_in_ast;
+}
+
+/// Keep the executable key names distinct so a query using current modulo semantics
+/// cannot be matched directly to a key written with pre-26.9 semantics.
+static bool rewritePre2609ModuloFunctions(IAST & ast)
+{
+    bool changed = false;
+    if (auto * function = ast.as<ASTFunction>())
+    {
+        const char * replacement = nullptr;
+        if (function->name == "modulo")
+            replacement = "moduloPre2609";
+        else if (function->name == "tupleModulo")
+            replacement = "tupleModuloPre2609";
+        else if (function->name == "tupleModuloByNumber")
+            replacement = "tupleModuloPre2609ByNumber";
+
+        if (replacement)
+        {
+            function->name = replacement;
+            changed = true;
+        }
+    }
+
+    for (auto & child : ast.children)
+        changed |= rewritePre2609ModuloFunctions(*child);
+    return changed;
+}
+
+ASTPtr KeyDescription::rewritePre2609Modulo(const ASTPtr & ast)
+{
+    if (!ast)
+        return ast;
+
+    auto rewritten = ast->clone();
+    FunctionNameNormalizer::visit(rewritten.get());
+    return rewritePre2609ModuloFunctions(*rewritten) ? rewritten : ast;
 }
 
 /// Build expression_list_ast, column_names, and reverse_flags from key children and additional columns.
@@ -161,14 +200,18 @@ KeyDescription KeyDescription::getKeyFromAST(
     const VirtualColumnsDescription & virtuals,
     const ContextPtr & context,
     const NamesAndTypesList & additional_columns,
-    const std::optional<Names> & hint_columns)
+    const std::optional<Names> & hint_columns,
+    bool use_pre_26_9_modulo)
 {
     KeyDescription result;
+    result.use_pre_26_9_modulo = use_pre_26_9_modulo;
     result.definition_ast = definition_ast;
     result.additional_columns = additional_columns;
     auto key_expression_list = extractKeyExpressionList(definition_ast);
     checkExpressionDoesntContainSubqueries(*key_expression_list);
     checkExpressionDoesntContainMatchers(*key_expression_list);
+    if (use_pre_26_9_modulo)
+        key_expression_list = rewritePre2609Modulo(key_expression_list);
 
     std::tie(result.expression_list_ast, result.column_names, result.reverse_flags) = buildKeyColumns(key_expression_list, additional_columns);
     if (!result.reverse_flags.empty() && result.reverse_flags.size() != result.expression_list_ast->children.size())
@@ -254,7 +297,7 @@ KeyDescription KeyDescription::getPrimaryKeyFromAST(
     const VirtualColumnsDescription & virtuals,
     const ContextPtr & context)
 {
-    KeyDescription result = getKeyFromAST(definition_ast, columns, virtuals, context);
+    KeyDescription result = getKeyFromAST(definition_ast, columns, virtuals, context, {}, {}, sorting_key.use_pre_26_9_modulo);
 
     /// The primary key is a prefix of the sorting key (validated in MergeTreeData::checkProperties),
     /// so its per-column directions are the corresponding prefix of the sorting key's.

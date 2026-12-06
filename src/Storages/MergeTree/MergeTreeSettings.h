@@ -134,6 +134,7 @@ struct MergeTreeSettings
     static std::optional<SettingsTierType> tryGetTierOfBuiltin(std::string_view name);
     static std::string_view resolveName(std::string_view name);
     static bool isReadonlySetting(const String & name);
+    static bool usePre2609ModuloForSortingKey(const ASTStorage & storage_def, const ContextPtr & context);
     static void checkCanSet(std::string_view name, const Field & value);
     static bool isPartFormatSetting(const String & name);
 

@@ -68,6 +68,7 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool allow_tuple_element_aggregation;
+    extern const MergeTreeSettingsBool use_pre_26_9_modulo_for_sorting_key;
     extern const MergeTreeSettingsBool allow_floating_point_partition_key;
     extern const MergeTreeSettingsBool allow_suspicious_indices;
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
@@ -739,6 +740,40 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
     if (is_extended_storage_def)
     {
+        /// We use the local (query) context here so that user-level settings profiles can control
+        /// access to dynamic disk features such as `from_env`, `include`, and `from_zk`
+        /// (settings `dynamic_disk_allow_from_env`, `dynamic_disk_allow_include`, `dynamic_disk_allow_from_zk`).
+        /// When loading from existing metadata (`FORCE_ATTACH` / `FORCE_RESTORE`, e.g. server
+        /// restart or `UNDROP TABLE`), security checks inside `getDiskConfigurationFromAST` are
+        /// intentionally skipped because the disk configuration was already validated when the
+        /// table was originally created.
+        /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
+        /// an `ATTACH` level and must still be subject to these checks.
+        storage_settings->loadFromQuery(
+            *args.storage_def, args.getLocalContext(), isLoadingFromExistingMetadata(args.mode),
+            args.table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE,
+            /* stored_definition */ args.query.attach_short_syntax || is_stored_definition);
+
+        /// What this query changes from the settings the server has in effect, which already include the
+        /// `merge_tree` config section and `compatibility`: those are not changes made by the query. A
+        /// full-definition `ATTACH` states its settings itself, so it is checked like a `CREATE`.
+        if (is_fresh_definition)
+            args.getLocalContext()->checkMergeTreeSettingsConstraints(
+                initial_storage_settings, storage_settings->changesFrom(initial_storage_settings));
+    }
+
+    if (replicated && (*storage_settings)[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key])
+    {
+        if (args.storage_def->settings && args.storage_def->settings->changes.tryGet("use_pre_26_9_modulo_for_sorting_key"))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The setting 'use_pre_26_9_modulo_for_sorting_key' is only supported for non-replicated MergeTree tables");
+        (*storage_settings)[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key] = false;
+    }
+
+    const bool use_pre_26_9_modulo = (*storage_settings)[MergeTreeSetting::use_pre_26_9_modulo_for_sorting_key];
+
+    if (is_extended_storage_def)
+    {
         ASTPtr partition_by_key;
         if (args.storage_def->partition_by)
             partition_by_key = args.storage_def->partition_by->ptr();
@@ -778,7 +813,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         if (merging_param_key_arg)
             additional_columns.emplace_back(*merging_param_key_arg, metadata.columns.getPhysical(*merging_param_key_arg).type);
 
-        metadata.sorting_key = KeyDescription::getKeyFromAST(args.storage_def->order_by->ptr(), metadata.columns, metadata.virtuals, context, additional_columns);
+        metadata.sorting_key = KeyDescription::getKeyFromAST(
+            args.storage_def->order_by->ptr(), metadata.columns, metadata.virtuals, context, additional_columns, {}, use_pre_26_9_modulo);
 
         if (!local_settings[Setting::allow_suspicious_primary_key] && is_fresh_definition)
             MergeTreeData::verifySortingKey(metadata.sorting_key);
@@ -791,7 +827,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
         else /// Otherwise we don't have explicit primary key and copy it from order by.
         {
-            metadata.primary_key = KeyDescription::getKeyFromAST(args.storage_def->order_by->ptr(), metadata.columns, metadata.virtuals, context);
+            metadata.primary_key = KeyDescription::getPrimaryKeyFromAST(
+                args.storage_def->order_by->ptr(), metadata.sorting_key, metadata.columns, metadata.virtuals, context);
             /// and set it's definition_ast to nullptr (so isPrimaryKeyDefined()
             /// will return false but hasPrimaryKey() will return true.
             metadata.primary_key.definition_ast = nullptr;
@@ -804,7 +841,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             columns, partition_key, minmax_columns, metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
         if (args.storage_def->sample_by)
-            metadata.sampling_key = KeyDescription::getKeyFromAST(args.storage_def->sample_by->ptr(), metadata.columns, metadata.virtuals, context);
+            metadata.sampling_key = KeyDescription::getKeyFromAST(
+                args.storage_def->sample_by->ptr(), metadata.columns, metadata.virtuals, context, {}, {}, use_pre_26_9_modulo);
 
         if (args.storage_def->unique_key)
         {
@@ -954,30 +992,17 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 args.storage_def->ttl_table->ptr(), metadata.columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode);
         }
 
-        /// We use the local (query) context here so that user-level settings profiles can control
-        /// access to dynamic disk features such as `from_env`, `include`, and `from_zk`
-        /// (settings `dynamic_disk_allow_from_env`, `dynamic_disk_allow_include`, `dynamic_disk_allow_from_zk`).
-        /// When loading from existing metadata (`FORCE_ATTACH` / `FORCE_RESTORE`, e.g. server
-        /// restart or `UNDROP TABLE`), security checks inside `getDiskConfigurationFromAST` are
-        /// intentionally skipped because the disk configuration was already validated when the
-        /// table was originally created.
-        /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
-        /// an `ATTACH` level and must still be subject to these checks.
-        storage_settings->loadFromQuery(
-            *args.storage_def, args.getLocalContext(), isLoadingFromExistingMetadata(args.mode),
-            args.table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE,
-            /* stored_definition */ args.query.attach_short_syntax || is_stored_definition);
-
-        /// What this query changes from the settings the server has in effect, which already include the
-        /// `merge_tree` config section and `compatibility`: those are not changes made by the query. A
-        /// full-definition `ATTACH` states its settings itself, so it is checked like a `CREATE`.
-        if (is_fresh_definition)
-            args.getLocalContext()->checkMergeTreeSettingsConstraints(
-                initial_storage_settings, storage_settings->changesFrom(initial_storage_settings));
-
         /// After the constraints, so a forbidden `storage_policy` is reported as such and not as an unknown policy.
         if ((*storage_settings)[MergeTreeSetting::storage_policy].changed)
             (void)args.getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
+
+        /// Pin the arithmetic for newly defined keys that may depend on modulo, including
+        /// current-format tables that are restarted later with a legacy upgrade configuration.
+        if (!replicated && is_fresh_definition
+            && (use_pre_26_9_modulo
+                || KeyDescription::rewritePre2609Modulo(metadata.sorting_key.definition_ast)
+                    != metadata.sorting_key.definition_ast))
+            args.storage_def->settings->changes.setSetting("use_pre_26_9_modulo_for_sorting_key", use_pre_26_9_modulo);
 
         /// Updates the default storage_settings with settings specified via SETTINGS arg in a query
         if (args.storage_def->settings)
@@ -1151,7 +1176,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         {
             if (check_aliases)
                 KeyDescription::checkNoAlias(engine_args[arg_num].get(), "SAMPLE BY");
-            metadata.sampling_key = KeyDescription::getKeyFromAST(engine_args[arg_num], metadata.columns, metadata.virtuals, context);
+            metadata.sampling_key = KeyDescription::getKeyFromAST(
+                engine_args[arg_num], metadata.columns, metadata.virtuals, context, {}, {}, use_pre_26_9_modulo);
             ++arg_num;
         }
 
@@ -1166,13 +1192,15 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         if (check_aliases)
             KeyDescription::checkNoAlias(engine_args[arg_num].get(), "PRIMARY KEY");
-        metadata.sorting_key = KeyDescription::getKeyFromAST(engine_args[arg_num], metadata.columns, metadata.virtuals, context, additional_columns);
+        metadata.sorting_key = KeyDescription::getKeyFromAST(
+            engine_args[arg_num], metadata.columns, metadata.virtuals, context, additional_columns, {}, use_pre_26_9_modulo);
 
         if (!local_settings[Setting::allow_suspicious_primary_key] && is_fresh_definition)
             MergeTreeData::verifySortingKey(metadata.sorting_key);
 
         /// In old syntax primary_key always equals to sorting key.
-        metadata.primary_key = KeyDescription::getKeyFromAST(engine_args[arg_num], metadata.columns, metadata.virtuals, context);
+        metadata.primary_key = KeyDescription::getPrimaryKeyFromAST(
+            engine_args[arg_num], metadata.sorting_key, metadata.columns, metadata.virtuals, context);
         /// But it's not explicitly defined, so we evaluate definition to
         /// nullptr
         metadata.primary_key.definition_ast = nullptr;

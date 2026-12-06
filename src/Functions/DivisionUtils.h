@@ -386,6 +386,19 @@ struct ModuloLegacyImpl : ModuloImpl<A, B>
     }
 };
 
+/// Preserve both the remainder and the result type of `modulo` in 26.8.
+template <typename A, typename B>
+struct ModuloPre2609Impl : ModuloImpl<A, B>
+{
+    using ResultType = typename ModuloImpl<A, B>::ResultType;
+
+    template <typename Result = ResultType>
+    static Result apply(A a, B b)
+    {
+        return ModuloLegacyImpl<A, B>::template apply<Result>(a, b);
+    }
+};
+
 template <typename A, typename B>
 struct ModuloOrNullImpl : ModuloImpl<A, B>
 {

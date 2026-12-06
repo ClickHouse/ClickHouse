@@ -52,6 +52,11 @@ struct KeyDescription
     /// for example Iceberg.
     std::optional<Int32> sort_order_id;
 
+    bool use_pre_26_9_modulo = false;
+
+    /// Build an executable AST with pre-26.9 modulo behavior. Return the input if nothing changes.
+    static ASTPtr rewritePre2609Modulo(const ASTPtr & ast);
+
     /// Parse key structure from key definition. Requires all columns available
     /// in storage. Can contain additional columns defined by storage type (like
     /// Version column in VersionedCollapsingMergeTree) or virtual columns
@@ -66,7 +71,8 @@ struct KeyDescription
         const VirtualColumnsDescription & virtuals,
         const ContextPtr & context,
         const NamesAndTypesList & additional_columns = {},
-        const std::optional<Names> & hint_columns = {});
+        const std::optional<Names> & hint_columns = {},
+        bool use_pre_26_9_modulo = false);
 
     /// Build a primary key description from an explicit PRIMARY KEY. The PRIMARY KEY names a
     /// prefix of the sorting key but cannot express per-column directions (`DESC`); the physical

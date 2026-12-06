@@ -338,6 +338,13 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
       * the setting could then not be changed at all. The setting can also come from the server's
       * config defaults rather than the definition; an explicit `0` in the definition overrides them.
       */
+    if (MergeTreeSettings::usePre2609ModuloForSortingKey(*create_query.storage, getContext()))
+    {
+        LOG_WARNING(log, "Not converting table {} to replicated while `use_pre_26_9_modulo_for_sorting_key` is enabled",
+            backQuote(qualified_name.getFullName()));
+        return;
+    }
+
     if (isTableReadonlyAsReplicated(create_query, getContext()))
     {
         LOG_ERROR(

@@ -1005,7 +1005,8 @@ void AlterCommand::apply(
             /// Primary and sorting key become independent after this ALTER so
             /// we have to save the old ORDER BY expression as the new primary
             /// key.
-            primary_key = KeyDescription::getKeyFromAST(sorting_key.definition_ast, metadata.columns, metadata.virtuals, context);
+            primary_key = KeyDescription::getPrimaryKeyFromAST(
+                sorting_key.definition_ast, sorting_key, metadata.columns, metadata.virtuals, context);
         }
 
         /// An expression added to the sorting key may use only the columns (and their subcolumns) added by
@@ -1025,7 +1026,8 @@ void AlterCommand::apply(
     }
     else if (type == MODIFY_SAMPLE_BY)
     {
-        metadata.sampling_key.recalculateWithNewAST(sample_by, metadata.columns, metadata.virtuals, context);
+        metadata.sampling_key = KeyDescription::getKeyFromAST(
+            sample_by, metadata.columns, metadata.virtuals, context, {}, {}, metadata.sorting_key.use_pre_26_9_modulo);
     }
     else if (type == REMOVE_SAMPLE_BY)
     {
@@ -1957,7 +1959,8 @@ void AlterCommands::apply(
     }
     else
     {
-        metadata_copy.primary_key = KeyDescription::getKeyFromAST(metadata_copy.sorting_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, key_context);
+        metadata_copy.primary_key = KeyDescription::getPrimaryKeyFromAST(
+            metadata_copy.sorting_key.definition_ast, metadata_copy.sorting_key, metadata_copy.columns, metadata_copy.virtuals, key_context);
         metadata_copy.primary_key.definition_ast = nullptr;
     }
 

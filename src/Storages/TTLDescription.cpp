@@ -1576,6 +1576,9 @@ TTLDescription TTLDescription::getTTLFromAST(
             /// nothing, which would pass the prefix check vacuously, so it keeps the `tuple()` in place
             /// and is rejected as before.
             ASTs group_by_key = ttl_element->group_by_key;
+            if (primary_key.use_pre_26_9_modulo)
+                for (auto & key : group_by_key)
+                    key = KeyDescription::rewritePre2609Modulo(key);
             if (group_by_key.size() == 1 && !is_primary_key_prefix(group_by_key))
             {
                 if (auto unwrapped = extractKeyExpressionList(group_by_key.front())->children; !unwrapped.empty())

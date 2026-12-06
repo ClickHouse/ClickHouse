@@ -24,6 +24,7 @@
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -631,6 +632,23 @@ void StorageMergeTree::alter(
     auto settings_defaults = getDefaultSettings();
     commands.apply(
         new_metadata, local_context, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
+
+    if (MergeTreeData::sortingKeyChanged(old_metadata.sorting_key, new_metadata.sorting_key)
+        && KeyDescription::rewritePre2609Modulo(new_metadata.sorting_key.definition_ast)
+            != new_metadata.sorting_key.definition_ast)
+    {
+        /// A key added by ALTER must keep its current arithmetic across later restarts too.
+        auto settings_ast = new_metadata.getSettingsChanges();
+        if (!settings_ast)
+        {
+            auto settings_query = make_intrusive<ASTSetQuery>();
+            settings_query->is_standalone = false;
+            settings_ast = std::move(settings_query);
+        }
+        settings_ast->as<ASTSetQuery &>().changes.setSetting(
+            "use_pre_26_9_modulo_for_sorting_key", new_metadata.sorting_key.use_pre_26_9_modulo);
+        new_metadata.setSettingsChanges(settings_ast);
+    }
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *old_storage_settings);
     addImplicitStatistics(new_metadata.columns, auto_statistics_types);
