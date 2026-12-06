@@ -178,6 +178,31 @@ void Exception::recordToSystemErrors()
         error_index = ErrorCodes::increment(code(), remote, message(), std::string(message_format_string), getStackFramePointers());
 }
 
+Exception::Exception(const PreformattedMessage & msg, int code)
+    : Exception(msg.text, code, std::string(msg.format_string))
+{
+    if (terminate_on_any_exception)
+        std::terminate();
+    capture_thread_frame_pointers = getThreadFramePointers();
+    message_format_string = msg.format_string;
+    message_format_string_args = msg.format_string_args;
+}
+
+Exception::Exception(PreformattedMessage && msg, int code)
+    : Exception(std::move(msg.text), code, std::string(msg.format_string))
+{
+    if (terminate_on_any_exception)
+        std::terminate();
+    capture_thread_frame_pointers = getThreadFramePointers();
+    message_format_string = msg.format_string;
+    message_format_string_args = std::move(msg.format_string_args);
+}
+
+Exception::Exception(FormatArgsTag, int code, std::string_view message_format_string_, fmt::string_view fmt_str, fmt::format_args args, size_t num_args)
+    : Exception(PreformattedMessage::format(message_format_string_, fmt_str, args, num_args), code)
+{
+}
+
 Exception::Exception(CreateFromPocoTag, const Poco::Exception & exc)
     : Poco::Exception(exc.displayText(), ErrorCodes::POCO_EXCEPTION)
 {
