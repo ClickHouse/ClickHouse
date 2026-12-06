@@ -12,7 +12,7 @@ INSERT INTO t_autopr_shared_snapshot SELECT number FROM numbers(1000000) SETTING
 SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
-    automatic_parallel_replicas_min_bytes_per_replica = 0, serialize_query_plan = 0, max_threads = 1,
+    automatic_parallel_replicas_min_bytes_per_replica = 1, serialize_query_plan = 0, max_threads = 1,
     max_rows_to_read = 0;
 -- The cost model caps the reading threads at one per `merge_tree_min_bytes_per_task_for_remote_reading` read.
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;

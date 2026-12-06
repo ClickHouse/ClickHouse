@@ -51,7 +51,7 @@ ALTER TABLE t_renamed RENAME COLUMN s TO renamed SETTINGS mutations_sync = 0, al
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 2, parallel_replicas_local_plan = 1,
     parallel_replicas_index_analysis_only_on_coordinator = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
-SET automatic_parallel_replicas_min_bytes_per_replica = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 1;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 -- `s <> ''` reads `s.size` only once `optimize_empty_string_comparisons` rewrites it to `notEmpty(s)`.
 SET optimize_functions_to_subcolumns = 1, optimize_empty_string_comparisons = 1;

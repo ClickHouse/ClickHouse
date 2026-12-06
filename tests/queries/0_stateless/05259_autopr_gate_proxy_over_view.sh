@@ -22,7 +22,7 @@ CREATE TABLE t_05259_proxy AS view(SELECT a, b FROM ${CLICKHOUSE_DATABASE}.t_052
 "
 
 # `sum` rather than `count` so that the query reads a column, and
-# `automatic_parallel_replicas_min_bytes_per_replica = 0` so that the byte pre-gate does not reject a
+# `automatic_parallel_replicas_min_bytes_per_replica = 1` so that the byte pre-gate does not reject a
 # read this small before the eligibility check is reached. Without a local plan no candidate plan is
 # built at all, and the plan-based implementation decides eligibility from the plan rather than from
 # the query tree; either would make the count vacuous.
@@ -34,7 +34,7 @@ SETTINGS use_statistics_for_sum_avg_aggregation = 0,
          max_parallel_replicas = 3,
          automatic_parallel_replicas_mode = 1,
          parallel_replicas_for_non_replicated_merge_tree = 1,
-         automatic_parallel_replicas_min_bytes_per_replica = 0,
+         automatic_parallel_replicas_min_bytes_per_replica = 1,
          parallel_replicas_local_plan = 1,
          parallel_replicas_plan_based = 0,
          parallel_replicas_allow_view_over_mergetree = 0,

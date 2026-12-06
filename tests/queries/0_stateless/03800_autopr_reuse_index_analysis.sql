@@ -11,7 +11,7 @@ set remote_filesystem_read_method='threadpool', allow_prefetched_read_pool_for_r
 -- the S3 throughput drops the full scans become slow enough to be killed by `max_estimated_execution_time`.
 SET enable_filesystem_cache=1, read_from_filesystem_cache_if_exists_otherwise_bypass_cache=0;
 
-SET automatic_parallel_replicas_min_bytes_per_replica=0;
+SET automatic_parallel_replicas_min_bytes_per_replica=1;
 
 SET use_query_condition_cache=0;
 

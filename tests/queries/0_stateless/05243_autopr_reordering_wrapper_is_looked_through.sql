@@ -27,7 +27,7 @@ SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=2, parallel_rep
     cluster_for_parallel_replicas='parallel_replicas';
 -- For runs with the old analyzer
 SET max_threads=4;
-SET automatic_parallel_replicas_min_bytes_per_replica=0;
+SET automatic_parallel_replicas_min_bytes_per_replica=1;
 -- A randomized join order changes which side the reorder ends up above, and the shape is the point here.
 SET query_plan_optimize_join_order_randomize=0;
 -- Keep the reorder a step of its own rather than merged into the read below it.

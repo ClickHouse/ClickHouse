@@ -18,7 +18,7 @@ INSERT INTO t_build SELECT number * 2, cityHash64(number), repeat(hex(cityHash64
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 2, parallel_replicas_local_plan = 1,
     parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
-SET automatic_parallel_replicas_min_bytes_per_replica = 0, serialize_query_plan = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 1, serialize_query_plan = 0;
 -- Keep the build side on the right and unfiltered, so that the same read is duplicated in both queries. Sharding the join
 -- by primary key ranges would add reads of the probe side of their own.
 SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, query_plan_optimize_join_order_randomize = 0,

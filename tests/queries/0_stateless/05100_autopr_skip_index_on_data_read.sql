@@ -10,6 +10,10 @@
 -- off for this test rather than dropped, because dropping it is server-wide and would perturb whatever
 -- else is running against the same server.
 
+-- The reads here have fewer tasks than there are threads on the replicas, and the test is about what happens once
+-- the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t_autopr_skip_index;
 
 CREATE TABLE t_autopr_skip_index (key UInt64, np UInt64, INDEX ix_np np TYPE minmax GRANULARITY 1)

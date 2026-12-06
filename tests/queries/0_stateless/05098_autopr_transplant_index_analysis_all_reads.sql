@@ -8,6 +8,10 @@
 -- The marks are compared against the single-node plan rather than pinned to a number, so the test
 -- states the property it is about: choosing parallel replicas must not widen the ranges read.
 
+-- The reads here have fewer tasks than there are threads on the replicas, and the test is about what happens once
+-- the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t_transplant_left;
 DROP TABLE IF EXISTS t_transplant_right;
 
