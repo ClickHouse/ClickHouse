@@ -165,18 +165,22 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 26.12 is 22, the next release 23.
 ///   Every change of the release cycle uses that value. Whoever bumps it also updates the "Last bumped for release" line
-///   below and `query_plan_serialization_version` in `tests/config/config.d/distributed_query.xml`. A release branch never
-///   changes it, so the formats of a released version never change.
+///   below. A release branch never changes it, so the formats of a released version never change.
 /// - It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
-///   the tasks. They agree on the lowest version among them, and every writer takes that version, not this constant.
+///   the tasks. The initiator writes at this constant. A worker reads every version from
+///   `DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION` up to its own, and writes the data that others read in the
+///   layout of the initiator's version.
+/// - Workers are never older than their initiator: the deployment upgrades them first, and nothing checks it. An older
+///   worker refuses the plan.
 /// - A change of any of them (a step name, a plan setting name written by `serializeSettings`, a field of the task or of
 ///   the exchanged data) is written only at the value of the release that ships it or above. A change to the bytes a step
 ///   writes in `IQueryPlanStep::serialize` is a new version of the step, with that value as `since_plan_version`
 ///   (see `QueryPlanStepRegistry::StepVersions`).
-/// - Content that a lower version cannot carry is never dropped: the optimization that adds it is turned off before
-///   `optimize`, or the query runs locally. So a rewrite that adds such content runs in `optimize`, not in the `Planner`.
-/// - TODO: a change of the hashing that the tasks of a distributed plan must agree on (shuffle keys, Bloom filters, file
-///   bucketing) needs it too.
+/// - The workers of a query run one version, so a hash that they rely on (the row split between workers in
+///   `ScatterByPartitionTransform`, the two-level aggregation bucket, the hash of a runtime filter Bloom filter) may change
+///   between releases, but never on a release branch.
+/// - The task carries `compatibility` set to the initiator's release, so a newer worker resets the setting defaults changed
+///   after it. A change of behaviour needs a setting whose history record keeps the old value.
 ///
 /// Last bumped for release 26.12.
 static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 22;
