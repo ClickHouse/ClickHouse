@@ -12,10 +12,14 @@
 #include <IO/WriteHelpers.h>
 
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/Stopwatch.h>
 #include <Common/Throttler.h>
 #include <Common/tests/gtest_ephemeral_certificate.h>
 #include <Common/Silk/tests/gtest_silk_scheduler.h>
+
+#include <base/errnoToString.h>
+#include <base/scope_guard.h>
 
 #include <silk/fibers/future.h>
 
@@ -31,6 +35,7 @@
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/Socket.h>
 #include <Poco/Net/SocketAddress.h>
+#include <Poco/Net/SocketImpl.h>
 #include <Poco/Net/StreamSocket.h>
 #include <Poco/Timespan.h>
 
@@ -38,11 +43,24 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
+#include <linux/sockios.h>
+#include <sys/ioctl.h>
+
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <latch>
 #include <string>
+#include <vector>
 
+#include <poll.h>
+
+
+namespace DB::FailPoints
+{
+    extern const char silk_fiber_socket_send_timeout_expires_after_write[];
+}
 
 namespace
 {
@@ -54,6 +72,9 @@ struct PlainPolicy
     [[nodiscard]] Listener makeListener() const { return Listener(Poco::Net::SocketAddress("127.0.0.1", 0), 1); }
 
     [[nodiscard]] Poco::Net::StreamSocketImpl * makeClient() const { return new Silk::FiberStreamSocketImpl; }
+
+    /// The error of a send after the server closed the connection with `SO_LINGER` 0: a reset.
+    static constexpr int reset_error = ECONNRESET;
 };
 
 struct SecurePolicy
@@ -67,6 +88,10 @@ struct SecurePolicy
     [[nodiscard]] Listener makeListener() const { return Listener(Poco::Net::SocketAddress("127.0.0.1", 0), 1, server_ctx); }
 
     [[nodiscard]] Poco::Net::StreamSocketImpl * makeClient() const { return new Silk::SecureFiberStreamSocketImpl(client_ctx); }
+
+    /// A TLS socket sends `close_notify` and shuts the TCP connection down before the reset, so
+    /// the reset arrives after the end of the stream.
+    static constexpr int reset_error = EPIPE;
 };
 
 struct RetryOnceWriteBIOState
@@ -342,6 +367,151 @@ TYPED_TEST(SilkFiberSocketTest, PollAndReceiveTimeout)
 }
 
 
+/// `waitForSendOrReceive` on a fiber socket reports the ready directions, and spends its timeout.
+TYPED_TEST(SilkFiberSocketTest, WaitForSendOrReceive)
+{
+    auto listener = this->policy.makeListener();
+    const uint16_t port = listener.address().port();
+
+    std::latch nothing_arrived{1};
+
+    silk::FiberFuture client_future;
+    const int run_result = Silk::spawn(
+        [port, impl = this->policy.makeClient(), &nothing_arrived]() -> int
+        {
+            constexpr int select_read = Poco::Net::SocketImpl::SELECT_READ;
+            constexpr int select_write = Poco::Net::SocketImpl::SELECT_WRITE;
+
+            Poco::Net::StreamSocket socket(impl);
+            socket.connect(Poco::Net::SocketAddress("127.0.0.1", port));
+
+            /// Also finishes the TLS handshake on both sides.
+            socket.sendBytes("ping", 4);
+            char prime[4] = {};
+            int received = 0;
+            while (received < 4)
+            {
+                int n = socket.receiveBytes(prime + received, 4 - received);
+                EXPECT_GT(n, 0);
+                if (n <= 0)
+                    return 1;
+                received += n;
+            }
+
+            Poco::Timespan check(0);
+            EXPECT_EQ(socket.impl()->waitForSendOrReceive(check, select_read | select_write), select_write);
+
+            Poco::Timespan timeout(0, 50'000);
+            EXPECT_EQ(socket.impl()->waitForSendOrReceive(timeout, select_read), 0);
+            EXPECT_EQ(timeout.totalMicroseconds(), 0);
+            nothing_arrived.count_down();
+
+            timeout = Poco::Timespan(5, 0);
+            EXPECT_EQ(socket.impl()->waitForSendOrReceive(timeout, select_read), select_read);
+            char data[1] = {};
+            EXPECT_EQ(socket.impl()->receiveNow(data, 1), 1);
+            socket.close();
+            return 0;
+        },
+        client_future);
+    ASSERT_EQ(run_result, 0);
+
+    auto peer = listener.acceptConnection();
+    char prime[4] = {};
+    int received = 0;
+    while (received < 4)
+    {
+        int n = peer.receiveBytes(prime + received, 4 - received);
+        ASSERT_GT(n, 0);
+        received += n;
+    }
+    peer.sendBytes("pong", 4);
+
+    nothing_arrived.wait();
+    peer.sendBytes("x", 1);
+
+    client_future.wait();
+    peer.close();
+}
+
+
+/// The server answers and resets the connection. The send fails, but the answer is still read,
+/// and the error is held until then.
+TYPED_TEST(SilkFiberSocketTest, AnswerIsReadableAfterTheResetThatFailsTheSend)
+{
+    auto listener = this->policy.makeListener();
+    const uint16_t port = listener.address().port();
+    const std::string answer = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+
+    std::latch reset_sent{1};
+
+    silk::FiberFuture client_future;
+    const int run_result = Silk::spawn(
+        [port, answer, impl = this->policy.makeClient(), reset_error = TypeParam::reset_error, &reset_sent]() -> int
+        {
+            constexpr int select_read = Poco::Net::SocketImpl::SELECT_READ;
+
+            Poco::Net::StreamSocket socket(impl);
+            socket.connect(Poco::Net::SocketAddress("127.0.0.1", port));
+            socket.sendBytes("ping", 4);
+            reset_sent.wait();
+
+            /// Only an error or a hang-up wakes a `poll` with no events: the answer alone does not.
+            pollfd fd{.fd = socket.impl()->sockfd(), .events = 0, .revents = 0};
+            EXPECT_EQ(::poll(&fd, 1, 5000), 1);
+
+            const std::string body(1024, 'x');
+            EXPECT_EQ(socket.impl()->sendNow(body.data(), static_cast<int>(body.size())), -1);
+
+            std::string received;
+            char buffer[256];
+            while (true)
+            {
+                Poco::Timespan timeout(5, 0);
+                if (socket.impl()->waitForSendOrReceive(timeout, select_read) == 0)
+                {
+                    ADD_FAILURE() << "The end of the stream did not arrive";
+                    return 1;
+                }
+                const int n = socket.impl()->receiveNow(buffer, static_cast<int>(sizeof(buffer)));
+                if (n < 0)
+                    break;
+                received.append(buffer, static_cast<size_t>(n));
+            }
+            EXPECT_EQ(received, answer);
+
+            try
+            {
+                socket.impl()->throwHeldSendError();
+                ADD_FAILURE() << "No send error is held";
+            }
+            catch (const Poco::IOException & e)
+            {
+                EXPECT_EQ(e.code(), reset_error) << e.displayText();
+            }
+            return 0;
+        },
+        client_future);
+    ASSERT_EQ(run_result, 0);
+
+    auto peer = listener.acceptConnection();
+    char ping[4] = {};
+    int received = 0;
+    while (received < 4)
+    {
+        int n = peer.receiveBytes(ping + received, 4 - received);
+        ASSERT_GT(n, 0);
+        received += n;
+    }
+    peer.sendBytes(answer.data(), static_cast<int>(answer.size()));
+    peer.setLinger(true, 0);
+    peer.close();
+    reset_sent.count_down();
+
+    client_future.wait();
+}
+
+
 TYPED_TEST(SilkFiberSocketTest, ConnectRefused)
 {
     /// Plain bound socket suffices for both variants.
@@ -362,6 +532,48 @@ TYPED_TEST(SilkFiberSocketTest, ConnectRefused)
         },
         client_future);
     ASSERT_EQ(run_result, 0);
+
+    client_future.wait();
+}
+
+
+/// Plain-only: a TLS socket reports a reset through OpenSSL, not through this receive path.
+using SilkFiberPlainSocketTest = SilkFiberSocketTest<PlainPolicy>;
+
+
+TEST_F(SilkFiberPlainSocketTest, ResetOnReceiveKeepsPocoMessage)
+{
+    auto listener = policy.makeListener();
+    const uint16_t port = listener.address().port();
+
+    silk::FiberFuture client_future;
+    const int run_result = Silk::spawn(
+        [port, impl = policy.makeClient()]() -> int
+        {
+            Poco::Net::StreamSocket socket(impl);
+            socket.connect(Poco::Net::SocketAddress("127.0.0.1", port));
+            socket.setReceiveTimeout(Poco::Timespan(10, 0));
+
+            /// Poco prints a reset's argument as the peer, so the failed call must not appear there.
+            char buf[1] = {};
+            try
+            {
+                socket.receiveBytes(buf, sizeof(buf));
+                ADD_FAILURE() << "receiveBytes did not throw on a reset connection";
+            }
+            catch (const Poco::Exception & e)
+            {
+                EXPECT_EQ(e.displayText(), "Connection reset by peer");
+            }
+            return 0;
+        },
+        client_future);
+    ASSERT_EQ(run_result, 0);
+
+    auto peer = listener.acceptConnection();
+    /// A zero linger makes close() send RST instead of FIN.
+    peer.setLinger(true, 0);
+    peer.close();
 
     client_future.wait();
 }
@@ -405,6 +617,159 @@ TYPED_TEST(SilkFiberSocketTest, ThrottlerLimitEnforced)
 
     client_future.wait();
     peer.close();
+}
+
+
+/// The throttler of `sendNow` waits outside OpenSSL, so its fiber never suspends inside an OpenSSL
+/// call. An error of the throttler leaves the connection usable, and a slow throttler suspends the
+/// fiber between the writes.
+TYPED_TEST(SilkFiberSocketTest, SendNowWithAThrottler)
+{
+    auto listener = this->policy.makeListener();
+    const uint16_t port = listener.address().port();
+    const std::string body(64 * 1024, 'x');
+
+    silk::FiberFuture client_future;
+    const int run_result = Silk::spawn(
+        [port, body, impl = this->policy.makeClient()]() -> int
+        {
+            try
+            {
+                constexpr int select_write = Poco::Net::SocketImpl::SELECT_WRITE;
+
+                Poco::Net::StreamSocket socket(impl);
+                socket.connect(Poco::Net::SocketAddress("127.0.0.1", port));
+
+                /// Also finishes the TLS handshake on both sides.
+                socket.sendBytes("x", 1);
+                char pong[1] = {};
+                EXPECT_EQ(socket.receiveBytes(pong, sizeof(pong)), 1);
+
+                socket.setSendThrottler(std::make_shared<DB::Throttler>(/*max_speed_*/ 1, /*limit_*/ 1, "Send limit exceeded"));
+                EXPECT_THROW(socket.impl()->sendNow("y", 1), DB::Exception);
+
+                socket.setSendThrottler(std::make_shared<DB::Throttler>(/*max_speed_*/ 32 * 1024));
+                size_t sent = 0;
+                while (sent < body.size())
+                {
+                    Poco::Timespan timeout(5, 0);
+                    if (socket.impl()->waitForSendOrReceive(timeout, select_write) == 0)
+                    {
+                        ADD_FAILURE() << "The socket did not become writable";
+                        return 1;
+                    }
+                    const int n = socket.impl()->sendNow(body.data() + sent, static_cast<int>(body.size() - sent));
+                    if (n < 0)
+                    {
+                        ADD_FAILURE() << "The send failed";
+                        return 1;
+                    }
+                    sent += static_cast<size_t>(n);
+                }
+
+                /// A blocking receive sends the queued bytes of a TLS connection first.
+                char done[1] = {};
+                EXPECT_EQ(socket.receiveBytes(done, sizeof(done)), 1);
+                socket.close();
+                return 0;
+            }
+            catch (...)
+            {
+                ADD_FAILURE() << DB::getCurrentExceptionMessage(/*with_stacktrace*/ false);
+                return 1;
+            }
+        },
+        client_future);
+    ASSERT_EQ(run_result, 0);
+
+    auto peer = listener.acceptConnection();
+    peer.setReceiveTimeout(Poco::Timespan(10, 0));
+    char buf[4096];
+    ASSERT_EQ(peer.receiveBytes(buf, 1), 1);
+    peer.sendBytes("p", 1);
+
+    std::string received;
+    while (received.size() < body.size())
+    {
+        const int n = peer.receiveBytes(buf, sizeof(buf));
+        ASSERT_GT(n, 0);
+        received.append(buf, static_cast<size_t>(n));
+    }
+    EXPECT_EQ(received, body);
+    peer.sendBytes("d", 1);
+
+    client_future.wait();
+    peer.close();
+}
+
+
+using SilkFiberPlainSocketTest = SilkFiberSocketTest<PlainPolicy>;
+
+
+/// When the send timeout runs out after a partial write, `sendBytes` throws before it submits another write: a write
+/// abandoned by the exception would complete into the stack of the finished call. The failpoint spends the timeout
+/// after the first write and pauses there, while the peer reads everything that write sent. So every byte the peer
+/// receives after the pause comes from a write submitted after the timeout.
+TEST_F(SilkFiberPlainSocketTest, SendTimeoutAfterPartialWriteSubmitsNoFurtherWrite)
+{
+    const char * fail_point = DB::FailPoints::silk_fiber_socket_send_timeout_expires_after_write;
+    auto listener = policy.makeListener();
+    const uint16_t port = listener.address().port();
+    /// Far more than the socket buffers of both sides hold while the peer does not read, so the first write is partial.
+    const std::string data(64 << 20, 'x');
+    std::atomic<int> client_fd = -1;
+
+    DB::FailPointInjection::enableFailPoint(fail_point);
+    silk::FiberFuture client_future;
+    const int run_result = Silk::spawn(
+        [port, impl = policy.makeClient(), &data, &client_fd, fail_point]() -> int
+        {
+            /// Lets the test go on if the fiber ends without reaching the failpoint.
+            SCOPE_EXIT({ DB::FailPointInjection::disableFailPoint(fail_point); });
+
+            Poco::Net::StreamSocket socket(impl);
+            socket.connect(Poco::Net::SocketAddress("127.0.0.1", port));
+            socket.setSendTimeout(Poco::Timespan(60, 0));
+            client_fd = impl->sockfd();
+            EXPECT_THROW(socket.sendBytes(data.data(), static_cast<int>(data.size())), Poco::TimeoutException);
+            socket.close();
+            return 0;
+        },
+        client_future);
+    ASSERT_EQ(run_result, 0);
+    /// The fiber uses the locals above, so it finishes before the test returns, also when an assertion fails.
+    SCOPE_EXIT({
+        DB::FailPointInjection::disableFailPoint(fail_point);
+        client_future.wait();
+    });
+
+    auto peer = listener.acceptConnection();
+    peer.setReceiveTimeout(Poco::Timespan(60, 0));
+    std::vector<char> buffer(1 << 20);
+    DB::FailPointInjection::waitForPause(fail_point);
+
+    /// The paused client sends nothing new, so its send queue empties once the peer has read everything it holds.
+    size_t received_before_resume = 0;
+    while (true)
+    {
+        int unacked = 0;
+        ASSERT_EQ(ioctl(client_fd, SIOCOUTQ, &unacked), 0) << errnoToString();
+        const int available = peer.available();
+        if (unacked == 0 && available == 0)
+            break;
+        if (available > 0)
+            received_before_resume += peer.receiveBytes(buffer.data(), std::min(available, static_cast<int>(buffer.size())));
+    }
+    EXPECT_GT(received_before_resume, 0);
+    EXPECT_LT(received_before_resume, data.size());
+
+    DB::FailPointInjection::disableFailPoint(fail_point);
+
+    /// Until the client closes the connection.
+    size_t received_after_resume = 0;
+    while (const int received = peer.receiveBytes(buffer.data(), static_cast<int>(buffer.size())))
+        received_after_resume += received;
+    EXPECT_EQ(received_after_resume, 0);
 }
 
 

@@ -45,6 +45,7 @@
 #include <Core/Defines.h>
 
 #include <AggregateFunctions/registerAggregateFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
 #include <Databases/registerDatabases.h>
 #include <Dictionaries/registerDictionaries.h>
 #include <Formats/FormatFactory.h>
@@ -420,6 +421,7 @@ try
     registerFormats();
     registerFunctions();
     registerAggregateFunctions();
+    registerWindowFunctions();
     /// Hiding the secrets of engine arguments needs the engines, which declare them.
     registerTableFunctions();
     registerDatabases();
@@ -1017,6 +1019,9 @@ void Client::connect()
     if (server_display_name.empty())
         server_display_name = config().getString("host", "localhost");
 
+    /// This is a new session, possibly on another server, so nothing learned about the previous one applies.
+    resetServerSessionCaches();
+
     if (is_interactive)
     {
         output_stream << "Connected to " << server_name << " server version " << server_version << "." << std::endl << std::endl;
@@ -1076,7 +1081,7 @@ void Client::connect()
     else if (config().has("prompt_by_server_display_name"))
     {
         if (config().has("prompt_by_server_display_name.default"))
-            prompt = config().getRawString("prompt_by_server_display_name.default");
+            prompt = config().getString("prompt_by_server_display_name.default");
 
         Strings keys;
         config().keys("prompt_by_server_display_name", keys);
@@ -1084,7 +1089,7 @@ void Client::connect()
         {
             if (key != "default" && server_display_name.contains(key))
             {
-                prompt = config().getRawString("prompt_by_server_display_name." + key);
+                prompt = config().getString("prompt_by_server_display_name." + key);
                 break;
             }
         }

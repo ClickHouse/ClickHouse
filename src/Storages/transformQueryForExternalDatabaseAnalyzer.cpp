@@ -9,6 +9,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 
+#include <Common/checkStackSize.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnNullable.h>
@@ -16,6 +17,7 @@
 #include <Columns/ColumnVariant.h>
 
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -24,6 +26,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/TypeTree.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/convertColumnToType.h>
 
@@ -302,8 +305,9 @@ bool removeConjunctsAppliedLocally(QueryTreeNodePtr & filter, const ContextPtr &
 class PrepareForExternalDatabaseVisitor : public InDepthQueryTreeVisitor<PrepareForExternalDatabaseVisitor>
 {
 public:
-    explicit PrepareForExternalDatabaseVisitor(GetSetElementParams set_params_)
+    PrepareForExternalDatabaseVisitor(GetSetElementParams set_params_, bool date_time_constants_as_points_in_time_)
         : set_params(set_params_)
+        , date_time_constants_as_points_in_time(date_time_constants_as_points_in_time_)
     {}
 
     void visitImpl(QueryTreeNodePtr & node)
@@ -318,6 +322,18 @@ public:
         if (constant_node)
         {
             auto result_type = constant_node->getResultType();
+            if (date_time_constants_as_points_in_time && hasDateTime(*result_type))
+            {
+                /// A date and time inside another type, such as a `Map`, stays as it is.
+                auto type_with_strings = replaceDateTimesWithStrings(result_type);
+                if (!type_with_strings->equals(*result_type))
+                {
+                    node = std::make_shared<ConstantNode>(
+                        writeDateTimesAsPointsInTime(constant_node->getValue(), result_type), std::move(type_with_strings));
+                    return;
+                }
+            }
+
             if (isDate(result_type) || isDateTime(result_type) || isDateTime64(result_type))
             {
                 /// Use string representation of constant date and time values
@@ -327,7 +343,7 @@ public:
                 const IColumn & inner_column = result_column->getDataColumn();
 
                 WriteBufferFromOwnString out;
-                result_type->getDefaultSerialization()->serializeText(inner_column, 0, out, FormatSettings());
+                result_type->getDefaultSerialization()->serializeText(inner_column, 0, out, getDefaultFormatSettings());
                 node = std::make_shared<ConstantNode>(out.str(), std::move(result_type));
             }
         }
@@ -337,6 +353,100 @@ public:
     QueryTreeNodeRawPtrSet empty_sets;
 
 private:
+    static bool hasDateTime(const IDataType & type)
+    {
+        return anyInTypeTree(type, [](const IDataType & nested)
+        {
+            const WhichDataType which(nested);
+            return which.isDateTime() || which.isDateTime64();
+        });
+    }
+
+    /// The type of a constant in which the values of the date and time types are written as strings.
+    static DataTypePtr replaceDateTimesWithStrings(const DataTypePtr & type)
+    {
+        /// The nesting of a constant is not limited by the parser.
+        checkStackSize();
+
+        const WhichDataType which(type);
+        if (which.isDateTime() || which.isDateTime64())
+            return std::make_shared<DataTypeString>();
+        if (which.isNullable())
+            return makeNullable(replaceDateTimesWithStrings(assert_cast<const DataTypeNullable &>(*type).getNestedType()));
+        if (which.isLowCardinality())
+            return replaceDateTimesWithStrings(assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType());
+        if (which.isArray())
+            return std::make_shared<DataTypeArray>(replaceDateTimesWithStrings(assert_cast<const DataTypeArray &>(*type).getNestedType()));
+        if (which.isTuple())
+        {
+            DataTypes elements;
+            for (const auto & element : assert_cast<const DataTypeTuple &>(*type).getElements())
+                elements.push_back(replaceDateTimesWithStrings(element));
+            return std::make_shared<DataTypeTuple>(std::move(elements));
+        }
+        return type;
+    }
+
+    /// A value of a date and time type is a point in time, whatever the time zone of its type. It is written in the form
+    /// of ISO 8601 with the `Z` suffix, such as `2024-02-29T12:34:56.789Z`, which differs from a string of the query with
+    /// a date and time in it: such a string is a local time of the column that it is compared with. ClickHouse also
+    /// reads a string of this form as a point in time, so the form means the same wherever it comes from.
+    static Field writeDateTimesAsPointsInTime(const Field & value, const DataTypePtr & type)
+    {
+        checkStackSize();
+
+        if (value.isNull())
+            return value;
+
+        const WhichDataType which(type);
+        if (which.isDateTime() || which.isDateTime64())
+        {
+            DataTypePtr utc_type;
+            if (which.isDateTime())
+                utc_type = std::make_shared<DataTypeDateTime>("UTC");
+            else
+                utc_type = std::make_shared<DataTypeDateTime64>(assert_cast<const DataTypeDateTime64 &>(*type).getScale(), "UTC");
+
+            auto column = utc_type->createColumnConst(1, value);
+            WriteBufferFromOwnString out;
+            utc_type->getDefaultSerialization()->serializeText(column->getDataColumn(), 0, out, getDefaultFormatSettings());
+
+            /// The text is `YYYY-MM-DD hh:mm:ss`, with a fraction after it for `DateTime64`.
+            String text = out.str();
+            static constexpr size_t date_size = 10;
+            if (text.size() <= date_size || text[date_size] != ' ')
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected text of a date and time: {}", text);
+            text[date_size] = 'T';
+            text += 'Z';
+            return text;
+        }
+        if (which.isNullable())
+            return writeDateTimesAsPointsInTime(value, assert_cast<const DataTypeNullable &>(*type).getNestedType());
+        if (which.isLowCardinality())
+            return writeDateTimesAsPointsInTime(value, assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType());
+        if (which.isArray())
+        {
+            const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
+            Array res;
+            for (const auto & element : value.safeGet<Array>())
+                res.push_back(writeDateTimesAsPointsInTime(element, nested_type));
+            return res;
+        }
+        if (which.isTuple())
+        {
+            const auto & element_types = assert_cast<const DataTypeTuple &>(*type).getElements();
+            const auto & elements = value.safeGet<Tuple>();
+            if (elements.size() != element_types.size())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "A constant tuple has {} elements, and its type has {}", elements.size(), element_types.size());
+
+            Tuple res;
+            for (size_t i = 0; i < elements.size(); ++i)
+                res.push_back(writeDateTimesAsPointsInTime(elements[i], element_types[i]));
+            return res;
+        }
+        return value;
+    }
+
     /// A constant that holds an `Enum` or a date-time value is written in the domain its operand is compared in.
     void renderConstants(FunctionNode & function_node)
     {
@@ -452,11 +562,15 @@ private:
     }
 
     GetSetElementParams set_params;
+
+    bool date_time_constants_as_points_in_time;
 };
 
 }
 
-ASTPtr getASTForExternalDatabaseFromQueryTree(ContextPtr context, const QueryTreeNodePtr & query_tree, const TableExpressionNodePtr & table_expression)
+ASTPtr getASTForExternalDatabaseFromQueryTree(
+    ContextPtr context, const QueryTreeNodePtr & query_tree, const TableExpressionNodePtr & table_expression,
+    bool date_time_constants_as_points_in_time)
 {
     auto replacement_table_expression = table_expression->clone();
     auto new_tree = query_tree->cloneAndReplace(table_expression, static_pointer_cast<ITableExpressionNode>(replacement_table_expression));
@@ -465,7 +579,7 @@ ASTPtr getASTForExternalDatabaseFromQueryTree(ContextPtr context, const QueryTre
     PrepareForExternalDatabaseVisitor visitor(GetSetElementParams{
         .transform_null_in = settings[Setting::transform_null_in],
         .forbid_unknown_enum_values = settings[Setting::validate_enum_literals_in_operators],
-    });
+    }, date_time_constants_as_points_in_time);
     visitor.visit(new_tree);
     auto * query_node = new_tree->as<QueryNode>();
 
