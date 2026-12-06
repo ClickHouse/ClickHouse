@@ -1645,6 +1645,37 @@ size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
     return std::min(info.min_marks_for_concurrent_read, bound);
 }
 
+bool ReadFromMergeTree::needPreliminaryMergeOfReadInOrder(size_t parts) const
+{
+    const auto & settings = context->getSettingsRef();
+    /// Preliminary MergingSortedTransform consumes virtual row, so it won't reach downstream sorting and optimization won't work.
+    if (settings[Setting::read_in_order_use_virtual_row_per_block] && virtual_row_conversion)
+        return false;
+    return parts > settings[Setting::read_in_order_two_level_merge_threshold];
+}
+
+size_t ReadFromMergeTree::getPartsMergedByReadInOrder(const RangesInDataParts & parts_with_ranges) const
+{
+    if (!query_info.input_order_info)
+        return 1;
+
+    /// See `spreadMarkRangesAmongStreamsWithOrder`: the parts of a partition are merged into one stream.
+    if (output_each_partition_through_separate_port)
+    {
+        UnorderedMapWithMemoryTracking<String, size_t> parts_in_partition;
+        size_t parts = 1;
+        for (const auto & part : parts_with_ranges)
+            parts = std::max(parts, ++parts_in_partition[part.data_part->info.getPartitionId()]);
+        return parts;
+    }
+
+    /// And here every stream merges the parts it got; it can be all but a few of them.
+    if (needPreliminaryMergeOfReadInOrder(parts_with_ranges.size()))
+        return parts_with_ranges.size();
+
+    return 1;
+}
+
 size_t ReadFromMergeTree::getMarksInTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges) const
 {
     if (!query_info.input_order_info)
@@ -2505,11 +2536,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         }
     }
 
-    bool need_preliminary_merge = (parts_with_ranges.size() > settings[Setting::read_in_order_two_level_merge_threshold]);
-
-    /// Preliminary MergingSortedTransform consumes virtual row, so it won't reach downstream sorting and optimization won't work.
-    if (settings[Setting::read_in_order_use_virtual_row_per_block] && virtual_row_conversion)
-        need_preliminary_merge = false;
+    const bool need_preliminary_merge = needPreliminaryMergeOfReadInOrder(parts_with_ranges.size());
 
     const auto read_type = input_order_info->direction == 1 ? ReadType::InOrder : ReadType::InReverseOrder;
 

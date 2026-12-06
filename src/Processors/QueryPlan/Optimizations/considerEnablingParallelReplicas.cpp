@@ -1506,10 +1506,11 @@ static bool decideAtBoundary(
                 if (stats->aggregation_sampled_rows)
                     blocks_with_group *= static_cast<double>(stats->aggregation_sampled_groups)
                         / static_cast<double>(stats->aggregation_sampled_rows);
-                /// A read in order merges the parts before the aggregation, and a replica reads a group from a part
-                /// whatever replica reads it from another.
-                if (boundary_aggregating_step->inOrder())
-                    blocks_with_group *= static_cast<double>(analysis->parts_with_ranges.size());
+                /// A read in order can merge parts before the aggregation, which then sees the rows of a group from
+                /// several parts as one block, while a replica reads a group from a part whatever replica reads it from
+                /// another.
+                blocks_with_group
+                    *= static_cast<double>(source_reading_step->getPartsMergedByReadInOrder(analysis->parts_with_ranges));
                 blocks_with_group = std::clamp(blocks_with_group, 1.0, rows_in_group);
                 const double groups_share = 1.0 - std::pow(1.0 - 1.0 / static_cast<double>(num_replicas), blocks_with_group);
 
