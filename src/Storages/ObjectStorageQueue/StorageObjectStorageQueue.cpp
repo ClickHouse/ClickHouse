@@ -546,7 +546,7 @@ StorageObjectStorageQueue::~StorageObjectStorageQueue()
 
 void StorageObjectStorageQueue::createStreamingTasks(size_t count)
 {
-    UInt64 initial_reschedule_interval_ms;
+    UInt64 initial_reschedule_interval_ms = 0;
     {
         std::lock_guard lock(mutex);
         initial_reschedule_interval_ms = polling_min_timeout_ms;
