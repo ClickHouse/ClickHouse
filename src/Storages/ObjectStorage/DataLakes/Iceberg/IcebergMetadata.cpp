@@ -785,7 +785,7 @@ IcebergMetadata::getStateImpl(const ContextPtr & local_context, const IcebergMet
             return {nullptr, schema_id};
         }
         auto resolved = resolveSnapshotIdFromRef(metadata_object, ref_name);
-        auto data_snapshot = getIcebergDataSnapshot(metadata_object, resolved.snapshot_id, local_context);
+        auto data_snapshot = getIcebergDataSnapshot(metadata_cell, resolved.snapshot_id, local_context);
         if (resolved.is_tag)
             return {data_snapshot, static_cast<Int32>(data_snapshot->schema_id_on_snapshot_commit)};
 
