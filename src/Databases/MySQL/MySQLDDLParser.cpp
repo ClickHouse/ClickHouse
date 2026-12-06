@@ -256,7 +256,9 @@ VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode
                     }
                     else
                     {
-                        push_string(std::move(value), word.front() == '_');
+                        /// A national literal `N'...'` is of `utf8mb3` whatever the character set of the client is,
+                        /// so its text is not what the statement shows either.
+                        push_string(std::move(value), true);
                     }
                     continue;
                 }
@@ -1022,7 +1024,10 @@ ParsedColumn parseColumnDefinition(TokenStream & tokens, String name, bool in_al
         }
         else if (tokens.accept("DEFAULT"))
         {
+            /// `AUTO_INCREMENT` may come before `DEFAULT`, and its flag stays.
+            const bool is_auto_increment = res.column_default.is_auto_increment;
             res.column_default = parseDefaultValue(tokens);
+            res.column_default.is_auto_increment |= is_auto_increment;
         }
         else if (tokens.isWord("ON") && tokens.isWord("UPDATE", 1))
         {

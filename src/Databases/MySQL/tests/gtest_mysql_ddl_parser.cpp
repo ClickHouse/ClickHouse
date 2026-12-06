@@ -229,9 +229,11 @@ TEST(MySQLDDLParser, Strings)
     /// The strings which follow each other are one string.
     EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT 'ab' 'cd'").value, "abcd");
     EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT 'ab'\n  \"cd\" /* a comment */ 'ef' COMMENT 'x'").value, "abcdef");
-    EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT N'ab'").kind, ColumnDefaultValue::Kind::Literal);
 
     /// The bytes of a string with a character set before it are of that character set: its text is not known here.
+    /// A national string is of `utf8mb3` whatever the character set of the client is.
+    EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT N'ab'").kind, ColumnDefaultValue::Kind::Expression);
+    EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT n'ab'").kind, ColumnDefaultValue::Kind::Expression);
     EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT _latin1'ab'").kind, ColumnDefaultValue::Kind::Expression);
     EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT _utf8mb4 'ab'").kind, ColumnDefaultValue::Kind::Expression);
     EXPECT_EQ(get_default("ALTER TABLE t ADD s VARCHAR(10) DEFAULT 'ab' _latin1'cd'").kind, ColumnDefaultValue::Kind::Expression);
@@ -241,6 +243,11 @@ TEST(MySQLDDLParser, Strings)
     EXPECT_TRUE(get_default("ALTER TABLE t ADD seq SERIAL").is_auto_increment);
     EXPECT_TRUE(get_default("ALTER TABLE t ADD seq INT NOT NULL SERIAL DEFAULT VALUE").is_auto_increment);
     EXPECT_FALSE(get_default("ALTER TABLE t ADD seq BIGINT UNSIGNED NOT NULL UNIQUE").is_auto_increment);
+
+    /// `DEFAULT` after `AUTO_INCREMENT` does not drop it.
+    EXPECT_TRUE(get_default("ALTER TABLE t ADD seq BIGINT AUTO_INCREMENT DEFAULT NULL UNIQUE").is_auto_increment);
+    EXPECT_TRUE(get_default("ALTER TABLE t ADD seq BIGINT AUTO_INCREMENT DEFAULT 1 UNIQUE").is_auto_increment);
+    EXPECT_TRUE(get_default("ALTER TABLE t ADD seq BIGINT SERIAL DEFAULT VALUE DEFAULT NULL").is_auto_increment);
 }
 
 TEST(MySQLDDLParser, ExecutableComments)
