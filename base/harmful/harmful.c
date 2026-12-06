@@ -185,7 +185,9 @@ TRAP(dbm_firstkey)
 TRAP(dbm_nextkey)
 TRAP(dbm_open)
 TRAP(dbm_store)
-TRAP(dirname)
+#if !USE_FUZZING_MODE
+TRAP(dirname) // Used by libFuzzer to check the directory of `-artifact_prefix`
+#endif
 // TRAP(dlerror) // It is not thread-safe. But it is used by dynamic linker to load some name resolution plugins. Also used by TSan.
 /// Note: we should better get rid of glibc, dynamic linking and all that sort of annoying garbage altogether.
 TRAP(ftw)

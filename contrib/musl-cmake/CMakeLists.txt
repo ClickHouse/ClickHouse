@@ -1498,11 +1498,12 @@ set(MUSL_COMPAT_SOURCES
 list(REMOVE_ITEM MUSL_SOURCES_BASE_COMMON ${MUSL_ARCH_REMOVE_SOURCES})
 
 # The functions listed in base/harmful/harmful.c are removed from the library: the traps of
-# base/harmful are their only definitions. `sleep` and `system` are the exception for fuzzers:
-# libFuzzer calls them (`system` to run the subprocesses of `-merge=1` and `-fork`), and
-# base/harmful does not trap them in that build.
+# base/harmful are their only definitions. `dirname`, `sleep` and `system` are the exception for
+# fuzzers: libFuzzer calls them (`dirname` for `-artifact_prefix`, `system` to run the subprocesses
+# of `-merge=1` and `-fork`), and base/harmful does not trap them in that build.
 if (ENABLE_FUZZING)
     list(APPEND MUSL_SOURCES_BASE_COMMON
+        "${MUSL_SOURCE_DIR}/src/misc/dirname.c"
         "${MUSL_SOURCE_DIR}/src/process/system.c"
         "${MUSL_SOURCE_DIR}/src/unistd/sleep.c"
     )
