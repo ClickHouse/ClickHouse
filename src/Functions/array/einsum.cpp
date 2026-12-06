@@ -18,6 +18,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/StringUtils.h>
 #include <base/arithmeticOverflow.h>
+#include <base/sanitizer_defs.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
@@ -472,7 +473,8 @@ private:
     VectorWithMemoryTracking<size_t> offsets;
     CancellationBudget & budget;
 
-    void runLevel(size_t level, size_t output_offset)
+    /// The overflow of integers is intended to wrap around.
+    NO_SANITIZE_UNDEFINED void runLevel(size_t level, size_t output_offset)
     {
         if (loops.empty())
         {
@@ -500,7 +502,7 @@ private:
             offsets[operand] -= loop.size * loop.operand_strides[operand];
     }
 
-    void runInnermost(const Loop & loop, size_t output_offset)
+    NO_SANITIZE_UNDEFINED void runInnermost(const Loop & loop, size_t output_offset)
     {
         T * out = output + output_offset;
         size_t size = loop.size;
@@ -558,9 +560,15 @@ private:
     }
 };
 
+/// The sum of unsigned integers modulo 2^64. The overflow is defined, but it is reported by the sanitizer.
+NO_SANITIZE_UNDEFINED UInt64 addWrapping(UInt64 a, UInt64 b)
+{
+    return a + b;
+}
+
 /// c[m][n] += a[m][k] * b[k][n], all matrices are contiguous in the row-major order.
 template <typename T>
-void multiplyMatrices(size_t m, size_t n, size_t k, const T * __restrict a, const T * __restrict b, T * __restrict c, CancellationBudget & budget)
+NO_SANITIZE_UNDEFINED void multiplyMatrices(size_t m, size_t n, size_t k, const T * __restrict a, const T * __restrict b, T * __restrict c, CancellationBudget & budget)
 {
     /// The blocks of `b` are reused for all rows of `a` while they are in the cache.
     constexpr size_t block_n = 256;
@@ -590,7 +598,7 @@ void multiplyMatrices(size_t m, size_t n, size_t k, const T * __restrict a, cons
 
 /// c[m][n] += sum over k of a[m][k] * b_transposed[n][k], for a small `n`, when the dot products are more efficient.
 template <typename T>
-void multiplyMatricesTransposed(size_t m, size_t n, size_t k, const T * __restrict a, const T * __restrict b_transposed, T * __restrict c, CancellationBudget & budget)
+NO_SANITIZE_UNDEFINED void multiplyMatricesTransposed(size_t m, size_t n, size_t k, const T * __restrict a, const T * __restrict b_transposed, T * __restrict c, CancellationBudget & budget)
 {
     constexpr size_t lanes = 8;
     for (size_t i = 0; i < m; ++i)
@@ -1288,7 +1296,7 @@ private:
                 auto & sum = dst[output_positions[i]];
                 /// The overflow of integers wraps around, like in the numeric implementation.
                 if constexpr (std::is_integral_v<T>)
-                    sum = static_cast<T>(static_cast<UInt64>(sum) + static_cast<UInt64>(src[i]));
+                    sum = static_cast<T>(addWrapping(static_cast<UInt64>(sum), static_cast<UInt64>(src[i])));
                 else
                     sum += src[i];
             }
