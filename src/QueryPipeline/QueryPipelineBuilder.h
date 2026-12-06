@@ -255,6 +255,12 @@ public:
 
     const Processors & getProcessors() const { return pipe.getProcessors(); }
 
+    /// Whether the stream of the pipeline may never end: a source on its data path does not end by itself
+    /// (see `IProcessor::isUnboundedSource`). A later `LIMIT` does not end the stream either, because a step
+    /// below it can return fewer rows than the limit while it keeps reading. Pipelines that only feed a
+    /// dependency of the stream, such as the build side of a hash join or a set for `IN`, do not count.
+    bool isUnbounded() const { return unbounded; }
+
     void setProcessListElement(QueryStatusPtr elem);
     void setProgressCallback(ProgressCallback callback);
 
@@ -320,6 +326,8 @@ private:
 
     bool concurrency_control = false;
     bool read_stream_count_was_reduced = false;
+    /// See `isUnbounded`.
+    bool unbounded = false;
 
     QueryStatusPtr process_list_element;
     StepProfilerPtr step_profiler;

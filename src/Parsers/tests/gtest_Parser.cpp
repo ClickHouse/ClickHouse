@@ -1239,7 +1239,7 @@ TEST(RemoveSettingsFromQuery, StripsRepeatedOverrides)
 /// Not every SETTINGS carrier the fuzzer can use lives where a plain `children` walk reaches it, and
 /// some carriers were stripped but never pruned. Two carriers that InterpreterSetQuery::
 /// applySettingsFromQuery reads back onto the query context were missed:
-///   - `ASTBackupQuery::settings` is held outside `children` (and outside `settings_ast`), so a
+///   - `ASTBackupQuery::settings` was held outside `children` (and it is not `settings_ast`), so a
 ///     `BACKUP ... SETTINGS max_execution_time = 0` survived the strip and re-applied the override
 ///     (a strip miss, only reachable with `ast_fuzzer_any_query = 1`).
 ///   - `ASTStorage::settings` is in `children` and was stripped, but had no prune branch, so a
@@ -1259,7 +1259,7 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         "max_result_bytes",
     };
 
-    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, outside `children`.
+    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, not in `settings_ast`.
     {
         const String query = "BACKUP TABLE t TO Null SETTINGS max_execution_time = 0";
         ParserQuery parser(query.data() + query.size());
