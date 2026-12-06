@@ -1219,7 +1219,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     /// A new ClusteredVectorMergeTree table gets its cluster id column and the ORDER BY prefix. The definition is
     /// stored with them, so a stored definition (ATTACH, a replica or RESTORE replaying it) already has them.
-    if (mode <= LoadingStrictnessLevel::CREATE && !create.attach)
+    if (mode == LoadingStrictnessLevel::CREATE && !create.attach)
         addIvfClusterIdColumn(create);
 
     TableProperties properties;

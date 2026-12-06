@@ -1912,7 +1912,7 @@ void MergeTreeData::checkProperties(
         checkIvfOrganizationForTable(
             new_metadata,
             new_primary_key,
-            /*check_samples_table=*/ !attach && is_create,
+            /*check_samples_table=*/ !is_stored_definition && is_create,
             getStorageID().getDatabaseName(),
             local_context ? local_context : getContext());
     }
