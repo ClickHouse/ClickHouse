@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <unordered_set>
 #include <Coordination/KeeperServer.h>
 #include <Coordination/Keeper4LWInfo.h>
@@ -40,6 +41,10 @@ private:
         ClusterUpdateAction action;
         /// Set by `clusterUpdateThread` once the update is accepted, if the producer waits for that.
         std::shared_ptr<std::atomic<bool>> accepted;
+        /// Joins started for an add nobody waits for, see `clusterUpdateThread`
+        UInt64 joins_started = 0;
+        /// For an add nobody waits for: log index of the state machine's configuration when it was queued
+        std::optional<UInt64> config_log_idx_when_queued = {};
     };
     using ClusterUpdateQueue = ConcurrentBoundedQueue<QueuedClusterUpdate>;
 
