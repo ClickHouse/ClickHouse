@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 #include <Storages/Pulsar/StoragePulsar.h>
 
@@ -23,7 +24,8 @@ public:
         bool commit_in_suffix_ = false,
         std::optional<UInt64> cancel_epoch_ = {},
         bool direct_reader_ = false,
-        std::function<bool()> views_changed_ = {});
+        std::function<bool()> views_changed_ = {},
+        std::optional<FormatSettings> format_settings_ = {});
 
     ~PulsarSource() override;
 
@@ -59,6 +61,7 @@ private:
     /// prepared. The source then stops reading and returns the block it has, so the cycle ends and stops
     /// using the views. Otherwise `DROP` or `DETACH` of a view would wait for a poll of an idle topic.
     const std::function<bool()> views_changed;
+    const std::optional<FormatSettings> format_settings;
 
     bool is_finished = false;
     PulsarConsumerPtr consumer{nullptr};

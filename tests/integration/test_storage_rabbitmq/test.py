@@ -4849,3 +4849,67 @@ def test_rabbitmq_insert_racing_drop(rabbitmq_cluster, db, unique):
     channel.queue_delete(queue=exchange)
     channel.exchange_delete(exchange=exchange)
     connection.close()
+
+
+def test_rabbitmq_sql_security_definer_format_schema_query(rabbitmq_cluster, db, unique):
+    # The background consumer runs the schema query of `format_schema_source = 'query'` as the definer of the table.
+    log = "/var/log/clickhouse-server/clickhouse-server.log"
+
+    def log_line_count():
+        return int(instance.exec_in_container(["bash", "-c", f"wc -l < {log}"]).strip())
+
+    def wait_for_log_after(offset, pattern, timeout=DEFAULT_TIMEOUT_SEC):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            found = instance.exec_in_container(
+                ["bash", "-c", f"tail -n +{offset + 1} {log} | grep -Ec '{pattern}' || true"]
+            )
+            if int(found.strip() or 0) > 0:
+                return
+            time.sleep(0.5)
+        pytest.fail(f"No log line matching '{pattern}' within {timeout} seconds")
+
+    # The schema is cached on disk by the hash of the schema query, so the query has to be unique per run.
+    message = f"M_{uuid.uuid4().hex}"
+    schema = f'syntax = "proto3"; message {message} {{ int64 id = 1; string name = 2; }}'
+    schema_query = f"SELECT schema FROM {db}.pb_schemas WHERE name = ''{message}''"
+    user = f"{unique}_reader"
+    connection = f"""rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_exchange_type = 'direct',
+                     rabbitmq_routing_key_list = 'schema',
+                     rabbitmq_flush_interval_ms = 1000,
+                     rabbitmq_format = 'ProtobufSingle',
+                     format_schema_message_name = '{message}'"""
+
+    instance.query(f"DROP USER IF EXISTS {user}")
+    instance.query(
+        f"""
+        CREATE USER {user};
+        CREATE TABLE {db}.pb_schemas (name String, schema String) ENGINE = MergeTree ORDER BY name;
+        INSERT INTO {db}.pb_schemas VALUES ('{message}', '{schema}');
+        GRANT SELECT ON {db}.pb_schemas TO {user};
+        CREATE TABLE {db}.producer (id Int64, name String) ENGINE = RabbitMQ
+            SETTINGS {connection}, format_schema_source = 'string', format_schema = '{schema}';
+        CREATE TABLE {db}.consumer (id Int64, name String) ENGINE = RabbitMQ
+            SETTINGS {connection}, format_schema_source = 'query', format_schema = '{schema_query}';
+        CREATE TABLE {db}.dst (id Int64, name String) ENGINE = MergeTree ORDER BY id;
+        CREATE MATERIALIZED VIEW {db}.mv TO {db}.dst AS SELECT id, name FROM {db}.consumer;
+        """
+    )
+    try:
+        offset = log_line_count()
+        instance.query(f"INSERT INTO {db}.producer SELECT number, toString(number) FROM numbers(10)")
+        wait_for_log_after(offset, "can only be executed on behalf of a user")
+        assert instance.query(f"SELECT count() FROM {db}.dst") == "0\n"
+
+        # A cycle that started before the ALTER keeps the old definition, and would lose the messages it reads.
+        instance.query(f"ALTER TABLE {db}.consumer MODIFY SQL SECURITY DEFINER DEFINER = {user}")
+        offset = log_line_count()
+        wait_for_log_after(offset, rf"StorageRabbitMQ \({db}\.consumer\).*Started streaming to 1 attached views")
+        instance.query(f"INSERT INTO {db}.producer SELECT number, toString(number) FROM numbers(100, 10)")
+        check_expected_result_polling(10, f"SELECT count() FROM {db}.dst WHERE id >= 100")
+    finally:
+        instance.query(f"DROP TABLE {db}.mv SYNC")
+        instance.query(f"DROP TABLE {db}.consumer SYNC")
+        instance.query(f"DROP USER IF EXISTS {user}")

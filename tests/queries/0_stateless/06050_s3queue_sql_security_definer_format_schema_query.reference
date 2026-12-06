@@ -1,0 +1,9 @@
+-- no definer: the consumer has no user
+1
+-- the definer is access-checked
+1
+0
+-- the definer can read the schema
+1	1
+2	2
+3	3

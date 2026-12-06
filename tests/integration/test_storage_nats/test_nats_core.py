@@ -1886,3 +1886,57 @@ def test_nats_wait_for_flush_interval_reads_all_consumers(nats_cluster):
         sleep_time=1,
     )
     assert result.strip() == f"{messages_count}\t{messages_count}\t0\t{messages_count - 1}"
+
+
+def test_nats_sql_security_definer_format_schema_query(nats_cluster):
+    # The background consumer runs the schema query of `format_schema_source = 'query'` as the definer of the table.
+    # The schema is cached on disk by the hash of the schema query, so the query has to be unique per run.
+    message = f"M_{uuid.uuid4().hex}"
+    schema = f'syntax = "proto3"; message {message} {{ int64 id = 1; string name = 2; }}'
+    schema_query = f"SELECT schema FROM test.pb_schemas WHERE name = ''{message}''"
+    user = "nats_sql_security_reader"
+    connection = f"""nats_url = 'nats1:4444',
+                     nats_subjects = 'sql_security_definer',
+                     nats_flush_interval_ms = 1000,
+                     nats_format = 'ProtobufSingle',
+                     format_schema_message_name = '{message}'"""
+
+    instance.query(f"DROP USER IF EXISTS {user}")
+    instance.query(
+        f"""
+        CREATE USER {user};
+        CREATE TABLE test.pb_schemas (name String, schema String) ENGINE = MergeTree ORDER BY name;
+        INSERT INTO test.pb_schemas VALUES ('{message}', '{schema}');
+        GRANT SELECT ON test.pb_schemas TO {user};
+        CREATE TABLE test.producer (id Int64, name String) ENGINE = NATS
+            SETTINGS {connection}, format_schema_source = 'string', format_schema = '{schema}';
+        CREATE TABLE test.consumer (id Int64, name String) ENGINE = NATS
+            SETTINGS {connection}, format_schema_source = 'query', format_schema = '{schema_query}';
+        CREATE TABLE test.dst (id Int64, name String) ENGINE = MergeTree ORDER BY id;
+        """
+    )
+    try:
+        nats_helpers.wait_for_table_is_ready(instance, "test.consumer")
+        instance.query("CREATE MATERIALIZED VIEW test.mv TO test.dst AS SELECT id, name FROM test.consumer")
+        nats_helpers.wait_for_mv_attached_to_table(instance, "test.consumer")
+
+        offset = nats_helpers.log_line_count(instance)
+        instance.query_with_retry("INSERT INTO test.producer SELECT number, toString(number) FROM numbers(10)")
+        deadline = time.monotonic() + 60
+        while nats_helpers.count_in_log_after(instance, "can only be executed on behalf of a user", offset) == 0:
+            assert time.monotonic() < deadline, "the consumer did not refuse the schema query"
+            time.sleep(0.5)
+        assert instance.query("SELECT count() FROM test.dst") == "0\n"
+
+        # A cycle that started before the ALTER keeps the old definition, and would lose the messages it reads.
+        instance.query(f"ALTER TABLE test.consumer MODIFY SQL SECURITY DEFINER DEFINER = {user}")
+        nats_helpers.wait_for_streaming_started(instance, "test.consumer", anchor=nats_helpers.log_line_count(instance))
+        instance.query_with_retry("INSERT INTO test.producer SELECT number, toString(number) FROM numbers(100, 10)")
+        instance.query_with_retry(
+            "SELECT count() FROM test.dst WHERE id >= 100", check_callback=lambda res: res.strip() == "10", retry_count=60, sleep_time=1
+        )
+        assert instance.query("SELECT count() FROM test.dst WHERE id >= 100") == "10\n"
+    finally:
+        instance.query("DROP TABLE IF EXISTS test.mv SYNC")
+        instance.query("DROP TABLE IF EXISTS test.consumer SYNC")
+        instance.query(f"DROP USER IF EXISTS {user}")

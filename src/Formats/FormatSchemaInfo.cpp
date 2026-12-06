@@ -215,8 +215,9 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
             ErrorCodes::ACCESS_DENIED,
             "The schema query of format_schema_source='query' can only be executed on behalf of a user, "
             "and the current context has none. This is the case in background tasks, such as streaming "
-            "engine consumers, and when INSERT data is parsed on the client side. A `Kafka` table can name "
-            "the user for its consumer with `DEFINER = ... SQL SECURITY DEFINER`");
+            "engine consumers, and when INSERT data is parsed on the client side. A `Kafka`, `RabbitMQ`, `NATS`, "
+            "`Pulsar`, `S3Queue` or `AzureQueue` table can name the user for its consumer with "
+            "`DEFINER = ... SQL SECURITY DEFINER`");
 
     String default_file_extension = getFormatSchemaDefaultFileExtension(format);
     /// The query is access-checked only when it is actually executed, so an entry cached for one user

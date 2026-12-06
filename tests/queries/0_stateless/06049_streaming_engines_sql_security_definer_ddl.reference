@@ -1,0 +1,75 @@
+-- RabbitMQ: a definer cannot be dropped while a table uses it
+1
+HAVE_DEPENDENT_OBJECTS
+-- RabbitMQ: ALTER moves the dependency
+1
+dropped
+-- RabbitMQ: SQL SECURITY NONE is not supported
+BAD_ARGUMENTS
+-- RabbitMQ: SQL SECURITY INVOKER removes the definer
+dropped
+-- RabbitMQ: DROP TABLE releases the definer
+dropped
+-- NATS: a definer cannot be dropped while a table uses it
+1
+HAVE_DEPENDENT_OBJECTS
+-- NATS: ALTER moves the dependency
+1
+dropped
+-- NATS: SQL SECURITY NONE is not supported
+BAD_ARGUMENTS
+-- NATS: SQL SECURITY INVOKER removes the definer
+dropped
+-- NATS: DROP TABLE releases the definer
+dropped
+-- Pulsar: a definer cannot be dropped while a table uses it
+1
+HAVE_DEPENDENT_OBJECTS
+-- Pulsar: ALTER moves the dependency
+1
+dropped
+-- Pulsar: SQL SECURITY NONE is not supported
+BAD_ARGUMENTS
+-- Pulsar: SQL SECURITY INVOKER removes the definer
+dropped
+-- Pulsar: DROP TABLE releases the definer
+dropped
+-- S3Queue: a definer cannot be dropped while a table uses it
+1
+HAVE_DEPENDENT_OBJECTS
+-- S3Queue: ALTER moves the dependency
+1
+dropped
+-- S3Queue: SQL SECURITY NONE is not supported
+BAD_ARGUMENTS
+-- S3Queue: SQL SECURITY INVOKER removes the definer
+dropped
+-- S3Queue: DROP TABLE releases the definer
+dropped
+-- AzureQueue: a definer cannot be dropped while a table uses it
+1
+HAVE_DEPENDENT_OBJECTS
+-- AzureQueue: ALTER moves the dependency
+1
+dropped
+-- AzureQueue: SQL SECURITY NONE is not supported
+BAD_ARGUMENTS
+-- AzureQueue: SQL SECURITY INVOKER removes the definer
+dropped
+-- AzureQueue: DROP TABLE releases the definer
+dropped
+-- RabbitMQ: a definer is refused with a schema from the named collection
+BAD_ARGUMENTS
+-- RabbitMQ: a schema in the table definition wins over the named collection
+1
+-- NATS: a definer is refused with a schema from the named collection
+BAD_ARGUMENTS
+-- NATS: a schema in the table definition wins over the named collection
+1
+-- Pulsar: a definer is refused with a schema from the named collection
+BAD_ARGUMENTS
+-- Pulsar: a schema in the table definition wins over the named collection
+1
+-- S3Queue: a settings alter cannot be combined with MODIFY SQL SECURITY
+1234
+SUPPORT_IS_DISABLED

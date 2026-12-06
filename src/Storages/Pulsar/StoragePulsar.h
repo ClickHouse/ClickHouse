@@ -31,8 +31,11 @@ public:
         ContextPtr context_,
         const ColumnsDescription & columns_,
         const String & comment,
+        const ASTPtr & sql_security_,
         std::unique_ptr<PulsarSettings> pulsar_settings_,
-        LoadingStrictnessLevel mode);
+        LoadingStrictnessLevel mode,
+        const String & collection_name_,
+        bool schema_from_named_collection_);
 
     ~StoragePulsar() override = default;
 
@@ -53,6 +56,10 @@ public:
     void checkTableCanBeRenamed(const StorageID & new_name) const override;
     void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override;
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
+
+    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
+    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & alter_lock_holder, DDLGuardPtr & ddl_guard) override;
+    void drop() override;
 
     void read(
         QueryPlan & query_plan,
@@ -101,6 +108,9 @@ private:
     const size_t max_rows_per_message;
     const String group_name;
     const String schema_name;
+    const String collection_name;
+    /// The schema in use comes from the named collection, so the consumer does not use the definer.
+    const bool schema_from_named_collection;
     LoggerPtr log;
 
 

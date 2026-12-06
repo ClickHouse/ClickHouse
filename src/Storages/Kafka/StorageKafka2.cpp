@@ -5,7 +5,6 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerUUID.h>
 #include <Core/Settings.h>
-#include <Databases/IDatabase.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/EmptyReadBuffer.h>
@@ -29,7 +28,6 @@
 #include <Processors/Sources/BlocksListSource.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
-#include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/Kafka/Kafka2Source.h>
@@ -42,10 +40,10 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <base/scope_guard.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/Macros.h>
@@ -649,25 +647,17 @@ void StorageKafka2::shutdown(bool)
 void StorageKafka2::drop()
 {
     dropReplica();
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(getStorageID());
+    StreamingSQLSecurity::dropDefinerDependency(*this);
 }
 
 void StorageKafka2::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
 {
-    StorageKafkaUtils::checkAlterIsPossible(commands, getName(), schema_from_named_collection, collection_name);
+    StreamingSQLSecurity::checkAlterIsPossible(commands, getName(), schema_from_named_collection, collection_name);
 }
 
 void StorageKafka2::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
 {
-    auto table_id = getStorageID();
-    auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
-    StorageInMemoryMetadata new_metadata = *metadata_snapshot;
-    params.apply(new_metadata, local_context);
-    DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
-    StorageKafkaUtils::updateDefinerDependency(new_metadata, table_id);
-    setInMemoryMetadata(new_metadata);
+    StreamingSQLSecurity::alter(*this, params, local_context);
 }
 
 void StorageKafka2::parsePartitionAffinitySettings()
@@ -1622,7 +1612,7 @@ std::optional<size_t> StorageKafka2::streamFromConsumer(KeeperHandlingConsumer &
 
     const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
     const auto format_settings
-        = StorageKafkaUtils::getBackgroundConsumerFormatSettings(*metadata_snapshot, modified_context, schema_from_named_collection);
+        = StreamingSQLSecurity::getBackgroundConsumerFormatSettings(*metadata_snapshot, modified_context, schema_from_named_collection);
     auto maybe_blocks_and_guard = pollConsumer(consumer, watch, modified_context, /*poll_max_block_size=*/0, format_settings);
 
     if (isConsumeCancelRequested(cycle_epoch))

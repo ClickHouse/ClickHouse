@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <Access/DefinerDependencies.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -13,7 +14,9 @@
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Storages/NATS/NATS_fwd.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
@@ -35,6 +38,7 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <Poco/Util/AbstractConfiguration.h>
@@ -44,6 +48,7 @@
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 
@@ -61,6 +66,7 @@ extern const SettingsUInt64 output_format_avro_rows_in_file;
 
 namespace NATSSetting
 {
+extern const NATSSettingsString format_schema_source;
 extern const NATSSettingsSecretString nats_credentials;
 extern const NATSSettingsString nats_credential_file;
 extern const NATSSettingsString nats_ca_file;
@@ -173,16 +179,21 @@ StorageNATS::StorageNATS(
     ContextPtr context_,
     const ColumnsDescription & columns_,
     const String & comment,
+    const ASTPtr & sql_security_,
     std::unique_ptr<NATSSettings> nats_settings_,
     LoadingStrictnessLevel mode,
     bool authentication_determined_by_table_,
-    bool fresh_definition_)
+    bool fresh_definition_,
+    const String & collection_name_,
+    bool schema_from_named_collection_)
     : IStreamingStorage(table_id_)
     , WithContext(context_->getGlobalContext())
     , nats_settings(std::move(nats_settings_))
     , subjects(parseList(getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_subjects]), ','))
     , format_name(getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_format]))
     , schema_name(getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_schema]))
+    , collection_name(collection_name_)
+    , schema_from_named_collection(schema_from_named_collection_)
     , num_consumers((*nats_settings)[NATSSetting::nats_num_consumers].value)
     , max_rows_per_message((*nats_settings)[NATSSetting::nats_max_rows_per_message])
     , log(getLogger("StorageNATS (" + table_id_.getFullTableName() + ")"))
@@ -271,6 +282,8 @@ StorageNATS::StorageNATS(
     storage_metadata.setColumns(columns_);
     storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(createVirtuals((*nats_settings)[NATSSetting::nats_handle_error_mode]));
+    if (sql_security_)
+        storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
     setInMemoryMetadata(storage_metadata);
 
     nats_context = addSettings(getContext());
@@ -309,6 +322,9 @@ StorageNATS::StorageNATS(
     reconnect_consumers_task = getContext()->getMessageBrokerSchedulePool()->createTask(
         getStorageID(), "NATSReconnectConsumersTask", [this] { reconnectConsumersFunc(); });
     reconnect_consumers_task->deactivate();
+
+    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
 }
 StorageNATS::~StorageNATS() = default;
 
@@ -810,6 +826,21 @@ void StorageNATS::shutdown(bool /* is_drop */)
     }
 }
 
+void StorageNATS::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
+{
+    StreamingSQLSecurity::checkAlterIsPossible(commands, getName(), schema_from_named_collection, collection_name);
+}
+
+void StorageNATS::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
+{
+    StreamingSQLSecurity::alter(*this, params, local_context);
+}
+
+void StorageNATS::drop()
+{
+    StreamingSQLSecurity::dropDefinerDependency(*this);
+}
+
 void StorageNATS::pushConsumer(INATSConsumerPtr consumer)
 {
     std::lock_guard lock(consumers_mutex);
@@ -1042,6 +1073,8 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
 
     const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
     auto storage_snapshot = getStorageSnapshot(metadata_snapshot, getContext());
+    const auto format_settings
+        = StreamingSQLSecurity::getBackgroundConsumerFormatSettings(*metadata_snapshot, new_context, schema_from_named_collection);
     auto column_names = block_io.pipeline.getHeader().getNames();
     auto sample_block = storage_snapshot->getSampleBlockForColumns(column_names);
 
@@ -1062,7 +1095,8 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
             column_names,
             block_size,
             (*nats_settings)[NATSSetting::nats_handle_error_mode],
-            cycle_epoch);
+            cycle_epoch,
+            format_settings);
         sources.emplace_back(source);
         pipes.emplace_back(source);
 
@@ -1361,6 +1395,7 @@ void registerStorageNATS(StorageFactory & factory)
         bool client_key_file_assigned_by_query = false;
         /// Whether the named collection is defined in the server configuration file rather than created by SQL.
         bool collection_defined_in_config = false;
+        String collection_name;
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
@@ -1383,12 +1418,20 @@ void registerStorageNATS(StorageFactory & factory)
             client_cert_file_assigned_by_query = named_collection->isQueryOverridden("nats_client_cert_file");
             client_key_file_assigned_by_query = named_collection->isQueryOverridden("nats_client_key_file");
             collection_defined_in_config = named_collection->getSourceId() == NamedCollection::SourceId::CONFIG;
+            collection_name = assert_cast<const ASTIdentifier *>(args.engine_args[0].get())->name();
         }
         else if (!args.storage_def->settings)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "NATS engine must have settings");
 
         if (args.storage_def->settings)
             nats_settings->loadFromQuery(*args.storage_def);
+
+        const bool schema_from_named_collection = StreamingSQLSecurity::isSchemaQueryFromNamedCollection(
+            named_collection.get(),
+            *args.storage_def,
+            "nats_schema",
+            (*nats_settings)[NATSSetting::format_schema_source],
+            args.getContext());
 
         /// A credential source assigned in the `SETTINGS` clause is query-level even when the named
         /// collection provides the same key: the clause is applied on top of the collection values,
@@ -1485,15 +1528,25 @@ void registerStorageNATS(StorageFactory & factory)
                 std::numeric_limits<int>::max(),
                 reconnect_wait);
 
+        if (args.query.sql_security)
+            StreamingSQLSecurity::checkSQLSecurity(
+                args.query.sql_security->as<const ASTSQLSecurity &>(),
+                args.engine_name,
+                schema_from_named_collection && is_fresh_definition,
+                collection_name);
+
         return std::make_shared<StorageNATS>(
             args.table_id,
             args.getContext(),
             args.columns,
             args.comment,
+            args.query.sql_security,
             std::move(nats_settings),
             args.mode,
             authentication_determined_by_table,
-            isFreshDefinition(args.mode));
+            isFreshDefinition(args.mode),
+            collection_name,
+            schema_from_named_collection);
     };
 
     factory.registerStorage(
@@ -1507,6 +1560,7 @@ void registerStorageNATS(StorageFactory & factory)
         },
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .supports_sql_security = true,
             .source_access_type = AccessTypeObjects::Source::NATS,
             .has_builtin_setting_fn = NATSSettings::hasBuiltin,
         },
@@ -1549,6 +1603,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [nats_max_rows_per_message = 1,]
     [nats_commit_on_select = false,]
     [nats_handle_error_mode = 'default']
+[DEFINER = user SQL SECURITY DEFINER]
 ```
 
 Required parameters:
@@ -1703,6 +1758,18 @@ The number of rows in one NATS message depends on whether the format is row-base
 
 - For row-based formats the number of rows in one NATS message can be controlled by setting `nats_max_rows_per_message`.
 - For block-based formats we cannot divide block into smaller parts, but the number of rows in one block can be controlled by general setting [max_block_size](/reference/settings/session-settings/max#max_block_size).
+
+## SQL security {#sql-security}
+
+With [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) set to `query`, the schema of a format like `Protobuf` comes from a query.
+That query runs on behalf of a user, and the background consumer has none.
+`DEFINER = user SQL SECURITY DEFINER` names the user that runs it. For an existing table:
+
+```sql
+ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice;
+```
+
+It works as for [`Kafka`](/reference/engines/table-engines/integrations/kafka#sql-security), with `nats_schema` in place of `kafka_schema`.
 
 ## Using JetStream {#using-jetstream}
 

@@ -35,6 +35,7 @@ public:
         const ColumnsDescription & columns_,
         const ConstraintsDescription & constraints_,
         const String & comment,
+        const ASTPtr & sql_security_,
         ContextPtr context_,
         bool allow_server_credentials_in_user_queries_,
         std::optional<FormatSettings> format_settings_,
@@ -74,6 +75,8 @@ public:
         DDLGuardPtr & ddl_guard) override;
 
     void renameInMemory(const StorageID & new_table_id) override;
+
+    void drop() override;
 
     const auto & getFormatName() const { return configuration->format; }
 
@@ -214,6 +217,7 @@ private:
     std::shared_ptr<ObjectStorageQueueSource> createSource(
         size_t processor_id,
         const ReadFromFormatInfo & info,
+        const std::optional<FormatSettings> & source_format_settings,
         FormatParserSharedResourcesPtr parser_shared_resources,
         ProcessingProgressPtr progress_,
         std::shared_ptr<StorageObjectStorageQueue::FileIterator> file_iterator,

@@ -1,5 +1,6 @@
 #include <Storages/Pulsar/StoragePulsar.h>
 
+#include <Access/DefinerDependencies.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -13,7 +14,9 @@
 #include <Interpreters/InsertDependenciesBuilder.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -27,9 +30,11 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Common/FailPoint.h>
 #include <Common/Macros.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/assert_cast.h>
 #include <base/scope_guard.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
@@ -57,6 +62,7 @@ namespace Setting
 
 namespace PulsarSetting
 {
+    extern const PulsarSettingsString format_schema_source;
     extern const PulsarSettingsBool pulsar_commit_on_select;
     extern const PulsarSettingsMilliseconds pulsar_flush_interval_ms;
     extern const PulsarSettingsString pulsar_format;
@@ -328,13 +334,31 @@ void StoragePulsar::rename(const String & /*new_path_to_table_data*/, const Stor
     renameInMemory(new_table_id);
 }
 
+void StoragePulsar::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
+{
+    StreamingSQLSecurity::checkAlterIsPossible(commands, getName(), schema_from_named_collection, collection_name);
+}
+
+void StoragePulsar::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
+{
+    StreamingSQLSecurity::alter(*this, params, local_context);
+}
+
+void StoragePulsar::drop()
+{
+    StreamingSQLSecurity::dropDefinerDependency(*this);
+}
+
 StoragePulsar::StoragePulsar(
     const StorageID & table_id_,
     ContextPtr context_,
     const ColumnsDescription & columns_,
     const String & comment,
+    const ASTPtr & sql_security_,
     std::unique_ptr<PulsarSettings> pulsar_settings_,
-    LoadingStrictnessLevel mode)
+    LoadingStrictnessLevel mode,
+    const String & collection_name_,
+    bool schema_from_named_collection_)
     : IStreamingStorage(table_id_)
     /// The table outlives the query that creates it, and its background tasks read settings from this context,
     /// so it is the global one whatever context the caller passes (the factory passes the global one already).
@@ -346,6 +370,8 @@ StoragePulsar::StoragePulsar(
     , max_rows_per_message((*pulsar_settings)[PulsarSetting::pulsar_max_rows_per_message].value)
     , group_name(expandMacros((*pulsar_settings)[PulsarSetting::pulsar_group_name].value))
     , schema_name(expandMacros((*pulsar_settings)[PulsarSetting::pulsar_schema].value))
+    , collection_name(collection_name_)
+    , schema_from_named_collection(schema_from_named_collection_)
     , log(getLogger("Storage Pulsar(" + table_id_.table_name + ")"))
     , pulsar_client(
           expandMacros((*pulsar_settings)[PulsarSetting::pulsar_service_url].value),
@@ -357,6 +383,8 @@ StoragePulsar::StoragePulsar(
     storage_metadata.setColumns(columns_);
     storage_metadata.setVirtuals(createVirtuals());
     storage_metadata.setComment(comment);
+    if (sql_security_)
+        storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
     setInMemoryMetadata(storage_metadata);
 
     /// The pool never holds more than `num_consumers` consumers, so with the memory reserved here, adding
@@ -390,6 +418,9 @@ StoragePulsar::StoragePulsar(
     streamer->deactivate();
     init_task = getContext()->getMessageBrokerSchedulePool()->createTask(getStorageID(), "PulsarInitTask", [this]() { initConsumersFunc(); });
     init_task->deactivate();
+
+    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
 }
 
 void StoragePulsar::startup()
@@ -879,6 +910,8 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
 
     auto pulsar_context = addSettings(getContext());
     pulsar_context->makeQueryContext();
+    const auto format_settings
+        = StreamingSQLSecurity::getBackgroundConsumerFormatSettings(*metadata_snapshot, pulsar_context, schema_from_named_collection);
 
     /// Lets a test drop the dependent views in the window between the readiness check
     /// in `streaming` and the resolution of the view chain below.
@@ -952,7 +985,8 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
             /* commit_in_suffix */ false,
             cycle_epoch,
             /* direct_reader */ false,
-            views_changed);
+            views_changed,
+            format_settings);
         sources.emplace_back(source);
         pipes.emplace_back(source);
     }
@@ -1063,7 +1097,9 @@ void registerStoragePulsar(StorageFactory & factory)
             }
         }
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), true, nullptr, &args.table_id))
+        String collection_name;
+        auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), true, nullptr, &args.table_id);
+        if (named_collection)
         {
             /// `SETTINGS` of the table are applied on top of the collection, so they are overrides of its keys:
             /// a key that is `NOT OVERRIDABLE` can not be replaced, and replacing a stored key requires
@@ -1102,6 +1138,7 @@ void registerStoragePulsar(StorageFactory & factory)
                 }
             }
             pulsar_settings->loadFromNamedCollection(named_collection);
+            collection_name = assert_cast<const ASTIdentifier *>(args.engine_args[0].get())->name();
         }
         else if (!args.storage_def->settings)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Pulsar engine must have settings");
@@ -1142,6 +1179,14 @@ void registerStoragePulsar(StorageFactory & factory)
                 args.storage_def->settings->changes.setSetting(setting_name, expanded);
             }
         }
+
+        /// After the unfolding above: a `pulsar_schema` it stores in the definition is not taken from the collection any more.
+        const bool schema_from_named_collection = StreamingSQLSecurity::isSchemaQueryFromNamedCollection(
+            named_collection.get(),
+            *args.storage_def,
+            "pulsar_schema",
+            (*pulsar_settings)[PulsarSetting::format_schema_source],
+            args.getContext());
 
         /// Validate the address the server is about to dial against `remote_url_allow_hosts`.
         /// Unconditionally - for an `ATTACH` too, so that a table created before the allowlist was
@@ -1261,7 +1306,23 @@ void registerStoragePulsar(StorageFactory & factory)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS, "`dead_letter_queue` mode of `pulsar_handle_error_mode` is not supported by the table engine");
 
-        return std::make_shared<StoragePulsar>(args.table_id, args.getContext(), args.columns, args.comment, std::move(pulsar_settings), args.mode);
+        if (args.query.sql_security)
+            StreamingSQLSecurity::checkSQLSecurity(
+                args.query.sql_security->as<const ASTSQLSecurity &>(),
+                args.engine_name,
+                schema_from_named_collection && is_fresh_definition,
+                collection_name);
+
+        return std::make_shared<StoragePulsar>(
+            args.table_id,
+            args.getContext(),
+            args.columns,
+            args.comment,
+            args.query.sql_security,
+            std::move(pulsar_settings),
+            args.mode,
+            collection_name,
+            schema_from_named_collection);
     };
 
     factory.registerStorage(
@@ -1270,6 +1331,7 @@ void registerStoragePulsar(StorageFactory & factory)
         SecretArgumentsSpec{},
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .supports_sql_security = true,
             .source_access_type = AccessTypeObjects::Source::PULSAR,
             .has_builtin_setting_fn = PulsarSettings::hasBuiltin,
         },
@@ -1308,6 +1370,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [pulsar_max_rows_per_message = 1,]
     [pulsar_commit_on_select = false,]
     [pulsar_subscription_initial_position = 'earliest']
+[DEFINER = user SQL SECURITY DEFINER]
 ```
 
 Required parameters:
@@ -1392,6 +1455,18 @@ Additional virtual columns when `pulsar_handle_error_mode = 'stream'`:
 - `_error` – Exception message happened during failed parsing. Data type: `String`.
 
 Note: `_raw_message` and `_error` virtual columns are filled only in case of an exception during parsing; they are always empty when the message was parsed successfully.
+
+## SQL security {#sql-security}
+
+With [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) set to `query`, the schema of a format like `Protobuf` comes from a query.
+That query runs on behalf of a user, and the background consumer has none.
+`DEFINER = user SQL SECURITY DEFINER` names the user that runs it. For an existing table:
+
+```sql
+ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice;
+```
+
+It works as for [`Kafka`](/reference/engines/table-engines/integrations/kafka#sql-security), with `pulsar_schema` in place of `kafka_schema`.
 
 ## Data durability {#data-durability}
 

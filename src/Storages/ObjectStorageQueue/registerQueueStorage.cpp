@@ -8,6 +8,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DDLTask.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTSQLSecurity.h>
 #include <Formats/FormatFactory.h>
 #include <IO/parseURI.h>
 #include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
@@ -18,6 +19,7 @@
 #include <Storages/ObjectStorageQueue/S3Queue_fwd.h>
 #include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Interpreters/Context.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
 #include <Databases/IDatabase.h>
@@ -157,6 +159,14 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         }
     }
 
+    /// The schema cannot come from a named collection: S3 and Azure collections reject such a key.
+    if (args.query.sql_security)
+        StreamingSQLSecurity::checkSQLSecurity(
+            args.query.sql_security->as<const ASTSQLSecurity &>(),
+            args.engine_name,
+            /*schema_query_from_named_collection=*/false,
+            /*collection_name=*/"");
+
     auto queue_settings = std::make_unique<ObjectStorageQueueSettings>();
     if (args.storage_def->settings)
     {
@@ -229,6 +239,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         args.columns,
         args.constraints,
         args.comment,
+        args.query.sql_security,
         args.getContext(),
         allow_server_credentials_in_user_queries,
         format_settings,
@@ -255,6 +266,7 @@ void registerStorageS3Queue(StorageFactory & factory)
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_sql_security = true,
             .source_access_type = AccessTypeObjects::Source::S3,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
             .get_export_access_fn = getS3QueueMoveDestinationAccess,
@@ -295,6 +307,7 @@ CREATE TABLE s3_queue_engine_table (name String, value UInt32)
     [max_processed_rows_before_commit = 0,]
     [max_processed_bytes_before_commit = 0,]
     [max_processing_time_sec_before_commit = 0,]
+[DEFINER = user SQL SECURITY DEFINER]
 ```
 
 <Warning>
@@ -692,6 +705,18 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 For more information about virtual columns see [here](/reference/engines/table-engines/index#table_engines-virtual_columns).
 
+## SQL security {#sql-security}
+
+With [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) set to `query`, the schema of a format like `Protobuf` comes from a query.
+That query runs on behalf of a user, and the background consumer has none.
+`DEFINER = user SQL SECURITY DEFINER` names the user that runs it. For an existing table:
+
+```sql
+ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice;
+```
+
+It works as for [`Kafka`](/reference/engines/table-engines/integrations/kafka#sql-security). The schema cannot come from a named collection here.
+
 ## Wildcards in path {#wildcards-in-path}
 
 `path` argument can specify multiple files using bash-like wildcards. For being processed file should exist and match to the whole path pattern. Listing of files is determined during `SELECT` (not at `CREATE` moment).
@@ -863,6 +888,7 @@ void registerStorageAzureQueue(StorageFactory & factory)
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_sql_security = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
             .get_export_access_fn = getAzureQueueMoveDestinationAccess,
@@ -881,6 +907,7 @@ CREATE TABLE test (name String, value UInt32)
     [after_processing = 'keep',]
     [keeper_path = '',]
     ...
+[DEFINER = user SQL SECURITY DEFINER]
 ```
 
 **Engine parameters**
@@ -989,6 +1016,18 @@ SELECT * FROM stats ORDER BY key;
 - `_file` — Name of the file.
 
 For more information about virtual columns see [here](/reference/engines/table-engines/index#table_engines-virtual_columns).
+
+## SQL security {#sql-security}
+
+With [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) set to `query`, the schema of a format like `Protobuf` comes from a query.
+That query runs on behalf of a user, and the background consumer has none.
+`DEFINER = user SQL SECURITY DEFINER` names the user that runs it. For an existing table:
+
+```sql
+ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice;
+```
+
+It works as for [`Kafka`](/reference/engines/table-engines/integrations/kafka#sql-security). The schema cannot come from a named collection here.
 
 ## Introspection {#introspection}
 
