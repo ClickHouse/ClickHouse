@@ -332,6 +332,25 @@ size_t getMinBytesForPrefetch()
     return getL2CacheSize();
 }
 
+/// Fills `places` from `row` while the keys are in the table and returns the first row with a new key, or `end`.
+/// It calls nothing, so the table and the key columns stay in registers.
+template <typename Data, typename State>
+NO_INLINE size_t findRunOfKnownKeys(
+    Data & __restrict data, State & __restrict state, DB::AggregateDataPtr * __restrict places, size_t row, size_t end, DB::Arena & pool)
+{
+    /// See the comment in `Set::executeImplCase`.
+    __builtin_assume_dereferenceable(&data, sizeof(data));
+    __builtin_assume_dereferenceable(&state, sizeof(state));
+    for (; row < end; ++row)
+    {
+        auto find_result = state.findKnownKey(data, row, pool);
+        if (!find_result.isFound())
+            break;
+        places[row] = find_result.getMapped();
+    }
+    return row;
+}
+
 }
 
 namespace DB
@@ -754,6 +773,24 @@ private:
 namespace
 {
 
+/// The aggregation loops are not compiled for the variants that never take them (see the concepts in
+/// `AggregatedDataVariants.h`). If such a variant takes one, it throws, out of line: the loops keep their code.
+[[noreturn]] NO_INLINE void throwMergeBlocksMethodAggregatesRows()
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "An aggregation method of `mergeBlocks` cannot aggregate source rows");
+}
+
+[[noreturn]] NO_INLINE void throwMethodWithKeyOnlyTwinHasNoAggregates()
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "An aggregation method with a key-only twin is used without aggregate functions");
+}
+
+[[noreturn]] NO_INLINE void throwLowCardinalityMethodCountsInCellsUnderTopK()
+{
+    throw Exception(
+        ErrorCodes::LOGICAL_ERROR, "An aggregation method for `LowCardinality` keys must keep the count state under the top-K heap");
+}
+
 /// If possible, changes the method to some_hash64; otherwise leaves it as is. A better hash function is
 /// needed because during external aggregation, `mergeBlocks` may merge partitions of data with total
 /// number of keys far greater than 4 billion.
@@ -933,29 +970,21 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     /// single string or FixedString key and the other `LowCardinality` keys are not covered yet.
     /// This is an internal data-structure choice only: results are identical to the regular path, so - like the
     /// key8/key16/.../keys256 selection above - it is unconditional rather than gated by a setting.
+    /// The aggregation loops rely on it: they are not compiled for the case of a method that has a key-only twin
+    /// and no aggregate functions (see `AggregationMethodWithKeyOnlyTwin`).
     if (params.aggregates_size == 0)
     {
-        using Type = AggregatedDataVariants::Type;
         switch (method_chosen)
         {
-            case Type::key32:   method_chosen = Type::key32_void;   break;
-            case Type::key64:   method_chosen = Type::key64_void;   break;
-            case Type::keys32:  method_chosen = Type::keys32_void;  break;
-            case Type::keys64:  method_chosen = Type::keys64_void;  break;
-            case Type::keys128: method_chosen = Type::keys128_void; break;
-            case Type::keys256: method_chosen = Type::keys256_void; break;
-            case Type::serialized:                   method_chosen = Type::serialized_void;                   break;
-            case Type::nullable_serialized:          method_chosen = Type::nullable_serialized_void;          break;
-            case Type::prealloc_serialized:          method_chosen = Type::prealloc_serialized_void;          break;
-            case Type::nullable_prealloc_serialized: method_chosen = Type::nullable_prealloc_serialized_void; break;
-            case Type::nullable_key32:   method_chosen = Type::nullable_key32_void;   break;
-            case Type::nullable_key64:   method_chosen = Type::nullable_key64_void;   break;
-            case Type::nullable_keys128: method_chosen = Type::nullable_keys128_void; break;
-            case Type::nullable_keys256: method_chosen = Type::nullable_keys256_void; break;
-            case Type::keys32_packed_string:  method_chosen = Type::keys32_packed_string_void;  break;
-            case Type::keys64_packed_string:  method_chosen = Type::keys64_packed_string_void;  break;
-            case Type::keys128_packed_string: method_chosen = Type::keys128_packed_string_void; break;
-            default: break;
+        #define M(NAME) \
+            case AggregatedDataVariants::Type::NAME: \
+                method_chosen = AggregatedDataVariants::Type::NAME##_void; \
+                break;
+
+            APPLY_FOR_VARIANTS_WITH_KEY_ONLY_TWIN(M)
+        #undef M
+            default:
+                break;
         }
     }
 
@@ -1303,6 +1332,25 @@ void Aggregator::executeImpl(
 }
 
 template <bool for_sub_range, typename Method>
+requires MergeBlocksOnlyAggregationMethod<Method>
+void Aggregator::executeImpl(
+    Method &,
+    Arena *,
+    size_t,
+    size_t,
+    ColumnRawPtrs &,
+    AggregateFunctionInstruction *,
+    LastElementCacheStats &,
+    bool,
+    bool,
+    AggregateDataPtr,
+    AdaptiveDistinctKeyCounter *) const
+{
+    throwMergeBlocksMethodAggregatesRows();
+}
+
+template <bool for_sub_range, typename Method>
+requires (!MergeBlocksOnlyAggregationMethod<Method>)
 void NO_INLINE Aggregator::executeImpl(
     Method & method,
     Arena * aggregates_pool,
@@ -1392,7 +1440,11 @@ void Aggregator::executeImpl(
 
     auto execute = [&]<bool prefetch_v, bool top_k_v>(bool no_more_keys_arg, bool use_compiled_functions)
     {
-        executeImplBatch<prefetch_v, top_k_v>(
+        /// No prefetch along with the top-K filter. The filter skips rows without a lookup in the hash table,
+        /// and the look-ahead would calculate the hashes and prefetch the cells for these rows as well.
+        /// The hash table is small with the filter, unless the limit is large or only a prefix of the keys
+        /// is ranked, and in these cases the prefetch does not make the aggregation faster either.
+        executeImplBatch<prefetch_v && !top_k_v, top_k_v>(
             method, state, key_columns, aggregates_pool, row_begin, row_end,
             aggregate_instructions, no_more_keys_arg, all_keys_are_const,
             use_compiled_functions, overflow_row, distinct_key_counter);
@@ -2010,9 +2062,17 @@ void NO_INLINE Aggregator::executeImplBatch(
         if (no_more_keys)
             return;
 
-        executeImplBatchNoAggregates<prefetch, top_k>(
-            method, state, key_columns, aggregates_pool, row_begin, row_end, all_keys_are_const, distinct_key_counter);
-        return;
+        /// A method with a key-only twin has aggregate functions: without them the constructor chose the twin.
+        if constexpr (AggregationMethodWithKeyOnlyTwin<Method>)
+        {
+            throwMethodWithKeyOnlyTwinHasNoAggregates();
+        }
+        else
+        {
+            executeImplBatchNoAggregates<prefetch, top_k>(
+                method, state, key_columns, aggregates_pool, row_begin, row_end, all_keys_are_const, distinct_key_counter);
+            return;
+        }
     }
 
     /// Optimization for special case when aggregating by 8bit key.
@@ -2112,10 +2172,18 @@ void NO_INLINE Aggregator::executeImplBatch(
 
     if (is_simple_count)
     {
-        executeImplBatchSimpleCount<prefetch, top_k>(
-            method, state, key_columns, aggregates_pool, row_begin, row_end, no_more_keys, all_keys_are_const, overflow_row,
-            distinct_key_counter);
-        return;
+        /// Under the top-K heap a `LowCardinality` key keeps the count state (see the constructor).
+        if constexpr (top_k && LowCardinalityAggregationMethod<Method>)
+        {
+            throwLowCardinalityMethodCountsInCellsUnderTopK();
+        }
+        else
+        {
+            executeImplBatchSimpleCount<prefetch, top_k>(
+                method, state, key_columns, aggregates_pool, row_begin, row_end, no_more_keys, all_keys_are_const, overflow_row,
+                distinct_key_counter);
+            return;
+        }
     }
 
     /// During processing of row #i we will prefetch HashTable cell for row #(i + prefetch_look_ahead).
@@ -2166,6 +2234,20 @@ void NO_INLINE Aggregator::executeImplBatch(
 
         static constexpr bool prefetch_cells = prefetch && HasPrefetchMemberFunc<decltype(method.data), KeyHolder>;
         ColumnsHashing::LookAheadKeysFor<prefetch_cells, KeyHolder> look_ahead_keys(key_start);
+        /// A found key starts a run of lookups in `findRunOfKnownKeys`: only for a single-level table that
+        /// fits in the cache (checked for each block below), without prefetching or top-K, and for a state
+        /// that uses `HashMethodBase::emplaceKey`, which `findKnownKey` repeats. The states with an
+        /// `emplaceKey` of their own are the `LowCardinality` one, which `low_cardinality_optimization`
+        /// excludes, and the serialized and hashed ones, which `has_cheap_key_holder` excludes.
+        static constexpr bool may_look_up_known_keys = !prefetch && !top_k && State::has_cheap_key_holder
+            && !Method::low_cardinality_optimization && !requires { Method::Data::NUM_BUCKETS; };
+        [[maybe_unused]] size_t known_keys_from = key_end;
+        [[maybe_unused]] size_t known_keys_gap = 0;
+        if constexpr (may_look_up_known_keys)
+        {
+            if (bytesForPrefetch(method.data) <= minBytesForPrefetch<typename Method::Data, State::has_mapped>(min_bytes_for_prefetch))
+                known_keys_from = key_start;
+        }
 
         for (size_t i = key_start; i < key_end; ++i)
         {
@@ -2217,6 +2299,28 @@ void NO_INLINE Aggregator::executeImplBatch(
             else
             {
                 aggregate_data = emplace_result.getMapped();
+
+                if constexpr (may_look_up_known_keys)
+                {
+                    if (i >= known_keys_from)
+                    {
+                        places[i] = aggregate_data;
+                        const size_t run_end = findRunOfKnownKeys(method.data, state, places.get(), i + 1, key_end, *aggregates_pool);
+                        /// A short run does not pay for the failed lookup of the new key after it, which
+                        /// `emplaceKey` repeats, so after a run of at most 8 rows the next 1, 3, ..., 63 rows
+                        /// skip the run lookup: measurements showed that this keeps keys that repeat on two
+                        /// rows at the cost of the loop without runs.
+                        if (run_end - i <= 8)
+                        {
+                            known_keys_gap = std::min<size_t>(2 * known_keys_gap + 1, 63);
+                            known_keys_from = run_end + known_keys_gap;
+                        }
+                        else
+                            known_keys_gap = 0;
+                        i = run_end - 1;
+                        continue;
+                    }
+                }
             }
 
             if (top_k_rows.needsTrim())
@@ -3057,10 +3161,17 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
         ReadableSize(static_cast<double>(compressed_size) / elapsed_seconds));
 }
 
+bool Aggregator::canSpill(const AggregatedDataVariants & variants) const
+{
+    return variants.isTwoLevel() || (variants.isConvertibleToTwoLevel() && !params.spill_keeps_single_level);
+}
+
 size_t Aggregator::spill(AggregatedDataVariants & data_variants, bool no_more_keys) const
 {
     /// An emptied two-level table retains its buffers, but spilling it again cannot reclaim them.
     if (!data_variants.hasData())
+        return 0;
+    if (!canSpill(data_variants))
         return 0;
     if (!spillAllowedUnderKeptKeysCutoff(no_more_keys, data_variants))
         return 0;
@@ -4451,34 +4562,12 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
 
                 if constexpr (IterableCells<Table>)
                 {
-                    static constexpr size_t prefetch_batch_size = 16;
-                    using CellPtr = decltype(&*src.begin());
-                    std::array<std::pair<CellPtr, size_t>, prefetch_batch_size> batch;
-
-                    auto it = src.begin();
-                    const auto end = src.end();
-                    while (it != end)
+                    for (auto it = src.begin(); it != src.end(); ++it)
                     {
-                        size_t batch_size = 0;
-                        for (; it != end && batch_size < prefetch_batch_size; ++it)
-                        {
-                            const size_t hash_value = it.getHash();
-                            if ((TwoLevelMethod::Data::getBucketFromHash(hash_value) & partition_mask) != partition_index)
-                                continue;
-                            batch[batch_size++] = {&*it, hash_value};
-                        }
-
-                        if (params.enable_prefetch)
-                        {
-                            for (size_t i = 0; i < batch_size; ++i)
-                                dst_method.data.prefetchByHash(batch[i].second);
-                        }
-
-                        for (size_t i = 0; i < batch_size; ++i)
-                            merge_cell(
-                                std::decay_t<decltype(*batch[i].first)>::getKey(batch[i].first->getValue()),
-                                batch[i].first->getMapped(),
-                                batch[i].second);
+                        const size_t hash_value = it.getHash();
+                        if ((TwoLevelMethod::Data::getBucketFromHash(hash_value) & partition_mask) != partition_index)
+                            continue;
+                        merge_cell(std::decay_t<decltype(*it)>::getKey(it->getValue()), it->getMapped(), hash_value);
                     }
                 }
                 else if constexpr (requires { std::decay_t<decltype(src)>::forEachSubMapPair(src, src, [](auto &, auto &) {}); })
@@ -6228,10 +6317,11 @@ void NO_INLINE Aggregator::mergeSingleLevelDataImpl(
         mergeDeferredLargeStates(deferred, res->aggregates_pool, is_cancelled, /*destroy_sources=*/ true);
 }
 
+/// Not for the variants of `mergeBlocks`: their tables are never merged with each other.
 #define M(NAME) \
     template void NO_INLINE Aggregator::mergeSingleLevelDataImpl<decltype(AggregatedDataVariants::NAME)::element_type>( \
         ManyAggregatedDataVariants & non_empty_data, std::atomic<bool> & is_cancelled) const;
-    APPLY_FOR_VARIANTS_SINGLE_LEVEL(M)
+    APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
 #undef M
 
 void Aggregator::mergeSingleLevelDataImplFixedMap(
