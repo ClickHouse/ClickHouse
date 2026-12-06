@@ -1606,10 +1606,10 @@ struct PartRangesReadInfo
 
 }
 
-size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(const AnalysisResult & analysis, size_t threads, size_t replicas) const
+size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
+    const RangesInDataParts & parts_with_ranges, size_t threads, size_t replicas) const
 {
     const auto & settings = context->getSettingsRef();
-    const auto & parts_with_ranges = analysis.parts_with_ranges;
     const PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
     if (replicas <= 1)
         return info.min_marks_for_concurrent_read;
@@ -1617,27 +1617,14 @@ size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(const AnalysisRe
     if (query_info.input_order_info)
     {
         /// A read in order is split between the streams, and each split is read through a pool of its own with one
-        /// thread and the marks of the whole read (see `spreadMarkRangesAmongStreamsWithOrder`). Such a pool makes
-        /// its tasks as big as a part on a remote disk allows, which is up to half of what a replica would read of
-        /// everything: more than a split has, unless the marks are heavy.
-        const MergeTreeReadPoolBase::PoolSettings pool_settings{
-            .threads = 1,
-            .sum_marks = info.sum_marks,
-            .min_marks_for_concurrent_read = info.min_marks_for_concurrent_read,
-            .total_query_nodes = replicas,
-        };
-        /// A pool sizes a task by the heaviest step of `PREWHERE`, which is no lighter than its heaviest column.
-        NamesAndTypesLists prewhere_columns;
-        if (query_info.prewhere_info)
-            for (const auto & column : query_info.prewhere_info->prewhere_actions.getRequiredColumns())
-                prewhere_columns.push_back({column});
-
-        size_t min_marks_per_task = info.min_marks_for_concurrent_read;
-        for (const auto & part : parts_with_ranges)
-            min_marks_per_task = std::max(
-                min_marks_per_task,
-                MergeTreeReadPoolBase::getMinMarksPerTaskOfPart(part, analysis.column_names_to_read, prewhere_columns, pool_settings, settings));
-        return min_marks_per_task;
+        /// thread and the marks of the whole read (see `spreadMarkRangesAmongStreamsWithOrder`). For a part on a
+        /// remote disk such a pool makes its tasks up to half of what a replica would read of everything (see
+        /// `calculateMinMarksPerTask`), which can be more than a split holds. How far it goes depends on the columns the
+        /// pool reads first (those of `PREWHERE`, of a row policy, of the mask of deleted rows), which are not known
+        /// here: take it that it goes all the way.
+        if (std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
+            return std::max(info.min_marks_for_concurrent_read, info.sum_marks / replicas / 2);
+        return info.min_marks_for_concurrent_read;
     }
 
     if (!settings[Setting::parallel_replicas_bound_read_task_size])
