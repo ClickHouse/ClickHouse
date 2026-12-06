@@ -483,6 +483,9 @@ protected:
     /// Used to check certain things that are considered unsafe for the embedded client
     virtual bool isEmbeeddedClient() const = 0;
 
+    /// Throws if `pager_command` is not empty on a platform where a pager cannot be started.
+    static void checkPagerIsSupported(const String & pager_command);
+
     /// The setting that the `--format` option and the `format` config key are mirrored into.
     /// In `clickhouse-local`, `--format` has always set both the default input and the default output
     /// format, so it maps to the bidirectional `format` setting. In `clickhouse-client` (including the
@@ -864,6 +867,8 @@ protected:
     std::string ai_environment_variable;
     /// Where the requests to the AI provider go, when it is not its default endpoint
     std::string ai_base_url;
+    /// The AWS Region of the AI provider, when it is Amazon Bedrock
+    std::string ai_aws_region;
     /// The provider chosen with `? login` in this session, whether it was saved or not. Like a
     /// saved one, it is used when the client configuration does not select a provider.
     std::optional<AIConfiguration> ai_session_provider;

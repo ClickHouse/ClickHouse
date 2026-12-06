@@ -317,7 +317,7 @@ struct SimHashImpl
         return getSimHash(finger_vec);
     }
 
-    static void apply(const ColumnString::Chars & data, const ColumnString::Offsets & offsets, size_t shingle_size, PaddedPODArray<UInt64> & res, size_t input_rows_count)
+    static void apply(ColumnString::CharsView data, ColumnString::OffsetsView offsets, size_t shingle_size, PaddedPODArray<UInt64> & res, size_t input_rows_count)
     {
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -538,8 +538,8 @@ struct MinHashImpl
     }
 
     static void apply(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         size_t shingle_size,
         size_t heap_size,
         PaddedPODArray<UInt64> * res1,

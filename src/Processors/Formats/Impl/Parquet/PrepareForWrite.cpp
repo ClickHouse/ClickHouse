@@ -89,7 +89,7 @@ void assertNoDefOverflow(ColumnChunkWriteState & s)
 }
 
 NO_SANITIZE_UNSIGNED_OVERFLOW
-void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, const NullMap & null_map)
+void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, NullMapView null_map)
 {
     /// Increment definition levels for non-nulls.
     /// Filter the column to contain only non-null values.
@@ -156,7 +156,7 @@ void updateDefLevelsForAlwaysPresentOptionalGroup(ColumnChunkWriteState & s)
         ++x;
 }
 
-void updateRepDefLevelsForArray(ColumnChunkWriteState & s, const IColumn::Offsets & offsets)
+void updateRepDefLevelsForArray(ColumnChunkWriteState & s, IColumn::OffsetsView offsets)
 {
     /// Increment all definition levels.
     /// For non-first elements of arrays, increment repetition levels.
