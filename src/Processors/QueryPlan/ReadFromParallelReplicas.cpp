@@ -40,6 +40,7 @@
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
 #include <Processors/QueryPlan/DistributedCreateLocalPlan.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -259,7 +260,11 @@ Pipe ReadFromParallelReplicasStep::createPipeForSingeReplica(
         {
             const auto * node = stack.back();
             stack.pop_back();
-            add_totals = typeid_cast<const TotalsHavingStep *>(node->step.get()) != nullptr;
+            const auto * step = node->step.get();
+            add_totals = typeid_cast<const TotalsHavingStep *>(step) != nullptr;
+            /// An aggregation drops the totals of its input, so a `WITH TOTALS` below it does not reach the output.
+            if (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step))
+                continue;
             for (const auto * child : node->children)
                 stack.push_back(child);
         }

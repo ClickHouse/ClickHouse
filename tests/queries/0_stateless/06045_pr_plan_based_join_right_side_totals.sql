@@ -20,4 +20,34 @@ SELECT * FROM (SELECT item_id FROM t_06045) AS l
 LEFT JOIN (SELECT item_id FROM t_06045 GROUP BY item_id WITH TOTALS ORDER BY item_id) AS r ON l.item_id = r.item_id
 SETTINGS parallel_replicas_local_plan = 1;
 
+-- A `WITH TOTALS` consumed by an aggregation in the shipped part produces no totals, so the totals of the outer join,
+-- from its right side, are kept.
+DROP TABLE IF EXISTS t_06045_m;
+CREATE TABLE t_06045_m (item_id UInt64) ENGINE = Memory;
+INSERT INTO t_06045_m VALUES (1), (1), (2);
+INSERT INTO t_06045 VALUES (2);
+
+SELECT '-----';
+
+SELECT * FROM
+(
+    SELECT l.item_id, r.n FROM t_06045 AS l
+    LEFT JOIN (SELECT count() AS n FROM (SELECT item_id FROM t_06045 GROUP BY item_id WITH TOTALS)) AS r ON l.item_id = r.n
+) AS a
+LEFT JOIN (SELECT item_id, count() AS cnt FROM t_06045_m GROUP BY item_id WITH TOTALS) AS b USING (item_id)
+ORDER BY ALL
+SETTINGS parallel_replicas_local_plan = 0, query_plan_join_swap_table = 'false';
+
+SELECT '-----';
+
+SELECT * FROM
+(
+    SELECT l.item_id, r.n FROM t_06045 AS l
+    LEFT JOIN (SELECT count() AS n FROM (SELECT item_id FROM t_06045 GROUP BY item_id WITH TOTALS)) AS r ON l.item_id = r.n
+) AS a
+LEFT JOIN (SELECT item_id, count() AS cnt FROM t_06045_m GROUP BY item_id WITH TOTALS) AS b USING (item_id)
+ORDER BY ALL
+SETTINGS parallel_replicas_local_plan = 1, query_plan_join_swap_table = 'false';
+
+DROP TABLE t_06045_m;
 DROP TABLE t_06045;
