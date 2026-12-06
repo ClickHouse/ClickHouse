@@ -294,13 +294,15 @@ GPUAggregatingStep::GPUAggregatingStep(
     Names keys_,
     std::vector<Aggregate> aggregates_,
     std::optional<Columns> result_over_no_rows_,
-    GPUGroupsStatistics statistics_)
+    GPUGroupsStatistics statistics_,
+    bool use_hash_table_)
     : ITransformingStep(
           std::move(input_header_), std::move(output_header_), gpuStepTraits(/*per_stream=*/false, /*preserves_number_of_rows=*/false))
     , keys(std::move(keys_))
     , aggregates(std::move(aggregates_))
     , result_over_no_rows(std::move(result_over_no_rows_))
     , statistics(std::move(statistics_))
+    , use_hash_table(use_hash_table_)
 {
     const Block & input = *input_headers.front();
     if (aggregates.empty())
@@ -384,6 +386,7 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
         .num_lanes = num_streams,
         .num_part_streams = num_part_streams,
         .expected_groups = statistics.expectedGroups(),
+        .allow_hash_table = use_hash_table,
         .stream = cuda::stream_ref{data->own_stream->get()},
     };
     data->group_by = GPU::makeGroupByStrategy(layout.key_types, layout.value_types, layout.aggregates, options);

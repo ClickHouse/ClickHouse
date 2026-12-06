@@ -41,7 +41,8 @@ public:
         Names keys_,
         std::vector<Aggregate> aggregates_,
         std::optional<Columns> result_over_no_rows_,
-        GPUGroupsStatistics statistics_ = {});
+        GPUGroupsStatistics statistics_ = {},
+        bool use_hash_table_ = true);
 
     String getName() const override { return "GPUAggregating"; }
 
@@ -72,6 +73,8 @@ private:
     const std::optional<Columns> result_over_no_rows;
     /// Of the aggregation this one replaces, by its key.
     const GPUGroupsStatistics statistics;
+    /// See `GPU::GroupByOptions::allow_hash_table`.
+    const bool use_hash_table;
     Layout layout;
 };
 
