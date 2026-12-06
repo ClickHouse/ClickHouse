@@ -114,7 +114,8 @@ struct HashJoinEntry
 
     [[nodiscard]] bool shouldBeUpdated(const HashJoinEntry & new_entry) const
     {
-        return new_entry.ht_size < ht_size / MAX_OVERESTIMATION_FACTOR || ht_size < new_entry.ht_size;
+        return new_entry.ht_size < ht_size / MAX_OVERESTIMATION_FACTOR || ht_size < new_entry.ht_size
+            || source_rows < new_entry.source_rows;
     }
 
     [[nodiscard]] std::string dump() const { return fmt::format("ht_size={}", ht_size); }
