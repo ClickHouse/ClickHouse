@@ -40,7 +40,6 @@ namespace Setting
     extern const SettingsBool enable_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_producing_buckets_out_of_order_in_aggregation;
-    extern const SettingsBool serialize_string_in_memory_with_zero_byte;
 }
 
 namespace
@@ -167,7 +166,6 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
         /*stats_collecting_params_=*/{},
         settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
-        settings[Setting::serialize_string_in_memory_with_zero_byte],
         /*enable_parallel_single_level_merge_=*/false,
         /*enable_parallel_single_level_merge_by_index_=*/true,
         settings[Setting::enable_packed_string_keys_in_aggregation],

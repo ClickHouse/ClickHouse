@@ -30,6 +30,12 @@ bool aggregationCanUsePackedStringKeys(const Block & header, const Names & keys,
 bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
+/// The same for the serialized methods (see `AggregatedDataVariants::isSerialized`), whose key is the concatenation
+/// of the values serialized by `IColumn::serializeValueIntoArena`. The methods of fixed-width keys and one `String`
+/// key count as well, because the aggregation takes a serialized method instead of them when
+/// `enable_fixed_and_packed_string_keys_in_aggregation` is off.
+bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
+
 /// Whether `dag` forwards the column `name` unchanged (possibly through aliases). Guards the GROUP BY top-K
 /// optimization: the heap ranks the aggregation keys, so every expression between the aggregation and the sort
 /// must hand the sorted key through untouched. If such an expression computed a new value and published it under

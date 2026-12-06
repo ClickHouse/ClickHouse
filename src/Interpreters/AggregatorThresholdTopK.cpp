@@ -757,8 +757,6 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 params, aggregate_functions, key_types, aggregate_state_types, *pools_for_output, /*final=*/true, keep);
             auto shuffled_key_sizes = method_object.shuffleKeyColumns(out_cols.raw_key_columns, key_sizes);
             const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-            IColumn::SerializationSettings serialization_settings{
-                .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
 
             PaddedPODArray<AggregateDataPtr> places;
             places.reserve(keep);
@@ -767,7 +765,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 if (candidate.null_key)
                     out_cols.key_columns[0]->insertDefault();
                 else
-                    method_object.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref, &serialization_settings);
+                    method_object.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref);
                 places.push_back(candidate.place);
             }
             /// The states now belong to `insertResultsIntoColumns` (it destroys them after

@@ -167,6 +167,18 @@ bool aggregationCanUseFixedAndPackedStringKeys(
     return aggregationCanChooseMethod(header, keys, grouping_sets_params, AggregatedDataVariants::isKeysAndPackedString);
 }
 
+bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
+{
+    return aggregationCanChooseMethod(
+        header,
+        keys,
+        grouping_sets_params,
+        [](AggregatedDataVariants::Type type)
+        {
+            return AggregatedDataVariants::isSerialized(type) || AggregatedDataVariants::isKeysAndPackedString(type);
+        });
+}
+
 bool isSortKeyPassThrough(const ActionsDAG & dag, const String & name)
 {
     const auto * node = dag.tryFindInOutputs(name);
@@ -1407,9 +1419,11 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY)
         settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by] = params.min_bytes_before_external_group_by;
 
-    /// Both values, every version: a peer predating the name serializes String keys the way `false` does, so
-    /// omitting either one would silently leave it on the other layout.
-    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = params.serialize_string_with_zero_byte;
+    /// The `String` values inside the keys are serialized in memory without a zero byte at the end. A peer that still
+    /// has the `serialize_string_in_memory_with_zero_byte` setting takes the layout from this name, and the plan
+    /// default of the name is `true`: the layout with the byte. So `false` is written for every peer, and such a peer
+    /// numbers the two-level buckets the way this server does.
+    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = false;
 
     /// A peer whose query-plan serialization version knows the name (this `version` is already the minimum of ours
     /// and the peer's) receives the value whenever the legacy method is requested, so the setting always takes
@@ -1739,14 +1753,29 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::max_entries_for_hash_table_stats],
         ctx.settings[QueryPlanSerializationSetting::max_size_to_preallocate_for_aggregation]);
 
+    size_t group_by_two_level_threshold = ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold];
+    size_t group_by_two_level_threshold_bytes = ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold_bytes];
+
+    /// A plan with `serialize_string_in_memory_with_zero_byte` on comes from an initiator that serializes the `String`
+    /// values inside the keys with a zero byte at the end, which this server does not do anymore. The hash of a
+    /// serialized key numbers the two-level buckets, so this server would number them differently from the initiator.
+    /// With both thresholds at `0` the step produces only single-level blocks (see `serializeSettings`), and the
+    /// server that merges them splits them into buckets itself.
+    if (ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte]
+        && aggregationCanUseSerializedKeys(input_header, keys, grouping_sets_params))
+    {
+        group_by_two_level_threshold = 0;
+        group_by_two_level_threshold_bytes = 0;
+    }
+
     Aggregator::Params params{
         keys,
         aggregates,
         overflow_row,
         ctx.settings[QueryPlanSerializationSetting::max_rows_to_group_by],
         ctx.settings[QueryPlanSerializationSetting::group_by_overflow_mode],
-        ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold],
-        ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold_bytes],
+        group_by_two_level_threshold,
+        group_by_two_level_threshold_bytes,
         ctx.settings[QueryPlanSerializationSetting::max_bytes_before_external_group_by],
         ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY
             ? size_t(ctx.settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by])
@@ -1764,7 +1793,6 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
         stats_collecting_params,
         ctx.settings[QueryPlanSerializationSetting::enable_producing_buckets_out_of_order_in_aggregation],
-        ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte],
         ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge],
         ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge_by_index],
         ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],

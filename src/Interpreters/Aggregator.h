@@ -265,8 +265,6 @@ public:
         /// each partition.
         bool enable_parallel_single_level_merge_by_index = true;
 
-        bool serialize_string_with_zero_byte = false;
-
         struct TopKParams
         {
             /// LIMIT values above this never get the optimization; keeps the heap
@@ -405,7 +403,6 @@ public:
             float min_hit_rate_to_use_consecutive_keys_optimization_,
             const StatsCollectingParams & stats_collecting_params_,
             bool enable_producing_buckets_out_of_order_in_aggregation_,
-            bool serialize_string_with_zero_byte_,
             bool enable_parallel_single_level_merge_,
             bool enable_parallel_single_level_merge_by_index_,
             bool enable_packed_string_keys_,
@@ -425,7 +422,6 @@ public:
             size_t max_threads_,
             size_t max_block_size_,
             float min_hit_rate_to_use_consecutive_keys_optimization_,
-            bool serialize_string_with_zero_byte_,
             bool enable_packed_string_keys_,
             bool enable_fixed_and_packed_string_keys_);
 

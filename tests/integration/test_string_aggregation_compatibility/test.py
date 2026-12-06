@@ -19,6 +19,16 @@ node268 = cluster.add_instance(
     tag="26.8",
     with_installed_binary=True,
 )
+# A release that serializes the `String` values inside the keys of `GROUP BY` with a zero byte at the end
+# (its `serialize_string_in_memory_with_zero_byte` setting is on by default) and is at revision 54497:
+# the last boundary of `DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD` before
+# the one of the keys without the byte.
+node2611 = cluster.add_instance(
+    "node2611",
+    image="clickhouse/clickhouse-server",
+    tag="26.11",
+    with_installed_binary=True,
+)
 # A current server whose `default` profile disables the setting - the value is not
 # compiled-in, not sent with any query, and exists only as a server-side default.
 node_disabled_by_profile = cluster.add_instance(
@@ -38,98 +48,59 @@ def started_cluster():
 
 
 def test_string_aggregation_compatibility(started_cluster):
-    def create_tables(node, other_node_name):
+    # A number and two strings: the keys of the serialized method on every server. A current server
+    # serializes the strings inside such a key without a zero byte at the end, and the older ones with
+    # it: the 25.6 node keeps the byte after every value of a `String` column, and the 26.11 node adds
+    # it because of its `serialize_string_in_memory_with_zero_byte` setting. The hash of the serialized
+    # key numbers the two-level buckets, so servers below revision 54499 are fenced off by
+    # `DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD`: the initiator zeroes the
+    # two-level thresholds for them, and a current shard answering an older initiator disables
+    # two-level aggregation itself. Without the fence, the same key lands in different buckets on the
+    # two servers and comes back twice (20000 instead of 10000). The 26.11 node is at revision 54497,
+    # the previous boundary, so revision 54499 alone fences it off. The 25.6 node is below the previous
+    # boundaries as well, so it would pass without that revision.
+    def create_tables(table, node, other_node_name):
         node.query(
-            "DROP TABLE IF EXISTS repro1 SYNC; CREATE TABLE repro1 (id UInt64, s1 String, s2 LowCardinality(String)) ENGINE = MergeTree ORDER BY id"
+            f"DROP TABLE IF EXISTS {table} SYNC; CREATE TABLE {table} (id UInt64, s1 String, s2 LowCardinality(String)) ENGINE = MergeTree ORDER BY id"
         )
         node.query(
-            "INSERT INTO repro1 SELECT number, 'somestring', 'somestring' FROM numbers(10000)"
+            f"INSERT INTO {table} SELECT number, 'somestring', 'somestring' FROM numbers(10000)"
         )
         node.query(
-            f"CREATE TABLE IF NOT EXISTS dist_repro1 (id UInt64, s1 String, s2 LowCardinality(String)) AS remote('{other_node_name}', 'default.repro1', 'default', '')"
+            f"CREATE TABLE IF NOT EXISTS dist_{table} (id UInt64, s1 String, s2 LowCardinality(String)) AS remote('{other_node_name}', 'default.{table}', 'default', '')"
         )
         node.query(
-            "CREATE TABLE IF NOT EXISTS global_repro1 (id UInt64, s1 String, s2 LowCardinality(String)) ENGINE = Merge('default', '.*repro1')"
+            f"CREATE TABLE IF NOT EXISTS global_{table} (id UInt64, s1 String, s2 LowCardinality(String)) ENGINE = Merge('default', '.*{table}')"
         )
 
-    create_tables(node1, other_node_name=node256.name)
-    create_tables(node256, other_node_name=node1.name)
-
-    def run_query(node, extra_settings={}):
+    def run_query(table, node):
         return int(
             node.query(
-                """
+                f"""
         SELECT count()
         FROM
         (
             SELECT
                 id,
+                s1,
                 s2
-            FROM global_repro1
+            FROM global_{table}
             GROUP BY ALL
         )""",
-                settings={"group_by_two_level_threshold": 1} | extra_settings,
+                settings={"group_by_two_level_threshold": 1},
             )
         )
 
-    assert run_query(node1) == 10000
-    assert run_query(node256) == 10000
-    # With `serialize_string_in_memory_with_zero_byte=0` the new server uses the legacy
-    # serialization format. Previously this used to surface a cross-version aggregation
-    # bug (returning 20000 instead of 10000) when two-level aggregation was active.
-    # Starting from revision 54488, two-level aggregation is disabled when communicating
-    # with older servers (see DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD),
-    # which prevents the bug from being triggered in this scenario.
-    assert (
-        run_query(node1, extra_settings={"serialize_string_in_memory_with_zero_byte": 0})
-        == 10000
-    )
-
-def test_string_aggregation_compatibility_setting(started_cluster):
-    def create_tables(n, other_node_name):
-        n.query(
-            "DROP TABLE IF EXISTS repro2 SYNC; CREATE TABLE repro2 (id UInt64, s1 String, s2 LowCardinality(String)) ENGINE = MergeTree ORDER BY id"
-        )
-        n.query(
-            "INSERT INTO repro2 SELECT number, 'somestring', 'somestring' FROM numbers(10000)"
-        )
-        n.query(
-            f"CREATE TABLE IF NOT EXISTS dist_repro2 (id UInt64, s1 String, s2 LowCardinality(String)) AS remote('{other_node_name}', 'default.repro2', 'default', '')"
-        )
-        n.query(
-            "CREATE TABLE IF NOT EXISTS global_repro2 (id UInt64, s1 String, s2 LowCardinality(String)) ENGINE = Merge('default', '.*repro2')"
-        )
-
-    create_tables(node1, other_node_name=node2.name)
-    create_tables(node2, other_node_name=node1.name)
-
-    def run_query(n, extra_settings={}):
-        return int(
-            n.query(
-                """
-        SELECT count()
-        FROM
-        (
-            SELECT
-                id,
-                s2
-            FROM global_repro2
-            GROUP BY ALL
-        )""",
-                settings={"group_by_two_level_threshold": 1} | extra_settings,
-            )
-        )
-
-    assert run_query(node1) == 10000
-    assert run_query(node2) == 10000
-    assert (
-        run_query(node1, extra_settings={"serialize_string_in_memory_with_zero_byte": 0})
-        == 10000
-    )
+    for old_node in (node256, node2611):
+        table = f"repro1_{old_node.name}"
+        create_tables(table, node1, other_node_name=old_node.name)
+        create_tables(table, old_node, other_node_name=node1.name)
+        assert run_query(table, node1) == 10000
+        assert run_query(table, old_node) == 10000
 
 
 def test_single_string_key_aggregation_compatibility(started_cluster):
-    # Unlike the two tests above, which group by `(id, s2)` and therefore go through the
+    # Unlike the test above, which groups by `(id, s1, s2)` and therefore goes through the
     # multi-key serialized aggregation path, this test groups by a single plain `String`
     # key. That is exactly the path `PackedStringRef` replaces (the `key_string` /
     # `key_string_two_level` variants), so it directly exercises the code this PR changes.
@@ -159,7 +130,7 @@ def test_single_string_key_aggregation_compatibility(started_cluster):
     create_tables(node1, other_node_name=node256.name)
     create_tables(node256, other_node_name=node1.name)
 
-    def run_query(node, extra_settings={}):
+    def run_query(node):
         return int(
             node.query(
                 """
@@ -170,18 +141,12 @@ def test_single_string_key_aggregation_compatibility(started_cluster):
             FROM global_repro3
             GROUP BY s
         )""",
-                settings={"group_by_two_level_threshold": 1} | extra_settings,
+                settings={"group_by_two_level_threshold": 1},
             )
         )
 
     assert run_query(node1) == 1000
     assert run_query(node256) == 1000
-    # Same legacy in-memory serialization scenario as `test_string_aggregation_compatibility`,
-    # but on the single-`String` packed-key path.
-    assert (
-        run_query(node1, extra_settings={"serialize_string_in_memory_with_zero_byte": 0})
-        == 1000
-    )
 
 
 def test_packed_string_keys_setting(started_cluster):

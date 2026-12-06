@@ -316,7 +316,7 @@ public:
 
         auto add_group = [&](const auto & key, AggregateDataPtr mapped)
         {
-            method.insertKeyIntoColumns(key, raw_columns, sizes, &serialization_settings);
+            method.insertKeyIntoColumns(key, raw_columns, sizes);
             counts.push_back(group_counts[groupIndexFromMapped(mapped)]);
             return has_room();
         };
@@ -365,8 +365,6 @@ private:
     VectorWithMemoryTracking<UInt64> group_counts;
     const DataTypes key_types;
     const Sizes key_sizes;
-    /// `LIMIT BY` serializes keys with default settings, so the extracted keys are deserialized the same way.
-    const IColumn::SerializationSettings serialization_settings{};
     bool null_key_extracted = false;
     TableTraversal<typename Method::Data> traversal;
 };
