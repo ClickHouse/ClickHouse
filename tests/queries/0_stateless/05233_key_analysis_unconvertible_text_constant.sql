@@ -1,7 +1,7 @@
 -- Disable force_primary_key_reverse_order: checks the exact granule counts of index analysis
 SET force_primary_key_reverse_order = 0;
 
--- A text constant that index analysis cannot convert into a DateTime key type must not prune rows.
+-- Index analysis must read a text constant the way the comparison does.
 
 DROP TABLE IF EXISTS t_unconvertible_monotonic;
 DROP TABLE IF EXISTS t_unconvertible_hash;
