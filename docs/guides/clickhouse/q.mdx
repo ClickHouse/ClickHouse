@@ -169,5 +169,11 @@ digits it is a timestamp.
   is true, and `any` of nothing is false.
 - A scan without a seed of an empty list is an empty list. An over without a seed of an empty list is the empty list
   in q, which does not have the type of the result here, so it is an exception.
+- The null of a symbol is the empty symbol, an empty `String`: `ljf`, `ijf`, and `ujf` do not replace a value with it,
+  and `null`, `^`, and `fills` take it for a null.
+- A null is the minimum of its window in `mmin`, so `2 mmin 1 0N 3` is `1 0N 0N`; `mmax` skips the nulls, like `max`.
+- `exec` of a value that does not depend on the rows returns that value, also for a table without rows:
+  `exec 1 from t` is `1`, and `exec 10 20 from t` is `10 20`.
+- `#` of an empty list takes nulls: `3#0#1` is `0N 0N 0N`.
 - `prds` of a column collects the rows before every row, so its memory grows with the square of the number of the rows
   of a group: ClickHouse has no running product. `prds` of a list does not have this cost.
