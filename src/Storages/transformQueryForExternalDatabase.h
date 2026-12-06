@@ -13,6 +13,7 @@ namespace DB
 {
 
 class IAST;
+class ActionsDAG;
 
 /** For given ClickHouse query,
   * creates another query in a form of
@@ -41,6 +42,14 @@ class IAST;
   * identifier quoting style only - sets it, so that such a predicate is filtered by ClickHouse instead
   * of being compared against different bytes on the remote side.
   *
+  * `plan_filter` is the filter that the query plan applies right above the read of the external table
+  * (`SourceStepWithFilter::getFilterActionsDAG`). It is not a part of `query_info` when the table is read
+  * through a view or a subquery, so the `WHERE` of the rewritten query would not contain it. Its conditions
+  * that are not already in the `WHERE` are added to it and then filtered with the same rules, so a condition
+  * that cannot be pushed down stays local. The filter is only a hint: ClickHouse applies it again to the rows
+  * read. It is ignored under `external_table_strict_query`, and when it adds a condition, the `LIMIT` is not
+  * pushed down, because the rows of a filter that is applied locally are counted before the `LIMIT`.
+  *
   * Compatible expressions are comparisons of identifiers, constants, and logical operations on them.
   *
   * Throws INCORRECT_QUERY if external_table_strict_query (from context settings)
@@ -60,7 +69,8 @@ String transformQueryForExternalDatabase(
     const NameSet & unsupported_functions = {},
     const NameSet & local_only_columns = {},
     bool require_dialect_neutral_literals = false,
-    bool allow_limit_push_down = true);
+    bool allow_limit_push_down = true,
+    const ActionsDAG * plan_filter = nullptr);
 
 /** When the data source of an external database integration is a user-provided query (passed to the external
   * database as is), the query is not rewritten by `transformQueryForExternalDatabase` and no outer predicate can

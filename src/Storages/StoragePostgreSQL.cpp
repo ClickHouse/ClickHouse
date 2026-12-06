@@ -237,7 +237,10 @@ public:
                 context,
                 transform_query_limit,
                 {},
-                local_only_columns);
+                local_only_columns,
+                /*require_dialect_neutral_literals=*/false,
+                /*allow_limit_push_down=*/true,
+                filter_actions_dag.get());
         }
         LOG_TRACE(logger, "Query: {}", query);
 
