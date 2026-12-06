@@ -21,6 +21,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/SetUtils.h>
+#include <Analyzer/StreamColumnsUtils.h>
 
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
@@ -54,6 +55,7 @@
 #include <Interpreters/misc.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionStreamColumnAccessor.h>
 #include <Functions/grouping.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageProxy.h>
@@ -75,6 +77,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INVALID_IDENTIFIER;
     extern const int SYNTAX_ERROR;
+    extern const int ILLEGAL_STREAM;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
     extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
@@ -886,6 +889,27 @@ bool hasScopeDependentNodesForEarlyShortCircuit(
             return true;
 
     return false;
+}
+
+FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResolverPtr & function, const IdentifierResolveScope & scope)
+{
+    const auto * resolver_adaptor = typeid_cast<const FunctionToOverloadResolverAdaptor *>(function.get());
+    const auto * accessor = resolver_adaptor ? typeid_cast<const FunctionStreamColumnAccessor *>(resolver_adaptor->getFunction()) : nullptr;
+    if (!accessor)
+        return function;
+
+    const auto stream_column = accessor->getStreamColumn();
+    const auto * query_scope = scope.getNearestQueryScope();
+    const auto source = query_scope ? tryGetStreamColumnSource(std::static_pointer_cast<ITableExpressionNode>(query_scope->scope_node), stream_column) : std::nullopt;
+
+    if (!source)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "Function {} can be used only in a query that reads a table as a stream with WATERMARK: only such rows have the column {}. In scope {}",
+            getStreamColumnAccessorName(stream_column),
+            getStreamColumnName(stream_column),
+            scope.scope_node->formatASTForErrorMessage());
+
+    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, source->type));
 }
 }
 
@@ -3559,6 +3583,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     if (function)
     {
         checkFunctionNodeHasEmptyNullsAction(function_node);
+        function = bindStreamColumnAccessor(function, scope);
     }
     else
     {
