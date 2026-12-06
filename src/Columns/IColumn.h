@@ -366,12 +366,17 @@ public:
 
     struct SerializationSettings
     {
+        /// Serialize a `String` value with a zero byte at the end, counted in its size, as it was when `ColumnString`
+        /// kept the byte after every value. Only the states of aggregate functions need it, see below.
+        /// Everything else serializes without the byte.
         bool serialize_string_with_zero_byte = false;
 
         static SerializationSettings createForAggregationState()
         {
-            /// Same aggregation state can be serialized/deserialized by servers with different versions.
-            /// Add zero byte to the end of the string in aggregation state to keep it compatible with old versions.
+            /// Some aggregate functions keep the values serialized by the methods below in their states, and write
+            /// them as is when a state is serialized, e.g. `groupUniqArray(Array(String))` or `groupArray(Tuple(String, UInt8))`.
+            /// Such states are stored in tables (in columns of the `AggregateFunction` type) and are sent between servers,
+            /// so the byte is a part of the data format, and it cannot be removed.
             return SerializationSettings{.serialize_string_with_zero_byte = true};
         }
     };

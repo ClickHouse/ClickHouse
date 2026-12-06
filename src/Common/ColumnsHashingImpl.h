@@ -24,7 +24,6 @@ namespace ColumnsHashing
 struct HashMethodContextSettings
 {
     size_t max_threads{};
-    bool serialize_string_with_zero_byte = false;
 
     /// Whether software prefetching of hash-table buckets is enabled for this run.
     /// Controls the precomputed-hash prefetch path in `HashMethodSerialized<prealloc=true>`

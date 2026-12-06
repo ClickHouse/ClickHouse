@@ -2159,7 +2159,6 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"send_progress_in_http_headers", trueOrFalseSettingNoOracle},
     {"send_table_structure_on_insert_with_inline_data", trueOrFalseSettingNoOracle},
     {"serialize_query_plan", trueOrFalseSetting},
-    {"serialize_string_in_memory_with_zero_byte", trueOrFalseSettingNoOracle},
     {"session_query_ids_history_size", CHSetting(rowsRange, {}, false)},
     {"shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms",
      CHSetting(
