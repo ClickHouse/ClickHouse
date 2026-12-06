@@ -783,7 +783,7 @@ void SerializationDynamic::serializeBinary(const ColumnDynamic & dynamic_column,
             {
                 auto serialization = getDataTypesCache().getSerialization(type->getName(), type);
                 auto tmp_column = type->createColumn();
-                serialization->deserializeBinary(*tmp_column, buf, FormatSettings{});
+                serialization->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
                 encodeDataType(type, ostr);
                 serialization->serializeBinary(*tmp_column, 0, ostr, settings);
                 return;
@@ -826,7 +826,7 @@ void SerializationDynamic::serializeForHashCalculation(const IColumn & column, s
         auto type_name = type->getName();
         auto serialization = getDataTypesCache().getSerialization(type_name, type);
         auto tmp_column = type->createColumn();
-        serialization->deserializeBinary(*tmp_column, value_buf, {});
+        serialization->deserializeBinary(*tmp_column, value_buf, getDefaultFormatSettings());
         serializeVariantForHashCalculation(*tmp_column, serialization, type, 0, ostr);
         return;
     }
@@ -1019,7 +1019,7 @@ static void serializeBinaryEncodedValue(std::string_view value, WriteBuffer & os
     auto tmp_variant_column = variant_type->createColumn();
     /// Pass the decoded type so a cache miss doesn't parse the name through DataTypeFactory again.
     auto variant_serialization = getDataTypesCache().getSerialization(variant_type->getName(), variant_type);
-    variant_serialization->deserializeBinary(*tmp_variant_column, buf, FormatSettings{});
+    variant_serialization->deserializeBinary(*tmp_variant_column, buf, getDefaultFormatSettings());
     nested_serialize(*variant_serialization, *tmp_variant_column, 0, ostr);
 }
 

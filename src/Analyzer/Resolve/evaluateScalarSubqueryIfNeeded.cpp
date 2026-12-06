@@ -409,7 +409,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 }
             }
 
-            logProcessorProfile(context, io.pipeline.getProcessors());
+            logProcessorProfile(context, io.pipeline);
         }
 
         scalars_cache.emplace(node_with_hash, scalar_block);

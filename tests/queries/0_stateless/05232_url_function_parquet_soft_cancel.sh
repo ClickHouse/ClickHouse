@@ -35,7 +35,8 @@ $CLICKHOUSE_LOCAL --query "SELECT number AS x, toString(number) AS s FROM number
 # it has held while the query is running.
 python3 -u -c "
 import threading
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer
 
 with open('$DATA_FILE', 'rb') as f:
     DATA = f.read()
@@ -119,7 +120,8 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+# Not ThreadingHTTPServer: it looks up the host name of its address, which takes 35 s in the Tart VM of the macOS fast test.
+server = ThreadingTCPServer(('127.0.0.1', 0), Handler)
 with open('$PORT_FILE', 'w') as f:
     f.write(str(server.server_address[1]))
 server.serve_forever()
