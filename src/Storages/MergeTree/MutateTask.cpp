@@ -1255,6 +1255,7 @@ static void splitAndModifyMutationCommands(
 
         /// If it's compact part, then we don't need to actually remove files
         /// from disk we just don't read dropped columns
+        NameSet columns_converted_by_rewrite;
         for (const auto & column : part_columns)
         {
             if (!mutated_columns.contains(column.name))
@@ -1300,6 +1301,11 @@ static void splitAndModifyMutationCommands(
 
                 for_interpreter.emplace_back(
                     MutationCommand{.type = MutationCommand::Type::READ_COLUMN, .column_name = column.name, .data_type = column.type});
+
+                /// The column is read with its type in the table, so the rewrite converts it, e.g. to the type of a pending
+                /// `MODIFY COLUMN`, which then finds nothing to convert in the new part.
+                if (const auto table_column = table_columns.tryGetPhysical(column.name); table_column && !table_column->type->equals(*column.type))
+                    columns_converted_by_rewrite.insert(column.name);
             }
             else if (dropped_columns.contains(column.name))
             {
@@ -1334,6 +1340,45 @@ static void splitAndModifyMutationCommands(
                 }
             );
         }
+
+        /// A projection that the part computed from a column with its old type is rebuilt, as the mutation that changes the type
+        /// would rebuild it, see `MutationsInterpreter::projectionComputesFromColumn`. The command keeps the type of the part: it is
+        /// not a change of the type of the column, which also rebuilds or rejects its indices, as the part may keep a type
+        /// that differs from the table for good, e.g. after a skipped conversion to `Nullable`.
+        NameSet projections_to_rebuild;
+        for (const auto & projection : metadata_snapshot->getProjections())
+        {
+            if (projections_being_dropped.contains(projection.name))
+                continue;
+            if (!part->hasProjection(projection.name) && !part->hasUnloadedProjection(projection.name))
+                continue;
+            if (part->hasBrokenProjection(projection.name))
+                continue;
+
+            const bool computes_from_converted_column = std::ranges::any_of(
+                columns_converted_by_rewrite,
+                [&](const String & column_name)
+                {
+                    return MutationsInterpreter::projectionComputesFromColumn(
+                        projection, column_name, table_columns, [&](const String & name) { return !part_columns.has(name); });
+                });
+            if (computes_from_converted_column)
+                projections_to_rebuild.insert(projection.name);
+        }
+
+        /// `MATERIALIZE PROJECTION` of the mutation builds only a projection that the part does not have.
+        for (auto & command : for_interpreter)
+        {
+            if (command.type == MutationCommand::Type::MATERIALIZE_PROJECTION && projections_to_rebuild.erase(command.projection_name))
+                command.rebuild_existing_projection = true;
+        }
+
+        for (const auto & projection_name : projections_to_rebuild)
+            for_interpreter.push_back({
+                .type = MutationCommand::Type::MATERIALIZE_PROJECTION,
+                .projection_name = projection_name,
+                .rebuild_existing_projection = true,
+            });
     }
     else
     {
