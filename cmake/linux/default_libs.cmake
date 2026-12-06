@@ -137,7 +137,11 @@ if (NOT OS_ANDROID)
         add_subdirectory(base/glibc-compatibility)
         enable_dummy_launchers_if_needed()
     endif ()
+    # Built for real in a clang-tidy build too: the code generators that it links (protoc, flatc,
+    # grpc_cpp_plugin) reference the traps through libc++.
+    disable_dummy_launchers_if_needed()
     add_subdirectory(base/harmful)
+    enable_dummy_launchers_if_needed()
     if (USE_MUSL)
         # Our musl does not have the functions that base/harmful traps, so the traps are their only
         # definitions and every executable gets them. All of them are loaded ahead of the objects and
