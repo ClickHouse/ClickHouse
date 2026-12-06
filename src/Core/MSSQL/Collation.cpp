@@ -490,6 +490,8 @@ size_t CodePageDecoder::getSizeOfWholeCharacters(const char * data, size_t size)
 
     return size - num_lead_bytes % 2;
 #else
+    /// Without ICU, `append` takes a text of such a code page only if it is ASCII, whose characters are bytes.
+    UNUSED(data);
     return size;
 #endif
 }
