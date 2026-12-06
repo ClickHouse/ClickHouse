@@ -368,8 +368,9 @@ void HugePageAllocator::free(void * buf, size_t size, size_t alignment, size_t r
         /// of a query at zero when it frees more than it holds, and adding the bytes back then charges freed memory to the query.
         /// `releasePart` did not emit allocation samples: a sample of a free must match the sample of the allocation
         /// by both pointer and size (see `flameGraph(trace, size, ptr)` over `system.trace_log`), so it is emitted here
-        /// for the whole area.
-        auto trace = CurrentMemoryTracker::free(size - released);
+        /// for the whole area. Its sampling is decided by the size of the whole area too: the probability of a sample
+        /// depends on the size (`memory_profiler_sample_min_allocation_size`), and the rest may be below the minimum.
+        auto trace = CurrentMemoryTracker::freeWithSampleSize(size - released, size);
         trace.onFree(buf, size);
     }
     catch (...)
