@@ -565,8 +565,8 @@ public:
 
     /// How many consecutive buckets a claim of the adaptive bucket merge of `session` takes, `merge_threads` merging: a
     /// power of two that gives the claim up to `adaptive_merge_unit_records` records and source cells, or half of that
-    /// with few threads, at most `max_block_size`, and for a result of states at most 1 MiB of staged records. One
-    /// bucket for a partial result, whose chunks the next merge groups by bucket, for the top-K, which prunes and orders
+    /// with few threads, at most `max_block_size`, and for a result of states at most 512 KiB of states and staged
+    /// bytes. One bucket for a partial result, whose chunks the next merge groups by bucket, for the top-K, which prunes and orders
     /// single buckets, and when the runtime dataflow statistics, which price each bucket, are collected.
     size_t adaptiveMergeBucketsPerClaim(
         const AdaptiveAggregationSession & session, bool final, size_t merge_threads, bool collects_statistics) const;
