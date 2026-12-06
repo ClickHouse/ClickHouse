@@ -203,12 +203,7 @@ $ clickhouse-local --copy < data.json > data.csv
 
 By default `clickhouse-local` has access to data of a ClickHouse server on the same host, and it does not depend on the server's configuration. It also supports loading server configuration using `--config-file` argument. The data is stored in a designated directory for application data inside the home directory (`$XDG_DATA_HOME/clickhouse-local` or `~/.local/share/clickhouse-local` on Linux, `~/Library/Application Support/clickhouse-local` on macOS), so it survives between runs. Pass `--path` to use a different location, or `--tmp` to work with a unique temporary directory that is removed on exit. Only one instance can work with the same directory at a time.
 
-When `--config-file` is not given, `clickhouse-local` looks for a configuration file in the following locations and uses the first one that exists:
-
-1. `./config.xml`, `./config.yaml`, `./config.yml`
-2. `./clickhouse-local.xml`, `./clickhouse-local.yaml`, `./clickhouse-local.yml`
-3. `$HOME/.clickhouse-local/config.xml`, `$HOME/.clickhouse-local/config.yaml`, `$HOME/.clickhouse-local/config.yml`
-4. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml`, `/etc/clickhouse-local/config.yml`
+See [Configuration files](#configuration-files) for how `clickhouse-local` selects its configuration.
 
 A configuration file can be written either in XML or in YAML, in the same format as for ClickHouse server - see ["Configuration Files"](/operations/configuration-files).
 
@@ -251,7 +246,7 @@ Arguments:
 - `--logger.log` — Log file name.
 - `--logger.level` — Log level.
 - `--ignore-error` — do not stop processing if a query failed: the error is reported on `stderr` and the next query is processed. Because the errors are ignored, the process exits with a success code even when some of the queries failed.
-- `-c`, `--config-file` — path to configuration file in same format as for ClickHouse server. When it is not given, `clickhouse-local` looks up its main configuration file itself, see ["Configuration files"](#configuration-files); the configuration is empty only when none of the searched files exists.
+- `-C`, `--config-file` — path to a configuration file in the same format as for ClickHouse server. If the file is missing, startup fails. If the option is omitted, `clickhouse-local` [discovers its configuration](#configuration-files).
 - `--path` — the directory for the data. By default, a designated directory for application data inside the home directory is used (`$XDG_DATA_HOME/clickhouse-local` or `~/.local/share/clickhouse-local` on Linux, `~/Library/Application Support/clickhouse-local` on macOS), and the data survives between runs.
 - `--tmp` — use a unique temporary directory for the data, which is removed on exit (this was the default behavior in older versions). Has no effect if `--path` is specified.
 - `--no-system-tables` — do not attach system tables.
@@ -262,22 +257,22 @@ Also, there are arguments for each ClickHouse configuration variable which are m
 
 ### Configuration files {#configuration-files}
 
-`clickhouse-local` does not use the configuration of a ClickHouse server installed on the same
-host - it looks for its own main configuration file and uses the first of these that exists:
+When you pass `--config-file`, `clickhouse-local` loads the specified file. If the file is missing,
+`clickhouse-local` reports an error and exits with a nonzero status before executing any queries.
 
-1. the path passed with `--config-file`;
-2. `./config.xml`, `./config.yaml` or `./config.yml`;
-3. `./clickhouse-local.xml`, `./clickhouse-local.yaml` or `./clickhouse-local.yml`;
-4. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml` or `~/.clickhouse-local/config.yml`;
-5. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml` or `/etc/clickhouse-local/config.yml`.
+When you omit `--config-file`, `clickhouse-local` uses the first file it finds in this order:
+
+1. `./config.xml`, `./config.yaml`, or `./config.yml`
+2. `./clickhouse-local.xml`, `./clickhouse-local.yaml`, or `./clickhouse-local.yml`
+3. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml`, or `~/.clickhouse-local/config.yml`
+4. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml`, or `/etc/clickhouse-local/config.yml`
 
 Just like for `clickhouse-server`, the `.xml`, `.yaml`, `.yml` and `.conf` files from the merge
 directories next to the main configuration file are merged into it: `config.d` and `conf.d` for
 `config.xml`, `clickhouse-local.d` and `conf.d` for `clickhouse-local.yaml`, and so on.
 
-The merge directories of the current directory apply even when there is no main configuration file:
-`./config.d` and `./conf.d` are merged into a minimal configuration embedded in the binary. This
-makes a directory self-describing - for example, with
+If you omit `--config-file` and none of the main configuration files exists, `clickhouse-local`
+merges `./config.d` and `./conf.d` into a minimal configuration embedded in the binary. For example, with
 
 ```yaml title="config.d/datasets.yaml"
 storage_configuration:
