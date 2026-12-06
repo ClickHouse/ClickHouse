@@ -516,6 +516,9 @@ bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes 
 
 bool addPlansForSets(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan & plan, QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 void removeSetsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
+void removeMaterializedCTEsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
+/// Apply `removeMaterializedCTEsOfAlwaysFalseScope` to every `DelayedMaterializingCTEsStep` of the plan.
+void removeMaterializedCTEsOfAlwaysFalseScopes(QueryPlan::Node & root, QueryPlan::Nodes & nodes);
 
 /// Resolve all DelayedMaterializingCTEsStep nodes in the plan tree.
 /// Must be called after the second optimization pass so that is_planned flags

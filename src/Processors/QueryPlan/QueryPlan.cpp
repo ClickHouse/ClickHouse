@@ -1088,6 +1088,9 @@ void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_sett
     /// `forceMaterializeCTE` before the outer `DelayedMaterializingCTEsStep`
     /// in this plan is claimed. `resolveMaterializingCTEs` then only
     /// materializes the CTEs that were not already materialized inplace.
+    /// Before the plans of the sets are attached, as an always-false scope is found through `DelayedCreatingSetsStep`.
+    if (effective_settings.materialize_ctes)
+        QueryPlanOptimizations::removeMaterializedCTEsOfAlwaysFalseScopes(*root, nodes);
     if (effective_settings.build_sets)
         QueryPlanOptimizations::addStepsToBuildSets(effective_settings, *this, *root, nodes);
     if (effective_settings.materialize_ctes)

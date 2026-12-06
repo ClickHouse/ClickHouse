@@ -56,6 +56,7 @@ WITH a AS MATERIALIZED (SELECT number AS id FROM numbers(5))
 SELECT id FROM a WHERE id IN (SELECT id FROM a) GROUP BY id WITH TOTALS ORDER BY id;
 
 SELECT 'select with limit 0 and extremes';
+-- No row of the query is read, so the CTE is not calculated.
 SELECT countIf(explain LIKE '%MaterializingCTETransform%') > 0 FROM viewExplain('EXPLAIN PIPELINE', '', (
     WITH a AS MATERIALIZED (SELECT number AS id FROM numbers(10))
     SELECT id FROM a WHERE id IN (SELECT id FROM a) ORDER BY id LIMIT 0

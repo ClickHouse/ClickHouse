@@ -9,8 +9,11 @@
 #include <Processors/QueryPlan/ExtremesStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
+#include <Processors/QueryPlan/UnionStep.h>
 #include <Common/typeid_cast.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -43,6 +46,73 @@ bool addPlansForSets(const QueryPlanOptimizationSettings & optimization_settings
     return true;
 }
 
+namespace
+{
+
+/// Whether no row of `node` is ever read: `node` is an always-false filter or a `LIMIT` that takes no row,
+/// below a chain of steps that only pass rows through, or a `UNION` of such inputs. The inputs that are never read
+/// are replaced by `ReadNothingStep`, so their sets, materialized CTEs and tables are not needed.
+bool cutAlwaysEmptyInput(QueryPlan::Node * current, QueryPlan::Nodes & nodes)
+{
+    while (true)
+    {
+        if (typeid_cast<const ReadNothingStep *>(current->step.get()))
+            return true;
+
+        if (typeid_cast<const UnionStep *>(current->step.get()))
+        {
+            bool all_empty = true;
+            for (auto * child : current->children)
+                all_empty &= cutAlwaysEmptyInput(child, nodes);
+            return all_empty;
+        }
+
+        if (current->children.size() != 1)
+            return false;
+
+        bool is_cut = false;
+        if (const auto * filter = typeid_cast<const FilterStep *>(current->step.get()))
+        {
+            const auto * filter_node = filter->getExpression().tryFindInOutputs(filter->getFilterColumnName());
+            is_cut = filter_node && filter_node->column && isColumnConst(*filter_node->column)
+                && ConstantFilterDescription(*filter_node->column).always_false;
+        }
+        /// Unless it reads till end (for totals or `exact_rows_before_limit`), `LIMIT 0` reads no row of its input.
+        else if (const auto * limit = typeid_cast<const LimitStep *>(current->step.get()))
+        {
+            if (limit->getLimitWithOffset() != 0 || limit->alwaysReadTillEnd())
+                return false;
+            is_cut = true;
+        }
+        else if (!typeid_cast<const ExpressionStep *>(current->step.get())
+            && !typeid_cast<const DelayedCreatingSetsStep *>(current->step.get())
+            && !typeid_cast<const DelayedMaterializingCTEsStep *>(current->step.get())
+            && !typeid_cast<const ExtremesStep *>(current->step.get())
+            && !typeid_cast<const BlocksMarshallingStep *>(current->step.get()))
+            return false;
+
+        if (!is_cut)
+        {
+            current = current->children.front();
+            continue;
+        }
+
+        auto *& input = current->children.front();
+        if (canProduceTotals(*input))
+            return false;
+
+        if (!typeid_cast<const ReadNothingStep *>(input->step.get()))
+        {
+            auto & empty_node = nodes.emplace_back();
+            empty_node.step = std::make_unique<ReadNothingStep>(input->step->getOutputHeader());
+            input = &empty_node;
+        }
+        return true;
+    }
+}
+
+}
+
 /// The sets of a `DelayedCreatingSetsStep` are used only below it, and no row reaches the steps above an
 /// always-false filter or a `LIMIT` that takes no row, so none of its sets is needed.
 void removeSetsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
@@ -51,50 +121,34 @@ void removeSetsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan::Nodes & nod
     if (!delayed || delayed->getSets().empty() || node.children.size() != 1)
         return;
 
-    QueryPlan::Node * cut = nullptr;
-    for (auto * current = node.children.front(); current->children.size() == 1; current = current->children.front())
-    {
-        if (const auto * filter = typeid_cast<const FilterStep *>(current->step.get()))
-        {
-            const auto * filter_node = filter->getExpression().tryFindInOutputs(filter->getFilterColumnName());
-            if (!filter_node || !filter_node->column || !isColumnConst(*filter_node->column)
-                || !ConstantFilterDescription(*filter_node->column).always_false)
-                continue;
+    if (cutAlwaysEmptyInput(node.children.front(), nodes))
+        std::ignore = delayed->detachSets();
+}
 
-            cut = current;
-            break;
-        }
-
-        /// Unless it reads till end (for totals or `exact_rows_before_limit`), `LIMIT 0` reads no row of its input.
-        if (const auto * limit = typeid_cast<const LimitStep *>(current->step.get()))
-        {
-            if (limit->getLimitWithOffset() == 0 && !limit->alwaysReadTillEnd())
-                cut = current;
-            break;
-        }
-
-        if (!typeid_cast<const ExpressionStep *>(current->step.get())
-            && !typeid_cast<const DelayedCreatingSetsStep *>(current->step.get())
-            && !typeid_cast<const ExtremesStep *>(current->step.get())
-            && !typeid_cast<const BlocksMarshallingStep *>(current->step.get()))
-            return;
-    }
-
-    if (!cut)
+/// The same for the materialized CTEs of a `DelayedMaterializingCTEsStep`: they are read only below it, so a CTE
+/// is not calculated when the query discards all of its rows (e.g. `LIMIT 0`), as when the CTE is inlined.
+void removeMaterializedCTEsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
+{
+    auto * delayed = typeid_cast<DelayedMaterializingCTEsStep *>(node.step.get());
+    if (!delayed || !delayed->hasCTEs() || node.children.size() != 1)
         return;
 
-    auto *& input = cut->children.front();
-    if (canProduceTotals(*input))
-        return;
+    if (cutAlwaysEmptyInput(node.children.front(), nodes))
+        delayed->detachCTEs();
+}
 
-    if (!typeid_cast<const ReadNothingStep *>(input->step.get()))
+void removeMaterializedCTEsOfAlwaysFalseScopes(QueryPlan::Node & root, QueryPlan::Nodes & nodes)
+{
+    VectorWithMemoryTracking<QueryPlan::Node *> stack{&root};
+    while (!stack.empty())
     {
-        auto & empty_node = nodes.emplace_back();
-        empty_node.step = std::make_unique<ReadNothingStep>(input->step->getOutputHeader());
-        input = &empty_node;
-    }
+        auto * node = stack.back();
+        stack.pop_back();
 
-    std::ignore = delayed->detachSets();
+        removeMaterializedCTEsOfAlwaysFalseScope(*node, nodes);
+        for (auto * child : node->children)
+            stack.push_back(child);
+    }
 }
 
 }
