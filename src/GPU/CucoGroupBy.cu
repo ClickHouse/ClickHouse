@@ -222,6 +222,13 @@ struct InitialStateAt
     __device__ unsigned long long operator()(size_t i) const { return initial[i % initial.size()]; }
 };
 
+/// The index of a slot of the set, by the iterator that cuco gives for it, which is also that of its states.
+template <typename Iterator>
+__device__ size_t indexOf(Iterator slot, const Key * slots)
+{
+    return &*slot - slots;
+}
+
 /// The slot of a key: `capacity` for the key of the bits of an empty slot, or -1 where the table is full.
 template <typename Ref>
 __device__ long long slotOf(Ref set, const Key * slots, size_t capacity, unsigned long long limit, unsigned long long * size, Key key)
@@ -229,7 +236,7 @@ __device__ long long slotOf(Ref set, const Key * slots, size_t capacity, unsigne
     if (key == empty_slot)
         return static_cast<long long>(capacity);
     if (const auto found = set.find(key); found != set.end())
-        return &*found - slots;
+        return indexOf(found, slots);
     /// The place is given back where there is none, or where another warp inserted the key meanwhile.
     cuda::atomic_ref<unsigned long long, cuda::thread_scope_device> keys_in_slots(*size);
     if (keys_in_slots.fetch_add(1, cuda::std::memory_order_relaxed) >= limit)
@@ -240,7 +247,7 @@ __device__ long long slotOf(Ref set, const Key * slots, size_t capacity, unsigne
     const auto [slot, inserted] = set.insert_and_find(key);
     if (!inserted)
         keys_in_slots.fetch_sub(1, cuda::std::memory_order_relaxed);
-    return &*slot - slots;
+    return indexOf(slot, slots);
 }
 
 /// The rows of the lanes of `same_key`, which find no place in the table, after those kept aside before.
@@ -330,7 +337,7 @@ __global__ void rehashKernel(
         {
             if (old_slots[i] == empty_slot)
                 continue;
-            slot = &*set.insert_and_find(old_slots[i]).first - slots;
+            slot = indexOf(set.insert_and_find(old_slots[i]).first, slots);
         }
         for (uint32_t s = 0; s < states_per_slot; ++s)
             states[slot * states_per_slot + s] = old_states[i * states_per_slot + s];
