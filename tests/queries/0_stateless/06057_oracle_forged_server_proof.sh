@@ -32,9 +32,10 @@ port=$(cat "$port_file")
 
 # The server chooses what to send for the proof by the name of the service.
 # The test is not about the deadline of the login, so the deadline is far: the machine can be busy with other tests.
+# The messages of a query hide the values of its secret arguments, so the password is not a word of the message.
 for service in forged_proof short_proof no_proof
 do
     echo "${service}:"
-    $CLICKHOUSE_CLIENT --enable_oracle 1 --query "SELECT * FROM oracle('127.0.0.1:${port}', '${service}', 'table', 'user', 'password', SETTINGS connect_timeout = 60)" 2>&1 \
+    $CLICKHOUSE_CLIENT --enable_oracle 1 --query "SELECT * FROM oracle('127.0.0.1:${port}', '${service}', 'table', 'user', 'qwerty', SETTINGS connect_timeout = 60)" 2>&1 \
         | grep -o -m1 "failed to prove that it knows the password of the user \`user\`. (AUTHENTICATION_FAILED)" | head -n1
 done
