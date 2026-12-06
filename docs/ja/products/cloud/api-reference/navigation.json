@@ -1,9 +1,9 @@
 [
   {
-    "group": "組織",
+    "group": "Organization",
     "pages": [
       {
-        "group": "組織",
+        "group": "Organization",
         "pages": [
           "GET /v1/organizations",
           "GET /v1/organizations/{organizationId}",
@@ -38,16 +38,17 @@
         ]
       },
       {
-        "group": "請求",
+        "group": "Billing",
         "pages": [
           "GET /v1/organizations/{organizationId}/usageCost",
+          "products/cloud/api-reference/billing/observability-usage-cost-get",
           "products/cloud/api-reference/billing/inference-usage-cost-get",
           "products/cloud/api-reference/billing/active-balances-get",
           "products/cloud/api-reference/billing/credit-balances-get"
         ]
       },
       {
-        "group": "ユーザー管理",
+        "group": "User management",
         "pages": [
           "products/cloud/api-reference/user-management/whoami-get",
           "GET /v1/organizations/{organizationId}/members",
@@ -61,7 +62,7 @@
         ]
       },
       {
-        "group": "ロール管理",
+        "group": "Role Management",
         "pages": [
           "GET /v1/organizations/{organizationId}/roles",
           "POST /v1/organizations/{organizationId}/roles",
@@ -90,10 +91,10 @@
     ]
   },
   {
-    "group": "サービス",
+    "group": "Service",
     "pages": [
       {
-        "group": "サービス",
+        "group": "Service",
         "pages": [
           "GET /v1/organizations/{organizationId}/serviceProfiles",
           "GET /v1/organizations/{organizationId}/services",
@@ -126,12 +127,12 @@
           "products/cloud/api-reference/service/service-clickhouse-settings-schema-get",
           "products/cloud/api-reference/service/service-clickhouse-setting-get",
           "products/cloud/api-reference/service/service-clickhouse-setting-delete",
-          "products/cloud/api-reference/service/replica-aware-routing-get",
-          "products/cloud/api-reference/service/replica-aware-routing-update"
+          "GET /v1/organizations/{organizationId}/services/{serviceId}/replicaAwareRouting",
+          "PATCH /v1/organizations/{organizationId}/services/{serviceId}/replicaAwareRouting"
         ]
       },
       {
-        "group": "バックアップ",
+        "group": "Backup",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/backups",
           "GET /v1/organizations/{organizationId}/services/{serviceId}/backups/{backupId}",
@@ -175,7 +176,7 @@
     ]
   },
   {
-    "group": "API キー",
+    "group": "API keys",
     "pages": [
       "GET /v1/organizations/{organizationId}/keys",
       "POST /v1/organizations/{organizationId}/keys",
@@ -252,7 +253,13 @@
       "products/cloud/api-reference/clickstack/click-stack-create-saved-search",
       "products/cloud/api-reference/clickstack/click-stack-get-saved-search",
       "products/cloud/api-reference/clickstack/click-stack-update-saved-search",
-      "products/cloud/api-reference/clickstack/click-stack-delete-saved-search"
+      "products/cloud/api-reference/clickstack/click-stack-delete-saved-search",
+      "products/cloud/api-reference/clickstack/click-stack-list-apps",
+      "products/cloud/api-reference/clickstack/click-stack-create-app",
+      "products/cloud/api-reference/clickstack/click-stack-get-app",
+      "products/cloud/api-reference/clickstack/click-stack-update-app",
+      "products/cloud/api-reference/clickstack/click-stack-delete-app",
+      "products/cloud/api-reference/clickstack/click-stack-validate-app"
     ]
   },
   {

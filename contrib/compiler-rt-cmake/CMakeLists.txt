@@ -59,6 +59,7 @@ endif()
 #   * -march= / -mcpu= / -mtune= (target microarchitecture from cmake/cpu_features.cmake)
 #   * -mpclmul / -maltivec (explicit ISA features added by cmake/cpu_features.cmake)
 #   * -mbranch-protection= (return address signing, so the RTL is protected like the rest of the binary)
+#   * -fdebug-compilation-dir= / -ffile-prefix-map= (ENABLE_BUILD_PATH_MAPPING: the objects do not depend on the checkout)
 # The --target= flag is applied automatically by cmake from CMAKE_<LANG>_COMPILER_TARGET.
 #
 # Keeping the -march/-m* ISA bits aligns the RTL with the rest of the build:
@@ -72,7 +73,7 @@ endif()
 # state in the caller (e.g. -fsanitize-memory-track-origins=1 for MSan
 # drops the hot __msan_chain_origin calls; see cmake/sanitize.cmake),
 # or LTO so the inserter can see across the call boundary.
-set(_compiler_rt_keep_re "(--gcc-toolchain=[^ ]+|--no-default-config|-isystem +[^ ]+|-nostdlibinc|-march=[^ ]+|-mcpu=[^ ]+|-mtune=[^ ]+|-mpclmul|-maltivec|-mbranch-protection=[^ ]+)")
+set(_compiler_rt_keep_re "(--gcc-toolchain=[^ ]+|--no-default-config|-isystem +[^ ]+|-nostdlibinc|-march=[^ ]+|-mcpu=[^ ]+|-mtune=[^ ]+|-mpclmul|-maltivec|-mbranch-protection=[^ ]+|-fdebug-compilation-dir=[^ ]+|-ffile-prefix-map=[^ ]+)")
 foreach (lang C CXX ASM)
     string(REGEX MATCHALL "${_compiler_rt_keep_re}" _kept "${CMAKE_${lang}_FLAGS}")
     string(JOIN " " CMAKE_${lang}_FLAGS ${_kept})
@@ -510,6 +511,9 @@ if (SANITIZE STREQUAL "memory")
         #                    functions that MSan needs to intercept)
         -fPIE
         -ffreestanding
+        # -ffreestanding also turns off clang's default asynchronous unwind tables, which an unwind
+        # started from a signal handler needs (musl-cmake pairs the two flags the same way).
+        -fasynchronous-unwind-tables
     )
     target_compile_definitions(clang_rt_msan PRIVATE ${SANITIZER_COMMON_DEFS})
     set_target_properties(clang_rt_msan PROPERTIES
@@ -520,7 +524,7 @@ if (SANITIZE STREQUAL "memory")
     add_library(clang_rt_msan_cxx STATIC "${MSAN_DIR}/${MSAN_CXX_SOURCES}")
     target_include_directories(clang_rt_msan_cxx PRIVATE ${SANITIZER_INCLUDE_DIRS})
     target_compile_options(clang_rt_msan_cxx PRIVATE
-        ${SANITIZER_COMMON_FLAGS} -fPIE -ffreestanding
+        ${SANITIZER_COMMON_FLAGS} -fPIE -ffreestanding -fasynchronous-unwind-tables
     )
     set_target_properties(clang_rt_msan_cxx PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
