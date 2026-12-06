@@ -7,3 +7,9 @@
 [1,'ClickHouse',[2,'ClickHouse',300]]	[1,NULL,NULL]	[NULL,'ClickHouse',NULL]	[[],[],[2,'ClickHouse',300]]
 1
 0
+[10000000000,0.5]	Array(Float64)	Array(Float64)
+10000000000.5	10000000000.5
+1
+1
+[10000000000,0.5]	Array(Float64)	10000000000.5
+[10000000000,0.5]	Array(Float64)	10000000000.5

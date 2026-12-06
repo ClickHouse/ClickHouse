@@ -7,6 +7,9 @@
 #include <Common/SettingSource.h>
 #include <Common/quoteString.h>
 
+#include <Common/checkStackSize.h>
+
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/FieldToDataType.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
@@ -66,6 +69,7 @@ namespace Setting
     extern const SettingsJoinStrictness join_default_strictness;
     extern const SettingsBool enable_order_by_all;
     extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool allow_lossy_numeric_supertype;
     extern const SettingsString implicit_table_at_top_level;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_parser_depth;
@@ -95,6 +99,23 @@ void throwIfQueryParameter(const ASTIdentifier & identifier)
 
     const auto & parameter = static_cast<const IAST &>(identifier).children.front()->as<ASTQueryParameter &>();
     throw Exception(ErrorCodes::UNKNOWN_QUERY_PARAMETER, "Query parameter {} was not set", backQuote(parameter.name));
+}
+
+/// The type of a literal with `use_variant_as_common_type`. The elements of an array get the common type that the `array` function
+/// gives them. `FieldToDataType` does not know `allow_lossy_numeric_supertype`, so for example `UInt64` and `Float64` stay apart
+/// in a `Variant` with it, while `array` makes them `Float64`.
+DataTypePtr getLiteralTypeWithVariant(const Field & value, bool allow_lossy_numeric_supertype)
+{
+    if (!allow_lossy_numeric_supertype || value.getType() != Field::Types::Array)
+        return applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), value);
+
+    checkStackSize();
+
+    DataTypes element_types;
+    for (const auto & element : value.safeGet<Array>())
+        element_types.push_back(getLiteralTypeWithVariant(element, allow_lossy_numeric_supertype));
+
+    return std::make_shared<DataTypeArray>(getLeastSupertypeOrVariant(element_types, allow_lossy_numeric_supertype));
 }
 
 /// Column names from the `name (col1, col2, ...)` alias list of a CTE/table expression
@@ -759,9 +780,12 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     }
     else if (const auto * ast_literal = expression->as<ASTLiteral>())
     {
-        if (context->getSettingsRef()[Setting::use_variant_as_common_type])
+        const auto & settings = context->getSettingsRef();
+        if (settings[Setting::use_variant_as_common_type])
             result = std::make_shared<ConstantNode>(
-                ast_literal->value, applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), ast_literal->value), /*keep_variant_alternatives_=*/true);
+                ast_literal->value,
+                getLiteralTypeWithVariant(ast_literal->value, settings[Setting::allow_lossy_numeric_supertype]),
+                /*keep_variant_alternatives_=*/true);
         else
             result = std::make_shared<ConstantNode>(ast_literal->value);
     }
