@@ -191,9 +191,9 @@ namespace
     /// that cannot be converted, a type that the output format does not support, or the host of a nested `url` that
     /// cannot be resolved), and the message reaches the client, `system.query_log.exception` and the server log.
     /// Replace the message of such errors with a generic one, keeping the error code. Must be called in a `catch` block.
-    [[noreturn]] void throwHiddenBodyError(std::string_view action)
+    Exception makeHiddenBodyError(std::string_view action)
     {
-        throw Exception(getCurrentExceptionCode(),
+        return Exception(getCurrentExceptionCode(),
             "Cannot {} the `body` argument of table function `url`. The error message is hidden, because the argument "
             "may contain secrets. Run the expression separately to see the error",
             action);
@@ -208,7 +208,7 @@ namespace
         }
         catch (...)
         {
-            throwHiddenBodyError(action);
+            throw makeHiddenBodyError(action);
         }
     }
 
@@ -489,7 +489,7 @@ std::function<void(WriteBuffer &)> IStorageURLBase::Body::makeCallback(const Con
             body_out.cancel();
             if (auto write_exception = body_out.getWriteException())
                 std::rethrow_exception(write_exception);
-            throwHiddenBodyError("execute");
+            throw makeHiddenBodyError("execute");
         }
     };
 }
