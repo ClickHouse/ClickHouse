@@ -391,6 +391,13 @@ bool isMutatingHTTPMethod(const String & method)
     return method == "POST" || method == "PUT" || method == "DELETE";
 }
 
+/// The HTTP methods that carry a request body: the mutating ones plus QUERY (RFC 10008), which carries its
+/// query in the body but is safe, so it always runs readonly.
+bool isBodyCarryingHTTPMethod(const String & method)
+{
+    return isMutatingHTTPMethod(method) || method == "QUERY";
+}
+
 }
 
 SQLDefinedHandlerPtr makeSQLDefinedHandler(const ASTCreateHandlerQuery & create)
@@ -524,21 +531,32 @@ SQLDefinedHandlerPtr makeSQLDefinedHandler(const ASTCreateHandlerQuery & create)
     handler->consumes_request_body = queryConsumesRequestBody(*create.query)
         || handler->receive_params.contains("_request_body");
 
-    /// A handler whose query reads the HTTP request body can never receive one over a safe method:
+    /// A handler whose query reads the HTTP request body can never receive one over a method without a body:
     /// the HTTP layer gives a non-chunked `GET` an empty body stream (see `HTTPServerRequest`), so the
     /// query would silently bind an empty body instead of ever reading or rejecting the request. And a
-    /// declared `GET` is also served for `HEAD` (see `HTTPHandlerFactory`), so allowing safe methods
-    /// alongside body-carrying ones would keep those silent invocations reachable. The body-carrying
-    /// methods are exactly the mutating ones (`POST`, `PUT`, `DELETE`), so require *every* allowed
-    /// method to be one of them, and reject the handler with a clear error otherwise.
-    if (handler->consumes_request_body
+    /// declared `GET` is also served for `HEAD` (see `HTTPHandlerFactory`), so allowing such methods
+    /// alongside body-carrying ones would keep those silent invocations reachable.
+    ///
+    /// The two ways of reading the body need different methods. An `INSERT` that takes its data from the body
+    /// writes, so every method must be a mutating one: over `QUERY` it would always fail in readonly mode.
+    /// The `_request_body` parameter only reads the body, so `QUERY` (body-carrying, but safe) qualifies too.
+    /// The two cannot be combined (checked above).
+    if (queryConsumesRequestBody(*create.query)
         && !std::all_of(handler->methods.begin(), handler->methods.end(), isMutatingHTTPMethod))
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Handler `{}` reads the HTTP request body (an INSERT query taking its data from the body, "
-            "or the `_request_body` parameter), "
+            "Handler `{}` runs a query that takes its data from the HTTP request body (an INSERT, or an "
+            "INSERT ... SELECT reading from `input`), but not all of its allowed HTTP methods ({}) can write data. "
+            "List only mutating methods (POST, PUT, or DELETE) in the METHODS clause.",
+            create.handler_name, fmt::join(handler->methods, ", "));
+    }
+    if (handler->receive_params.contains("_request_body")
+        && !std::all_of(handler->methods.begin(), handler->methods.end(), isBodyCarryingHTTPMethod))
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Handler `{}` reads the HTTP request body through the `_request_body` parameter, "
             "but not all of its allowed HTTP methods ({}) carry a request body. "
-            "List only body-carrying methods (POST, PUT, or DELETE) in the METHODS clause.",
+            "List only body-carrying methods (POST, PUT, DELETE, or QUERY) in the METHODS clause.",
             create.handler_name, fmt::join(handler->methods, ", "));
     }
 

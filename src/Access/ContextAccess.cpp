@@ -875,11 +875,11 @@ bool ContextAccess::checkAccessImplHelper(const ContextPtr & context, AccessFlag
         if ((flags & precalc.not_readonly_flags) ||
             ((params.readonly == 1) && (flags & precalc.not_readonly_1_flags)))
         {
-            if (params.interface == ClientInfo::Interface::HTTP && params.http_method == ClientInfo::HTTPMethod::GET)
+            if (params.interface == ClientInfo::Interface::HTTP && (params.http_method == ClientInfo::HTTPMethod::GET || params.http_method == ClientInfo::HTTPMethod::QUERY))
             {
                 return access_denied(ErrorCodes::READONLY,
                     "{}: Cannot execute query in readonly mode. "
-                    "For queries over HTTP, method GET implies readonly. "
+                    "For queries over HTTP, methods GET and QUERY imply readonly. "
                     "You should use method POST for modifying queries");
             }
             return access_denied(ErrorCodes::READONLY, "{}: Cannot execute query in readonly mode");

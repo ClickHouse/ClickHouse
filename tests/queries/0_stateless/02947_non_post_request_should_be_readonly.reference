@@ -1,2 +1,3 @@
 Cannot execute query in readonly mode
 Internal Server Error
+methods GET and QUERY imply readonly

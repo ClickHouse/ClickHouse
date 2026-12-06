@@ -13,4 +13,8 @@ namespace DB
 void setReadOnlyIfHTTPMethodIdempotent(
     ContextMutablePtr context, const String & http_method, bool allow_mutating_idempotent_methods = false);
 
+/// Whether the HTTP layer treats a request of this method as carrying a body: POST, PUT, DELETE, and QUERY
+/// (RFC 10008). QUERY carries a body but is safe, so it is not mutating and always runs readonly.
+bool isBodyCarryingHTTPMethod(const String & http_method);
+
 }

@@ -4,6 +4,7 @@
 #include <IO/EmptyReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
 #include <Server/HTTP/ReadHeaders.h>
+#include <Server/HTTP/setReadOnlyIfHTTPMethodIdempotent.h>
 
 #include <Poco/CountingStream.h>
 #include <Poco/Net/MultipartReader.h>
@@ -102,8 +103,9 @@ void HTMLForm::load(const Poco::Net::HTTPRequest & request, ReadBuffer & request
 
     /// The body-carrying methods. SQL-defined HTTP handlers (CREATE HANDLER) accept form bodies over DELETE as
     /// well, matching the set of methods the HTTP layer treats as carrying a body (see `HTTPHandler`).
-    if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_POST || request.getMethod() == Poco::Net::HTTPRequest::HTTP_PUT
-        || request.getMethod() == Poco::Net::HTTPRequest::HTTP_DELETE)
+    /// QUERY (RFC 10008) carries its query in the body like POST; for it, a multipart body holds external
+    /// tables for a readonly query.
+    if (isBodyCarryingHTTPMethod(request.getMethod()))
     {
         std::string media_type;
         NameValueCollection params;

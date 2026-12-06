@@ -231,6 +231,46 @@ def test_predefined_query_handler():
         )
         assert res3.status_code == 200
         assert cluster.instance.query("SELECT * FROM test_table") == "100\tTEST\n"
+
+        # HTTP QUERY method (RFC 10008): parameters from a urlencoded body, the raw body,
+        # and readonly execution even when the predefined query is an INSERT.
+        res_query_form = cluster.instance.http_request(
+            "test_predefined_handler_query_form?max_threads=1",
+            method="QUERY",
+            data="setting_name=max_threads".encode("utf8"),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert res_query_form.status_code == 200
+        assert b"max_threads\t1\n" == res_query_form.content
+
+        res_query_body = cluster.instance.http_request(
+            "test_predefined_handler_query_body",
+            method="QUERY",
+            data="hello".encode("utf8"),
+            headers={"Content-Type": "text/plain"},
+        )
+        assert res_query_body.status_code == 200
+        assert b"5\n" == res_query_body.content
+
+        res_query_insert = cluster.instance.http_request(
+            "test_predefined_handler_query_insert?id=200",
+            method="QUERY",
+            data="NOPE".encode("utf8"),
+            headers={"Content-Type": "text/plain"},
+        )
+        assert res_query_insert.status_code != 200
+        assert "READONLY" in res_query_insert.content.decode("utf8")
+        assert cluster.instance.query("SELECT count() FROM test_table") == "1\n"
+
+        # A rule restricted to QUERY does not match GET.
+        assert (
+            404
+            == cluster.instance.http_request(
+                "test_predefined_handler_query_form?param_setting_name=max_threads",
+                method="GET",
+            ).status_code
+        )
+
         cluster.instance.query("DROP TABLE test_table")
 
         cluster.instance.http_request(

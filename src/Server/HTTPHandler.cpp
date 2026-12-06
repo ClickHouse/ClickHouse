@@ -1596,11 +1596,10 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         /// `HTTPServerConnection` closes the socket after the response - the unread bytes can never be
         /// misread as the next request on the connection (pinned by 04826_handler_lengthless_body_keep_alive).
         const auto & method = request.getMethod();
-        const bool is_body_carrying_method
-            = method == HTTPRequest::HTTP_POST || method == HTTPRequest::HTTP_PUT || method == HTTPRequest::HTTP_DELETE;
+        const bool is_body_carrying_method = isBodyCarryingHTTPMethod(method);
         const bool body_may_be_consumed = body_contract_known
             ? (consumes_request_body || requestDeclaresFormBody(request))
-            : (method == HTTPRequest::HTTP_POST || requestDeclaresFormBody(request));
+            : (method == HTTPRequest::HTTP_POST || method == HTTPRequest::HTTP_QUERY || requestDeclaresFormBody(request));
         const bool method_requires_content_length = is_body_carrying_method && body_may_be_consumed;
         if (method_requires_content_length && !request.getChunkedTransferEncoding() && !request.hasContentLength())
         {
@@ -1849,8 +1848,7 @@ std::string PredefinedQueryHandler::getQuery(HTTPServerRequest & request, HTMLFo
         const bool wants_form_body_params = std::any_of(
             receive_params.begin(), receive_params.end(), [](const String & name) { return name != "_request_body"; });
         const auto & method = request.getMethod();
-        const bool body_carrying_method
-            = method == HTTPRequest::HTTP_POST || method == HTTPRequest::HTTP_PUT || method == HTTPRequest::HTTP_DELETE;
+        const bool body_carrying_method = isBodyCarryingHTTPMethod(method);
         if (wants_form_body_params && body_carrying_method)
         {
             if (wants_request_body)

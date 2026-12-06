@@ -35,6 +35,31 @@
         </rule>
 
         <rule>
+            <methods>QUERY</methods>
+            <url>/test_predefined_handler_query_form</url>
+            <handler>
+                <type>predefined_query_handler</type>
+                <query>SELECT name, value FROM system.settings WHERE name = {setting_name:String}</query>
+            </handler>
+        </rule>
+        <rule>
+            <methods>QUERY</methods>
+            <url>/test_predefined_handler_query_body</url>
+            <handler>
+                <type>predefined_query_handler</type>
+                <query>SELECT length({_request_body:String})</query>
+            </handler>
+        </rule>
+        <rule>
+            <methods>QUERY</methods>
+            <url>/test_predefined_handler_query_insert</url>
+            <handler>
+                <type>predefined_query_handler</type>
+                <query>INSERT INTO test_table(id, data) SELECT {id:UInt32}, {_request_body:String}</query>
+            </handler>
+        </rule>
+
+        <rule>
             <methods>GET</methods>
             <url>/test_predefined_handler_settings_param</url>
             <handler>
