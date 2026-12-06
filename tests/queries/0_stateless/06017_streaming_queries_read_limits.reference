@@ -2,9 +2,6 @@ break rows 30	30
 break bytes 1	10
 break threads	1
 break union	1
-where break	10	10	19
-where throw	10	10	19
-prewhere throw	10	10	19
 read columns	45
 read subcolumn	45
 read stats	10	1

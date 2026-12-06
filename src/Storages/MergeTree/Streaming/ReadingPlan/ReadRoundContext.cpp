@@ -126,15 +126,6 @@ std::optional<FilterDAGInfo> makeReadRoundPrewhereFilter(const PrewhereInfoPtr &
     return makeReadRoundFilter(info->prewhere_actions, info->prewhere_column_name, info->remove_prewhere_column, stream_settings, storage, context);
 }
 
-std::optional<FilterDAGInfo> makeReadRoundIndexFilter(const std::shared_ptr<const ActionsDAG> & filter)
-{
-    if (!filter)
-        return std::nullopt;
-
-    chassert(filter->getOutputs().size() == 1);
-    return FilterDAGInfo{filter->clone(), filter->getOutputs().front()->result_name, /*do_remove_column=*/false};
-}
-
 Names makeColumnsToRead(Names columns, const std::optional<FilterDAGInfo> & row_level_filter, const std::optional<FilterDAGInfo> & prewhere_filter)
 {
     for (const auto & aux_name : {PartitionIdColumn::name, BlockNumberColumn::name, BlockOffsetColumn::name})
@@ -196,7 +187,6 @@ ReadRoundContext makeReadRoundContext(
         .stream_settings = stream_settings,
         .row_level_filter = std::move(row_level_filter),
         .prewhere_filter = std::move(prewhere_filter),
-        .index_filter = makeReadRoundIndexFilter(query_info.filter_actions_dag),
         .context = makeStreamingContext(std::move(context), projection),
         .columns_to_read = std::move(columns_to_read),
         .requested_num_streams = requested_num_streams,

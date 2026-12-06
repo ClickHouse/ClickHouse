@@ -3999,14 +3999,9 @@ void ReadFromMergeTree::deferFiltersAfterFinalIfNeeded()
 
 void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
 {
-    /// Streaming queries do index analysis in `MergeTreeCommitOrderSource` for every read round, by this filter.
+    /// Streaming queries do index analysis in MergeTreeCommitOrderSource.
     if (query_info.isStream())
-    {
-        auto node_name_to_input = query_info.buildNodeNameToInputNodeColumn();
-        if (auto dag = ActionsDAG::buildFilterActionsDAG(added_filter_nodes.nodes, node_name_to_input))
-            query_info.filter_actions_dag = std::make_shared<const ActionsDAG>(std::move(*dag));
         return;
-    }
 
     if (!indexes)
     {

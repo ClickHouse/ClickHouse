@@ -26,7 +26,6 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/Streaming/Markers.h>
@@ -67,8 +66,7 @@ QueryPlanPtr buildPartitionCommitOrderReadPlan(
     const String & partition_id,
     const Int64 & end_block_number,
     const StorageSnapshotPtr & storage_snapshot,
-    const Names & columns,
-    const std::optional<FilterDAGInfo> & index_filter)
+    const Names & columns)
 {
     const auto & stream_settings = reading_context.stream_settings;
     const auto & context = reading_context.context;
@@ -85,10 +83,6 @@ QueryPlanPtr buildPartitionCommitOrderReadPlan(
 
     if (!plan || !plan->getRootNode())
         return nullptr;
-
-    /// The filter of the query skips the granules where it is false.
-    if (index_filter)
-        typeid_cast<ReadFromMergeTree &>(*plan->getRootNode()->step).addFilter(index_filter->actions.clone(), index_filter->column_name);
 
     /// Add cursor filter to read only the safe round slice.
     auto cursor_filter = buildPartitionFilter(partition_id, state.getPartitionCursor(partition_id), end_block_number, *plan->getCurrentHeader(), context);
@@ -129,7 +123,7 @@ Pipe buildPartitionReadingPipeline(
     const auto & context = reading_context.context;
     const auto & output_header = reading_context.output_header;
 
-    auto plan = buildPartitionCommitOrderReadPlan(reading_context, state, partition_id, end_block_number, storage_snapshot, reading_context.columns_to_read, reading_context.index_filter);
+    auto plan = buildPartitionCommitOrderReadPlan(reading_context, state, partition_id, end_block_number, storage_snapshot, reading_context.columns_to_read);
     if (!plan)
         return {};
 
@@ -145,7 +139,7 @@ Pipe buildPartitionReadingPipeline(
     if (stream_settings.watermark)
     {
         const auto metadata_columns = metadataStreamColumns(stream_settings, storage_snapshot->metadata, context);
-        auto metadata_plan = buildPartitionCommitOrderReadPlan(reading_context, state, partition_id, end_block_number, storage_snapshot, metadata_columns, /*index_filter=*/std::nullopt);
+        auto metadata_plan = buildPartitionCommitOrderReadPlan(reading_context, state, partition_id, end_block_number, storage_snapshot, metadata_columns);
         metadata_plan->addStep(std::make_unique<StampPartitionCursorsStep>(metadata_plan->getCurrentHeader(), partition_id, stream_settings.unordered));
         metadata_plan->addStep(std::make_unique<CalculateWatermarksStep>(metadata_plan->getCurrentHeader(), stream_settings.watermark, state.getPartitionWatermark(partition_id), context));
 

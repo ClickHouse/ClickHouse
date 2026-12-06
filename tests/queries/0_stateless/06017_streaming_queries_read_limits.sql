@@ -38,27 +38,6 @@ SELECT count()
 FROM (SELECT k FROM t_stream_limits STREAM BOUNDED UNION ALL SELECT k FROM t_stream_limits STREAM BOUNDED)
 SETTINGS max_rows_to_read = 100, read_overflow_mode = 'throw'; -- { serverError TOO_MANY_ROWS }
 
--- The parts that the filter of the query skips are not read, so they are not counted.
-CREATE TABLE t_stream_limits_filter (k UInt64)
-ENGINE = MergeTree ORDER BY k
-SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
-
-SYSTEM STOP MERGES t_stream_limits_filter;
-INSERT INTO t_stream_limits_filter SELECT number FROM numbers(10);
-INSERT INTO t_stream_limits_filter SELECT number FROM numbers(10, 10);
-
-SELECT 'where break', count(), min(k), max(k) FROM t_stream_limits_filter STREAM BOUNDED WHERE k >= 10
-SETTINGS max_rows_to_read = 10, read_overflow_mode = 'break', max_threads = 1;
-
-SELECT 'where throw', count(), min(k), max(k) FROM t_stream_limits_filter STREAM BOUNDED WHERE k >= 10
-SETTINGS max_rows_to_read = 10, read_overflow_mode = 'throw', max_threads = 1;
-
-SELECT 'prewhere throw', count(), min(k), max(k) FROM t_stream_limits_filter STREAM BOUNDED PREWHERE k >= 10
-SETTINGS max_rows_to_read = 10, read_overflow_mode = 'throw', max_threads = 1;
-
-SELECT count() FROM t_stream_limits_filter STREAM BOUNDED WHERE k >= 9
-SETTINGS max_rows_to_read = 10, read_overflow_mode = 'throw', max_threads = 1; -- { serverError TOO_MANY_ROWS }
-
 -- The speed limits are checked while the parts are read: a slow read fails.
 SELECT k FROM t_stream_limits STREAM BOUNDED PREWHERE sleepEachRow(0.1) = 0
 SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break', max_threads = 1,
