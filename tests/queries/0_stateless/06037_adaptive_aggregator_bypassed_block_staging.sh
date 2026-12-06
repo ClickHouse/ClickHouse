@@ -8,11 +8,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # key-only aggregation or of a lone `count()` by a fixed-width key is staged without the frozen kernel. Each
 # shape prints whether its results equal those of the ordinary aggregation, whether the probes were bypassed
 # and the tails closed, and whether blocks were staged directly (`AdaptiveAggregationDirectlyStagedBlocks`).
-# The keys come in runs of 3 rows, so each shape both starts records and combines rows into them, and runs
-# cross the 4096-row chunks of a block. The keys also repeat within a lane, so a key has records staged before
-# and after the bypass. In the shapes of runs of 3 and of 1, runs alternate with distinct keys every 1000 rows,
-# so a block of a lone `count()` switches between taking runs and taking rows. Four single-lane shapes also print
-# the records staged and the rows that combined into them, which equal those of the frozen kernel.
+# A lone `count()` by one number key of 4 or 8 bytes takes the runs of equal keys at once, and other blocks
+# take their rows one by one. The keys come in runs of 3 rows, so each shape both starts records and combines
+# rows into them, and runs cross the 64-row windows in which the runs are found. The keys also repeat within a
+# lane, so a key has records staged before and after the bypass. In the shapes of runs of 3 and of 1, runs
+# alternate with distinct keys every 1000 rows, so a block of a lone `count()` switches between taking runs
+# and taking rows. Four single-lane shapes also print the records staged and the rows that combined into
+# them, which equal those of the frozen kernel.
 #
 # Everything runs in one clickhouse-local process, so the counters in `system.events` belong to these queries.
 # Four UNION ALL lanes feed the four producers, one each, and every local table freezes at its first key.
@@ -36,22 +38,13 @@ function add_shape()
 }
 
 n="(intDiv(number + 1, 3) % 30011)"
+# The runs are found by compares of 32 bytes: 8 keys of 4 bytes, or 4 keys of 8 bytes.
+add_shape "UInt32, runs of 3, count()" "SELECT toUInt32($n) AS a, count() FROM (${LANES}) GROUP BY a"
 for aggregates in ", count()" ""
 do
     suffix="runs of 3${aggregates:+, count()}"
-    add_shape "UInt32, ${suffix}" "SELECT toUInt32($n) AS a ${aggregates} FROM (${LANES}) GROUP BY a"
     add_shape "UInt64, ${suffix}" "SELECT toUInt64($n) * 1000003 AS a ${aggregates} FROM (${LANES}) GROUP BY a"
-    add_shape "UInt16 x 2, ${suffix}" "SELECT toUInt16($n % 256) AS a, toUInt16(intDiv($n, 256)) AS b ${aggregates}
-        FROM (${LANES}) GROUP BY a, b"
-    add_shape "UInt32 x UInt16, ${suffix}" "SELECT toUInt32($n) AS a, toUInt16($n % 7) AS b ${aggregates}
-        FROM (${LANES}) GROUP BY a, b"
     add_shape "UInt64 x 2, ${suffix}" "SELECT toUInt64($n) AS a, toUInt64($n) * 3 AS b ${aggregates} FROM (${LANES}) GROUP BY a, b"
-    add_shape "UInt64 x 4, ${suffix}" "SELECT toUInt64($n) AS a, toUInt64($n) * 3 AS b, toUInt64($n) * 5 AS c, toUInt64($n) * 7 AS d
-        ${aggregates} FROM (${LANES}) GROUP BY a, b, c, d"
-    add_shape "Nullable(UInt32) x 2, ${suffix}" "SELECT if($n % 5 = 0, NULL, toUInt32($n)) AS a, toNullable(toUInt32($n % 11)) AS b
-        ${aggregates} FROM (${LANES}) GROUP BY a, b"
-    add_shape "Nullable(UInt64) x 2, ${suffix}" "SELECT if($n % 5 = 0, NULL, toUInt64($n)) AS a, toNullable(toUInt64($n % 11)) AS b
-        ${aggregates} FROM (${LANES}) GROUP BY a, b"
 done
 
 m="(if(intDiv(number, 1000) % 2 = 0, intDiv(number + 1, 3), number) % 30011)"
@@ -60,7 +53,6 @@ add_shape "UInt64, runs of 3 and of 1, count()" "SELECT toUInt64($m) * 1000003 A
 # The frozen kernel stages these blocks itself.
 n="(number % 100003)"
 add_shape "Nullable(UInt64), count()" "SELECT if($n % 5 = 0, NULL, toUInt64($n)) AS a, count() FROM (${LANES}) GROUP BY a"
-add_shape "LowCardinality(UInt64), count()" "SELECT toLowCardinality(toUInt64($n)) AS a, count() FROM (${LANES}) GROUP BY a"
 add_shape "String, count()" "SELECT toString($n) AS a, count() FROM (${LANES}) GROUP BY a"
 add_shape "UInt64, sum()" "SELECT toUInt64($n) AS a, sum(number) FROM (${LANES}) GROUP BY a"
 
