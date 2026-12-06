@@ -19,6 +19,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_ENTITY_ALREADY_EXISTS;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -106,7 +107,6 @@ namespace
                 auto quota_type_i = static_cast<size_t>(quota_type);
                 quota_limits.max[quota_type_i] = query_limits.max[quota_type_i];
             }
-            quota_limits.profile_events_max = query_limits.profile_events_max;
         }
 
         if (override_to_roles)
@@ -142,11 +142,7 @@ BlockIO InterpreterCreateQuotaQuery::execute()
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)
-    {
         roles_from_query = RolesOrUsersSet{*query.roles, access_control, getContext()->getUserID()};
-        if (access_control.doesForbidSQLAccessEntitiesTargetingUsersConfig())
-            roles_from_query->throwIfTargetingUsersFromUsersConfig(access_control);
-    }
 
     IAccessStorage * storage = &access_control;
     MultipleAccessStorage::StoragePtr storage_ptr;
@@ -185,16 +181,21 @@ BlockIO InterpreterCreateQuotaQuery::execute()
             new_quotas.emplace_back(std::move(new_quota));
         }
 
-        /// With a named storage, the check for a name collision in the other storages and the insertion
-        /// are done under one lock in `AccessControl`, so that no concurrent statement takes the name in between.
         if (!query.storage_name.empty())
-            access_control.insertInto(query.storage_name, new_quotas, query.or_replace, !query.if_not_exists);
-        else if (query.if_not_exists)
-            access_control.tryInsert(new_quotas);
+        {
+            for (const auto & name : query.names)
+            {
+                if (auto another_storage_ptr = access_control.findExcludingStorage(AccessEntityType::QUOTA, name, storage_ptr))
+                    throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "Quota {} already exists in storage {}", name, another_storage_ptr->getStorageName());
+            }
+        }
+
+        if (query.if_not_exists)
+            storage->tryInsert(new_quotas);
         else if (query.or_replace)
-            access_control.insertOrReplace(new_quotas);
+            storage->insertOrReplace(new_quotas);
         else
-            access_control.insert(new_quotas);
+            storage->insert(new_quotas);
     }
 
     return {};

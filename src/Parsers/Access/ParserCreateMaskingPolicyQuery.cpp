@@ -10,9 +10,9 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/CommonParsers.h>
+#include <Parsers/StatementFactory.h>
+#include <Parsers/registerStatements.h>
 #include <Access/IAccessStorage.h>
-
-#include <limits>
 
 
 namespace DB
@@ -80,12 +80,7 @@ namespace
             if (!literal || literal->value.getType() != Field::Types::UInt64)
                 return false;
 
-            /// The priority is stored as `Int64`, larger values would wrap to negative ones.
-            UInt64 value = literal->value.safeGet<UInt64>();
-            if (value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-                return false;
-
-            priority = static_cast<Int64>(value);
+            priority = literal->value.safeGet<UInt64>();
             return true;
         });
     }
@@ -122,12 +117,8 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
 {
     bool alter = false;
 
-    /// `ATTACH` is the form in which the policies are stored, only the loader of the access entities parses it.
-    if (attach_mode)
-    {
-        if (!ParserKeyword{Keyword::ATTACH_MASKING_POLICY}.ignore(pos, expected))
-            return false;
-    }
+    if (ParserKeyword{Keyword::ATTACH_MASKING_POLICY}.ignore(pos, expected))
+        attach_mode = true;
     else if (ParserKeyword{Keyword::ALTER_MASKING_POLICY}.ignore(pos, expected))
         alter = true;
     else if (!ParserKeyword{Keyword::CREATE_MASKING_POLICY}.ignore(pos, expected))
@@ -167,7 +158,8 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     ASTPtr update_assignments;
     ASTPtr where_condition;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
-    std::optional<Int64> priority;
+    Int64 priority = 0;
+    bool has_priority = false;
     String storage_name;
 
     while (true)
@@ -184,12 +176,13 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         if (!roles && parseToRoles(pos, expected, attach_mode, roles))
             continue;
 
-        if (!priority)
+        if (!has_priority)
         {
             Int64 new_priority = 0;
             if (parsePriority(pos, expected, new_priority))
             {
                 priority = new_priority;
+                has_priority = true;
                 continue;
             }
         }
@@ -228,22 +221,26 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     query->database = std::move(database);
     query->table_name = std::move(table_name);
     query->new_name = std::move(new_name);
-    query->set(query->update_assignments, std::move(update_assignments));
-    query->set(query->where_condition, std::move(where_condition));
+    query->update_assignments = std::move(update_assignments);
+    query->where_condition = std::move(where_condition);
     query->roles = std::move(roles);
     query->priority = priority;
     query->storage_name = std::move(storage_name);
 
     return true;
 }
+}
 
-std::map<String, Documentation> ParserCreateMaskingPolicy::getDocumentation() const
+namespace DB
 {
-    std::map<String, Documentation> documentation;
 
-    documentation["CREATE MASKING POLICY"] =
+void registerStatementMaskingPolicy(StatementFactory & factory)
+{
+    factory.registerStatement("CREATE MASKING POLICY",
     {
         .description = R"DOCS_MD(
+import { CloudOnlyBadge } from "/snippets/components/CloudOnlyBadge/CloudOnlyBadge.jsx";
+
 <CloudOnlyBadge/>
 
 Creates a masking policy, which allows dynamically transforming or masking column values for specific users or roles when they query a table.
@@ -335,11 +332,13 @@ CREATE MASKING POLICY [IF NOT EXISTS | OR REPLACE] policy_name ON [database.]tab
 )",
         .parent = "CREATE",
         .related = {"ALTER MASKING POLICY", "CREATE ROW POLICY", "DROP", "SHOW"},
-    };
+    });
 
-    documentation["ALTER MASKING POLICY"] =
+    factory.registerStatement("ALTER MASKING POLICY",
     {
         .description = R"DOCS_MD(
+import { CloudOnlyBadge } from "/snippets/components/CloudOnlyBadge/CloudOnlyBadge.jsx";
+
 <CloudOnlyBadge/>
 
 Modifies an existing masking policy.
@@ -365,9 +364,7 @@ ALTER MASKING POLICY [IF EXISTS] policy_name ON [database.]table
 )",
         .parent = "ALTER",
         .related = {"CREATE MASKING POLICY", "ALTER", "SHOW"},
-    };
-
-    return documentation;
+    });
 }
 
 }
