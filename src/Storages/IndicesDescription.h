@@ -61,13 +61,22 @@ struct IndexDescription
     /// (if using the `escape_index_filenames`).
     bool escape_filenames{};
 
-    /// Parse index from definition AST
+    /// Parse index from definition AST.
+    /// `validate_expressions` enables the checks that only fresh user input (`CREATE TABLE`,
+    /// `ALTER TABLE ... ADD INDEX`) has to pass. Metadata read back from disk is loaded without them,
+    /// so a table created before a check existed keeps loading - see `initExpressionInfo`.
     static IndexDescription getIndexFromAST(
         const ASTPtr & definition_ast,
         const ColumnsDescription & columns,
         bool is_implicitly_created,
         bool escape_filenames,
-        ContextPtr context);
+        ContextPtr context,
+        bool validate_expressions);
+
+    /// The expression list `getIndexFromAST` would compile for `definition_ast`, with SQL UDFs and
+    /// `ALIAS` columns expanded, but without analyzing it - so it neither builds sets nor reads tables.
+    /// Returns `nullptr` if the definition has no expression.
+    static ASTPtr getExpandedExpressionList(const ASTPtr & definition_ast, const ColumnsDescription & columns, ContextPtr context);
 
     IndexDescription() = default;
 
@@ -80,11 +89,11 @@ struct IndexDescription
     /// if something change in columns.
     void recalculateWithNewColumns(const ColumnsDescription & new_columns, ContextPtr context);
 
-    bool isImplicitlyCreated() const { return is_implicitly_created; }
+    [[nodiscard]] bool isImplicitlyCreated() const { return is_implicitly_created; }
 
-    void initExpressionInfo(ASTPtr index_expression, const ColumnsDescription & columns, ContextPtr context);
+    void initExpressionInfo(ASTPtr index_expression, const ColumnsDescription & columns, ContextPtr context, bool validate_expressions);
 
-    bool isSimpleSingleColumnIndex() const;
+    [[nodiscard]] bool isSimpleSingleColumnIndex() const;
 };
 
 /// Checks that the functions referenced by the text index preprocessor and postprocessor expressions
@@ -105,27 +114,27 @@ bool hasTextIndexPreOrPostProcessor(const IndexDescription & index);
 struct IndicesDescription : public std::vector<IndexDescription>, IHints<>
 {
     /// Index with name exists
-    bool has(const String & name) const;
+    [[nodiscard]] bool has(const String & name) const;
     /// Get index by name; throws if not found
-    const IndexDescription & getByName(const String & name) const;
+    [[nodiscard]] const IndexDescription & getByName(const String & name) const;
     /// Index with type exists
-    bool hasType(const String & type) const;
+    [[nodiscard]] bool hasType(const String & type) const;
 
     /// Convert description to string. Includes only explicitly created indices
-    String explicitToString() const;
+    [[nodiscard]] String explicitToString() const;
 
     /// Convert description to string. Includes all indices.
     /// It should only used for compatibility or debugging. Otherwise prefer explicitToString()
-    String allToString() const;
+    [[nodiscard]] String allToString() const;
 
     /// Parse description from string
     static IndicesDescription
     parse(const String & str, const ColumnsDescription & columns, bool escape_index_filenames, ContextPtr context);
 
     /// Return common expression for all stored indices
-    ExpressionActionsPtr getSingleExpressionForIndices(const ColumnsDescription & columns, ContextPtr context) const;
+    [[nodiscard]] ExpressionActionsPtr getSingleExpressionForIndices(const ColumnsDescription & columns, ContextPtr context) const;
 
-    VectorWithMemoryTracking<String> getAllRegisteredNames() const override;
+    [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override;
 };
 
 /// Extract Field value from an index argument AST node.

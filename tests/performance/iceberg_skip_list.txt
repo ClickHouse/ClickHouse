@@ -19,7 +19,9 @@ bigint_formatting.xml                                    # UInt128 widened to De
 bitmap_cardinality.xml                                   # AggregateFunction column
 bitmap_contains.xml                                      # AggregateFunction column
 codecs_t64_select.xml                                    # loop() over the table
+columns_cache_prewhere_gaps.xml                          # FINAL
 compact_part_subcolumns.xml                              # JSON column
+compress_per_substream_in_compact_parts.xml              # JSON column
 distinct_json_paths.xml                                  # JSON column
 dotProduct.xml                                           # type BFloat16 in CREATE ... AS SELECT
 dynamic_compact_read.xml                                 # Dynamic column
@@ -30,12 +32,16 @@ enum_to_low_cardinality_string.xml                       # type Enum16 in CREATE
 final_big_column.xml                                     # FINAL
 final_move_to_prewhere.xml                               # FINAL
 final_read_in_order_limit.xml                            # FINAL
+final_skip_index_exact_mode_partitions.xml               # FINAL, virtual column _part
 final_skip_index_exact_mode_scattered.xml                # virtual column _part
 final_with_lonely_parts.xml                              # FINAL
 group_array_moving_sum.xml                               # type UInt8 in CREATE ... AS SELECT
 group_array_sorted.xml                                   # type UInt8 in CREATE ... AS SELECT
 group_by_dynamic_keys.xml                                # JSON column
 group_by_low_cardinality_array_join.xml                  # UInt128 widened to Decimal
+group_convex_hull.xml                                    # Point column
+group_polygon_intersection.xml                           # Polygon column
+group_polygon_union.xml                                  # Polygon column
 h3_functions.xml                                         # a function needs the original narrow type
 has_any_has_all_constant_numbers.xml                     # the widened type has no common type with the original
 hash_join_gather.xml                                     # UInt256 widened to Decimal
@@ -59,6 +65,7 @@ json_shared_typed_paths.xml                              # JSON column
 json_subcolumn_serialization_cache.xml                   # JSON column
 json_subcolumns_required_conversions.xml                 # JSON column
 json_to_string.xml                                       # JSON column
+json_type_conversion.xml                                 # JSON column
 json_type_skip_regexp.xml                                # JSON column
 json_typed_path_subcolumn_lookup.xml                     # JSON column
 json_typed_paths_insert.xml                              # JSON column
@@ -97,6 +104,7 @@ qbit_l2_distance_bfloat16_memory.xml                     # QBit column
 qbit_l2_distance_float32_memory.xml                      # QBit column
 qbit_l2_distance_float64_memory.xml                      # QBit column
 qbit_one_bit_distance.xml                                # QBit column
+qbit_quantized_distance_transposed.xml                   # QBit column
 query_interpretation_join.xml                            # AggregateFunction column
 read_from_comp_parts.xml                                 # type UInt64 in CREATE ... AS SELECT
 read_in_reverse_order_final.xml                          # assertion in the test (throwIf)
@@ -127,6 +135,7 @@ uniq_states_read_merge.xml                               # AggregateFunction col
 uniq_stored.xml                                          # AggregateFunction column
 uuid_ip_comparison.xml                                   # IPv4 widened to UInt32
 vector_binary_serialization.xml                          # AggregateFunction column
+wide_integer_add_sub.xml                                 # Int128 widened to Decimal
 wide_integer_comparison.xml                              # UInt128 widened to Decimal
 wide_integer_division.xml                                # UInt256 widened to Decimal
 window_transform.xml                                     # type UInt64 in CREATE ... AS SELECT

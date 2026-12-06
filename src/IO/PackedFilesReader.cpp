@@ -3,6 +3,9 @@
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromFileView.h>
 
+#include <algorithm>
+#include <filesystem>
+
 namespace DB
 {
 
@@ -24,6 +27,30 @@ PackedFilesReader::PackedFilesReader(PackedFilesIO::Index index_)
 {
 }
 
+
+/// File names from the index are used verbatim to build paths inside the part directory
+/// (e.g. members written separately are copied to disk when the part is cloned), so they must not escape it.
+static void assertFileNameIsRelativeAndContained(const String & file_name)
+{
+    if (file_name.empty())
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Empty file name in packed archive index");
+
+    /// A NUL byte would be kept inside a single path component here, but the local disk layer
+    /// passes the joined path to C APIs which truncate at the first NUL, hiding the rest of the name.
+    if (file_name.contains('\0'))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "File name '{}' in packed archive index contains a NUL byte", file_name);
+
+    const std::filesystem::path path(file_name);
+    if (path.is_absolute())
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Absolute file name '{}' in packed archive index", file_name);
+
+    for (const auto & component : path)
+    {
+        if (component == "." || component == "..")
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "File name '{}' in packed archive index contains '{}' path component", file_name, component.string());
+    }
+}
 
 PackedFilesIO::Index PackedFilesReader::readIndex(ReadBuffer & in)
 {
@@ -48,6 +75,8 @@ PackedFilesIO::Index PackedFilesReader::readIndex(ReadBuffer & in)
         readIntBinary(offset.size, in);
         if (version >= PackedFilesIO::VERSION_WITH_UNCOMPRESSED_SIZE)
             readIntBinary(offset.uncompressed_size, in);
+
+        assertFileNameIsRelativeAndContained(file_name);
 
         if (!index.emplace(file_name, offset).second)
             throw Exception(ErrorCodes::CORRUPTED_DATA, "Duplicated file: {}", file_name);
@@ -96,11 +125,21 @@ Names PackedFilesReader::getFileNames() const
     return res;
 }
 
-static ReadSettings patchSettings(ReadSettings settings)
+static ReadSettings patchSettings(ReadSettings settings, size_t file_size)
 {
     settings.local_fs_settings.direct_io_threshold = 0;
     if (settings.local_fs_settings.method == LocalFSReadMethod::mmap)
         settings.local_fs_settings.method = LocalFSReadMethod::pread;
+
+    /// The buffers for reading a separate file are not larger than the file. Here the file on disk is the whole
+    /// archive, so bound them by the size of the file inside it: nothing is read past its end anyway, see
+    /// `ReadBufferFromFileView`. It matters with the filesystem cache, where the buffer may grow up to
+    /// `large_buffer_size`: otherwise every stream of a data part in packed storage takes a buffer of the full
+    /// size and one more for the prefetch, however small its file is.
+    settings = settings.adjustBufferSize(file_size);
+    settings.remote_fs_settings.large_buffer_size
+        = std::min(std::max<size_t>(1, file_size), settings.remote_fs_settings.large_buffer_size);
+
     return settings;
 }
 
@@ -121,7 +160,7 @@ std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::readFile(
     /// ReadBufferFromFileView doesn't support reading with mmap and direct io methods, because
     /// they require special alignment which cannot be achieved while reading archive file.
     /// So just disable them.
-    auto in = disk->readFile(data_file_name, patchSettings(settings), read_hint);
+    auto in = disk->readFile(data_file_name, patchSettings(settings, size), read_hint);
     return std::make_unique<ReadBufferFromFileView>(std::move(in), file_name, offset, offset + size);
 }
 
