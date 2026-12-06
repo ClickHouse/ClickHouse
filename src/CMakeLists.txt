@@ -201,13 +201,17 @@ if (USE_KAFKA)
     add_headers_and_sources(dbms Storages/Kafka)
 endif()
 
-# The Kafka protocol client; compiled unconditionally (it needs only the libraries that are always built).
+# The Kafka protocol client; compiled regardless of `USE_KAFKA` (it needs only the libraries that are always built).
 # Its record-batch codec links the always-built compression codecs below (snappy is
 # optional and guarded by USE_SNAPPY in the sources).
-add_headers_and_sources(dbms Storages/Kafka/Clients)
-add_headers_and_sources(dbms Storages/Kafka/Clients/Net)
-add_headers_and_sources(dbms Storages/Kafka/Clients/Protocol)
-add_headers_and_sources(dbms Storages/Kafka/Clients/Protocol/Messages)
+# Not on Windows: its transport is written for POSIX sockets (it waits with `poll` on a socket together
+# with a pipe), and the table engines that use it are switched off there, see `cmake/target.cmake`.
+if (NOT OS_WINDOWS)
+    add_headers_and_sources(dbms Storages/Kafka/Clients)
+    add_headers_and_sources(dbms Storages/Kafka/Clients/Net)
+    add_headers_and_sources(dbms Storages/Kafka/Clients/Protocol)
+    add_headers_and_sources(dbms Storages/Kafka/Clients/Protocol/Messages)
+endif ()
 
 if (USE_NATS)
     add_headers_and_sources(dbms Storages/NATS)
