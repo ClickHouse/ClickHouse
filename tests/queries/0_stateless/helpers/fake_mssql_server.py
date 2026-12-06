@@ -6,6 +6,10 @@ the pre-login, the TLS handshake inside packets of the protocol, the login, batc
 from the tables defined below, and the bulk load. It does not interpret SQL: a query is matched with
 a few regular expressions, and its `WHERE` is only written to the log, so that a test can see what was sent.
 
+A query that ClickHouse writes for a table has the name of the table in double quotes. Any other query is a query
+of a user, which ClickHouse sends as it is: see `resolve_user_query` for the forms that are answered. The batch
+that asks `sp_describe_first_result_set` about such a query is answered with the description of its result.
+
 Usage: fake_mssql_server.py --dir DIR --cert CERT --key KEY [--encryption on|off|not_supported] [--packet-size N]
            [--password PASSWORD] [--redirect-to PORT [--redirect-host HOST]]
 
@@ -284,7 +288,8 @@ def user_defined_type():
 
 
 def sql_variant():
-    return Type(bytes([0x62]) + struct.pack("<I", 8016), lambda v: struct.pack("<I", 0))
+    # A value is an `int`: the size, the type, the number of bytes of its properties, which is zero, and the value.
+    return Type(bytes([0x62]) + struct.pack("<I", 8016), lambda v: struct.pack("<I", 0) if v is None else struct.pack("<IBBi", 6, 0x38, 0, v))
 
 
 def fixed(type_id, pack):
@@ -538,7 +543,7 @@ LAZY_TABLES = {"large_value": make_large_value_table}
 
 TABLES["error_after_rows"] = Table(TABLES["numbers"].columns, TABLES["numbers"].rows, error_after_rows=2)
 
-TABLES["variant"] = Table([("id", int_n(4), 0), ("v", sql_variant(), NULLABLE)], [(1, None)])
+TABLES["variant"] = Table([("id", int_n(4), 0), ("v", sql_variant(), NULLABLE)], [(1, None), (2, 7), (3, None), (4, -1)])
 
 # What the bulk load is tested with: the columns of the types that a real server reports for a table.
 TABLES["sink"] = Table(
@@ -611,9 +616,14 @@ def add_hostile_tables():
     TABLES["hostile_packet"] = Table([], [], raw_response=None)
 
 
-def token_done(status=0, row_count=0):
+def token_done(status=0, row_count=0, token=0xFD):
     # The flag 0x10 tells that the number of rows is valid, 0x02 that there was an error.
-    return bytes([0xFD]) + struct.pack("<HHQ", status, 0, row_count)
+    return bytes([token]) + struct.pack("<HHQ", status, 0, row_count)
+
+
+def tokens_end_of_procedure(row_count):
+    # The end of a statement inside a procedure (more follows), the status that the procedure returns, and its end.
+    return token_done(0x11, row_count, 0xFF) + bytes([0x79]) + struct.pack("<i", 0) + token_done(0, 0, 0xFE)
 
 
 def token_error(number, message, severity=16):
@@ -650,6 +660,210 @@ def token_row(columns, row):
     for (_, column_type, _), value in zip(columns, row):
         res += column_type.encode(value)
     return res
+
+
+# The columns of the result of `sp_describe_first_result_set`: the first ones and the last ones of a real server.
+DESCRIPTION_COLUMNS = [
+    ("is_hidden", fixed(0x32, lambda v: bytes([v])), 0),
+    ("column_ordinal", fixed(0x38, lambda v: struct.pack("<i", v)), 0),
+    ("name", nvarchar(256), NULLABLE),
+    ("is_nullable", fixed(0x32, lambda v: bytes([v])), 0),
+    ("system_type_id", fixed(0x38, lambda v: struct.pack("<i", v)), 0),
+    ("system_type_name", nvarchar(512), NULLABLE),
+    ("max_length", fixed(0x34, lambda v: struct.pack("<h", v)), 0),
+    ("precision", fixed(0x30, lambda v: bytes([v])), 0),
+    ("scale", fixed(0x30, lambda v: bytes([v])), 0),
+    ("collation_name", nvarchar(256), NULLABLE),
+    ("tds_type_id", fixed(0x38, lambda v: struct.pack("<i", v)), 0),
+    ("tds_length", fixed(0x38, lambda v: struct.pack("<i", v)), 0),
+    ("tds_collation_id", int_n(4), NULLABLE),
+    ("tds_collation_sort_id", int_n(1), NULLABLE),
+]
+
+
+def describe_column(ordinal, column):
+    """A row of the result of `sp_describe_first_result_set` for a column, as a real server describes its type."""
+    name, column_type, flags = column
+    info = column_type.info
+    type_id = info[0]
+    fixed_sizes = {0x30: 1, 0x32: 1, 0x34: 2, 0x38: 4, 0x3A: 4, 0x3B: 4, 0x3C: 8, 0x3D: 8, 0x3E: 8, 0x7A: 4, 0x7F: 8}
+    length, precision, scale, collation = 0, 0, 0, None
+    if type_id in fixed_sizes:
+        length = fixed_sizes[type_id]
+    elif type_id in (0x24, 0x26, 0x68, 0x6D, 0x6E, 0x6F):
+        length = info[1]
+    elif type_id in (0x6A, 0x6C):
+        # The size is the largest one for any precision.
+        length, precision, scale = 17, info[2], info[3]
+    elif type_id == 0x28:
+        length = 3
+    elif type_id in (0x29, 0x2A, 0x2B):
+        scale = info[1]
+        length = time_size(scale) + {0x29: 0, 0x2A: 3, 0x2B: 5}[type_id]
+    elif type_id in (0xA5, 0xAD):
+        length = struct.unpack("<H", info[1:3])[0]
+    elif type_id in (0xA7, 0xAF, 0xE7, 0xEF):
+        length = struct.unpack("<H", info[1:3])[0]
+        collation = info[3:8]
+    elif type_id in (0x23, 0x63):
+        length = struct.unpack("<I", info[1:5])[0]
+        collation = info[5:10]
+    elif type_id == 0x22:
+        length = struct.unpack("<I", info[1:5])[0]
+    elif type_id == 0x62:
+        length = 8009
+    elif type_id == 0xF1:
+        length = 8100
+    elif type_id == 0xF0:
+        length = 65535
+    collation_id, collation_sort_id = (None, None) if collation is None else struct.unpack("<iB", collation)
+    return (
+        0,
+        ordinal,
+        # A column without a name.
+        name or None,
+        1 if flags & NULLABLE else 0,
+        type_id,
+        None,
+        0,
+        precision,
+        scale,
+        None,
+        type_id,
+        length,
+        collation_id,
+        collation_sort_id,
+    )
+
+
+def parse_string_expression(text):
+    """The value of the expression that ClickHouse writes a text as: an empty `nvarchar(max)` and then,
+    after ` + `, string constants and `NCHAR` of the characters that cannot be inside a constant."""
+    prefix = "CAST(N'' AS nvarchar(max))"
+    if not text.startswith(prefix):
+        raise ValueError("unexpected expression")
+    pos = len(prefix)
+    res = []
+    character = re.compile(r" \+ NCHAR\((\d+)\)")
+    while pos < len(text):
+        match = character.match(text, pos)
+        if match:
+            res.append(chr(int(match.group(1))))
+            pos = match.end()
+        elif text.startswith(" + N'", pos):
+            pos += 5
+            while True:
+                end = text.index("'", pos)
+                res.append(text[pos:end])
+                if not text.startswith("''", end):
+                    pos = end + 1
+                    break
+                res.append("'")
+                pos = end + 2
+        else:
+            raise ValueError("unexpected expression at %d" % pos)
+    return "".join(res)
+
+
+# The stored procedures: every one returns the rows of a table.
+PROCEDURES = {"dbo.get_numbers": "numbers"}
+
+
+class QueryError(Exception):
+    def __init__(self, number, message):
+        super().__init__(message)
+        self.number = number
+        self.message = message
+
+
+def resolve_select(query, common_tables):
+    """The columns and the rows of `SELECT [TOP n] <* | items> FROM [dbo.]<table> [WHERE ...]`. An item is the name
+    of a column or an integer, both with an optional `AS <name>`: an integer without it is a column without a name.
+    The `WHERE` is not interpreted."""
+    match = re.fullmatch(r"SELECT\s+(?:TOP\s+(\d+)\s+)?(.*?)\s+FROM\s+(?:dbo\.)?(\w+)(\s+WHERE\s.*)?", query, re.DOTALL | re.IGNORECASE)
+    if not match:
+        raise QueryError(102, "Incorrect syntax.")
+
+    table_name = match.group(3)
+    if table_name in common_tables:
+        columns, rows = common_tables[table_name]
+    else:
+        table = TABLES.get(table_name)
+        if table is None and table_name in LAZY_TABLES:
+            table = LAZY_TABLES[table_name]()
+        if table is None:
+            raise QueryError(208, "Invalid object name '%s'." % table_name)
+        columns, rows = table.columns, table.rows
+
+    if match.group(2).strip() != "*":
+        names = [name for name, _, _ in columns]
+        selected_columns = []
+        getters = []
+        for item in match.group(2).split(","):
+            item_match = re.fullmatch(r"\s*(\w+)(?:\s+AS\s+(\w+))?\s*", item, re.IGNORECASE)
+            if not item_match:
+                raise QueryError(102, "Incorrect syntax.")
+            source, alias = item_match.groups()
+            if source.isdigit():
+                selected_columns.append((alias or "", fixed(0x38, lambda v: struct.pack("<i", v)), 0))
+                getters.append(lambda row, value=int(source): value)
+            elif source in names:
+                position = names.index(source)
+                selected_columns.append((alias or source, columns[position][1], columns[position][2]))
+                getters.append(lambda row, position=position: row[position])
+            else:
+                raise QueryError(207, "Invalid column name '%s'." % source)
+        columns = selected_columns
+        rows = [tuple(getter(row) for getter in getters) for row in rows]
+
+    if match.group(1):
+        rows = rows[: int(match.group(1))]
+    return columns, rows
+
+
+def resolve_user_query(text):
+    """What a query of a user returns: (columns, rows, whether it is a call of a procedure). The forms that are answered:
+    - `SELECT ...` as `resolve_select` takes it, then an optional `ORDER BY <name> [DESC]`, an optional `OPTION (...)`
+      and an optional semicolon;
+    - the same after `WITH <name> AS (<SELECT>)`, where the outer `SELECT` reads `<name>`;
+    - `EXEC <procedure>`;
+    - `SET <option> <value>`, a statement without a result set."""
+    query = text.strip()
+    if query.endswith(";"):
+        query = query[:-1].rstrip()
+
+    match = re.fullmatch(r"EXEC\s+([\w.]+)", query, re.IGNORECASE)
+    if match:
+        table = TABLES.get(PROCEDURES.get(match.group(1)))
+        if table is None:
+            raise QueryError(2812, "Could not find stored procedure '%s'." % match.group(1))
+        return table.columns, table.rows, True
+
+    if re.fullmatch(r"SET\s+\w+\s+\w+", query, re.IGNORECASE):
+        return [], [], False
+
+    query = re.sub(r"\s+OPTION\s*\(.*\)$", "", query, flags=re.DOTALL | re.IGNORECASE)
+
+    order = re.search(r"\s+ORDER\s+BY\s+(\w+)(\s+DESC)?$", query, re.IGNORECASE)
+    if order:
+        query = query[: order.start()]
+
+    common_tables = {}
+    match = re.fullmatch(r"WITH\s+(\w+)\s+AS\s+\((.*)\)\s+(SELECT\s.*)", query, re.DOTALL | re.IGNORECASE)
+    if match:
+        common_tables[match.group(1)] = resolve_select(match.group(2), {})
+        query = match.group(3)
+
+    columns, rows = resolve_select(query, common_tables)
+
+    if order:
+        names = [name for name, _, _ in columns]
+        if order.group(1) not in names:
+            raise QueryError(207, "Invalid column name '%s'." % order.group(1))
+        position = names.index(order.group(1))
+        rows = sorted(rows, key=lambda row: row[position], reverse=bool(order.group(2)))
+
+    return columns, rows, False
 
 
 class ConnectionClosed(Exception):
@@ -985,7 +1199,8 @@ class Session:
     def batch(self, payload):
         headers_size = struct.unpack("<I", payload[:4])[0]
         query = payload[headers_size:].decode("utf-16-le")
-        log("query: " + query)
+        # A line of the log is a query: the line breaks of a query are written like in a string of Python.
+        log("query: " + query.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r"))
 
         match = re.fullmatch(r'INSERT BULK (?:"dbo"\.)?"(\w+)" \((.*)\) WITH \((.*)\)', query)
         if match:
@@ -993,12 +1208,17 @@ class Session:
             self.send_message(PACKET_RESPONSE, token_done())
             return
 
-        match = re.fullmatch(r'SELECT (TOP \((\d+)\) |TOP 0 )?(.*?) FROM (?:(?:"dbo"\.)?"(\w+)"|\((.*)\) AS __subquery)( WHERE .*)?', query, re.DOTALL)
-        if not match:
-            self.send_message(PACKET_RESPONSE, token_error(102, "Incorrect syntax.", 15) + token_done(0x02))
+        match = re.fullmatch(r"DECLARE @tsql nvarchar\(max\) = (.*);\nEXEC sp_describe_first_result_set @tsql = @tsql;", query, re.DOTALL)
+        if match:
+            self.describe_user_query(parse_string_expression(match.group(1)))
             return
 
-        table_name = match.group(4) or "numbers"
+        match = re.fullmatch(r'SELECT (TOP \((\d+)\) |TOP 0 )?(.*?) FROM (?:"dbo"\.)?"(\w+)"( WHERE .*)?', query, re.DOTALL)
+        if not match:
+            self.user_query(query)
+            return
+
+        table_name = match.group(4)
         table = TABLES.get(table_name)
         if table is None and table_name in LAZY_TABLES:
             table = LAZY_TABLES[table_name]()
@@ -1040,6 +1260,37 @@ class Session:
             response += token_row(columns, [row[i] for i in positions])
         response += token_done(0x10, len(rows))
         self.send_message(PACKET_RESPONSE, response)
+
+    def describe_user_query(self, query):
+        log("describe: " + query.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r"))
+        try:
+            columns, _, _ = resolve_user_query(query)
+        except QueryError as e:
+            self.send_message(PACKET_RESPONSE, token_error(e.number, e.message, 16) + token_done(0x02))
+            return
+
+        # A batch that returns no result set is described with a result set that has no rows.
+        response = token_metadata(DESCRIPTION_COLUMNS)
+        for number, column in enumerate(columns):
+            response += token_row(DESCRIPTION_COLUMNS, describe_column(number + 1, column))
+        self.send_message(PACKET_RESPONSE, response + tokens_end_of_procedure(len(columns)))
+
+    def user_query(self, query):
+        try:
+            columns, rows, is_procedure = resolve_user_query(query)
+        except QueryError as e:
+            self.send_message(PACKET_RESPONSE, token_error(e.number, e.message, 16) + token_done(0x02))
+            return
+
+        if not columns:
+            self.send_message(PACKET_RESPONSE, token_done())
+            return
+
+        response = bytearray(token_metadata(columns))
+        for row in rows:
+            response += token_row(columns, row)
+        response += tokens_end_of_procedure(len(rows)) if is_procedure else token_done(0x10, len(rows))
+        self.send_message(PACKET_RESPONSE, bytes(response))
 
     def bulk_load(self, payload):
         try:

@@ -36,6 +36,11 @@ struct TypeInfo
     /// Reads the description from the metadata of a result set.
     void read(ReadBuffer & in);
 
+    /// The description that the procedure `sp_describe_first_result_set` gives for a column of the result of a query,
+    /// in its columns `tds_type_id`, `tds_length`, `precision`, `scale`, `tds_collation_id` and `tds_collation_sort_id`.
+    /// It is checked like the one that is read from the metadata of a result set.
+    static TypeInfo fromDescription(Int64 type_id, Int64 length, Int64 precision, Int64 scale, const Collation & collation);
+
     /// Writes the description into the metadata of a bulk load.
     void write(WriteBuffer & out) const;
 
@@ -70,6 +75,7 @@ using ColumnsInfo = VectorWithMemoryTracking<ColumnInfo>;
 DataTypePtr getNaturalDataType(const TypeInfo & type, const String & column_name);
 
 /// Reads the values of one column of a result set into a column of the natural data type.
+/// The values of a type that has no natural data type, which is `sql_variant`, can only be skipped.
 class ValueReader
 {
 public:
@@ -80,6 +86,9 @@ public:
     /// or returns false if the value is `NULL`, in which case nothing is appended.
     bool read(ReadBuffer & in, IColumn & column);
 
+    /// Passes over a value in a `ROW` token: it is for a column that nobody needs.
+    void skip(ReadBuffer & in) const;
+
 private:
     enum class Layout : UInt8
     {
@@ -87,6 +96,7 @@ private:
         ByteLength,     /// One byte of length, zero for `NULL`.
         ShortLength,    /// Two bytes of length, 0xFFFF for `NULL`.
         LongLength,     /// The legacy `text`, `ntext` and `image`: a text pointer, then four bytes of length.
+        VariantLength,  /// `sql_variant`: four bytes of length, zero for `NULL`.
         Chunked,        /// Partially length-prefixed.
     };
 

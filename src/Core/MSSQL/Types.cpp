@@ -17,8 +17,10 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBuffer.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBuffer.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
@@ -337,6 +339,108 @@ void TypeInfo::read(ReadBuffer & in)
         default:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "SQL Server sent the data type 0x{:02X}, which is not supported", static_cast<UInt32>(id));
     }
+}
+
+TypeInfo TypeInfo::fromDescription(Int64 type_id, Int64 length, Int64 precision, Int64 scale, const Collation & collation)
+{
+    /// The description is put into the form that it has in the metadata of a result set, and it is read from there,
+    /// so that it is checked by the same code.
+    WriteBufferFromOwnString out;
+
+    auto write_byte = [&](Int64 value, const char * what)
+    {
+        if (value < 0 || value > std::numeric_limits<UInt8>::max())
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                "SQL Server described a data type of the result of a query with an unexpected {}: {}", what, value);
+        writeBinaryLittleEndian(static_cast<UInt8>(value), out);
+    };
+
+    /// The size of a `max` type is described as 65535, which is the marker of such a type in the metadata.
+    auto write_short_size = [&]
+    {
+        if (length < 0 || length > std::numeric_limits<UInt16>::max())
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                "SQL Server described a data type of the result of a query with an unexpected size: {}", length);
+        writeBinaryLittleEndian(static_cast<UInt16>(length), out);
+    };
+
+    auto write_long_size = [&]
+    {
+        if (length < 0 || length > std::numeric_limits<UInt32>::max())
+            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                "SQL Server described a data type of the result of a query with an unexpected size: {}", length);
+        writeBinaryLittleEndian(static_cast<UInt32>(length), out);
+    };
+
+    auto write_collation = [&]
+    {
+        writeBinaryLittleEndian(collation.info, out);
+        writeBinaryLittleEndian(collation.sort_id, out);
+    };
+
+    write_byte(type_id, "identifier");
+
+    switch (static_cast<UInt8>(type_id))
+    {
+        case TypeId::INT_N:
+        case TypeId::BIT_N:
+        case TypeId::FLOAT_N:
+        case TypeId::MONEY_N:
+        case TypeId::DATETIME_N:
+        case TypeId::GUID:
+            write_byte(length, "size");
+            break;
+        case TypeId::DECIMAL_N:
+        case TypeId::NUMERIC_N:
+            write_byte(length, "size");
+            write_byte(precision, "precision");
+            write_byte(scale, "scale");
+            break;
+        case TypeId::TIME_N:
+        case TypeId::DATETIME2_N:
+        case TypeId::DATETIMEOFFSET_N:
+            write_byte(scale, "scale");
+            break;
+        case TypeId::BIG_VARBINARY:
+        case TypeId::BIG_BINARY:
+            write_short_size();
+            break;
+        case TypeId::BIG_VARCHAR:
+        case TypeId::BIG_CHAR:
+        case TypeId::NVARCHAR:
+        case TypeId::NCHAR:
+            write_short_size();
+            write_collation();
+            break;
+        case TypeId::TEXT:
+        case TypeId::NTEXT:
+            write_long_size();
+            write_collation();
+            break;
+        case TypeId::IMAGE:
+        case TypeId::VARIANT:
+            write_long_size();
+            break;
+        case TypeId::XML:
+            /// No XML schema collection.
+            writeBinaryLittleEndian(static_cast<UInt8>(0), out);
+            break;
+        case TypeId::UDT:
+            /// The size, the empty names of the database, of the schema and of the type, and the empty name of the assembly.
+            writeBinaryLittleEndian(PLP_MARKER, out);
+            for (size_t i = 0; i < 3; ++i)
+                writeBinaryLittleEndian(static_cast<UInt8>(0), out);
+            writeBinaryLittleEndian(static_cast<UInt16>(0), out);
+            break;
+        default:
+            /// A type of a fixed size is described by its identifier alone, and an unknown type is refused by `read`.
+            break;
+    }
+
+    ReadBufferFromString in(out.str());
+    TypeInfo res;
+    res.read(in);
+    return res;
 }
 
 void TypeInfo::write(WriteBuffer & out) const
@@ -700,6 +804,11 @@ ValueReader::ValueReader(const TypeInfo & type_, const String & column_name_, co
             kind = Kind::Binary;
             break;
 
+        case TypeId::VARIANT:
+            layout = Layout::VariantLength;
+            kind = Kind::Binary;
+            break;
+
         default:
             throwUnsupportedType(type, column_name);
     }
@@ -765,6 +874,8 @@ bool ValueReader::read(ReadBuffer & in, IColumn & column)
             readString(in, size, column);
             return true;
         }
+        case Layout::VariantLength:
+            throwUnsupportedType(type, column_name);
         case Layout::Chunked:
         {
             UInt64 total_size = 0;
@@ -774,6 +885,69 @@ bool ValueReader::read(ReadBuffer & in, IColumn & column)
 
             readChunkedString(in, column);
             return true;
+        }
+    }
+}
+
+void ValueReader::skip(ReadBuffer & in) const
+{
+    switch (layout)
+    {
+        case Layout::Fixed:
+            in.ignore(fixed_size);
+            break;
+        case Layout::ByteLength:
+        {
+            UInt8 size = 0;
+            readBinaryLittleEndian(size, in);
+            in.ignore(size);
+            break;
+        }
+        case Layout::ShortLength:
+        {
+            UInt16 size = 0;
+            readBinaryLittleEndian(size, in);
+            if (size != 0xFFFF)
+                in.ignore(size);
+            break;
+        }
+        case Layout::LongLength:
+        {
+            UInt8 text_pointer_size = 0;
+            readBinaryLittleEndian(text_pointer_size, in);
+            if (text_pointer_size == 0)
+                break;
+
+            in.ignore(static_cast<size_t>(text_pointer_size) + 8);
+
+            UInt32 size = 0;
+            readBinaryLittleEndian(size, in);
+            in.ignore(size);
+            break;
+        }
+        case Layout::VariantLength:
+        {
+            UInt32 size = 0;
+            readBinaryLittleEndian(size, in);
+            in.ignore(size);
+            break;
+        }
+        case Layout::Chunked:
+        {
+            UInt64 total_size = 0;
+            readBinaryLittleEndian(total_size, in);
+            if (total_size == PLP_NULL)
+                break;
+
+            while (true)
+            {
+                UInt32 chunk_size = 0;
+                readBinaryLittleEndian(chunk_size, in);
+                if (chunk_size == 0)
+                    break;
+                in.ignore(chunk_size);
+            }
+            break;
         }
     }
 }

@@ -49,12 +49,13 @@ function start_fake_mssql_server()
 }
 
 # Prints the lines of the log of a fake server that match a pattern and were added since the previous call,
-# cut to the width given by the optional third argument. The queries for the structure of a table are left out.
+# cut to the width given by the optional third argument. The queries for the structure of a table, and the ones that ask
+# to describe the result of a query, are left out.
 # It keeps the position in the log in a variable, so it must not be called in a pipeline.
 MSSQL_LOG_LINES_SEEN=0
 function mssql_new_log_lines()
 {
     local log="$MSSQL_TEST_DIR/$1/log"
-    tail -n +$((MSSQL_LOG_LINES_SEEN + 1)) "$log" | grep -E "$2" | grep -v -F 'SELECT TOP 0 ' | cut -c "1-${3:-100000}"
+    tail -n +$((MSSQL_LOG_LINES_SEEN + 1)) "$log" | grep -E "$2" | grep -v -F -e 'SELECT TOP 0 ' -e 'query: DECLARE @tsql ' | cut -c "1-${3:-100000}"
     MSSQL_LOG_LINES_SEEN=$(wc -l < "$log")
 }

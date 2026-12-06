@@ -40,7 +40,7 @@ it did not wait for the timeout of the connection
 1
 --- A named collection
 5
-5
+2
 id	Int32
 name	Nullable(String)
 (BAD_ARGUMENTS)

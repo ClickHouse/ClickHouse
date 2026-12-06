@@ -126,9 +126,17 @@ public:
     /// Runs a batch and discards its results.
     void execute(const String & query);
 
-    /// Runs a batch and returns the description of its first result set. The rows are discarded.
+    /// Runs a batch and returns the description of its first result set. The rows are discarded, or, if `first_result`
+    /// is given, the rows of the first result set are put there, into columns of the data types that correspond
+    /// to the SQL Server types, with a default value in place of a `NULL`.
     /// It is called where a query cannot be cancelled yet, so the whole exchange has to fit into `read_write_timeout`.
-    ColumnsInfo describe(const String & query);
+    ColumnsInfo describe(const String & query, MutableColumns * first_result = nullptr);
+
+    /// The description of the first result set of a batch of Transact-SQL statements, which is not run for that:
+    /// SQL Server finds it with the procedure `sp_describe_first_result_set`. The batch is described as it is,
+    /// so it may be anything that returns a result set: a `SELECT` with a common table expression, with `ORDER BY`
+    /// or with hints, or a call of a stored procedure.
+    ColumnsInfo describeQuery(const String & query);
 
     /// Runs the `INSERT BULK` statement and begins the stream of rows described by `bulk_columns`.
     /// A row is written into `getBulkOut` as the `ROW` token followed by the values.

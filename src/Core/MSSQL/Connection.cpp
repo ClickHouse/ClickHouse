@@ -6,6 +6,7 @@
 #include <Common/NetException.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/typeid_cast.h>
 #include <Common/config_version.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadBufferFromPocoSocket.h>
@@ -185,7 +186,56 @@ struct RowSkipper
                 scratch[i] = scratch[i]->cloneEmpty();
         }
     }
+
+    /// Reads a row that is needed: every column gets a value, the default one in place of a `NULL`.
+    void keep(Connection & connection)
+    {
+        for (size_t i = 0; i < readers.size(); ++i)
+            if (connection.isNullInRow(i) || !readers[i]->read(connection.getIn(), *scratch[i]))
+                scratch[i]->insertDefault();
+    }
 };
+
+/// An expression of Transact-SQL of the type `nvarchar(max)` whose value is the text.
+/// The text is a string constant, inside which a quote is doubled and a line break is a line break.
+/// Two things are written with `NCHAR` between two constants. One is a line break right after a backslash: SQL Server
+/// takes a backslash before a line break inside a string constant for a continuation of the constant on the next line,
+/// and removes both of them. The other one is a zero character.
+/// So the expression has a few operands, whatever number of lines the text has: SQL Server refuses a long chain
+/// of concatenations (the error 8631, with about three thousand operands).
+String toTransactSQLStringExpression(std::string_view text)
+{
+    String res = "CAST(N'' AS nvarchar(max))";
+    bool inside_constant = false;
+
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        const char c = text[i];
+        const bool is_line_break_after_backslash = (c == '\n' || c == '\r') && i > 0 && text[i - 1] == '\\';
+
+        if (is_line_break_after_backslash || c == '\0')
+        {
+            if (inside_constant)
+                res += '\'';
+            inside_constant = false;
+            res += fmt::format(" + NCHAR({})", static_cast<UInt32>(static_cast<UInt8>(c)));
+            continue;
+        }
+
+        if (!inside_constant)
+            res += " + N'";
+        inside_constant = true;
+
+        if (c == '\'')
+            res += "''";
+        else
+            res += c;
+    }
+
+    if (inside_constant)
+        res += '\'';
+    return res;
+}
 
 }
 
@@ -1403,7 +1453,7 @@ void Connection::execute(const String & query)
     discardResponse();
 }
 
-ColumnsInfo Connection::describe(const String & query)
+ColumnsInfo Connection::describe(const String & query, MutableColumns * first_result)
 {
     checkState(State::Idle, "send a query");
 
@@ -1412,7 +1462,8 @@ ColumnsInfo Connection::describe(const String & query)
     socket_in->setHandshakeTimeout(static_cast<size_t>(parameters.read_write_timeout.totalMilliseconds()));
 
     ColumnsInfo res;
-    bool has_result = false;
+    size_t num_result_sets = 0;
+    size_t num_rows_of_first_result = 0;
 
     try
     {
@@ -1427,16 +1478,30 @@ ColumnsInfo Connection::describe(const String & query)
 
             if (event == Event::Metadata)
             {
-                if (!has_result)
-                {
+                /// The rows of the first result set are taken before the next one replaces them.
+                if (first_result && num_result_sets == 1)
+                    *first_result = std::move(skipper.scratch);
+
+                ++num_result_sets;
+                if (num_result_sets == 1)
                     res = columns;
-                    has_result = true;
-                }
                 skipper.reset(columns);
+            }
+            else if (first_result && num_result_sets == 1)
+            {
+                /// A result set that describes something has a row for a column, and a result set has a limited number of columns.
+                ++num_rows_of_first_result;
+                if (num_rows_of_first_result > MAX_COLUMNS)
+                    throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                        "SQL Server at {} sent more than {} rows of a description", getDescription(), MAX_COLUMNS);
+                skipper.keep(*this);
             }
             else
                 skipper.skip(*this);
         }
+
+        if (first_result && num_result_sets == 1)
+            *first_result = std::move(skipper.scratch);
     }
     catch (...)
     {
@@ -1447,6 +1512,60 @@ ColumnsInfo Connection::describe(const String & query)
     }
 
     socket_in->clearHandshakeTimeout();
+    return res;
+}
+
+ColumnsInfo Connection::describeQuery(const String & query)
+{
+    /// The text of the query is the value of a variable, so that nothing of it is taken for a part of this batch.
+    const String batch = "DECLARE @tsql nvarchar(max) = " + toTransactSQLStringExpression(query) + ";\n"
+        "EXEC sp_describe_first_result_set @tsql = @tsql;";
+
+    MutableColumns rows;
+    const ColumnsInfo description = describe(batch, &rows);
+
+    auto get_column = [&](std::string_view name)
+    {
+        for (size_t i = 0; i < description.size() && i < rows.size(); ++i)
+            if (description[i].name == name)
+                return std::cref(*rows[i]);
+
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "SQL Server at {} described the result of a query without the column {}", getDescription(), name);
+    };
+
+    const IColumn & names = get_column("name");
+    const IColumn & nullability = get_column("is_nullable");
+    const IColumn & type_ids = get_column("tds_type_id");
+    const IColumn & lengths = get_column("tds_length");
+    const IColumn & precisions = get_column("precision");
+    const IColumn & scales = get_column("scale");
+    const IColumn & collation_ids = get_column("tds_collation_id");
+    const IColumn & collation_sort_ids = get_column("tds_collation_sort_id");
+
+    if (!typeid_cast<const ColumnString *>(&names))
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "SQL Server at {} described the result of a query with names that are not strings", getDescription());
+
+    ColumnsInfo res;
+    res.reserve(names.size());
+
+    for (size_t row = 0; row < names.size(); ++row)
+    {
+        ColumnInfo column;
+        column.name = names.getDataAt(row);
+        column.flags = nullability.getInt(row) ? ColumnFlags::NULLABLE : 0;
+
+        Collation collation;
+        collation.info = static_cast<UInt32>(collation_ids.getInt(row));
+        collation.sort_id = static_cast<UInt8>(collation_sort_ids.getInt(row));
+
+        column.type = TypeInfo::fromDescription(
+            type_ids.getInt(row), lengths.getInt(row), precisions.getInt(row), scales.getInt(row), collation);
+
+        res.push_back(std::move(column));
+    }
+
     return res;
 }
 
