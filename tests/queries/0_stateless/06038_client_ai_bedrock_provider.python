@@ -128,8 +128,10 @@ NOT_INITIALIZED = re.compile(r"Failed to initialize the AI agent:[^\n]*\n")
 NOT_CHOSEN = re.compile(r"No AI provider was chosen\.[^\n]*\n")
 AGENT_ERROR = re.compile(r"AI agent error:[^\n]*\n")
 
-# The version of the client at the end of an exception message: it is not printed.
-VERSION = re.compile(r" \(version [^)]*\)")
+# The version of the client at the end of an exception message: it is not printed. An official
+# build has parentheses inside it, `(version 26.12.1.1 (official build))`, and the CI builds one
+# everywhere but in a pull request: in the merge queue, in `master` and in the release branches.
+VERSION = re.compile(r" \(version [^()]*(?:\([^()]*\))?\)")
 
 # The prefix of an exception message of the client: it is not printed, because `clickhouse-test`
 # fails a test that prints the word `Exception` to stdout. The name of the error code at the end of
