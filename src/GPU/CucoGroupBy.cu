@@ -71,6 +71,19 @@ constexpr size_t min_rows_per_slice = 1UL << 20;
 using Key = uint64_t;
 constexpr Key empty_slot = std::numeric_limits<Key>::max();
 
+using Set = cuco::static_set<
+    Key,
+    cuco::extent<size_t>,
+    cuda::thread_scope_device,
+    cuda::std::equal_to<Key>,
+    cuco::linear_probing<1, cuco::default_hash_function<Key>>,
+    rmm::mr::polymorphic_allocator<char>,
+    cuco::storage<1>>;
+
+/// What a kernel takes of the set, by value: a view of its slots, which finds and inserts keys. The set itself owns their
+/// memory on the host.
+using SetRef = decltype(std::declval<Set &>().ref(cuco::find, cuco::insert_and_find));
+
 constexpr unsigned block_size = 256;
 constexpr size_t max_blocks = 65535;
 
@@ -233,21 +246,26 @@ struct InitialStateAt
     __device__ unsigned long long operator()(size_t i) const { return initial[i % initial.size()]; }
 };
 
+/// The keys of the slots of the set, `capacity` of them.
+__device__ const Key * slotsOf(const SetRef & set)
+{
+    return set.storage_ref().data();
+}
+
 /// The index of a slot of the set, by the iterator that cuco gives for it, which is also that of its states.
 template <typename Iterator>
-__device__ size_t indexOf(Iterator slot, const Key * slots)
+__device__ size_t indexOf(Iterator slot, const SetRef & set)
 {
-    return &*slot - slots;
+    return &*slot - slotsOf(set);
 }
 
 /// The slot of a key: `capacity` for the key of the bits of an empty slot, or -1 where the table is full.
-template <typename Ref>
-__device__ long long slotOf(Ref set, const Key * slots, size_t capacity, unsigned long long limit, unsigned long long * size, Key key)
+__device__ long long slotOf(SetRef set, unsigned long long limit, unsigned long long * size, Key key)
 {
     if (key == empty_slot)
-        return static_cast<long long>(capacity);
+        return static_cast<long long>(set.capacity());
     if (const auto found = set.find(key); found != set.end())
-        return indexOf(found, slots);
+        return indexOf(found, set);
     /// The place is given back where there is none, or where another warp inserted the key meanwhile.
     cuda::atomic_ref<unsigned long long, cuda::thread_scope_device> keys_in_slots(*size);
     if (keys_in_slots.fetch_add(1, cuda::std::memory_order_relaxed) >= limit)
@@ -258,7 +276,7 @@ __device__ long long slotOf(Ref set, const Key * slots, size_t capacity, unsigne
     const auto [slot, inserted] = set.insert_and_find(key);
     if (!inserted)
         keys_in_slots.fetch_sub(1, cuda::std::memory_order_relaxed);
-    return indexOf(slot, slots);
+    return indexOf(slot, set);
 }
 
 /// The rows of the lanes of `same_key`, which find no place in the table, after those kept aside before.
@@ -293,12 +311,9 @@ __device__ void addToSlot(const cg::coalesced_group & same_key, const Batch & ba
 }
 
 /// Adds the rows, or those of `indices`. The rows whose key finds no place go to `kept_aside`.
-template <typename Ref>
 __global__ void addRowsKernel(
-    Ref set,
-    const Key * slots,
+    SetRef set,
     unsigned long long * states,
-    size_t capacity,
     unsigned long long limit,
     unsigned long long * size,
     Batch batch,
@@ -319,7 +334,7 @@ __global__ void addRowsKernel(
         const cg::coalesced_group same_key = cg::labeled_partition(cg::coalesced_threads(), key);
         long long slot = -1;
         if (same_key.thread_rank() == 0)
-            slot = slotOf(set, slots, capacity, limit, size, key);
+            slot = slotOf(set, limit, size, key);
         slot = same_key.shfl(slot, 0);
 
         if (slot < 0)
@@ -327,32 +342,25 @@ __global__ void addRowsKernel(
             keepAside(same_key, row, kept_aside, num_kept_aside);
             continue;
         }
-        if (static_cast<size_t>(slot) == capacity && same_key.thread_rank() == 0)
+        if (static_cast<size_t>(slot) == set.capacity() && same_key.thread_rank() == 0)
             cuda::atomic_ref<unsigned long long, cuda::thread_scope_device>(*empty_key_seen).store(1, cuda::std::memory_order_relaxed);
         addToSlot(same_key, batch, row, states + static_cast<size_t>(slot) * batch.states_per_slot);
     }
 }
 
 /// The slots of the old table, and the row of the empty key, into the new one.
-template <typename Ref>
 __global__ void rehashKernel(
-    Ref set,
-    const Key * slots,
-    size_t capacity,
-    unsigned long long * states,
-    const Key * old_slots,
-    size_t old_capacity,
-    const unsigned long long * old_states,
-    uint32_t states_per_slot)
+    SetRef set, unsigned long long * states, SetRef old_set, const unsigned long long * old_states, uint32_t states_per_slot)
 {
-    for (size_t i = cudf::detail::grid_1d::global_thread_id(); i <= old_capacity; i += cudf::detail::grid_1d::grid_stride())
+    const Key * old_slots = slotsOf(old_set);
+    for (size_t i = cudf::detail::grid_1d::global_thread_id(); i <= old_set.capacity(); i += cudf::detail::grid_1d::grid_stride())
     {
-        size_t slot = capacity;
-        if (i < old_capacity)
+        size_t slot = set.capacity();
+        if (i < old_set.capacity())
         {
             if (old_slots[i] == empty_slot)
                 continue;
-            slot = indexOf(set.insert_and_find(old_slots[i]).first, slots);
+            slot = indexOf(set.insert_and_find(old_slots[i]).first, set);
         }
         for (uint32_t s = 0; s < states_per_slot; ++s)
             states[slot * states_per_slot + s] = old_states[i * states_per_slot + s];
@@ -361,14 +369,15 @@ __global__ void rehashKernel(
 
 /// A row per occupied slot, and for the empty key where it has rows, in any order.
 __global__ void gatherKernel(
-    const Key * slots,
-    size_t capacity,
+    SetRef set,
     const unsigned long long * states,
     uint32_t states_per_slot,
     bool empty_key_seen,
     Output output,
     unsigned long long * num_gathered)
 {
+    const Key * slots = slotsOf(set);
+    const size_t capacity = set.capacity();
     for (size_t i = cudf::detail::grid_1d::global_thread_id(); i <= capacity; i += cudf::detail::grid_1d::grid_stride())
     {
         const Key key = i < capacity ? slots[i] : empty_slot;
@@ -497,10 +506,8 @@ struct CucoGroupBy::Impl
                 num_kept_aside.set_value_to_zero_async(batch_stream);
                 batch_stream.wait(grown);
                 addRowsKernel<<<blocksFor(rows), block_size, 0, batch_stream.get()>>>(
-                    table->set.ref(cuco::find, cuco::insert_and_find),
-                    table->set.data(),
+                    table->ref(),
                     table->states(),
-                    table->capacity,
                     table->limit,
                     size.data(),
                     batch,
@@ -561,15 +568,6 @@ struct CucoGroupBy::Impl
     }
 
 private:
-    using Set = cuco::static_set<
-        Key,
-        cuco::extent<size_t>,
-        cuda::thread_scope_device,
-        cuda::std::equal_to<Key>,
-        cuco::linear_probing<1, cuco::default_hash_function<Key>>,
-        rmm::mr::polymorphic_allocator<char>,
-        cuco::storage<1>>;
-
     struct Table
     {
         Table(size_t requested, const InitialStates & initial_states, cuda::stream_ref stream)
@@ -583,6 +581,7 @@ private:
         }
 
         unsigned long long * states() { return static_cast<unsigned long long *>(all_states.data()); }
+        SetRef ref() { return set.ref(cuco::find, cuco::insert_and_find); }
 
         Set set;
         const size_t capacity;
@@ -638,14 +637,7 @@ private:
         const auto needed = static_cast<size_t>(static_cast<double>(table->limit + more_keys) / max_load) + 1;
         auto bigger = std::make_unique<Table>(std::max(min_growth * table->capacity, needed), initial_states, stream);
         rehashKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
-            bigger->set.ref(cuco::insert_and_find),
-            bigger->set.data(),
-            bigger->capacity,
-            bigger->states(),
-            table->set.data(),
-            table->capacity,
-            table->states(),
-            statesPerSlot());
+            bigger->ref(), bigger->states(), table->ref(), table->states(), statesPerSlot());
         checkLaunch("Cannot launch the kernel that grows the hash table of a `GROUP BY`");
         table = std::move(bigger);
         ++generation;
@@ -689,7 +681,7 @@ private:
         rmm::device_scalar<unsigned long long> num_gathered(stream);
         num_gathered.set_value_to_zero_async(stream);
         gatherKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
-            table->set.data(), table->capacity, table->states(), statesPerSlot(), empty_key != 0, output, num_gathered.data());
+            table->ref(), table->states(), statesPerSlot(), empty_key != 0, output, num_gathered.data());
         checkLaunch("Cannot launch the kernel that gathers the groups of a `GROUP BY`");
 
         table.reset();
