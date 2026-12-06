@@ -5,6 +5,9 @@
 -- such a conjunct in `HAVING` instead of moving it to `WHERE`.
 
 SET enable_analyzer = 1;
+-- The queries below disable the query plan optimizations, and without the filter push-down a `HAVING` conjunct is moved
+-- to `WHERE` on the shards only without `max_rows_to_group_by` (the test configuration sets it).
+SET max_rows_to_group_by = 0;
 
 DROP TABLE IF EXISTS t_local_05458;
 DROP TABLE IF EXISTS t_dist_05458;

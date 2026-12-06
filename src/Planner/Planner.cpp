@@ -149,6 +149,8 @@ namespace Setting
     extern const SettingsBool serialize_query_plan;
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
     extern const SettingsUInt64 max_rows_to_group_by;
+    extern const SettingsBool query_plan_enable_optimizations;
+    extern const SettingsBool query_plan_filter_push_down;
     extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool rewrite_intersect_except_distinct_to_join;
@@ -1038,10 +1040,14 @@ void Planner::buildPlanForQueryNode()
     /// between servers (like `shardNum()` or a subquery reading a table) stay in `HAVING`.
     /// Without `GROUP BY` there are no aggregation keys, so there is nothing to prune, and an empty input still produces a row.
     /// With `max_rows_to_group_by`, the limit (and `group_by_overflow_mode`) applies to the keys of the aggregation here,
-    /// and filtering them before aggregation would change whether it is exceeded, so nothing is moved.
+    /// and filtering them before aggregation changes whether it is exceeded. A query without `Distributed` has the same
+    /// behavior when the filter push-down of the query plan moves `HAVING` below the aggregation, so the conjuncts are
+    /// moved with a limit only when that optimization is enabled, and the limit sees the same keys as in a local query.
+    const bool filter_push_down_enabled
+        = settings[Setting::query_plan_enable_optimizations] && settings[Setting::query_plan_filter_push_down];
     if (select_query_info.need_aggregate && query_node.hasGroupBy()
         && select_query_options.to_stage == QueryProcessingStage::WithMergeableState
-        && settings[Setting::max_rows_to_group_by] == 0)
+        && (settings[Setting::max_rows_to_group_by] == 0 || filter_push_down_enabled))
         moveNonAggregateHavingConjunctsToWhere(
             query_node, query_context, /*keep_server_dependent_conjuncts=*/ true, /*keep_index_hint_conjuncts=*/ true,
             /*keep_pre_aggregation_expressions=*/ true);
