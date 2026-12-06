@@ -41,6 +41,11 @@ namespace Setting
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
 }
 
+namespace QueryPlanSerializationSetting
+{
+    extern const QueryPlanSerializationSettingsBool join_runtime_bloom_filter_split_block;
+}
+
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
@@ -94,6 +99,7 @@ public:
         String filter_column_name_,
         const DataTypePtr & filter_column_type_,
         const RuntimeFilterGeometry & geometry_,
+        bool split_block_bloom_filter_,
         String filter_key_,
         String filter_name_,
         ContextPtr query_context_)
@@ -118,7 +124,8 @@ public:
         if (!filter_column_target_type->equals(*filter_column_original_type))
             cast_to_target_type = createInternalCast(
                 header->getByPosition(filter_column_position), filter_column_target_type, CastType::nonAccurate, {}, nullptr);
-        partial->boundExactSetByKeyBytes();
+        partial->boundExactSetByKeyBytes(
+            split_block_bloom_filter_ ? ApproximateSetRuntimeFilter::Layout::SplitBlock : ApproximateSetRuntimeFilter::Layout::Classic);
         /// Index analysis needs the key range, which a bloom filter cannot give back.
         if (query_context && query_context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis])
             partial->enableKeyRangeTracking();
@@ -276,10 +283,10 @@ BuildRuntimeFilterStep::BuildRuntimeFilterStep(
         geometry.exact_bytes_limit = geometry.bloom_filter_bytes;
 }
 
-void BuildRuntimeFilterStep::setTreeExchange(String exchange_id_, Strings source_buckets_, size_t fan_in_)
+void BuildRuntimeFilterStep::setTreeExchange(String exchange_id_, Strings source_buckets_, size_t fan_in_, bool split_block_bloom_filter_)
 {
     chassert(!tree_exchange);
-    tree_exchange = TreeExchange{std::move(exchange_id_), std::move(source_buckets_), fan_in_};
+    tree_exchange = TreeExchange{std::move(exchange_id_), std::move(source_buckets_), fan_in_, split_block_bloom_filter_};
 }
 
 void BuildRuntimeFilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
@@ -345,6 +352,7 @@ void BuildRuntimeFilterStep::transformPipelineForTransport(QueryPipelineBuilder 
                     filter_column_name,
                     filter_column_type,
                     build_options.geometry,
+                    tree_exchange->split_block_bloom_filter,
                     filter_key,
                     filter_name,
                     CurrentThread::get().tryGetQueryContext());
@@ -425,6 +433,8 @@ BuildRuntimeFilterStep::removeUnusedColumns(const VectorWithMemoryTracking<size_
 void BuildRuntimeFilterStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
     build_options.geometry.serializeSettings(settings, version);
+    if (sendsSplitBlockBloomFilter() && version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SPLIT_BLOCK_RUNTIME_FILTER_EXCHANGES)
+        settings[QueryPlanSerializationSetting::join_runtime_bloom_filter_split_block] = true;
 }
 
 void BuildRuntimeFilterStep::serialize(Serialization & ctx) const
@@ -530,7 +540,11 @@ QueryPlanStepPtr BuildRuntimeFilterStep::deserialize(Deserialization & ctx)
             .distinct_keys_hint = std::nullopt,
             .distinct_keys_hint_matches_filter_key = false});
     if (has_tree_exchange)
-        step->setTreeExchange(std::move(tree_exchange_id), std::move(tree_source_buckets), tree_fan_in);
+        step->setTreeExchange(
+            std::move(tree_exchange_id),
+            std::move(tree_source_buckets),
+            tree_fan_in,
+            ctx.settings[QueryPlanSerializationSetting::join_runtime_bloom_filter_split_block]);
     return step;
 }
 
