@@ -15,6 +15,11 @@
 (ACCESS_DENIED)
 OK
 OK
+--- grant only on columns of the alias table that cannot be inserted into
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
 --- with the grant
 OK
 OK
