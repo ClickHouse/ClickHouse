@@ -61,6 +61,7 @@ namespace MergeTreeSetting
 
 namespace FailPoints
 {
+    extern const char simple_replicated_merge_tree_postpone_applying_metadata[];
     extern const char simple_replicated_merge_tree_pause_before_mutations_snapshot[];
 }
 
@@ -1348,6 +1349,12 @@ bool StorageSimpleReplicatedMergeTree::syncMetadataWithKeeper(const zkutil::ZooK
     /// and it has to be known when the new metadata is applied, see `MutationsSnapshot`.
     /// So the mutations are loaded after the metadata is read: then they contain the mutation of that ALTER.
     syncMutationsWithKeeper(zookeeper);
+
+    /// While the fail point is enabled, the replicas apply the metadata only of their own `ALTER` queries.
+    bool postpone = false;
+    fiu_do_on(FailPoints::simple_replicated_merge_tree_postpone_applying_metadata, { postpone = true; });
+    if (postpone)
+        return false;
 
     if (!applyMetadataFromKeeper(zookeeper, metadata_str, columns_str, stat.version, /*alter_lock_is_held=*/ false))
         return false;
