@@ -35,6 +35,7 @@
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
+#include <Common/UTF8Helpers.h>
 #include <Common/isValidUTF8.h>
 #include <Common/quoteString.h>
 
@@ -336,7 +337,7 @@ std::pair<size_t, size_t> inferBloomSlicedBitsAndHashes(
 }
 
 template <typename Func>
-void forEachBloomPosition(UInt64 hash1, UInt64 hash2, size_t hash_count, const MergeTreeIndexBloomSlicedParams & params, Func && func)
+NO_SANITIZE_UNSIGNED_OVERFLOW void forEachBloomPosition(UInt64 hash1, UInt64 hash2, size_t hash_count, const MergeTreeIndexBloomSlicedParams & params, Func && func)
 {
     UInt64 acc = hash1;
     if (std::has_single_bit(params.bits))
@@ -586,7 +587,7 @@ std::pair<UInt64, UInt64> tombstoneBloomBitsAndHashes(UInt64 token_count)
 }
 
 template <typename Func>
-void forEachTombstoneBloomPosition(UInt64 hash1, UInt64 hash2, UInt64 hashes, UInt64 bits, Func && func)
+NO_SANITIZE_UNSIGNED_OVERFLOW void forEachTombstoneBloomPosition(UInt64 hash1, UInt64 hash2, UInt64 hashes, UInt64 bits, Func && func)
 {
     /// Same double-hashing scheme as `forEachBloomPosition`, but against the chunk-local
     /// tombstone bit count instead of the slice count.
@@ -673,7 +674,7 @@ SipHash BloomSlicedTokenPredicate::getHash() const
     return hash;
 }
 
-size_t BloomSlicedHashPairKeyHash::operator()(const BloomSlicedHashPairKey & key) const
+NO_SANITIZE_UNSIGNED_OVERFLOW size_t BloomSlicedHashPairKeyHash::operator()(const BloomSlicedHashPairKey & key) const
 {
     return std::hash<UInt64>{}(key.hash1) ^ (std::hash<UInt64>{}(key.hash2) + 0x9e3779b97f4a7c15ULL + (key.hash1 << 6) + (key.hash1 >> 2));
 }
@@ -2227,6 +2228,15 @@ MergeTreeIndexConditionBloomSliced::predicateFromFunctionNode(const RPNBuilderFu
     {
         if (const_value.getType() != Field::Types::String || !preprocessor->isASCIILowerOrUpper())
             return std::nullopt;
+
+        /// `ilike` folds case for the whole of UTF-8, while the preprocessor folds ASCII letters only.
+        /// A non-ASCII needle, or an ASCII letter that a non-ASCII code point folds to (like `k` from
+        /// the Kelvin sign), can match a value whose stored tokens differ from the probed ones.
+        const auto & needle_value = const_value.safeGet<String>();
+        if (!isAllASCII(reinterpret_cast<const UInt8 *>(needle_value.data()), needle_value.size())
+            || std::ranges::any_of(needle_value, UTF8::isASCIIReachableByCaseFolding))
+            return std::nullopt;
+
         tokens = stringLikeToTokens(const_value, /*preprocess=*/true);
     }
     else if (function_name == "startsWith")
@@ -2268,7 +2278,14 @@ MergeTreeIndexConditionBloomSliced::predicateFromFunctionNode(const RPNBuilderFu
         /// does not silently prune granules where the function would raise an exception instead.
         validateBloomSlicedRegexpPatterns(patterns, query_context->getSettingsRef());
 
-        auto regexp_tokens = regexpToTokens(patterns.front().safeGet<String>(), /*preprocess=*/!lossy_preprocessor);
+        /// `multiMatchAny` is executed by vectorscan, which compiles each pattern as a NUL-terminated
+        /// C-string, so it stops at the first NUL byte. The regexp analyzer is binary-safe, so analyze
+        /// only the part of the pattern that vectorscan sees, or it can require tokens the matcher does not.
+        String pattern = patterns.front().safeGet<String>();
+        if (const auto nul_pos = pattern.find('\0'); nul_pos != String::npos)
+            pattern.resize(nul_pos);
+
+        auto regexp_tokens = regexpToTokens(pattern, /*preprocess=*/!lossy_preprocessor);
         if (!regexp_tokens)
             return std::nullopt;
         tokens = std::move(*regexp_tokens);

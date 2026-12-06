@@ -8053,11 +8053,38 @@ void MergeTreeData::checkMutationIsPossible(const MutationCommands & commands, c
     /// letting the index build throw in the middle of the background mutation.
     if (materializes_text_index || materializes_bloom_sliced_index)
     {
+        /// Only the parts that the materialization rewrites matter: `MATERIALIZE INDEX ... IN PARTITION p`
+        /// must not be rejected because of a large part in another partition. `std::nullopt` means the
+        /// whole table is materialized by at least one command.
+        std::optional<NameSet> materialized_partition_ids = NameSet{};
+        const auto & secondary_indices = materialization_metadata_snapshot->getSecondaryIndices();
+        for (const auto & command : commands)
+        {
+            if (command.type != MutationCommand::MATERIALIZE_INDEX)
+                continue;
+
+            auto it = std::ranges::find_if(secondary_indices, [&](const IndexDescription & index) { return index.name == command.index_name; });
+            if (it == secondary_indices.end()
+                || (it->type != "text" && it->type != "vector_similarity" && it->type != BLOOM_SLICED_INDEX_NAME))
+                continue;
+
+            const auto alter = command.ast();
+            if (!command.has_partition || !alter || !alter->partition)
+            {
+                materialized_partition_ids.reset();
+                break;
+            }
+            materialized_partition_ids->insert(getPartitionIDFromQuery(ASTPtr(alter->partition), getContext()));
+        }
+
         auto data_parts = getDataPartsVectorForInternalUsage();
         const char * index_kind = materializes_text_index ? "text" : "bloom_sliced";
 
         for (const auto & part : data_parts)
         {
+            if (materialized_partition_ids && !materialized_partition_ids->contains(part->info.getPartitionId()))
+                continue;
+
             if (part->rows_count > std::numeric_limits<UInt32>::max())
             {
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
