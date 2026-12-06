@@ -20,6 +20,7 @@ cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
     "node",
     with_minio=True,
+    stay_alive=True,
     main_configs=["configs/named_collections.xml", "configs/bearer_token_hosts.xml"],
     user_configs=["configs/users.xml"],
     env_variables={
@@ -729,9 +730,9 @@ def bearer_catalog_events(server):
     return response.json()
 
 
-def create_bearer_catalog(extra="", allow=True, host="127.0.0.1"):
+def create_bearer_catalog(extra="", allow=True, host="127.0.0.1", attach=False):
     return node.query(
-        f"CREATE DATABASE bearer_rest_auth ENGINE = DataLakeCatalog('http://127.0.0.1:{BEARER_TOKEN_PORT}') "
+        f"{'ATTACH' if attach else 'CREATE'} DATABASE bearer_rest_auth ENGINE = DataLakeCatalog('http://127.0.0.1:{BEARER_TOKEN_PORT}') "
         "SETTINGS catalog_type = 'rest', warehouse = 'test', "
         f"bearer_token_endpoint = 'http://{host}:{BEARER_TOKEN_PORT}/token?audience=https%3A%2F%2Fcatalog.example', "
         f"bearer_token_header = 'X-Token-Request: test'{extra}",
@@ -772,6 +773,35 @@ def test_rest_catalog_jwt_endpoint(
     definition = node.query("SHOW CREATE DATABASE bearer_rest_auth")
     assert "catalog.example" not in definition
     assert "X-Token-Request" not in definition
+
+
+def test_rest_catalog_jwt_server_restart(bearer_catalog_server, bearer_catalog):
+    bearer_catalog(jwt_json_field="data.token")
+    create_bearer_catalog(
+        ", bearer_token_response_format = 'json', bearer_token_response_field = 'data.token'"
+    )
+    assert node.query("SHOW TABLES FROM bearer_rest_auth") == ""
+    assert sum(
+        event["path"] == "/token"
+        for event in bearer_catalog_events(bearer_catalog_server)
+    ) == 1
+
+    node.restart_clickhouse()
+
+    assert node.query(
+        "SELECT toUInt8(getSetting('s3_allow_server_credentials_in_user_queries'))"
+    ).strip() == "0"
+    assert node.query("SHOW TABLES FROM bearer_rest_auth") == ""
+    assert node.query("SHOW TABLES FROM bearer_rest_auth") == ""
+    events = bearer_catalog_events(bearer_catalog_server)
+    assert sum(event["path"] == "/token" for event in events) == 2
+    assert len(
+        {
+            event["authorization"]
+            for event in events
+            if event["path"] == "/v1/config"
+        }
+    ) == 2
 
 
 @pytest.mark.parametrize("status", [401, 403])
@@ -881,6 +911,11 @@ def test_rest_catalog_jwt_endpoint_restrictions(bearer_catalog_server, bearer_ca
     bearer_catalog()
     with pytest.raises(QueryRuntimeException, match="ACCESS_DENIED"):
         create_bearer_catalog(allow=False)
+    with pytest.raises(QueryRuntimeException, match="ACCESS_DENIED"):
+        create_bearer_catalog(allow=False, attach=True)
+    assert node.query(
+        "SELECT count() FROM system.databases WHERE name = 'bearer_rest_auth'"
+    ).strip() == "0"
     with pytest.raises(QueryRuntimeException, match="iceberg_bearer_token_host"):
         create_bearer_catalog(host="localhost")
     with pytest.raises(QueryRuntimeException, match="cannot be combined"):

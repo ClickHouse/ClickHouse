@@ -2595,11 +2595,6 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                 break;
         }
 
-        /// The catalog client is cached for every later query, so capture the restriction now from the CREATE
-        /// query rather than relying on the live per-session setting.
-        const bool allow_server_credentials_in_user_queries
-            = args.context->getSettingsRef()[Setting::s3_allow_server_credentials_in_user_queries];
-
         /// A database is replayed from its stored `ATTACH DATABASE` statement with plain `ATTACH` on startup
         /// (unlike tables, which use `FORCE_ATTACH`), so `isLoadingFromExistingMetadata` is too narrow. Treat the
         /// loader's attach (server startup) as a metadata load so a now-restricted catalog is left unavailable
@@ -2608,6 +2603,17 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         /// A replay of a stored definition as `CREATE` (see `is_recovery_from_stored_metadata` above) counts as well.
         const bool is_loading_from_existing_metadata
             = (args.is_metadata_replay && expectsExistingState(args.mode)) || is_recovery_from_stored_metadata;
+
+        /// A stored JWT endpoint definition was authorized before it was persisted. Preserve that authorization
+        /// on trusted metadata replay; a user `ATTACH` or `RESTORE` must still supply its own opt-in.
+        const bool allow_server_credentials_in_user_queries = args.context->getSettingsRef()[Setting::s3_allow_server_credentials_in_user_queries]
+            || (has_bearer_endpoint && is_loading_from_existing_metadata);
+        /// Check before persisting even a lazy `ATTACH`, so an unauthorized definition cannot become trusted
+        /// merely by restarting the server. Endpoint host and header restrictions are still checked on every fetch.
+        if (has_bearer_endpoint && args.context->shouldRestrictUserQueryS3Credentials(allow_server_credentials_in_user_queries))
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "JWT endpoint authentication from user queries requires `s3_allow_server_credentials_in_user_queries`");
 
         return std::make_shared<DatabaseDataLake>(
             args.database_name,
@@ -2807,7 +2813,7 @@ For a REST catalog accepting JWT bearer tokens, set `bearer_token_endpoint` to a
 
 The extracted token must be a JWT with an integer `exp` claim in the future. ClickHouse caches the token for 90% of its remaining lifetime and refreshes it once if the catalog returns HTTP 401 or 403. The catalog validates the token's signature, issuer, and audience.
 
-Bearer token endpoint authentication requires `s3_allow_server_credentials_in_user_queries` when the database is created, and the endpoint hostname must be listed under `iceberg_bearer_token_host` in the server configuration. The existing remote host and HTTP header restrictions also apply. Redirects are rejected. These settings cannot be combined with other catalog authentication settings and apply only to catalog requests. The database settings are fixed at creation; after a restart, the server credential restriction applies again.
+Bearer token endpoint authentication requires `s3_allow_server_credentials_in_user_queries` when a user creates, attaches, or restores the database. An authorized database remains usable after a server restart without repeating the session opt-in. The endpoint hostname must be listed under `iceberg_bearer_token_host` in the server configuration. The endpoint allow-list, remote host restrictions, and HTTP header restrictions are checked on every token fetch, including after restart. Redirects are rejected. These settings cannot be combined with other catalog authentication settings and apply only to catalog requests. The database settings are fixed at creation.
 
 For Google ID tokens, configure the metadata identity endpoint with the audience expected by the catalog:
 

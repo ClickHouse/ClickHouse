@@ -125,7 +125,8 @@ def test_core_dump_has_no_secrets(started_cluster):
         "ATTACH DATABASE lazy_bearer_catalog ENGINE = DataLakeCatalog('http://localhost:1/') "
         "SETTINGS catalog_type = 'rest', warehouse = 'warehouse', "
         f"bearer_token_endpoint = 'http://localhost:1/token?credential={LAZY_BEARER_ENDPOINT_SECRET}', "
-        f"bearer_token_header = 'X-Vault-Token: {LAZY_BEARER_HEADER_SECRET}'"
+        f"bearer_token_header = 'X-Vault-Token: {LAZY_BEARER_HEADER_SECRET}'",
+        settings={"s3_allow_server_credentials_in_user_queries": 1},
     )
     node.query(
         "CREATE DATABASE bearer_catalog ENGINE = DataLakeCatalog('http://127.0.0.1:8085') "
