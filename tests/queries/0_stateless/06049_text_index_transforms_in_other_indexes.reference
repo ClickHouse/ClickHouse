@@ -1,0 +1,22 @@
+set hasToken	1
+set hasAnyTokens	1
+set hasAllTokens	1
+set hasPhrase	1
+set or	2
+set preprocessor	1
+set nullable	1
+set ngrams tokenizer	1
+tokenbf_v1	1
+ngrambf_v1	1
+sparse_grams	1
+primary key	1
+primary key = 1	2
+minmax	2
+minmax = 1	2
+bloom_filter	2
+bloom_filter = 1	2
+json path	2
+no transforms	1
+no transforms tokenized	1
+other column	1
+other condition	1
