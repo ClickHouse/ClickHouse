@@ -11636,9 +11636,9 @@ implementation.
 )", EXPERIMENTAL, \
         {"26.8", "auto", "auto", "New setting: selects the UNIQUE KEY probe implementation (currently only the simple baseline exists)"}) \
     DECLARE(UInt64, unique_key_sst_reader_cache_max_probe_rows, 128, R"(
-The largest `UNIQUE KEY` deduplication probe, in rows, that uses the cache of opened SST readers (server setting `unique_key_sst_reader_cache_size_bytes`). For an `INSERT`, a probe is one inserted block after the split by partition. `0` means the cache is never used.
+The largest `UNIQUE KEY` deduplication probe, in rows, that uses the cache of opened SST readers (server setting `unique_key_sst_reader_cache_size_bytes`). Applies only when the server has no `UNIQUE KEY` index block cache (server setting `unique_key_index_cache_size_bytes` is `0`); with it, every probe uses the cache. For an `INSERT`, a probe is one inserted block after the split by partition. `0` sends every probe to a reader of its own when the server has no block cache.
 
-A larger probe opens its own reader for each part: a cached reader opens a read buffer for every batch of keys it reads, which costs a large probe more than the cache saves.
+A larger probe opens its own reader for each part: without the block cache, a cached reader opens a read buffer for every batch of keys it reads, which costs a large probe more than the cache saves.
 )", EXPERIMENTAL, \
         {"26.12", 128, 128, "New setting: the largest UNIQUE KEY deduplication probe, in rows, that uses the cache of opened SST readers"}) \
     DECLARE_WITH_ALIAS(Bool, enable_unique_key, false, R"(
@@ -12138,6 +12138,10 @@ With `make_distributed_plan`, send join runtime filters built in one stage to th
 When `send_logs_level` forwards stateless-worker task logs to the coordinator, each worker task buffers at most this many log lines between status polls. Lines beyond the bound are dropped and their count is reported to the client. `0` means unbounded (never drops, but a stalled status poll can grow the buffer without limit).
 )", EXPERIMENTAL, \
         {"26.10", 100000, 100000, "New setting bounding how many log lines a stateless-worker task buffers for forwarding to the coordinator between status polls; excess lines are dropped and counted. New feature, so the previous value equals the default."}) \
+    DECLARE(Bool, enable_mssql, false, R"(
+Enable the `MSSQL` table engine and the `mssql` table function for integration with Microsoft SQL Server.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting."}) \
     DECLARE_WITH_ALIAS(Bool, enable_ytsaurus_table_engine, false, R"(
 Enable the `YTsaurus` table engine for integration with YTsaurus.
 )", EXPERIMENTAL, allow_experimental_ytsaurus_table_engine, \
