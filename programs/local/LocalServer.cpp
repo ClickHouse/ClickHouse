@@ -401,9 +401,9 @@ void LocalServer::initialize(Poco::Util::Application & self)
     if (home_path_cstr)
         home_path = home_path_cstr;
 
-    const bool has_explicit_config = getClientConfiguration().has("config-file");
+    /// Load config files if exists
     std::string config_path;
-    if (has_explicit_config)
+    if (getClientConfiguration().has("config-file"))
         config_path = getClientConfiguration().getString("config-file");
     /// A configuration file can be written in XML or in YAML, so `config.xml`, `config.yaml` and
     /// `config.yml` in the current directory are all picked up.
@@ -412,9 +412,14 @@ void LocalServer::initialize(Poco::Util::Application & self)
     else
         config_path = getLocalConfigPath(home_path).value_or("");
 
-    /// During automatic discovery, use the embedded config as a base for merging
-    /// `./config.d` and `./conf.d` when no main config file exists.
-    if (!has_explicit_config && !fs::exists(config_path))
+    /// The names of the merge directories are derived from the name of the main config file, see
+    /// `ConfigProcessor::getConfigMergeFiles`, so without a config file there is nothing to derive
+    /// them from and a `config.d` in the current directory would be silently ignored. Process a
+    /// config embedded in the binary when discovery finds no file, taking the current directory as
+    /// the base config path: then `./config.d` and `./conf.d` are merged into it, and running
+    /// `clickhouse-local` in a directory with a `config.d` does not additionally require creating
+    /// an otherwise empty `config.xml` next to it.
+    if (!getClientConfiguration().has("config-file") && !fs::exists(config_path))
     {
         config_path = "config.xml";
         ConfigProcessor::registerEmbeddedConfig(config_path, "<clickhouse/>");

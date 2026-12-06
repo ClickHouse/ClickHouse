@@ -11,15 +11,8 @@ trap 'rm -rf "$work_dir"' EXIT
 
 (
     cd "$work_dir"
-    cat > config.xml <<'XML'
-<clickhouse>
-    <macros>
-        <config_source>discovered</config_source>
-    </macros>
-</clickhouse>
-XML
-
-    $CLICKHOUSE_LOCAL --path ./data --query "SELECT getMacro('config_source')"
+    printf '%s\n' '<clickhouse><format>CSV</format></clickhouse>' > config.xml
+    $CLICKHOUSE_LOCAL --path ./data --query 'SELECT 1, 2'
 
     if $CLICKHOUSE_LOCAL --path ./data --config-file missing.xml --query 'SELECT 1' >query.out 2>query.err; then
         echo 'Expected the missing explicit config to stop startup' >&2
