@@ -67,7 +67,10 @@ SELECT payload FROM t_stream_limits_columns STREAM BOUNDED
 SETTINGS max_bytes_to_read = 10000, read_overflow_mode = 'throw'
 FORMAT Null; -- { serverError TOO_MANY_BYTES }
 
--- A subcolumn is counted as its whole column.
+-- A subcolumn is counted by its own size.
+SELECT 'read subcolumn', sum(t.b) FROM t_stream_limits_columns STREAM BOUNDED
+SETTINGS max_bytes_to_read = 10000, read_overflow_mode = 'throw', allow_calculating_subcolumns_sizes_for_merge_tree_reading = 1;
+
 SELECT t.a FROM t_stream_limits_columns STREAM BOUNDED
 SETTINGS max_bytes_to_read = 10000, read_overflow_mode = 'throw'
 FORMAT Null; -- { serverError TOO_MANY_BYTES }

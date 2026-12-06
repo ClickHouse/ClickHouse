@@ -1,7 +1,11 @@
 #include <Storages/MergeTree/Streaming/ReadManager.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
+#include <Interpreters/Context.h>
+
 #include <Processors/IProcessor.h>
+
+#include <Core/Settings.h>
 
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -11,6 +15,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
+}
 
 namespace
 {
@@ -29,19 +38,23 @@ bool isReadyPart(const IMergeTreeDataPart & part, Int64 cursor_block_number, Int
     return part.info.max_block >= cursor_block_number && part.info.min_block <= end_block_number;
 }
 
-UInt64 getUncompressedBytes(const IMergeTreeDataPart & part, const Names & columns)
+UInt64 getUncompressedBytes(const IMergeTreeDataPart & part, const Names & columns, const Settings & settings)
 {
     if (part.getType() == MergeTreeDataPartType::Compact)
         return part.getBytesUncompressedOnDisk();
 
-    NameSet stored_columns;
-    for (const auto & name : columns)
-        if (const auto column = part.tryGetColumn(name))
-            stored_columns.insert(column->getNameInStorage());
-
     UInt64 bytes = 0;
-    for (const auto & name : stored_columns)
-        bytes += part.getColumnSize(name).data_uncompressed;
+    for (const auto & name : columns)
+    {
+        const auto column = part.tryGetColumn(name);
+        if (!column)
+            continue;
+
+        if (column->isSubcolumn() && settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading])
+            bytes += part.getSubcolumnSize(name).data_uncompressed;
+        else
+            bytes += part.getColumnSize(column->getNameInStorage()).data_uncompressed;
+    }
 
     return bytes;
 }
@@ -70,7 +83,7 @@ VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
             .partition_id = partition_id,
             .part = part,
             .rows = part->rows_count,
-            .bytes = getUncompressedBytes(*part, context.columns_to_read),
+            .bytes = getUncompressedBytes(*part, context.columns_to_read, context.context->getSettingsRef()),
             .time = std::max(previous_time, part->modification_time),
         });
     }
