@@ -99,6 +99,51 @@ def test_string_aggregation_compatibility(started_cluster):
         assert run_query(table, old_node) == 10000
 
 
+def test_string_aggregation_compatibility_with_spill(started_cluster):
+    # The fence of the test above zeroes the two-level thresholds, but a spill to disk by the memory
+    # reservation of a workload converts the table to two-level regardless of them, and the external
+    # merge sends numbered buckets. A current shard answering an older initiator drops these numbers,
+    # and a current initiator drops them from the blocks of an older shard: both sides split such
+    # blocks into buckets themselves. Without that, the same key comes back twice.
+    def prepare(node, other_node_name):
+        node.query(
+            "DROP TABLE IF EXISTS repro_spill SYNC; CREATE TABLE repro_spill (id UInt64, s1 String, s2 String) ENGINE = MergeTree ORDER BY tuple()"
+        )
+        node.query(
+            "INSERT INTO repro_spill SELECT number, repeat('x', 64), repeat('y', 64) FROM numbers(100000)"
+        )
+        node.query(
+            f"CREATE TABLE IF NOT EXISTS dist_repro_spill (id UInt64, s1 String, s2 String) AS remote('{other_node_name}', 'default.repro_spill', 'default', '')"
+        )
+        node.query(
+            "CREATE TABLE IF NOT EXISTS global_repro_spill (id UInt64, s1 String, s2 String) ENGINE = Merge('default', '.*repro_spill')"
+        )
+        node.query("CREATE RESOURCE IF NOT EXISTS memory_spill (MEMORY RESERVATION)")
+        node.query(
+            "CREATE WORKLOAD IF NOT EXISTS spill_workload SETTINGS max_memory = '2Gi', max_memory_before_spill = '1Mi'"
+        )
+
+    prepare(node1, other_node_name=node2611.name)
+    prepare(node2611, other_node_name=node1.name)
+
+    for initiator in (node1, node2611):
+        for memory_efficient in (0, 1):
+            result = initiator.query(
+                "SELECT count(), sum(c) FROM (SELECT id, s1, s2, count() AS c FROM global_repro_spill GROUP BY id, s1, s2)",
+                settings={
+                    "workload": "spill_workload",
+                    "group_by_two_level_threshold": 1,
+                    "group_by_two_level_threshold_bytes": 1,
+                    "max_bytes_before_external_group_by": 0,
+                    "max_bytes_ratio_before_external_group_by": 0,
+                    "min_bytes_to_spill": 1048576,
+                    "max_threads": 2,
+                    "distributed_aggregation_memory_efficient": memory_efficient,
+                },
+            )
+            assert result == "100000\t200000\n", (initiator.name, memory_efficient)
+
+
 def test_single_string_key_aggregation_compatibility(started_cluster):
     # Unlike the test above, which groups by `(id, s1, s2)` and therefore goes through the
     # multi-key serialized aggregation path, this test groups by a single plain `String`

@@ -17,6 +17,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Processors/ISimpleTransform.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
@@ -615,7 +616,65 @@ void AggregatingStep::buildRadixUniqExact(
         result_header, state, aggregator_params.empty_result_for_aggregation_by_empty_set));
 }
 
+namespace
+{
+
+/// Turns the blocks of a two-level aggregation into single-level ones: they keep their groups, but lose the number of
+/// the bucket. See `AggregatingStep::transformPipeline`.
+class ForgetAggregationBucketsTransform final : public ISimpleTransform
+{
+public:
+    explicit ForgetAggregationBucketsTransform(SharedHeader header)
+        : ISimpleTransform(header, header, false)
+    {
+    }
+
+    String getName() const override { return "ForgetAggregationBucketsTransform"; }
+
+protected:
+    void transform(Chunk & chunk) override
+    {
+        auto info = chunk.getChunkInfos().extract<AggregatedChunkInfo>();
+        if (!info)
+            return;
+
+        /// The info may be shared with another chunk, so it is not modified in place.
+        auto single_level_info = std::make_shared<AggregatedChunkInfo>();
+        single_level_info->is_overflows = info->is_overflows;
+        single_level_info->chunk_num = info->chunk_num;
+        chunk.getChunkInfos().add(std::move(single_level_info));
+    }
+};
+
+}
+
 void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
+{
+    /// Both thresholds at `0` disable two-level aggregation, and this is also how the servers of a cluster fence
+    /// the two-level buckets off when they could number them differently: an initiator or a shard of an older
+    /// revision (`DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD`), a serialized plan from an
+    /// older initiator (see `deserialize`), or a setting of the aggregation method changed by the constraints of a
+    /// shard. But a spill to disk converts the table to two-level regardless of the thresholds (see
+    /// `Aggregator::spill`), and the external merge then emits numbered buckets. The server that merges them would
+    /// combine them with its own buckets of the same numbers, and return a group once per numbering. So the numbers
+    /// are dropped from the result of a partial aggregation, and the server that merges it splits the blocks into
+    /// buckets itself.
+    const bool forget_buckets = !final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0;
+
+    transformPipelineImpl(pipeline, settings);
+
+    if (forget_buckets)
+    {
+        QueryPipelineProcessorsCollector collector(pipeline, this);
+        pipeline.addSimpleTransform([](const SharedHeader & header) { return std::make_shared<ForgetAggregationBucketsTransform>(header); });
+        auto added_processors = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
+        /// The last of the lists that `describePipeline` prints.
+        auto & processors = !aggregating.empty() ? aggregating : (!aggregating_sorted.empty() ? aggregating_sorted : aggregating_in_order);
+        processors.insert(processors.end(), added_processors.begin(), added_processors.end());
+    }
+}
+
+void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     size_t new_merge_threads = merge_threads;
     size_t new_temporary_data_merge_threads = temporary_data_merge_threads;

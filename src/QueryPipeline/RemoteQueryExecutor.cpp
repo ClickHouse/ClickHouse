@@ -1061,6 +1061,17 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
 
             if (!packet.block.empty() && (packet.block.rows() > 0))
             {
+                /// A server of an older revision numbers the two-level buckets by another hash of the key (see
+                /// `DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD`). Two-level aggregation is
+                /// disabled for it, but it still sends numbered buckets when its aggregation spills to disk. Such
+                /// a block is taken as a single-level one, and this server splits it into buckets itself.
+                if (packet.block.info.bucket_num >= 0
+                    && connections->getServerRevisionOfLastPacket() < DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD)
+                {
+                    packet.block.info.bucket_num = -1;
+                    packet.block.info.out_of_order_buckets.clear();
+                }
+
                 got_data_from_replica = true;
                 return ReadResult(adaptBlock(std::move(packet.block)));
             }

@@ -251,6 +251,8 @@ public:
 private:
     void updateOutputHeader() override;
 
+    void transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings);
+
     /// Replaces the aggregation by the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`), if `canUseRadixUniqExact`.
     void buildRadixUniqExact(
         QueryPipelineBuilder & pipeline,
