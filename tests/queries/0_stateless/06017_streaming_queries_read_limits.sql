@@ -75,6 +75,13 @@ SELECT t.a FROM t_stream_limits_columns STREAM BOUNDED
 SETTINGS max_bytes_to_read = 10000, read_overflow_mode = 'throw'
 FORMAT Null; -- { serverError TOO_MANY_BYTES }
 
+-- A column that a part does not store is counted by the columns its default is computed from.
+ALTER TABLE t_stream_limits_columns ADD COLUMN c String DEFAULT payload;
+
+SELECT c FROM t_stream_limits_columns STREAM BOUNDED
+SETTINGS max_bytes_to_read = 10000, read_overflow_mode = 'throw'
+FORMAT Null; -- { serverError TOO_MANY_BYTES }
+
 -- A query reports as read the rows it read and the bytes of the columns it read, not the whole part.
 SYSTEM FLUSH LOGS query_log;
 SELECT 'read stats', read_rows, read_bytes < 10000 FROM system.query_log
