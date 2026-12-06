@@ -16,6 +16,7 @@ set(AI_SDK_CORE_SOURCES
     "${AI_SDK_SOURCE_DIR}/src/types/message.cpp"
     "${AI_SDK_SOURCE_DIR}/src/http/http_request_handler.cpp"
     "${AI_SDK_SOURCE_DIR}/src/providers/base_provider_client.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/http_sse_stream.cpp"
     "${AI_SDK_SOURCE_DIR}/src/tools/tool_executor.cpp"
     "${AI_SDK_SOURCE_DIR}/src/tools/multi_step_coordinator.cpp"
 )
@@ -27,6 +28,11 @@ set(AI_SDK_OPENAI_SOURCES
     "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_response_parser.cpp"
     "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_stream.cpp"
     "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_factory.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_model_traits.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_responses_client.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_responses_request_builder.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_responses_response_parser.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_responses_stream.cpp"
 )
 
 # Anthropic provider sources
@@ -36,6 +42,15 @@ set(AI_SDK_ANTHROPIC_SOURCES
     "${AI_SDK_SOURCE_DIR}/src/providers/anthropic/anthropic_response_parser.cpp"
     "${AI_SDK_SOURCE_DIR}/src/providers/anthropic/anthropic_stream.cpp"
     "${AI_SDK_SOURCE_DIR}/src/providers/anthropic/anthropic_factory.cpp"
+)
+
+# Google (Gemini API) provider sources
+set(AI_SDK_GOOGLE_SOURCES
+    "${AI_SDK_SOURCE_DIR}/src/providers/google/google_client.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/google/google_request_builder.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/google/google_response_parser.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/google/google_stream.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/google/google_factory.cpp"
 )
 
 # `nlohmann::json` comes from `contrib/nlohmann-json`, not from the `third_party/nlohmann_json_patched`
@@ -151,6 +166,34 @@ target_compile_definitions(_ai-sdk-cpp-anthropic
         CPPHTTPLIB_THREAD_POOL_COUNT=8
 )
 
+# Create Google provider library
+add_library(_ai-sdk-cpp-google ${AI_SDK_GOOGLE_SOURCES})
+
+target_include_directories(_ai-sdk-cpp-google SYSTEM
+    PUBLIC
+        "${AI_SDK_SOURCE_DIR}/include"
+    PRIVATE
+        "${AI_SDK_SOURCE_DIR}/src"
+)
+
+target_link_libraries(_ai-sdk-cpp-google
+    PUBLIC
+        _ai-sdk-cpp-core
+        ch_contrib::nlohmann_json
+    PRIVATE
+        httplib::httplib
+        concurrentqueue
+)
+
+target_compile_definitions(_ai-sdk-cpp-google
+    PUBLIC
+        AI_SDK_HAS_GOOGLE=1
+    PRIVATE
+        CPPHTTPLIB_OPENSSL_SUPPORT=1
+        CPPHTTPLIB_BROTLI_SUPPORT=1
+        CPPHTTPLIB_THREAD_POOL_COUNT=8
+)
+
 # Create main interface library
 add_library(_ai-sdk-cpp INTERFACE)
 
@@ -163,12 +206,14 @@ target_link_libraries(_ai-sdk-cpp
         _ai-sdk-cpp-core
         _ai-sdk-cpp-openai
         _ai-sdk-cpp-anthropic
+        _ai-sdk-cpp-google
 )
 
 target_compile_definitions(_ai-sdk-cpp
     INTERFACE
         AI_SDK_HAS_OPENAI=1
         AI_SDK_HAS_ANTHROPIC=1
+        AI_SDK_HAS_GOOGLE=1
 )
 
 # Create main alias for ClickHouse usage
@@ -178,7 +223,7 @@ add_library(ch_contrib::ai-sdk-cpp ALIAS _ai-sdk-cpp)
 add_library(ai::sdk ALIAS _ai-sdk-cpp)
 
 # Apply C++20 standard
-set_target_properties(_ai-sdk-cpp-core _ai-sdk-cpp-openai _ai-sdk-cpp-anthropic
+set_target_properties(_ai-sdk-cpp-core _ai-sdk-cpp-openai _ai-sdk-cpp-anthropic _ai-sdk-cpp-google
     PROPERTIES
         CXX_STANDARD 20
         CXX_STANDARD_REQUIRED ON
@@ -189,5 +234,6 @@ set_target_properties(_ai-sdk-cpp-core _ai-sdk-cpp-openai _ai-sdk-cpp-anthropic
 target_compile_options(_ai-sdk-cpp-core PRIVATE -w)
 target_compile_options(_ai-sdk-cpp-openai PRIVATE -w)
 target_compile_options(_ai-sdk-cpp-anthropic PRIVATE -w)
+target_compile_options(_ai-sdk-cpp-google PRIVATE -w)
 
-message(STATUS "Using ai-sdk-cpp with OpenAI and Anthropic support")
+message(STATUS "Using ai-sdk-cpp with OpenAI, Anthropic and Google support")

@@ -420,7 +420,7 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
             try
             {
                 ReadBufferFromString plan_buffer(query_plan);
-                plan_serialization->deserializeWholeText(query_plan_column, plan_buffer, FormatSettings{});
+                plan_serialization->deserializeWholeText(query_plan_column, plan_buffer, getDefaultFormatSettings());
             }
             catch (...)
             {
