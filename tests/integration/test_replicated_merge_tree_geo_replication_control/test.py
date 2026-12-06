@@ -1035,9 +1035,11 @@ def test_fetch_partition_does_not_lose_parts_after_switching_to_lagging_source(s
         us3.query("SYSTEM SYNC REPLICA lagging_fallback_src")
 
         # The out-of-region replica lags behind: it never gets the second part.
+        # `PULL` only waits until the entry is in its queue: `LIGHTWEIGHT` would wait for the `GET_PART`,
+        # which never completes while fetches are stopped.
         us3.query("SYSTEM STOP FETCHES lagging_fallback_src")
         apac2.query("INSERT INTO lagging_fallback_src SELECT 1, 'second'")
-        us3.query("SYSTEM SYNC REPLICA lagging_fallback_src LIGHTWEIGHT")
+        us3.query("SYSTEM SYNC REPLICA lagging_fallback_src PULL")
 
         # The same-region replica has the whole partition, but cannot send it.
         apac2.query("SYSTEM STOP REPLICATED SENDS lagging_fallback_src")
