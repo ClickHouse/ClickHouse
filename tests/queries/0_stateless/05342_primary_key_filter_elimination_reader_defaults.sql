@@ -8,7 +8,7 @@ SET serialize_query_plan = 0,
     compile_expressions = 0,
     use_query_condition_cache = 0,
     merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0,
-    max_threads = 1,
+    max_threads = 2,
     max_block_size = 128,
     query_plan_optimize_primary_key_filter_elimination = 1;
 

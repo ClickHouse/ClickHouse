@@ -476,8 +476,12 @@ bool optimizePrimaryKeyFilterElimination(
     size_t exact_num_streams = num_streams;
     if (!boundary_parts.empty())
     {
+        /// Each read needs at least one stream, so a single-stream budget cannot be split
+        /// without doubling the partial aggregations. Keep the original read.
+        if (num_streams < 2)
+            return false;
         exact_num_streams = (num_streams * exact_analysis->selected_marks + selected_marks / 2) / selected_marks;
-        exact_num_streams = std::clamp<size_t>(exact_num_streams, 1, std::max<size_t>(1, num_streams - 1));
+        exact_num_streams = std::clamp<size_t>(exact_num_streams, 1, num_streams - 1);
     }
 
     query_info.filter_actions_dag = nullptr;
@@ -498,7 +502,7 @@ bool optimizePrimaryKeyFilterElimination(
     else
     {
         reading->setAnalyzedResult(withRanges(*ordinary_analysis, std::move(boundary_parts), reading->getAllColumnNames()));
-        reading->limitNumOutputStreams(num_streams - std::min(num_streams - 1, exact_num_streams));
+        reading->limitNumOutputStreams(num_streams - exact_num_streams);
         auto & union_node = nodes.emplace_back(QueryPlan::Node{
             .step = std::make_unique<UnionStep>(SharedHeaders{original_root->step->getOutputHeader(), exact_root.step->getOutputHeader()}),
             .children = {original_root, &exact_root}});
