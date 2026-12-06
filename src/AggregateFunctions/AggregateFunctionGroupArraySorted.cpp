@@ -21,6 +21,7 @@
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
@@ -362,8 +363,8 @@ private:
     SerializationPtr serialization;
 };
 
-/// The values of a type that contains a `Variant`, a `Dynamic` or a `JSON` are kept in a column of that type and are
-/// compared as in `ORDER BY`. A `Field` would lose the types of the values: e.g. a `UUID2` value of a `Dynamic` is
+/// The values of a type that contains a `Variant`, a `Dynamic` or a `JSON` and can have a `UUID2` value are kept in a
+/// column of that type and are compared as in `ORDER BY`. A `Field` would lose the types of the values: e.g. a `UUID2` value of a `Dynamic` is
 /// extracted in the layout of `UUID`, and the comparison of the fields would follow the order of `UUID`.
 struct GroupArraySortedColumnData
 {
@@ -623,7 +624,14 @@ AggregateFunctionPtr createAggregateFunctionGroupArray(
     else
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} does not support this number of arguments", name);
 
-    if (!canUseFieldForValueData(argument_types[0]))
+    /// Only the types that can have a `UUID2` value need the slower column-backed state: a `Field` of a `Variant`
+    /// without `UUID2` compares as before, but a `Dynamic` or a `JSON` can hold a `UUID2` value of any row.
+    const auto can_have_uuid2_value = [](const IDataType & type)
+    {
+        WhichDataType which(type);
+        return which.isUUID2() || which.isDynamic() || which.isObject();
+    };
+    if (!canUseFieldForValueData(argument_types[0]) && anyInTypeTree(*argument_types[0], can_have_uuid2_value))
         return std::make_shared<GroupArraySortedColumn>(argument_types[0], parameters, max_elems);
 
     /// The values of a type without a specialization are kept in a `Field`.
