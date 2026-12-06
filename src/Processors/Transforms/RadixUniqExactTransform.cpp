@@ -313,11 +313,9 @@ constexpr size_t MAX_BUCKET_BITS = 12;
 constexpr size_t MIN_BLOCK_SIZE = 16;
 constexpr size_t MAX_BLOCK_CLASS = 6;
 
-/// The routed keys of up to 8 bytes can be written to the buffers by whole cache lines (see `writeLines`).
 constexpr size_t KEYS_LINE_BYTES = 64;
 
-/// Writing by lines pays only for many routed keys (fewer stay in the caches until the build reads them) and for enough streams
-/// per logical CPU (fewer leave memory bandwidth to spare, so reading the buffer lines costs less than collecting the keys).
+/// Writing the routed keys by whole cache lines pays only for many routed keys and enough streams per logical CPU.
 constexpr size_t MIN_NON_TEMPORAL_ROUTED_BYTES = 64ULL * 1024 * 1024;
 constexpr size_t MIN_NON_TEMPORAL_STREAM_BYTES = 4ULL * 1024 * 1024;
 constexpr size_t MIN_NON_TEMPORAL_STREAMS = 2;
@@ -771,7 +769,6 @@ public:
 
     void route(size_t stream_index, const IColumn & column, const UInt8 * null_map) override
     {
-        /// The next route of the stream, its `finishStream` and the builds may run on other threads.
         SCOPE_EXIT({ fenceLineWrites(streams[stream_index]); });
 
         if (!pack_tuples)
@@ -1263,8 +1260,7 @@ private:
         stream.num_buffered += num_keys;
     }
 
-    /// As `pushMany`, but a key goes to the cached line of its bucket: stored into the buffer, it would first read the buffer's
-    /// line from the memory. Not inlined, so that the routing of the streams that do not write by lines stays as it was.
+    /// As `pushMany`, but a key goes to the cached line of its bucket.
     NO_INLINE void pushLines(Stream & stream, const Key * keys, size_t num_keys)
     {
         const size_t shift = 64 - bucket_bits;
@@ -1291,8 +1287,7 @@ private:
     static constexpr size_t KEYS_PER_LINE = 1;
 #endif
 
-    /// Only with the statistics of a previous run: without them, e.g. in the first run, writing by lines into freshly faulted
-    /// memory was slower.
+    /// Only with the statistics of a previous run: in the first run, writing by lines into freshly faulted memory was slower.
     static bool writeLines(size_t num_streams, const std::optional<RadixUniqExactEntry> & hint)
     {
         if (KEYS_PER_LINE == 1 || !hint || num_streams < MIN_NON_TEMPORAL_STREAMS
@@ -1309,8 +1304,7 @@ private:
         stream.non_temporal = true;
     }
 
-    /// Writes the full staged line of the bucket to its buffer and returns the number of keys that stay staged. Non-temporal
-    /// stores do not read the buffer's line and do not keep it in the cache, which the build reads only after the routing.
+    /// Writes the full staged line of the bucket to its buffer and returns the number of keys that stay staged.
     size_t writeLine(Stream & stream, size_t bucket)
     {
         Key * line = stream.stagedLines() + bucket * KEYS_PER_LINE;
@@ -1341,7 +1335,7 @@ private:
         return KEYS_PER_LINE - num_written;
     }
 
-    /// Non-temporal stores are ordered with the later stores only by a fence on their own thread, before the blocks are reused.
+    /// Non-temporal stores are ordered only by a fence on their own thread: before the blocks are reused or other threads read them.
     static void fenceLineWrites([[maybe_unused]] const Stream & stream)
     {
         if constexpr (KEYS_PER_LINE > 1)
@@ -1353,7 +1347,6 @@ private:
         }
     }
 
-    /// Moves the keys staged in the line of the bucket to its buffer.
     void flushStaged(Stream & stream, size_t bucket)
     {
         if constexpr (KEYS_PER_LINE > 1)
@@ -1424,7 +1417,6 @@ private:
         stream.hot_buckets.clear();
     }
 
-    /// Moves the staged keys of the bucket to its buffer, and brings the size of the buffer up to date.
     void syncBuffer(Stream & stream, size_t bucket)
     {
         flushStaged(stream, bucket);
@@ -1846,7 +1838,6 @@ private:
     /// The scope of the files of the streams. Null if the keys are not spilled.
     TemporaryDataOnDiskScopePtr spill_scope;
     std::atomic<bool> has_spilled{false};
-    /// Whether the streams write the routed keys by lines (see `writeLines`).
     const bool write_lines;
 };
 
