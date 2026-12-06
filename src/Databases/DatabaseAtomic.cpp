@@ -213,6 +213,17 @@ void DatabaseAtomic::dropTable(ContextPtr local_context, const String & table_na
     dropTableImpl(local_context, table_name, sync);
 }
 
+void DatabaseAtomic::markTableAsTemporaryReplace(const String & table_name)
+{
+    createDirectories();
+    getDisk()->createFile(getTemporaryReplaceMarkPath(table_name));
+}
+
+void DatabaseAtomic::unmarkTableAsTemporaryReplace(const String & table_name)
+{
+    getDisk()->removeFileIfExists(getTemporaryReplaceMarkPath(table_name));
+}
+
 void DatabaseAtomic::dropTableImpl(ContextPtr local_context, const String & table_name, bool sync)
 {
     String table_metadata_path = getObjectMetadataPath(table_name);

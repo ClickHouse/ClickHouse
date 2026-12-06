@@ -109,6 +109,9 @@ protected:
     static constexpr const char * drop_suffix = ".tmp_drop";
     static constexpr const char * detached_suffix = ".detached";
 
+    /// Hidden, so that `iterateMetadataFiles` of older versions skips it.
+    String getTemporaryReplaceMarkPath(const String & table_name) const;
+
     using IteratingFunction = std::function<void(const String &)>;
 
     void iterateMetadataFiles(const IteratingFunction & process_metadata_file) const;

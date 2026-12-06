@@ -1,0 +1,4 @@
+<clickhouse>
+    <database_atomic_delay_before_drop_table_sec>0</database_atomic_delay_before_drop_table_sec>
+    <async_load_databases>false</async_load_databases>
+</clickhouse>
