@@ -29,11 +29,14 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
+#include <Parsers/ExpressionListParsers.h>
 #include <Parsers/Prometheus/parseTimeSeriesTypes.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/makeASTForLogicalFunction.h>
+#include <Parsers/parseQuery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
@@ -78,6 +81,10 @@ namespace TimeSeriesSetting
 
 namespace Setting
 {
+    extern const SettingsMap additional_table_filters;
+    extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsUInt64 max_parser_depth;
+    extern const SettingsUInt64 max_query_size;
     extern const SettingsBool time_series_prefer_recent_samples_table;
 }
 
@@ -627,6 +634,56 @@ namespace
         return makeASTForLogicalAnd(std::move(asts));
     }
 
+    /// The source table's row policy and its `additional_table_filters` entries: the selector reads the source table's
+    /// target tables directly, so without these the series hidden from the user stay readable through it.
+    ASTPtr makeSourceTableFilter(
+        const StorageID & source_table_id, const StorageTimeSeries & source_storage, const ContextPtr & context)
+    {
+        ASTs conditions;
+
+        auto row_policy_filter = getRowPolicyFilterForStorage(source_storage, context);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        {
+            if (context->hasQueryContext())
+            {
+                for (const auto & row_policy : row_policy_filter->policies)
+                    context->getQueryContext()->addUsedRowPolicy(row_policy->getFullName().toString());
+            }
+            conditions.push_back(row_policy_filter->expression);
+        }
+
+        /// Mirrors the planner's parseAdditionalFilterConditionForTable, which matches the entry by the table being read
+        /// (the selector function here), so the source table's entries are matched separately.
+        auto parse_filter = [&context](const String & filter)
+        {
+            ParserExpression parser;
+            const auto & settings = context->getSettingsRef();
+            return parseQuery(
+                parser,
+                filter.data(),
+                filter.data() + filter.size(),
+                "additional filter",
+                settings[Setting::max_query_size],
+                settings[Setting::max_parser_depth],
+                settings[Setting::max_parser_backtracks]);
+        };
+
+        const Map & additional_table_filters = context->getSettingsRef()[Setting::additional_table_filters];
+        for (const auto & additional_filter : additional_table_filters)
+        {
+            const auto & tuple = additional_filter.safeGet<Tuple>();
+            const auto & table = tuple.at(0).safeGet<String>();
+            const auto & filter = tuple.at(1).safeGet<String>();
+            if ((table == source_table_id.getTableName() && context->getCurrentDatabase() == source_table_id.getDatabaseName())
+                || table == source_table_id.getDatabaseName() + '.' + source_table_id.getTableName())
+                conditions.push_back(parse_filter(filter));
+        }
+
+        if (conditions.empty())
+            return nullptr;
+        return makeASTForLogicalAnd(std::move(conditions));
+    }
+
     /// Makes `SELECT id FROM null('id <type>')`: a query returning no ids, with the result type of `makeSelectQueryFromTagsTable`.
     ASTPtr makeSelectNoIDsQuery(const DataTypePtr & table_id_type)
     {
@@ -655,7 +712,8 @@ namespace
         const StorageID & time_ranges_table_id,
         const TableTimeRange & time_range_to_filter_ids,
         const std::optional<TimeSeriesIDRanges> & metric_id_ranges,
-        const DataTypePtr & table_timestamp_type)
+        const DataTypePtr & table_timestamp_type,
+        const ASTPtr & source_table_filter = nullptr)
     {
         auto select_query = make_intrusive<ASTSelectQuery>();
 
@@ -695,9 +753,11 @@ namespace
             select_query->setExpression(ASTSelectQuery::Expression::TABLES, tables);
         }
 
-        /// WHERE <filter>
+        /// WHERE <filter> [AND <source table filter>]
         {
             auto where_filter = makeWhereFilterForTagsTable(matchers, column_name_by_tag_name, time_ranges_table_id, time_range_to_filter_ids, table_timestamp_type);
+            if (source_table_filter)
+                where_filter = makeASTForLogicalAnd({std::move(where_filter), source_table_filter});
             select_query->setExpression(ASTSelectQuery::Expression::WHERE, std::move(where_filter));
         }
 
@@ -1285,7 +1345,8 @@ ASTPtr StorageTimeSeriesSelector::makeSelectIDsQuery(
             matchers, getIDGenerator(time_series_settings, tags_table_metadata->getColumns(), table_id_type), table_id_type);
         select_query = makeSelectQueryFromTagsTable(
             tags_table_id, matchers, makeColumnNameByTagNameMap(time_series_settings), time_ranges_table_id, time_range_to_filter_ids,
-            metric_id_ranges, table_timestamp_type);
+            metric_id_ranges, table_timestamp_type,
+            makeSourceTableFilter(time_series_storage.getStorageID(), time_series_storage, context));
     }
 
     /// Alias the returned expression (`timeSeriesStoreTags(...)`, which returns `id`) so callers can reference the column by a fixed name.
@@ -1415,7 +1476,7 @@ void StorageTimeSeriesSelector::readImpl(
 
     ASTPtr select_query_from_tags_table = makeSelectQueryFromTagsTable(
         tags_table_id, matchers, column_name_by_tag_name, time_ranges_table_id, time_range_to_filter_ids, metric_id_ranges,
-        config.table_timestamp_type);
+        config.table_timestamp_type, makeSourceTableFilter(config.time_series_storage_id, *time_series_storage, context));
 
     if (whole_metric_id_range_condition)
     {

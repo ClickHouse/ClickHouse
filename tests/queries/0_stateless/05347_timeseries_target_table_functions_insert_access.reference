@@ -43,3 +43,8 @@ prometheusQuery with SHOW COLUMNS, reading: grant SELECT ON db.ts (ACCESS_DENIED
 timeSeriesSelector with SELECT: OK
 prometheusQuery with SELECT: OK
 prometheusQueryRange with SELECT: OK
+-- the source table's row policy hides the series from the selector and the PromQL reads:
+admin sees: 2
+plain SELECT: 1
+timeSeriesSelector: 1
+prometheusQuery: 1

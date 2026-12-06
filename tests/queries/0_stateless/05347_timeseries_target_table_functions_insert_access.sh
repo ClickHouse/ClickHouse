@@ -112,6 +112,30 @@ try_read "timeSeriesSelector with SELECT" "SELECT count() FROM timeSeriesSelecto
 try_read "prometheusQuery with SELECT" "DESCRIBE prometheusQuery(${db}.ts, 'm', 0)"
 try_read "prometheusQueryRange with SELECT" "DESCRIBE prometheusQueryRange(${db}.ts, 'm', 0, 1, 1)"
 
+# The selector and the PromQL reads apply the source table's row policy, like a plain SELECT from it does.
+echo "-- the source table's row policy hides the series from the selector and the PromQL reads:"
+policy_selector='{job=~"pol"}'
+${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
+    CREATE TABLE ${db}.ts_policy ENGINE = TimeSeries;
+    INSERT INTO ${db}.ts_policy (metric_name, tags, samples) VALUES
+        ('visible_policy', {'job': 'pol'}, [(toDateTime64(100, 3), 1)]),
+        ('hidden_policy', {'job': 'pol'}, [(toDateTime64(100, 3), 2)]);
+    CREATE ROW POLICY hide_policy ON ${db}.ts_policy USING metric_name != 'hidden_policy' TO ${user};
+    GRANT SELECT ON ${db}.ts_policy TO ${user};
+"
+echo "admin sees: $(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM ${db}.ts_policy")"
+function read_count()
+{
+    echo "${1}: $(${CLICKHOUSE_CLIENT} --user "${user}" -q "${2}" 2>&1 | head -1)"
+}
+read_count "plain SELECT" "SELECT count() FROM ${db}.ts_policy"
+read_count "timeSeriesSelector" "SELECT count() FROM timeSeriesSelector(${db}.ts_policy, '${policy_selector}', 0, 200, 'samples')"
+read_count "prometheusQuery" "SELECT count() FROM prometheusQuery(${db}.ts_policy, '${policy_selector}', 200)"
+${CLICKHOUSE_CLIENT} -q "
+    DROP ROW POLICY hide_policy ON ${db}.ts_policy;
+    DROP TABLE ${db}.ts_policy;
+"
+
 ${CLICKHOUSE_CLIENT} -q "
     DROP TABLE ${db}.ts;
     DROP TABLE ${db}.ts_ext;
