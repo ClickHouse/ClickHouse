@@ -3,20 +3,20 @@
 #include <functional>
 #include <span>
 
+#include <Client/LineEditor/Editor.h>
 #include <Client/LineReader.h>
 #include <base/strong_typedef.h>
-#include <replxx.hxx>
 
 namespace DB
 {
 
-class ReplxxLineReader : public LineReader
+class InteractiveLineReader : public LineReader
 {
 public:
-    /// The highlighter callback of replxx, which also reports whether the last token of the
+    /// The highlighter callback of the line editor, which also reports whether the last token of the
     /// query is a delimiter: it sets `last_is_delimiter` to true or false, or leaves it intact
     /// when this cannot be determined (e.g. the query ends with whitespace).
-    using Highlighter = std::function<void(const String & query, std::vector<replxx::Replxx::Color> & colors, int cursor_position, bool & last_is_delimiter)>;
+    using Highlighter = std::function<void(const String & query, std::vector<LineEditor::Color> & colors, int cursor_position, bool & last_is_delimiter)>;
 
     struct Options
     {
@@ -59,8 +59,8 @@ public:
         int err_fd = STDERR_FILENO;
     };
 
-    explicit ReplxxLineReader(Options && options);
-    ~ReplxxLineReader() override;
+    explicit InteractiveLineReader(Options && options);
+    ~InteractiveLineReader() override;
 
     void enableBracketedPaste() override;
     void disableBracketedPaste() override;
@@ -78,11 +78,11 @@ private:
     /// Run a history-recall action (navigation, search, restore) while keeping AI-chat mode in
     /// sync with the entries. Entries for AI questions are stored with a `? ` prefix; the
     /// editable line shows the question without it. Before the action, the prefix is restored on
-    /// the current line so replxx saves the entry in its stored form; after it, the recalled
+    /// the current line so the line editor saves the entry in its stored form; after it, the recalled
     /// entry sets the mode (AI vs SQL) and the prefix is stripped from the editable line again.
     /// The hint suppression is armed around the action as well (see `suppress_hints_once`): the
     /// entry it recalls is a line displayed programmatically and must not pop hints by itself.
-    replxx::Replxx::ACTION_RESULT historyNavigate(replxx::Replxx::ACTION action, char32_t code);
+    LineEditor::ActionResult historyNavigate(LineEditor::Action action, char32_t code);
     void restoreHistoryPrefix();
     void syncModeFromHistory();
 
@@ -101,7 +101,7 @@ private:
     /// Run a history-search action: a selected entry needs exactly the treatment a recalled one
     /// gets, so this goes through `historyNavigate`. C-R, C-S, Meta-R and the ClickHouse regular
     /// history-search binding all use this wrapper.
-    replxx::Replxx::ACTION_RESULT historySearch(replxx::Replxx::ACTION action, char32_t code);
+    LineEditor::ActionResult historySearch(LineEditor::Action action, char32_t code);
 
     /// Bind the vim-style normal/operator/motion keymap. Defined in VimMode.cpp.
     void setupVimKeybindings(bool allow_editor);
@@ -122,7 +122,7 @@ private:
     void fixTrailingNewline(int * pos, std::u32string * text);
     void resetVim(int * pos = nullptr, std::u32string * text = nullptr);
     template <typename T>
-    replxx::Replxx::key_press_handler_t vimHandler(T && func);
+    LineEditor::KeyHandler vimHandler(T && func);
     template <typename T>
     void bindKey(char32_t key, T && func, int mode);
     /// Bind `func` to every key without its own binding in `mode`.
@@ -153,7 +153,7 @@ private:
     /// If the `login` hint is shown, replace the input with the command and return true.
     bool acceptAILoginHint();
 
-    replxx::Replxx rx;
+    LineEditor::Editor line_editor;
     Highlighter highlighter;
 
     /// If highlight is on, the highlighter reports whether the last token is a delimiter.
@@ -198,10 +198,10 @@ private:
 
     /// As-you-type hint state (input-thread only). `hints_visible` is whether a hint with
     /// something to complete is currently shown. `hint_count` is how many hints are shown and
-    /// `hint_selection` which one is selected (0-based, -1 = none) — kept in sync with replxx's
+    /// `hint_selection` which one is selected (0-based, -1 = none) — kept in sync with the line editor's
     /// internal selection so Right/Enter can tell whether a specific hint is chosen. All three
     /// are refreshed when the input changes (the hint callback regenerates); `hint_selection` is
-    /// additionally reset by the modify callback on every action, to track replxx's own reset.
+    /// additionally reset by the modify callback on every action, to track the line editor's own reset.
     bool hints_visible = false;
     int hint_count = 0;
     int hint_selection = -1;
@@ -213,7 +213,7 @@ private:
     /// `suppress_hints_once` is armed before the action that displays the line (the action
     /// repaints, and regenerates the hints, inside itself) and consumed by the next run of the
     /// hint callback. `suppress_hints_for_text` then pins the displayed text after the action,
-    /// because the same display can regenerate the hints again later - replxx replays a
+    /// because the same display can regenerate the hints again later - the line editor replays a
     /// throttled refresh after the key handler returns (its "rapid refresh" of e.g. a held-down
     /// Up key) - so any later callback run for exactly this text shows no hints either; the
     /// first run for an edited text clears the pin.
@@ -222,17 +222,17 @@ private:
 
     /// Snapshot of the completion words computed when the hints were last displayed, plus the
     /// context (prefix and its length) they were computed for. The completion callback reuses it
-    /// so that accepting a hint inserts exactly the word that was shown: replxx accepts a hint by
+    /// so that accepting a hint inserts exactly the word that was shown: the line editor accepts a hint by
     /// indexing the *completion* list with the hint selection, and the background `Suggest::load`
     /// thread can otherwise insert a word that sorts before the displayed one between display and
     /// acceptance. Input-thread only, like the rest of the hint state.
-    replxx::Replxx::completions_t hint_completions;
+    LineEditor::Completions hint_completions;
     std::string hint_completions_context;
     int hint_completions_context_size = 0;
 
     /// Vim keymap state. `vimbuffer` accumulates the count typed before an operator (e.g. the 3 in
     /// `3w`), `vimbufferinner` the count typed after an operator (the 2 in `d2w`); the effective
-    /// repeat is their product. The editing mode itself is stored in replxx (see set_editing_mode)
+    /// repeat is their product. The editing mode itself is stored in the line editor (see `setEditingMode`)
     /// and encodes the pending operator and motion prefix as a bitfield of the flags below.
     enum
     {

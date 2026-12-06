@@ -4,6 +4,7 @@
 #include <Client/ClientBase.h>
 #include <Client/ClientBaseHelpers.h>
 #include <Client/ClientSlashCommands.h>
+#include <Client/InteractiveLineReader.h>
 #include <Client/InternalTextLogs.h>
 #include <Client/LineReader.h>
 #include <Client/TerminalKeystrokeInterceptor.h>
@@ -4102,11 +4103,9 @@ void ClientBase::echoQuery(std::string_view full_query, const ASTPtr & parsed_qu
         text = String{full_query};
     }
 
-#if USE_REPLXX
     /// Highlighting produces ANSI escape sequences, so it only makes sense when writing to a terminal.
     if (highlight_queries && stdout_is_a_tty)
         text = highlighted(text, *client_context, rainbow_parentheses);
-#endif
 
     if (echo_query_formatted)
     {
@@ -5302,10 +5301,8 @@ String ClientBase::firstCellAsTextForAI(const Block & result)
 void ClientBase::echoQueryForAI(const String & query)
 {
     String text = AIAgentDisplay::sanitizeForTerminal(query);
-#if USE_REPLXX
     if (highlight_queries && stdout_is_a_tty)
         text = highlighted(text, *client_context, rainbow_parentheses);
-#endif
     writeString(getPrompt(), *std_out);
     writeString(text, *std_out);
     writeChar('\n', *std_out);
@@ -7162,13 +7159,11 @@ bool ClientBase::processHelpCommand(const String & word_arg)
             /// Ok: if the terminal width cannot be determined, the default is used.
         }
     }
-#if USE_REPLXX
     /// Documentation snippets are often query fragments, not complete queries, so fall back to
     /// lexer-based highlighting when the parser cannot parse them.
     if (renderer.ansi && client_context)
         renderer.highlight_sql = [this](const String & sql)
         { return highlighted(sql, *client_context, /*rainbow_parentheses=*/false, /*lexer_fallback=*/true); };
-#endif
 
     try
     {
@@ -8038,13 +8033,11 @@ void ClientBase::runInteractive()
 
     std::unique_ptr<LineReader> lr;
 
-
-#if USE_REPLXX
-    ReplxxLineReader::Highlighter highlight_callback{};
+    InteractiveLineReader::Highlighter highlight_callback{};
 
     if (ConfigHelper::getBool(getClientConfiguration(), "highlight", true))
     {
-        highlight_callback = [this](const String & query, std::vector<replxx::Replxx::Color> & colors, int pos, bool & last_is_delimiter)
+        highlight_callback = [this](const String & query, std::vector<LineEditor::Color> & colors, int pos, bool & last_is_delimiter)
         {
             highlight(query, colors, *client_context, pos, rainbow_parentheses, &last_is_delimiter);
         };
@@ -8100,7 +8093,7 @@ void ClientBase::runInteractive()
     }
 #endif
 
-    auto options = ReplxxLineReader::Options
+    auto options = InteractiveLineReader::Options
     {
         .suggest = *suggest,
         .history_file_path = actual_history_file_path,
@@ -8132,19 +8125,7 @@ void ClientBase::runInteractive()
         .err_fd = stderr_fd,
     };
 
-    lr = std::make_unique<ReplxxLineReader>(std::move(options));
-#else
-    lr = LineReader(
-        history_file,
-        getClientConfiguration().has("multiline"),
-        query_extenders,
-        query_delimiters,
-        word_break_characters,
-        input_stream,
-        output_stream,
-        stdin_fd
-    );
-#endif
+    lr = std::make_unique<InteractiveLineReader>(std::move(options));
 
 #if USE_CLIENT_AI
     /// The AI agent adds the queries it runs to the history through this reader, so they can be

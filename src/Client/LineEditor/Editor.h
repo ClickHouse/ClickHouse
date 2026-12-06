@@ -1,0 +1,413 @@
+#pragma once
+
+#include <Client/LineEditor/Color.h>
+#include <Client/LineEditor/History.h>
+#include <Client/LineEditor/Key.h>
+#include <Client/LineEditor/KillRing.h>
+#include <Client/LineEditor/Terminal.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <functional>
+#include <iosfwd>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace DB::LineEditor
+{
+
+/// What a key can do. A key is bound to a function (see `Editor::bindKey`), and the function
+/// usually calls `Editor::invoke` with one of these.
+enum class Action
+{
+    InsertCharacter,
+    NewLine,
+    DeleteCharacterUnderCursor,
+    DeleteCharacterLeftOfCursor,
+    KillToEndOfLine,
+    KillToBeginningOfLine,
+    KillToEndOfWord,
+    KillToBeginningOfWord,
+    KillToEndOfSubword,
+    KillToBeginningOfSubword,
+    KillToWhitespaceOnLeft,
+    Yank,
+    YankCycle,
+    YankLastArgument,
+    MoveCursorToBeginningOfLine,
+    MoveCursorToEndOfLine,
+    MoveCursorOneWordLeft,
+    MoveCursorOneWordRight,
+    MoveCursorOneSubwordLeft,
+    MoveCursorOneSubwordRight,
+    MoveCursorLeft,
+    MoveCursorRight,
+    /// Move to the next or the previous line of a multi-line text, or of the history if there is no such line.
+    LineNext,
+    LinePrevious,
+    HistoryNext,
+    HistoryPrevious,
+    HistoryFirst,
+    HistoryLast,
+    /// Drop the changes made to the recalled lines of the history: to all of them, or to the current one.
+    HistoryRestore,
+    HistoryRestoreCurrent,
+    HistoryIncrementalSearch,
+    /// The incremental search that starts with the current text as what to search for.
+    HistorySeededIncrementalSearch,
+    HistoryCommonPrefixSearch,
+    HintNext,
+    HintPrevious,
+    CapitalizeWord,
+    LowercaseWord,
+    UppercaseWord,
+    CapitalizeSubword,
+    LowercaseSubword,
+    UppercaseSubword,
+    TransposeCharacters,
+    ToggleOverwriteMode,
+    /// Insert the next key as it is, e.g. a tab or a control character.
+    VerbatimInsert,
+    /// Stop the process, as the shell does on `Ctrl-Z`.
+    Suspend,
+    /// Read the text that the terminal sends between the markers of a paste.
+    BracketedPaste,
+    ClearScreen,
+    /// Erase the prompt and the line from the screen, to print something in their place.
+    ClearSelf,
+    /// Draw the prompt and the line again.
+    Repaint,
+    CompleteLine,
+    CompleteNext,
+    CompletePrevious,
+    CommitLine,
+    AbortLine,
+    SendEOF,
+};
+
+/// What the editor does after the function of a key.
+enum class ActionResult
+{
+    /// Reads the next key.
+    Continue,
+    /// Returns the line.
+    Return,
+    /// Returns without a line.
+    Bail,
+};
+
+enum class InputResult
+{
+    Line,
+    /// The line was abandoned (`Ctrl-C`).
+    Aborted,
+    /// There will be no more input (`Ctrl-D` on an empty line, or the terminal is gone).
+    EndOfInput,
+};
+
+struct Completion
+{
+    std::string text;
+    Color color = Color::Default;
+
+    Completion(std::string text_) /// NOLINT(google-explicit-constructor)
+        : text(std::move(text_))
+    {
+    }
+
+    Completion(std::string text_, Color color_)
+        : text(std::move(text_)), color(color_)
+    {
+    }
+};
+
+using Completions = std::vector<Completion>;
+using Hints = std::vector<std::string>;
+using Colors = std::vector<Color>;
+
+/// Gets the code of the key that was pressed.
+using KeyHandler = std::function<ActionResult(char32_t)>;
+/// Gets the text before the cursor, and how many of its last characters are to be replaced with a completion:
+/// by default the last word. Can change this number. Returns the candidates, each one with the replaced part.
+using CompletionCallback = std::function<Completions(const std::string & input, int & context_length)>;
+/// Gets the text, the colors of its characters to fill, and the position of the cursor. The positions are in characters.
+using HighlighterCallback = std::function<void(const std::string & input, Colors & colors, int cursor_position)>;
+/// The same as for completions, for the hints that are shown after the cursor while typing.
+using HintCallback = std::function<Hints(const std::string & input, int & context_length, Color & color)>;
+/// Called after every action with the text and the position of the cursor, and can change both.
+using ModifyCallback = std::function<void(std::string & line, int & cursor_position)>;
+
+/// Reads a line from a terminal, letting the user edit it: a replacement of `readline`,
+/// written after the `replxx` library, and compatible with it in the keys and in the file of the history.
+///
+/// It has the history with its searches, the completion, the hints shown while typing, the highlighting,
+/// the kill ring, the bracketed paste, multi-line texts. Every key can be bound to a function,
+/// separately for every "editing mode" - a number that the caller gives a meaning to (it is how the `vim` mode is made).
+///
+/// The text is a sequence of Unicode code points, and all positions are counted in them.
+///
+/// An object is used from one thread at a time. Different objects are independent, so that several
+/// of them can work in one process at once, each one with its own terminal.
+class Editor
+{
+public:
+    /// The stream is read instead of the terminal when the input is not a terminal.
+    Editor(std::istream & input_stream_, int in_fd, int out_fd, int err_fd);
+    ~Editor();
+
+    Editor(const Editor &) = delete;
+    Editor & operator=(const Editor &) = delete;
+
+    /// Shows the prompt and reads a line.
+    InputResult readLine(const std::string & prompt_text, std::string & line);
+
+    /// Changes the prompt of the line that is being read. For a function of a key.
+    void setPrompt(const std::string & prompt_text);
+
+    /// Writes a text to the terminal.
+    void print(std::string_view text);
+
+    void setCompletionCallback(CompletionCallback callback) { completion_callback = std::move(callback); }
+    void setHighlighterCallback(HighlighterCallback callback) { highlighter_callback = std::move(callback); }
+    void setHintCallback(HintCallback callback) { hint_callback = std::move(callback); }
+    void setModifyCallback(ModifyCallback callback) { modify_callback = std::move(callback); }
+
+    /// The ASCII characters that separate words, for the movements by a word and for the completion.
+    void setWordBreakCharacters(std::string characters) { word_break_characters = std::move(characters); }
+    /// How many hints are shown below the line when there are several of them. Zero: only a single hint is shown.
+    void setMaxHintRows(int rows) { max_hint_rows = rows; }
+    /// Whether the key of the completion completes when there is nothing before the cursor (otherwise it inserts itself).
+    void setCompleteOnEmpty(bool value) { complete_on_empty = value; }
+    /// Whether the completion and the searches of the history ignore the case of a text without upper case letters.
+    void setIgnoreCase(bool value) { ignore_case = value; }
+    void setEscapeDelay(int milliseconds) { terminal.setEscapeDelay(milliseconds); }
+    void installWindowChangeHandler() { terminal.installWindowChangeHandler(); }
+    void enableBracketedPaste();
+    void disableBracketedPaste();
+
+    /// The keys are looked up among the ones bound for the current editing mode. A key without a function
+    /// goes to the default function of the mode, and if there is none, the mode zero inserts the character.
+    void setEditingMode(int mode) { editing_mode = mode; }
+    void bindKey(char32_t key, KeyHandler handler, int mode = 0);
+    void bindDefaultKey(KeyHandler handler, int mode = 0);
+
+    ActionResult invoke(Action action, char32_t key);
+
+    /// The text that is being edited, and the position of the cursor in it.
+    [[nodiscard]] std::string getText() const;
+    [[nodiscard]] const std::u32string & getCodePoints() const { return data; }
+    [[nodiscard]] int getCursorPosition() const { return pos; }
+    /// A negative position leaves the cursor where it is.
+    void setText(std::string_view text, int cursor_position = -1);
+    void setCodePoints(std::u32string text, int cursor_position);
+
+    /// The hints are asked for only when the text changes. This makes the editor ask for them again
+    /// when something else that they depend on has changed.
+    void invalidateHints();
+
+    /// Whether the text was taken from the history by the last action that could do it.
+    [[nodiscard]] bool historyRecalled() const { return history_recalled; }
+
+    void setMaxHistorySize(size_t size) { history.setMaxSize(size); }
+    void historyAdd(const std::string & line);
+    void historyLoad(const std::string & path) { history.load(path); }
+    void historySave(const std::string & path) { history.save(path); }
+    /// The lines of the history, the oldest one first.
+    [[nodiscard]] std::vector<std::string> getHistoryLines() const;
+
+private:
+    using Handler = ActionResult (Editor::*)(char32_t);
+
+    enum class HintAction
+    {
+        Regenerate,
+        Repaint,
+        Trim,
+        Skip,
+    };
+
+    struct Prompt
+    {
+        /// The text as it is written to the terminal.
+        std::u32string text;
+        /// The rows that the prompt takes besides the first one.
+        int extra_lines = 0;
+        /// The column where the edited text begins.
+        int indentation = 0;
+        /// The row where the cursor is, counted from the first row of the prompt.
+        int cursor_row_offset = 0;
+        int screen_columns = 0;
+
+        void setText(std::u32string text_, const Terminal & terminal_);
+        void write(Terminal & terminal_) const;
+    };
+
+    /// The prompt of the incremental search of the history.
+    struct SearchPrompt : Prompt
+    {
+        std::u32string search_text;
+        /// 1 for the search forward, -1 for the search backward.
+        int direction = -1;
+
+        void update(const Terminal & terminal_);
+    };
+
+    struct InternalCompletion
+    {
+        std::u32string text;
+        Color color;
+    };
+
+    [[nodiscard]] int length() const { return static_cast<int>(data.size()); }
+
+    InputResult readFromStream(std::string & line);
+    InputResult editLine();
+    std::optional<char32_t> readKey();
+    void dropTemporaryHistoryEntry();
+    void clear();
+    void callModifyCallback();
+
+    ActionResult action(UInt64 traits, Handler handler, char32_t key);
+    ActionResult insertCharacter(char32_t c);
+    ActionResult newLine(char32_t);
+    ActionResult goToBeginningOfLine(char32_t key);
+    ActionResult goToEndOfLine(char32_t key);
+    ActionResult moveOneCharLeft(char32_t);
+    ActionResult moveOneCharRight(char32_t);
+    template <bool subword> ActionResult moveOneWordLeft(char32_t);
+    template <bool subword> ActionResult moveOneWordRight(char32_t);
+    template <bool subword> ActionResult killWordToLeft(char32_t);
+    template <bool subword> ActionResult killWordToRight(char32_t);
+    ActionResult killToWhitespaceToLeft(char32_t);
+    ActionResult killToBeginningOfLine(char32_t);
+    ActionResult killToEndOfLine(char32_t);
+    ActionResult yank(char32_t);
+    ActionResult yankCycle(char32_t);
+    ActionResult yankLastArgument(char32_t);
+    template <bool subword> ActionResult capitalizeWord(char32_t);
+    template <bool subword> ActionResult lowercaseWord(char32_t);
+    template <bool subword> ActionResult uppercaseWord(char32_t);
+    ActionResult transposeCharacters(char32_t);
+    ActionResult abortLine(char32_t key);
+    ActionResult sendEOF(char32_t key);
+    ActionResult deleteCharacter(char32_t);
+    ActionResult backspaceCharacter(char32_t);
+    ActionResult commitLine(char32_t);
+    ActionResult lineNext(char32_t);
+    ActionResult linePrevious(char32_t);
+    ActionResult historyNext(char32_t);
+    ActionResult historyPrevious(char32_t);
+    ActionResult historyMove(bool previous);
+    ActionResult historyFirst(char32_t);
+    ActionResult historyLast(char32_t);
+    ActionResult historyRestore(char32_t);
+    ActionResult historyRestoreCurrent(char32_t);
+    ActionResult historyJump(bool to_first);
+    ActionResult hintNext(char32_t);
+    ActionResult hintPrevious(char32_t);
+    ActionResult hintMove(bool previous);
+    ActionResult toggleOverwriteMode(char32_t);
+    ActionResult verbatimInsert(char32_t);
+    ActionResult suspend(char32_t);
+    ActionResult completeLine(char32_t key);
+    ActionResult completeNext(char32_t);
+    ActionResult completePrevious(char32_t);
+    ActionResult complete(bool previous);
+    ActionResult incrementalHistorySearch(char32_t key);
+    ActionResult commonPrefixSearch(char32_t key);
+    ActionResult bracketedPaste(char32_t);
+    ActionResult clearScreen(char32_t key);
+
+    void doCompleteLine(bool show_completions);
+    void showCompletions(int longest_common_prefix);
+
+    void refreshLine(HintAction hint_action = HintAction::Regenerate, bool refresh_prompt = false);
+    void render(HintAction hint_action);
+    void handleHints(HintAction hint_action);
+    void appendColor(Color color);
+    void repaint();
+    void clearSelfToEndOfScreen(const Prompt & drawn_prompt);
+    void dynamicRefresh(const Prompt & old_prompt, Prompt & new_prompt, std::u32string_view text, int position);
+
+    [[nodiscard]] int contextLength() const;
+    [[nodiscard]] int previousNewlinePosition(int position) const;
+    [[nodiscard]] int nextNewlinePosition(int position) const;
+    [[nodiscard]] int positionInLine() const;
+    template <bool subword> [[nodiscard]] bool isWordBreakCharacter(char32_t c) const;
+    /// The position of the bracket that pairs with the one under the cursor, and whether the brackets between them do not match.
+    [[nodiscard]] std::optional<std::pair<int, bool>> findMatchingBracket() const;
+
+    Terminal terminal;
+    std::istream & input_stream;
+
+    /// The text that is being edited, and the position of the cursor in it.
+    std::u32string data;
+    int pos = 0;
+
+    /// What is on the screen after the prompt: the text with its colors, and then the hints.
+    std::u32string display;
+    size_t display_input_size = 0;
+    bool has_newlines = false;
+
+    Prompt prompt;
+    /// Whether a line is being read: the prompt and the line are on the screen.
+    bool reading = false;
+    /// What `readLine` returns when the function of a key tells to return without a line.
+    InputResult bail_result = InputResult::EndOfInput;
+
+    History history;
+    /// While a line is edited, the last entry of the history is that line.
+    bool temporary_history_entry = false;
+    KillRing kill_ring;
+    int last_yank_size = 0;
+
+    /// When keys come faster than the terminal can redraw the line (a text is pasted, a key is held),
+    /// the redraws are skipped, and the line is drawn once after the last key.
+    Int64 last_refresh_time_us = 0;
+    bool refresh_skipped = false;
+
+    std::string word_break_characters;
+    std::string subword_break_characters;
+    int max_hint_rows = 4;
+    bool overwrite = false;
+    bool complete_on_empty = true;
+    bool bracketed_paste = false;
+    bool ignore_case = false;
+
+    int editing_mode = 0;
+    UnorderedMapWithMemoryTracking<int, UnorderedMapWithMemoryTracking<char32_t, KeyHandler>> key_handlers;
+    UnorderedMapWithMemoryTracking<int, KeyHandler> default_key_handlers;
+    /// A key that an action has read but has not used: the next one to process.
+    std::optional<char32_t> pending_key;
+
+    CompletionCallback completion_callback;
+    HighlighterCallback highlighter_callback;
+    HintCallback hint_callback;
+    ModifyCallback modify_callback;
+
+    VectorWithMemoryTracking<InternalCompletion> completions;
+    int completion_context_length = 0;
+    int completion_selection = -1;
+
+    /// The hints are asked for again only when the text before the cursor changes.
+    VectorWithMemoryTracking<std::u32string> hints_cache;
+    std::string hint_seed;
+    int hint_context_length = -1;
+    Color hint_color = Color::Gray;
+    int hint_selection = -1;
+
+    /// The length of the beginning of the text that the search by a common prefix looks for.
+    int prefix = 0;
+    /// What the previous incremental search looked for.
+    std::u32string previous_search_text;
+
+    /// The text or the position of the cursor has changed since the line was drawn.
+    bool modified_state = false;
+    /// The position of the cursor when the line was drawn.
+    int old_pos = 0;
+    bool history_recalled = false;
+};
+
+}

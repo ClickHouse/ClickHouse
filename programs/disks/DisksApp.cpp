@@ -1,6 +1,6 @@
 #include <DisksApp.h>
 #include <Client/ClientBase.h>
-#include <Client/ReplxxLineReader.h>
+#include <Client/InteractiveLineReader.h>
 #include <Common/Exception.h>
 #include <Common/SignalHandlers.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -262,9 +262,9 @@ bool DisksApp::processQueryText(const String & text)
     return true;
 }
 
-void DisksApp::runInteractiveReplxx()
+void DisksApp::runInteractiveLineReader()
 {
-    auto reader_options = ReplxxLineReader::Options
+    auto reader_options = InteractiveLineReader::Options
     {
         .suggest = suggest,
         .history_file_path = history_file,
@@ -276,7 +276,7 @@ void DisksApp::runInteractiveReplxx()
         .word_break_characters = word_break_characters,
         .highlighter = {},
     };
-    ReplxxLineReader lr(std::move(reader_options));
+    InteractiveLineReader lr(std::move(reader_options));
     lr.enableBracketedPaste();
 
     while (true)
@@ -622,7 +622,7 @@ void DisksApp::runInteractive()
     if (config().hasOption("test-mode"))
         runInteractiveTestMode();
     else
-        runInteractiveReplxx();
+        runInteractiveLineReader();
 }
 }
 

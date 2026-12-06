@@ -138,6 +138,10 @@ constexpr bool isSurrogateCodePoint(UInt32 code_point)
 /// and include `\t` to the nearest longer length with multiple of eight.
 size_t computeWidth(const UInt8 * data, size_t size, size_t prefix = 0) noexcept;
 
+/// The number of terminal columns that one code point takes, as `computeWidth` counts it:
+/// zero for a combining or a non-printable one, two for a wide one (CJK, most emoji).
+size_t codePointWidth(UInt32 code_point) noexcept;
+
 
 /** Calculate the maximum number of bytes, so that substring of this size fits in 'limit' width.
   *
