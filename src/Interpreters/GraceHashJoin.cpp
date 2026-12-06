@@ -1119,6 +1119,23 @@ bool GraceHashJoin::canForceRepartition() const
         && inMemoryRowsCanSplit() && getNumBuckets() * 2 <= max_num_buckets;
 }
 
+size_t GraceHashJoin::memoryFreedBySplit() const
+{
+    /// A split moves about half of the bucket to disk, and adds as many buckets as there are, each with two files.
+    const size_t moved = JoinSpillBudget::add(hash_join->getRawByteCount(), hash_join->getNextRoundBytes()) / 2;
+    const size_t file_buffers = getTemporaryFileWriteBuffersSize(tmp_data->getSettings().buffer_size);
+    const size_t added = JoinSpillBudget::mul(JoinSpillBudget::mul(getNumBuckets(), 2), file_buffers);
+    return moved > added ? moved - added : 0;
+}
+
+bool GraceHashJoin::spillBudgetHasRoomFor(const Block & block) const
+{
+    if (!spill_budget)
+        return true;
+    const size_t needed = JoinSpillBudget::add(block.allocatedBytes(), hash_join->getNextRoundBytes());
+    return JoinSpillBudget::add(spill_budget->getUsed(), needed) < spill_budget->getLimit();
+}
+
 bool GraceHashJoin::inMemoryRowsCanSplit() const
 {
     if (!spill_budget)
@@ -1240,15 +1257,17 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
 ProcessorMemoryStats GraceHashJoin::getMemoryStats() const
 {
     std::lock_guard lock(hash_join_mutex);
-    /// Offer nothing once this bucket cannot be split any further, so that the scheduler moves on to a
-    /// join that can still free memory instead of asking this one again.
+    /// Offer nothing once this bucket cannot be split any further, or a split would not free memory, so that the scheduler
+    /// moves on to a join that can still free memory instead of asking this one again.
     if (!canForceRepartition())
+        return {};
+    const size_t freed = memoryFreedBySplit();
+    if (!freed)
         return {};
 
     ProcessorMemoryStats res;
     const size_t bytes = JoinSpillBudget::add(hash_join->getRawByteCount(), hash_join->getNextRoundBytes());
-    /// One split moves about half of the in-memory bucket to disk.
-    res.spillable_memory_bytes = bytes / 2;
+    res.spillable_memory_bytes = freed;
     /// Only a round for the rows that wait can grow the table.
     res.need_reserved_memory_bytes = hash_join->hasWaitingRows() ? JoinSpillBudget::mul(bytes, 3) : bytes;
     return res;
@@ -1262,7 +1281,7 @@ size_t GraceHashJoin::spill(size_t at_least_bytes)
     std::lock_guard load_lock(load_mutex);
     std::lock_guard lock(hash_join_mutex);
     throwIfFailed();
-    if (!canForceRepartition())
+    if (!canForceRepartition() || !memoryFreedBySplit())
         return 0;
 
     /// Let the scheduler check the remaining estimate before requesting another split.
@@ -1399,6 +1418,9 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, Ha
                 stop_after_current_bucket = true;
             else if (freed > 0)
                 stored = addToInMemoryJoin(current_block, context, checked, refused);
+            /// The memory limits refused the block, and a split that frees no memory cannot make room for it.
+            else if (!memoryFreedBySplit() && spillBudgetHasRoomFor(current_block))
+                stored = addToInMemoryJoin(current_block, context, /*checked=*/false, refused);
         }
         if (stop_after_current_bucket)
             return;

@@ -195,6 +195,10 @@ private:
     /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
     void repartitionCurrentBucket(Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
+    /// The memory that a split frees, net of the write buffers of the files of the buckets it adds, or 0.
+    size_t memoryFreedBySplit() const;
+    /// Whether the spill budget has room for `block` and the next round of the bucket in memory.
+    bool spillBudgetHasRoomFor(const Block & block) const;
 
     /// Whether the bucket in memory must split: the spill budget is exhausted, or in legacy mode the size limits are crossed.
     /// Caller holds `hash_join_mutex`.
