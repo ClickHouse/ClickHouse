@@ -327,6 +327,28 @@ void removeAliasesRecursive(QueryTreeNodePtr & node);
 /// text; valid only where the literal's declared type is re-applied to it.
 Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, const DataTypePtr & data_type, bool date_time_as_numbers);
 
+/// The same as `getFieldFromColumnForASTLiteral` for the value of a function parameter: a `Map` is a `Map` field, also in the elements of an `Array`,
+/// a `Tuple`, a `Dynamic` or a `Variant`, and not an `Array` of `Tuple`.
+Field getFieldFromColumnForFunctionParameter(const ColumnPtr & column, size_t row, const DataTypePtr & data_type);
+
+class ConstantNode;
+
+/// The value of a constant as a parameter of a function, as in `f(parameter)(arguments)`. A `Field` does not keep the type of the value,
+/// and a function reads a `String` parameter as the text of the value. So a value of a type that holds a `FixedString(N, 'representation')`
+/// is given as its text, and not as its bytes, which the function would decode a second time.
+Field getConstantAsFunctionParameter(const ConstantNode & constant_node);
+
+/// Some aggregate functions read a parameter as a value of a type of their arguments: the default value of `groupArrayInsertAt`, and the keys
+/// of `sumMapFiltered`. When such a parameter holds a `FixedString`, raw or with a representation, also in a `Dynamic` or a `Variant`, it is
+/// converted to this type, and then given as the text of the type, so that the function reads the same bytes as the parameter holds.
+void adaptFunctionParametersToArgumentTypes(
+    const String & function_name, const DataTypes & argument_types, const QueryTreeNodes & parameter_nodes, Array & parameters);
+
+/// The parameters of an aggregate function node, as the function reads them: the values of the constants, adapted by
+/// `adaptFunctionParametersToArgumentTypes`. The plan of the query keeps these values, so a function that is created again from the plan,
+/// for example on a remote server, reads the same bytes.
+Array getAggregateFunctionParameters(const FunctionNode & function_node);
+
 /// True if a value of this type needs the exact serialization provided by `columnConstantToExactLiteralAST`:
 /// it may contain a decimal-backed leaf (`Decimal`/`Time64`, or a `Dynamic` that can hold one), a
 /// `Variant`, whose literal does not keep the active member type, or a `QBit`, whose `Field` is its

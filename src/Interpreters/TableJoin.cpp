@@ -1,4 +1,5 @@
 #include <Interpreters/TableJoin.h>
+#include <Interpreters/convertFieldToType.h>
 
 #include <Common/Exception.h>
 #include <base/types.h>
@@ -1024,14 +1025,19 @@ static std::optional<ActionsDAG> changeKeyTypes(const ColumnsWithTypeAndName & c
                                     const ContextPtr & context)
 {
     ColumnsWithTypeAndName cols_dst = cols_src;
+    /// A key converted to a type with a `FixedString(N, 'representation')` holds only the NULLs of the source: a text that is not valid
+    /// is an error, and it must not become a NULL that matches another NULL in a null-safe comparison.
+    std::vector<bool> nulls_from_source_only(cols_dst.size(), false);
     bool has_some_to_do = false;
-    for (auto & col : cols_dst)
+    for (size_t i = 0; i < cols_dst.size(); ++i)
     {
+        auto & col = cols_dst[i];
         if (auto it = type_mapping.find(col.name); it != type_mapping.end() && col.type != it->second)
         {
             col.type = it->second;
             col.column = nullptr;
             has_some_to_do = true;
+            nulls_from_source_only[i] = hasFixedStringWithTextRepresentation(*col.type);
         }
     }
     if (!has_some_to_do)
@@ -1044,7 +1050,10 @@ static std::optional<ActionsDAG> changeKeyTypes(const ColumnsWithTypeAndName & c
         /* context= */ context,
         /* ignore_constant_values= */ true,
         /* add_cast_columns= */ add_new_cols,
-        /* new_names= */ &key_column_rename);
+        /* new_names= */ &key_column_rename,
+        /* columns_contain_compiled_function= */ nullptr,
+        /* materialize_constants= */ true,
+        &nulls_from_source_only);
 }
 
 static std::optional<ActionsDAG> changeTypesToNullable(

@@ -956,7 +956,8 @@ std::pair<ColumnPtr, DataTypePtr> repairVariantElements(
             if (element_type->getName() != target->getName())
             {
                 ColumnWithTypeAndName cast_element{element, element_type, ""};
-                castColumnToRequestedType(cast_element, target, cast_settings);
+                /// The bytes of a `FixedString(N, 'representation')` are read as they are, not parsed as a text: the columns of the two types are the same.
+                castColumnToRequestedType(cast_element, removeFixedStringTextRepresentation(target), cast_settings);
                 element = std::move(cast_element.column);
                 element_type = target;
             }
@@ -1179,7 +1180,12 @@ Chunk ArrowIPC::buildChunk(
         else
             reinterpretRawByteColumnsImpl(column, header_column.type, src_field, format_settings, /*repair_variants=*/true);
 
-        castColumnToRequestedType(column, header_column.type, cast_settings, i, block_missing_values_ptr);
+        /// The bytes of a `FixedString(N, 'representation')` are read as they are: a cast to the type with a representation would parse them as a text.
+        /// The columns of the two types are the same, so the result is used as a column of the requested type.
+        if (hasFixedStringWithTextRepresentation(*header_column.type))
+            castColumnToRequestedType(column, removeFixedStringTextRepresentation(header_column.type), cast_settings, i, block_missing_values_ptr);
+        else
+            castColumnToRequestedType(column, header_column.type, cast_settings, i, block_missing_values_ptr);
         columns.push_back(std::move(column.column));
     }
 

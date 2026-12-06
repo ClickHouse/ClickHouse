@@ -8,6 +8,7 @@
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/convertFieldToType.h>
 #include <IO/WriteHelpers.h>
 
 namespace DB
@@ -234,7 +235,9 @@ PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_ope
 {
     /// Here and in other places, ignore the CTE name to make the distributed header compatible (we substitute CTE with a subquery).
     const auto set_source_hash = set_source_node->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
-    if (set_source_node->as<ConstantNode>())
+    /// A subquery is parsed according to a `FixedString(N, 'representation')` on the left (see `prepareSubquerySetSource`), so the set depends on the type.
+    /// A `Variant` or a `Dynamic` can hold such a value, and the text of the subquery is then parsed as the type of the left side as well.
+    if (set_source_node->as<ConstantNode>() || hasFixedStringWithTextRepresentation(*left_operand_type) || hasDynamicOrVariant(*left_operand_type))
     {
         /* We need to hash the type of the left operand because we can build different sets for different types.
          * (It's done for performance reasons. It's cheaper to convert a small set of values from literal to the type of the left operand.)

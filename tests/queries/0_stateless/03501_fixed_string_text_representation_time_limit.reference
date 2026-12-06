@@ -1,0 +1,2 @@
+-- The conversion of a block of large Base58 values obeys the time limit
+-- The text output of a block of large Base58 values obeys the time limit

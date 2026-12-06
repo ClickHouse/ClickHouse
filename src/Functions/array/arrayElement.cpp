@@ -16,6 +16,7 @@
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -26,6 +27,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionsComparison.h>
 #include <Functions/FunctionLowCardinalityFastPath.h>
 #include <Functions/IFunction.h>
 #include <Functions/LowCardinalityExecutionHelpers.h>
@@ -190,16 +192,29 @@ public:
     /// `Nullable(QBit)` with an array of indices must produce `Array(Nullable(T))`,
     /// which cannot be represented by the default nullable wrapper around the result.
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+
+    /// A `String` index of a map with `FixedString(N, 'representation')` keys is parsed, and the empty default of the dictionary of
+    /// a `LowCardinality` index is not a valid text.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.size() != 2)
+            return true;
+        const auto * map_type = typeid_cast<const DataTypeMap *>(removeNullable(arguments[0].type).get());
+        if (!map_type)
+            return true;
+        return !isStringFacingTextRepresentation(map_type->getKeyType(), arguments[1].type);
+    }
     [[nodiscard]] bool useDefaultImplementationForDynamic() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForVariant() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    /// A `Map` lookup returns the default value for a missing key, but a string key is converted to the keys of an `Enum` keyed map.
+    /// A `Map` lookup returns the default value for a missing key, but a string key is converted to the keys of an `Enum` keyed map,
+    /// and a key that faces a `FixedString(N, 'representation')` is parsed as its text.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
     {
         if (arguments.size() == 2)
             if (const auto * map_type = typeid_cast<const DataTypeMap *>(arguments[0].type.get()))
-                return isEnum(map_type->getKeyType());
+                return isEnum(map_type->getKeyType()) || isStringFacingTextRepresentation(map_type->getKeyType(), arguments[1].type);
         return {};
     }
 
@@ -2461,17 +2476,47 @@ ColumnPtr FunctionArrayElement<mode>::executeMap(
         col_map = typeid_cast<const ColumnMap *>(&col_const_map->getDataColumn());
 
     const auto & nested_column = col_map->getNestedColumn();
-    const auto & keys_data = col_map->getNestedData().getColumn(0);
     const auto & values_data = col_map->getNestedData().getColumn(1);
     const auto & offsets = nested_column.getOffsets();
 
     const auto & type_map = assert_cast<const DataTypeMap &>(*arguments[0].type);
 
+    /// The dictionary of a `LowCardinality` index holds a default value that is not a valid text representation, so parse
+    /// the values of the rows only.
+    ColumnWithTypeAndName index_argument = arguments[1];
+    if (index_argument.type->lowCardinality())
+    {
+        index_argument.column = index_argument.column->convertToFullColumnIfLowCardinality();
+        index_argument.type = removeLowCardinality(index_argument.type);
+    }
+
+    /// A map with String keys indexed by a FixedString(N, 'representation') matches the keys as the text representation,
+    /// like `mapContains` and `has` do, so parse the keys to the type of the index, and not the other way round:
+    /// several texts, such as the upper and the lower case of Hex, are the same bytes.
+    ColumnPtr parsed_keys;
+    ColumnPtr parsed_index;
+    if (const auto * fixed_string_index_type = typeid_cast<const DataTypeFixedString *>(removeLowCardinality(arguments[1].type).get());
+        fixed_string_index_type && fixed_string_index_type->hasCustomTextRepresentation()
+        && isString(removeLowCardinality(type_map.getKeyType())))
+    {
+        parsed_keys = castColumn(
+            {col_map->getNestedData().getColumnPtr(0), type_map.getKeyType(), ""}, removeLowCardinality(arguments[1].type));
+        parsed_index = index_argument.column;
+    }
+    const IColumn & keys_data = parsed_keys ? *parsed_keys : col_map->getNestedData().getColumn(0);
+
     /// A map with Enum keys can be indexed by the name of an enum value, e.g. `m['name']`.
     /// Cast the index to the key type, so it is matched by the numeric value of the enum.
-    ColumnPtr index_column = arguments[1].column;
+    ColumnPtr index_column = parsed_index ? parsed_index : arguments[1].column;
     if (isEnum(type_map.getKeyType()) && isStringOrFixedString(removeLowCardinality(arguments[1].type)))
         index_column = castColumn(arguments[1], type_map.getKeyType());
+
+    /// A map with FixedString(N, 'representation') keys is indexed by the text representation, e.g. `m['encoded key']`.
+    /// Cast the index to the key type, so it is matched by the stored bytes.
+    if (const auto * fixed_string_key_type = typeid_cast<const DataTypeFixedString *>(removeLowCardinality(type_map.getKeyType()).get());
+        fixed_string_key_type && fixed_string_key_type->hasCustomTextRepresentation()
+        && isString(removeNullable(removeLowCardinality(arguments[1].type))))
+        index_column = castColumn(index_argument, removeLowCardinality(type_map.getKeyType()));
 
     /// At first step calculate indices in array of values for requested keys.
     auto indices_column = DataTypeNumber<UInt64>().createColumn();
@@ -3220,6 +3265,12 @@ DataTypePtr FunctionArrayElement<mode>::getReturnTypeImpl(const DataTypes & argu
 
     if (const auto * map_type = checkAndGetDataType<DataTypeMap>(arguments[0].get()))
     {
+        /// The key of a lookup is compared with the keys of the map like `=` does, so the types of FixedString with different texts are an error.
+        if (hasIncomparableFixedStringRepresentations(map_type->getKeyType(), arguments[1]))
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Cannot look up {} in a map with keys of type {} in function {}: FixedString types with different sizes or text representations are not comparable",
+                arguments[1]->getName(), map_type->getKeyType()->getName(), getName());
         auto value_type = recursiveRemoveLowCardinality(map_type->getValueType());
         return (is_null_mode || arguments[1]->isNullable()) && value_type->canBeInsideNullable() ? makeNullable(value_type) : value_type;
     }
@@ -3480,7 +3531,58 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
             /// without turning the result into Nullable.
             auto nested_arguments = arguments;
             nested_arguments[1] = columnGetNested(arguments[1]);
-            auto result = executeImpl(nested_arguments, removeNullableOrLowCardinalityNullable(result_type), input_rows_count);
+
+            /// A map with FixedString(N, 'representation') keys parses a String index. The nested String of a NULL row is empty
+            /// and is not a valid text representation, so cast the whole nullable index, which skips the NULL rows.
+            if (const auto * map_type = typeid_cast<const DataTypeMap *>(arguments[0].type.get()))
+            {
+                const auto key_type = removeLowCardinality(map_type->getKeyType());
+                const auto * fixed_string_key_type = typeid_cast<const DataTypeFixedString *>(key_type.get());
+                if (fixed_string_key_type && fixed_string_key_type->hasCustomTextRepresentation()
+                    && isString(removeNullable(removeLowCardinality(arguments[1].type))))
+                {
+                    const auto nullable_key_type = makeNullable(key_type);
+                    /// An exact cast: a text that cannot be parsed is an error and not a NULL.
+                    ColumnPtr casted_index = castColumnToCommonType(arguments[1], nullable_key_type);
+
+                    nested_arguments[1] = columnGetNested({casted_index, nullable_key_type, arguments[1].name});
+                }
+            }
+
+            /// A map with `String` keys indexed by a FixedString(N, 'representation') parses its keys as the text representation. A NULL
+            /// index row is compared with nothing, so the keys of its map must not be parsed: look up the other rows, and give the default
+            /// value to the NULL rows, which the Nullable wrapper below turns to NULL.
+            PaddedPODArray<UInt8> rows_with_index;
+            size_t rows_with_index_count = 0;
+            if (const auto * map_type = typeid_cast<const DataTypeMap *>(arguments[0].type.get());
+                map_type && isString(removeLowCardinality(map_type->getKeyType())))
+            {
+                const auto * fixed_string_index_type
+                    = typeid_cast<const DataTypeFixedString *>(removeLowCardinality(removeNullable(arguments[1].type)).get());
+                if (fixed_string_index_type && fixed_string_index_type->hasCustomTextRepresentation())
+                {
+                    const ColumnPtr full_index = arguments[1].column->convertToFullColumnIfConst();
+                    const auto & index_null_map = assert_cast<const ColumnNullable &>(*full_index).getNullMapData();
+                    rows_with_index.resize(index_null_map.size());
+                    for (size_t i = 0; i < index_null_map.size(); ++i)
+                    {
+                        rows_with_index[i] = !index_null_map[i];
+                        rows_with_index_count += rows_with_index[i];
+                    }
+                    nested_arguments[0].column = nested_arguments[0].column->convertToFullColumnIfConst()->filter(rows_with_index, rows_with_index_count);
+                    nested_arguments[1].column = nested_arguments[1].column->convertToFullColumnIfConst()->filter(rows_with_index, rows_with_index_count);
+                }
+            }
+
+            const bool filtered_by_index = !rows_with_index.empty();
+            auto result = executeImpl(
+                nested_arguments, removeNullableOrLowCardinalityNullable(result_type), filtered_by_index ? rows_with_index_count : input_rows_count);
+            if (filtered_by_index)
+            {
+                MutableColumnPtr expanded = IColumn::mutate(result->convertToFullColumnIfConst());
+                expanded->expand(rows_with_index, /* inverted = */ false);
+                result = std::move(expanded);
+            }
             /// `Nullable` inside `LowCardinality` lives in the dictionary, so the promotion is a dictionary
             /// rewrite, not an added null map. The only source that declares such a result here is a JSON
             /// path, and its key must be a constant `String`, so no NULL index row needs merging.

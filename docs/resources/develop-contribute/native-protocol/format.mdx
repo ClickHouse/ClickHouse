@@ -787,6 +787,8 @@ Two `FixedString(3)` values `["abc", "de\0"]` (6 bytes total):
 64 65 00                 row 1: 3 bytes, "de" + NUL padding
 ```
 
+A `FixedString(N, 'representation')` (for example `FixedString(16, 'Hex')`) has the same value bytes as `FixedString(N)`, but its type string also carries the text representation: `FixedString(N, 'Raw')`, `FixedString(N, 'Hex')`, `FixedString(N, 'Base64')`, `FixedString(N, 'Base64URL')` or `FixedString(N, 'Base58')`. A decoder reads `N` from the first argument and ignores the representation, or keeps it to format the values. With the binary type encoding (`output_format_native_encode_types_in_binary_format` for `Native`, `output_format_binary_encode_types_in_binary_format` for `RowBinaryWithNamesAndTypes`), the type is the [custom type](/reference/data-types/data-types-binary-encoding) form `0x2C<var_uint_type_name_size><type_name_data>`, where the type name is the same string.
+
 The two string types compared:
 
 | Property               | `String`              | `FixedString(N)`            |

@@ -11,6 +11,7 @@
 #include <Columns/MaskOperations.h>
 #include <Core/Settings.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Columns/IColumn.h>
@@ -105,6 +106,15 @@ public:
         return true;
     }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    /// The cast of a branch to the common type parses a `String` that faces a `FixedString(N, 'representation')`, so it throws on a row that
+    /// the query does not use. The rows of a replicated column that are not referenced must then be removed before the call.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (hasPairStringFacingTextRepresentation(arguments))
+            return true;
+        return {};
+    }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
@@ -382,6 +392,11 @@ public:
         const DataTypePtr & return_type = result_type;
         CastColumnToType cast_to_return_type(return_type);
 
+        /// A branch that was short-circuited holds a placeholder in the rows that it does not give to the result. The conversion of a text to
+        /// a `FixedString(N, 'representation')` raises an error on the empty placeholder, so convert only the rows that the result takes.
+        const bool convert_selected_rows_only = hasFixedStringWithTextRepresentation(*return_type);
+        VectorWithMemoryTracking<std::pair<size_t, ColumnWithTypeAndName>> unconverted_sources;
+
         for (size_t i = 0; i < arguments.size(); i += 2)
         {
             Instruction instruction;
@@ -443,6 +458,12 @@ public:
             {
                 instruction.source = source_col.column;
             }
+            else if (convert_selected_rows_only)
+            {
+                /// Converted below, when the branch of each row is known.
+                instruction.source = source_col.column;
+                unconverted_sources.emplace_back(instructions.size(), source_col);
+            }
             else
             {
                 /// Cast all columns to result type.
@@ -457,6 +478,19 @@ public:
 
             if (instructions.back().condition_always_true)
                 break;
+        }
+
+        if (!unconverted_sources.empty())
+        {
+            const auto branch_of_row = calculateBranchOfRows(instructions, input_rows_count);
+            for (const auto & [instruction_index, source_col] : unconverted_sources)
+            {
+                IColumn::Filter selected(input_rows_count);
+                for (size_t row = 0; row < input_rows_count; ++row)
+                    selected[row] = branch_of_row[row] == instruction_index;
+                converted_columns_holder.emplace_back(castColumnForSelectedRows(source_col, return_type, selected));
+                instructions[instruction_index].source = converted_columns_holder.back();
+            }
         }
 
         /// Special case if first instruction condition is always true and source is constant
@@ -632,6 +666,41 @@ private:
                 }
             }
         }
+    }
+
+    /// The number of the instruction that gives the result of each row: the first one whose condition holds.
+    /// It is `instructions.size()` in a row where no condition holds. Like `calculateInserts`, but for any number of instructions.
+    static PaddedPODArray<UInt32> calculateBranchOfRows(const VectorWithMemoryTracking<Instruction> & instructions, size_t rows)
+    {
+        PaddedPODArray<UInt32> branch_of_row(rows, static_cast<UInt32>(instructions.size()));
+        /// From the last instruction to the first: an earlier instruction overwrites a later one.
+        for (size_t reverse_index = 0; reverse_index < instructions.size(); ++reverse_index)
+        {
+            const size_t i = instructions.size() - 1 - reverse_index;
+            const auto & instruction = instructions[i];
+            if (instruction.condition_always_true)
+            {
+                for (size_t row = 0; row < rows; ++row)
+                    branch_of_row[row] = static_cast<UInt32>(i);
+            }
+            else if (!instruction.condition_is_nullable)
+            {
+                const auto & cond_data = assert_cast<const ColumnUInt8 &>(*instruction.condition).getData();
+                for (size_t row = 0; row < rows; ++row)
+                    if (cond_data[row])
+                        branch_of_row[row] = static_cast<UInt32>(i);
+            }
+            else
+            {
+                const ColumnNullable & condition_nullable = assert_cast<const ColumnNullable &>(*instruction.condition);
+                const auto & condition_nested_data = assert_cast<const ColumnUInt8 &>(condition_nullable.getNestedColumn()).getData();
+                const NullMap & condition_null_map = condition_nullable.getNullMapData();
+                for (size_t row = 0; row < rows; ++row)
+                    if (!condition_null_map[row] && condition_nested_data[row])
+                        branch_of_row[row] = static_cast<UInt32>(i);
+            }
+        }
+        return branch_of_row;
     }
 
     /// We should read source from which instruction on each row?

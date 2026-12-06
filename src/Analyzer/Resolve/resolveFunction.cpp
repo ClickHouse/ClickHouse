@@ -1721,7 +1721,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             parameter_node->formatASTForErrorMessage(),
             scope.scope_node->formatASTForErrorMessage());
 
-        parameters.push_back(constant_node->getValue());
+        parameters.push_back(getConstantAsFunctionParameter(*constant_node));
     }
 
     /** Early short-circuit optimization for ordinary builtin AND/OR functions. Perform this
@@ -3480,6 +3480,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         else
         {
             std::string aggregate_function_name = rewriteAggregateFunctionNameIfNeeded(function_name, action, argument_types, parameters, scope.context);
+            adaptFunctionParametersToArgumentTypes(aggregate_function_name, argument_types, function_node.getParameters().getNodes(), parameters);
 
             AggregateFunctionProperties properties;
             function_node.resolveAsAggregateFunction(
@@ -3607,6 +3608,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         auto action = function_node_ptr->getNullsAction();
         std::string aggregate_function_name
             = rewriteAggregateFunctionNameIfNeeded(function_name, action, argument_types, parameters, scope.context);
+        adaptFunctionParametersToArgumentTypes(aggregate_function_name, argument_types, function_node_ptr->getParameters().getNodes(), parameters);
 
         AggregateFunctionProperties properties;
         auto aggregate_function

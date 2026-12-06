@@ -38,6 +38,7 @@
 #include <DataTypes/DataTypesCache.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
@@ -717,7 +718,10 @@ void decodeValueIntoTypedPath(
     /// TODO: A fast path for simple conversions (number -> number, string -> number, number -> string, etc.) without a column per value.
     auto value_column = type->createColumn();
     decodeValueIntoColumn(data, pos, context, depth, *value_column);
-    auto & cast = context.typed_path_casts->try_emplace(typed_type_name, typed_type).first->second;
+    /// The bytes of a `FixedString(N, 'representation')` are read as they are: a cast to the type with a representation would parse them as a text.
+    /// The columns of the two types are the same.
+    const DataTypePtr cast_type = removeFixedStringTextRepresentation(typed_type);
+    auto & cast = context.typed_path_casts->try_emplace(cast_type->getName(), cast_type).first->second;
     const ColumnPtr casted = cast({std::move(value_column), type, ""});
     target.insertFrom(*casted, 0);
 }
@@ -1086,7 +1090,10 @@ ColumnPtr convertDynamicToVariant(const ColumnPtr & dynamic, const DataTypeVaria
         const auto & written_type = written_variant_type->getVariant(
             written_variant.globalDiscriminatorByLocal(static_cast<ColumnVariant::Discriminator>(local)));
         const size_t member = member_of_written_type.at(written_type->getName());
-        variants[local] = castColumnAccurate({written_variant.getVariantPtrByLocalDiscriminator(local), written_type, ""}, members[member]);
+        /// The bytes of a `FixedString(N, 'representation')` are read as they are: a cast to the type with a representation would parse them as a text.
+        /// The columns of the two types are the same, and a `ColumnVariant` does not keep the types of its members.
+        variants[local] = castColumnAccurate(
+            {written_variant.getVariantPtrByLocalDiscriminator(local), written_type, ""}, removeFixedStringTextRepresentation(members[member]));
         local_to_global[local] = static_cast<ColumnVariant::Discriminator>(member);
         member_used[member] = true;
     }

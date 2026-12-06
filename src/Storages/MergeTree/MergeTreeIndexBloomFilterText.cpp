@@ -22,6 +22,8 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/convertFieldToType.h>
+
+#include <algorithm>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -581,6 +583,11 @@ bool functionIgnoresFixedStringPadding(const String & function_name)
 
 }
 
+bool MergeTreeConditionBloomFilterText::indexesRepresentedFixedString() const
+{
+    return std::ranges::any_of(index_data_types, [](const DataTypePtr & type) { return hasFixedStringWithTextRepresentation(*type); });
+}
+
 bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     const String & function_name,
     const RPNBuilderTreeNode & wrapped_key_node,
@@ -589,6 +596,11 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     RPNElement & out)
 {
     const auto key_node = unwrapLosslessConversion(wrapped_key_node);
+
+    /// The granules hold the stored bytes of a `FixedString(N, 'representation')`, and the constant holds one spelling of its text: several texts
+    /// are the same bytes, so the terms of the constant do not match them. The same for a constant of such a type against the `String` values.
+    if (indexesRepresentedFixedString() || hasFixedStringWithTextRepresentation(*value_type))
+        return false;
 
     /// Try JSON subcolumn detection early, before the string-type check.
     /// JSON path comparison values may not be strings (e.g., json.a.b = 1 where value is UInt8),
@@ -663,6 +675,10 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
 
                     auto const_data_type = WhichDataType(const_type);
                     if (const_value.isNull() || (!const_data_type.isStringOrFixedString() && !const_data_type.isArray()))
+                        return false;
+
+                    /// The key replaces the compared constant: see the guard at the top of this function.
+                    if (hasFixedStringWithTextRepresentation(*const_type) || hasDynamicOrVariant(*const_type))
                         return false;
 
                     const_source_type = const_type;
@@ -978,6 +994,11 @@ bool MergeTreeConditionBloomFilterText::tryPrepareSetBloomFilter(
 
     auto prepared_set = future_set->buildOrderedSetInplace(right_argument.getContext());
     if (!prepared_set || !prepared_set->hasExplicitSetElements())
+        return false;
+
+    /// See `traverseTreeEquals`: the terms of a text are not the terms of the bytes that it is the spelling of.
+    if (indexesRepresentedFixedString()
+        || std::ranges::any_of(prepared_set->getDataTypes(), [](const DataTypePtr & type) { return hasFixedStringWithTextRepresentation(*type); }))
         return false;
 
     for (const auto & prepared_set_data_type : prepared_set->getDataTypes())

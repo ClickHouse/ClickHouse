@@ -22,6 +22,7 @@
 #include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -116,8 +117,10 @@ static bool hasAlignedStringVsFixedStringElement(const DataTypePtr & type, const
 {
     const auto own = removeLowCardinalityAndNullable(type);
     const auto other = removeLowCardinalityAndNullable(other_type);
+    /// A `String` that faces a `FixedString(N, 'representation')` is a text that is parsed, and it has no zero padding to align:
+    /// the trailing zero byte of an invalid text must stay, so that the parse reports it.
     if (isString(own) && isFixedString(other))
-        return true;
+        return !assert_cast<const DataTypeFixedString &>(*other).hasCustomTextRepresentation();
 
     const auto * own_tuple = checkAndGetDataType<DataTypeTuple>(own.get());
     const auto * other_tuple = checkAndGetDataType<DataTypeTuple>(other.get());
@@ -931,9 +934,10 @@ inline bool comparisonCanThrow(const DataTypePtr & left_type, const DataTypePtr 
     if (is_number(which_left) && is_number(which_right))
         return false;
 
-    /// Compared byte-wise, `FixedString` of different sizes is zero-padded to the wider one.
+    /// Compared byte-wise, `FixedString` of different sizes is zero-padded to the wider one. A `FixedString(N, 'representation')` is not:
+    /// a `String` that faces it is parsed as its text, and another size or representation is not comparable.
     if (which_left.isStringOrFixedString() && which_right.isStringOrFixedString())
-        return false;
+        return (hasFixedStringWithTextRepresentation(*left) || hasFixedStringWithTextRepresentation(*right)) && left->getName() != right->getName();
 
     /// Both share the days-since-epoch order, `Date` is only widened to `Date32`.
     if (which_left.isDateOrDate32() && which_right.isDateOrDate32())
@@ -1022,6 +1026,50 @@ struct ComparisonParams
     void updateHash(SipHash & hash) const;
 };
 
+/// Whether `FixedString` types at the same position of two types, also nested in an `Array`, a `Tuple` or a `Map`, cannot be compared:
+/// one has a text representation, and the other has another size or another text representation. Their bytes mean different texts.
+inline bool hasIncomparableFixedStringRepresentations(const DataTypePtr & left_type, const DataTypePtr & right_type)
+{
+    const DataTypePtr left = removeLowCardinalityAndNullable(left_type);
+    const DataTypePtr right = removeLowCardinalityAndNullable(right_type);
+
+    const auto * left_fixed_string = typeid_cast<const DataTypeFixedString *>(left.get());
+    const auto * right_fixed_string = typeid_cast<const DataTypeFixedString *>(right.get());
+    if (left_fixed_string && right_fixed_string)
+    {
+        const bool left_has_representation = left_fixed_string->hasCustomTextRepresentation();
+        const bool right_has_representation = right_fixed_string->hasCustomTextRepresentation();
+        if (!left_has_representation && !right_has_representation)
+            return false;
+        return left_fixed_string->getN() != right_fixed_string->getN()
+            || (left_has_representation && right_has_representation
+                && left_fixed_string->getTextRepresentation() != right_fixed_string->getTextRepresentation());
+    }
+
+    const auto * left_array = typeid_cast<const DataTypeArray *>(left.get());
+    const auto * right_array = typeid_cast<const DataTypeArray *>(right.get());
+    if (left_array && right_array)
+        return hasIncomparableFixedStringRepresentations(left_array->getNestedType(), right_array->getNestedType());
+
+    const auto * left_tuple = typeid_cast<const DataTypeTuple *>(left.get());
+    const auto * right_tuple = typeid_cast<const DataTypeTuple *>(right.get());
+    if (left_tuple && right_tuple && left_tuple->getElements().size() == right_tuple->getElements().size())
+    {
+        for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
+            if (hasIncomparableFixedStringRepresentations(left_tuple->getElements()[i], right_tuple->getElements()[i]))
+                return true;
+        return false;
+    }
+
+    const auto * left_map = typeid_cast<const DataTypeMap *>(left.get());
+    const auto * right_map = typeid_cast<const DataTypeMap *>(right.get());
+    if (left_map && right_map)
+        return hasIncomparableFixedStringRepresentations(left_map->getKeyType(), right_map->getKeyType())
+            || hasIncomparableFixedStringRepresentations(left_map->getValueType(), right_map->getValueType());
+
+    return false;
+}
+
 template <template <typename, typename> class Op, typename Name, bool is_null_safe_cmp_mode = false>
 class FunctionComparison final : public IFunction
 {
@@ -1033,6 +1081,13 @@ public:
     explicit FunctionComparison(ComparisonParams params_) : params(std::move(params_)) {}
 
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForNulls() const override { return is_null_safe_cmp_mode ? false : true; }
+
+    /// Parsing a String as FixedString(N, 'representation') throws on an invalid text, and the empty string below a NULL is invalid.
+    /// So do not run the comparison on the rows behind a NULL: the default implementation for Nullable filters them out.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return arguments.size() != 2 || !isStringFacingTextRepresentation(arguments[0].type, arguments[1].type);
+    }
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForVariant() const override { return is_null_safe_cmp_mode ? false : params.use_variant_default_implementation; }
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
 private:
@@ -1069,8 +1124,11 @@ private:
             return {.kind = Kind::Decimal, .scale = getDecimalScale(*nested_type)};
         /// Cross-width `FixedString` comparisons zero-pad into one shared byte order; `String`
         /// stays separate, it distinguishes values that differ only in trailing zero bytes.
+        /// A `FixedString(N, 'representation')` is comparable only with the same type or a raw `FixedString`: chaining two comparisons through a raw
+        /// `FixedString` would compare two representations, which is an error, so the type keys its domain.
         if (isFixedString(nested_type))
-            return {.kind = Kind::FixedString};
+            return hasFixedStringWithTextRepresentation(*nested_type) ? ComparisonOrderDomain{.kind = Kind::ExactType, .exact_type = nested_type}
+                                                                       : ComparisonOrderDomain{.kind = Kind::FixedString};
         /// Remaining comparable types chain only with their equal type and its canonical order.
         /// Three-valued comparisons (Nullable Tuple elements) never reach the pass at all.
         return {.kind = Kind::ExactType, .exact_type = nested_type};
@@ -1525,8 +1583,8 @@ private:
     [[nodiscard]] ColumnPtr executeGeneric(const ColumnWithTypeAndName & c0, const ColumnWithTypeAndName & c1) const
     {
         DataTypePtr common_type = getLeastSupertype(DataTypes{c0.type, c1.type});
-        ColumnPtr c0_converted = castColumn(c0, common_type);
-        ColumnPtr c1_converted = castColumn(c1, common_type);
+        ColumnPtr c0_converted = castColumnToCommonType(c0, common_type);
+        ColumnPtr c1_converted = castColumnToCommonType(c1, common_type);
 
         return executeGenericIdenticalTypes(c0_converted.get(), c1_converted.get());
     }
@@ -1886,6 +1944,9 @@ public:
                 continue;
             const DataTypePtr type_to_compare = removeNullable(removeLowCardinality(arguments[1 - i].type));
             const DataTypePtr type_string = removeNullable(removeLowCardinality(arguments[i].type));
+            /// A constant `FixedString(N, 'representation')` is not converted: the `String` that faces it is parsed, in every row.
+            if (hasFixedStringWithTextRepresentation(*type_string))
+                return true;
             return comparisonCanThrow(type_to_compare, type_to_compare)
                 || tryConvertFieldToType(constant->getField(), *type_to_compare, type_string.get(), params.format_settings).isNull();
         }
@@ -2039,6 +2100,52 @@ public:
         return std::make_shared<DataTypeUInt8>();
     }
 
+    /// FixedString(N, 'representation') stores raw bytes, so it is compared as bytes with:
+    /// - FixedString(N) or the same FixedString(N, 'representation') - directly;
+    /// - String - the string is parsed from the text representation (once, if it is a constant).
+    /// Returns nullptr if none of the arguments is a FixedString with a text representation other than 'Raw'.
+    [[nodiscard]] ColumnPtr executeFixedStringWithTextRepresentation(
+        const ColumnWithTypeAndName & left,
+        const ColumnWithTypeAndName & right) const
+    {
+        const auto * left_fixed_string = typeid_cast<const DataTypeFixedString *>(left.type.get());
+        const auto * right_fixed_string = typeid_cast<const DataTypeFixedString *>(right.type.get());
+
+        const bool left_is_target = left_fixed_string && left_fixed_string->hasCustomTextRepresentation();
+        const bool right_is_target = right_fixed_string && right_fixed_string->hasCustomTextRepresentation();
+        if (!left_is_target && !right_is_target)
+            return nullptr;
+
+        const auto & target = left_is_target ? left : right;
+        const auto & source = left_is_target ? right : left;
+        const auto & target_type = assert_cast<const DataTypeFixedString &>(*target.type);
+
+        if (const auto * source_fixed_string = typeid_cast<const DataTypeFixedString *>(source.type.get()))
+        {
+            if (source_fixed_string->getN() != target_type.getN()
+                || (source_fixed_string->hasCustomTextRepresentation()
+                    && source_fixed_string->getTextRepresentation() != target_type.getTextRepresentation()))
+                throw Exception(
+                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Cannot compare {} and {}: FixedString types with different sizes or text representations are not comparable",
+                    left.type->getName(),
+                    right.type->getName());
+
+            return executeString(left.column.get(), right.column.get());
+        }
+
+        if (!WhichDataType(source.type).isString())
+            return nullptr;
+
+        /// An exact cast: a text that is not valid throws, including the empty string. The rows behind a NULL are not passed
+        /// here: the default implementation for Nullable filters them out (see `canBeExecutedOnDefaultArguments`),
+        /// and the null-safe comparison replaces them with a valid text. A constant is parsed once.
+        ColumnPtr converted_source = castColumnAccurate(source, target.type);
+
+        return left_is_target ? executeString(target.column.get(), converted_source.get())
+                              : executeString(converted_source.get(), target.column.get());
+    }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         checkStackSize();
@@ -2113,6 +2220,9 @@ public:
         bool types_equal = left_type->equals(*right_type);
 
         ColumnPtr res;
+        if ((res = executeFixedStringWithTextRepresentation(col_with_type_and_name_left, col_with_type_and_name_right)))
+            return res;
+
         if (left_is_num && right_is_num && !date_and_time_datetime
             && (!left_is_interval || !right_is_interval || types_equal))
         {

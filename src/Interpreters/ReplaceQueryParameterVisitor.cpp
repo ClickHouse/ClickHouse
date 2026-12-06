@@ -10,6 +10,7 @@
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTIdentifier.h>
@@ -276,6 +277,12 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
         WriteBufferFromOwnString value_buf;
         serialization->serializeText(temp_column, 0, value_buf, format_settings);
         literal = value_buf.str();
+    }
+    else if (hasFixedStringWithTextRepresentation(*data_type))
+    {
+        /// A `String` is parsed as the text representation of `FixedString(N, 'representation')`, and not as its bytes. The other values keep
+        /// their number: the local text of a `DateTime` in a DST overlap is shared with another instant.
+        literal = getFieldFromColumnForFunctionParameter(std::move(temp_column_ptr), 0, data_type);
     }
     else
     {

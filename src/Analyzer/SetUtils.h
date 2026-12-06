@@ -47,6 +47,11 @@ bool nullableTupleKeyCanHoldAllNullTuple(const DataTypeTuple & key_tuple_type, s
 /// Array or Tuple). Values are read column-natively - no `Field` is materialized.
 ColumnsWithTypeAndName getSetElementsForConstantValue(const DataTypePtr & expression_type, const ColumnPtr & rhs_column, const DataTypePtr & rhs_type, GetSetElementParams params);
 
+/// The types of the keys of the set of `x IN rhs`, after the adaptation of `getSetElementsForConstantValue`: a `String` that faces a
+/// `FixedString(N, 'representation')` among the members of a literal `rhs` becomes that `FixedString`, so that the members keep their
+/// bytes. `key_types` are the types of the left side, one for each key column. The planner looks the set up with these types.
+DataTypes adaptSetKeyTypesToConstantMembers(DataTypes key_types, const DataTypePtr & rhs_type);
+
 /// The set elements of `x IN (v1, v2, ...)` for a scalar key from a tuple of `UInt64`, `Int64` or `String` `Field`s,
 /// equal to those of `getSetElementsForConstantValue`. Returns nullopt for any other key or value types.
 std::optional<ColumnsWithTypeAndName> tryGetSetElementsForTupleOfPlainValues(

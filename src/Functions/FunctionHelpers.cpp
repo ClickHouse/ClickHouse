@@ -11,6 +11,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 
 #include <limits>
 
@@ -572,10 +573,16 @@ void checkFunctionArgumentSizes(const ColumnsWithTypeAndName & arguments, size_t
 ColumnWithTypeAndName castNullableEnumToResultType(const ColumnWithTypeAndName & argument, const DataTypePtr & result_type)
 {
     const auto target_type = makeNullableSafe(removeLowCardinality(result_type));
-    if (!argument.type->isNullable() || !target_type->isNullable() || removeNullable(argument.type)->isDefaultInsertTrivial())
+    if (!argument.type->isNullable() || !target_type->isNullable())
         return argument;
 
-    return {castColumn(argument, target_type), target_type, argument.name};
+    /// The values under `NULL` of a `String` column are empty strings, which are not a text representation of a `FixedString(N, 'representation')`.
+    /// The conversion keeps the `NULL`s and raises an error for a text that is not valid.
+    const bool to_text_representation = hasFixedStringWithTextRepresentation(*target_type) && !argument.type->equals(*target_type);
+    if (removeNullable(argument.type)->isDefaultInsertTrivial() && !to_text_representation)
+        return argument;
+
+    return {castColumnToCommonType(argument, target_type), target_type, argument.name};
 }
 
 static std::optional<UInt64> findValueAboveInt64(const PaddedPODArray<UInt64> & data)

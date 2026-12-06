@@ -1,13 +1,16 @@
 #include <Columns/ColumnConst.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
+#include <Core/ConstantValue.h>
 #include <Interpreters/normalizeDivision.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertColumnToType.h>
 #include <Interpreters/Context.h>
 #include <Parsers/TokenIterator.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/castColumnToRequestedType.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/ParseError.h>
 #include <Core/Block.h>
@@ -695,16 +698,60 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     std::pair<Field, DataTypePtr> value_raw = evaluateConstantExpression(ast, context);
 
-    Field & expression_value = value_raw.first;
+    Field value;
+    bool value_is_ready = false;
 
-    if (format_settings.null_as_default)
-        tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
+    /// A `Field` does not keep the type of the value that a `Dynamic` or a `Variant` holds, so a `FixedString(N, 'representation')` that it holds
+    /// would be read again as a text. The column of the value is converted instead, with the same policy as the `Field` of the other values.
+    if (value_raw.second && hasDynamicOrVariant(*value_raw.second))
+    {
+        const auto constant = evaluateConstantExpressionAsColumn(ast, context);
+        if (columnHoldsRepresentedFixedString(*constant.getColumn(), constant.getType()))
+        {
+            /// A NULL of the value gets the default of the type, as the NULLs of the other values do with `null_as_default`.
+            const auto cast_the_column = [&]
+            {
+                ColumnWithTypeAndName casted{constant.getColumn()->convertToFullColumnIfConst(), constant.getType(), ""};
+                if (format_settings.null_as_default)
+                    castColumnToRequestedType(casted, type.getPtr(), RequestedTypeCastSettings{.null_as_default = true});
+                else
+                    casted.column = castColumn(casted, type.getPtr(), nullptr);
+                column.insertFrom(*casted.column->convertToFullColumnIfConst(), 0);
+            };
 
-    /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
-    /// to the nearest representable floating-point value like CAST, consistent with the streaming
-    /// literal path and the `values` table function (issue #43144). This is not a pruning/comparison
-    /// path, so the lossy float conversion is safe here. See `convert_inexact_floats` in the header.
-    Field value = convertFieldToType(expression_value, type, value_raw.second.get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
+            if (type.hasDynamicStructure())
+            {
+                cast_the_column();
+                return true;
+            }
+
+            const ColumnPtr converted = convertColumnToTypeOrNull(
+                *constant.getColumn(), constant.getType(), type.getPtr(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
+            if (converted)
+                value = (*converted)[0];
+            /// The value is NULL as a whole where one of its elements cannot be read, and `null_as_default` gives the default to that element.
+            if (value.isNull() && format_settings.null_as_default && !canContainNull(type))
+            {
+                cast_the_column();
+                return true;
+            }
+            value_is_ready = true;
+        }
+    }
+
+    if (!value_is_ready)
+    {
+        Field & expression_value = value_raw.first;
+
+        if (format_settings.null_as_default)
+            tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
+
+        /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
+        /// to the nearest representable floating-point value like CAST, consistent with the streaming
+        /// literal path and the `values` table function (issue #43144). This is not a pruning/comparison
+        /// path, so the lossy float conversion is safe here. See `convert_inexact_floats` in the header.
+        value = convertFieldToType(expression_value, type, value_raw.second.get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
+    }
 
     /// Check that we are indeed allowed to insert a NULL.
     if (value.isNull() && !canContainNull(type))
@@ -725,7 +772,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Instead try to create a column with single element and cast it to the destination type.
     if (type.hasDynamicStructure())
     {
-        ColumnPtr const_column = value_raw.second->createColumnConst(1, expression_value);
+        ColumnPtr const_column = value_raw.second->createColumnConst(1, value_raw.first);
         auto casted_column = castColumn(ColumnWithTypeAndName(const_column, value_raw.second, ""), type.getPtr(), nullptr);
         column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
     }

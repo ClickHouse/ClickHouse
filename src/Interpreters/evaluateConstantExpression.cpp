@@ -585,6 +585,12 @@ namespace
                 ColumnPtr column = ColumnConst::create(col->getDataColumnPtr(), 1);
                 if (!value->result_type->equals(*node->result_type))
                 {
+                    /// A `String` key is compared with the bytes of a represented `FixedString`, which have several spellings as text
+                    /// (`'ABCD'` and `'abcd'` in Hex). The constant converted back to one spelling is not a bound of the key. A `Dynamic` or a `Variant`
+                    /// constant can hold such a value.
+                    if (mayRepresentedFixedStringFaceString(*col, value->result_type, node->result_type))
+                        return {};
+
                     auto inner = tryCastColumn(col->getDataColumnPtr(), value->result_type, node->result_type);
                     if (!inner || inner->isNullAt(0))
                         return {};
@@ -702,6 +708,10 @@ namespace
             auto & component = components[i];
             if (types[i]->equals(*component.node->result_type))
                 continue;
+
+            /// The same as for a constant: the elements converted back to one spelling are not bounds of a `String` key.
+            if (mayRepresentedFixedStringFaceString(*component.column, types[i], component.node->result_type))
+                return {};
 
             component.cast_column = tryCastColumn(component.column, types[i], component.node->result_type);
             if (!component.cast_column)

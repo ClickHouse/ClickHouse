@@ -43,6 +43,7 @@
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Interpreters/DirectJoinMergeTreeEntity.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FullSortingMergeJoin.h>
@@ -1016,9 +1017,12 @@ static void predicateOperandsToCommonType(
             return &dag.addAccurateCastOrNull(*arg, common_type, {}, nullptr);
         auto mapped_it = planning_context.actions_after_join_map.find(arg->result_name);
         /// By name: a cast into Bool equals one into UInt8, but it maps 2 to true.
-        if (mapped_it != planning_context.actions_after_join_map.end() && mapped_it->second->result_type->getName() == common_type->getName())
+        /// A key converted to a `FixedString(N, 'representation')` is converted exactly: a text that is not valid is an error and not a NULL.
+        const bool exact_text_representation = hasFixedStringWithTextRepresentation(*common_type);
+        if (!exact_text_representation && mapped_it != planning_context.actions_after_join_map.end()
+            && mapped_it->second->result_type->getName() == common_type->getName())
             return mapped_it->second;
-        return &dag.addCast(*arg, common_type, {}, nullptr);
+        return &dag.addCast(*arg, common_type, {}, nullptr, exact_text_representation);
     };
 
     /// The trim goes before the cast: it rebuilds a tuple without its element names, and the cast restores them.
@@ -3089,7 +3093,9 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
                 operand = JoinActionRef::transform({operand}, [&](ActionsDAG & dag, auto && nodes)
                 {
                     const auto * node = addTrimZeroBytes(dag, nodes.at(0), other_type);
-                    return node->result_type->equals(*common_type) ? node : &dag.addCast(*node, common_type, {}, nullptr);
+                    return node->result_type->equals(*common_type)
+                        ? node
+                        : &dag.addCast(*node, common_type, {}, nullptr, hasFixedStringWithTextRepresentation(*common_type));
                 });
             };
             normalize(lhs, rhs_type);

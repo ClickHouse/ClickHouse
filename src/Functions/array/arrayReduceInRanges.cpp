@@ -472,7 +472,7 @@ private:
         String aggregate_function_name;
         Array params_row;
         getAggregateFunctionNameAndParametersArray(aggregate_function_name_with_params,
-                                                   aggregate_function_name, params_row, "function " + getName(), getContext());
+                                                   aggregate_function_name, params_row, "function " + getName(), getContext(), &argument_types);
 
         AggregateFunctionProperties properties;
         auto action = NullsAction::EMPTY;

@@ -1,0 +1,131 @@
+-- Distributed table: both shards read the same table, so every row comes once for each shard that the query is sent to
+ABCD
+ABCD
+abcd
+abcd
+ABCD
+ABCD
+abcd
+abcd
+ABCD
+ABCD
+abcd
+abcd
+-- Distributed IN list of a represented FixedString is not rewritten
+4k8
+4k8
+4k9
+4k9
+4kA
+4kA
+4kB
+4kB
+-- Aggregate function parameter of a represented FixedString carried by Dynamic or Variant
+['AKb','zz']
+['AKb','zz']
+['ab','zz']
+-- Distributed table: a Dynamic or Variant constant of a represented FixedString is not a bound of a String key
+ABCD
+ABCD
+abcd
+abcd
+ABCD
+ABCD
+abcd
+abcd
+ABCD
+ABCD
+abcd
+abcd
+-- Index analysis: nested Strings compared with represented FixedString values
+['ABCD']
+['abcd']
+{'ABCD':1}
+{'abcd':1}
+('ABCD',1)
+('abcd',1)
+['ABCD']
+['abcd']
+['ABCD']
+['abcd']
+-- Index, primary key and partition analysis: IN, ORDER BY and carriers with nested Strings
+1
+2
+1
+2
+1
+2
+1
+2
+1
+2
+1
+2
+1
+2
+1
+1
+-- Distributed IN list of Map keys carried by Dynamic is not rewritten
+2
+-- A bloom filter index on Map keys or values does not skip the rows matched by a decoded value
+1
+1
+1
+2
+1
+2
+-- A bloom filter index of a represented column does not decode the bytes of a Dynamic constant
+1
+1
+-- has of a Map key is the same as mapContains, also for the NULL rows of a String
+1	1
+ABCD	1	1
+abcd	1	1
+\N	0	0
+-- if with a constant condition fails on an invalid text like if with a column condition
+-- A parameter of an aggregate function is the text of a represented value held by a Dynamic that stores it in the shared variant
+['AKb','zz']
+['AKb','zz']
+-- A Map key lookup by a represented constant is not rewritten to a key subcolumn
+1
+2
+1
+2
+1
+2
+1
+2
+-- A bloom filter index of bucketed Map values does not skip the rows matched by a decoded value
+1
+1
+-- A NULL tuple compared null-safe with a String tuple does not parse the String
+0
+0
+1
+0
+1
+0
+-- A represented value inside an Array held by a Dynamic keeps its text
+[['AKb'],['zz']]
+[{'k':'AKb'},{'k':'zz'}]
+[{'k':'AKb'},{'k':'zz'}]
+[('AKb',[{'k':'AKb'}]),('zz',[{'k':'zz'}])]
+['6162']
+['6162']
+('6162',1)
+['abc','5']
+-- sumMapFiltered matches the represented keys by their bytes
+(['6162'],[1])
+(['6162'],[1])
+([],[])
+(['6162'],[1])
+(['ab'],[1])
+-- A Map lookup by a nullable represented key does not parse the keys of the NULL rows
+\N
+7
+\N
+7
+\N
+7
+7
+0

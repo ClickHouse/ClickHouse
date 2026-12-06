@@ -13,6 +13,7 @@
 #include <DataTypes/NumberTraits.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Core/Settings.h>
 #include <Functions/castTypeToEither.h>
 #include <Functions/IFunction.h>
@@ -79,6 +80,21 @@ private:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return legacy_null_behavior; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    /// The cast of the arguments to their common type parses a `String` that faces a `FixedString(N, 'representation')`. The empty string of a NULL
+    /// row or of the default value of a `LowCardinality` dictionary is not a valid text, so the function does not run on them.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return !hasPairStringFacingTextRepresentation(arguments);
+    }
+
+    /// The cast of the arguments to their common type parses a `String` that faces a `FixedString(N, 'representation')`.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (hasPairStringFacingTextRepresentation(arguments))
+            return true;
+        return {};
+    }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & types) const override
     {

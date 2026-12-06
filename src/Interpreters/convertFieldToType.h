@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/IColumn_fwd.h>
 #include <Core/Field.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Formats/FormatSettings.h>
@@ -89,6 +90,61 @@ Field convertFieldToType(
     const FormatSettings & format_settings = {},
     bool strict = false,
     bool convert_inexact_floats = false);
+
+/// Whether the type is, or contains in Array, Tuple, Map, Nullable or LowCardinality, a FixedString(N, 'representation').
+/// A String value converted to such a type is parsed as the text representation, and a FixedString value keeps its bytes,
+/// so the type of a value that already holds bytes must be passed as `from_type_hint`.
+bool hasFixedStringWithTextRepresentation(const IDataType & type);
+
+/// The type with every `FixedString(N, 'representation')` of it, also nested in `Nullable`, `LowCardinality`, `Array`, `Tuple` and `Map`, replaced by the
+/// `FixedString(N)`. The columns of the two types are the same: a binary format that reads the bytes of a value as a `String` casts them to this type,
+/// and uses the result as a column of the original type, so that the bytes are not parsed as a text representation.
+DataTypePtr removeFixedStringTextRepresentation(const DataTypePtr & type);
+
+/// Whether `type` holds a `Dynamic` or a `Variant`, also in the elements of an `Array`, a `Tuple`, a `Map`, a `Nullable` or a `LowCardinality`.
+bool hasDynamicOrVariant(const IDataType & type);
+
+/// The type of the value in `row` of `column_or_const`, where a `Dynamic` or a `Variant` is replaced by its active alternative, also as an element
+/// of a `Tuple`. It is the type to give as the type of a `Field` that was read from the column. The elements of an `Array` or a `Map` stay as they are.
+DataTypePtr getActiveValueType(const IColumn & column_or_const, size_t row, const DataTypePtr & type);
+
+/// Whether a value of `column_or_const` is, or has in an element, a `FixedString(N, 'representation')`. The type of a `Dynamic` or a `Variant`
+/// does not tell the type of its value, so the active alternative of each value is looked at, also in the elements of an `Array`, a `Tuple` or a `Map`.
+/// A `Field` has no type, so such a value must be given as its text where it is read from a `Field` again.
+bool columnHoldsRepresentedFixedString(const IColumn & column_or_const, const DataTypePtr & type);
+
+/// Whether a `String` faces a `FixedString(N, 'representation')`, also nested in the elements of an `Array`, a `Tuple` or a `Map`.
+/// The `String` is then parsed as a text representation, which throws on an empty string, so a function that does so must not run on the
+/// default value of a NULL row or of the dictionary of a `LowCardinality`.
+bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type);
+
+/// Whether two of the arguments, as `DataTypesWithConstInfo` or `ColumnsWithTypeAndName`, are such a pair. A function that casts its arguments to a
+/// common type parses the `String` of such a pair, so it can throw, and it must not run on the default values of its arguments.
+template <typename Arguments>
+bool hasPairStringFacingTextRepresentation(const Arguments & arguments)
+{
+    for (size_t i = 0; i < arguments.size(); ++i)
+        for (size_t j = i + 1; j < arguments.size(); ++j)
+            if (isStringFacingTextRepresentation(arguments[i].type, arguments[j].type))
+                return true;
+    return false;
+}
+
+/// Whether a value of `value_type` that is a `FixedString(N, 'representation')` faces a `String` of `string_type`, also nested in the elements of
+/// an `Array`, a `Tuple` or a `Map`. Converting the value to the `String` gives one spelling of its bytes, so the result is not a bound of the `String`.
+/// A `Dynamic` or a `Variant` is not looked into: see `mayRepresentedFixedStringFaceString`.
+bool representedFixedStringFacesString(const DataTypePtr & value_type, const DataTypePtr & string_type);
+
+/// The same for the rows of `values` of the type `value_type`. The type of a `Dynamic` or a `Variant` does not tell the type of its value, so the
+/// active alternative of each row is looked at, also as an element of a `Tuple`. A value that is not known, such as an `Array` of `Dynamic`, can be one.
+bool mayRepresentedFixedStringFaceString(const IColumn & values, const DataTypePtr & value_type, const DataTypePtr & string_type);
+
+/// The type that a value of `lhs_type` is parsed to when it is compared with a value of `member_type`: a `String` that faces a
+/// `FixedString(N, 'representation')`, also nested in an `Array`, a `Tuple` or a `Map`, is replaced by this `FixedString`, so that the values
+/// are matched by their bytes and not by the canonical text of the bytes (`'ABCD'` and `'abcd'` in Hex). Returns `lhs_type` if there is none.
+/// Throws if two `FixedString` types are not comparable.
+DataTypePtr adaptStringToRepresentedFixedString(const DataTypePtr & lhs_type, const DataTypePtr & member_type);
+
 
 /// Same as convertFieldToType but returns empty Field in case of an exception.
 Field tryConvertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint = nullptr, const FormatSettings & format_settings = {}, bool strict = false, bool convert_inexact_floats = false);

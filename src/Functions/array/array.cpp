@@ -13,6 +13,7 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -51,6 +52,16 @@ public:
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    /// The cast of the arguments to their common type parses a `String` that faces a `FixedString(N, 'representation')`.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        for (size_t i = 0; i < arguments.size(); ++i)
+            for (size_t j = i + 1; j < arguments.size(); ++j)
+                if (isStringFacingTextRepresentation(arguments[i].type, arguments[j].type))
+                    return true;
+        return {};
+    }
+
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
     /// `array(x1, x2, ..., xN)` — N=0 yields `Array(Nothing)` (empty array literal);

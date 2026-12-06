@@ -22,7 +22,16 @@
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeNothing.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeQBit.h>
+#include <DataTypes/Serializations/SerializationFixedStringWithTextRepresentation.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 
 #include <Core/AccurateComparison.h>
@@ -48,6 +57,8 @@ namespace ErrorCodes
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int DECIMAL_OVERFLOW;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int TYPE_MISMATCH;
     extern const int UNEXPECTED_DATA_AFTER_PARSED_VALUE;
@@ -586,6 +597,360 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     if (to_signed)
         return which.isInt256() ? nullptr : std::make_shared<DataTypeInt256>();
     return which.isUInt256() ? nullptr : std::make_shared<DataTypeUInt256>();
+}
+
+}
+
+/// FixedString(N, 'representation') parses String values but keeps the bytes of FixedString values,
+/// so the type of nested values is passed down when the target type contains it.
+bool hasFixedStringWithTextRepresentation(const IDataType & type)
+{
+    if (const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(&type))
+        return fixed_string->hasCustomTextRepresentation();
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+        return hasFixedStringWithTextRepresentation(*nullable->getNestedType());
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return hasFixedStringWithTextRepresentation(*low_cardinality->getDictionaryType());
+    if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
+        return hasFixedStringWithTextRepresentation(*array->getNestedType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+        return std::ranges::any_of(tuple->getElements(), [](const auto & element) { return hasFixedStringWithTextRepresentation(*element); });
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return hasFixedStringWithTextRepresentation(*map->getKeyType()) || hasFixedStringWithTextRepresentation(*map->getValueType());
+    return false;
+}
+
+DataTypePtr removeFixedStringTextRepresentation(const DataTypePtr & type)
+{
+    if (!hasFixedStringWithTextRepresentation(*type))
+        return type;
+    if (const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(type.get()))
+        return std::make_shared<DataTypeFixedString>(fixed_string->getN());
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+        return std::make_shared<DataTypeNullable>(removeFixedStringTextRepresentation(nullable->getNestedType()));
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+        return std::make_shared<DataTypeLowCardinality>(removeFixedStringTextRepresentation(low_cardinality->getDictionaryType()));
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+        return std::make_shared<DataTypeArray>(removeFixedStringTextRepresentation(array->getNestedType()));
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        DataTypes elements;
+        for (const auto & element : tuple->getElements())
+            elements.push_back(removeFixedStringTextRepresentation(element));
+        return tuple->hasExplicitNames() ? std::make_shared<DataTypeTuple>(elements, tuple->getElementNames()) : std::make_shared<DataTypeTuple>(elements);
+    }
+    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+        return std::make_shared<DataTypeMap>(removeFixedStringTextRepresentation(map->getKeyType()), removeFixedStringTextRepresentation(map->getValueType()));
+    return type;
+}
+
+namespace
+{
+
+/// Whether a `Dynamic`, or a `Variant` with such an alternative, can hold a `FixedString(N, 'representation')`: its type does not tell.
+bool isCarrierOfUnknownType(const IDataType & type)
+{
+    if (WhichDataType(type).isDynamic())
+        return true;
+    if (const auto * variant = typeid_cast<const DataTypeVariant *>(&type))
+        return std::ranges::any_of(variant->getVariants(), [](const auto & alternative) { return hasFixedStringWithTextRepresentation(*alternative); });
+    return false;
+}
+
+/// Whether a value of `left_type` that is a `FixedString(N, 'representation')`, or can be one when `include_carriers` is set, faces a `String`
+/// of `right_type`, also nested in the elements of an `Array`, a `Tuple` or a `Map`.
+bool facesStringImpl(const DataTypePtr & left_type, const DataTypePtr & right_type, bool include_carriers)
+{
+    const DataTypePtr left = removeLowCardinalityAndNullable(left_type);
+    const DataTypePtr right = removeLowCardinalityAndNullable(right_type);
+
+    if (WhichDataType(right).isString())
+    {
+        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(left.get());
+        if (fixed_string && fixed_string->hasCustomTextRepresentation())
+            return true;
+        return include_carriers && isCarrierOfUnknownType(*left);
+    }
+
+    const auto * left_array = typeid_cast<const DataTypeArray *>(left.get());
+    const auto * right_array = typeid_cast<const DataTypeArray *>(right.get());
+    if (left_array && right_array)
+        return facesStringImpl(left_array->getNestedType(), right_array->getNestedType(), include_carriers);
+
+    const auto * left_tuple = typeid_cast<const DataTypeTuple *>(left.get());
+    const auto * right_tuple = typeid_cast<const DataTypeTuple *>(right.get());
+    if (left_tuple && right_tuple && left_tuple->getElements().size() == right_tuple->getElements().size())
+    {
+        for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
+            if (facesStringImpl(left_tuple->getElements()[i], right_tuple->getElements()[i], include_carriers))
+                return true;
+        return false;
+    }
+
+    const auto * left_map = typeid_cast<const DataTypeMap *>(left.get());
+    const auto * right_map = typeid_cast<const DataTypeMap *>(right.get());
+    if (left_map && right_map)
+        return facesStringImpl(left_map->getKeyType(), right_map->getKeyType(), include_carriers)
+            || facesStringImpl(left_map->getValueType(), right_map->getValueType(), include_carriers);
+
+    return false;
+}
+
+
+/// Whether `type` holds a `Dynamic` or a `Variant` anywhere in the elements of an `Array`, a `Tuple` or a `Map`.
+bool hasCarrier(const IDataType & type)
+{
+    if (WhichDataType(type).isDynamic() || WhichDataType(type).isVariant())
+        return true;
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+        return hasCarrier(*nullable->getNestedType());
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return hasCarrier(*low_cardinality->getDictionaryType());
+    if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
+        return hasCarrier(*array->getNestedType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+        return std::ranges::any_of(tuple->getElements(), [](const auto & element) { return hasCarrier(*element); });
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return hasCarrier(*map->getKeyType()) || hasCarrier(*map->getValueType());
+    return false;
+}
+
+/// The type of the value in `row` of `column`, where a `Dynamic` or a `Variant` is replaced by its active alternative, also as an element of a `Tuple`.
+/// A value that is not known stays as it is: the elements of an `Array` or a `Map`.
+DataTypePtr resolveActiveType(const IColumn & column_or_const, size_t row, const DataTypePtr & type)
+{
+    const IColumn & column = isColumnConst(column_or_const) ? assert_cast<const ColumnConst &>(column_or_const).getDataColumn() : column_or_const;
+    const size_t data_row = isColumnConst(column_or_const) ? 0 : row;
+    if (data_row >= column.size())
+        return type;
+
+    /// The type of a value of a `Dynamic`, also one in its shared variant. A `NULL` has none and is equal to nothing.
+    if (const auto * dynamic_column = typeid_cast<const ColumnDynamic *>(&column))
+    {
+        DataTypePtr active_type = dynamic_column->getTypeAt(data_row);
+        return active_type ? active_type : std::make_shared<DataTypeNothing>();
+    }
+
+    const auto * variant_column = typeid_cast<const ColumnVariant *>(&column);
+    const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get());
+
+    if (variant_column && variant_type)
+    {
+        const auto discriminator = variant_column->globalDiscriminatorAt(data_row);
+        /// A `NULL` is equal to nothing.
+        if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+            return std::make_shared<DataTypeNothing>();
+        if (discriminator >= variant_type->getVariants().size())
+            return type;
+        return resolveActiveType(variant_column->getVariantByGlobalDiscriminator(discriminator), variant_column->offsetAt(data_row), variant_type->getVariants()[discriminator]);
+    }
+
+    const auto * tuple_column = typeid_cast<const ColumnTuple *>(&column);
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
+    if (tuple_column && tuple_type && tuple_column->tupleSize() == tuple_type->getElements().size())
+    {
+        DataTypes elements = tuple_type->getElements();
+        bool changed = false;
+        for (size_t i = 0; i < elements.size(); ++i)
+        {
+            DataTypePtr resolved = resolveActiveType(tuple_column->getColumn(i), data_row, elements[i]);
+            changed |= resolved != elements[i];
+            elements[i] = std::move(resolved);
+        }
+        if (!changed)
+            return type;
+        return tuple_type->hasExplicitNames() ? std::make_shared<DataTypeTuple>(elements, tuple_type->getElementNames()) : std::make_shared<DataTypeTuple>(elements);
+    }
+    return type;
+}
+
+}
+
+bool hasDynamicOrVariant(const IDataType & type)
+{
+    return hasCarrier(type);
+}
+
+DataTypePtr getActiveValueType(const IColumn & column_or_const, size_t row, const DataTypePtr & type)
+{
+    return resolveActiveType(column_or_const, row, type);
+}
+
+bool columnHoldsRepresentedFixedString(const IColumn & column_or_const, const DataTypePtr & type)
+{
+    if (hasFixedStringWithTextRepresentation(*type))
+        return true;
+    if (!hasCarrier(*type))
+        return false;
+
+    checkStackSize();
+    const IColumn & column = isColumnConst(column_or_const) ? assert_cast<const ColumnConst &>(column_or_const).getDataColumn() : column_or_const;
+
+    if (const auto * dynamic_column = typeid_cast<const ColumnDynamic *>(&column))
+    {
+        for (size_t i = 0; i < dynamic_column->size(); ++i)
+            /// An active type that holds a `Dynamic` or a `Variant` in its elements, such as `Array(Dynamic)`, can hold one: it is not looked into.
+            if (DataTypePtr active_type = dynamic_column->getTypeAt(i);
+                active_type && (hasFixedStringWithTextRepresentation(*active_type) || hasCarrier(*active_type)))
+                return true;
+        return false;
+    }
+
+    if (const auto * variant_column = typeid_cast<const ColumnVariant *>(&column))
+    {
+        const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get());
+        if (!variant_type)
+            return true;
+        for (size_t i = 0; i < variant_type->getVariants().size(); ++i)
+            if (columnHoldsRepresentedFixedString(variant_column->getVariantByGlobalDiscriminator(i), variant_type->getVariants()[i]))
+                return true;
+        return false;
+    }
+
+    if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(&column))
+        return columnHoldsRepresentedFixedString(nullable_column->getNestedColumn(), removeNullable(type));
+
+    if (const auto * array_column = typeid_cast<const ColumnArray *>(&column))
+        return columnHoldsRepresentedFixedString(array_column->getData(), assert_cast<const DataTypeArray &>(*type).getNestedType());
+
+    if (const auto * map_column = typeid_cast<const ColumnMap *>(&column))
+    {
+        const auto & map_type = assert_cast<const DataTypeMap &>(*type);
+        const auto & nested = map_column->getNestedData();
+        return columnHoldsRepresentedFixedString(nested.getColumn(0), map_type.getKeyType())
+            || columnHoldsRepresentedFixedString(nested.getColumn(1), map_type.getValueType());
+    }
+
+    if (const auto * tuple_column = typeid_cast<const ColumnTuple *>(&column))
+    {
+        const auto & elements = assert_cast<const DataTypeTuple &>(*type).getElements();
+        for (size_t i = 0; i < elements.size() && i < tuple_column->tupleSize(); ++i)
+            if (columnHoldsRepresentedFixedString(tuple_column->getColumn(i), elements[i]))
+                return true;
+        return false;
+    }
+
+    /// A column that is not known: it can hold one.
+    return true;
+}
+
+bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type)
+{
+    return facesStringImpl(left_type, right_type, false) || facesStringImpl(right_type, left_type, false);
+}
+
+bool representedFixedStringFacesString(const DataTypePtr & value_type, const DataTypePtr & string_type)
+{
+    return facesStringImpl(value_type, string_type, false);
+}
+
+bool mayRepresentedFixedStringFaceString(const IColumn & values, const DataTypePtr & value_type, const DataTypePtr & string_type)
+{
+    if (!hasCarrier(*value_type))
+        return facesStringImpl(value_type, string_type, false);
+
+    /// A `Dynamic` and a `Variant` hold their type in the value, so every row is asked.
+    const size_t rows = isColumnConst(values) ? 1 : values.size();
+    for (size_t row = 0; row < rows; ++row)
+        if (facesStringImpl(resolveActiveType(values, row, value_type), string_type, true))
+            return true;
+    return false;
+}
+
+/// A `String` compared with a `FixedString(N, 'representation')` is parsed as the text representation, so a set or a lookup
+/// table must keep the bytes of the `FixedString`, and the left side is cast to it on lookup. Otherwise
+/// a member is converted to its canonical text, which does not match the other spellings of the same bytes
+/// (`'ABCD'` and `'abcd'` in Hex). Returns `lhs` if no `String` of it faces such a `FixedString` in `member`.
+DataTypePtr adaptStringToRepresentedFixedString(const DataTypePtr & lhs, const DataTypePtr & member)
+{
+    if (!lhs || !member)
+        return lhs;
+
+    const DataTypePtr lhs_nested = removeLowCardinalityAndNullable(lhs);
+    const DataTypePtr member_nested = removeLowCardinalityAndNullable(member);
+
+    if (WhichDataType(lhs_nested).isString())
+    {
+        /// A `Variant` probe can hold a represented `FixedString` in some of its rows: the `String` is parsed as the `Variant`, which gives it
+        /// the alternative that it is a valid text of, so that the set holds the bytes and not the text.
+        if (const auto * variant = typeid_cast<const DataTypeVariant *>(member_nested.get());
+            variant && std::ranges::any_of(variant->getVariants(), [](const DataTypePtr & alternative) { return hasFixedStringWithTextRepresentation(*alternative); }))
+            return member;
+
+        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(member_nested.get());
+        if (!fixed_string || !fixed_string->hasCustomTextRepresentation())
+            return lhs;
+        return isNullableOrLowCardinalityNullable(lhs) ? makeNullable(member_nested) : member_nested;
+    }
+
+    /// The comparison of two `FixedString` types, one with a text representation, requires the same size and the same representation,
+    /// so the membership must not accept what `=` rejects.
+    const auto * lhs_fixed_string = typeid_cast<const DataTypeFixedString *>(lhs_nested.get());
+    const auto * member_fixed_string = typeid_cast<const DataTypeFixedString *>(member_nested.get());
+    if (lhs_fixed_string && member_fixed_string
+        && (lhs_fixed_string->hasCustomTextRepresentation() || member_fixed_string->hasCustomTextRepresentation())
+        && (lhs_fixed_string->getN() != member_fixed_string->getN()
+            || (lhs_fixed_string->hasCustomTextRepresentation() && member_fixed_string->hasCustomTextRepresentation()
+                && lhs_fixed_string->getTextRepresentation() != member_fixed_string->getTextRepresentation())))
+        throw Exception(
+            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+            "Cannot compare {} with {}: FixedString types with different sizes or text representations are not comparable",
+            lhs->getName(),
+            member->getName());
+
+    const auto * lhs_array = typeid_cast<const DataTypeArray *>(lhs_nested.get());
+    const auto * member_array = typeid_cast<const DataTypeArray *>(member_nested.get());
+    if (lhs_array && member_array)
+    {
+        DataTypePtr adapted = adaptStringToRepresentedFixedString(lhs_array->getNestedType(), member_array->getNestedType());
+        return adapted == lhs_array->getNestedType() ? lhs : std::make_shared<DataTypeArray>(adapted);
+    }
+
+    const auto * lhs_map = typeid_cast<const DataTypeMap *>(lhs_nested.get());
+    const auto * member_map = typeid_cast<const DataTypeMap *>(member_nested.get());
+    if (lhs_map && member_map)
+    {
+        DataTypePtr key = adaptStringToRepresentedFixedString(lhs_map->getKeyType(), member_map->getKeyType());
+        DataTypePtr value = adaptStringToRepresentedFixedString(lhs_map->getValueType(), member_map->getValueType());
+        if (key == lhs_map->getKeyType() && value == lhs_map->getValueType())
+            return lhs;
+        return std::make_shared<DataTypeMap>(key, value);
+    }
+
+    const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_nested.get());
+    const auto * member_tuple = typeid_cast<const DataTypeTuple *>(member_nested.get());
+    if (lhs_tuple && member_tuple && lhs_tuple->getElements().size() == member_tuple->getElements().size())
+    {
+        DataTypes elements = lhs_tuple->getElements();
+        bool changed = false;
+        for (size_t i = 0; i < elements.size(); ++i)
+        {
+            DataTypePtr adapted = adaptStringToRepresentedFixedString(elements[i], member_tuple->getElements()[i]);
+            changed |= adapted != elements[i];
+            elements[i] = std::move(adapted);
+        }
+        if (!changed)
+            return lhs;
+        DataTypePtr adapted_tuple = lhs_tuple->hasExplicitNames()
+            ? std::make_shared<DataTypeTuple>(elements, lhs_tuple->getElementNames())
+            : std::make_shared<DataTypeTuple>(elements);
+        return isNullableOrLowCardinalityNullable(lhs) ? makeNullable(adapted_tuple) : adapted_tuple;
+    }
+
+    return lhs;
+}
+
+namespace
+{
+
+/// The type of nested values of `from_type_hint` to pass to the conversion of nested values to `nested_type`, or nullptr.
+const IDataType * getNestedTypeHint(const IDataType * from_type_hint, const IDataType & nested_type, auto && get_nested_hint)
+{
+    /// Needed when the source or the target holds one: the bytes of the source are encoded to a `String`, and a `String` is decoded to the target.
+    if (!from_type_hint || !(hasFixedStringWithTextRepresentation(nested_type) || hasFixedStringWithTextRepresentation(*from_type_hint)))
+        return nullptr;
+    const auto hint = removeLowCardinalityAndNullable(from_type_hint->getPtr());
+    return get_nested_hint(*hint);
 }
 
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
@@ -1130,13 +1495,50 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         {
             if (which_type.isFixedString())
             {
-                size_t n = assert_cast<const DataTypeFixedString &>(type).getN();
+                const auto & fixed_string_type = assert_cast<const DataTypeFixedString &>(type);
+
+                /// A String is parsed from the text representation of FixedString(N, 'representation'),
+                /// while a value of another FixedString already holds the bytes.
+                const bool source_is_fixed_string = from_type_hint && WhichDataType(removeLowCardinalityAndNullable(from_type_hint->getPtr())).isFixedString();
+                if (fixed_string_type.hasCustomTextRepresentation() && !source_is_fixed_string)
+                {
+                    const auto & encoded = src.safeGet<String>();
+                    String decoded(fixed_string_type.getN(), '\0');
+                    if (!SerializationFixedStringWithTextRepresentation::tryDecode(
+                            fixed_string_type.getTextRepresentation(), fixed_string_type.getN(), encoded, reinterpret_cast<UInt8 *>(decoded.data())))
+                        throw Exception(ErrorCodes::INCORRECT_DATA,
+                            "Cannot convert '{}' to {}: expected a valid {} representation of exactly {} bytes",
+                            std::string_view(encoded).substr(0, 128), type.getName(),
+                            fixedStringTextRepresentationToString(fixed_string_type.getTextRepresentation()), fixed_string_type.getN());
+                    return decoded;
+                }
+
+                size_t n = fixed_string_type.getN();
                 const auto & src_str = src.safeGet<String>();
                 if (src_str.size() < n)
                 {
                     String src_str_extended = src_str;
                     src_str_extended.resize(n);
                     return src_str_extended;
+                }
+            }
+            else if (which_type.isString() && from_type_hint)
+            {
+                /// The bytes of FixedString(N, 'representation') are converted to String as the text representation,
+                /// like CAST and toString do, so that `'encoded' IN (fixed_string_value, ...)` matches.
+                const auto hint = removeLowCardinalityAndNullable(from_type_hint->getPtr());
+                if (const auto * fixed_string_hint = typeid_cast<const DataTypeFixedString *>(hint.get());
+                    fixed_string_hint && fixed_string_hint->hasCustomTextRepresentation())
+                {
+                    const auto & bytes = src.safeGet<String>();
+                    const size_t n = fixed_string_hint->getN();
+                    if (bytes.size() == n)
+                    {
+                        String encoded(SerializationFixedStringWithTextRepresentation::maxEncodedSize(fixed_string_hint->getTextRepresentation(), n), '\0');
+                        encoded.resize(SerializationFixedStringWithTextRepresentation::encode(
+                            fixed_string_hint->getTextRepresentation(), n, reinterpret_cast<const UInt8 *>(bytes.data()), encoded.data()));
+                        return encoded;
+                    }
                 }
             }
             return src;
@@ -1174,7 +1576,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                const auto * element_type_hint = getNestedTypeHint(from_type_hint, element_type, [](const IDataType & hint) -> const IDataType *
+                {
+                    const auto * hint_array = typeid_cast<const DataTypeArray *>(&hint);
+                    return hint_array ? hint_array->getNestedType().get() : nullptr;
+                });
+                res[i] = convertFieldToType(src_arr[i], element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 /// Strict: a value that is not representable is not a NULL element.
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
                 {
@@ -1207,7 +1614,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                const auto * element_type_hint = getNestedTypeHint(from_type_hint, element_type, [i](const IDataType & hint) -> const IDataType *
+                {
+                    const auto * hint_tuple = typeid_cast<const DataTypeTuple *>(&hint);
+                    return hint_tuple && i < hint_tuple->getElements().size() ? hint_tuple->getElements()[i].get() : nullptr;
+                });
+                res[i] = convertFieldToType(src_tuple[i], element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
@@ -1399,12 +1811,22 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
                 Tuple updated_entry(2);
 
-                updated_entry[0] = convertFieldToType(key, key_type, nullptr, format_settings, strict, convert_inexact_floats);
+                const auto * key_type_hint = getNestedTypeHint(from_type_hint, key_type, [](const IDataType & hint) -> const IDataType *
+                {
+                    const auto * hint_map = typeid_cast<const DataTypeMap *>(&hint);
+                    return hint_map ? hint_map->getKeyType().get() : nullptr;
+                });
+                updated_entry[0] = convertFieldToType(key, key_type, key_type_hint, format_settings, strict, convert_inexact_floats);
 
                 if (updated_entry[0].isNull() && (!canContainNull(key_type) || (strict && !key.isNull())))
                     have_unconvertible_element = true;
 
-                updated_entry[1] = convertFieldToType(value, value_type, nullptr, format_settings, strict, convert_inexact_floats);
+                const auto * value_type_hint = getNestedTypeHint(from_type_hint, value_type, [](const IDataType & hint) -> const IDataType *
+                {
+                    const auto * hint_map = typeid_cast<const DataTypeMap *>(&hint);
+                    return hint_map ? hint_map->getValueType().get() : nullptr;
+                });
+                updated_entry[1] = convertFieldToType(value, value_type, value_type_hint, format_settings, strict, convert_inexact_floats);
                 if (updated_entry[1].isNull() && (!canContainNull(value_type) || (strict && !value.isNull())))
                     have_unconvertible_element = true;
 
@@ -1565,7 +1987,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return {};
         }
 
-        return convertFieldToType(parsed, type, from_type_hint, format_settings);
+        /// The parsed value is already of the target type: a FixedString(N, 'representation') in it holds bytes, not text.
+        return convertFieldToType(parsed, type, hasFixedStringWithTextRepresentation(type) ? &type : from_type_hint, format_settings);
     }
 
     throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch in IN or VALUES section. Expected: {}. Got: {}",

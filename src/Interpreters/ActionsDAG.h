@@ -240,7 +240,10 @@ public:
         const FunctionBasePtr & function_base,
         NodeRawConstPtrs children,
         std::string result_name);
-    const Node & addCast(const Node & node_to_cast, const DataTypePtr & cast_type, std::string result_name, ContextPtr context);
+    /// With `nulls_from_source_only`, a Nullable `cast_type` holds only the NULLs of the source: another value converts as for the
+    /// non-Nullable type, so a text that is not valid is an error and not a NULL.
+    const Node & addCast(
+        const Node & node_to_cast, const DataTypePtr & cast_type, std::string result_name, ContextPtr context, bool nulls_from_source_only = false);
     /// Convert a node used as a condition to `result_type` keeping its truth value, e.g. 256 and 0.5
     /// stay true where a bare cast to `UInt8` would make them false. `context` is only needed to turn
     /// a NULL into false, which happens when `result_type` cannot hold a NULL.

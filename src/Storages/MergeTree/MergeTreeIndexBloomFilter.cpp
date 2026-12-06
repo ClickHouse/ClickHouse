@@ -9,6 +9,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Core/Settings.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -530,6 +531,12 @@ std::optional<MapIndexInfo> tryResolveMapIndexInfo(
     if (!keys_position && !values_position)
         return std::nullopt;
 
+    /// The index hashes the bytes of a `FixedString(N, 'representation')`, while the constant of the query is its text with several spellings.
+    /// This also holds for the subcolumn `map.key_<key>`, which `FunctionToSubcolumnsPass` makes of `map['key']`.
+    for (const auto & position : {keys_position, values_position})
+        if (position && hasFixedStringWithTextRepresentation(*header.getByPosition(*position).type))
+            return std::nullopt;
+
     MapIndexInfo info;
     info.key_field = key_field;
 
@@ -631,8 +638,19 @@ std::optional<MapIndexInfo> tryResolveMapInfoFromNode(
             /// cannot be represented in it, see `tryResolveMapIndexInfo`.
             DataTypePtr map_key_type;
             if (const auto * dag_node = first_argument.getDAGNode())
+            {
+                /// A map that holds a `FixedString(N, 'representation')` hashes bytes, and the constant key of the
+                /// query is a text with several spellings. The index cannot be used for it.
+                if (hasFixedStringWithTextRepresentation(*dag_node->result_type))
+                    return std::nullopt;
+
                 if (const auto * map_type = typeid_cast<const DataTypeMap *>(removeNullable(dag_node->result_type).get()))
                     map_key_type = map_type->getKeyType();
+            }
+
+            /// A represented key constant is a value of bytes, but the index of the keys holds the String keys. A `Dynamic` or a `Variant` hides the type of its value.
+            if (constant_type && (hasFixedStringWithTextRepresentation(*constant_type) || hasDynamicOrVariant(*constant_type)))
+                return std::nullopt;
 
             return tryResolveMapIndexInfo(
                 first_argument.getColumnName(), constant_value, map_key_type, header, index_nodes, first_argument.getDAGNode());
@@ -1015,6 +1033,12 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
         size_t position = *key_position;
         const DataTypePtr & index_type = header.getByPosition(position).type;
 
+        /// The values of the set are compared by the bytes of a `FixedString(N, 'representation')`, and the String values of the index
+        /// are parsed as its text representation: the hash of one text of a set value cannot match all the spellings of it.
+        if (hasFixedStringWithTextRepresentation(*type) && !hasFixedStringWithTextRepresentation(*index_type)
+            && !WhichDataType(removeLowCardinalityAndNullable(index_type)).isFixedString())
+            return false;
+
         /// A NULL of a set built for `toNullable(key)` does not cast to the key type and matches no stored value.
         const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
         if (nullable_column && !index_type->isNullable() && std::ranges::any_of(nullable_column->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
@@ -1269,10 +1293,41 @@ static Field coerceStringFieldLikeSearchFunction(
     return Field(std::move(value));
 }
 
+/// A constant of FixedString(N, 'representation') is compared with the String values of the index after parsing them
+/// as the text representation. Different texts parse to the same bytes (`6162` and `6162` in upper case, Base64 with
+/// and without padding), so the hash of one text cannot match all of them, and the index cannot be used.
+/// A `Variant` or `Dynamic` constant hides its active type: `convertFieldToType` would decode its bytes as text
+/// for an index of a represented FixedString, so the index cannot be used either.
+static bool isRepresentedConstantUnsafeForIndex(const DataTypePtr & value_type, const DataTypePtr & actual_type)
+{
+    if (!value_type || !actual_type)
+        return false;
+
+    if (representedFixedStringFacesString(value_type, actual_type))
+        return true;
+
+    const WhichDataType which_value(removeLowCardinalityAndNullable(value_type));
+    if (!which_value.isVariant() && !which_value.isDynamic())
+        return false;
+
+    if (hasFixedStringWithTextRepresentation(*actual_type))
+        return true;
+
+    /// The lookup of the search functions reads the `String` values of the index as the active represented type of the constant.
+    const bool may_hold_represented = which_value.isDynamic() || hasFixedStringWithTextRepresentation(*removeLowCardinalityAndNullable(value_type));
+    return may_hold_represented && anyInTypeTree(*actual_type, [](const IDataType & type) { return WhichDataType(type).isStringOrFixedString(); });
+}
+
 /// True for the element/constant types whose comparison `coerceStringFieldLikeSearchFunction`
 /// replicates. Numeric elements take `executeIntegral`, which compares without coercing.
 static bool searchFunctionCoercesConstant(const DataTypePtr & value_type, const DataTypePtr & actual_type)
 {
+    /// The search functions cast the arguments of `FixedString(N, 'representation')` to the common type,
+    /// which decodes `String` constants like `convertFieldToType` does.
+    if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(actual_type.get());
+        fixed_string_type && fixed_string_type->hasCustomTextRepresentation())
+        return false;
+
     return value_type
         && isStringOrFixedString(removeLowCardinalityAndNullable(value_type))
         && isStringOrFixedString(actual_type);
@@ -1309,6 +1364,10 @@ static Field convertConstantForArrayIndexFunction(
     if (auto enum_value = tryConvertEnumNameConstant(value_field, value_type, actual_type))
         return std::move(*enum_value);
 
+    /// A null `Field` makes the caller decline the index.
+    if (isRepresentedConstantUnsafeForIndex(value_type, actual_type))
+        return {};
+
     if (WhichDataType(removeNullable(nested_type)).isString() || !searchFunctionCoercesConstant(value_type, actual_type))
         return convertFieldToType(value_field, *actual_type, value_type.get());
 
@@ -1330,9 +1389,13 @@ static ColumnPtr createColumnFromConstantArray(
         if (const auto * value_array_type = typeid_cast<const DataTypeArray *>(removeLowCardinalityAndNullable(value_type).get()))
             element_type = value_array_type->getNestedType();
 
+    if (isRepresentedConstantUnsafeForIndex(element_type, actual_type))
+        return nullptr;
+
     const bool coerce = coerce_like_search_function && element_type && searchFunctionCoercesConstant(element_type, actual_type);
     const bool is_nullable = actual_type->isNullable();
     const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(actual_type.get());
+
     auto mutable_column = actual_type->createColumn();
 
     for (const auto & f : value_field.safeGet<Array>())
@@ -1581,7 +1644,12 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 if (constant_may_be_fixed_string && !fixed_index_type)
                     return false;
 
-                if (fixed_index_type && fixed_index_type->getN() < constant_bytes)
+                /// For `FixedString(N, 'representation')`, a `String` constant is its text representation,
+                /// which `convertFieldToType` decodes into exactly N bytes (or throws), so its length is irrelevant.
+                const bool constant_is_text_representation = fixed_index_type && fixed_index_type->hasCustomTextRepresentation()
+                    && which_constant.isString();
+
+                if (fixed_index_type && fixed_index_type->getN() < constant_bytes && !constant_is_text_representation)
                     return false;
             }
 
@@ -1592,6 +1660,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 out.function = RPNElement::ALWAYS_FALSE;
                 return true;
             }
+
+            if (isRepresentedConstantUnsafeForIndex(value_type, actual_type))
+                return false;
 
             auto converted_field = convertFieldToType(value_field, *actual_type, value_type.get());
             if (converted_field.isNull())
@@ -1660,6 +1731,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
 
         /// Without the `Map` type the padded and the coerced form cannot be told apart.
         if (!element_type && searchFunctionCoercesConstant(value_type, actual_type))
+            return false;
+
+        if (isRepresentedConstantUnsafeForIndex(value_type, actual_type))
             return false;
 
         Field converted_field = element_type

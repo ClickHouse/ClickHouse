@@ -1,0 +1,309 @@
+-- A partition value held by a Dynamic or a Variant is not parsed again
+zz	other
+zz	other
+-- A represented value in an Array of Dynamic held by a Dynamic or in a Map held by a Variant keeps its text
+[['AKb'],['zz']]
+[{'k':'AKb'},{'k':'zz'}]
+[{'k':'AKb'},{'k':'zz'}]
+-- sumMapFiltered reads the keys of a raw FixedString and of a represented one by their bytes
+(['AKb'],[1])
+(['ab'],[1])
+([],[])
+(['6162'],[1])
+([],[])
+(['8Qq'],[1])
+-- A represented value in an Array or a Tuple that a Dynamic holds in a partition value is not parsed again
+['zz']	other
+zz	other
+-- A Map in a Dynamic in an Array keeps its type in the parameter of an aggregate function
+[['Map(String, String)'],['Map(String, String)']]
+[['Map(String, String)'],['Map(String, String)']]
+-- A represented value in an Array of Dynamic that a Dynamic holds is converted by its type
+['6162']
+['6162']
+-- The combinator State reads the parameter in the same way
+(['AKb'],[1])
+['AKb','4k8']
+['AKb','4k8']
+-- A represented identifier compared after ARRAY JOIN does not parse a row that produced no output
+1
+1
+1
+1
+1
+1
+1
+1
+4
+4
+4
+4
+2
+2
+1
+1
+-- An outer Dynamic that holds a Tuple with a Dynamic does not make a partition value parsed again for a multi-column key
+zz	1	other
+-- A represented FixedString that a Variant carries is matched by its bytes in a subquery and is not looked up in a Set of Strings
+1	1	1
+1	1
+-- A nullable branch of if does not parse the rows that the condition does not select
+6162
+6364
+6162
+6364
+6162
+\N
+6364
+-- The combinators Array and ForEach read the parameter in the same way as the plain function
+(['AKb'],[1])
+['AKb','4k8']
+[['AKb','4k8']]
+-- A chain of comparisons through a raw FixedString does not compare two representations
+7a7a	zz
+-- A String partition key takes the text of a represented FixedString value, held by a Dynamic or not
+zz	other
+zz	other
+['zz']	other
+-- A subquery of Strings is parsed as the Variant of a nonconstant probe that can hold a represented FixedString
+6364	0	0	0
+abcd	1	1	1
+ab	1	1
+cd	0	0
+-- The combinators ArgMin and ArgMax read the parameter in the same way as the plain function
+(['AKb'],[1])
+['AKb','4k8']
+-- A Nullable tuple partition value is read by its element types
+4k8	1	other
+AKb	2	other
+4k8	1	other
+AKb	2	other
+-- A subquery that two sets share is parsed for each probe type
+1	1
+1	1
+-- A text that two alternatives of a Variant accept is read as the represented FixedString of a nonconstant probe
+6162	1	1	1
+6364	0	0	0
+-- The combinators Resample and Map read the parameter in the same way as the plain function
+[(['AKb'],[1])]
+[['AKb','4k8']]
+{'k':(['AKb'],[1])}
+-- The aggregate description of the plan keeps the parameter that the function reads
+['AKb','4k8']
+['AKb','4k8']
+-- Two constants of the same Variant type that hold different alternatives read the same subquery in their own way
+1	1
+1	1
+-- A numeric row of a Variant with a represented FixedString matches the text of the number
+6162	1	1
+6364	0	0
+-- Rows that hold the represented FixedString and the number match with equality and with a subquery
+6162	FixedString(2, \'Hex\')	1	1
+6162	UInt64	1	1
+1	UInt64	0	0
+-- A text that is valid for only one alternative, a NULL, and a text that is valid for none
+123	1	0	0
+abcd	0	1	0
+-- The combinator Tuple reads the parameter in the same way as the plain function
+(['AKb','4k8'])
+-- ifNull and coalesce do not parse the rows that an ARRAY JOIN removes
+6162
+6162
+6162
+6162
+6162
+6162
+-- A LowCardinality String is not parsed on the default value of its dictionary
+6162
+6162
+6162
+6364
+6162
+6162
+6162
+6162
+6364
+\N
+6162
+6364
+-- A numeric row of another type of the Variant matches the text of the number
+6162	Float64	1	1
+6364	Float64	0	0
+6162	FixedString(2, \'Hex\')	1	1
+6162	Float64	1	1
+6162	UInt64	1	1
+-- INSERT VALUES reads a FixedString with a representation that a Dynamic or a Variant holds from its type, without templates of expressions too
+4k8	3131
+AKb	7A7A
+AKb	7A7A
+-- Parquet and ORC keep the bytes of a FixedString with a representation that they store as a binary string
+AKb	7A7A
+7A7A
+6162	6162
+['AKb',NULL]
+AKb	7A7A
+AKb	7A7A
+-- A literal IN of a constant Variant or Dynamic member holding a represented FixedString is read by its type
+1	1	1
+1	1	1
+1	1	1
+0	0	0
+1	1	1
+0	0	0
+-- A set of a subquery of several columns holds the pairs of different alternatives
+1	1	1
+0	0	0
+-- A Parquet Variant keeps the bytes of a represented FixedString
+AKb	7A7A
+-- coalesce does not parse the rows that an earlier argument already gives
+6162
+6162
+6162
+6364
+6566
+-- INSERT VALUES gives the default to a NULL beside a represented FixedString that a Dynamic holds, with null_as_default
+('AKb',0)
+-- Arrow and ArrowStream keep the bytes of a FixedString with a representation that they store as a binary string
+AKb	7A7A
+6162	6162
+-- Parquet statistics of a FixedString with a representation are bytes: the top-K filter keeps the rows of the result
+AKb	7A7A
+AFA	7979
+5y2	4141
+AKb	7A7A
+AFA	7979
+5y2	4141
+-- A subquery set of a wide key that expands a Variant does not process the product of different sizes
+1
+0
+-- A Variant probe that holds a Tuple with a represented FixedString matches a subquery tuple of texts
+1	1
+0	0
+-- A constant branch is not parsed if no selected row takes it
+6162
+6162
+6162
+6162
+6162
+6162
+-- A constant argument that no row needs is not parsed by coalesce
+6162
+-- ORC and Arrow read the bytes of a FixedString with a representation that a Variant holds
+AKb	7A7A
+AKb	7A7A
+-- A Variant probe that holds a Map with a represented FixedString matches a subquery map of texts
+1	1	1
+0	0	0
+-- ORC reads the bytes of a map key that is a FixedString with a representation
+{'AKb':1}	7A7A
+-- The default of a dictionary attribute holds bytes: the inverse lookup keeps its value
+1
+1
+-- A Variant in a Tuple of the probe: the subquery tuple is read by element, in every alternative
+1	1	1
+0	0	0
+-- A simple CASE does not parse the placeholder of the unused rows of a lazy ELSE
+6162
+6364
+-- A parameter that holds a represented FixedString keeps the instants of a DST overlap
+[1636266600,1636266600]
+[1636266600123,1636266600123]
+-- An Array or a Map of Variant in the probe: the subquery container is read in every alternative
+1	1
+0	0
+1	1
+0	0
+-- A simple CASE does not parse an unused constant THEN value
+6162
+6162
+6162
+6162
+-- A constant condition does not parse the rows of a replicated column that the query does not use
+6162
+6162
+6162
+6162
+6162
+6162
+-- A date-time in a Variant of a parameter keeps its instant
+[1636266600,1636266600]
+-- A Dynamic needle that holds a represented FixedString is searched by its bytes
+1	1	1	1
+1
+1
+1	2	2
+1	2	1
+0	0	0
+0	0	0
+-- An Array of Tuple of Variant in the probe: the subquery elements are read like the literal
+1	1
+0	0
+-- An Array of Dynamic that holds a represented FixedString is searched by the bytes of the needle
+1	1	1	1
+1	0
+-- A nested Dynamic needle without a represented FixedString is searched as before
+1
+-- The index of a String column is not used for a Dynamic constant that holds a represented FixedString
+1
+1
+-- A typed default of arrayReduce is not parsed a second time
+['AKb','4k8']
+-- A query parameter keeps the instant of a date-time next to a represented FixedString
+1636266600
+1636266600123
+-- values converts a float next to a Dynamic that holds a represented FixedString
+('6162',0.1)
+-- A Dynamic needle and a Dynamic haystack, or a Dynamic String needle and a represented haystack
+1	1
+1	1	1
+-- An Array(Dynamic) searched for a composite represented value
+1	1
+-- indexOfAssumeSorted reads the array in the order of the text, not of the bytes
+1	1
+-- The default of an arrayReduce that is a raw FixedString is read through the type of the arguments
+['AKb','4k8']
+['zz','ab']
+-- A carrier is converted with the policy of the caller for every leaf
+0
+-- The text bloom indexes do not prune the granules of a represented FixedString
+6162
+6162
+1
+1
+-- A Parquet variant is read into a JSON typed path as the bytes of the identifier
+AKb	7A7A
+7A7A
+-- A Tuple of Dynamic that holds a represented FixedString is searched by its bytes
+1	1	1	1
+1
+1
+-- A represented key of a Map lookup does not use the text bloom index
+1
+1
+-- A raw FixedString next to a represented one keeps its bytes in a literal IN set
+1	1
+-- A nullable needle does not match the NULL of an element that cannot be read
+0	0	0
+0	1	1
+-- A represented FixedString held by Dynamic is converted to a raw FixedString by its bytes
+0000
+0000
+-- A represented key held by Dynamic does not use the bloom_filter index of the keys of a Map
+1
+1
+-- The other leaves of a carrier keep their own conversion in INSERT VALUES
+('[1]',NULL)
+-- indexOf keeps the position of the elements that cannot be read as the needle
+2	2
+-- A Date next to a represented FixedString in values
+('6162','2026-12-06')
+('6162','2026-12-06')
+-- A literal IN on a Variant that mixes a represented FixedString and a numeric alternative
+6162	FixedString(2, \'Hex\')	1	1	1	1	1
+6162	UInt64	1	1	1	1	1
+1	UInt64	0	0	0	0	0
+6162	FixedString(2, \'Hex\')	1	1	1
+6162	Float64	1	1	1
+-- The same in a multi-column key
+FixedString(2, \'Hex\')	1	1	1
+UInt64	1	1	1

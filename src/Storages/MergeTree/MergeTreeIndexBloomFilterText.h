@@ -136,6 +136,9 @@ private:
 
     bool extractAtomFromTree(const RPNBuilderTreeNode & node, RPNElement & out);
 
+    /// Whether an indexed expression is, or holds, a `FixedString(N, 'representation')`.
+    bool indexesRepresentedFixedString() const;
+
     bool traverseTreeEquals(
         const String & function_name,
         const RPNBuilderTreeNode & wrapped_key_node,

@@ -3,6 +3,9 @@
 
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeFixedString.h>
+#include <Analyzer/Utils.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnVector.h>
 #include <Core/AccurateComparison.h>
@@ -477,30 +480,70 @@ ColumnPtr convertColumnToTypeOrNull(
     if (from->equals(*to) && from->getName() == to->getName() && !containsBool(*from))
         return full;
 
-    if (auto native = tryConvertNumericColumnNative(unwrapped, from, to, strict, convert_inexact_floats))
-        return std::move(*native);
+    /// A `Dynamic` or a `Variant` in the elements of an `Array`, a `Tuple` or a `Map` hides the type of its values, and a `Field` has none:
+    /// a value that holds a `FixedString(N, 'representation')` would be read from its bytes as a text. So such a value is given as its text, and the other
+    /// values keep their own `Field`: every leaf is converted with the policy of the caller (`strict`, `convert_inexact_floats`).
+    const bool holds_represented = hasDynamicOrVariant(*from) && columnHoldsRepresentedFixedString(unwrapped, from);
 
-    /// `X -> Decimal` column-native (an engaged optional whose value may be a null `ColumnPtr`, meaning
-    /// a strict-rejected lossy value; std::nullopt means "not handled here, use the `Field` fallback").
-    if (auto decimal = tryConvertToDecimalColumnNative(unwrapped, from, to, strict))
-        return std::move(*decimal);
+    if (!holds_represented)
+    {
+        if (auto native = tryConvertNumericColumnNative(unwrapped, from, to, strict, convert_inexact_floats))
+            return std::move(*native);
 
-    /// numeric -> `Date`/`Date32`/`DateTime` column-native (same optional convention as above).
-    if (auto date = tryConvertToDateColumnNative(unwrapped, from, to, convert_inexact_floats))
-        return std::move(*date);
+        /// `X -> Decimal` column-native (an engaged optional whose value may be a null `ColumnPtr`, meaning
+        /// a strict-rejected lossy value; std::nullopt means "not handled here, use the `Field` fallback").
+        if (auto decimal = tryConvertToDecimalColumnNative(unwrapped, from, to, strict))
+            return std::move(*decimal);
 
-    /// cross-calendar `Date`/`Date32` <-> `DateTime` (timezone-aware).
-    if (auto date = tryConvertBetweenDateAndDateTimeColumnNative(unwrapped, from, to))
-        return std::move(*date);
+        /// numeric -> `Date`/`Date32`/`DateTime` column-native (same optional convention as above).
+        if (auto date = tryConvertToDateColumnNative(unwrapped, from, to, convert_inexact_floats))
+            return std::move(*date);
+
+        /// cross-calendar `Date`/`Date32` <-> `DateTime` (timezone-aware).
+        if (auto date = tryConvertBetweenDateAndDateTimeColumnNative(unwrapped, from, to))
+            return std::move(*date);
+    }
 
     /// Fallback: materialize a `Field`, reuse `convertFieldToType`, rebuild a column. Column-native
     /// fast paths above shrink this over time; the differential test pins equivalence.
     Field field;
-    unwrapped.get(0, field);
-    /// `get` keeps neither the `Bool` tag nor the active `Variant`/`Dynamic` alternative; restore both so
-    /// the delegated `convertFieldToType` behaves as it would for a genuine value of the constant.
-    const DataTypePtr source = resolveActiveAlternativeType(unwrapped, from);
-    retagBoolInField(field, source);
+    DataTypePtr source;
+    DataTypePtr active_type;
+    if (holds_represented)
+        active_type = getActiveValueType(unwrapped, 0, from);
+
+    if (holds_represented && !hasDynamicOrVariant(*active_type))
+    {
+        /// Every `Dynamic` and `Variant` is resolved to its active type, also in the elements of a `Tuple`: the `Field` is the ordinary one, and the
+        /// type of each leaf is the hint, so the bytes of a `FixedString` are read as bytes and every other leaf keeps its own conversion.
+        unwrapped.get(0, field);
+        source = active_type;
+        retagBoolInField(field, source);
+    }
+    else if (holds_represented)
+    {
+        /// The elements of an `Array` or a `Map` still hide the type of their values, which a `Field` does not know: a represented `FixedString` is
+        /// given as its text. The type of each leaf of the `Field` is the hint: a represented `FixedString` and a `Date` are strings in it.
+        field = getFieldFromColumnForFunctionParameter(full, 0, from);
+        source = rewriteTypeTree(
+            active_type,
+            [](const DataTypePtr & type) -> DataTypePtr
+            {
+                const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(type.get());
+                if ((fixed_string && fixed_string->hasCustomTextRepresentation()) || isDateOrDate32(type))
+                    return std::make_shared<DataTypeString>();
+                return type;
+            },
+            CustomizationPolicy::Keep);
+    }
+    else
+    {
+        unwrapped.get(0, field);
+        /// `get` keeps neither the `Bool` tag nor the active `Variant`/`Dynamic` alternative; restore both so
+        /// the delegated `convertFieldToType` behaves as it would for a genuine value of the constant.
+        source = resolveActiveAlternativeType(unwrapped, from);
+        retagBoolInField(field, source);
+    }
 
     const Field converted = convertFieldToType(field, *to, source.get(), format_settings, strict, convert_inexact_floats);
 

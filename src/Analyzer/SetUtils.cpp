@@ -9,16 +9,21 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatSettings.h>
 
 #include <Interpreters/Set.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertColumnToType.h>
+#include <Interpreters/convertFieldToType.h>
 
+#include <Common/PODArray.h>
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
 
@@ -33,6 +38,11 @@ namespace ErrorCodes
 extern const int INCORRECT_ELEMENT_OF_SET;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int UNKNOWN_ELEMENT_OF_ENUM;
+extern const int INCORRECT_DATA;
+extern const int CANNOT_PARSE_TEXT;
+extern const int CANNOT_PARSE_NUMBER;
+extern const int CANNOT_CONVERT_TYPE;
+extern const int TYPE_MISMATCH;
 }
 
 namespace
@@ -218,6 +228,43 @@ std::optional<ColumnPtr> tryConvertNativeNumberMembersBatch(const SetMembers & m
     return nullable.getNestedColumn().filter(filter, kept);
 }
 
+/// Whether `type` is a `Variant` that has a `FixedString(N, 'representation')` alternative next to other alternatives.
+/// A text member of a set (`'6162'`) can then belong to several alternatives, as `=` and the subquery `IN` match it:
+/// the represented `FixedString` by its bytes, and a numeric alternative by its value.
+bool isVariantWithRepresentedAlternative(const IDataType & type)
+{
+    const auto * variant = typeid_cast<const DataTypeVariant *>(&type);
+    return variant && variant->getVariants().size() > 1
+        && std::ranges::any_of(variant->getVariants(), [](const DataTypePtr & alternative) { return hasFixedStringWithTextRepresentation(*alternative); });
+}
+
+/// The member as a size-1 column of the `Variant` type `variant_type`, for every alternative that holds it exactly.
+Columns convertMemberToEachVariantAlternative(
+    const IColumn & member, const DataTypePtr & member_type, const DataTypePtr & variant_type, bool forbid_unknown_enum_values)
+{
+    Columns result;
+    for (const auto & alternative : assert_cast<const DataTypeVariant &>(*variant_type).getVariants())
+    {
+        /// A text that is not a valid value of an alternative (`'x4'` for a `FixedString(2, 'Hex')`) is not a member of that alternative.
+        try
+        {
+            auto converted = convertColumnToTypeCheckEnum(member, member_type, alternative, forbid_unknown_enum_values);
+            if (!converted || (*converted)->isNullAt(0))
+                continue;
+            result.push_back(castColumn({*converted, alternative, ""}, variant_type));
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::INCORRECT_DATA && e.code() != ErrorCodes::CANNOT_PARSE_TEXT
+                && e.code() != ErrorCodes::CANNOT_PARSE_NUMBER && e.code() != ErrorCodes::CANNOT_CONVERT_TYPE
+                && e.code() != ErrorCodes::TYPE_MISMATCH
+                && e.code() != ErrorCodes::UNKNOWN_ELEMENT_OF_ENUM)
+                throw;
+        }
+    }
+    return result;
+}
+
 /// Unwrap a non-NULL member column down to its `ColumnTuple` (the member holds a Tuple value at row 0).
 const ColumnTuple & getMemberTuple(const ColumnPtr & member_column, ColumnPtr & holder)
 {
@@ -340,6 +387,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
             return res;
         }
 
+        const bool variant_key_with_represented = isVariantWithRepresentedAlternative(*lhs_type);
         MutableColumnPtr column = lhs_type->createColumn();
         column->reserve(members.size());
         for (const auto & member : members)
@@ -349,6 +397,10 @@ ColumnsWithTypeAndName createBlockFromCollection(
             bool need_insert_null = params.transform_null_in && column->isNullable();
             if (converted && (!(*converted)->isNullAt(0) || need_insert_null))
                 column->insertRangeFrom(**converted, 0, 1);
+            if (variant_key_with_represented && !member.column->isNullAt(0))
+                for (const auto & alternative_column : convertMemberToEachVariantAlternative(
+                         *member.column, member.type, lhs_type, params.forbid_unknown_enum_values))
+                    column->insertRangeFrom(*alternative_column, 0, 1);
         }
 
         ColumnsWithTypeAndName res(1);
@@ -365,6 +417,13 @@ ColumnsWithTypeAndName createBlockFromCollection(
     }
 
     Columns converted_row(num_elements);
+    PaddedPODArray<UInt8> variant_element(num_elements, 0);
+    bool any_variant_element = false;
+    for (size_t i = 0; i < num_elements; ++i)
+    {
+        variant_element[i] = isVariantWithRepresentedAlternative(*lhs_unpacked_types[i]);
+        any_variant_element = any_variant_element || variant_element[i];
+    }
 
     for (const auto & member : members)
     {
@@ -403,8 +462,42 @@ ColumnsWithTypeAndName createBlockFromCollection(
 
         if (i == num_elements)
         {
-            for (i = 0; i < num_elements; ++i)
-                columns[i]->insertRangeFrom(*converted_row[i], 0, 1);
+            /// A `Variant` element with a represented `FixedString` alternative also matches the other alternatives of the text:
+            /// every combination of the alternatives of the elements is a row of the set.
+            if (any_variant_element)
+            {
+                std::vector<Columns> alternatives(num_elements); /// STYLE_CHECK_ALLOW_STD_CONTAINERS
+                for (i = 0; i < num_elements; ++i)
+                {
+                    const ColumnPtr element = member_tuple.getColumnPtr(i);
+                    if (variant_element[i] && !element->isNullAt(0))
+                        alternatives[i] = convertMemberToEachVariantAlternative(
+                            *element, rhs_element_unpacked_types[i], lhs_unpacked_types[i], params.forbid_unknown_enum_values);
+                    if (alternatives[i].empty())
+                        alternatives[i].push_back(converted_row[i]);
+                }
+
+                PaddedPODArray<size_t> position(num_elements, 0);
+                bool done = false;
+                while (!done)
+                {
+                    for (i = 0; i < num_elements; ++i)
+                        columns[i]->insertRangeFrom(*alternatives[i][position[i]], 0, 1);
+                    for (i = 0; i < num_elements; ++i)
+                    {
+                        if (++position[i] < alternatives[i].size())
+                            break;
+                        position[i] = 0;
+                        if (i + 1 == num_elements)
+                            done = true;
+                    }
+                }
+            }
+            else
+            {
+                for (i = 0; i < num_elements; ++i)
+                    columns[i]->insertRangeFrom(*converted_row[i], 0, 1);
+            }
         }
     }
 
@@ -607,6 +700,20 @@ std::optional<ColumnsWithTypeAndName> tryBuildFromNativeArray(
     }
 }
 
+/// The types that the values of a literal collection can have: the nested type of an `Array`, or the elements of a `Tuple`,
+/// which can differ from one another (`'text' IN ('0000', fixed_string)`). The `Array` or `Tuple` itself is also listed, since it can be
+/// the only value of the collection: `['text'] IN ([fixed_string])`.
+DataTypes getCollectionMemberTypes(const DataTypePtr & rhs_type)
+{
+    DataTypes members;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(rhs_type.get()))
+        members.push_back(array_type->getNestedType());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(rhs_type.get()))
+        members = tuple_type->getElements();
+    members.push_back(rhs_type);
+    return members;
+}
+
 /// Build set members from a `Tuple` collection column (size-1, holds one tuple): the members are the
 /// tuple's elements (each a size-1 column), with the tuple element types.
 SetMembers membersFromTuple(const ColumnPtr & rhs_column, const DataTypePtr & tuple_type)
@@ -695,6 +802,36 @@ bool nullableTupleKeyCanHoldAllNullTuple(const DataTypeTuple & key_tuple_type, s
         && std::ranges::all_of(elements, [](const auto & element) { return canContainNull(*element); });
 }
 
+DataTypes adaptSetKeyTypesToConstantMembers(DataTypes key_types, const DataTypePtr & rhs_type)
+{
+    /// The members of a literal collection are matched by the bytes of a `FixedString(N, 'representation')` that a `String` faces,
+    /// whichever of the members it is: a key of a single element, or of each element of a multi-column key.
+    /// Nothing to adapt, or to reject, without such a `FixedString` on one of the sides.
+    if (!hasFixedStringWithTextRepresentation(*rhs_type)
+        && std::ranges::none_of(key_types, [](const auto & key_type) { return hasFixedStringWithTextRepresentation(*key_type); }))
+        return key_types;
+
+    const DataTypes member_types = getCollectionMemberTypes(rhs_type);
+    if (key_types.size() == 1)
+    {
+        for (const auto & member_type : member_types)
+            key_types[0] = adaptStringToRepresentedFixedString(key_types[0], member_type);
+    }
+    else if (key_types.size() > 1)
+    {
+        for (const auto & member_type : member_types)
+        {
+            const auto member_unwrapped = removeLowCardinalityAndNullable(member_type);
+            const auto * member_tuple = typeid_cast<const DataTypeTuple *>(member_unwrapped.get());
+            if (!member_tuple || member_tuple->getElements().size() != key_types.size())
+                continue;
+            for (size_t i = 0; i < key_types.size(); ++i)
+                key_types[i] = adaptStringToRepresentedFixedString(key_types[i], member_tuple->getElements()[i]);
+        }
+    }
+    return key_types;
+}
+
 /// Format: lhs IN rhs
 /// Explanation of the setting: `transform_null_in`. First of all, it is only applicable if the lhs is nullable.
 /// Then if lhs is nullable and `transform_null_in` is true, then NULLs from rhs are inserted into the result set as well.
@@ -723,11 +860,24 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
             lhs_element_type = set_element_low_cardinality_type->getDictionaryType();
     }
 
+    /// A `Variant` or a `Dynamic` member holds its type in the value, and a constant holds one value: the members are read by the active types.
+    const DataTypePtr member_source_type
+        = rhs_column && !rhs_column->empty() && hasDynamicOrVariant(*rhs_type) ? getActiveValueType(*rhs_column, 0, rhs_type) : rhs_type;
+    lhs_unpacked_types = adaptSetKeyTypesToConstantMembers(std::move(lhs_unpacked_types), member_source_type);
+
     /// If we didn't unpack `Nullable(Tuple(...))`, we still need to remove `LowCardinality` from tuple elements
     /// to match the behavior of the unpacked path.
     if (lhs_tuple_type && lhs_nullable_type && lhs_tuple_type->getElements().size() > 1)
     {
         DataTypes nested_tuple_element_types = lhs_tuple_type->getElements();
+        /// The elements that were adapted to the bytes of a `FixedString(N, 'representation')`.
+        if (lhs_unpacked_types.size() == 1)
+        {
+            const DataTypePtr adapted_nested = removeNullable(lhs_unpacked_types[0]);
+            if (const auto * adapted_tuple = typeid_cast<const DataTypeTuple *>(adapted_nested.get());
+                adapted_tuple && adapted_tuple->getElements().size() == nested_tuple_element_types.size())
+                nested_tuple_element_types = adapted_tuple->getElements();
+        }
         for (auto & element_type : nested_tuple_element_types)
         {
             if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(element_type.get()))

@@ -671,6 +671,8 @@ private:
         /// Whether the constant is a `FixedString`, including an active `Variant` or `Dynamic` member.
         /// This describes the candidate's value after any transform, not the predicate's original value.
         bool const_is_fixed_string = false;
+        /// The column of an untransformed constant, to tell the type of the value that a `Dynamic` or a `Variant` holds. Null after a transform.
+        ColumnPtr const_column;
         /// This flag is true when the transformed constant already describes a superset of matching values.
         /// `tryBuildComparisonAtom` can further relax the constraint during type conversion; exact
         /// conversions preserve this initial precision.
