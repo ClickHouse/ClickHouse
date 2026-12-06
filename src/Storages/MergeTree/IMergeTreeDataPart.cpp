@@ -3481,8 +3481,27 @@ String IMergeTreeDataPart::getRelativePathOfActivePart() const
     return fs::path(getDataPartStorage().getFullRootPath()) / name / "";
 }
 
+/// The directory of a part can be gone: the disk was lost, or the directory was removed manually.
+/// Then there is nothing to keep in the `detached` directory, and it is pointless to attempt to move or to clone
+/// the part there. Such an attempt either fails (if the disk is lost, the `detached` directory cannot be created),
+/// and the part can be neither forgotten nor fetched again from another replica, or leaves an empty directory behind.
+/// A part storage with an uncommitted transaction is not checked: its directory may exist only inside that transaction.
+static bool isPartDirectoryMissing(const IDataPartStorage & part_storage)
+{
+    return !part_storage.hasActiveTransaction() && !part_storage.exists();
+}
+
 void IMergeTreeDataPart::renameToDetached(const String & prefix, bool ignore_error)
 {
+    /// Only if the caller tolerates a part that was not moved (see below). Otherwise, let the move fail.
+    if (ignore_error && isPartDirectoryMissing(getDataPartStorage()))
+    {
+        LOG_WARNING(storage.log, "Directory {} of the part {} does not exist, there is nothing to move to the detached directory",
+            getDataPartStorage().getFullPath(), name);
+        part_is_probably_removed_from_disk = true;
+        return;
+    }
+
     auto path_to_detach = getRelativePathForDetachedPart(prefix, /* broken */ false);
     chassert(path_to_detach);
     try
@@ -3523,6 +3542,13 @@ void IMergeTreeDataPart::renameToDetached(const String & prefix, bool ignore_err
 DataPartStoragePtr IMergeTreeDataPart::makeCloneInDetached(const String & prefix, const StorageMetadataPtr & /*metadata_snapshot*/,
                                                            const DiskTransactionPtr & disk_transaction) const
 {
+    if (!disk_transaction && isPartDirectoryMissing(getDataPartStorage()))
+    {
+        LOG_WARNING(storage.log, "Directory {} of the part {} does not exist, there is nothing to clone to the detached directory",
+            getDataPartStorage().getFullPath(), name);
+        return nullptr;
+    }
+
     /// Avoid unneeded duplicates of broken parts if we try to detach the same broken part multiple times.
     /// Otherwise it may pollute detached/ with dirs with _tryN suffix and we will fail to remove broken part after 10 attempts.
     bool broken = !prefix.empty();
