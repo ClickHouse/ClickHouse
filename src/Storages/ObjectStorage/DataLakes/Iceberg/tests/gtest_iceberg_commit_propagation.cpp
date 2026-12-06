@@ -192,10 +192,10 @@ TEST(IcebergCommitPropagation, OtherWriteFailuresStayRetryable)
     }));
 
 #if USE_AWS_S3
-    /// A lost race on S3 (412 `PreconditionFailed`), which the SDK reports without a typed error code.
+    /// A lost race on S3 (412 `PreconditionFailed`), which the S3 client reports without an error type of its own.
     EXPECT_FALSE(commitWithFailingWrite([](const std::string &)
     {
-        throw S3Exception("At least one of the pre-conditions you specified did not hold", Aws::S3::S3Errors::UNKNOWN);
+        throw S3Exception("At least one of the pre-conditions you specified did not hold", S3::ErrorType::UNKNOWN);
     }));
 #endif
 }
@@ -248,10 +248,10 @@ TEST(IcebergCommitPropagation, S3AccessDeniedIsNotReportedAsALostRace)
     /// S3 rejected the request's credentials or permissions, so every retry is rejected again: the
     /// commit must surface the S3 error rather than return `false`.
     for (auto error : {
-             Aws::S3::S3Errors::ACCESS_DENIED,
-             Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID,
-             Aws::S3::S3Errors::INVALID_SIGNATURE,
-             Aws::S3::S3Errors::SIGNATURE_DOES_NOT_MATCH})
+             S3::ErrorType::ACCESS_DENIED,
+             S3::ErrorType::INVALID_ACCESS_KEY_ID,
+             S3::ErrorType::INVALID_SIGNATURE,
+             S3::ErrorType::SIGNATURE_DOES_NOT_MATCH})
     {
         try
         {
@@ -273,12 +273,12 @@ TEST(IcebergCommitPropagation, RefusedExistenceCheckIsNotReportedAsALostRace)
     {
         bool committed = commitWithFailingWrite(
             [](const std::string &) { throw Exception(ErrorCodes::LOGICAL_ERROR, "The write must not be attempted"); },
-            [](size_t) -> bool { throw S3Exception("Access Denied.", Aws::S3::S3Errors::ACCESS_DENIED); });
+            [](size_t) -> bool { throw S3Exception("Access Denied.", S3::ErrorType::ACCESS_DENIED); });
         FAIL() << "Expected the refused existence check to propagate, got " << committed;
     }
     catch (const S3Exception & e)
     {
-        EXPECT_EQ(e.getS3ErrorCode(), Aws::S3::S3Errors::ACCESS_DENIED) << e.message();
+        EXPECT_EQ(e.getS3ErrorCode(), S3::ErrorType::ACCESS_DENIED) << e.message();
     }
 }
 #endif

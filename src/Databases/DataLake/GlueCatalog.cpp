@@ -7,25 +7,7 @@
 
 #if USE_AWS_S3 && USE_AVRO
 
-#include <aws/glue/GlueClient.h>
-#include <aws/glue/model/GetTablesRequest.h>
-#include <aws/glue/model/GetTableRequest.h>
-#include <aws/glue/model/GetDatabaseRequest.h>
-#include <aws/glue/model/GetDatabasesRequest.h>
-#include <aws/glue/model/CreateTableRequest.h>
-#include <aws/glue/model/DeleteTableRequest.h>
-#include <aws/glue/model/DeleteDatabaseRequest.h>
-#include <aws/glue/model/CreateDatabaseRequest.h>
-#include <aws/glue/model/UpdateTableRequest.h>
-#include <aws/glue/model/TableInput.h>
-#include <aws/glue/model/StorageDescriptor.h>
-#include <aws/glue/model/Column.h>
-#include <aws/core/client/DefaultRetryStrategy.h>
-#include <aws/core/http/HttpResponse.h>
-
 #include <Common/Exception.h>
-#include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
@@ -51,6 +33,7 @@
 #include <IO/parseURI.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
+#include <IO/S3/PocoHTTPClient.h>
 #include <IO/S3Settings.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -101,30 +84,12 @@ namespace DataLake
 namespace
 {
 
-/// The generated Glue error mapper marks every modeled exception as not retryable, including server
-/// faults such as `InternalServiceException` (HTTP 500), so a transient status is retried regardless.
-class GlueRetryStrategy : public Aws::Client::DefaultRetryStrategy
-{
-public:
-    /// NOLINTNEXTLINE(google-runtime-int)
-    [[nodiscard]] bool ShouldRetry(const Aws::Client::AWSError<Aws::Client::CoreErrors> & error, long attempted_retries) const override
-    {
-        if (attempted_retries >= m_maxRetries)
-            return false;
-        if (DB::CurrentThread::isInitialized() && DB::CurrentThread::get().isQueryCanceled())
-            return false;
-        return error.ShouldRetry() || Aws::Http::IsRetryableHttpResponseCode(error.GetResponseCode());
-    }
-};
-
 /// A Glue table is readable only if it is an Iceberg table. `table_type` is available in
 /// both the bulk `GetTables` listing and `tryGetTableMetadata`, so the two stay consistent.
-bool isReadableGlueTable(const Aws::Glue::Model::Table & table)
+bool isReadableGlueTable(const Glue::Table & table)
 {
-    const auto & parameters = table.GetParameters();
-    auto it = parameters.find("table_type");
-    const auto & table_type = it != parameters.end() ? it->second : "";
-    return Poco::toUpper(table_type) == "ICEBERG";
+    auto it = table.parameters.find("table_type");
+    return it != table.parameters.end() && Poco::toUpper(it->second) == "ICEBERG";
 }
 
 }
@@ -183,40 +148,46 @@ GlueCatalog::GlueCatalog(
         /* request_throttler = */ {});
 
 
-    Aws::Glue::GlueClientConfiguration client_configuration;
-    client_configuration.connectTimeoutMs = static_cast<unsigned>(global_settings[DB::Setting::s3_connect_timeout_ms]);
-    client_configuration.requestTimeoutMs = static_cast<unsigned>(global_settings[DB::Setting::s3_request_timeout_ms]);
-    client_configuration.region = region;
-    client_configuration.retryStrategy = std::make_shared<GlueRetryStrategy>();
-    auto endpoint_provider = std::make_shared<Aws::Glue::GlueEndpointProvider>();
-
-    Aws::Auth::AWSCredentials credentials{Aws::String(settings_.aws_access_key_id), Aws::String(settings_.aws_secret_access_key)};
+    DB::AWS::Credentials credentials{settings_.aws_access_key_id, settings_.aws_secret_access_key};
     /// Only for testing when we are mocking glue
     if (!endpoint.empty())
     {
-        client_configuration.endpointOverride = endpoint;
-        endpoint_provider->OverrideEndpoint(Aws::String(endpoint));
-
-        if (credentials.IsEmpty() && !creds_config.forbid_implicit_credentials)
+        if (credentials.access_key_id.empty() && credentials.secret_access_key.empty() && !creds_config.forbid_implicit_credentials)
         {
             /// Placeholder key for mocked moto glue (must be non-empty). Skipped under the restriction with no
             /// explicit credentials, so it does not mask the refusal that the test exercises.
-            credentials.SetAWSAccessKeyId("testing");
-            credentials.SetAWSSecretKey("testing");
+            credentials.access_key_id = "testing";
+            credentials.secret_access_key = "testing";
         }
 
         Poco::URI uri = DB::parseURI(endpoint);
         if (uri.getScheme() == "http")
-            poco_config.scheme = Aws::Http::Scheme::HTTP;
+            poco_config.scheme = "http";
     }
     else
     {
-        LOG_TRACE(log, "Creating AWS glue client with credentials empty {}, region '{}', endpoint '{}'", credentials.IsEmpty(), region, endpoint);
+        LOG_TRACE(log, "Creating AWS glue client with credentials empty {}, region '{}', endpoint '{}'",
+            credentials.access_key_id.empty() && credentials.secret_access_key.empty(), region, endpoint);
     }
 
     credentials_provider = DB::S3::getCredentialsProvider(poco_config, credentials, creds_config);
-    glue_client = std::make_unique<Aws::Glue::GlueClient>(credentials_provider, endpoint_provider, client_configuration);
 
+    /// The HTTP client of the requests to Glue. It has the timeouts of the settings for every attempt:
+    /// the adaptive timeouts are chosen for the requests of S3. The requests to Glue have never been sent
+    /// through the proxy of the requests to S3, so they are not sent through it here either.
+    DB::S3::PocoHTTPClientConfiguration http_configuration = poco_config;
+    http_configuration.connect_timeout_ms = global_settings[DB::Setting::s3_connect_timeout_ms];
+    http_configuration.request_timeout_ms = global_settings[DB::Setting::s3_request_timeout_ms];
+    http_configuration.s3_use_adaptive_timeouts = false;
+    http_configuration.per_request_configuration = {};
+    http_configuration.error_report = {};
+
+    glue_client = std::make_unique<Glue::Client>(
+        std::make_shared<DB::S3::PocoHTTPClient>(http_configuration),
+        credentials_provider,
+        region,
+        endpoint,
+        http_configuration.user_agent);
 }
 
 GlueCatalog::~GlueCatalog() = default;
@@ -224,24 +195,18 @@ GlueCatalog::~GlueCatalog() = default;
 DataLake::ICatalog::Namespaces GlueCatalog::getDatabases(const std::string & prefix, size_t limit) const
 {
     DataLake::ICatalog::Namespaces result;
-    Aws::Glue::Model::GetDatabasesRequest request;
-    if (limit != 0)
-        request.SetMaxResults(static_cast<int>(limit));
 
     LOG_TEST(log, "Getting databases for prefix '{}'", prefix);
     std::string next_token;
     do
     {
-        request.SetNextToken(next_token);
-        auto outcome = glue_client->GetDatabases(request);
-        if (outcome.IsSuccess())
+        auto outcome = glue_client->getDatabases(next_token, limit);
+        if (outcome)
         {
-            const auto & databases_result = outcome.GetResult();
-            const auto & dbs = databases_result.GetDatabaseList();
+            const auto & dbs = outcome->names;
             LOG_TEST(log, "Success getting databases for prefix '{}', total dbs {}", prefix, dbs.size());
-            for (const auto & db : dbs)
+            for (const auto & db_name : dbs)
             {
-                const auto & db_name = db.GetName();
                 if (!db_name.starts_with(prefix))
                     continue;
                 result.emplace_back(db_name);
@@ -252,11 +217,11 @@ DataLake::ICatalog::Namespaces GlueCatalog::getDatabases(const std::string & pre
             if (limit != 0 && result.size() >= limit)
                 break;
 
-            next_token = databases_result.GetNextToken();
+            next_token = outcome->next_token;
         }
         else
         {
-            throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Exception calling GetTables {}", outcome.GetError().GetMessage());
+            throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Exception calling GetTables {}", outcome.error().message);
         }
     }
     while (!next_token.empty());
@@ -268,10 +233,6 @@ CatalogTables GlueCatalog::getTablesForDatabase(const std::string & db_name, siz
 {
     LOG_TEST(log, "Getting tables for database '{}' with limit {}", db_name, limit);
     CatalogTables result;
-    Aws::Glue::Model::GetTablesRequest request;
-    request.SetDatabaseName(db_name);
-    if (limit != 0)
-        request.SetMaxResults(static_cast<int>(limit));
 
     fiu_do_on(DB::FailPoints::check_database_datalake_negative,
     {
@@ -281,38 +242,36 @@ CatalogTables GlueCatalog::getTablesForDatabase(const std::string & db_name, siz
     std::string next_token;
     do
     {
-        request.SetNextToken(next_token);
-        auto outcome = glue_client->GetTables(request);
-        if (outcome.IsSuccess())
+        auto outcome = glue_client->getTables(db_name, next_token, limit);
+        if (outcome)
         {
-            const auto & tables_result = outcome.GetResult();
-            const auto & tables = tables_result.GetTableList();
+            const auto & tables = outcome->tables;
             LOG_TEST(log, "Success getting table for database '{}', total tables {}", db_name, tables.size());
             for (const auto & table : tables)
             {
                 /// For some reason glue allow to have empty tables
                 /// without any columns. They are also empty in object
                 /// storage, so just ignore them.
-                if (table.GetStorageDescriptor().GetColumns().empty() && !isReadableGlueTable(table))
+                if (table.columns.empty() && !isReadableGlueTable(table))
                     continue;
 
                 if (limit != 0 && result.size() >= limit)
                     break;
                 result.push_back(CatalogTable{
-                    .name = fmt::format("{}.{}", db_name, table.GetName()),
+                    .name = fmt::format("{}.{}", db_name, table.name),
                     .is_readable = isReadableGlueTable(table),
                 });
             }
-            next_token = tables_result.GetNextToken();
+            next_token = outcome->next_token;
         }
         else
         {
             /// The database is absent from Glue, so it contributes no tables. The error names the database, so
             /// any pages already collected belong to a database that is gone and are dropped too.
-            if (outcome.GetError().GetErrorType() == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND)
+            if (outcome.error().type == Glue::ErrorType::ENTITY_NOT_FOUND)
                 return {};
 
-            throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Exception calling GetTables {}", outcome.GetError().GetMessage());
+            throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Exception calling GetTables {}", outcome.error().message);
         }
         if (limit != 0 && result.size() >= limit)
             break;
@@ -369,20 +328,16 @@ bool GlueCatalog::tryGetTableMetadata(
     const std::string & table_name,
     TableMetadata & result) const
 {
-    Aws::Glue::Model::GetTableRequest request;
-    request.SetDatabaseName(database_name);
-    request.SetName(table_name);
-
-    auto outcome = glue_client->GetTable(request);
-    if (outcome.IsSuccess())
+    auto outcome = glue_client->getTable(database_name, table_name);
+    if (outcome)
     {
-        const auto & table_outcome = outcome.GetResult().GetTable();
+        const auto & table_outcome = *outcome;
         if (result.requiresLocation())
-            result.setLocation(table_outcome.GetStorageDescriptor().GetLocation());
+            result.setLocation(table_outcome.location);
 
         std::string table_type;
-        if (table_outcome.GetParameters().contains("table_type"))
-            table_type = table_outcome.GetParameters().at("table_type");
+        if (table_outcome.parameters.contains("table_type"))
+            table_type = table_outcome.parameters.at("table_type");
 
         if (!isReadableGlueTable(table_outcome))
         {
@@ -402,12 +357,12 @@ bool GlueCatalog::tryGetTableMetadata(
 
         auto setup_specific_properties = [&]
         {
-            const auto & table_params = table_outcome.GetParameters();
+            const auto & table_params = table_outcome.parameters;
             if (table_params.contains("metadata_location"))
             {
-                result.setDataLakeSpecificProperties(DataLakeSpecificProperties{.iceberg_metadata_file_location = String(table_params.at("metadata_location"))});
+                result.setDataLakeSpecificProperties(DataLakeSpecificProperties{.iceberg_metadata_file_location = table_params.at("metadata_location")});
             }
-            else if (const auto & location = table_outcome.GetStorageDescriptor().GetLocation(); !location.empty())
+            else if (const auto & location = table_outcome.location; !location.empty())
             {
                 String location_with_slash(location);
                 if (!location_with_slash.ends_with('/'))
@@ -442,13 +397,13 @@ bool GlueCatalog::tryGetTableMetadata(
             {
                 /// Reject empty current Glue names even when Iceberg metadata supplies the types.
                 size_t position = 0;
-                for (const auto & column : table_outcome.GetStorageDescriptor().GetColumns())
+                for (const auto & column : table_outcome.columns)
                 {
-                    const auto & parameters = column.GetParameters();
+                    const auto & parameters = column.parameters;
                     if (auto it = parameters.find("iceberg.field.current"); it != parameters.end() && it->second == "false")
                         continue;
 
-                    if (column.GetName().empty())
+                    if (column.name.empty())
                         throw DB::Exception(
                             DB::ErrorCodes::AMBIGUOUS_COLUMN_NAME,
                             "Column name in data lake catalog table schema cannot be empty (field at position {})",
@@ -469,10 +424,9 @@ bool GlueCatalog::tryGetTableMetadata(
             }
 
             DB::NamesAndTypesList schema;
-            auto columns = table_outcome.GetStorageDescriptor().GetColumns();
-            for (const auto & column : columns)
+            for (const auto & column : table_outcome.columns)
             {
-                const auto column_params = column.GetParameters();
+                const auto & column_params = column.parameters;
                 bool can_be_nullable = column_params.contains("iceberg.field.optional") && column_params.at("iceberg.field.optional") == "true";
 
                 /// Skip field if it's not "current" (for example Renamed). No idea how someone can utilize "non current fields" but for some reason
@@ -481,24 +435,24 @@ bool GlueCatalog::tryGetTableMetadata(
                 if (column_params.contains("iceberg.field.current") && column_params.at("iceberg.field.current") == "false")
                     continue;
 
-                String column_type(column.GetType());
+                String column_type = column.type;
                 if (column_type == "timestamp_nano")
                     column_type = DB::Iceberg::f_timestamp_ns;
 
-                schema.push_back({String(column.GetName()), getType(column_type, can_be_nullable)});
+                schema.push_back({column.name, getType(column_type, can_be_nullable)});
             }
             result.setSchema(schema);
         }
     }
     else
     {
-        if (outcome.GetError().GetErrorType() == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND)
+        if (outcome.error().type == Glue::ErrorType::ENTITY_NOT_FOUND)
             return false; // Table does not exist
 
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
             "Exception calling GetTable for table {}: {}",
-            database_name + "." + table_name, outcome.GetError().GetMessage());
+            database_name + "." + table_name, outcome.error().message);
     }
 
     return true;
@@ -524,8 +478,8 @@ void GlueCatalog::setCredentials(TableMetadata & metadata) const
 
     if (storage_type == StorageType::S3)
     {
-        auto credentials = credentials_provider->GetAWSCredentials();
-        auto s3_creds = std::make_shared<S3Credentials>(credentials.GetAWSAccessKeyId(), credentials.GetAWSSecretKey(), credentials.GetSessionToken());
+        auto credentials = credentials_provider->getCredentials();
+        auto s3_creds = std::make_shared<S3Credentials>(credentials.access_key_id, credentials.secret_access_key, credentials.session_token);
         metadata.setStorageCredentials(s3_creds);
     }
     else
@@ -538,10 +492,10 @@ void GlueCatalog::setCredentials(TableMetadata & metadata) const
 ICatalog::CredentialsRefreshCallback GlueCatalog::getCredentialsConfigurationCallback(
     const DB::StorageID & storage_id, const TableMetadata & /* table_metadata */)
 {
-    /// The AWS SDK credentials provider chain (instance profile, STS assume-role,
+    /// The credentials provider chain (instance profile, STS assume-role,
     /// web-identity, etc.) refreshes its cached credentials internally before
     /// expiry. The bug we are fixing is that `setCredentials` captures the result
-    /// of `GetAWSCredentials` once at table-load time and embeds the access key,
+    /// of `getCredentials` once at table-load time and embeds the access key,
     /// secret, and session token as static literals in the storage args, so the
     /// S3 client is pinned to a snapshot that goes stale on long reads. This
     /// callback re-asks the same provider for current credentials each time
@@ -550,11 +504,11 @@ ICatalog::CredentialsRefreshCallback GlueCatalog::getCredentialsConfigurationCal
     return [this, self = shared_from_this(), storage_id]() -> std::shared_ptr<IStorageCredentials>
     {
         LOG_DEBUG(log, "Refreshing AWS credentials for {} after expired token", storage_id.getNameForLogs());
-        auto credentials = credentials_provider->GetAWSCredentials();
+        auto credentials = credentials_provider->getCredentials();
         return std::make_shared<S3Credentials>(
-            credentials.GetAWSAccessKeyId(),
-            credentials.GetAWSSecretKey(),
-            credentials.GetSessionToken());
+            credentials.access_key_id,
+            credentials.secret_access_key,
+            credentials.session_token);
     };
 }
 
@@ -591,8 +545,8 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
         }
         else
         {
-            auto credentials = credentials_provider->GetAWSCredentials();
-            DataLake::S3Credentials(credentials.GetAWSAccessKeyId(), credentials.GetAWSSecretKey(), credentials.GetSessionToken()).addCredentialsToEngineArgs(args);
+            auto credentials = credentials_provider->getCredentials();
+            DataLake::S3Credentials(credentials.access_key_id, credentials.secret_access_key, credentials.session_token).addCredentialsToEngineArgs(args);
         }
     }
 
@@ -654,18 +608,13 @@ String GlueCatalog::resolveMetadataPathFromTableLocation(const String & table_lo
 
 void GlueCatalog::createNamespaceIfNotExists(const String & namespace_name) const
 {
-    Aws::Glue::Model::CreateDatabaseRequest create_request;
-    Aws::Glue::Model::DatabaseInput db_input;
-    db_input.SetName(namespace_name);
-    create_request.SetDatabaseInput(db_input);
-
-    auto outcome = glue_client->CreateDatabase(create_request);
-    if (!outcome.IsSuccess() && outcome.GetError().GetErrorType() != Aws::Glue::GlueErrors::ALREADY_EXISTS)
+    auto outcome = glue_client->createDatabase(namespace_name);
+    if (!outcome && outcome.error().type != Glue::ErrorType::ALREADY_EXISTS)
     {
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
             "Exception calling CreateDatabase for namespace {}: {}",
-            namespace_name, outcome.GetError().GetMessage());
+            namespace_name, outcome.error().message);
     }
 }
 
@@ -673,22 +622,19 @@ std::optional<std::string> GlueCatalog::getDefaultTableLocation(
     const std::string & namespace_name,
     const std::string & table_name) const
 {
-    Aws::Glue::Model::GetDatabaseRequest request;
-    request.SetName(namespace_name);
-
-    auto outcome = glue_client->GetDatabase(request);
-    if (!outcome.IsSuccess())
+    auto outcome = glue_client->getDatabase(namespace_name);
+    if (!outcome)
     {
-        if (outcome.GetError().GetErrorType() == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND)
+        if (outcome.error().type == Glue::ErrorType::ENTITY_NOT_FOUND)
             return std::nullopt;
 
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
             "Exception calling GetDatabase for namespace {}: {}",
-            namespace_name, outcome.GetError().GetMessage());
+            namespace_name, outcome.error().message);
     }
 
-    const auto & location_uri = outcome.GetResult().GetDatabase().GetLocationUri();
+    const auto & location_uri = outcome->location_uri;
     if (location_uri.empty())
         return std::nullopt;
 
@@ -757,10 +703,10 @@ std::string_view locationWithoutSchemeAndTrailingSlash(std::string_view location
 
 /// Whether a table without `metadata_location` is still the table the commit was built on. `getTableMetadata` resolves
 /// the base of such a table from the latest metadata file under its location, so it must be an Iceberg table at the same location.
-bool isSamePointerlessTable(const Aws::Glue::Model::Table & table, const String & base_catalog_metadata_location)
+bool isSamePointerlessTable(const Glue::Table & table, const String & base_catalog_metadata_location)
 {
     return isReadableGlueTable(table)
-        && locationWithoutSchemeAndTrailingSlash(table.GetStorageDescriptor().GetLocation())
+        && locationWithoutSchemeAndTrailingSlash(table.location)
             == locationWithoutSchemeAndTrailingSlash(tableLocationFromMetadataPath(base_catalog_metadata_location));
 }
 
@@ -782,9 +728,9 @@ Poco::JSON::Object::Ptr GlueCatalog::getCurrentSchema(const Poco::JSON::Object::
     return nullptr;
 }
 
-Aws::Vector<Aws::Glue::Model::Column> GlueCatalog::glueColumnsFromIcebergSchema(const Poco::JSON::Object::Ptr & schema)
+Glue::Columns GlueCatalog::glueColumnsFromIcebergSchema(const Poco::JSON::Object::Ptr & schema)
 {
-    Aws::Vector<Aws::Glue::Model::Column> columns;
+    Glue::Columns columns;
     if (!schema || !schema->has(DB::Iceberg::f_fields))
         return columns;
 
@@ -794,19 +740,17 @@ Aws::Vector<Aws::Glue::Model::Column> GlueCatalog::glueColumnsFromIcebergSchema(
     {
         auto field = fields->getObject(static_cast<UInt32>(i));
 
-        Aws::Glue::Model::Column column;
-        column.SetName(field->getValue<String>(DB::Iceberg::f_name));
-        column.SetType(icebergTypeToGlueType(field->get(DB::Iceberg::f_type)));
+        Glue::Column column;
+        column.name = field->getValue<String>(DB::Iceberg::f_name);
+        column.type = icebergTypeToGlueType(field->get(DB::Iceberg::f_type));
         if (field->has("doc") && !field->isNull("doc"))
-            column.SetComment(glueColumnComment(field->getValue<String>("doc")));
+            column.comment = glueColumnComment(field->getValue<String>("doc"));
 
         const bool required = field->has(DB::Iceberg::f_required) && field->getValue<bool>(DB::Iceberg::f_required);
 
-        Aws::Map<Aws::String, Aws::String> column_parameters;
-        column_parameters["iceberg.field.id"] = std::to_string(field->getValue<Int64>(DB::Iceberg::f_id));
-        column_parameters["iceberg.field.optional"] = required ? "false" : "true";
-        column_parameters["iceberg.field.current"] = "true";
-        column.SetParameters(std::move(column_parameters));
+        column.parameters["iceberg.field.id"] = std::to_string(field->getValue<Int64>(DB::Iceberg::f_id));
+        column.parameters["iceberg.field.optional"] = required ? "false" : "true";
+        column.parameters["iceberg.field.current"] = "true";
 
         columns.push_back(std::move(column));
     }
@@ -815,69 +759,55 @@ Aws::Vector<Aws::Glue::Model::Column> GlueCatalog::glueColumnsFromIcebergSchema(
 
 void GlueCatalog::createTable(const String & namespace_name, const String & table_name, const String & new_metadata_path, Poco::JSON::Object::Ptr metadata_content) const
 {
-    Aws::Glue::Model::CreateTableRequest request;
-    request.SetDatabaseName(namespace_name);
+    Glue::TableInput table_input;
+    table_input.name = table_name;
 
-    Aws::Glue::Model::TableInput table_input;
-    table_input.SetName(table_name);
-
-    Aws::Glue::Model::StorageDescriptor sd;
-    sd.SetLocation(tableLocationFromMetadataPath(new_metadata_path));
+    table_input.location = tableLocationFromMetadataPath(new_metadata_path);
     /// Athena cannot read a Glue table without columns in its storage descriptor.
-    sd.SetColumns(glueColumnsFromIcebergSchema(getCurrentSchema(metadata_content)));
+    table_input.columns = glueColumnsFromIcebergSchema(getCurrentSchema(metadata_content));
 
-    table_input.SetStorageDescriptor(sd);
-    table_input.SetTableType("ICEBERG");
+    table_input.table_type = "ICEBERG";
 
-    Aws::Map<Aws::String, Aws::String> parameters;
-    parameters["metadata_location"] = new_metadata_path;
-    parameters["table_type"] = "ICEBERG";
+    table_input.parameters["metadata_location"] = new_metadata_path;
+    table_input.parameters["table_type"] = "ICEBERG";
 
-    table_input.SetParameters(parameters);
+    auto response = glue_client->createTable(namespace_name, table_input);
 
-    request.SetTableInput(table_input);
-
-    auto response = glue_client->CreateTable(request);
-
-    if (!response.IsSuccess())
-        throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Can not create metadata in glue catalog: {}", response.GetError().GetMessage());
+    if (!response)
+        throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Can not create metadata in glue catalog: {}", response.error().message);
 }
 
-Aws::Glue::Model::TableInput GlueCatalog::buildUpdatedTableInput(
-    const Aws::Glue::Model::Table & existing,
+Glue::TableInput GlueCatalog::buildUpdatedTableInput(
+    const Glue::Table & existing,
     const String & new_metadata_path,
     const Poco::JSON::Object::Ptr & new_schema,
     const Poco::JSON::Object::Ptr & new_metadata)
 {
-    Aws::Glue::Model::TableInput table_input;
-    table_input.SetName(existing.GetName());
+    Glue::TableInput table_input;
+    table_input.name = existing.name;
 
     /// Preserve existing Glue attributes when advancing the metadata pointer.
-    Aws::Glue::Model::StorageDescriptor sd = existing.GetStorageDescriptor();
-    Aws::Map<Aws::String, Aws::String> parameters = existing.GetParameters();
-    if (!existing.GetDescription().empty())
-        table_input.SetDescription(existing.GetDescription());
-    if (!existing.GetOwner().empty())
-        table_input.SetOwner(existing.GetOwner());
-    if (existing.RetentionHasBeenSet())
-        table_input.SetRetention(existing.GetRetention());
-    if (existing.PartitionKeysHasBeenSet())
-        table_input.SetPartitionKeys(existing.GetPartitionKeys());
-    table_input.SetTableType(existing.GetTableType().empty() ? "ICEBERG" : existing.GetTableType());
+    /// The storage descriptor and the partition keys are sent back with all the members that Glue returned.
+    table_input.storage_descriptor = existing.storage_descriptor;
+    table_input.partition_keys = existing.partition_keys;
+    table_input.description = existing.description;
+    table_input.owner = existing.owner;
+    table_input.retention = existing.retention;
+    table_input.table_type = existing.table_type.empty() ? "ICEBERG" : existing.table_type;
 
+    auto & parameters = table_input.parameters;
+    parameters = existing.parameters;
     if (auto it = parameters.find("metadata_location"); it != parameters.end() && !it->second.empty())
         parameters["previous_metadata_location"] = it->second;
 
-    sd.SetLocation(tableLocationFromMetadataPath(new_metadata_path));
+    table_input.location = tableLocationFromMetadataPath(new_metadata_path);
     auto schema = new_schema ? new_schema : getCurrentSchema(new_metadata);
     if (!schema || !schema->has(DB::Iceberg::f_fields))
         throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "No current Iceberg schema in {}", new_metadata_path);
-    sd.SetColumns(glueColumnsFromIcebergSchema(schema));
-    table_input.SetStorageDescriptor(sd);
+    table_input.columns = glueColumnsFromIcebergSchema(schema);
 
     parameters["metadata_location"] = new_metadata_path;
     parameters["table_type"] = "ICEBERG";
-    table_input.SetParameters(parameters);
 
     return table_input;
 }
@@ -893,18 +823,15 @@ bool GlueCatalog::commitTableUpdate(
     bool update_may_have_landed = false;
     for (size_t attempt = 0; attempt < MAX_UPDATE_TABLE_ATTEMPTS; ++attempt)
     {
-        Aws::Glue::Model::GetTableRequest get_request;
-        get_request.SetDatabaseName(namespace_name);
-        get_request.SetName(table_name);
-        auto get_outcome = glue_client->GetTable(get_request);
-        if (!get_outcome.IsSuccess())
+        auto get_outcome = glue_client->getTable(namespace_name, table_name);
+        if (!get_outcome)
             throw DB::Exception(
                 update_may_have_landed ? DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN : DB::ErrorCodes::ICEBERG_COMMIT_REJECTED,
                 "Exception calling GetTable for table {}.{}: {}",
-                namespace_name, table_name, get_outcome.GetError().GetMessage());
+                namespace_name, table_name, get_outcome.error().message);
 
-        const auto & existing = get_outcome.GetResult().GetTable();
-        const auto & parameters = existing.GetParameters();
+        const auto & existing = *get_outcome;
+        const auto & parameters = existing.parameters;
         auto current_it = parameters.find("metadata_location");
         const String current_metadata_path(current_it == parameters.end() ? "" : current_it->second);
 
@@ -941,39 +868,35 @@ bool GlueCatalog::commitTableUpdate(
 
         DB::FailPointInjection::pauseFailPoint(DB::FailPoints::glue_catalog_pause_before_update_table);
 
-        Aws::Glue::Model::UpdateTableRequest request;
-        request.SetDatabaseName(namespace_name);
-        request.SetTableInput(buildUpdatedTableInput(existing, new_metadata_path, new_schema, new_metadata));
+        const auto table_input = buildUpdatedTableInput(existing, new_metadata_path, new_schema, new_metadata);
         /// Without it, a delayed retry could move the pointer back and drop the columns of a newer commit.
-        if (!existing.VersionIdHasBeenSet())
+        if (!existing.version_id)
             throw DB::Exception(
                 DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
                 "Glue did not return the version of table {}.{}, so the commit of {} cannot be conditional",
                 namespace_name, table_name, new_metadata_path);
-        request.SetVersionId(existing.GetVersionId());
         bool request_retried = false;
-        request.SetRequestRetryHandler([&request_retried](const Aws::AmazonWebServiceRequest &) { request_retried = true; });
 
-        auto response = glue_client->UpdateTable(request);
-        if (response.IsSuccess())
+        auto response = glue_client->updateTable(namespace_name, table_input, *existing.version_id, request_retried);
+        if (response)
             return true;
 
-        if (response.GetError().GetErrorType() != Aws::Glue::GlueErrors::CONCURRENT_MODIFICATION)
+        if (response.error().type != Glue::ErrorType::CONCURRENT_MODIFICATION)
         {
-            const auto error = response.GetError().GetErrorType();
+            const auto error = response.error().type;
             const bool rejected = !update_may_have_landed && !request_retried
-                && (error == Aws::Glue::GlueErrors::ACCESS_DENIED
-                    || error == Aws::Glue::GlueErrors::INVALID_INPUT
-                    || error == Aws::Glue::GlueErrors::VALIDATION
-                    || error == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND);
+                && (error == Glue::ErrorType::ACCESS_DENIED
+                    || error == Glue::ErrorType::INVALID_INPUT
+                    || error == Glue::ErrorType::VALIDATION
+                    || error == Glue::ErrorType::ENTITY_NOT_FOUND);
             /// Explicit rejections are safe to clean up only when no earlier request may have landed.
             throw DB::Exception(
                 rejected ? DB::ErrorCodes::ICEBERG_COMMIT_REJECTED : DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN,
                 "Iceberg Glue commit failed for table {}.{}: {}",
-                namespace_name, table_name, response.GetError().GetMessage());
+                namespace_name, table_name, response.error().message);
         }
 
-        /// A rejected single attempt did not land; after an SDK retry the rejection may come from our own landed attempt.
+        /// A rejected single attempt did not land; after a retry of the request the rejection may come from our own landed attempt.
         update_may_have_landed = update_may_have_landed || request_retried;
         LOG_DEBUG(log, "Glue table {}.{} was modified concurrently, retrying commit of {}", namespace_name, table_name, new_metadata_path);
     }
@@ -1002,7 +925,7 @@ bool GlueCatalog::updateMetadata(
         if (code == DB::ErrorCodes::ICEBERG_COMMIT_REJECTED || code == DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN)
             throw;
 
-        /// The SDK may throw while reading a response after `UpdateTable` committed.
+        /// Reading a response may throw after `UpdateTable` committed.
         throw DB::Exception(
             DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN,
             "Iceberg Glue commit outcome is unknown for table {}.{}, the data may have been committed: {}",
@@ -1023,17 +946,13 @@ bool GlueCatalog::updateSchema(
 
 void GlueCatalog::dropTable(const String & namespace_name, const String & table_name, bool /*delete_data*/) const
 {
-    Aws::Glue::Model::DeleteTableRequest request;
-    request.SetDatabaseName(namespace_name);
-    request.SetName(table_name);
+    auto response = glue_client->deleteTable(namespace_name, table_name);
 
-    auto response = glue_client->DeleteTable(request);
-
-    if (!response.IsSuccess())
+    if (!response)
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
             "Can not delete table from glue catalog: {}",
-            response.GetError().GetMessage());
+            response.error().message);
 }
 
 }

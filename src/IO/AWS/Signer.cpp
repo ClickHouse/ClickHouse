@@ -209,7 +209,7 @@ String hashPayload(const HTTPRequest & request)
 
 void signRequest(HTTPRequest & request, const Credentials & credentials, const SigningParameters & params)
 {
-    if (credentials.isEmpty())
+    if (!credentials.isComplete())
         return;
 
     const std::string_view content_sha256_header = params.google ? "x-goog-content-sha256" : "x-amz-content-sha256";
@@ -256,7 +256,7 @@ void signRequest(HTTPRequest & request, const Credentials & credentials, const S
 
 void presignRequest(HTTPRequest & request, const Credentials & credentials, const SigningParameters & params, UInt64 expiration_seconds)
 {
-    if (credentials.isEmpty())
+    if (!credentials.isComplete())
         return;
 
     const String prefix = params.google ? "X-Goog-" : "X-Amz-";

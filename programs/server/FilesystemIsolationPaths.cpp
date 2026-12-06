@@ -965,8 +965,8 @@ private:
                     /* only_file_in_shared_directory = */ true, /* skip_unreachable = */ true);
         }
 
-        /// The default location of the configuration and the credentials of the AWS SDK, `~/.aws/config` and
-        /// `~/.aws/credentials`, as `Aws::FileSystem::GetHomeDirectory` finds it: `HOME`, and if it is not set or is
+        /// The default location of the configuration and the credentials of AWS, `~/.aws/config` and
+        /// `~/.aws/credentials`, as `AWS::getProfileDirectory` finds it: `HOME`, and if it is not set or is
         /// empty, the home directory of the user in the passwd database. Only if it is a directory that can
         /// be accessed: the server can inherit the home directory of another user, as `HOME=/root` after
         /// `clickhouse su` in the entrypoint of the Docker image, and it does not need it unless it uses S3.
@@ -976,7 +976,7 @@ private:
             std::error_code error;
             if (fs::is_directory(aws_directory, error))
             {
-                const std::string source = "the configuration of the AWS SDK in the home directory";
+                const std::string source = "the configuration of AWS in the home directory";
                 add(aws_directory, Access::ReadOnly, source);
                 /// The files can be links to a place that is not visible otherwise, as a mounted secret:
                 /// `~/.aws/credentials -> /mnt/cloud-credentials/credentials`.
@@ -988,7 +988,7 @@ private:
         }
     }
 
-    /// The home directory as the AWS SDK resolves it, see `Aws::FileSystem::GetHomeDirectory`.
+    /// The home directory as the reader of the AWS profiles resolves it, see `getHomeDirectory` in `src/IO/AWS/ProfileConfig.cpp`.
     static std::string getHomeDirectory()
     {
         std::string home;

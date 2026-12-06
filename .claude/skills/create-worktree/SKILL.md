@@ -201,7 +201,6 @@ fi
     for submodule_path in \
         contrib/llvm-project \
         contrib/google-cloud-cpp \
-        contrib/aws \
         contrib/openssl \
         contrib/icu \
         contrib/boost \

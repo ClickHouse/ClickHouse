@@ -6,8 +6,13 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 
+#include <array>
 #include <cstdlib>
 #include <filesystem>
+#include <mutex>
+
+#include <pwd.h>
+#include <unistd.h>
 
 
 namespace DB::AWS
@@ -36,10 +41,44 @@ std::string_view stripInlineComment(std::string_view s)
     return s;
 }
 
+/// `HOME`, and if it is not set or is empty, the home directory of the user in the passwd database:
+/// a server that is started without a login shell has no `HOME`.
+/// The filesystem isolation of the server makes the same directory visible, see `programs/server/FilesystemIsolationPaths.cpp`.
 String getHomeDirectory()
 {
-    return getEnvironmentVariable("HOME");
+    String home = getEnvironmentVariable("HOME");
+
+    if (home.empty())
+    {
+        passwd entry{};
+        passwd * result = nullptr;
+        std::array<char, 4096> buffer{};
+        if (getpwuid_r(getuid(), &entry, buffer.data(), buffer.size(), &result) == 0 && result && result->pw_dir)
+            home = result->pw_dir;
+    }
+
+    return String(trimView(home));
 }
+
+/// The directory where the files are unless the environment says otherwise: `~/.aws`.
+String getDefaultDirectory()
+{
+    String home = getHomeDirectory();
+    if (home.empty())
+        return {};
+    return (std::filesystem::path(home) / ".aws").string();
+}
+
+std::shared_ptr<const ProfileFiles> readProfileFiles()
+{
+    auto files = std::make_shared<ProfileFiles>();
+    files->config = ProfileConfig::load(getConfigFilePath(), /* is_config_file */ true);
+    files->credentials = ProfileConfig::load(getCredentialsFilePath(), /* is_config_file */ false);
+    return files;
+}
+
+std::mutex cached_profile_files_mutex;
+std::shared_ptr<const ProfileFiles> cached_profile_files;
 
 }
 
@@ -60,14 +99,27 @@ const Profile * ProfileConfig::tryGetProfile(std::string_view name) const
     return it == profiles.end() ? nullptr : &it->second;
 }
 
+const std::pair<const String, Profile> * ProfileConfig::tryGetSSOSession(const Profile & profile) const
+{
+    const String & name = profile.getValue("sso_session");
+    if (name.empty())
+        return nullptr;
+    auto it = sso_sessions.find(name);
+    return it == sso_sessions.end() ? nullptr : &*it;
+}
+
 ProfileConfig ProfileConfig::parse(std::string_view content, bool is_config_file)
 {
     ProfileConfig res;
 
     /// The section that the settings go to; nullptr while inside of a section that is not needed.
     Profile * current = nullptr;
-    /// A setting with an empty value can be followed by indented lines with its nested settings. They are skipped.
+    /// A setting with an empty value can be followed by indented lines with its nested settings.
+    /// They are not settings of a profile, and they are skipped there. In a `services` section they are
+    /// what the section is for: they are kept under the name of that setting and a dot.
     bool previous_value_is_empty = false;
+    bool current_is_services = false;
+    String parent_name;
 
     while (!content.empty())
     {
@@ -82,6 +134,7 @@ ProfileConfig ProfileConfig::parse(std::string_view content, bool is_config_file
         if (line.front() == '[')
         {
             previous_value_is_empty = false;
+            current_is_services = false;
             current = nullptr;
 
             size_t closing = line.find(']');
@@ -112,12 +165,26 @@ ProfileConfig ProfileConfig::parse(std::string_view content, bool is_config_file
             {
                 current = &res.sso_sessions[String(name)];
             }
+            else if (kind == "services")
+            {
+                if (is_config_file)
+                {
+                    current = &res.services[String(name)];
+                    current_is_services = true;
+                }
+            }
             continue;
         }
 
         bool is_indented = isWhitespaceASCII(raw_line.front());
         if (is_indented && previous_value_is_empty)
+        {
+            size_t nested_equals = line.find('=');
+            if (current && current_is_services && nested_equals != std::string_view::npos)
+                current->values[parent_name + "." + String(trimView(line.substr(0, nested_equals)))]
+                    = String(trimView(stripInlineComment(line.substr(nested_equals + 1))));
             continue;
+        }
 
         size_t equals = line.find('=');
         if (equals == std::string_view::npos)
@@ -126,6 +193,8 @@ ProfileConfig ProfileConfig::parse(std::string_view content, bool is_config_file
         std::string_view name = trimView(line.substr(0, equals));
         std::string_view value = trimView(stripInlineComment(line.substr(equals + 1)));
         previous_value_is_empty = value.empty();
+        if (previous_value_is_empty)
+            parent_name = String(name);
 
         if (current && !name.empty())
             current->values[String(name)] = String(value);
@@ -136,7 +205,7 @@ ProfileConfig ProfileConfig::parse(std::string_view content, bool is_config_file
 
 ProfileConfig ProfileConfig::load(const String & path, bool is_config_file)
 {
-    if (path.empty() || !std::filesystem::exists(path))
+    if (path.empty() || ::access(path.c_str(), R_OK) != 0)
         return {};
 
     String content;
@@ -151,19 +220,11 @@ String getEnvironmentVariable(const char * name)
     return value ? String(value) : String{};
 }
 
-String getProfileDirectory()
-{
-    String home = getHomeDirectory();
-    if (home.empty())
-        return {};
-    return (std::filesystem::path(home) / ".aws").string();
-}
-
 String getCredentialsFilePath()
 {
     if (String path = getEnvironmentVariable("AWS_SHARED_CREDENTIALS_FILE"); !path.empty())
         return path;
-    String directory = getProfileDirectory();
+    String directory = getDefaultDirectory();
     return directory.empty() ? String{} : (std::filesystem::path(directory) / "credentials").string();
 }
 
@@ -171,28 +232,62 @@ String getConfigFilePath()
 {
     if (String path = getEnvironmentVariable("AWS_CONFIG_FILE"); !path.empty())
         return path;
-    String directory = getProfileDirectory();
+    String directory = getDefaultDirectory();
     return directory.empty() ? String{} : (std::filesystem::path(directory) / "config").string();
+}
+
+String getProfileDirectory()
+{
+    String credentials_file = getCredentialsFilePath();
+    size_t last_separator = credentials_file.rfind('/');
+    if (last_separator == String::npos)
+        return {};
+    return credentials_file.substr(0, last_separator);
 }
 
 String getProfileName()
 {
-    if (String name = getEnvironmentVariable("AWS_PROFILE"); !name.empty())
-        return name;
+    /// The order of the AWS SDK for C++. The other AWS tools look at `AWS_PROFILE` first. The order matters
+    /// only if both are set, and it is kept so that an upgrade of ClickHouse does not change the profile.
     if (String name = getEnvironmentVariable("AWS_DEFAULT_PROFILE"); !name.empty())
+        return name;
+    if (String name = getEnvironmentVariable("AWS_PROFILE"); !name.empty())
         return name;
     return "default";
 }
 
+std::shared_ptr<const ProfileFiles> getCachedProfileFiles()
+{
+    std::lock_guard lock(cached_profile_files_mutex);
+    if (!cached_profile_files)
+        cached_profile_files = readProfileFiles();
+    return cached_profile_files;
+}
+
+void reloadCachedProfileFiles()
+{
+    auto files = readProfileFiles();
+    std::lock_guard lock(cached_profile_files_mutex);
+    cached_profile_files = std::move(files);
+}
+
+Profile getCachedConfigProfile(const String & name)
+{
+    auto files = getCachedProfileFiles();
+    if (const auto * profile = files->config.tryGetProfile(name))
+        return *profile;
+    return {};
+}
+
 Profile loadProfile(const String & name)
 {
+    auto files = getCachedProfileFiles();
+
     Profile res;
-    auto config = ProfileConfig::load(getConfigFilePath(), /* is_config_file */ true);
-    if (const auto * profile = config.tryGetProfile(name))
+    if (const auto * profile = files->config.tryGetProfile(name))
         res = *profile;
 
-    auto credentials = ProfileConfig::load(getCredentialsFilePath(), /* is_config_file */ false);
-    if (const auto * profile = credentials.tryGetProfile(name))
+    if (const auto * profile = files->credentials.tryGetProfile(name))
         for (const auto & [key, value] : profile->values)
             res.values[key] = value;
 

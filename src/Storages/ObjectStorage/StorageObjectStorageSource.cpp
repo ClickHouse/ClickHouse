@@ -296,11 +296,11 @@ namespace
                 /// authenticate with headers (`Authorization`, or a key of `SSE-C`), which are also part of the identity.
                 const auto credentials = client->getCredentials();
                 SipHash hash;
-                hash.update(credentials.GetAWSAccessKeyId());
+                hash.update(credentials.access_key_id);
                 hash.update('\0');
-                hash.update(credentials.GetAWSSecretKey());
+                hash.update(std::string_view(credentials.secret_access_key));
                 hash.update('\0');
-                hash.update(credentials.GetSessionToken());
+                hash.update(std::string_view(credentials.session_token));
                 hash.update('\0');
                 for (const auto & header : client_configuration.extra_headers)
                 {
@@ -372,7 +372,7 @@ namespace
                     return false;
                 if (!client->getClientConfiguration().extra_headers.empty())
                     return false;
-                return !client->getCredentials().GetAWSAccessKeyId().empty() || !client->getGCSOAuthToken().empty();
+                return !client->getCredentials().access_key_id.empty() || !client->getGCSOAuthToken().empty();
 #else
                 return false;
 #endif

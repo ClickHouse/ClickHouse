@@ -37,9 +37,6 @@
 #include <Common/MultiVersion.h>
 #include <Common/Macros.h>
 
-#include <aws/s3/model/Tag.h>
-#include <aws/s3/model/Tagging.h>
-
 namespace ProfileEvents
 {
     extern const Event S3ListObjects;
@@ -84,44 +81,23 @@ namespace ErrorCodes
 namespace
 {
 
-template <typename Result, typename Error>
-void throwIfError(const Aws::Utils::Outcome<Result, Error> & response)
+template <typename Result, typename... Args>
+void throwIfError(const S3::Outcome<Result> & response, fmt::format_string<Args...> context_fmt, Args &&... args)
 {
-    if (!response.IsSuccess())
+    if (!response)
     {
-        const auto & err = response.GetError();
-        throw S3Exception(
-            fmt::format("{} (Code: {}, S3 exception: '{}')",
-                        err.GetMessage(), static_cast<size_t>(err.GetErrorType()), err.GetExceptionName()),
-            err.GetErrorType());
-    }
-}
-
-template <typename Result, typename Error, typename... Args>
-void throwIfError(const Aws::Utils::Outcome<Result, Error> & response, fmt::format_string<Args...> context_fmt, Args &&... args)
-{
-    if (!response.IsSuccess())
-    {
-        const auto & err = response.GetError();
+        const auto & err = response.error();
         throw S3Exception(
             fmt::format("{} (Code: {}, S3 exception: '{}'), {}",
-                        err.GetMessage(), static_cast<size_t>(err.GetErrorType()), err.GetExceptionName(),
+                        err.message, static_cast<size_t>(err.type), err.code,
                         fmt::format(context_fmt, std::forward<Args>(args)...)),
-            err.GetErrorType());
+            err.type);
     }
 }
 
-template <typename Result, typename Error>
-void logIfError(const Aws::Utils::Outcome<Result, Error> & response, std::function<String()> && msg)
+Poco::Timestamp toPocoTimestamp(AWS::TimePoint time)
 {
-    try
-    {
-        throwIfError(response);
-    }
-    catch (...)
-    {
-        tryLogCurrentException(__PRETTY_FUNCTION__, msg());
-    }
+    return Poco::Timestamp::fromEpochTime(std::chrono::system_clock::to_time_t(time));
 }
 
 }
@@ -149,14 +125,13 @@ public:
         , request(std::make_unique<S3::ListObjectsV2Request>())
         , with_tags(with_tags_)
         , reads_explicit_version(!version_id_.empty())
-        , start_after_set(start_after_.has_value() && !start_after_->empty())
         , description(fmt::format("Bucket: {}, Prefix: {}", bucket_, path_prefix))
     {
-        request->SetBucket(bucket_);
-        request->SetPrefix(path_prefix);
-        request->SetMaxKeys(static_cast<int>(max_list_size));
-        if (start_after_set)
-            request->SetStartAfter(*start_after_);
+        request->bucket = bucket_;
+        request->prefix = path_prefix;
+        request->max_keys = static_cast<int>(max_list_size);
+        if (start_after_.has_value())
+            request->start_after = *start_after_;
     }
 
     ~S3IteratorAsync() override
@@ -168,7 +143,7 @@ public:
     }
 
 private:
-    /// Not read off `request`: the listing worker mutates and sometimes replaces it while this runs.
+    /// Not read off `request`: the listing worker mutates it while this runs.
     std::string describeListing() const override { return description; }
 
     bool getBatchAndCheckNext(RelativePathsWithMetadata & batch) override
@@ -176,68 +151,52 @@ private:
         ProfileEvents::increment(ProfileEvents::S3ListObjects);
         ProfileEvents::increment(ProfileEvents::DiskS3ListObjects);
 
-        auto outcome = client->ListObjectsV2(*request);
+        auto outcome = client->listObjectsV2(*request);
 
         /// Outcome failure will be handled on the caller side.
-        if (outcome.IsSuccess())
+        if (outcome)
         {
-            const auto next_continuation_token = outcome.GetResult().GetNextContinuationToken();
-            if (start_after_set)
-            {
-                /// StartAfter should only be sent on the first request. AWS SDK doesn't provide
-                /// a way to clear "has been set" flag, so we rebuild request for pagination.
-                auto paginated_request = std::make_unique<S3::ListObjectsV2Request>();
-                paginated_request->SetBucket(request->GetBucket());
-                paginated_request->SetPrefix(request->GetPrefix());
-                paginated_request->SetMaxKeys(request->GetMaxKeys());
-                paginated_request->SetContinuationToken(next_continuation_token);
-                request = std::move(paginated_request);
-                start_after_set = false;
-            }
-            else
-            {
-                request->SetContinuationToken(next_continuation_token);
-            }
+            /// StartAfter should only be sent on the first request.
+            request->start_after.clear();
+            request->continuation_token = outcome->next_continuation_token;
 
-            auto objects = outcome.GetResult().GetContents();
-            for (const auto & object : objects)
+            for (const auto & object : outcome->contents)
             {
                 /// The listing describes the current version of each object, but the objects are read at the version
                 /// selected by `?versionId=`, whose size can differ (and the size bounds the read). So the metadata
                 /// is left unset, to be requested with a `HEAD` of the selected version where it is needed.
                 if (reads_explicit_version)
                 {
-                    batch.emplace_back(std::make_shared<RelativePathWithMetadata>(String(object.GetKey())));
+                    batch.emplace_back(std::make_shared<RelativePathWithMetadata>(object.key));
                     continue;
                 }
 
                 ObjectMetadata metadata{
-                    .size_bytes = static_cast<uint64_t>(object.GetSize()),
-                    .last_modified = Poco::Timestamp::fromEpochTime(object.GetLastModified().Seconds()),
-                    .etag = String(object.GetETag()),
+                    .size_bytes = object.size,
+                    .last_modified = toPocoTimestamp(object.last_modified),
+                    .etag = object.etag,
                     .tags = {},
                     .attributes = {},
                 };
                 if (with_tags)
-                    metadata.tags = S3::getObjectTags(*client, request->GetBucket(), object.GetKey());
-                batch.emplace_back(std::make_shared<RelativePathWithMetadata>(String(object.GetKey()), std::move(metadata)));
+                    metadata.tags = S3::getObjectTags(*client, request->bucket, object.key);
+                batch.emplace_back(std::make_shared<RelativePathWithMetadata>(object.key, std::move(metadata)));
             }
 
             /// It returns false when all objects were returned
-            return outcome.GetResult().GetIsTruncated();
+            return outcome->is_truncated;
         }
 
-        throw S3Exception(outcome.GetError().GetErrorType(),
+        throw S3Exception(outcome.error().type,
                           "Could not list objects in bucket {} with prefix {}, S3 exception: {}, message: {}",
-                          quoteString(request->GetBucket()), quoteString(request->GetPrefix()),
-                          backQuote(outcome.GetError().GetExceptionName()), quoteString(outcome.GetError().GetMessage()));
+                          quoteString(request->bucket), quoteString(request->prefix),
+                          backQuote(outcome.error().code), quoteString(outcome.error().message));
     }
 
     std::shared_ptr<const S3::Client> client;
     std::unique_ptr<S3::ListObjectsV2Request> request;
     const bool with_tags;
     const bool reads_explicit_version;
-    bool start_after_set;
     const std::string description;
 };
 
@@ -420,24 +379,24 @@ void S3ObjectStorage::listObjects(const std::string & path, RelativePathsWithMet
     auto settings_ptr = s3_settings.get();
 
     S3::ListObjectsV2Request request;
-    request.SetBucket(uri.bucket);
-    request.SetPrefix(path);
+    request.bucket = uri.bucket;
+    request.prefix = path;
     if (max_keys)
-        request.SetMaxKeys(static_cast<int>(max_keys));
+        request.max_keys = static_cast<int>(max_keys);
     else
-        request.SetMaxKeys(static_cast<int>(settings_ptr->request_settings[S3RequestSetting::list_object_keys_size]));
+        request.max_keys = static_cast<int>(settings_ptr->request_settings[S3RequestSetting::list_object_keys_size]);
 
-    Aws::S3::Model::ListObjectsV2Outcome outcome;
+    bool is_truncated = false;
     do
     {
         ProfileEvents::increment(ProfileEvents::S3ListObjects);
         ProfileEvents::increment(ProfileEvents::DiskS3ListObjects);
 
-        outcome = client.get()->ListObjectsV2(request);
+        auto outcome = client.get()->listObjectsV2(request);
         throwIfError(outcome, "while listing objects in bucket '{}' with prefix '{}' on disk '{}'", uri.bucket, path, disk_name);
 
-        auto result = outcome.GetResult();
-        auto objects = result.GetContents();
+        const auto & objects = outcome->contents;
+        is_truncated = outcome->is_truncated;
 
         /// A page can carry no objects while objects still remain: the scan may stop early
         /// inside a partition and report `IsTruncated` together with a continuation token.
@@ -445,16 +404,16 @@ void S3ObjectStorage::listObjects(const std::string & path, RelativePathsWithMet
         /// would silently drop every object after it.
         for (const auto & object : objects)
             children.emplace_back(std::make_shared<RelativePathWithMetadata>(
-                String(object.GetKey()),
+                object.key,
                 ObjectMetadata{
-                    .size_bytes = static_cast<uint64_t>(object.GetSize()),
-                    .last_modified = Poco::Timestamp::fromEpochTime(object.GetLastModified().Seconds()),
-                    .etag = String(object.GetETag()),
+                    .size_bytes = object.size,
+                    .last_modified = toPocoTimestamp(object.last_modified),
+                    .etag = object.etag,
                     .tags = {},
                     .attributes = {},
                 }));
 
-        if (objects.empty() && outcome.GetResult().GetIsTruncated())
+        if (objects.empty() && is_truncated)
             LOG_INFO(
                 LogFrequencyLimiter(log, 30),
                 "Listing returned an empty page while reporting more to come. Bucket: {}, Prefix: {}, Disk: {}",
@@ -467,11 +426,11 @@ void S3ObjectStorage::listObjects(const std::string & path, RelativePathsWithMet
             ssize_t keys_left = static_cast<ssize_t>(max_keys) - static_cast<ssize_t>(children.size());
             if (keys_left <= 0)
                 break;
-            request.SetMaxKeys(static_cast<int>(keys_left));
+            request.max_keys = static_cast<int>(keys_left);
         }
 
-        request.SetContinuationToken(outcome.GetResult().GetNextContinuationToken());
-    } while (outcome.GetResult().GetIsTruncated());
+        request.continuation_token = outcome->next_continuation_token;
+    } while (is_truncated);
 }
 
 ObjectStorageListResult S3ObjectStorage::listObjectsSingleLevel(
@@ -485,36 +444,36 @@ ObjectStorageListResult S3ObjectStorage::listObjectsSingleLevel(
     auto settings_ptr = s3_settings.get();
 
     S3::ListObjectsV2Request request;
-    request.SetBucket(uri.bucket);
-    request.SetPrefix(path_prefix);
+    request.bucket = uri.bucket;
+    request.prefix = path_prefix;
     /// A recursive listing is the request without the `delimiter` parameter, the same one `iterate` sends,
     /// rather than a request with an empty `delimiter`: a bucket policy can depend on the parameter.
-    if (!delimiter.empty())
-        request.SetDelimiter(delimiter);
+    /// An empty `delimiter` of the request is not sent.
+    request.delimiter = delimiter;
     if (max_keys)
-        request.SetMaxKeys(static_cast<int>(max_keys));
+        request.max_keys = static_cast<int>(max_keys);
     else
-        request.SetMaxKeys(static_cast<int>(settings_ptr->request_settings[S3RequestSetting::list_object_keys_size]));
+        request.max_keys = static_cast<int>(settings_ptr->request_settings[S3RequestSetting::list_object_keys_size]);
     /// `StartAfter` and `ContinuationToken` are mutually exclusive: the token already encodes the
     /// resume position, so `StartAfter` is only meaningful on the first request of a listing.
     if (!continuation_token.empty())
-        request.SetContinuationToken(continuation_token);
-    else if (!start_after.empty())
-        request.SetStartAfter(start_after);
+        request.continuation_token = continuation_token;
+    else
+        request.start_after = start_after;
 
     ProfileEvents::increment(ProfileEvents::S3ListObjects);
     ProfileEvents::increment(ProfileEvents::DiskS3ListObjects);
 
-    auto outcome = client.get()->ListObjectsV2(request);
+    auto outcome = client.get()->listObjectsV2(request);
     /// The message of the serial listing (`S3IteratorAsync`): a failure to list a globbed path reads the
     /// same whichever way the path is listed.
-    if (!outcome.IsSuccess())
-        throw S3Exception(outcome.GetError().GetErrorType(),
+    if (!outcome)
+        throw S3Exception(outcome.error().type,
                           "Could not list objects in bucket {} with prefix {}, S3 exception: {}, message: {}",
                           quoteString(uri.bucket), quoteString(path_prefix),
-                          backQuote(outcome.GetError().GetExceptionName()), quoteString(outcome.GetError().GetMessage()));
+                          backQuote(outcome.error().code), quoteString(outcome.error().message));
 
-    const auto & result = outcome.GetResult();
+    const auto & result = *outcome;
 
     /// The same as in `S3IteratorAsync`: the listing describes the current version of each object, but the
     /// objects are read at the version selected by `?versionId=`, whose size, `ETag` and tags can differ
@@ -523,32 +482,32 @@ ObjectStorageListResult S3ObjectStorage::listObjectsSingleLevel(
     const bool reads_explicit_version = !uri.version_id.empty();
 
     ObjectStorageListResult res;
-    for (const auto & object : result.GetContents())
+    for (const auto & object : result.contents)
     {
         if (reads_explicit_version)
         {
-            res.objects.emplace_back(std::make_shared<RelativePathWithMetadata>(String(object.GetKey())));
+            res.objects.emplace_back(std::make_shared<RelativePathWithMetadata>(object.key));
             continue;
         }
 
         ObjectMetadata metadata{
-            .size_bytes = static_cast<uint64_t>(object.GetSize()),
-            .last_modified = Poco::Timestamp::fromEpochTime(object.GetLastModified().Seconds()),
-            .etag = String(object.GetETag()),
+            .size_bytes = object.size,
+            .last_modified = toPocoTimestamp(object.last_modified),
+            .etag = object.etag,
             .tags = {},
             .attributes = {},
         };
         if (with_tags)
-            metadata.tags = S3::getObjectTags(*client.get(), uri.bucket, object.GetKey());
-        res.objects.emplace_back(std::make_shared<RelativePathWithMetadata>(String(object.GetKey()), std::move(metadata)));
+            metadata.tags = S3::getObjectTags(*client.get(), uri.bucket, object.key);
+        res.objects.emplace_back(std::make_shared<RelativePathWithMetadata>(object.key, std::move(metadata)));
     }
 
-    for (const auto & common_prefix : result.GetCommonPrefixes())
-        res.common_prefixes.emplace_back(common_prefix.GetPrefix());
+    for (const auto & common_prefix : result.common_prefixes)
+        res.common_prefixes.emplace_back(common_prefix);
 
-    res.is_truncated = result.GetIsTruncated();
+    res.is_truncated = result.is_truncated;
     if (res.is_truncated)
-        res.next_continuation_token = String(result.GetNextContinuationToken());
+        res.next_continuation_token = result.next_continuation_token;
 
     return res;
 }
@@ -639,25 +598,24 @@ static void putObjectsTagOnS3(
         const String & object_key = object.remote_path;
 
         S3::GetObjectTaggingRequest get_request;
-        get_request.SetBucket(bucket);
-        get_request.SetKey(object_key);
+        get_request.bucket = bucket;
+        get_request.key = object_key;
 
-        auto get_outcome = s3_client->GetObjectTagging(get_request);
-        if (!get_outcome.IsSuccess())
+        auto get_outcome = s3_client->getObjectTagging(get_request);
+        if (!get_outcome)
         {
-            const auto & err = get_outcome.GetError();
-            throw S3Exception(err.GetErrorType(), "{} (Code: {}) while getting tagging of S3 object path {}",
-                              err.GetMessage(), static_cast<size_t>(err.GetErrorType()), object_key);
+            const auto & err = get_outcome.error();
+            throw S3Exception(err.type, "{} (Code: {}) while getting tagging of S3 object path {}",
+                              err.message, static_cast<size_t>(err.type), object_key);
         }
-        const auto & get_result = get_outcome.GetResult();
-        const Aws::Vector<Aws::S3::Model::Tag> & existing_tag_set = get_result.GetTagSet();
+        const std::vector<S3::Tag> & existing_tag_set = get_outcome->tag_set;
         const bool present = (
             std::find_if(
                 existing_tag_set.begin(),
                 existing_tag_set.end(),
-                [&] (const Aws::S3::Model::Tag& tag)
+                [&] (const S3::Tag & tag)
                 {
-                    return std::string_view(tag.GetKey()) == tag_key && std::string_view(tag.GetValue()) == tag_value;
+                    return tag.key == tag_key && tag.value == tag_value;
                 })
             != existing_tag_set.end());
         if (present)
@@ -668,19 +626,15 @@ static void putObjectsTagOnS3(
             LOG_TRACE(log, "S3 object path {} skipped as it already had the tag {}={}", object_key, tag_key, tag_value);
             continue;
         }
-        Aws::Vector<Aws::S3::Model::Tag> tag_set = existing_tag_set;
-        tag_set.push_back(Aws::S3::Model::Tag()
-            .WithKey(tag_key)
-            .WithValue(tag_value));
-
         S3::PutObjectTaggingRequest put_request;
-        put_request.SetBucket(bucket);
-        put_request.SetKey(object_key);
-        put_request.SetTagging(Aws::S3::Model::Tagging().WithTagSet(tag_set));
+        put_request.bucket = bucket;
+        put_request.key = object_key;
+        put_request.tag_set = existing_tag_set;
+        put_request.tag_set.push_back(S3::Tag{.key = tag_key, .value = tag_value});
 
-        auto put_outcome = s3_client->PutObjectTagging(put_request);
+        auto put_outcome = s3_client->putObjectTagging(put_request);
 
-        if (put_outcome.IsSuccess())
+        if (put_outcome)
         {
             LOG_TRACE(log, "Tags of S3 object {} updated", object_key);
 
@@ -689,9 +643,9 @@ static void putObjectsTagOnS3(
         }
         else
         {
-            const auto & err = put_outcome.GetError();
-            throw S3Exception(err.GetErrorType(), "{} (Code: {}) while putting tagging on S3 object {}",
-                              err.GetMessage(), static_cast<size_t>(err.GetErrorType()), object_key);
+            const auto & err = put_outcome.error();
+            throw S3Exception(err.type, "{} (Code: {}) while putting tagging on S3 object {}",
+                              err.message, static_cast<size_t>(err.type), object_key);
         }
     }
 
@@ -813,7 +767,7 @@ void S3ObjectStorage::copyObjectToAnotherObjectStorage( // NOLINT
         catch (S3Exception & exc)
         {
             /// If authentication/permissions error occurs then fallthrough to copy with buffer.
-            if (exc.getS3ErrorCode() != Aws::S3::S3Errors::ACCESS_DENIED)
+            if (exc.getS3ErrorCode() != S3::ErrorType::ACCESS_DENIED)
                 throw;
             else
             {
@@ -888,13 +842,13 @@ void S3ObjectStorage::shutdown()
     /// If S3 request is failed and the method below is executed S3 client immediately returns the last failed S3 request outcome.
     /// If S3 is healthy nothing wrong will be happened and S3 requests will be processed in a regular way without errors.
     /// This should significantly speed up shutdown process if S3 is unhealthy.
-    const_cast<S3::Client &>(*client.get()).DisableRequestProcessing();
+    client.get()->disableRequestProcessing();
 }
 
 void S3ObjectStorage::startup()
 {
-    /// Need to be enabled if it was disabled during shutdown() call.
-    const_cast<S3::Client &>(*client.get()).EnableRequestProcessing();
+    /// Need to be enabled if it was disabled during the `shutdown` call.
+    client.get()->enableRequestProcessing();
 }
 
 void S3ObjectStorage::applyNewSettings(

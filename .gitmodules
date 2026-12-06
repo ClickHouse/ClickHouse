@@ -191,45 +191,6 @@
 [submodule "contrib/ulid-c"]
 	path = contrib/ulid-c
 	url = https://github.com/ClickHouse/ulid-c.git
-[submodule "contrib/aws"]
-	path = contrib/aws
-	url = https://github.com/ClickHouse/aws-sdk-cpp
-[submodule "contrib/aws-c-event-stream"]
-	path = contrib/aws-c-event-stream
-	url = https://github.com/awslabs/aws-c-event-stream
-[submodule "contrib/aws-c-common"]
-	path = contrib/aws-c-common
-	url = https://github.com/awslabs/aws-c-common.git
-[submodule "contrib/aws-checksums"]
-	path = contrib/aws-checksums
-	url = https://github.com/awslabs/aws-checksums
-[submodule "contrib/aws-crt-cpp"]
-	path = contrib/aws-crt-cpp
-	url = https://github.com/ClickHouse/aws-crt-cpp
-[submodule "contrib/aws-c-io"]
-	path = contrib/aws-c-io
-	url = https://github.com/ClickHouse/aws-c-io
-[submodule "contrib/aws-c-mqtt"]
-	path = contrib/aws-c-mqtt
-	url = https://github.com/awslabs/aws-c-mqtt
-[submodule "contrib/aws-c-auth"]
-	path = contrib/aws-c-auth
-	url = https://github.com/awslabs/aws-c-auth
-[submodule "contrib/aws-c-cal"]
-	path = contrib/aws-c-cal
-	url = https://github.com/awslabs/aws-c-cal
-[submodule "contrib/aws-c-sdkutils"]
-	path = contrib/aws-c-sdkutils
-	url = https://github.com/awslabs/aws-c-sdkutils
-[submodule "contrib/aws-c-http"]
-	path = contrib/aws-c-http
-	url = https://github.com/awslabs/aws-c-http
-[submodule "contrib/aws-c-s3"]
-	path = contrib/aws-c-s3
-	url = https://github.com/awslabs/aws-c-s3
-[submodule "contrib/aws-c-compression"]
-	path = contrib/aws-c-compression
-	url = https://github.com/awslabs/aws-c-compression
 [submodule "contrib/crc32-vpmsum"]
 	path = contrib/crc32-vpmsum
 	url = https://github.com/antonblanchard/crc32-vpmsum.git

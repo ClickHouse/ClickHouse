@@ -121,6 +121,11 @@ struct Request
 {
     String bucket;
 
+    Request() = default;
+    Request(const Request &) = default;
+    Request(Request &&) = default;
+    Request & operator=(const Request &) = default;
+    Request & operator=(Request &&) = default;
     virtual ~Request() = default;
 
     /// A header that is sent, and signed, in addition to the ones that the request makes of its fields.
@@ -180,6 +185,10 @@ protected:
 struct ObjectHeaders
 {
     size_t content_length = 0;
+    /// Whether the response had the `Content-Length` header: without it the size of the object is not known.
+    bool has_content_length = false;
+    /// The number of the tags of the object, from `x-amz-tagging-count`.
+    size_t tag_count = 0;
     String etag;
     AWS::TimePoint last_modified;
     String version_id;

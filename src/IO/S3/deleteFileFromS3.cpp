@@ -37,8 +37,8 @@ void deleteFileFromS3(
     std::optional<ProfileEvents::Event> profile_event)
 {
     S3::DeleteObjectRequest request;
-    request.SetBucket(bucket);
-    request.SetKey(key);
+    request.bucket = bucket;
+    request.key = key;
 
     ProfileEvents::increment(ProfileEvents::S3DeleteObjects);
     if (profile_event && *profile_event != ProfileEvents::S3DeleteObjects)
@@ -46,7 +46,7 @@ void deleteFileFromS3(
 
     HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
     Stopwatch watch;
-    auto outcome = s3_client->DeleteObject(request);
+    auto outcome = s3_client->deleteObject(request);
     auto elapsed = watch.elapsedMicroseconds();
 
     auto log = getLogger("deleteFileFromS3");
@@ -57,29 +57,27 @@ void deleteFileFromS3(
         blob_storage_log->addEvent(BlobStorageLogElement::EventType::Delete,
                                    bucket, key,
                                    local_path_for_blob_storage_log, file_size_for_blob_storage_log, elapsed,
-                                   outcome.IsSuccess() ? 0 : static_cast<Int32>(outcome.GetError().GetErrorType()),
-                                   outcome.IsSuccess() ? "" : outcome.GetError().GetMessage());
+                                   outcome ? 0 : static_cast<Int32>(outcome.error().type),
+                                   outcome ? "" : outcome.error().message);
     }
     else
     {
         LOG_TEST(log, "No blob storage log, not writing blob {}", key);
     }
 
-    if (outcome.IsSuccess())
+    if (outcome)
     {
         LOG_DEBUG(log, "Object with path {} was removed from S3", key);
     }
-    else if (if_exists && S3::isNotFoundError(outcome.GetError().GetErrorType()))
+    else if (if_exists && S3::isNotFoundError(outcome.error().type))
     {
-        /// In this case even if absence of key may be ok for us, the log will be polluted with error messages from aws sdk.
-        /// Looks like there is no way to suppress them.
         LOG_TRACE(log, "Object with path {} was skipped because it didn't exist", key);
     }
     else
     {
-        const auto & err = outcome.GetError();
-        throw S3Exception(err.GetErrorType(), "{} (Code: {}) while removing object with path {} from S3",
-                          err.GetMessage(), static_cast<size_t>(err.GetErrorType()), key);
+        const auto & err = outcome.error();
+        throw S3Exception(err.type, "{} (Code: {}) while removing object with path {} from S3",
+                          err.message, static_cast<size_t>(err.type), key);
     }
 }
 
@@ -153,29 +151,24 @@ void deleteFilesFromS3(
 
         while (current_position < keys.size())
         {
-            Aws::Vector<Aws::S3::Model::ObjectIdentifier> current_chunk;
+            std::vector<S3::ObjectIdentifier> current_chunk;
             String comma_separated_keys;
             size_t first_position = current_position;
             for (; current_position < keys.size() && current_chunk.size() < batch_size; ++current_position)
             {
-                Aws::S3::Model::ObjectIdentifier obj;
-                obj.SetKey(keys[current_position]);
-                current_chunk.push_back(obj);
+                current_chunk.push_back(S3::ObjectIdentifier{.key = keys[current_position], .version_id = {}});
 
                 if (!comma_separated_keys.empty())
                     comma_separated_keys += ", ";
                 comma_separated_keys += keys[current_position];
             }
 
-            Aws::S3::Model::Delete delkeys;
-            delkeys.SetObjects(current_chunk);
-            delkeys.SetQuiet(true);
-
             auto send_delete_objects = [&]
             {
                 S3::DeleteObjectsRequest request;
-                request.SetBucket(bucket);
-                request.SetDelete(delkeys);
+                request.bucket = bucket;
+                request.objects = current_chunk;
+                request.quiet = true;
                 if (checksum_algorithm)
                     request.setUploadChecksumAlgorithm(*checksum_algorithm);
 
@@ -183,7 +176,7 @@ void deleteFilesFromS3(
                 if (profile_event && *profile_event != ProfileEvents::S3DeleteObjects)
                     ProfileEvents::increment(*profile_event);
 
-                return s3_client->DeleteObjects(request);
+                return s3_client->deleteObjects(request);
             };
 
             HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
@@ -193,20 +186,20 @@ void deleteFilesFromS3(
             /// With the automatic default (`MD5`), a server that rejects the digest gets one retry of the same batch
             /// with `SHA256`. The outcome is remembered so later batches start with `SHA256`. An explicit algorithm
             /// is never replaced.
-            if (!outcome.IsSuccess() && use_checksum_header && !explicit_checksum_algorithm
+            if (!outcome && use_checksum_header && !explicit_checksum_algorithm
                 && checksum_algorithm == S3::RequestChecksum::Algorithm::MD5 && !s3_client->isS3ExpressBucket())
             {
-                const auto error_name = outcome.GetError().GetExceptionName();
+                const String error_name = outcome.error().code;
                 if (error_name == "MissingContentMD5" || error_name == "InvalidDigest" || error_name == "InvalidRequest"
                     || error_name == "InvalidArgument")
                 {
-                    const auto error_message = outcome.GetError().GetMessage();
+                    const String error_message = outcome.error().message;
                     checksum_algorithm = S3::RequestChecksum::Algorithm::SHA256;
                     outcome = send_delete_objects();
 
                     /// Remember the switch only once the server has accepted `SHA256`. Otherwise the digest may not be the
                     /// cause, and the original error is logged here because the retry's error is the one handled below.
-                    if (outcome.IsSuccess())
+                    if (outcome)
                     {
                         if (s3_capabilities.setDeleteMD5Rejected())
                             LOG_WARNING(log, "DeleteObjects with Content-MD5 was rejected: {} ({}). Using a SHA256 checksum for "
@@ -217,7 +210,7 @@ void deleteFilesFromS3(
                     {
                         LOG_INFO(log, "DeleteObjects failed with Content-MD5: {} ({}), and the retry with a SHA256 checksum "
                                  "failed too: {}. The server may not support DeleteObjects, or may reject both digests",
-                                 error_message, error_name, outcome.GetError().GetMessage());
+                                 error_message, error_name, outcome.error().message);
                     }
                 }
             }
@@ -237,8 +230,8 @@ void deleteFilesFromS3(
                                                bucket, keys[i],
                                                local_path_for_blob_storage_log, file_size_for_blob_storage_log,
                                                elapsed / (current_position - first_position),
-                                               outcome.IsSuccess() ? 0 : static_cast<Int32>(outcome.GetError().GetErrorType()),
-                                               outcome.IsSuccess() ? "" : outcome.GetError().GetMessage(),
+                                               outcome ? 0 : static_cast<Int32>(outcome.error().type),
+                                               outcome ? "" : outcome.error().message,
                                                time_now);
                 }
             }
@@ -247,14 +240,14 @@ void deleteFilesFromS3(
                 LOG_TEST(log, "No blob storage log, not writing blobs [{}]", comma_separated_keys);
             }
 
-            if (outcome.IsSuccess())
+            if (outcome)
             {
                 /// DeleteObjects succeeded, that means some objects were removed (but maybe not all the objects).
                 /// Multiple threads can call deleteFilesFromS3() with a reference to the same `s3_capabilities`,
                 /// and the following line doesn't cause a race because `s3_capabilities` is protected with mutex.
                 s3_capabilities.setIsBatchDeleteSupported(true);
 
-                const auto & errors = outcome.GetResult().GetErrors();
+                const auto & errors = outcome->errors;
                 if (errors.empty())
                 {
                     /// All the objects were removed.
@@ -265,7 +258,7 @@ void deleteFilesFromS3(
                         successful_keys->reserve(current_chunk.size());
                         for (const auto & chunk : current_chunk)
                         {
-                            successful_keys->emplace_back(chunk.GetKey());
+                            successful_keys->emplace_back(chunk.key);
                         }
                     }
                 }
@@ -283,29 +276,29 @@ void deleteFilesFromS3(
 
                     for (const auto & chunk : current_chunk)
                     {
-                        removed_keys.insert(chunk.GetKey());
-                        non_existing_keys.insert(chunk.GetKey());
+                        removed_keys.insert(chunk.key);
+                        non_existing_keys.insert(chunk.key);
                     }
 
                     for (const auto & err : errors)
                     {
-                        removed_keys.erase(err.GetKey());
+                        removed_keys.erase(err.key);
 
-                        auto error_type = static_cast<Aws::S3::S3Errors>(Aws::S3::S3ErrorMapper::GetErrorForName(err.GetCode().c_str()).GetErrorType());
+                        auto error_type = AWS::makeErrorFromName(err.code, err.message).type;
                         if (if_exists && S3::isNotFoundError(error_type))
                         {
                             if (not_found_keys.empty())
                                 not_found_keys += ", ";
-                            not_found_keys += err.GetKey();
+                            not_found_keys += err.key;
                         }
                         else
                         {
-                            non_existing_keys.erase(err.GetKey());
+                            non_existing_keys.erase(err.key);
 
                             if (!other_error)
                                 other_error = std::make_exception_ptr(
                                     S3Exception{error_type, "{} (Code: {}) while removing object with path {} from S3",
-                                                err.GetMessage(), err.GetCode(), err.GetKey()});
+                                                err.message, err.code, err.key});
                         }
                     }
 
@@ -329,8 +322,6 @@ void deleteFilesFromS3(
 
                     if (!not_found_keys.empty())
                     {
-                        /// In this case even if absence of key may be ok for us, the log will be polluted with error messages from aws sdk.
-                        /// Looks like there is no way to suppress them.
                         LOG_TRACE(log, "Object with paths [{}] were skipped because they didn't exist", not_found_keys);
                     }
 
@@ -342,7 +333,7 @@ void deleteFilesFromS3(
             {
                 /// DeleteObjects didn't succeed, that means either a) this operation isn't supported at all;
                 /// or b) all the objects didn't exist; or c) some failure occurred.
-                const auto & err = outcome.GetError();
+                const auto & err = outcome.error();
 
                 /// `MissingContentMD5` and `InvalidDigest` mean the digest header is missing or malformed, which is the same on
                 /// every request, so retrying is pointless. A digest error means `DeleteObjects` is unsupported only if every
@@ -353,11 +344,11 @@ void deleteFilesFromS3(
                 /// check in `setIsBatchDeleteSupported`. Another thread may have marked it unsupported first, which still allows the
                 /// fallback.
                 /// `setBatchDeleteUnsupportedUnlessSupported` does the check and the update as one atomic step.
-                const bool digest_rejected = err.GetExceptionName() == "MissingContentMD5" || err.GetExceptionName() == "InvalidDigest";
+                const bool digest_rejected = err.code == "MissingContentMD5" || err.code == "InvalidDigest";
                 const bool automatic_digests_exhausted = !explicit_checksum_algorithm && !s3_client->isS3ExpressBucket()
                     && (!use_checksum_header || checksum_algorithm == S3::RequestChecksum::Algorithm::SHA256);
-                const bool generic_unsupported = (err.GetExceptionName() == "InvalidRequest")
-                    || (err.GetExceptionName() == "InvalidArgument") || (err.GetExceptionName() == "NotImplemented");
+                const bool generic_unsupported = (err.code == "InvalidRequest")
+                    || (err.code == "InvalidArgument") || (err.code == "NotImplemented");
 
                 bool fall_back = false;
                 if (generic_unsupported)
@@ -375,19 +366,19 @@ void deleteFilesFromS3(
                 if (fall_back)
                 {
                     LOG_TRACE(log, "DeleteObjects is not supported: {} (Code: {}). Retrying with plain DeleteObject.",
-                              err.GetMessage(), static_cast<size_t>(err.GetErrorType()));
+                              err.message, static_cast<size_t>(err.type));
                     need_retry_with_plain_delete_object = true;
                     break;
                 }
 
-                if (if_exists && S3::isNotFoundError(err.GetErrorType()))
+                if (if_exists && S3::isNotFoundError(err.type))
                 {
                     LOG_TRACE(log, "Object with paths [{}] were skipped because they didn't exist", comma_separated_keys);
                 }
                 else
                 {
-                    throw S3Exception(err.GetErrorType(), "{} (Code: {}) while removing objects with paths [{}] from S3",
-                                      err.GetMessage(), static_cast<size_t>(err.GetErrorType()), comma_separated_keys);
+                    throw S3Exception(err.type, "{} (Code: {}) while removing objects with paths [{}] from S3",
+                                      err.message, static_cast<size_t>(err.type), comma_separated_keys);
                 }
             }
         }

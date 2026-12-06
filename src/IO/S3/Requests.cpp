@@ -307,6 +307,10 @@ namespace
 
 constexpr std::string_view XML_NAMESPACE = "http://s3.amazonaws.com/doc/2006-03-01/";
 
+/// The content type of the data of an object when the request does not tell it. It is what the AWS SDK sent,
+/// so the objects keep the content type that they have always been written with.
+constexpr std::string_view DEFAULT_CONTENT_TYPE_OF_DATA = "binary/octet-stream";
+
 void addQuery(AWS::HTTPRequest & http_request, const char * name, const String & value)
 {
     if (!value.empty())
@@ -467,6 +471,8 @@ size_t getSDKAttemptNumber(const AWS::HTTPRequest & request)
 void ObjectHeaders::parse(const AWS::HTTPHeaders & headers)
 {
     content_length = parseSize(getOrEmpty(headers, "content-length"));
+    has_content_length = headers.contains("content-length");
+    tag_count = parseSize(getOrEmpty(headers, "x-amz-tagging-count"));
     etag = getOrEmpty(headers, "etag");
     last_modified = parseTime(getOrEmpty(headers, "last-modified"));
     version_id = getOrEmpty(headers, "x-amz-version-id");
@@ -625,7 +631,7 @@ void PutObjectRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
     http_request.method = AWS::HTTPMethod::Put;
     http_request.body = body;
     http_request.body_size = content_length;
-    addHeader(http_request, "content-type", content_type);
+    http_request.headers["content-type"] = content_type.empty() ? DEFAULT_CONTENT_TYPE_OF_DATA : content_type;
     addMetadata(http_request, metadata);
     addHeader(http_request, "x-amz-storage-class", storage_class);
     addHeader(http_request, "if-match", if_match);
@@ -680,7 +686,7 @@ void UploadPartRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
     http_request.query["uploadId"] = upload_id;
     http_request.body = body;
     http_request.body_size = content_length;
-    addHeader(http_request, "content-type", content_type);
+    http_request.headers["content-type"] = content_type.empty() ? DEFAULT_CONTENT_TYPE_OF_DATA : content_type;
     addFlexibleChecksumHeaders(http_request, *this, checksum_crc32, checksum_sha256);
 }
 
@@ -696,7 +702,8 @@ void UploadPartCopyRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
     http_request.method = AWS::HTTPMethod::Put;
     http_request.query["partNumber"] = std::to_string(part_number);
     http_request.query["uploadId"] = upload_id;
-    addHeader(http_request, "x-amz-copy-source", copy_source);
+    /// The source is the path of a URL, so it is percent-encoded, with its slashes kept.
+    addHeader(http_request, "x-amz-copy-source", AWS::encodePath(copy_source));
     addHeader(http_request, "x-amz-copy-source-range", copy_source_range);
 }
 
@@ -762,7 +769,8 @@ void AbortMultipartUploadRequest::toHTTPRequest(AWS::HTTPRequest & http_request)
 void CopyObjectRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
 {
     http_request.method = AWS::HTTPMethod::Put;
-    addHeader(http_request, "x-amz-copy-source", copy_source);
+    /// The source is the path of a URL, so it is percent-encoded, with its slashes kept.
+    addHeader(http_request, "x-amz-copy-source", AWS::encodePath(copy_source));
     addHeader(http_request, "x-amz-metadata-directive", metadata_directive);
     addHeader(http_request, "content-type", content_type);
     addMetadata(http_request, metadata);

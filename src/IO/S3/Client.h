@@ -254,6 +254,20 @@ protected:
            const ClientSettings & client_settings_,
            const std::shared_ptr<ClientCache> & shared_cache = nullptr);
 
+    /// One request to the service and its parsed result, without what the public functions do around it:
+    /// the choice of the endpoint and of the region, the retries of the network errors, the checks of
+    /// the idempotency id. Virtual, so that a test can stand in for the service.
+    virtual Outcome<HeadObjectResult> headObjectImpl(const HeadObjectRequest & request) const;
+    virtual Outcome<GetObjectResult> getObjectImpl(const GetObjectRequest & request) const;
+    virtual Outcome<ListObjectsV2Result> listObjectsV2Impl(const ListObjectsV2Request & request) const;
+    virtual Outcome<PutObjectResult> putObjectImpl(const PutObjectRequest & request) const;
+    virtual Outcome<CreateMultipartUploadResult> createMultipartUploadImpl(const CreateMultipartUploadRequest & request) const;
+    virtual Outcome<UploadPartResult> uploadPartImpl(const UploadPartRequest & request) const;
+    virtual Outcome<UploadPartCopyResult> uploadPartCopyImpl(const UploadPartCopyRequest & request) const;
+    virtual Outcome<CompleteMultipartUploadResult> completeMultipartUploadImpl(const CompleteMultipartUploadRequest & request) const;
+    virtual Outcome<AbortMultipartUploadResult> abortMultipartUploadImpl(const AbortMultipartUploadRequest & request) const;
+    virtual Outcome<CopyObjectResult> copyObjectImpl(const CopyObjectRequest & request) const;
+
 private:
     Client(
         const Client & other, const PocoHTTPClientConfiguration & client_configuration);
@@ -261,10 +275,31 @@ private:
     using ComposeObjectOutcome = Outcome<ComposeObjectResult>;
     ComposeObjectOutcome composeObject(ComposeObjectRequest & request) const;
 
-    Outcome<HeadBucketResult> headBucket(HeadBucketRequest & request) const;
+    /// Where a request goes and how it is signed.
+    struct RequestTarget;
+
+    /// Applies the rules of S3 for the endpoint: the host and the path for the bucket (as a part of the name
+    /// of the host or as the first segment of the path), and the region and the service of the signature.
+    /// `uri_override` is the endpoint that was learned for the bucket, instead of the one of the client.
+    Outcome<RequestTarget> resolveRequestTarget(
+        const String & bucket, const String & region_override, const S3::URI * uri_override, bool is_create_session) const;
+
+    /// Completes the HTTP request that a request of S3 made of itself: the host and the path, with the bucket
+    /// and the key (nullptr if the request has no key) percent-encoded once, the additional headers,
+    /// the digest of the body, and the length of the body. Everything but the signature.
+    void prepareHTTPRequest(
+        AWS::HTTPRequest & http_request,
+        const Request & request,
+        const RequestTarget & target,
+        const String * key,
+        bool body_checksum_required,
+        bool translate_to_gcs) const;
 
     /// Signs the request, sends it, and retries it as the retry strategy tells: one request of S3 from its first
     /// attempt to the last one. Returns the response if its status tells a success; the body is not read yet.
+    Outcome<AWS::HTTPResponse> sendHTTPRequest(AWS::HTTPRequest & http_request, const RequestTarget & target, const Request & request) const;
+
+    /// Makes the HTTP request of a request of S3 and sends it with `sendHTTPRequest`.
     template <typename RequestType>
     Outcome<AWS::HTTPResponse> sendRequest(const RequestType & request) const;
 
@@ -301,8 +336,7 @@ private:
     std::optional<S3::URI> getURIForBucket(std::string_view bucket) const;
 
     /// The URI learned for the bucket of `request`, or else the regional endpoint for its region.
-    template <typename RequestType>
-    std::optional<S3::URI> getURIForRequest(const RequestType & request) const;
+    std::optional<S3::URI> getURIForRequest(const Request & request) const;
 
     bool checkIfWrongRegionDefined(std::string_view bucket, const Error & error, String & region) const;
     void insertRegionOverride(std::string_view bucket, std::string_view region) const;
@@ -318,7 +352,8 @@ private:
 
     /// The credentials of a session with a directory bucket of S3 Express One Zone. They are obtained with
     /// `CreateSession`, are kept until they are about to expire, and sign the requests to the bucket.
-    AWS::Credentials getS3ExpressSessionCredentials(const String & bucket, const String & region, const S3::URI * uri) const;
+    /// `request` is the request that needs them: the session is created at the same endpoint and region.
+    Outcome<AWS::Credentials> getS3ExpressSessionCredentials(const Request & request) const;
 
     void logConfiguration() const;
 
@@ -348,6 +383,10 @@ private:
 
     /// S3 requests must wait until this time because some s3 request fails with a retryable error.
     mutable std::atomic<UInt64> next_time_to_retry_after_retryable_error = 0;
+
+    /// The difference between the clock of the service and the local one, as the last response has shown it.
+    /// The requests are signed for the time of the service: a signature for another time is rejected.
+    mutable std::atomic<Int64> clock_skew_ms = 0;
 
     const ServerSideEncryptionKMSConfig sse_kms_config;
 
@@ -408,8 +447,6 @@ public:
 
 private:
     ClientFactory();
-
-    std::atomic<bool> s3_requests_logging_enabled;
 };
 
 }

@@ -1086,7 +1086,7 @@ TEST(AIClientFactory, BedrockProvider)
     ScopedEnvironment endpoint_env("AWS_ENDPOINT_URL", std::nullopt);
     ScopedEnvironment bedrock_endpoint_env("AWS_ENDPOINT_URL_BEDROCK", std::nullopt);
     /// As little of the machine that runs the test as possible: neither the instance metadata
-    /// service nor, unless another test has made the AWS SDK read them already, the configuration
+    /// service nor, unless another test has made the process read them already, the configuration
     /// files of AWS in the home directory. The clients are only created, and nothing is sent.
     ScopedEnvironment no_metadata_env("AWS_EC2_METADATA_DISABLED", "true");
     ScopedEnvironment config_file_env("AWS_CONFIG_FILE", "/nonexistent/aws/config");
@@ -1108,7 +1108,7 @@ TEST(AIClientFactory, BedrockProvider)
 
     if (!AIClientFactory::hasBedrock())
     {
-        /// A build without the AWS SDK says so, instead of calling the provider unknown.
+        /// A build without the support of AWS says so, instead of calling the provider unknown.
         config.aws_region = "us-east-1";
         try
         {
@@ -1117,17 +1117,17 @@ TEST(AIClientFactory, BedrockProvider)
         }
         catch (const Exception & e)
         {
-            EXPECT_NE(e.message().find("AWS SDK"), std::string::npos);
+            EXPECT_NE(e.message().find("without the support of AWS"), std::string::npos);
         }
         return;
     }
 
-    /// The HTTP client that ClickHouse gives to the AWS SDK takes the filter of remote hosts from
+    /// The HTTP client of the requests to Amazon Bedrock takes the filter of remote hosts from
     /// the global context.
     getContext();
 
     /// What happens without a Region is not checked here: the Region may also be of the shared
-    /// configuration file of AWS, which the AWS SDK reads once in a process, so another test may
+    /// configuration file of AWS, which is read once in a process, so another test may
     /// have made it read the one of the machine. `06038_client_ai_bedrock_provider` checks it.
     {
         config.aws_region = "eu-central-1";
@@ -1159,7 +1159,7 @@ TEST(AIClientFactory, BedrockProvider)
         EXPECT_EQ("https://vpce-1.bedrock-runtime.eu-central-1.vpce.amazonaws.com", result.base_url);
     }
 
-    /// The endpoint that the environment has for the AWS SDK is where the requests go, so it is
+    /// The endpoint that the environment has for the SDKs of AWS is where the requests go, so it is
     /// reported. The one of the configuration takes precedence.
     {
         ScopedEnvironment endpoint("AWS_ENDPOINT_URL", "http://127.0.0.1:1");

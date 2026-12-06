@@ -43,7 +43,7 @@ upstream CMake files — that is expected, do not restore them and do not re-run
 need it either.
 
 Submodule URLs point to either upstream directly (unpatched) or a fork at `github.com/ClickHouse/<repo>` (when
-patches are needed; the repo name may differ from the contrib name, e.g. `contrib/aws` → `ClickHouse/aws-sdk-cpp`).
+patches are needed; the repo name may differ from the contrib name, e.g. `contrib/google-protobuf` → `ClickHouse/protobuf`).
 Fork branches are named `ClickHouse/<version>` — usually the bare upstream tag (`ClickHouse/v1.52.1`,
 `ClickHouse/2.17.1`), sometimes with the upstream's own prefix (`ClickHouse/openssl-3.5.8`,
 `ClickHouse/release-2.14.1`) — never `ClickHouse/master` or `ClickHouse/main`. A pin can also sit on a fork branch
@@ -80,7 +80,7 @@ Three shapes exist:
 ```bash
 INTEGRATION=$(ls contrib/${LIB}-cmake/CMakeLists.txt 2>/dev/null)
 # Shared wrapper: no directory of its own, built by another contrib's CMake file
-# (aws-c-auth → contrib/aws-cmake/, the aws-c-* family; individual boost libs → contrib/boost-cmake/).
+# (individual boost libs → contrib/boost-cmake/).
 [ -n "$INTEGRATION" ] || INTEGRATION=$(grep -rl "contrib/${LIB}\b" contrib/*-cmake/CMakeLists.txt)
 echo "$INTEGRATION"; [ -n "$INTEGRATION" ] || echo "no integration file found — stop and report"
 grep -n "\b${LIB}\b" contrib/CMakeLists.txt   # where it is added
@@ -89,8 +89,7 @@ grep -n "\b${LIB}\b" contrib/CMakeLists.txt   # where it is added
 - plain CMake: `contrib/<lib>-cmake/CMakeLists.txt`;
 - Rust: `contrib/<lib>-cmake/CMakeLists.txt` of a workspace member (`wasmtime`, `pcodec`, `chdig`, `delta-kernel-rs`) -
   see [rust.md](rust.md);
-- shared wrapper: the fallback above; the wrapper's file list and aliases (`ch_contrib::aws_s3` for every
-  `aws-c-*` library) are what steps 8, 9 and 11 must use.
+- shared wrapper: the fallback above; the wrapper's file list and aliases are what steps 8, 9 and 11 must use.
 
 Do not assume the exported target is `ch_contrib::${LIB}`. Take the actual alias names from `$INTEGRATION`
 and grep for those — Rust-backed libraries export `ch_rust::*` (`ch_rust::wasmtime`, `ch_rust::chdig`,
@@ -134,7 +133,7 @@ git -C "contrib/$LIB" branch -r --contains HEAD | head -3                       
 git -C "contrib/$LIB" tag --contains HEAD | head -3
 
 UPSTREAM_URL=$(git config --file .gitmodules --get "submodule.contrib/$LIB.url")
-FORK_URL="https://github.com/ClickHouse/$(basename "$UPSTREAM_URL" .git)"        # guess; may differ (aws → aws-sdk-cpp)
+FORK_URL="https://github.com/ClickHouse/$(basename "$UPSTREAM_URL" .git)"        # guess; may differ (google-protobuf → protobuf)
 git -C "contrib/$LIB" fetch "$FORK_URL" '+refs/heads/ClickHouse/*:refs/remotes/ch-fork/ClickHouse/*' 2>/dev/null
 git -C "contrib/$LIB" branch -r --contains HEAD 'ch-fork/*'                       # non-empty: pin lives on a fork branch
 ```
@@ -222,7 +221,7 @@ version floors that force co-bumps).
 ### 8. Update build integration files
 
 Update the file(s) in `$INTEGRATION` from step 1 (`contrib/<lib>-cmake/CMakeLists.txt`, a shared wrapper such as
-`contrib/aws-cmake/CMakeLists.txt`, or the Rust files — see [rust.md](rust.md)) to reflect the new version:
+`contrib/boost-cmake/CMakeLists.txt`, or the Rust files — see [rust.md](rust.md)) to reflect the new version:
 
 1. Compare source file lists against the actual files in the updated submodule; add new files after the first
    existing sibling from the same directory, remove deleted ones.
@@ -341,8 +340,6 @@ Some libraries require co-bumping dependencies. `contrib/CMakeLists.txt` documen
 - `usearch` requires: `FP16`, `SimSIMD`
 - `substrait` requires: `google-protobuf`
 - `google-protobuf` and `grpc` are coupled (gRPC bundles its own `upb`; both copies must not end up in one binary)
-- AWS SDK: `aws`, `aws-c-auth`, `aws-c-cal`, `aws-c-common`, `aws-c-compression`, `aws-c-event-stream`,
-  `aws-c-http`, `aws-c-io`, `aws-c-mqtt`, `aws-c-s3`, `aws-c-sdkutils`, `aws-checksums`, `aws-crt-cpp`
 
 If the target library appears in a chain, check whether its dependencies also need updating.
 

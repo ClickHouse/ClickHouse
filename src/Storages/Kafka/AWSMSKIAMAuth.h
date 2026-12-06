@@ -6,11 +6,11 @@
 
 #include <base/types.h>
 #include <Common/Logger.h>
+#include <IO/AWS/Credentials.h>
 #include <cppkafka/configuration.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <chrono>
-
-namespace DB::S3 { class S3CredentialsProviderChain; }
+#include <optional>
 
 namespace DB::AWSMSKIAMAuth
 {
@@ -18,7 +18,7 @@ namespace DB::AWSMSKIAMAuth
 struct OAuthBearerTokenRefreshContext
 {
     LoggerPtr log;
-    std::shared_ptr<S3::S3CredentialsProviderChain> provider;
+    AWS::CredentialsProviderPtr provider;
     String region;
 };
 
@@ -29,11 +29,10 @@ inline constexpr std::chrono::seconds TOKEN_LIFETIME{300};
 /// How much validity credentials expiring at `expiration` have left. Non-positive when they
 /// have already expired, which the caller must reject instead of signing a token with them.
 /// Truncates towards zero, so it never reports more time than the credentials really have.
-/// Credentials with no expiry (`Aws::Auth::AWSCredentials` defaults `expiration` to
-/// `std::chrono::system_clock::time_point::max()`) report a large positive value rather than
-/// overflowing.
+/// Credentials with no expiry (`AWS::Credentials` leaves `expiration` unset for them)
+/// report the largest value rather than overflowing.
 std::chrono::seconds credentialsRemainingValidity(
-    std::chrono::system_clock::time_point expiration,
+    std::optional<std::chrono::system_clock::time_point> expiration,
     std::chrono::system_clock::time_point now);
 
 /// Lifetime to advertise to librdkafka for a token signed with credentials that have

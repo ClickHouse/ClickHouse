@@ -116,6 +116,12 @@ const std::unordered_map<std::string_view, KnownError> & getKnownErrors()
         {"ObjectAlreadyInActiveTierError", {ErrorType::OBJECT_ALREADY_IN_ACTIVE_TIER, false}},
         {"ObjectNotInActiveTierError", {ErrorType::OBJECT_NOT_IN_ACTIVE_TIER, false}},
         {"TooManyParts", {ErrorType::TOO_MANY_PARTS, false}},
+        {"AnnotationLimitExceeded", {ErrorType::ANNOTATION_LIMIT_EXCEEDED, false}},
+        {"AnnotationNameTooLong", {ErrorType::ANNOTATION_NAME_TOO_LONG, false}},
+        {"InvalidAnnotationName", {ErrorType::INVALID_ANNOTATION_NAME, false}},
+        {"InvalidPrefix", {ErrorType::INVALID_PREFIX, false}},
+        {"NoSuchAnnotation", {ErrorType::NO_SUCH_ANNOTATION, false}},
+        {"UnsupportedMediaType", {ErrorType::UNSUPPORTED_MEDIA_TYPE, false}},
 
         /// The names that MinIO uses.
         {"XMinioServerNotInitialized", {ErrorType::SERVICE_UNAVAILABLE, true}},
@@ -141,7 +147,13 @@ void retryUnknownTooManyRequests(Error & error)
 
 std::string_view toString(ErrorType type)
 {
-    return magic_enum::enum_name(type);
+    switch (type)
+    {
+#define M(NAME, VALUE) case ErrorType::NAME: return #NAME;
+        APPLY_FOR_AWS_ERROR_TYPES(M)
+#undef M
+    }
+    return "UNKNOWN";
 }
 
 const String & Error::getDetail(std::string_view name) const
@@ -274,10 +286,9 @@ Error makeErrorFromXML(int status, const String & body)
 
             if (const auto * code_node = XML::getChild(error_node, "Code"))
             {
-                String code = XML::getText(code_node);
-                String message = XML::getChildText(error_node, "Message");
-                trim(code);
-                trim(message);
+                /// All whitespace is trimmed, not only the spaces: an indented document has line feeds inside of the elements.
+                String code{trimWhitespace(XML::getText(code_node))};
+                String message{trimWhitespace(XML::getChildText(error_node, "Message"))};
                 error = makeErrorFromName(code, message);
                 parsed = true;
 

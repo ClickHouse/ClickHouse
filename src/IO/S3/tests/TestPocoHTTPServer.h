@@ -120,7 +120,7 @@ public:
         last_request_info.emplace();
         last_request_info->headers = request;
 
-        /// The parameters arrive form-encoded in the POST body, as the AWS SDK sends them.
+        /// The parameters arrive form-encoded in the POST body, as the Query protocol of AWS has them.
         Poco::Net::HTMLForm form(request, request.stream());
         last_request_info->query_params.assign(form.begin(), form.end());
 

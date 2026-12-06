@@ -6,23 +6,6 @@
 
 #include <gmock/gmock.h>
 
-#include <aws/core/Aws.h>
-#include <aws/core/auth/AWSCredentials.h>
-#include <aws/core/auth/AWSCredentialsProvider.h>
-#include <aws/core/config/AWSProfileConfigLoader.h>
-
-#include <aws/s3/model/CreateMultipartUploadRequest.h>
-#include <aws/s3/model/CompleteMultipartUploadRequest.h>
-#include <aws/s3/model/AbortMultipartUploadRequest.h>
-#include <aws/s3/model/PutObjectRequest.h>
-#include <aws/s3/model/UploadPartRequest.h>
-#include <aws/s3/model/HeadObjectRequest.h>
-#include <aws/s3/model/GetObjectRequest.h>
-#include <aws/s3/model/CopyObjectRequest.h>
-#include <aws/s3/model/UploadPartCopyRequest.h>
-#include <aws/s3/S3Client.h>
-#include <aws/s3/S3Errors.h>
-
 #include <array>
 
 #include <IO/WriteBufferFromS3.h>
@@ -97,13 +80,13 @@ private:
 class BucketMemStore
 {
 public:
-    using Key = Aws::String;
+    using Key = std::string;
     using Data = std::string;
     using ETag = std::string;
-    using MPU_ID = Aws::String;
+    using MPU_ID = std::string;
     using MPUPartsInProgress = std::map<ETag, Data>;
     using MPUParts = std::vector<Data>;
-    using Metadata = std::map<Aws::String, Aws::String>;
+    using Metadata = std::map<std::string, std::string>;
 
 
     std::map<Key, Data> objects;
@@ -224,26 +207,46 @@ struct EventCounts
 
 struct Client;
 
-/// Read a request body the way the AWS SDK does: block reads of `content_length` bytes via
-/// istream::read (which routes to streambuf::xsgetn). `data << body->rdbuf()` instead reads
-/// char-by-char through sbumpc/uflow, which needs a streambuf get area -- StdStreamBufFromReadBuffer
-/// (used by the copyS3File body path) implements only xsgetn/underflow and leaves the get area empty,
-/// so the rdbuf() form segfaults on it. Reading by content length works for every body stream.
-inline std::string readRequestBody(const std::shared_ptr<Aws::IOStream> & body, size_t content_length)
+/// Reads the body of a request from its beginning, the way the client does every time it sends the request.
+inline std::string readRequestBody(const std::shared_ptr<DB::SeekableReadBuffer> & body, size_t content_length)
 {
     std::string data;
+    if (!body)
+        return data;
+    body->seek(0, SEEK_SET);
     data.resize(content_length);
-    body->read(data.data(), static_cast<std::streamsize>(content_length));
-    data.resize(static_cast<size_t>(body->gcount()));
+    data.resize(body->read(data.data(), content_length));
     return data;
 }
 
-/// A CopyObject / UploadPartCopy `CopySource` has the form "bucket/key".
-inline std::pair<Aws::String, Aws::String> splitCopySource(const Aws::String & copy_source)
+/// The `copy_source` of CopyObject / UploadPartCopy has the form "bucket/key".
+inline std::pair<std::string, std::string> splitCopySource(const std::string & copy_source)
 {
     auto slash = copy_source.find('/');
     chassert(slash != std::string::npos);
     return {copy_source.substr(0, slash), copy_source.substr(slash + 1)};
+}
+
+/// The flexible checksum that a request is sent with; `NOT_SET` if it is sent with `Content-MD5` or with no digest.
+enum class ChecksumAlgorithm : uint8_t
+{
+    NOT_SET,
+    CRC32,
+    SHA256,
+};
+
+inline ChecksumAlgorithm getChecksumAlgorithm(const DB::S3::Request & request)
+{
+    if (!request.hasFlexibleChecksum())
+        return ChecksumAlgorithm::NOT_SET;
+    return request.getUploadChecksumAlgorithm() == DB::S3::RequestChecksum::Algorithm::CRC32
+        ? ChecksumAlgorithm::CRC32
+        : ChecksumAlgorithm::SHA256;
+}
+
+inline DB::S3::Error makeError(DB::S3::ErrorType type, std::string code, std::string message)
+{
+    return DB::S3::Error(type, std::move(code), std::move(message), /* retryable_ = */ false);
 }
 
 struct InjectionModel
@@ -251,7 +254,7 @@ struct InjectionModel
     virtual ~InjectionModel() = default;
 
 #define DeclareInjectCall(ObjectTypePart) \
-    virtual std::optional<Aws::S3::Model::ObjectTypePart##Outcome> call(const Aws::S3::Model::ObjectTypePart##Request & /*request*/) \
+    virtual std::optional<DB::S3::Outcome<DB::S3::ObjectTypePart##Result>> call(const DB::S3::ObjectTypePart##Request & /*request*/) \
     { \
         return std::nullopt; \
     }
@@ -265,6 +268,8 @@ struct InjectionModel
 #undef DeclareInjectCall
 };
 
+/// Stands in for the service: overrides the functions of `DB::S3::Client` that send one request, so that
+/// everything the client does around a request (the retries, the checks of the idempotency id) is the real code.
 struct Client : DB::S3::Client
 {
     /// `DB::S3::Client` derives the provider from the endpoint, so a test that depends on the provider
@@ -278,9 +283,8 @@ struct Client : DB::S3::Client
         : DB::S3::Client(
             100,
             DB::S3::ServerSideEncryptionKMSConfig(),
-            std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>("", ""),
+            std::make_shared<DB::AWS::StaticCredentialsProvider>("", ""),
             GetClientConfiguration(endpoint),
-            Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
             DB::S3::ClientSettings{
                 .use_virtual_addressing = true,
                 .gcs_issue_compose_request = false,
@@ -313,13 +317,8 @@ struct Client : DB::S3::Client
             /* group = */ DB::HTTPConnectionGroupType::STORAGE,
             /* opt_disk_name = */ {},
             /* request_throttler = */ {});
-        /// createClientConfiguration leaves retryStrategy unset; ClientFactory::create() normally
-        /// fills it in. This mock builds DB::S3::Client directly, bypassing the factory, so replicate
-        /// that here -- otherwise chassert(client_configuration.retryStrategy) in Client::doRequest
-        /// aborts every request in debug/sanitizer builds.
-        configuration.retryStrategy = std::make_shared<DB::S3::Client::RetryStrategy>(configuration.retry_strategy);
         if (!endpoint.empty())
-            configuration.endpointOverride = String(endpoint);
+            configuration.endpoint_override = String(endpoint);
         return configuration;
     }
 
@@ -328,7 +327,7 @@ struct Client : DB::S3::Client
         injections = injections_;
     }
 
-    Aws::S3::Model::PutObjectOutcome PutObject(const Aws::S3::Model::PutObjectRequest & request) const override
+    DB::S3::Outcome<DB::S3::PutObjectResult> putObjectImpl(const DB::S3::PutObjectRequest & request) const override
     {
         ++counters.putObject;
 
@@ -340,30 +339,25 @@ struct Client : DB::S3::Client
             }
         }
 
-        auto & bStore = store->GetBucketStore(request.GetBucket());
-        const std::string data = readRequestBody(request.GetBody(), request.GetContentLength());
-        BucketMemStore::Metadata metadata;
-        for (const auto & [name, value] : request.GetMetadata())
-            metadata[name] = value;
-        bStore.PutObject(request.GetKey(), data, metadata);
+        auto & bStore = store->GetBucketStore(request.bucket);
+        const std::string data = readRequestBody(request.body, request.content_length);
+        bStore.PutObject(request.key, data, request.metadata);
         counters.writtenSize += data.length();
 
-        Aws::S3::Model::PutObjectOutcome outcome;
-        Aws::S3::Model::PutObjectResult result(outcome.GetResultWithOwnership());
-        return result;
+        return DB::S3::PutObjectResult{};
     }
 
-    Aws::S3::Model::GetObjectOutcome GetObject(const Aws::S3::Model::GetObjectRequest & request) const override
+    DB::S3::Outcome<DB::S3::GetObjectResult> getObjectImpl(const DB::S3::GetObjectRequest & request) const override
     {
         ++counters.getObject;
 
-        auto & bStore = store->GetBucketStore(request.GetBucket());
-        const String data = bStore.objects[request.GetKey()];
+        auto & bStore = store->GetBucketStore(request.bucket);
+        const String data = bStore.objects[request.key];
 
         size_t begin = 0;
         size_t end = data.size() - 1;
 
-        const auto & range = request.GetRange();
+        const auto & range = request.range;
         const String prefix = "bytes=";
         if (range.starts_with(prefix))
         {
@@ -371,16 +365,13 @@ struct Client : DB::S3::Client
             chassert(ret == 2);
         }
 
-        auto factory = request.GetResponseStreamFactory();
-        Aws::Utils::Stream::ResponseStream responseStream(factory);
-        responseStream.GetUnderlyingStream() << std::stringstream(data.substr(begin, end - begin + 1)).rdbuf();
-
-        Aws::AmazonWebServiceResult<Aws::Utils::Stream::ResponseStream> awsStream(std::move(responseStream), Aws::Http::HeaderValueCollection());
-        Aws::S3::Model::GetObjectResult getObjectResult(std::move(awsStream));
-        return Aws::S3::Model::GetObjectOutcome(std::move(getObjectResult));
+        /// As before, the response says nothing about its length.
+        DB::S3::GetObjectResult result;
+        result.body = std::make_unique<DB::ReadBufferFromOwnString>(data.substr(begin, end - begin + 1));
+        return result;
     }
 
-    Aws::S3::Model::HeadObjectOutcome HeadObject(const Aws::S3::Model::HeadObjectRequest & request) const override
+    DB::S3::Outcome<DB::S3::HeadObjectResult> headObjectImpl(const DB::S3::HeadObjectRequest & request) const override
     {
         ++counters.headObject;
 
@@ -392,22 +383,17 @@ struct Client : DB::S3::Client
             }
         }
 
-        auto & bStore = store->GetBucketStore(request.GetBucket());
-        auto obj = bStore.objects[request.GetKey()];
-        Aws::S3::Model::HeadObjectOutcome outcome;
-        Aws::S3::Model::HeadObjectResult result(outcome.GetResultWithOwnership());
-        result.SetContentLength(obj.length());
-        if (auto it = bStore.object_metadata.find(request.GetKey()); it != bStore.object_metadata.end())
-        {
-            Aws::Map<Aws::String, Aws::String> metadata;
-            for (const auto & [name, value] : it->second)
-                metadata[name] = value;
-            result.SetMetadata(std::move(metadata));
-        }
+        auto & bStore = store->GetBucketStore(request.bucket);
+        auto obj = bStore.objects[request.key];
+        DB::S3::HeadObjectResult result;
+        result.content_length = obj.length();
+        result.has_content_length = true;
+        if (auto it = bStore.object_metadata.find(request.key); it != bStore.object_metadata.end())
+            result.metadata = it->second;
         return result;
     }
 
-    Aws::S3::Model::CreateMultipartUploadOutcome CreateMultipartUpload(const Aws::S3::Model::CreateMultipartUploadRequest & request) const override
+    DB::S3::Outcome<DB::S3::CreateMultipartUploadResult> createMultipartUploadImpl(const DB::S3::CreateMultipartUploadRequest & request) const override
     {
         ++counters.multiUploadCreate;
 
@@ -419,18 +405,15 @@ struct Client : DB::S3::Client
             }
         }
 
-        auto & bStore = store->GetBucketStore(request.GetBucket());
-        BucketMemStore::Metadata metadata;
-        for (const auto & [name, value] : request.GetMetadata())
-            metadata[name] = value;
-        auto mpu_id = bStore.CreateMPU(metadata);
+        auto & bStore = store->GetBucketStore(request.bucket);
+        auto mpu_id = bStore.CreateMPU(request.metadata);
 
-        Aws::S3::Model::CreateMultipartUploadResult result;
-        result.SetUploadId(mpu_id.c_str());
-        return Aws::S3::Model::CreateMultipartUploadOutcome(result);
+        DB::S3::CreateMultipartUploadResult result;
+        result.upload_id = mpu_id;
+        return result;
     }
 
-    Aws::S3::Model::UploadPartOutcome UploadPart(const Aws::S3::Model::UploadPartRequest & request) const override
+    DB::S3::Outcome<DB::S3::UploadPartResult> uploadPartImpl(const DB::S3::UploadPartRequest & request) const override
     {
         ++counters.uploadParts;
 
@@ -442,18 +425,18 @@ struct Client : DB::S3::Client
             }
         }
 
-        const std::string data = readRequestBody(request.GetBody(), request.GetContentLength());
+        const std::string data = readRequestBody(request.body, request.content_length);
         counters.writtenSize += data.length();
 
-        auto & bStore = store->GetBucketStore(request.GetBucket());
-        auto etag = bStore.UploadPart(request.GetUploadId(), data);
+        auto & bStore = store->GetBucketStore(request.bucket);
+        auto etag = bStore.UploadPart(request.upload_id, data);
 
-        Aws::S3::Model::UploadPartResult result;
-        result.SetETag(etag);
-        return Aws::S3::Model::UploadPartOutcome(result);
+        DB::S3::UploadPartResult result;
+        result.etag = etag;
+        return result;
     }
 
-    Aws::S3::Model::CompleteMultipartUploadOutcome CompleteMultipartUpload(const Aws::S3::Model::CompleteMultipartUploadRequest & request) const override
+    DB::S3::Outcome<DB::S3::CompleteMultipartUploadResult> completeMultipartUploadImpl(const DB::S3::CompleteMultipartUploadRequest & request) const override
     {
         ++counters.multiUploadComplete;
 
@@ -465,19 +448,18 @@ struct Client : DB::S3::Client
             }
         }
 
-        auto & bStore = store->GetBucketStore(request.GetBucket());
+        auto & bStore = store->GetBucketStore(request.bucket);
 
         std::vector<std::string> etags;
-        for (const auto & x: request.GetMultipartUpload().GetParts()) {
-            etags.emplace_back(x.GetETag());
+        for (const auto & x: request.parts) {
+            etags.emplace_back(x.etag);
         }
-        bStore.CompleteMPU(request.GetKey(), request.GetUploadId(), etags);
+        bStore.CompleteMPU(request.key, request.upload_id, etags);
 
-        Aws::S3::Model::CompleteMultipartUploadResult result;
-        return Aws::S3::Model::CompleteMultipartUploadOutcome(result);
+        return DB::S3::CompleteMultipartUploadResult{};
     }
 
-    Aws::S3::Model::AbortMultipartUploadOutcome AbortMultipartUpload(const Aws::S3::Model::AbortMultipartUploadRequest & request) const override
+    DB::S3::Outcome<DB::S3::AbortMultipartUploadResult> abortMultipartUploadImpl(const DB::S3::AbortMultipartUploadRequest & request) const override
     {
         ++counters.multiUploadAbort;
 
@@ -489,16 +471,15 @@ struct Client : DB::S3::Client
             }
         }
 
-        auto & bStore = store->GetBucketStore(request.GetBucket());
-        bStore.AbortMPU(request.GetUploadId());
+        auto & bStore = store->GetBucketStore(request.bucket);
+        bStore.AbortMPU(request.upload_id);
 
-        Aws::S3::Model::AbortMultipartUploadResult result;
-        return Aws::S3::Model::AbortMultipartUploadOutcome(result);
+        return DB::S3::AbortMultipartUploadResult{};
     }
 
     /// Whole-object server-side copy. A CopyObject request carries no byte range, so it always copies the
     /// entire source object -- modelling the real S3 behaviour that makes it unsafe for a partial range.
-    Aws::S3::Model::CopyObjectOutcome CopyObject(const Aws::S3::Model::CopyObjectRequest & request) const override
+    DB::S3::Outcome<DB::S3::CopyObjectResult> copyObjectImpl(const DB::S3::CopyObjectRequest & request) const override
     {
         ++counters.copyObject;
 
@@ -510,40 +491,37 @@ struct Client : DB::S3::Client
             }
         }
 
-        const auto [src_bucket, src_key] = splitCopySource(request.GetCopySource());
+        const auto [src_bucket, src_key] = splitCopySource(request.copy_source);
         const String & src_data = store->GetBucketStore(src_bucket).objects[src_key];
-        store->GetBucketStore(request.GetBucket()).PutObject(request.GetKey(), src_data);
+        store->GetBucketStore(request.bucket).PutObject(request.key, src_data);
 
-        Aws::S3::Model::CopyObjectResult result;
-        return Aws::S3::Model::CopyObjectOutcome(result);
+        return DB::S3::CopyObjectResult{};
     }
 
-    /// Ranged server-side copy of one multipart part. Honours the `CopySourceRange` so only the requested
+    /// Ranged server-side copy of one multipart part. Honours the `copy_source_range` so only the requested
     /// bytes are copied -- this is the path a partial-range copy must take.
-    Aws::S3::Model::UploadPartCopyOutcome UploadPartCopy(const Aws::S3::Model::UploadPartCopyRequest & request) const override
+    DB::S3::Outcome<DB::S3::UploadPartCopyResult> uploadPartCopyImpl(const DB::S3::UploadPartCopyRequest & request) const override
     {
         ++counters.uploadPartCopy;
 
-        const auto [src_bucket, src_key] = splitCopySource(request.GetCopySource());
+        const auto [src_bucket, src_key] = splitCopySource(request.copy_source);
         const String & src_data = store->GetBucketStore(src_bucket).objects[src_key];
 
         size_t begin = 0;
         size_t end = src_data.size() - 1;
-        const auto & range = request.GetCopySourceRange();
+        const auto & range = request.copy_source_range;
         if (const String prefix = "bytes="; range.starts_with(prefix))
         {
             int ret = sscanf(range.c_str(), "bytes=%zu-%zu", &begin, &end); /// NOLINT
             chassert(ret == 2);
         }
 
-        auto & dstStore = store->GetBucketStore(request.GetBucket());
-        auto etag = dstStore.UploadPart(request.GetUploadId(), src_data.substr(begin, end - begin + 1));
+        auto & dstStore = store->GetBucketStore(request.bucket);
+        auto etag = dstStore.UploadPart(request.upload_id, src_data.substr(begin, end - begin + 1));
 
-        Aws::S3::Model::CopyPartResult copy_part_result;
-        copy_part_result.SetETag(etag);
-        Aws::S3::Model::UploadPartCopyResult result;
-        result.SetCopyPartResult(copy_part_result);
-        return Aws::S3::Model::UploadPartCopyOutcome(result);
+        DB::S3::UploadPartCopyResult result;
+        result.etag = etag;
+        return result;
     }
 
     std::shared_ptr<S3MemStrore> store;
@@ -554,41 +532,41 @@ struct Client : DB::S3::Client
 
 struct PutObjectFailIngection: InjectionModel
 {
-    std::optional<Aws::S3::Model::PutObjectOutcome> call(const Aws::S3::Model::PutObjectRequest & /*request*/) override
+    std::optional<DB::S3::Outcome<DB::S3::PutObjectResult>> call(const DB::S3::PutObjectRequest & /*request*/) override
     {
-        return Aws::Client::AWSError<Aws::Client::CoreErrors>(Aws::Client::CoreErrors::VALIDATION, "FailInjection", "PutObjectFailIngection", false);
+        return std::unexpected(makeError(DB::S3::ErrorType::VALIDATION, "FailInjection", "PutObjectFailIngection"));
     }
 };
 
 struct HeadObjectFailIngection: InjectionModel
 {
-    std::optional<Aws::S3::Model::HeadObjectOutcome> call(const Aws::S3::Model::HeadObjectRequest & /*request*/) override
+    std::optional<DB::S3::Outcome<DB::S3::HeadObjectResult>> call(const DB::S3::HeadObjectRequest & /*request*/) override
     {
-        return Aws::Client::AWSError<Aws::Client::CoreErrors>(Aws::Client::CoreErrors::VALIDATION, "FailInjection", "HeadObjectFailIngection", false);
+        return std::unexpected(makeError(DB::S3::ErrorType::VALIDATION, "FailInjection", "HeadObjectFailIngection"));
     }
 };
 
 struct CreateMPUFailIngection: InjectionModel
 {
-    std::optional<Aws::S3::Model::CreateMultipartUploadOutcome> call(const Aws::S3::Model::CreateMultipartUploadRequest & /*request*/) override
+    std::optional<DB::S3::Outcome<DB::S3::CreateMultipartUploadResult>> call(const DB::S3::CreateMultipartUploadRequest & /*request*/) override
     {
-        return Aws::Client::AWSError<Aws::Client::CoreErrors>(Aws::Client::CoreErrors::VALIDATION, "FailInjection", "CreateMPUFailIngection", false);
+        return std::unexpected(makeError(DB::S3::ErrorType::VALIDATION, "FailInjection", "CreateMPUFailIngection"));
     }
 };
 
 struct CompleteMPUFailIngection: InjectionModel
 {
-    std::optional<Aws::S3::Model::CompleteMultipartUploadOutcome> call(const Aws::S3::Model::CompleteMultipartUploadRequest & /*request*/) override
+    std::optional<DB::S3::Outcome<DB::S3::CompleteMultipartUploadResult>> call(const DB::S3::CompleteMultipartUploadRequest & /*request*/) override
     {
-        return Aws::Client::AWSError<Aws::Client::CoreErrors>(Aws::Client::CoreErrors::VALIDATION, "FailInjection", "CompleteMPUFailIngection", false);
+        return std::unexpected(makeError(DB::S3::ErrorType::VALIDATION, "FailInjection", "CompleteMPUFailIngection"));
     }
 };
 
 struct UploadPartFailIngection: InjectionModel
 {
-    std::optional<Aws::S3::Model::UploadPartOutcome> call(const Aws::S3::Model::UploadPartRequest & /*request*/) override
+    std::optional<DB::S3::Outcome<DB::S3::UploadPartResult>> call(const DB::S3::UploadPartRequest & /*request*/) override
     {
-        return Aws::Client::AWSError<Aws::Client::CoreErrors>(Aws::Client::CoreErrors::VALIDATION, "FailInjection", "UploadPartFailIngection", false);
+        return std::unexpected(makeError(DB::S3::ErrorType::VALIDATION, "FailInjection", "UploadPartFailIngection"));
     }
 };
 
@@ -598,16 +576,16 @@ struct RejectCopyAndPutInjection : InjectionModel
     explicit RejectCopyAndPutInjection(String copy_error_, std::optional<String> put_error_ = std::nullopt)
         : copy_error(std::move(copy_error_)), put_error(std::move(put_error_)) {}
 
-    std::optional<Aws::S3::Model::CopyObjectOutcome> call(const Aws::S3::Model::CopyObjectRequest & /*request*/) override
+    std::optional<DB::S3::Outcome<DB::S3::CopyObjectResult>> call(const DB::S3::CopyObjectRequest & /*request*/) override
     {
-        return Aws::Client::AWSError<Aws::Client::CoreErrors>(Aws::Client::CoreErrors::VALIDATION, Aws::String(copy_error), "RejectCopyInjection", false);
+        return std::unexpected(makeError(DB::S3::ErrorType::VALIDATION, copy_error, "RejectCopyInjection"));
     }
 
-    std::optional<Aws::S3::Model::PutObjectOutcome> call(const Aws::S3::Model::PutObjectRequest & /*request*/) override
+    std::optional<DB::S3::Outcome<DB::S3::PutObjectResult>> call(const DB::S3::PutObjectRequest & /*request*/) override
     {
         if (!put_error)
             return std::nullopt;
-        return Aws::Client::AWSError<Aws::Client::CoreErrors>(Aws::Client::CoreErrors::VALIDATION, Aws::String(*put_error), "RejectPutInjection", false);
+        return std::unexpected(makeError(DB::S3::ErrorType::VALIDATION, *put_error, "RejectPutInjection"));
     }
 
     String copy_error;
@@ -616,43 +594,43 @@ struct RejectCopyAndPutInjection : InjectionModel
 
 struct ChecksumRecordingInjection : InjectionModel
 {
-    std::optional<Aws::S3::Model::PutObjectOutcome> call(const Aws::S3::Model::PutObjectRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::PutObjectResult>> call(const DB::S3::PutObjectRequest & request) override
     {
-        put_object_algorithm = request.GetChecksumAlgorithm();
-        put_object_request_checksum_required = request.RequestChecksumRequired();
-        put_object_should_compute_content_md5 = request.ShouldComputeContentMd5();
+        put_object_algorithm = getChecksumAlgorithm(request);
+        put_object_request_checksum_required = request.getBodyChecksum() == DB::S3::BodyChecksum::Flexible;
+        put_object_should_compute_content_md5 = request.getBodyChecksum() == DB::S3::BodyChecksum::ContentMD5;
         return std::nullopt;
     }
 
-    std::optional<Aws::S3::Model::CreateMultipartUploadOutcome> call(const Aws::S3::Model::CreateMultipartUploadRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::CreateMultipartUploadResult>> call(const DB::S3::CreateMultipartUploadRequest & request) override
     {
-        create_multipart_upload_algorithm = request.GetChecksumAlgorithm();
+        create_multipart_upload_algorithm = getChecksumAlgorithm(request);
         return std::nullopt;
     }
 
-    std::optional<Aws::S3::Model::UploadPartOutcome> call(const Aws::S3::Model::UploadPartRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::UploadPartResult>> call(const DB::S3::UploadPartRequest & request) override
     {
-        upload_part_algorithms.push_back(request.GetChecksumAlgorithm());
-        upload_part_crc32_checksums.emplace_back(request.GetChecksumCRC32());
-        upload_part_sha256_checksums.emplace_back(request.GetChecksumSHA256());
+        upload_part_algorithms.push_back(getChecksumAlgorithm(request));
+        upload_part_crc32_checksums.emplace_back(request.checksum_crc32);
+        upload_part_sha256_checksums.emplace_back(request.checksum_sha256);
         return std::nullopt;
     }
 
-    std::optional<Aws::S3::Model::CompleteMultipartUploadOutcome> call(const Aws::S3::Model::CompleteMultipartUploadRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::CompleteMultipartUploadResult>> call(const DB::S3::CompleteMultipartUploadRequest & request) override
     {
-        for (const auto & part : request.GetMultipartUpload().GetParts())
+        for (const auto & part : request.parts)
         {
-            complete_part_crc32_checksums.emplace_back(part.GetChecksumCRC32());
-            complete_part_sha256_checksums.emplace_back(part.GetChecksumSHA256());
+            complete_part_crc32_checksums.emplace_back(part.checksum_crc32);
+            complete_part_sha256_checksums.emplace_back(part.checksum_sha256);
         }
         return std::nullopt;
     }
 
-    Aws::S3::Model::ChecksumAlgorithm put_object_algorithm = Aws::S3::Model::ChecksumAlgorithm::NOT_SET;
+    ChecksumAlgorithm put_object_algorithm = ChecksumAlgorithm::NOT_SET;
     bool put_object_request_checksum_required = false;
     bool put_object_should_compute_content_md5 = true;
-    Aws::S3::Model::ChecksumAlgorithm create_multipart_upload_algorithm = Aws::S3::Model::ChecksumAlgorithm::NOT_SET;
-    std::vector<Aws::S3::Model::ChecksumAlgorithm> upload_part_algorithms;
+    ChecksumAlgorithm create_multipart_upload_algorithm = ChecksumAlgorithm::NOT_SET;
+    std::vector<ChecksumAlgorithm> upload_part_algorithms;
     std::vector<String> upload_part_crc32_checksums;
     std::vector<String> upload_part_sha256_checksums;
     std::vector<String> complete_part_crc32_checksums;
@@ -661,9 +639,9 @@ struct ChecksumRecordingInjection : InjectionModel
 
 struct CompleteMPURecordingInjection : InjectionModel
 {
-    std::optional<Aws::S3::Model::CompleteMultipartUploadOutcome> call(const Aws::S3::Model::CompleteMultipartUploadRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::CompleteMultipartUploadResult>> call(const DB::S3::CompleteMultipartUploadRequest & request) override
     {
-        seen_if_none_match.emplace_back(request.GetIfNoneMatch());
+        seen_if_none_match.emplace_back(request.if_none_match);
         return std::nullopt;
     }
 
@@ -671,40 +649,40 @@ struct CompleteMPURecordingInjection : InjectionModel
 };
 
 /// Fails the first `fail_times` CompleteMultipartUpload calls with the un-typed MinIO `InvalidPart`
-/// eventual-consistency error, then lets the real mock store handle the rest. The AWS SDK cannot map
-/// <Code>InvalidPart</Code> to a typed model error, so it produces UNKNOWN as the error type and keeps
-/// the raw code only in the exception name -- exactly the shape WriteBufferFromS3 must recognise to
-/// retry (see AWSErrorMarshaller::Marshall).
+/// eventual-consistency error, then lets the real mock store handle the rest. <Code>InvalidPart</Code>
+/// has no type of its own in `S3::ErrorType`, so the type of the error is `UNKNOWN` and the raw code is
+/// only in its `code` -- exactly the shape WriteBufferFromS3 must recognise to retry
+/// (see `AWS::makeErrorFromName`).
 struct CompleteMPUInvalidPartOnceIngection : InjectionModel
 {
     explicit CompleteMPUInvalidPartOnceIngection(size_t fail_times_) : fail_times(fail_times_) {}
 
-    std::optional<Aws::S3::Model::CompleteMultipartUploadOutcome> call(const Aws::S3::Model::CompleteMultipartUploadRequest & /*request*/) override
+    std::optional<DB::S3::Outcome<DB::S3::CompleteMultipartUploadResult>> call(const DB::S3::CompleteMultipartUploadRequest & /*request*/) override
     {
         if (calls++ >= fail_times)
             return std::nullopt;
-        return Aws::Client::AWSError<Aws::Client::CoreErrors>(
-            Aws::Client::CoreErrors::UNKNOWN,
+        return std::unexpected(makeError(
+            DB::S3::ErrorType::UNKNOWN,
             "InvalidPart",
             "One or more of the specified parts could not be found. The part may not have been uploaded, "
-            "or the specified entity tag may not match the part's entity tag.",
-            false);
+            "or the specified entity tag may not match the part's entity tag."));
     }
 
     size_t fail_times;
     size_t calls = 0;
 };
 
-/// `PreconditionFailed` as the SDK actually produces it: 412 carries an <Code>PreconditionFailed</Code>
-/// that has no typed S3 model error, so AWSErrorMarshaller yields UNKNOWN and keeps the raw code in the
-/// exception name only -- the shape WriteBufferFromS3 must recognise.
-inline Aws::Client::AWSError<Aws::Client::CoreErrors> makePreconditionFailedError()
+/// `PreconditionFailed` as the client actually produces it: 412 carries an <Code>PreconditionFailed</Code>
+/// that has no type of its own in `S3::ErrorType`, so the type of the error is `UNKNOWN` and the name is
+/// in its `code` only -- the shape WriteBufferFromS3 must recognise.
+inline std::unexpected<DB::S3::Error> makePreconditionFailedError()
 {
-    return Aws::Client::AWSError<Aws::Client::CoreErrors>(
-        Aws::Client::CoreErrors::UNKNOWN,
+    auto error = makeError(
+        DB::S3::ErrorType::UNKNOWN,
         "PreconditionFailed",
-        "At least one of the pre-conditions you specified did not hold",
-        false);
+        "At least one of the pre-conditions you specified did not hold");
+    error.http_status = 412;
+    return std::unexpected(std::move(error));
 }
 
 /// Replays the lost-response scenario for a conditional (`If-None-Match: *`) PutObject: the first
@@ -717,29 +695,28 @@ struct PutObjectLostResponseThenPreconditionFailed : InjectionModel
     PutObjectLostResponseThenPreconditionFailed(std::shared_ptr<S3MemStrore> store_, bool store_first_attempt_)
         : store(std::move(store_)), store_first_attempt(store_first_attempt_) {}
 
-    std::optional<Aws::S3::Model::PutObjectOutcome> call(const Aws::S3::Model::PutObjectRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::PutObjectResult>> call(const DB::S3::PutObjectRequest & request) override
     {
         /// Serves both conditional single-part modes: `If-None-Match: *` and `If-Match: <etag>`.
-        EXPECT_FALSE(request.GetIfNoneMatch().empty() && request.GetIfMatch().empty());
+        EXPECT_FALSE(request.if_none_match.empty() && request.if_match.empty());
 
         BucketMemStore::Metadata metadata;
-        for (const auto & [name, value] : request.GetMetadata())
+        for (const auto & [name, value] : request.metadata)
             metadata[name] = value;
         seen_metadata.push_back(metadata);
-        seen_if_none_match.emplace_back(request.GetIfNoneMatch());
-        seen_if_match.emplace_back(request.GetIfMatch());
+        seen_if_none_match.emplace_back(request.if_none_match);
+        seen_if_match.emplace_back(request.if_match);
 
         if (calls++ > 0)
             return makePreconditionFailedError();
 
         if (store_first_attempt)
         {
-            const std::string data = readRequestBody(request.GetBody(), request.GetContentLength());
-            store->GetBucketStore(request.GetBucket()).PutObject(request.GetKey(), data, metadata);
+            const std::string data = readRequestBody(request.body, request.content_length);
+            store->GetBucketStore(request.bucket).PutObject(request.key, data, metadata);
         }
 
-        return Aws::Client::AWSError<Aws::S3::S3Errors>(
-            Aws::S3::S3Errors::NO_SUCH_KEY, "NoSuchKey", "The specified key does not exist.", false);
+        return std::unexpected(makeError(DB::S3::ErrorType::NO_SUCH_KEY, "NoSuchKey", "The specified key does not exist."));
     }
 
     std::shared_ptr<S3MemStrore> store;
@@ -756,14 +733,14 @@ struct PutObjectLostResponseThenPreconditionFailed : InjectionModel
 /// headers its own mode is supposed to send.
 struct PutObjectPreconditionFailedInjection : InjectionModel
 {
-    std::optional<Aws::S3::Model::PutObjectOutcome> call(const Aws::S3::Model::PutObjectRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::PutObjectResult>> call(const DB::S3::PutObjectRequest & request) override
     {
         BucketMemStore::Metadata metadata;
-        for (const auto & [name, value] : request.GetMetadata())
+        for (const auto & [name, value] : request.metadata)
             metadata[name] = value;
         seen_metadata.push_back(metadata);
-        seen_if_none_match.emplace_back(request.GetIfNoneMatch());
-        seen_if_match.emplace_back(request.GetIfMatch());
+        seen_if_none_match.emplace_back(request.if_none_match);
+        seen_if_match.emplace_back(request.if_match);
         return makePreconditionFailedError();
     }
 
@@ -776,16 +753,15 @@ struct PutObjectPreconditionFailedInjection : InjectionModel
 /// The write must report the original 412, never succeed on an unverifiable object.
 struct PutObjectPreconditionFailedAndHeadFailsInjection : InjectionModel
 {
-    std::optional<Aws::S3::Model::PutObjectOutcome> call(const Aws::S3::Model::PutObjectRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::PutObjectResult>> call(const DB::S3::PutObjectRequest & request) override
     {
-        EXPECT_FALSE(request.GetIfNoneMatch().empty());
+        EXPECT_FALSE(request.if_none_match.empty());
         return makePreconditionFailedError();
     }
 
-    std::optional<Aws::S3::Model::HeadObjectOutcome> call(const Aws::S3::Model::HeadObjectRequest & /*request*/) override
+    std::optional<DB::S3::Outcome<DB::S3::HeadObjectResult>> call(const DB::S3::HeadObjectRequest & /*request*/) override
     {
-        return Aws::Client::AWSError<Aws::Client::CoreErrors>(
-            Aws::Client::CoreErrors::VALIDATION, "FailInjection", "HeadObjectFailIngection", false);
+        return std::unexpected(makeError(DB::S3::ErrorType::VALIDATION, "FailInjection", "HeadObjectFailIngection"));
     }
 };
 
@@ -797,24 +773,23 @@ struct CompleteMPULostResponseThenPreconditionFailed : InjectionModel
     explicit CompleteMPULostResponseThenPreconditionFailed(std::shared_ptr<S3MemStrore> store_)
         : store(std::move(store_)) {}
 
-    std::optional<Aws::S3::Model::CompleteMultipartUploadOutcome> call(
-        const Aws::S3::Model::CompleteMultipartUploadRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::CompleteMultipartUploadResult>> call(
+        const DB::S3::CompleteMultipartUploadRequest & request) override
     {
         /// Serves both conditional multipart modes: `If-None-Match: *` and `If-Match: <etag>`.
-        EXPECT_FALSE(request.GetIfNoneMatch().empty() && request.GetIfMatch().empty());
-        seen_if_none_match.emplace_back(request.GetIfNoneMatch());
-        seen_if_match.emplace_back(request.GetIfMatch());
+        EXPECT_FALSE(request.if_none_match.empty() && request.if_match.empty());
+        seen_if_none_match.emplace_back(request.if_none_match);
+        seen_if_match.emplace_back(request.if_match);
 
         if (calls++ > 0)
             return makePreconditionFailedError();
 
         std::vector<std::string> etags;
-        for (const auto & part : request.GetMultipartUpload().GetParts())
-            etags.emplace_back(part.GetETag());
-        store->GetBucketStore(request.GetBucket()).CompleteMPU(request.GetKey(), request.GetUploadId(), etags);
+        for (const auto & part : request.parts)
+            etags.emplace_back(part.etag);
+        store->GetBucketStore(request.bucket).CompleteMPU(request.key, request.upload_id, etags);
 
-        return Aws::Client::AWSError<Aws::S3::S3Errors>(
-            Aws::S3::S3Errors::NO_SUCH_KEY, "NoSuchKey", "The specified key does not exist.", false);
+        return std::unexpected(makeError(DB::S3::ErrorType::NO_SUCH_KEY, "NoSuchKey", "The specified key does not exist."));
     }
 
     std::shared_ptr<S3MemStrore> store;
@@ -828,22 +803,22 @@ struct CompleteMPULostResponseThenPreconditionFailed : InjectionModel
 /// both conditional headers of the completion so each mode can assert the pair it sends.
 struct CompleteMPUPreconditionFailedInjection : InjectionModel
 {
-    std::optional<Aws::S3::Model::CreateMultipartUploadOutcome> call(
-        const Aws::S3::Model::CreateMultipartUploadRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::CreateMultipartUploadResult>> call(
+        const DB::S3::CreateMultipartUploadRequest & request) override
     {
         BucketMemStore::Metadata metadata;
-        for (const auto & [name, value] : request.GetMetadata())
+        for (const auto & [name, value] : request.metadata)
             metadata[name] = value;
         seen_create_metadata.push_back(metadata);
         return std::nullopt;
     }
 
-    std::optional<Aws::S3::Model::CompleteMultipartUploadOutcome> call(
-        const Aws::S3::Model::CompleteMultipartUploadRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::CompleteMultipartUploadResult>> call(
+        const DB::S3::CompleteMultipartUploadRequest & request) override
     {
-        EXPECT_FALSE(request.GetIfNoneMatch().empty() && request.GetIfMatch().empty());
-        seen_if_none_match.emplace_back(request.GetIfNoneMatch());
-        seen_if_match.emplace_back(request.GetIfMatch());
+        EXPECT_FALSE(request.if_none_match.empty() && request.if_match.empty());
+        seen_if_none_match.emplace_back(request.if_none_match);
+        seen_if_match.emplace_back(request.if_match);
         return makePreconditionFailedError();
     }
 
@@ -861,26 +836,25 @@ struct CompleteMPUNoSuchUploadInjection : InjectionModel
     CompleteMPUNoSuchUploadInjection(std::shared_ptr<S3MemStrore> store_, bool complete_first_attempt_)
         : store(std::move(store_)), complete_first_attempt(complete_first_attempt_) {}
 
-    std::optional<Aws::S3::Model::CompleteMultipartUploadOutcome> call(
-        const Aws::S3::Model::CompleteMultipartUploadRequest & request) override
+    std::optional<DB::S3::Outcome<DB::S3::CompleteMultipartUploadResult>> call(
+        const DB::S3::CompleteMultipartUploadRequest & request) override
     {
-        seen_if_none_match.emplace_back(request.GetIfNoneMatch());
-        seen_if_match.emplace_back(request.GetIfMatch());
+        seen_if_none_match.emplace_back(request.if_none_match);
+        seen_if_match.emplace_back(request.if_match);
 
         if (complete_first_attempt && calls == 0)
         {
             std::vector<std::string> etags;
-            for (const auto & part : request.GetMultipartUpload().GetParts())
-                etags.emplace_back(part.GetETag());
-            store->GetBucketStore(request.GetBucket()).CompleteMPU(request.GetKey(), request.GetUploadId(), etags);
+            for (const auto & part : request.parts)
+                etags.emplace_back(part.etag);
+            store->GetBucketStore(request.bucket).CompleteMPU(request.key, request.upload_id, etags);
         }
         ++calls;
 
-        return Aws::Client::AWSError<Aws::S3::S3Errors>(
-            Aws::S3::S3Errors::NO_SUCH_UPLOAD,
+        return std::unexpected(makeError(
+            DB::S3::ErrorType::NO_SUCH_UPLOAD,
             "NoSuchUpload",
-            "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed.",
-            false);
+            "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed."));
     }
 
     std::shared_ptr<S3MemStrore> store;
@@ -1274,9 +1248,9 @@ TEST_P(SyncAsync, UploadChecksumAlgorithmSHA256Multipart)
     getAsyncPolicy().setAutoExecute(true);
     buffer->finalize();
 
-    ASSERT_EQ(Aws::S3::Model::ChecksumAlgorithm::SHA256, injection->create_multipart_upload_algorithm);
+    ASSERT_EQ(MockS3::ChecksumAlgorithm::SHA256, injection->create_multipart_upload_algorithm);
     ASSERT_THAT(injection->upload_part_algorithms, testing::Not(testing::IsEmpty()));
-    ASSERT_THAT(injection->upload_part_algorithms, testing::Each(Aws::S3::Model::ChecksumAlgorithm::SHA256));
+    ASSERT_THAT(injection->upload_part_algorithms, testing::Each(MockS3::ChecksumAlgorithm::SHA256));
     ASSERT_EQ(injection->upload_part_sha256_checksums, injection->complete_part_sha256_checksums);
     ASSERT_THAT(injection->complete_part_sha256_checksums, testing::Each(testing::Not(testing::IsEmpty())));
 }
@@ -1294,7 +1268,7 @@ TEST_P(SyncAsync, UploadChecksumAlgorithmCRC32Singlepart)
     getAsyncPolicy().setAutoExecute(true);
     buffer->finalize();
 
-    ASSERT_EQ(Aws::S3::Model::ChecksumAlgorithm::CRC32, injection->put_object_algorithm);
+    ASSERT_EQ(MockS3::ChecksumAlgorithm::CRC32, injection->put_object_algorithm);
 }
 
 TEST_F(WBS3Test, CopyDataUploadChecksumAlgorithmCRC32Multipart)
@@ -1327,9 +1301,9 @@ TEST_F(WBS3Test, CopyDataUploadChecksumAlgorithmCRC32Multipart)
         getAsyncPolicy().getScheduler(),
         std::nullopt);
 
-    ASSERT_EQ(Aws::S3::Model::ChecksumAlgorithm::CRC32, injection->create_multipart_upload_algorithm);
+    ASSERT_EQ(MockS3::ChecksumAlgorithm::CRC32, injection->create_multipart_upload_algorithm);
     ASSERT_THAT(injection->upload_part_algorithms, testing::Not(testing::IsEmpty()));
-    ASSERT_THAT(injection->upload_part_algorithms, testing::Each(Aws::S3::Model::ChecksumAlgorithm::CRC32));
+    ASSERT_THAT(injection->upload_part_algorithms, testing::Each(MockS3::ChecksumAlgorithm::CRC32));
     ASSERT_EQ(injection->upload_part_crc32_checksums, injection->complete_part_crc32_checksums);
     ASSERT_THAT(injection->complete_part_crc32_checksums, testing::Each(testing::Not(testing::IsEmpty())));
     ASSERT_EQ(data, client->store->GetBucketStore(bucket).objects["copy_checksum_crc32_multipart"]);
@@ -1373,7 +1347,7 @@ TEST_F(WBS3Test, UploadChecksumAlgorithmDefaults)
     S3::S3RequestSettings request_settings;
     const bool fips = DB::OpenSSLInitializer::instance().isFIPSEnabled();
 
-    /// Empty setting: always defer to the SDK's `Content-MD5`, including under FIPS where the SDK drops it.
+    /// Empty setting: always defer to `Content-MD5`, including under FIPS where the client drops it.
     /// Attaching a flexible checksum is opt-in, because support for `x-amz-checksum-*` outside AWS is inconsistent.
     ASSERT_EQ(Algorithm::MD5,
         S3::RequestChecksum::getUploadChecksumAlgorithm(request_settings, /* is_s3express_bucket */ false));
@@ -1450,7 +1424,7 @@ TEST_F(WBS3Test, UploadChecksumAlgorithmRuntimeValidation)
 
 TEST_F(WBS3Test, UploadChecksumAlgorithmEmptyDefaultSinglepart)
 {
-    /// The empty setting keeps the SDK's `Content-MD5` path, including under FIPS where the SDK silently
+    /// The empty setting keeps the `Content-MD5` path, including under FIPS where the client silently
     /// omits the header. Attaching a flexible checksum is opt-in.
     auto injection = std::make_shared<MockS3::ChecksumRecordingInjection>();
     setInjectionModel(injection);
@@ -1461,7 +1435,7 @@ TEST_F(WBS3Test, UploadChecksumAlgorithmEmptyDefaultSinglepart)
     getAsyncPolicy().setAutoExecute(true);
     buffer->finalize();
 
-    ASSERT_EQ(Aws::S3::Model::ChecksumAlgorithm::NOT_SET, injection->put_object_algorithm);
+    ASSERT_EQ(MockS3::ChecksumAlgorithm::NOT_SET, injection->put_object_algorithm);
     ASSERT_FALSE(injection->put_object_request_checksum_required);
     ASSERT_TRUE(injection->put_object_should_compute_content_md5);
 }
@@ -1484,7 +1458,7 @@ TEST_F(WBS3Test, UploadChecksumAlgorithmGCSIgnoresSetting)
     getAsyncPolicy().setAutoExecute(true);
     buffer->finalize();
 
-    ASSERT_EQ(Aws::S3::Model::ChecksumAlgorithm::NOT_SET, injection->put_object_algorithm);
+    ASSERT_EQ(MockS3::ChecksumAlgorithm::NOT_SET, injection->put_object_algorithm);
     ASSERT_FALSE(injection->put_object_request_checksum_required);
     ASSERT_TRUE(injection->put_object_should_compute_content_md5);
 }
@@ -1558,7 +1532,7 @@ TEST_F(WBS3Test, UploadChecksumAlgorithmMD5Singlepart)
     getAsyncPolicy().setAutoExecute(true);
     buffer->finalize();
 
-    ASSERT_EQ(Aws::S3::Model::ChecksumAlgorithm::NOT_SET, injection->put_object_algorithm);
+    ASSERT_EQ(MockS3::ChecksumAlgorithm::NOT_SET, injection->put_object_algorithm);
     ASSERT_FALSE(injection->put_object_request_checksum_required);
     ASSERT_TRUE(injection->put_object_should_compute_content_md5);
 }
@@ -1580,7 +1554,7 @@ TEST_F(WBS3Test, S3ExpressHonorsExplicitUploadChecksumAlgorithm)
     getAsyncPolicy().setAutoExecute(true);
     buffer->finalize();
 
-    ASSERT_EQ(Aws::S3::Model::ChecksumAlgorithm::SHA256, injection->put_object_algorithm);
+    ASSERT_EQ(MockS3::ChecksumAlgorithm::SHA256, injection->put_object_algorithm);
     ASSERT_TRUE(injection->put_object_request_checksum_required);
 }
 

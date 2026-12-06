@@ -972,7 +972,7 @@ MergeTreeData::MutableDataPartPtr Fetcher::downloadPartToDisk(
 #if USE_AWS_S3
     catch (const S3Exception & ex)
     {
-        if (ex.getS3ErrorCode() == Aws::S3::S3Errors::NO_SUCH_KEY)
+        if (ex.getS3ErrorCode() == S3::ErrorType::NO_SUCH_KEY)
         {
             throw Exception(ErrorCodes::S3_ERROR, "Cannot fetch part {} because we lost lock and it was concurrently removed", part_name);
         }

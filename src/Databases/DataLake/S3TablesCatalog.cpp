@@ -27,9 +27,6 @@
 #include <Poco/String.h>
 #include <Poco/URI.h>
 
-#include <aws/core/auth/AWSCredentials.h>
-#include <aws/core/auth/signer/AWSAuthV4Signer.h>
-
 #include <mutex>
 #include <sstream>
 
@@ -113,17 +110,10 @@ S3TablesCatalog::S3TablesCatalog(
         /* opt_disk_name = */ {},
         /* request_throttler = */ {});
 
-    Aws::Auth::AWSCredentials credentials{Aws::String(catalog_settings_.aws_access_key_id), Aws::String(catalog_settings_.aws_secret_access_key)};
-    credentials_provider = DB::S3::getCredentialsProvider(poco_config, credentials, creds_config);
+    DB::AWS::Credentials explicit_credentials{catalog_settings_.aws_access_key_id, catalog_settings_.aws_secret_access_key};
+    credentials_provider = DB::S3::getCredentialsProvider(poco_config, explicit_credentials, creds_config);
 
-    signer = std::make_unique<Aws::Client::AWSAuthV4Signer>(
-        credentials_provider,
-        "s3tables",
-        Aws::String(region.data(), region.size()),
-        Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Always,
-        /* urlEscapePath = */ false);
-
-    /// The signer is fully initialised above, so the virtual `createReadBuffer` reached by
+    /// The credentials provider is fully initialised above, so the virtual `createReadBuffer` reached by
     /// `loadConfig` dispatches to this class's SigV4 implementation.
     CatalogState initial_state;
     initial_state.config = loadConfig(initial_state);
@@ -190,23 +180,23 @@ bool S3TablesCatalog::tryGetTableMetadata(
     /// per table access (`DatabaseDataLake::tryGetTableImpl` builds a fresh storage each time and
     /// does not cache the result), so credentials are effectively re-fetched on every use: the
     /// vended path below re-reads them from the catalog via `RestCatalog::tryGetTableMetadata`, and
-    /// the IAM fallback calls `credentials_provider->GetAWSCredentials`, which the AWS SDK refreshes
+    /// the IAM fallback calls `credentials_provider->getCredentials`, which refreshes them
     /// on expiry.
     bool need_credentials = true;
     if (result.hasStorageCredentials())
     {
         auto creds = std::dynamic_pointer_cast<S3Credentials>(result.getStorageCredentials());
-        if (creds && !creds->isEmpty())
+        if (creds && creds->isComplete())
             need_credentials = false;
     }
 
     if (need_credentials)
     {
         LOG_DEBUG(log, "S3 Tables: no vended credentials for {}.{}, injecting catalog IAM credentials", namespace_name, table_name);
-        auto aws_creds = credentials_provider->GetAWSCredentials();
+        auto aws_creds = credentials_provider->getCredentials();
         result.withStorageCredentials();
         result.setStorageCredentials(std::make_shared<S3Credentials>(
-            aws_creds.GetAWSAccessKeyId(), aws_creds.GetAWSSecretKey(), aws_creds.GetSessionToken()));
+            aws_creds.access_key_id, aws_creds.secret_access_key, aws_creds.session_token));
     }
 
     if (result.getEndpoint().empty())
@@ -269,11 +259,11 @@ void S3TablesCatalog::dropTable(const String & namespace_name, const String & ta
 namespace
 {
 
-/// `signRequestWithAWSV4` returns the full set of headers that the AWS SDK kept on
-/// the signed request (input headers + signed auth). We only want the SigV4-specific
+/// `signRequestWithAWSV4` returns the full set of headers of the signed request
+/// (input headers + signed auth). We only want the SigV4-specific
 /// ones here (`Authorization`, `X-Amz-*`); the original request headers are appended
-/// separately by the caller. HTTP header names are case-insensitive, and the AWS SDK
-/// is free to vary the casing it emits, so compare using `Poco::icompare`.
+/// separately by the caller. HTTP header names are case-insensitive,
+/// so compare using `Poco::icompare`.
 bool isSigV4AuthHeader(const String & name)
 {
     if (Poco::icompare(name, "authorization") == 0)
@@ -313,7 +303,7 @@ DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
     DB::HTTPHeaderEntries all_signed;
     signRequestWithAWSV4(
         Poco::Net::HTTPRequest::HTTP_GET, url, headers, /* payload */ {},
-        *signer, region, signing_service, all_signed);
+        credentials_provider->getCredentials(), region, signing_service, all_signed);
 
     auto result_headers = extractSigV4AuthHeaders(std::move(all_signed));
     for (const auto & h : headers)
@@ -362,7 +352,7 @@ String S3TablesCatalog::sendRequest(
     extra_headers.emplace_back("Content-Type", "application/json");
 
     DB::HTTPHeaderEntries all_signed;
-    signRequestWithAWSV4(method, url, extra_headers, body_str, *signer, region, signing_service, all_signed);
+    signRequestWithAWSV4(method, url, extra_headers, body_str, credentials_provider->getCredentials(), region, signing_service, all_signed);
 
     auto headers = extractSigV4AuthHeaders(std::move(all_signed));
     headers.emplace_back("Content-Type", "application/json");

@@ -126,7 +126,7 @@ public:
         auto client = object_storage->getS3StorageClient();
         is_gcs = client->isClientForGCS();
         region = client->getRegion();
-        if (region.empty() || region == Aws::Region::AWS_GLOBAL)
+        if (region.empty() || region == DB::S3::AWS_GLOBAL_REGION)
             region = client->getRegionForBucket(url.bucket, /* force_detect */true);
 
         /// Check if user didn't mention any region.
@@ -167,9 +167,9 @@ public:
         const auto & credentials = object_storage->getS3StorageClient()->getCredentials();
 
         SipHash hash;
-        hash.update(std::string_view(credentials.GetAWSAccessKeyId()));
-        hash.update(std::string_view(credentials.GetAWSSecretKey()));
-        hash.update(std::string_view(credentials.GetSessionToken()));
+        hash.update(std::string_view(credentials.access_key_id));
+        hash.update(std::string_view(credentials.secret_access_key));
+        hash.update(std::string_view(credentials.session_token));
         auto fp = hash.get128();
         /// Simulates a credentials rotation between consecutive reads of the same cached
         /// snapshot. Deterministic XOR keeps the perturbed value stable while the failpoint
@@ -201,9 +201,9 @@ public:
 
         /// Read credentials from the *current* client — see `getCredentialsFingerprint`.
         const auto & credentials = object_storage->getS3StorageClient()->getCredentials();
-        auto access_key_id = credentials.GetAWSAccessKeyId();
-        auto secret_access_key = credentials.GetAWSSecretKey();
-        auto token = credentials.GetSessionToken();
+        const auto & access_key_id = credentials.access_key_id;
+        const auto & secret_access_key = credentials.secret_access_key;
+        const auto & token = credentials.session_token;
 
         /// Supported options
         /// https://github.com/apache/arrow-rs-object-store/blob/main/src/aws/builder.rs#L446

@@ -131,7 +131,17 @@ Outcome<HTTPResponse> ServiceClient::sendImpl(HTTPRequest & request, String * bo
                 return response;
             }
 
-            error = makeErrorFromResponse(response, configuration.error_format);
+            if (configuration.error_parser && !response.client_error)
+            {
+                error = configuration.error_parser(response);
+                error.http_status = response.status;
+                error.headers = response.headers;
+                error.remote_address = response.remote_address;
+            }
+            else
+            {
+                error = makeErrorFromResponse(response, configuration.error_format);
+            }
         }
         catch (...)
         {

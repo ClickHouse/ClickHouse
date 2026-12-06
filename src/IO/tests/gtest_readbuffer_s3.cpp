@@ -2,7 +2,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,9 +14,7 @@
 #if USE_AWS_S3
 
 #include <Core/ServerUUID.h>
-#include <IO/BufferWithOwnMemory.h>
 #include <IO/ReadBufferFromS3.h>
-#include <IO/StdStreamFromReadBuffer.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
@@ -154,35 +151,6 @@ private:
     size_t position_in_data = 0;
 };
 
-/// Stands in for the body of a response that reads through a small buffer of its own, so that
-/// consuming it through `std::istream` takes many `underflow` calls.
-class ChunkedResponseBody : public DB::BufferWithOwnMemory<DB::ReadBuffer>
-{
-public:
-    ChunkedResponseBody(std::string data_, size_t chunk_size)
-        : DB::BufferWithOwnMemory<DB::ReadBuffer>(chunk_size), data(std::move(data_))
-    {
-    }
-
-private:
-    bool nextImpl() override
-    {
-        if (position_in_data >= data.size())
-            return false;
-
-        const size_t size = std::min(internal_buffer.size(), data.size() - position_in_data);
-        memcpy(internal_buffer.begin(), data.data() + position_in_data, size);
-        position_in_data += size;
-
-        working_buffer = internal_buffer;
-        working_buffer.resize(size);
-        return true;
-    }
-
-    std::string data;
-    size_t position_in_data = 0;
-};
-
 /// Fails on the very first read, so that `readBigAt` takes its retry path while the session of
 /// the failed request is still owned by the body of the response.
 class ThrowingResponseBody : public DB::ReadBuffer
@@ -206,7 +174,17 @@ private:
     CountedSessionPtr session;
 };
 
-using GetObjectFn = std::function<Aws::S3::Model::GetObjectOutcome(const Aws::S3::Model::GetObjectRequest & request)>;
+using GetObjectFn = std::function<DB::S3::Outcome<DB::S3::GetObjectResult>(const DB::S3::GetObjectRequest & request)>;
+
+/// The result of a successful GetObject whose body is `body`, of `size` bytes.
+static DB::S3::GetObjectResult makeGetObjectResult(std::unique_ptr<DB::ReadBuffer> body, size_t size)
+{
+    DB::S3::GetObjectResult result;
+    result.content_length = size;
+    result.has_content_length = true;
+    result.body = std::move(body);
+    return result;
+}
 
 /// The configuration holds the filter by reference, so the filter must outlive every client built from it.
 static const DB::RemoteHostFilter & allowAnyHost()
@@ -221,7 +199,7 @@ struct ClientFake : DB::S3::Client
         : DB::S3::Client(
               1,
               DB::S3::ServerSideEncryptionKMSConfig(),
-              std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>("test_access_key", "test_secret"),
+              std::make_shared<DB::AWS::StaticCredentialsProvider>("test_access_key", "test_secret"),
               DB::S3::ClientFactory::instance().createClientConfiguration(
                   "test_region",
                   allowAnyHost(),
@@ -234,14 +212,13 @@ struct ClientFake : DB::S3::Client
                   {},
                   /* request_throttler = */ {},
                   "http"),
-              Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
               DB::S3::ClientSettings())
     {
     }
 
-    std::optional<GetObjectFn> getObjectImpl;
-    using ListObjectsV2Fn = std::function<Aws::S3::Model::ListObjectsV2Outcome(const Aws::S3::Model::ListObjectsV2Request &)>;
-    std::optional<ListObjectsV2Fn> listObjectsV2Impl;
+    std::optional<GetObjectFn> get_object_fn;
+    using ListObjectsV2Fn = std::function<DB::S3::Outcome<DB::S3::ListObjectsV2Result>(const DB::S3::ListObjectsV2Request &)>;
+    std::optional<ListObjectsV2Fn> list_objects_v2_fn;
     mutable std::optional<std::string> last_start_after;
     struct ListRequest
     {
@@ -254,30 +231,23 @@ struct ClientFake : DB::S3::Client
     void setGetObjectSuccess(const std::shared_ptr<CountedSession> & session, std::string body)
     {
         std::weak_ptr weak_session_ptr = session;
-        getObjectImpl
-            = [weak_session_ptr, body]([[maybe_unused]] const Aws::S3::Model::GetObjectRequest & request) -> Aws::S3::Model::GetObjectOutcome
+        get_object_fn
+            = [weak_session_ptr, body]([[maybe_unused]] const DB::S3::GetObjectRequest & request) -> DB::S3::Outcome<DB::S3::GetObjectResult>
         {
-            auto response_stream = Aws::Utils::Stream::ResponseStream(Aws::New<DB::StdStreamFromReadBuffer>(
-                "test response stream",
-                std::make_unique<FakeResponseBody>(body, weak_session_ptr.lock()),
-                body.size()));
-            Aws::AmazonWebServiceResult<Aws::Utils::Stream::ResponseStream> aws_result(
-                std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", Aws::Utils::StringUtils::to_string(body.size())}});
-            DB::S3::Model::GetObjectResult result(std::move(aws_result));
-            return DB::S3::Model::GetObjectOutcome(std::move(result));
+            return makeGetObjectResult(std::make_unique<FakeResponseBody>(body, weak_session_ptr.lock()), body.size());
         };
     }
 
     /// Serves `object` honoring the `Range` header as S3 does: `bytes=a-b` (inclusive) or `bytes=a-`.
     void setGetObjectRanges(std::string object)
     {
-        getObjectImpl = [body = std::move(object)](const Aws::S3::Model::GetObjectRequest & request) -> Aws::S3::Model::GetObjectOutcome
+        get_object_fn = [body = std::move(object)](const DB::S3::GetObjectRequest & request) -> DB::S3::Outcome<DB::S3::GetObjectResult>
         {
             size_t begin = 0;
             size_t end = body.size();
-            if (request.RangeHasBeenSet())
+            if (!request.range.empty())
             {
-                const std::string range(request.GetRange());
+                const std::string & range = request.range;
                 const size_t prefix = std::string_view("bytes=").size();
                 const size_t dash = range.find('-');
                 begin = std::stoull(range.substr(prefix, dash - prefix));
@@ -285,36 +255,29 @@ struct ClientFake : DB::S3::Client
                     end = std::min<size_t>(end, std::stoull(range.substr(dash + 1)) + 1);
             }
             const size_t size = end - begin;
-            auto response_stream = Aws::Utils::Stream::ResponseStream(Aws::New<DB::StdStreamFromReadBuffer>(
-                "test response stream",
-                std::make_unique<FakeResponseBody>(body.substr(begin, size), std::make_shared<CountedSession>()),
-                size));
-            Aws::AmazonWebServiceResult<Aws::Utils::Stream::ResponseStream> aws_result(
-                std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", Aws::Utils::StringUtils::to_string(size)}});
-            return DB::S3::Model::GetObjectOutcome(DB::S3::Model::GetObjectResult(std::move(aws_result)));
+            return makeGetObjectResult(
+                std::make_unique<FakeResponseBody>(body.substr(begin, size), std::make_shared<CountedSession>()), size);
         };
     }
 
-    Aws::S3::Model::GetObjectOutcome GetObject([[maybe_unused]] const Aws::S3::Model::GetObjectRequest & request) const override
+    DB::S3::Outcome<DB::S3::GetObjectResult> getObjectImpl(const DB::S3::GetObjectRequest & request) const override
     {
-        chassert(getObjectImpl);
-        return (*getObjectImpl)(request);
+        chassert(get_object_fn);
+        return (*get_object_fn)(request);
     }
 
-    Aws::S3::Model::ListObjectsV2Outcome ListObjectsV2(const Aws::S3::Model::ListObjectsV2Request & request) const override
+    DB::S3::Outcome<DB::S3::ListObjectsV2Result> listObjectsV2Impl(const DB::S3::ListObjectsV2Request & request) const override
     {
-        last_start_after = request.GetStartAfter().c_str();
+        last_start_after = request.start_after;
         list_requests.emplace_back(ListRequest{
-            .start_after = String(request.GetStartAfter()),
-            .continuation_token = String(request.GetContinuationToken()),
-            .start_after_has_been_set = request.StartAfterHasBeenSet()});
+            .start_after = request.start_after,
+            .continuation_token = request.continuation_token,
+            .start_after_has_been_set = !request.start_after.empty()});
 
-        if (listObjectsV2Impl)
-            return (*listObjectsV2Impl)(request);
+        if (list_objects_v2_fn)
+            return (*list_objects_v2_fn)(request);
 
-        Aws::S3::Model::ListObjectsV2Result result;
-        result.SetIsTruncated(false);
-        return Aws::S3::Model::ListObjectsV2Outcome(std::move(result));
+        return DB::S3::ListObjectsV2Result{};
     }
 };
 
@@ -403,7 +366,7 @@ TEST_F(ReadBufferFromS3Test, ReadBigAtReleasesSessionBeforeRetryBackoff)
     const std::string body = "1234567890";
 
     size_t requests = 0;
-    client->getObjectImpl = [&](const Aws::S3::Model::GetObjectRequest &) -> Aws::S3::Model::GetObjectOutcome
+    client->get_object_fn = [&](const DB::S3::GetObjectRequest &) -> DB::S3::Outcome<DB::S3::GetObjectResult>
     {
         const bool is_first = requests++ == 0;
         if (!is_first)
@@ -417,11 +380,7 @@ TEST_F(ReadBufferFromS3Test, ReadBigAtReleasesSessionBeforeRetryBackoff)
         else
             response_body = std::make_unique<FakeResponseBody>(body, std::move(session));
 
-        auto response_stream = Aws::Utils::Stream::ResponseStream(
-            Aws::New<DB::StdStreamFromReadBuffer>("test response stream", std::move(response_body), body.size()));
-        Aws::AmazonWebServiceResult<Aws::Utils::Stream::ResponseStream> aws_result(
-            std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", Aws::Utils::StringUtils::to_string(body.size())}});
-        return DB::S3::Model::GetObjectOutcome(DB::S3::Model::GetObjectResult(std::move(aws_result)));
+        return makeGetObjectResult(std::move(response_body), body.size());
     };
 
     /// Watches the window between the failure and the retry request. Sampling cannot miss the
@@ -479,65 +438,11 @@ TEST_F(ReadBufferFromS3Test, MissingResponseETagIsNotRejected)
         /*expected_etag_=*/"expected-tag-1");
 
     auto session = std::make_shared<CountedSession>();
-    /// setGetObjectSuccess builds the GetObjectResult without an ETag header.
+    /// `setGetObjectSuccess` builds the result of GetObject without an ETag.
     client->setGetObjectSuccess(session, "1234");
 
     readAndAssert(subject, "1234");
     ASSERT_TRUE(subject.eof());
-}
-
-TEST_F(ReadBufferFromS3Test, ResponseStreamServesIstreamReaders)
-{
-    /// Contract: the body of a response handed to the AWS SDK as `std::iostream` can be consumed
-    /// through the `std::istream` interface itself - a character at a time through the get area
-    /// of `underflow`, in blocks through `xsgetn`, or both interleaved - the way the parsers of the
-    /// SDK read it, and not only by unwrapping it back into a `ReadBuffer`.
-    std::string data(1000, '\0');
-    for (size_t i = 0; i < data.size(); ++i)
-        data[i] = static_cast<char>('a' + i % 26);
-
-    {
-        DB::StdStreamFromReadBuffer stream(std::make_unique<ChunkedResponseBody>(data, 7), data.size());
-        std::string consumed{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
-        ASSERT_EQ(consumed, data);
-    }
-
-    {
-        DB::StdStreamFromReadBuffer stream(std::make_unique<ChunkedResponseBody>(data, 7), data.size());
-        std::string consumed;
-        while (consumed.size() < data.size())
-        {
-            /// A single character puts a whole chunk into the get area, the block read that follows
-            /// has to take the rest of the get area first and then continue from the buffer.
-            const int c = stream.get();
-            ASSERT_NE(c, std::char_traits<char>::eof());
-            consumed.push_back(static_cast<char>(c));
-
-            std::string block(std::min<size_t>(10, data.size() - consumed.size()), '\0');
-            stream.read(block.data(), static_cast<std::streamsize>(block.size()));
-            ASSERT_EQ(static_cast<size_t>(stream.gcount()), block.size());
-            consumed += block;
-        }
-        ASSERT_EQ(consumed, data);
-        ASSERT_EQ(stream.get(), std::char_traits<char>::eof());
-    }
-
-    {
-        /// The SDK positions the output side of a stream it only reads from. That has to fail the
-        /// way `std::streambuf` says - by returning -1 and setting `failbit` - and not throw, and
-        /// it must not move the input side.
-        DB::StdStreamFromReadBuffer stream(std::make_unique<ChunkedResponseBody>(data, 7), data.size());
-        ASSERT_EQ(stream.get(), 'a');
-
-        ASSERT_EQ(stream.rdbuf()->pubseekpos(0, std::ios_base::out), std::streampos(std::streamoff(-1)));
-        ASSERT_EQ(stream.rdbuf()->pubseekoff(0, std::ios_base::end, std::ios_base::out), std::streampos(std::streamoff(-1)));
-
-        ASSERT_NO_THROW(stream.seekp(0));
-        ASSERT_TRUE(stream.fail());
-        stream.clear();
-
-        ASSERT_EQ(stream.get(), 'b');
-    }
 }
 
 TEST_F(ReadBufferFromS3Test, GatherFillsWholeBufferAfterShortRead)
@@ -618,26 +523,23 @@ TEST_F(ReadBufferFromS3Test, IterateUsesStartAfterOnlyForFirstPage)
 {
     auto client = std::make_unique<ClientFake>();
     auto * fake = client.get();
-    fake->listObjectsV2Impl = [call = 0](const Aws::S3::Model::ListObjectsV2Request &) mutable
+    fake->list_objects_v2_fn = [call = 0](const DB::S3::ListObjectsV2Request &) mutable -> DB::S3::Outcome<DB::S3::ListObjectsV2Result>
     {
-        Aws::S3::Model::ListObjectsV2Result result;
+        DB::S3::ListObjectsV2Result result;
+        DB::S3::Object object;
         if (call == 0)
         {
-            Aws::S3::Model::Object object;
-            object.SetKey("prefix/file_011");
-            result.AddContents(object);
-            result.SetIsTruncated(true);
-            result.SetNextContinuationToken("next-page-token");
+            object.key = "prefix/file_011";
+            result.is_truncated = true;
+            result.next_continuation_token = "next-page-token";
         }
         else
         {
-            Aws::S3::Model::Object object;
-            object.SetKey("prefix/file_012");
-            result.AddContents(object);
-            result.SetIsTruncated(false);
+            object.key = "prefix/file_012";
         }
+        result.contents.push_back(std::move(object));
         ++call;
-        return Aws::S3::Model::ListObjectsV2Outcome(std::move(result));
+        return result;
     };
 
     DB::S3::URI uri;

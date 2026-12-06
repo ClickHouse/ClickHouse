@@ -13,7 +13,7 @@
 #include <fmt/format.h>
 
 #if USE_AWS_S3
-#include <aws/core/utils/memory/stl/AWSString.h>
+#include <IO/AWS/Credentials.h>
 #endif
 
 #include <charconv>
@@ -73,10 +73,20 @@ TEST(NoDumpArenas, ConfigValueIsExcludedFromCoreDump)
 
 #if USE_AWS_S3
 
-TEST(NoDumpArenas, AwsStringIsExcludedFromCoreDump)
+TEST(NoDumpArenas, AWSCredentialsAreExcludedFromCoreDump)
 {
-    Aws::String s(1 << 20, 's');
-    EXPECT_TRUE(isExcludedFromCoreDump(s.data()));
+    std::string secret(1 << 20, 's');
+    std::string token(1 << 20, 't');
+    DB::AWS::Credentials credentials("ACCESS_KEY_ID", secret, token);
+    EXPECT_TRUE(isExcludedFromCoreDump(std::string_view(credentials.secret_access_key).data()));
+    EXPECT_TRUE(isExcludedFromCoreDump(std::string_view(credentials.session_token).data()));
+
+    /// The credentials are copied on their way from a provider to a request.
+    DB::AWS::Credentials copy = credentials;
+    EXPECT_EQ(std::string_view(copy.secret_access_key), secret);
+    EXPECT_NE(std::string_view(copy.secret_access_key).data(), std::string_view(credentials.secret_access_key).data());
+    EXPECT_TRUE(isExcludedFromCoreDump(std::string_view(copy.secret_access_key).data()));
+    EXPECT_TRUE(isExcludedFromCoreDump(std::string_view(copy.session_token).data()));
 }
 
 #endif

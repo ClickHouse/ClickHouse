@@ -411,7 +411,7 @@ static bool isRefusedWrite(const Exception & e)
 #if USE_AWS_S3
     if (const auto * s3_exception = dynamic_cast<const S3Exception *>(&e))
         return DB::S3::isAuthenticationError(s3_exception->getS3ErrorCode())
-            || s3_exception->getS3ErrorCode() == Aws::S3::S3Errors::SIGNATURE_DOES_NOT_MATCH;
+            || s3_exception->getS3ErrorCode() == DB::S3::ErrorType::SIGNATURE_DOES_NOT_MATCH;
 #endif
     return false;
 }

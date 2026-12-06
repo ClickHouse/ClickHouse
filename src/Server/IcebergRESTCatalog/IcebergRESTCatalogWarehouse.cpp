@@ -241,7 +241,7 @@ void IcebergRESTCatalogWarehouse::checkStorageAccess() const
 #if USE_AWS_S3
     /// The credentials stay empty when STS refuses the role. S3 requests are then sent anonymously, and a public bucket accepts them.
     const auto credentials = object_storage->getS3StorageClient()->getCredentials();
-    if (credentials.GetAWSAccessKeyId().empty() || credentials.GetAWSSecretKey().empty())
+    if (credentials.isEmpty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot assume the role of warehouse {}. See the server log for the STS error", name);
 #endif
 

@@ -1,71 +1,44 @@
 #include <IO/S3/Client.h>
-#include <IO/S3/AwsFormat.h>
 
 #if USE_AWS_S3
 
 #include <algorithm>
-#include <ctime>
-#include <iterator>
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/trim.hpp>
-#include <Poco/URI.h>
-#include <aws/core/utils/crypto/Hash.h>
-#include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
-#include <Common/Stopwatch.h>
-#include <Common/Exception.h>
-#include <Common/Hex.h>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/SipHash.h>
-#include <Common/StringUtils.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <random>
 
-#include <aws/core/Aws.h>
-#include <aws/core/external/cjson/cJSON.h>
-#include <aws/core/utils/memory/AWSMemory.h>
-#include <aws/common/allocator.h>
-#include <aws/core/client/CoreErrors.h>
-#include <aws/core/utils/cbor/CborValue.h>
-#include <aws/s3/model/HeadBucketRequest.h>
-#include <aws/s3/model/GetObjectRequest.h>
-#include <aws/s3/model/HeadObjectRequest.h>
-#include <aws/s3/model/GetObjectTaggingRequest.h>
-#include <aws/s3/model/ListObjectsV2Request.h>
-#include <aws/core/endpoint/EndpointParameter.h>
-#include <aws/core/utils/HashingUtils.h>
-#include <aws/core/utils/logging/ErrorMacros.h>
-#include <aws/core/utils/logging/LogLevel.h>
-#include <aws/core/utils/memory/MemorySystemInterface.h>
-
-#include <Poco/Net/NetException.h>
 #include <Poco/Exception.h>
+#include <Poco/Net/HTTPResponse.h>
+#include <Poco/Net/NetException.h>
+#include <Poco/String.h>
+#include <Poco/URI.h>
 
-#include <IO/Expect404ResponseScope.h>
-#include <IO/S3/Requests.h>
-#include <IO/S3/PocoHTTPClientFactory.h>
-#include <IO/S3/AWSLogger.h>
-#include <IO/S3/Credentials.h>
-#include <Common/JemallocNoDumpArenas.h>
-#include <Interpreters/Context.h>
-
-#include <Common/assert_cast.h>
 #include <Common/Base64.h>
-#include <Common/logger_useful.h>
-#include <Common/OpenSSLHelpers.h>
-#include <IO/S3Common.h>
-
-#include <aws/core/http/HttpClient.h>
-#include <aws/core/http/HttpRequest.h>
-#include <aws/core/utils/memory/stl/AWSStringStream.h>
+#include <Common/Crypto/OpenSSLInitializer.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
+#include <Common/Exception.h>
+#include <Common/MD5.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
+#include <Common/SipHash.h>
+#include <Common/Stopwatch.h>
+#include <Common/StringUtils.h>
+#include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/logger_useful.h>
+#include <Common/thread_local_rng.h>
 
+#include <Core/LogsLevel.h>
 #include <Core/Settings.h>
 
-#include <base/sleep.h>
+#include <IO/AWS/ServiceClient.h>
+#include <IO/Expect404ResponseScope.h>
+#include <IO/ReadBuffer.h>
+#include <IO/S3/Credentials.h>
+#include <IO/S3/Requests.h>
+#include <IO/S3Common.h>
+#include <IO/S3Defines.h>
+#include <Interpreters/Context.h>
 
-#include <Common/thread_local_rng.h>
-#include <random>
+#include <base/sleep.h>
 
 
 namespace ProfileEvents
@@ -125,13 +98,12 @@ Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStr
     chassert(config.jitter_factor >= 0 && config.jitter_factor <= 1);
 }
 
-/// NOLINTNEXTLINE(google-runtime-int)
-bool Client::RetryStrategy::ShouldRetry(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error, long attemptedRetries) const
+bool Client::RetryStrategy::shouldRetry(const AWS::Error & error, size_t attempted_retries) const
 {
-    if (error.GetResponseCode() == Aws::Http::HttpResponseCode::MOVED_PERMANENTLY)
+    if (error.http_status == Poco::Net::HTTPResponse::HTTP_MOVED_PERMANENTLY)
         return false;
 
-    if (attemptedRetries >= config.max_retries)
+    if (attempted_retries >= config.max_retries)
         return false;
 
     if (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled())
@@ -141,22 +113,19 @@ bool Client::RetryStrategy::ShouldRetry(const Aws::Client::AWSError<Aws::Client:
     if (useGCSRewrite(error))
         return false;
 
-    return error.ShouldRetry();
+    return error.retryable;
 }
 
-bool Client::RetryStrategy::useGCSRewrite(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error)
+bool Client::RetryStrategy::useGCSRewrite(const AWS::Error & error)
 {
-    return error.GetResponseCode() == Aws::Http::HttpResponseCode::GATEWAY_TIMEOUT
-        && error.GetExceptionName() == "InternalError"
-        && error.GetMessage().contains("use the Rewrite method in the JSON API");
+    return error.http_status == Poco::Net::HTTPResponse::HTTP_GATEWAY_TIMEOUT
+        && error.code == "InternalError"
+        && error.message.contains("use the Rewrite method in the JSON API");
 }
 
-
-/// NOLINTNEXTLINE(google-runtime-int)
-long Client::RetryStrategy::CalculateDelayBeforeNextRetry(const Aws::Client::AWSError<Aws::Client::CoreErrors>&, long attemptedRetries) const
+std::chrono::milliseconds Client::RetryStrategy::getDelayBeforeNextRetry(const AWS::Error &, size_t attempted_retries) const
 {
-    chassert(attemptedRetries >= 0);
-    uint64_t backoff_limited_pow = 1ul << std::clamp(attemptedRetries, 0l, 31l);
+    uint64_t backoff_limited_pow = 1ul << std::min<size_t>(attempted_retries, 31);
 
     uint64_t res = 0;
     if (config.jitter_factor > 0)
@@ -170,68 +139,82 @@ long Client::RetryStrategy::CalculateDelayBeforeNextRetry(const Aws::Client::AWS
         res = std::min<uint64_t>(config.initial_delay_ms * backoff_limited_pow, config.max_delay_ms);
 
     LOG_TEST(log, "Next retry in {} ms", res);
-    return res;
+    return std::chrono::milliseconds(res);
 }
 
-/// NOLINTNEXTLINE(google-runtime-int)
-long Client::RetryStrategy::GetMaxAttempts() const
+size_t Client::RetryStrategy::getMaxAttempts() const
 {
     return config.max_retries + 1;
 }
 
-void Client::RetryStrategy::RequestBookkeeping(const Aws::Client::HttpResponseOutcome & httpResponseOutcome)
+/// Where a request goes and how it is signed: what the rules of S3 for the endpoint, the bucket and the region give.
+struct Client::RequestTarget
 {
-    if (!httpResponseOutcome.IsSuccess())
-    {
-        const auto & error = httpResponseOutcome.GetError();
-        if (error.ShouldRetry())
-            LOG_TRACE(
-                log,
-                "Attempt {}/{} failed with a retryable error, HTTP response code: {}, error: {}",
-                httpResponseOutcome.GetRetryCount() + 1,
-                GetMaxAttempts(),
-                error.GetResponseCode(),
-                error.GetMessage());
-    }
-}
+    String scheme;
+    /// An IPv6 address is in square brackets.
+    String host;
+    /// Zero means the default port of the scheme.
+    UInt16 port = 0;
+    /// The segments of the path in front of the key, not encoded: the path of the endpoint,
+    /// and the bucket if it is addressed by the path and not by the name of the host.
+    VectorWithMemoryTracking<String> path_segments;
+    /// Whether the path of a request without a key ends with a slash.
+    bool path_has_trailing_slash = false;
 
-void Client::RetryStrategy::RequestBookkeeping(
-    const Aws::Client::HttpResponseOutcome & httpResponseOutcome, const Aws::Client::AWSError<Aws::Client::CoreErrors> & lastError)
-{
-    if (httpResponseOutcome.IsSuccess())
-        LOG_TRACE(
-            log,
-            "Attempt {}/{} succeeded with HTTP response code: {}; the previous attempt failed with HTTP response code: {}, error: {}",
-            httpResponseOutcome.GetRetryCount() + 1,
-            GetMaxAttempts(),
-            httpResponseOutcome.GetResult()->GetResponseCode(),
-            lastError.GetResponseCode(),
-            lastError.GetMessage());
-    RequestBookkeeping(httpResponseOutcome);
-}
+    AWS::SigningParameters signing;
+    /// The request is signed with the credentials of a session of S3 Express One Zone.
+    bool s3express_session = false;
+
+    String getAuthority() const { return port ? host + ":" + std::to_string(port) : host; }
+
+    /// Without the key.
+    String getURL() const
+    {
+        String url = scheme + "://" + getAuthority();
+        for (const auto & segment : path_segments)
+        {
+            url += '/';
+            url += AWS::encodeURIComponent(segment);
+        }
+        if (path_segments.empty() || path_has_trailing_slash)
+            url += '/';
+        return url;
+    }
+};
 
 namespace
 {
 
-void verifyClientConfiguration(const Aws::Client::ClientConfiguration & client_config)
+/// The retries of a client: when the retries are coordinated across the threads,
+/// the loop of a single request gives way to that coordination.
+AWS::RetryStrategyPtr makeRetryStrategy(const PocoHTTPClientConfiguration & client_configuration)
 {
-    if (!client_config.retryStrategy)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The S3 client can only be used with Client::RetryStrategy, define it in the client configuration");
-
-    assert_cast<const Client::RetryStrategy &>(*client_config.retryStrategy);
+    auto config = client_configuration.retry_strategy;
+    if (client_configuration.s3_slow_all_threads_after_retryable_error)
+        config.max_retries = 1;
+    return std::make_shared<Client::RetryStrategy>(config);
 }
 
-void addAdditionalAMZHeadersToCanonicalHeadersList(
-    Aws::AmazonWebServiceRequest & request,
-    const NormalizedHTTPHeaderEntries & extra_headers
-)
+std::shared_ptr<PocoHTTPClient> makeHTTPClient(const PocoHTTPClientConfiguration & client_configuration)
+{
+    if (Poco::toLower(client_configuration.http_client) == "gcp_oauth")
+        return std::make_shared<PocoHTTPClientGCPOAuth>(client_configuration);
+    return std::make_shared<PocoHTTPClient>(client_configuration);
+}
+
+String withScheme(const String & endpoint, const String & default_scheme)
+{
+    if (endpoint.starts_with("http://") || endpoint.starts_with("https://"))
+        return endpoint;
+    return default_scheme + "://" + endpoint;
+}
+
+void addAdditionalAMZHeadersToCanonicalHeadersList(Request & request, const NormalizedHTTPHeaderEntries & extra_headers)
 {
     for (const auto & header : extra_headers)
     {
         if (header.name.starts_with("x-amz-"))
-        {
-            request.SetAdditionalCustomHeaderValue(Aws::String(header.name), Aws::String(header.value));
-        }
+            request.setAdditionalHeader(header.name, String(std::string_view(header.value)));
     }
 }
 
@@ -243,44 +226,6 @@ void incrementProfileEvents(ProfileEvents::Event read_event, ProfileEvents::Even
     else
         ProfileEvents::increment(write_event);
 }
-}
-
-std::unique_ptr<Client> Client::create(
-    size_t max_redirects_,
-    ServerSideEncryptionKMSConfig sse_kms_config_,
-    const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> & credentials_provider,
-    const PocoHTTPClientConfiguration & client_configuration,
-    Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads,
-    const ClientSettings & client_settings,
-    const std::shared_ptr<ClientCache> & shared_cache)
-{
-    verifyClientConfiguration(client_configuration);
-    return std::unique_ptr<Client>(
-        new Client(max_redirects_, std::move(sse_kms_config_), credentials_provider, client_configuration, sign_payloads, client_settings, shared_cache));
-}
-
-std::unique_ptr<Client> Client::clone() const
-{
-    return cloneWithConfigurationOverride(this->client_configuration);
-}
-
-std::unique_ptr<Client> Client::cloneWithConfigurationOverride(const PocoHTTPClientConfiguration & client_configuration_override) const
-{
-    /// `retryStrategy` is the object the SDK retries with, and `ClientFactory::create` builds it from
-    /// `retry_strategy`, so overriding only the latter would keep the retries of the client being cloned.
-    auto config = client_configuration_override;
-    config.validateRetryStrategy();
-    auto retry_strategy = config.retry_strategy;
-    /// As in `ClientFactory::create`: per-thread retries give way to the global coordination.
-    if (config.s3_slow_all_threads_after_retryable_error)
-        retry_strategy.max_retries = 1;
-    config.retryStrategy = std::make_shared<Client::RetryStrategy>(retry_strategy);
-
-    return std::unique_ptr<Client>(new Client(*this, config));
-}
-
-namespace
-{
 
 ProviderType deduceProviderType(std::string_view url)
 {
@@ -316,28 +261,313 @@ std::optional<S3::URI> getRegionalURIForGlobalEndpoint(
     return result;
 }
 
+/// The functions below are the conditions of the endpoint rules of S3, which every AWS SDK applies the same way.
+
+/// A label of a host name: letters, digits and hyphens, begins with a letter or a digit.
+bool isValidHostLabel(std::string_view label)
+{
+    if (label.empty() || label.size() > 63 || !isAlphaNumericASCII(label[0]))
+        return false;
+    return std::ranges::all_of(label, [](char c) { return isAlphaNumericASCII(c) || c == '-'; });
+}
+
+bool isIPv4Address(std::string_view host)
+{
+    size_t parts = 0;
+    while (true)
+    {
+        size_t dot = host.find('.');
+        std::string_view part = host.substr(0, dot);
+        if (part.empty() || part.size() > 3 || !std::ranges::all_of(part, isNumericASCII))
+            return false;
+        UInt32 value = 0;
+        for (char c : part)
+            value = value * 10 + (c - '0');
+        if (value > 255)
+            return false;
+        ++parts;
+        if (dot == std::string_view::npos)
+            break;
+        host.remove_prefix(dot + 1);
+    }
+    return parts == 4;
+}
+
+/// Whether a bucket can be addressed as `bucket.endpoint`: its name has to be a part of a host name then.
+/// A name with dots is not accepted over TLS, because the wildcard certificate of the endpoint does not match it.
+bool isVirtualHostableBucket(std::string_view bucket, bool allow_dots)
+{
+    if (bucket.size() < 3 || bucket.size() > 63)
+        return false;
+    if (std::ranges::any_of(bucket, isUpperAlphaASCII))
+        return false;
+    if (!allow_dots)
+        return isValidHostLabel(bucket);
+
+    if (isIPv4Address(bucket))
+        return false;
+    while (true)
+    {
+        size_t dot = bucket.find('.');
+        if (!isValidHostLabel(bucket.substr(0, dot)))
+            return false;
+        if (dot == std::string_view::npos)
+            return true;
+        bucket.remove_prefix(dot + 1);
+    }
+}
+
+/// A directory bucket of S3 Express One Zone, or an access point of one. Its name tells that: `name--zone--x-s3`.
+bool isS3ExpressBucketName(std::string_view bucket)
+{
+    return bucket.ends_with("--x-s3") || bucket.ends_with("--xa-s3");
+}
+
+/// The zone from the name of a directory bucket: `usw2-az1` of `name--usw2-az1--x-s3`.
+std::optional<String> getS3ExpressZone(std::string_view bucket)
+{
+    size_t suffix = bucket.rfind("--");
+    if (suffix == std::string_view::npos || suffix == 0)
+        return {};
+    size_t zone = bucket.rfind("--", suffix - 1);
+    if (zone == std::string_view::npos || zone + 2 >= suffix)
+        return {};
+    return String(bucket.substr(zone + 2, suffix - zone - 2));
+}
+
+/// A host name that can be sent a request to: labels of letters, digits and hyphens, or an IPv6 address in brackets.
+/// A host that is taken from a response of a server is checked with it as well.
+bool isValidHost(std::string_view host)
+{
+    if (host.starts_with('['))
+        return host.ends_with(']') && host.size() > 2
+            && std::ranges::all_of(host.substr(1, host.size() - 2), [](char c) { return isHexDigit(c) || c == ':' || c == '.'; });
+
+    /// A name with the dot of the root at its end is a valid name.
+    if (host.ends_with('.'))
+        host.remove_suffix(1);
+
+    if (host.empty() || host.size() > 255)
+        return false;
+    while (true)
+    {
+        size_t dot = host.find('.');
+        std::string_view label = host.substr(0, dot);
+        if (!isValidHostLabel(label) || !isAlphaNumericASCII(label.back()))
+            return false;
+        if (dot == std::string_view::npos)
+            return true;
+        host.remove_prefix(dot + 1);
+    }
+}
+
+void appendPathSegments(VectorWithMemoryTracking<String> & segments, std::string_view path)
+{
+    while (!path.empty())
+    {
+        size_t slash = path.find('/');
+        if (slash != 0)
+            segments.emplace_back(path.substr(0, slash));
+        if (slash == std::string_view::npos)
+            break;
+        path.remove_prefix(slash + 1);
+    }
+}
+
+struct EndpointURL
+{
+    String scheme;
+    String host;
+    UInt16 port = 0;
+    VectorWithMemoryTracking<String> path_segments;
+    bool path_has_trailing_slash = false;
+    bool is_ip = false;
+};
+
+EndpointURL parseEndpointURL(const String & endpoint, const String & default_scheme)
+{
+    Poco::URI uri(withScheme(endpoint, default_scheme));
+
+    EndpointURL res;
+    res.scheme = uri.getScheme();
+    res.host = uri.getHost();
+    const bool is_ipv6 = res.host.contains(':');
+    if (is_ipv6)
+        res.host = "[" + res.host + "]";
+    res.is_ip = is_ipv6 || isIPv4Address(res.host);
+
+    const UInt16 default_port = res.scheme == "https" ? 443 : 80;
+    res.port = uri.getPort() == default_port ? 0 : uri.getPort();
+
+    const String & path = uri.getPath();
+    appendPathSegments(res.path_segments, path);
+    res.path_has_trailing_slash = !res.path_segments.empty() && path.ends_with('/');
+    return res;
+}
+
+/// The name of the host from a URL, or from a host with a port, that a server has sent.
+String getHostOfEndpoint(std::string_view endpoint)
+{
+    if (size_t pos = endpoint.find("://"); pos != std::string_view::npos)
+        endpoint.remove_prefix(pos + 3);
+    return String(endpoint.substr(0, endpoint.find_first_of("/:?")));
+}
+
+/// The endpoint that S3 tells to send the request to instead: in the `Location` header of a redirect,
+/// or in the document of the error.
+String extractEndpoint(const Error & error)
+{
+    if (auto it = error.headers.find("location"); it != error.headers.end())
+        return getHostOfEndpoint(it->second);
+    return getHostOfEndpoint(error.getDetail("Endpoint"));
+}
+
+String findRegionInError(const Error & error)
+{
+    if (auto it = error.headers.find("x-amz-bucket-region"); it != error.headers.end())
+        return it->second;
+
+    if (const auto & region = error.getDetail("Region"); !region.empty())
+        return region;
+
+    /// The last resort: the region in the name of the host of the redirect.
+    /// `bucket.s3.region.amazonaws.com`, `bucket.s3-region.amazonaws.com`, or `s3.region.amazonaws.com/bucket`.
+    if (auto it = error.headers.find("location"); it != error.headers.end())
+    {
+        String host = getHostOfEndpoint(it->second);
+        size_t pos = host.find(".amazonaws.com");
+        if (pos == 0 || pos == String::npos)
+            return {};
+        size_t end = pos;
+        while (pos > 0 && host[pos - 1] != '.')
+            --pos;
+        std::string_view region = std::string_view(host).substr(pos, end - pos);
+        /// The global endpoint, `bucket.s3.amazonaws.com`, has no region in its name.
+        if (region == "s3")
+            return {};
+        if (region.starts_with("s3-"))
+            region.remove_prefix(3);
+        if (region.starts_with("fips-"))
+            region.remove_prefix(5);
+        return String(region);
+    }
+
+    return {};
+}
+
+/// The region of the bucket if the response of S3 tells it.
+/// It goes to the signature and to the name of a host, so only a name that can be a region is taken from a response.
+String extractRegion(const Error & error)
+{
+    String region = findRegionInError(error);
+    if (!isValidHostLabel(region))
+        return {};
+    return region;
+}
+
+Error makeEndpointResolutionError(String message)
+{
+    return Error(ErrorType::ENDPOINT_RESOLUTION_FAILURE, "ENDPOINT_RESOLUTION_FAILURE", std::move(message), /*retryable*/ false);
+}
+
+/// The clock of the client can be wrong, and a signature is valid only for some minutes around the time it was made at.
+/// So the time of the server is learned from its responses, and the requests are signed for that time.
+
+/// A request that took longer says little about the clock.
+constexpr auto CLOCK_SKEW_MAX_TRUSTED_REQUEST_DURATION = std::chrono::minutes(15);
+/// A signature fails if the clocks differ by more than that.
+constexpr auto CLOCK_SKEW_DETECTION_THRESHOLD = std::chrono::minutes(4);
+
+std::optional<std::chrono::milliseconds> measureClockSkew(const AWS::HTTPHeaders & headers, AWS::TimePoint sent_time, AWS::TimePoint received_time)
+{
+    auto it = headers.find("date");
+    /// A response from a cache has the time when it was made, not the current one.
+    if (it == headers.end() || headers.contains("age"))
+        return {};
+
+    auto server_time = AWS::tryParseDateTime(it->second);
+    if (!server_time)
+        return {};
+
+    if (received_time - sent_time > CLOCK_SKEW_MAX_TRUSTED_REQUEST_DURATION)
+        return {};
+
+    return std::chrono::duration_cast<std::chrono::milliseconds>(*server_time - received_time);
+}
+
+bool isClockSkewError(const Error & error)
+{
+    switch (error.type)
+    {
+        case ErrorType::INVALID_SIGNATURE:
+        case ErrorType::SIGNATURE_DOES_NOT_MATCH:
+        case ErrorType::REQUEST_TIME_TOO_SKEWED:
+        case ErrorType::ACCESS_DENIED:
+            return true;
+        default:
+            return error.code == "AuthFailure";
+    }
+}
+
+template <typename RequestType>
+const String * getKeyOfRequest(const RequestType & request)
+{
+    if constexpr (requires { request.key; })
+        return &request.key;
+    else
+        return nullptr;
+}
+
+/// The requests that S3 does not take without a digest of the body.
+template <typename RequestType>
+constexpr bool is_body_checksum_required = std::is_same_v<RequestType, PutObjectTaggingRequest> || std::is_same_v<RequestType, DeleteObjectsRequest>;
+
+}
+
+std::unique_ptr<Client> Client::create(
+    size_t max_redirects_,
+    ServerSideEncryptionKMSConfig sse_kms_config_,
+    const AWS::CredentialsProviderPtr & credentials_provider,
+    const PocoHTTPClientConfiguration & client_configuration,
+    const ClientSettings & client_settings,
+    const std::shared_ptr<ClientCache> & shared_cache)
+{
+    return std::unique_ptr<Client>(
+        new Client(max_redirects_, std::move(sse_kms_config_), credentials_provider, client_configuration, client_settings, shared_cache));
+}
+
+std::unique_ptr<Client> Client::clone() const
+{
+    return cloneWithConfigurationOverride(this->client_configuration);
+}
+
+std::unique_ptr<Client> Client::cloneWithConfigurationOverride(const PocoHTTPClientConfiguration & client_configuration_override) const
+{
+    /// The new client makes its retry strategy and its HTTP client from the configuration it is given.
+    auto config = client_configuration_override;
+    config.validateRetryStrategy();
+    return std::unique_ptr<Client>(new Client(*this, config));
 }
 
 Client::Client(
     size_t max_redirects_,
     ServerSideEncryptionKMSConfig sse_kms_config_,
-    const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> & credentials_provider_,
+    const AWS::CredentialsProviderPtr & credentials_provider_,
     const PocoHTTPClientConfiguration & client_configuration_,
-    Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads_,
     const ClientSettings & client_settings_,
     const std::shared_ptr<ClientCache> & shared_cache)
-    : Aws::S3::S3Client(credentials_provider_, client_configuration_, sign_payloads_, client_settings_.use_virtual_addressing)
-    , credentials_provider(credentials_provider_)
+    : credentials_provider(credentials_provider_)
     , client_configuration(client_configuration_)
-    , sign_payloads(sign_payloads_)
     , client_settings(client_settings_)
+    , http_client(makeHTTPClient(client_configuration))
+    , retry_strategy(makeRetryStrategy(client_configuration))
+    , explicit_region(client_configuration.region)
     , max_redirects(max_redirects_)
     , sse_kms_config(std::move(sse_kms_config_))
     , log(getLogger("S3Client"))
 {
-    auto * endpoint_provider = dynamic_cast<Aws::S3::Endpoint::S3DefaultEpProviderBase *>(accessEndpointProvider().get());
-    endpoint_provider->GetBuiltInParameters().GetParameter("Region").GetString(explicit_region);
-    endpoint_provider->GetBuiltInParameters().GetParameter("Endpoint").GetString(initial_endpoint);
+    if (!client_configuration.endpoint_override.empty())
+        initial_endpoint = withScheme(client_configuration.endpoint_override, client_configuration.scheme);
 
     provider_type = deduceProviderType(initial_endpoint);
     LOG_TRACE(log, "Provider type: {}", toString(provider_type));
@@ -353,17 +583,17 @@ Client::Client(
         /// and replace all headers with a valid prefix when needed
         if (credentials_provider)
         {
-            auto credentials = credentials_provider->GetAWSCredentials();
-            if (credentials.IsEmpty())
+            auto credentials = credentials_provider->getCredentials();
+            if (credentials.isEmpty())
                 api_mode = ApiMode::GCS;
         }
     }
 
-    LOG_TRACE(log, "API mode of the S3 client: {}", api_mode);
+    LOG_TRACE(log, "API mode of the S3 client: {}", toString(api_mode));
 
     logConfiguration();
 
-    detect_region = provider_type == ProviderType::AWS && explicit_region == Aws::Region::AWS_GLOBAL;
+    detect_region = provider_type == ProviderType::AWS && explicit_region == AWS_GLOBAL_REGION;
 
     if (shared_cache)
         cache = shared_cache;
@@ -376,18 +606,18 @@ Client::Client(
 
 Client::Client(
     const Client & other, const PocoHTTPClientConfiguration & client_configuration_)
-    : Aws::S3::S3Client(other.credentials_provider, client_configuration_, other.sign_payloads,
-                        other.client_settings.use_virtual_addressing)
-    , initial_endpoint(other.initial_endpoint)
+    : initial_endpoint(other.initial_endpoint)
     , credentials_provider(other.credentials_provider)
     , client_configuration(client_configuration_)
-    , sign_payloads(other.sign_payloads)
     , client_settings(other.client_settings)
+    , http_client(makeHTTPClient(client_configuration))
+    , retry_strategy(makeRetryStrategy(client_configuration))
     , explicit_region(other.explicit_region)
     , detect_region(other.detect_region)
     , provider_type(other.provider_type)
     , api_mode(other.api_mode)
     , max_redirects(other.max_redirects)
+    , clock_skew_ms(other.clock_skew_ms.load(std::memory_order_relaxed))
     , sse_kms_config(other.sse_kms_config)
     , log(getLogger("S3Client"))
 {
@@ -412,24 +642,34 @@ Client::~Client()
     }
 }
 
-Aws::Auth::AWSCredentials Client::getCredentials() const
+AWS::Credentials Client::getCredentials() const
 {
-    return credentials_provider->GetAWSCredentials();
+    return credentials_provider ? credentials_provider->getCredentials() : AWS::Credentials{};
 }
 
-bool Client::checkIfCredentialsChanged(const Aws::S3::S3Error & error) const
+void Client::enableRequestProcessing() const
 {
-    return error.GetExceptionName() == "AuthenticationRequired" || error.GetExceptionName() == "ExpiredToken";
+    http_client->enableRequestProcessing();
 }
 
-bool Client::checkIfWrongRegionDefined(std::string_view bucket, const Aws::S3::S3Error & error, Aws::String & region) const
+void Client::disableRequestProcessing() const
+{
+    http_client->disableRequestProcessing();
+}
+
+bool Client::checkIfCredentialsChanged(const Error & error) const
+{
+    return error.code == "AuthenticationRequired" || error.code == "ExpiredToken";
+}
+
+bool Client::checkIfWrongRegionDefined(std::string_view bucket, const Error & error, String & region) const
 {
     if (detect_region)
         return false;
 
-    if (error.GetResponseCode() == Aws::Http::HttpResponseCode::BAD_REQUEST && error.GetExceptionName() == "AuthorizationHeaderMalformed")
+    if (error.http_status == Poco::Net::HTTPResponse::HTTP_BAD_REQUEST && error.code == "AuthorizationHeaderMalformed")
     {
-        region = GetErrorMarshaller()->ExtractRegion(error);
+        region = extractRegion(error);
 
         if (region.empty())
             region = getRegionForBucket(bucket, /*force_detect*/ true);
@@ -459,14 +699,14 @@ void Client::setKMSHeaders(RequestType & request) const
     // Don't do anything unless a key ID was specified
     if (sse_kms_config.key_id)
     {
-        request.SetServerSideEncryption(Model::ServerSideEncryption::aws_kms);
+        request.server_side_encryption = "aws:kms";
         // If the key ID was specified but is empty, treat it as using the AWS managed key and omit the header
         if (!sse_kms_config.key_id->empty())
-            request.SetSSEKMSKeyId(*sse_kms_config.key_id);
+            request.sse_kms_key_id = *sse_kms_config.key_id;
         if (sse_kms_config.encryption_context)
-            request.SetSSEKMSEncryptionContext(*sse_kms_config.encryption_context);
+            request.sse_kms_encryption_context = *sse_kms_config.encryption_context;
         if (sse_kms_config.bucket_key_enabled)
-            request.SetBucketKeyEnabled(*sse_kms_config.bucket_key_enabled);
+            request.bucket_key_enabled = *sse_kms_config.bucket_key_enabled;
     }
 }
 
@@ -475,20 +715,556 @@ template void Client::setKMSHeaders<CreateMultipartUploadRequest>(CreateMultipar
 template void Client::setKMSHeaders<CopyObjectRequest>(CopyObjectRequest & request) const;
 template void Client::setKMSHeaders<PutObjectRequest>(PutObjectRequest & request) const;
 
-Model::HeadObjectOutcome Client::HeadObject(HeadObjectRequest & request) const
+
+Outcome<Client::RequestTarget> Client::resolveRequestTarget(
+    const String & bucket, const String & region_override, const S3::URI * uri_override, bool is_create_session) const
+{
+    const String & region = region_override.empty() ? explicit_region : region_override;
+    const String & endpoint = uri_override ? uri_override->endpoint : initial_endpoint;
+    const bool force_path_style = uri_override ? !uri_override->is_virtual_hosted_style : !client_settings.use_virtual_addressing;
+    const bool has_custom_endpoint = !endpoint.empty();
+
+    RequestTarget target;
+    /// S3 verifies the signature against the path as it is sent, and requires the hash of the payload in a header.
+    target.signing.double_encode_path = false;
+    target.signing.sign_payload = true;
+    target.signing.add_content_sha256_header = true;
+
+    EndpointURL url;
+    if (has_custom_endpoint)
+        url = parseEndpointURL(endpoint, client_configuration.scheme);
+
+    if (isS3ExpressBucketName(bucket))
+    {
+        /// A directory bucket is always addressed by the name of the host, whatever the addressing style is,
+        /// and its requests are signed with the credentials of a session, except for the request that creates it.
+        target.signing.service = "s3express";
+        target.signing.region = region;
+        if (!is_create_session)
+        {
+            target.s3express_session = true;
+            target.signing.session_token_header = "x-amz-s3session-token";
+        }
+
+        if (has_custom_endpoint && url.is_ip)
+        {
+            target.scheme = url.scheme;
+            target.host = url.host;
+            target.port = url.port;
+            target.path_segments.push_back(bucket);
+            for (auto & segment : url.path_segments)
+                target.path_segments.push_back(std::move(segment));
+            target.path_has_trailing_slash = url.path_has_trailing_slash;
+            return target;
+        }
+
+        if (!isVirtualHostableBucket(bucket, /*allow_dots*/ false))
+            return std::unexpected(makeEndpointResolutionError("S3Express bucket name is not a valid virtual hostable name."));
+
+        if (has_custom_endpoint)
+        {
+            target.scheme = url.scheme;
+            target.host = bucket + "." + url.host;
+            target.port = url.port;
+            target.path_segments = std::move(url.path_segments);
+            target.path_has_trailing_slash = url.path_has_trailing_slash;
+            return target;
+        }
+
+        auto zone = getS3ExpressZone(bucket);
+        if (!zone)
+            return std::unexpected(makeEndpointResolutionError("Unrecognized S3Express bucket name format."));
+
+        /// `https://s3.region.amazonaws.com` gives `https://bucket.s3express-zone.region.amazonaws.com`.
+        url = parseEndpointURL(expandRegionToAmazonPath(region), "https");
+        target.scheme = url.scheme;
+        target.host = fmt::format("{}.s3express-{}{}", bucket, *zone, std::string_view(url.host).substr(std::min<size_t>(2, url.host.size())));
+        return target;
+    }
+
+    target.signing.service = "s3";
+    target.signing.region = region == AWS_GLOBAL_REGION ? "us-east-1" : region;
+
+    if (!has_custom_endpoint)
+        url = parseEndpointURL(expandRegionToAmazonPath(region), "https");
+
+    /// A bucket is addressed as `bucket.endpoint` if its name can be a part of a name of a host,
+    /// and as `endpoint/bucket` otherwise, or if the path style is asked for.
+    const bool is_addressable_by_host = !force_path_style
+        && (isVirtualHostableBucket(bucket, /*allow_dots*/ false)
+            || (has_custom_endpoint && url.scheme == "http" && isVirtualHostableBucket(bucket, /*allow_dots*/ true)));
+
+    if (is_addressable_by_host && !isValidHostLabel(region))
+        return std::unexpected(makeEndpointResolutionError("Invalid region: region was not a valid DNS name."));
+
+    /// There are no subdomains of an IP address.
+    const bool virtual_hosted = is_addressable_by_host && !(has_custom_endpoint && url.is_ip);
+
+    target.scheme = url.scheme;
+    target.port = url.port;
+    target.path_segments = std::move(url.path_segments);
+    if (virtual_hosted)
+    {
+        target.host = bucket + "." + url.host;
+        target.path_has_trailing_slash = url.path_has_trailing_slash;
+    }
+    else
+    {
+        target.host = url.host;
+        if (!bucket.empty())
+            target.path_segments.push_back(bucket);
+        else
+            target.path_has_trailing_slash = !target.path_segments.empty();
+    }
+    return target;
+}
+
+void Client::prepareHTTPRequest(
+    AWS::HTTPRequest & http_request,
+    const Request & request,
+    const RequestTarget & target,
+    const String * key,
+    bool body_checksum_required,
+    bool translate_to_gcs) const
+{
+    http_request.scheme = target.scheme;
+    http_request.host = target.host;
+    http_request.port = target.port;
+
+    /// The bucket and the key are percent-encoded here, once: the path is sent and signed as it is.
+    String path;
+    for (const auto & segment : target.path_segments)
+    {
+        path += '/';
+        path += AWS::encodeURIComponent(segment);
+    }
+
+    bool has_trailing_slash = target.path_has_trailing_slash;
+    if (key)
+    {
+        /// The empty segments of a key are not sent, so `a//b` is the object `a/b`. The existing data is written
+        /// that way: this is what the AWS SDK did, and the keys of the objects must not change.
+        VectorWithMemoryTracking<String> key_segments;
+        appendPathSegments(key_segments, *key);
+        for (const auto & segment : key_segments)
+        {
+            path += '/';
+            path += AWS::encodeURIComponent(segment);
+        }
+        has_trailing_slash = key->ends_with('/');
+    }
+
+    if (path.empty())
+        path = "/";
+    else if (has_trailing_slash)
+        path += '/';
+    http_request.path = std::move(path);
+
+    for (const auto & [name, value] : request.getAdditionalHeaders())
+        http_request.headers[name] = value;
+
+    if (!client_configuration.user_agent.empty() && !http_request.headers.contains("user-agent"))
+        http_request.headers["user-agent"] = client_configuration.user_agent;
+
+    switch (request.getBodyChecksum())
+    {
+        case BodyChecksum::None:
+            break;
+        case BodyChecksum::ContentMD5:
+        {
+            if (OpenSSLInitializer::instance().isMD5Available())
+            {
+                http_request.headers["content-md5"] = RequestChecksum::calculateContentMD5(http_request.body.get());
+            }
+            else if (body_checksum_required)
+            {
+                /// MD5 is not allowed (FIPS), and S3 does not take the request without a digest.
+                http_request.headers["x-amz-sdk-checksum-algorithm"]
+                    = String(RequestChecksum::getFlexibleChecksumName(RequestChecksum::Algorithm::SHA256));
+                http_request.headers["x-amz-checksum-sha256"]
+                    = RequestChecksum::calculateFlexibleChecksum(http_request.body.get(), RequestChecksum::Algorithm::SHA256);
+            }
+            break;
+        }
+        case BodyChecksum::Flexible:
+        {
+            const auto algorithm = request.getUploadChecksumAlgorithm();
+            const std::string_view header_name
+                = algorithm == RequestChecksum::Algorithm::CRC32 ? "x-amz-checksum-crc32" : "x-amz-checksum-sha256";
+            /// The request can have the checksum already, e.g. the one that was calculated while the data was written.
+            if (!http_request.headers.contains(header_name))
+                http_request.headers[String(header_name)] = RequestChecksum::calculateFlexibleChecksum(http_request.body.get(), algorithm);
+            break;
+        }
+    }
+
+    http_request.setContentLength();
+
+    if (translate_to_gcs)
+        translateHeadersToGCS(http_request);
+}
+
+Outcome<AWS::Credentials> Client::getS3ExpressSessionCredentials(const Request & request) const
+{
+    /// The credentials that are about to expire are not used: a request can take a while.
+    static constexpr auto expiration_margin = std::chrono::minutes(1);
+    static constexpr size_t max_sessions = 100;
+
+    const auto now = std::chrono::system_clock::now();
+    const auto is_usable = [&](const AWS::Credentials & credentials)
+    {
+        return !credentials.expiration || *credentials.expiration - expiration_margin > now;
+    };
+
+    {
+        std::lock_guard lock(s3express_sessions_mutex);
+        auto it = s3express_sessions.find(request.bucket);
+        if (it != s3express_sessions.end() && is_usable(it->second))
+            return it->second;
+    }
+
+    /// The session is created outside of the lock: it is a request to the service.
+    /// The threads that find no session at the same time create one each, and the last one stays.
+    CreateSessionRequest create_session_request;
+    create_session_request.bucket = request.bucket;
+    create_session_request.overrideRegion(request.getRegionOverride());
+    if (const auto & uri_override = request.getURIOverride())
+        create_session_request.overrideURI(*uri_override);
+
+    auto outcome = makeRequest<CreateSessionRequest, CreateSessionResult>(create_session_request);
+    if (!outcome)
+        return std::unexpected(std::move(outcome.error()));
+
+    std::lock_guard lock(s3express_sessions_mutex);
+    if (s3express_sessions.size() >= max_sessions)
+    {
+        std::erase_if(s3express_sessions, [&](const auto & session) { return !is_usable(session.second); });
+        if (s3express_sessions.size() >= max_sessions)
+            s3express_sessions.clear();
+    }
+    s3express_sessions.insert_or_assign(request.bucket, outcome->credentials);
+    return std::move(outcome->credentials);
+}
+
+Outcome<AWS::HTTPResponse> Client::sendHTTPRequest(AWS::HTTPRequest & http_request, const RequestTarget & target, const Request & request) const
+{
+    /// The region that a response tells is tried this many times for one request, so that a server
+    /// that names another region every time cannot keep the request going forever.
+    static constexpr size_t max_region_switches = 2;
+
+    if (!isValidHost(http_request.host))
+        return std::unexpected(Error(ErrorType::VALIDATION, "", "Invalid DNS Label found in URI host", /*retryable*/ false));
+
+    /// The same for all the attempts of the request.
+    http_request.headers["amz-sdk-invocation-id"] = AWS::generateInvocationId();
+
+    const size_t max_attempts = retry_strategy->getMaxAttempts();
+    const String original_host = http_request.host;
+
+    AWS::SigningParameters signing = target.signing;
+    size_t region_switches = 0;
+    bool has_session_token_header = false;
+    std::optional<Error> previous_error;
+
+    for (size_t retries = 0;; ++retries)
+    {
+        AWS::setAttemptHeader(http_request, retries + 1, max_attempts);
+        http_request.headers["host"] = http_request.getAuthority();
+
+        const auto sent_time = std::chrono::system_clock::now();
+        const auto used_clock_skew = std::chrono::milliseconds(clock_skew_ms.load(std::memory_order_relaxed));
+        std::optional<std::chrono::milliseconds> measured_clock_skew;
+
+        Error error;
+        try
+        {
+            /// The request is signed anew for every attempt: the signature has the time in it,
+            /// the credentials could have been refreshed, and the region or the host could have changed.
+            AWS::Credentials credentials;
+            if (target.s3express_session)
+            {
+                auto session_credentials = getS3ExpressSessionCredentials(request);
+                if (!session_credentials)
+                    return std::unexpected(std::move(session_credentials.error()));
+                credentials = std::move(*session_credentials);
+            }
+            else
+                credentials = getCredentials();
+
+            /// The previous attempt could have been signed with a session token, and this one without it.
+            if (has_session_token_header)
+                http_request.removeHeader(signing.session_token_header);
+            has_session_token_header = credentials.isComplete() && !credentials.session_token.empty();
+
+            signing.time = sent_time + used_clock_skew;
+            AWS::signRequest(http_request, credentials, signing);
+
+            AWS::HTTPResponse response = http_client->makeRequest(http_request);
+
+            if (!response.client_error)
+            {
+                measured_clock_skew = measureClockSkew(response.headers, sent_time, std::chrono::system_clock::now());
+                if (measured_clock_skew)
+                    clock_skew_ms.store(measured_clock_skew->count(), std::memory_order_relaxed);
+            }
+
+            if (response.isSuccess())
+            {
+                if (previous_error)
+                    LOG_TRACE(
+                        log,
+                        "Attempt {}/{} succeeded with HTTP response code: {}; the previous attempt failed with HTTP response code: {}, error: {}",
+                        retries + 1,
+                        max_attempts,
+                        response.status,
+                        httpResponseCodeToString(previous_error->http_status),
+                        previous_error->message);
+                return response;
+            }
+
+            error = AWS::makeErrorFromResponse(response, AWS::ServiceClient::ErrorFormat::XML);
+            if (!response.client_error)
+                error.http_status = response.status;
+        }
+        catch (...)
+        {
+            /// A failure of the network while the credentials were obtained or while the body of the error was read.
+            error = AWS::makeErrorFromCurrentNetworkException();
+        }
+
+        /// The session could have been revoked: the next request to the bucket creates a new one.
+        if (target.s3express_session && error.http_status == Poco::Net::HTTPResponse::HTTP_FORBIDDEN)
+        {
+            std::lock_guard lock(s3express_sessions_mutex);
+            s3express_sessions.erase(request.bucket);
+        }
+
+        /// A signature that was made at a time that is too far from the time of the service is rejected.
+        /// The time of the service is known from the response by now, so the next attempt can be made at once.
+        bool sleep_before_retry = true;
+        if (measured_clock_skew && isClockSkewError(error)
+            && std::chrono::abs(*measured_clock_skew - used_clock_skew) > CLOCK_SKEW_DETECTION_THRESHOLD)
+        {
+            error.retryable = true;
+            sleep_before_retry = false;
+        }
+
+        if (error.retryable)
+            LOG_TRACE(
+                log,
+                "Attempt {}/{} failed with a retryable error, HTTP response code: {}, error: {}",
+                retries + 1,
+                max_attempts,
+                httpResponseCodeToString(error.http_status),
+                error.message);
+
+        if (!http_client->isRequestProcessingEnabled())
+            return std::unexpected(std::move(error));
+
+        /// A client that has no region of its own learns the region of the bucket from the response,
+        /// and signs the request for that region.
+        bool retry_with_another_region = false;
+        if (explicit_region == AWS_GLOBAL_REGION && region_switches < max_region_switches
+            && (error.http_status == Poco::Net::HTTPResponse::HTTP_MOVED_PERMANENTLY
+                || error.http_status == Poco::Net::HTTPResponse::HTTP_TEMPORARY_REDIRECT
+                || error.http_status == Poco::Net::HTTPResponse::HTTP_BAD_REQUEST
+                || error.http_status == Poco::Net::HTTPResponse::HTTP_FORBIDDEN))
+        {
+            if (auto region = extractRegion(error); !region.empty() && region != signing.region)
+            {
+                signing.region = std::move(region);
+                ++region_switches;
+                retry_with_another_region = true;
+                sleep_before_retry = false;
+            }
+        }
+
+        if (!retry_with_another_region && !retry_strategy->shouldRetry(error, retries))
+            return std::unexpected(std::move(error));
+
+        /// A redirect names the endpoint of the bucket, and the next attempt goes there.
+        /// Without it, the next attempt goes where the request was going at first.
+        String next_host = extractEndpoint(error);
+        if (next_host.empty())
+        {
+            next_host = original_host;
+        }
+        else if (next_host != http_request.host)
+        {
+            /// The name comes from a response, so it is checked the way the URLs of a user are.
+            AWS::HTTPRequest next_request;
+            next_request.scheme = http_request.scheme;
+            next_request.host = next_host;
+            next_request.port = http_request.port;
+            if (!isValidHost(next_host)
+                || !client_configuration.remote_host_filter.checkURL(Poco::URI(next_request.getURL()), /*throw_on_error*/ false))
+            {
+                LOG_INFO(log, "Not following a redirect to host {}: it is not allowed by remote_url_allow_hosts", next_host);
+                return std::unexpected(std::move(error));
+            }
+        }
+        http_request.host = std::move(next_host);
+
+        if (sleep_before_retry)
+            http_client->sleepBeforeRetry(retry_strategy->getDelayBeforeNextRetry(error, retries));
+
+        previous_error = std::move(error);
+    }
+}
+
+namespace
+{
+
+template <typename ResultType>
+Outcome<ResultType> parseResult(AWS::HTTPResponse & response)
+{
+    auto result = ResultType::parse(response);
+
+    /// What is left of the body is read to its end: this is what returns the connection to the pool.
+    /// The result of `GetObject` takes the body with it instead.
+    if (response.body)
+        response.body->ignoreAll();
+
+    return result;
+}
+
+}
+
+template <typename RequestType>
+Outcome<AWS::HTTPResponse> Client::sendRequest(const RequestType & request) const
+{
+    const auto & uri_override = request.getURIOverride();
+    auto target = resolveRequestTarget(
+        request.bucket,
+        request.getRegionOverride(),
+        uri_override ? &*uri_override : nullptr,
+        /*is_create_session*/ std::is_same_v<RequestType, CreateSessionRequest>);
+    if (!target)
+        return std::unexpected(std::move(target.error()));
+
+    AWS::HTTPRequest http_request;
+    request.toHTTPRequest(http_request);
+    prepareHTTPRequest(
+        http_request, request, *target, getKeyOfRequest(request), is_body_checksum_required<RequestType>, api_mode == ApiMode::GCS);
+
+    return sendHTTPRequest(http_request, *target, request);
+}
+
+template <typename RequestType, typename ResultType>
+Outcome<ResultType> Client::makeRequest(const RequestType & request) const
+{
+    auto response = sendRequest(request);
+    if (!response)
+        return std::unexpected(std::move(response.error()));
+
+    return parseResult<ResultType>(*response);
+}
+
+template <typename RequestType>
+AWS::HTTPRequest Client::buildHTTPRequest(const RequestType & request) const
+{
+    const auto & uri_override = request.getURIOverride();
+    auto target = resolveRequestTarget(
+        request.bucket,
+        request.getRegionOverride(),
+        uri_override ? &*uri_override : nullptr,
+        /*is_create_session*/ std::is_same_v<RequestType, CreateSessionRequest>);
+    if (!target)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Cannot resolve the endpoint for bucket {}: {}", request.bucket, target.error().message);
+
+    AWS::HTTPRequest http_request;
+    request.toHTTPRequest(http_request);
+    prepareHTTPRequest(
+        http_request, request, *target, getKeyOfRequest(request), is_body_checksum_required<RequestType>, api_mode == ApiMode::GCS);
+    return http_request;
+}
+
+template AWS::HTTPRequest Client::buildHTTPRequest<HeadObjectRequest>(const HeadObjectRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<GetObjectRequest>(const GetObjectRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<ListObjectsV2Request>(const ListObjectsV2Request & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<ListObjectsRequest>(const ListObjectsRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<GetObjectTaggingRequest>(const GetObjectTaggingRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<PutObjectTaggingRequest>(const PutObjectTaggingRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<PutObjectRequest>(const PutObjectRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<CreateMultipartUploadRequest>(const CreateMultipartUploadRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<UploadPartRequest>(const UploadPartRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<UploadPartCopyRequest>(const UploadPartCopyRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<CompleteMultipartUploadRequest>(const CompleteMultipartUploadRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<AbortMultipartUploadRequest>(const AbortMultipartUploadRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<CopyObjectRequest>(const CopyObjectRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<DeleteObjectRequest>(const DeleteObjectRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<DeleteObjectsRequest>(const DeleteObjectsRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<HeadBucketRequest>(const HeadBucketRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<ComposeObjectRequest>(const ComposeObjectRequest & request) const;
+template AWS::HTTPRequest Client::buildHTTPRequest<CreateSessionRequest>(const CreateSessionRequest & request) const;
+
+/// One request to the service each. The public functions below add the choice of the endpoint and of the region,
+/// the retries of the network errors, and the checks of the idempotency id on top of these.
+
+Outcome<HeadObjectResult> Client::headObjectImpl(const HeadObjectRequest & request) const
+{
+    return makeRequest<HeadObjectRequest, HeadObjectResult>(request);
+}
+
+Outcome<GetObjectResult> Client::getObjectImpl(const GetObjectRequest & request) const
+{
+    return makeRequest<GetObjectRequest, GetObjectResult>(request);
+}
+
+Outcome<ListObjectsV2Result> Client::listObjectsV2Impl(const ListObjectsV2Request & request) const
+{
+    return makeRequest<ListObjectsV2Request, ListObjectsV2Result>(request);
+}
+
+Outcome<PutObjectResult> Client::putObjectImpl(const PutObjectRequest & request) const
+{
+    return makeRequest<PutObjectRequest, PutObjectResult>(request);
+}
+
+Outcome<CreateMultipartUploadResult> Client::createMultipartUploadImpl(const CreateMultipartUploadRequest & request) const
+{
+    return makeRequest<CreateMultipartUploadRequest, CreateMultipartUploadResult>(request);
+}
+
+Outcome<UploadPartResult> Client::uploadPartImpl(const UploadPartRequest & request) const
+{
+    return makeRequest<UploadPartRequest, UploadPartResult>(request);
+}
+
+Outcome<UploadPartCopyResult> Client::uploadPartCopyImpl(const UploadPartCopyRequest & request) const
+{
+    return makeRequest<UploadPartCopyRequest, UploadPartCopyResult>(request);
+}
+
+Outcome<CompleteMultipartUploadResult> Client::completeMultipartUploadImpl(const CompleteMultipartUploadRequest & request) const
+{
+    return makeRequest<CompleteMultipartUploadRequest, CompleteMultipartUploadResult>(request);
+}
+
+Outcome<AbortMultipartUploadResult> Client::abortMultipartUploadImpl(const AbortMultipartUploadRequest & request) const
+{
+    return makeRequest<AbortMultipartUploadRequest, AbortMultipartUploadResult>(request);
+}
+
+Outcome<CopyObjectResult> Client::copyObjectImpl(const CopyObjectRequest & request) const
+{
+    return makeRequest<CopyObjectRequest, CopyObjectResult>(request);
+}
+
+Outcome<HeadObjectResult> Client::headObject(HeadObjectRequest & request) const
 {
     /// One exit for all attempts (initial, wrong-region, redirected), so a killed query is reported
     /// as a cancellation instead of the stale S3/network outcome.
     auto outcome = headObjectInternal(request);
-    if (!outcome.IsSuccess())
+    if (!outcome)
         CurrentThread::checkIfNotCancelled();
     return outcome;
 }
 
-template <typename RequestType>
-std::optional<S3::URI> Client::getURIForRequest(const RequestType & request) const
+std::optional<S3::URI> Client::getURIForRequest(const Request & request) const
 {
-    const auto & bucket = request.GetBucket();
+    const auto & bucket = request.bucket;
     if (auto uri = getURIForBucket(bucket); uri.has_value())
         return uri;
 
@@ -497,22 +1273,19 @@ std::optional<S3::URI> Client::getURIForRequest(const RequestType & request) con
     if (!regional_uri)
         return std::nullopt;
 
-    /// Checks the URL the request is resolved to: the SDK sends a bucket that is not a valid host label path style.
+    /// Checks the URL the request is resolved to: a bucket that is not a valid host label is sent path style.
     const auto & remote_host_filter = client_configuration.remote_host_filter;
     const Poco::URI regional_endpoint(regional_uri->endpoint);
-    if (!remote_host_filter.isBucketAllowed(regional_endpoint.getHost(), regional_endpoint.getPort(), String(bucket)))
+    if (!remote_host_filter.isBucketAllowed(regional_endpoint.getHost(), regional_endpoint.getPort(), bucket))
     {
-        auto resolved_request = request; // NOLINT(performance-unnecessary-copy-initialization): modified by the const overrideURI
-        resolved_request.overrideURI(*regional_uri);
-        auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
-        auto resolved = endpoint_provider->ResolveEndpoint(resolved_request.GetEndpointContextParams());
-        if (!resolved.IsSuccess())
+        auto target = resolveRequestTarget(bucket, request.getRegionOverride(), &*regional_uri, /*is_create_session*/ false);
+        if (!target)
         {
             LOG_DEBUG(log, "Sending requests for bucket {} to the global endpoint: cannot resolve the regional endpoint: {}",
-                bucket, resolved.GetError().GetMessage());
+                bucket, target.error().message);
             return std::nullopt;
         }
-        const Poco::URI resolved_url(resolved.GetResult().GetURL().c_str());
+        const Poco::URI resolved_url(target->getURL());
         if (!remote_host_filter.checkURL(resolved_url, /*throw_on_error*/ false))
         {
             LOG_DEBUG(log, "Sending requests for bucket {} to the global endpoint: host {} is not allowed by remote_url_allow_hosts",
@@ -524,9 +1297,9 @@ std::optional<S3::URI> Client::getURIForRequest(const RequestType & request) con
     return regional_uri;
 }
 
-Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request) const
+Outcome<HeadObjectResult> Client::headObjectInternal(HeadObjectRequest & request) const
 {
-    const auto & bucket = request.GetBucket();
+    const auto & bucket = request.bucket;
 
     request.setApiMode(api_mode);
 
@@ -539,32 +1312,32 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
     {
         if (!detect_region)
             LOG_INFO(log, "Using region override {} for bucket {}", region, bucket);
-        request.overrideRegion(std::move(region));
+        request.overrideRegion(region);
     }
 
     if (auto uri = getURIForRequest(request); uri.has_value())
         request.overrideURI(std::move(*uri));
 
-    auto result = HeadObject(static_cast<const Model::HeadObjectRequest&>(request));
-    if (result.IsSuccess())
+    auto result = headObjectImpl(request);
+    if (result)
         return result;
 
-    const auto & error = result.GetError();
+    const auto & error = result.error();
 
-    Aws::String new_region;
+    String new_region;
     if (checkIfWrongRegionDefined(bucket, error, new_region))
     {
         request.overrideRegion(new_region);
-        return Aws::S3::S3Client::HeadObject(request);
+        return headObjectImpl(request);
     }
 
-    if (error.GetResponseCode() != Aws::Http::HttpResponseCode::MOVED_PERMANENTLY)
+    if (error.http_status != Poco::Net::HTTPResponse::HTTP_MOVED_PERMANENTLY)
         return result;
 
     // maybe we detect a correct region
     if (!detect_region)
     {
-        if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty())
+        if (auto region = extractRegion(error); !region.empty())
         {
             /// Also the explicit region: `getURIForRequest` takes the bucket's region from the request.
             request.overrideRegion(region);
@@ -577,13 +1350,13 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
     if (!bucket_uri)
     {
         if (auto maybe_error = updateURIForBucketForHead(bucket); maybe_error.has_value())
-            return *maybe_error;
+            return std::unexpected(std::move(*maybe_error));
 
         if (auto region = getRegionForBucket(bucket); !region.empty())
         {
             if (!detect_region)
                 LOG_INFO(log, "Using region override {} for bucket {}", region, bucket);
-            request.overrideRegion(std::move(region));
+            request.overrideRegion(region);
         }
 
         bucket_uri = getURIForRequest(request);
@@ -604,53 +1377,50 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
 
     request.overrideURI(std::move(*bucket_uri));
 
-    /// The next call is NOT a recurcive call
-    /// This is a virtuall call Aws::S3::S3Client::HeadObject(const Model::HeadObjectRequest&)
-    return processRequestResult(
-        HeadObject(static_cast<const Model::HeadObjectRequest&>(request)));
+    return processRequestResult(headObjectImpl(request));
 }
 
-/// For each request, we wrap the request functions from Aws::S3::Client with doRequest
-/// doRequest calls virtuall function from Aws::S3::Client while DB::S3::Client has not virtual calls for each request type
+/// For each request, the function that sends it is wrapped with `doRequest`,
+/// which chooses the endpoint and the region of the bucket and follows the redirects.
 
-Model::GetObjectTaggingOutcome Client::GetObjectTagging(GetObjectTaggingRequest & request) const
+Outcome<GetObjectTaggingResult> Client::getObjectTagging(GetObjectTaggingRequest & request) const
 {
     return processRequestResult(
-        doRequest(request, [this](const Model::GetObjectTaggingRequest & req) { return GetObjectTagging(req); }));
+        doRequest(request, [this](const GetObjectTaggingRequest & req) { return makeRequest<GetObjectTaggingRequest, GetObjectTaggingResult>(req); }));
 }
 
-Model::ListObjectsV2Outcome Client::ListObjectsV2(ListObjectsV2Request & request) const
+Outcome<ListObjectsV2Result> Client::listObjectsV2(ListObjectsV2Request & request) const
 {
     return doRequestWithRetryNetworkErrors</*IsReadMethod*/ true>(
-        request, [this](Model::ListObjectsV2Request & req) { return ListObjectsV2(req); });
+        request, [this](const ListObjectsV2Request & req) { return listObjectsV2Impl(req); });
 }
 
-Model::ListObjectsOutcome Client::ListObjects(ListObjectsRequest & request) const
+Outcome<ListObjectsResult> Client::listObjects(ListObjectsRequest & request) const
 {
     return doRequestWithRetryNetworkErrors</*IsReadMethod*/ true>(
-        request, [this](Model::ListObjectsRequest & req) { return ListObjects(req); });
+        request, [this](const ListObjectsRequest & req) { return makeRequest<ListObjectsRequest, ListObjectsResult>(req); });
 }
 
-Model::GetObjectOutcome Client::GetObject(GetObjectRequest & request) const
+Outcome<GetObjectResult> Client::getObject(GetObjectRequest & request) const
 {
     return processRequestResult(
-        doRequest(request, [this](Model::GetObjectRequest & req) { return GetObject(req); }));
+        doRequest(request, [this](const GetObjectRequest & req) { return getObjectImpl(req); }));
 }
 
-Model::AbortMultipartUploadOutcome Client::AbortMultipartUpload(AbortMultipartUploadRequest & request) const
+Outcome<AbortMultipartUploadResult> Client::abortMultipartUpload(AbortMultipartUploadRequest & request) const
 {
     return doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
-        request, [this](Model::AbortMultipartUploadRequest & req) { return AbortMultipartUpload(req); });
+        request, [this](const AbortMultipartUploadRequest & req) { return abortMultipartUploadImpl(req); });
 }
 
-Model::CreateMultipartUploadOutcome Client::CreateMultipartUpload(CreateMultipartUploadRequest & request) const
+Outcome<CreateMultipartUploadResult> Client::createMultipartUpload(CreateMultipartUploadRequest & request) const
 {
     return doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
-        request, [this](Model::CreateMultipartUploadRequest & req) { return CreateMultipartUpload(req); });
+        request, [this](const CreateMultipartUploadRequest & req) { return createMultipartUploadImpl(req); });
 }
 
 bool Client::isObjectWrittenWithIdempotencyId(
-    const Aws::String & bucket, const Aws::String & key, const Aws::String & idempotency_id, bool warn_if_unproven) const
+    const String & bucket, const String & key, const String & idempotency_id, bool warn_if_unproven) const
 {
     if (idempotency_id.empty())
         return false;
@@ -661,26 +1431,25 @@ bool Client::isObjectWrittenWithIdempotencyId(
     if (isClientForDisk())
         ProfileEvents::increment(ProfileEvents::DiskS3HeadObject);
 
-    /// Not `HeadObjectRequest().WithBucket(...)`: that returns the SDK's base, so `auto` drops our wrapper.
     HeadObjectRequest head_request;
-    head_request.SetBucket(bucket);
-    head_request.SetKey(key);
+    head_request.bucket = bucket;
+    head_request.key = key;
 
-    auto head_outcome = HeadObject(head_request);
+    auto head_outcome = headObject(head_request);
 
     const auto logs_level = warn_if_unproven ? LogsLevel::warning : LogsLevel::information;
     const auto priority = warn_if_unproven ? Poco::Message::PRIO_WARNING : Poco::Message::PRIO_INFORMATION;
 
-    if (!head_outcome.IsSuccess())
+    if (!head_outcome)
     {
         LOG_IMPL(
             log, logs_level, priority,
             "There is no readable object at the key to prove the write by. Key: {}, Bucket: {}, HeadObject error: {}",
-            key, bucket, head_outcome.GetError().GetMessage());
+            key, bucket, head_outcome.error().message);
         return false;
     }
 
-    const auto & metadata = head_outcome.GetResult().GetMetadata();
+    const auto & metadata = head_outcome->metadata;
     auto it = metadata.find(IDEMPOTENCY_ID_METADATA_KEY);
     if (it != metadata.end() && it->second == idempotency_id)
         return true;
@@ -689,170 +1458,155 @@ bool Client::isObjectWrittenWithIdempotencyId(
     return false;
 }
 
-Model::CompleteMultipartUploadOutcome Client::CompleteMultipartUpload(CompleteMultipartUploadRequest & request) const
+Outcome<CompleteMultipartUploadResult> Client::completeMultipartUpload(CompleteMultipartUploadRequest & request) const
 {
     auto outcome = doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
-        request, [this](Model::CompleteMultipartUploadRequest & req) { return CompleteMultipartUpload(req); });
+        request, [this](const CompleteMultipartUploadRequest & req) { return completeMultipartUploadImpl(req); });
 
-    const auto & key = request.GetKey();
-    const auto & bucket = request.GetBucket();
+    const auto & key = request.key;
+    const auto & bucket = request.bucket;
 
     /// A replayed completion reports NO_SUCH_UPLOAD, its upload id consumed, or a 412 when it was
     /// conditional -- and so does an abort over somebody else's object. Only the stamped id separates them.
-    const bool may_be_replay_of_a_landed_completion = !outcome.IsSuccess()
-        && (outcome.GetError().GetErrorType() == Aws::S3::S3Errors::NO_SUCH_UPLOAD
-            || outcome.GetError().GetExceptionName() == "PreconditionFailed");
+    const bool may_be_replay_of_a_landed_completion = !outcome
+        && (outcome.error().type == ErrorType::NO_SUCH_UPLOAD || outcome.error().code == "PreconditionFailed");
 
     if (may_be_replay_of_a_landed_completion)
     {
         /// A 412 can be an ordinary lost race for the key; an upload id the server no longer has cannot.
-        const bool warn_if_unproven = outcome.GetError().GetErrorType() == Aws::S3::S3Errors::NO_SUCH_UPLOAD;
+        const bool warn_if_unproven = outcome.error().type == ErrorType::NO_SUCH_UPLOAD;
 
         if (isObjectWrittenWithIdempotencyId(bucket, key, request.getIdempotencyId(), warn_if_unproven))
         {
             LOG_INFO(
                 log,
                 "Multipart upload was completed by an earlier attempt of this upload ({}). Key: {}, Bucket: {}",
-                outcome.GetError().GetExceptionName(), key, bucket);
-            outcome = Aws::S3::Model::CompleteMultipartUploadOutcome(Aws::S3::Model::CompleteMultipartUploadResult());
+                outcome.error().code, key, bucket);
+            outcome = CompleteMultipartUploadResult{};
         }
     }
 
-    if (outcome.IsSuccess() && provider_type == ProviderType::GCS && client_settings.gcs_issue_compose_request)
+    if (outcome && provider_type == ProviderType::GCS && client_settings.gcs_issue_compose_request)
     {
         /// For GCS we will try to compose object at the end, otherwise we cannot do a native copy
         /// for the object (e.g. for backups)
         /// We don't care if the compose fails, because the upload was still successful, only the
         /// performance for copying the object will be affected
         S3::ComposeObjectRequest compose_req;
-        compose_req.SetBucket(bucket);
-        compose_req.SetKey(key);
-        compose_req.SetComponentNames({key});
-        compose_req.SetContentType("binary/octet-stream");
-        auto compose_outcome = ComposeObject(compose_req);
+        compose_req.bucket = bucket;
+        compose_req.key = key;
+        compose_req.component_names = {key};
+        compose_req.content_type = "binary/octet-stream";
+        auto compose_outcome = composeObject(compose_req);
 
-        if (compose_outcome.IsSuccess())
+        if (compose_outcome)
             LOG_TRACE(log, "Composing object was successful");
         else
             LOG_INFO(
                 log,
                 "Failed to compose object. Message: {}, Key: {}, Bucket: {}",
-                compose_outcome.GetError().GetMessage(), key, bucket);
+                compose_outcome.error().message, key, bucket);
     }
 
     return outcome;
 }
 
-Model::CopyObjectOutcome Client::CopyObject(CopyObjectRequest & request) const
+Outcome<CopyObjectResult> Client::copyObject(CopyObjectRequest & request) const
 {
     return doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
-        request, [this](Model::CopyObjectRequest & req) { return CopyObject(req); });
+        request, [this](const CopyObjectRequest & req) { return copyObjectImpl(req); });
 }
 
-Model::PutObjectOutcome Client::PutObject(PutObjectRequest & request) const
+Outcome<PutObjectResult> Client::putObject(PutObjectRequest & request) const
 {
     auto outcome = doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
         request,
-        [this](Model::PutObjectRequest & req)
+        [this](const PutObjectRequest & req)
         {
             if (isGCSCreateIfAbsentWithHMAC(req))
                 return putObjectWithGOOG4Signature(req);
-            return PutObject(req);
+            return putObjectImpl(req);
         });
 
     /// A replayed conditional PUT fails its own condition; only the stamped id tells that from a lost race.
-    if (!outcome.IsSuccess() && outcome.GetError().GetExceptionName() == "PreconditionFailed")
+    if (!outcome && outcome.error().code == "PreconditionFailed")
     {
-        const auto & key = request.GetKey();
-        const auto & bucket = request.GetBucket();
+        const auto & key = request.key;
+        const auto & bucket = request.bucket;
 
         if (isObjectWrittenWithIdempotencyId(bucket, key, request.getIdempotencyId(), /* warn_if_unproven= */ false))
         {
             LOG_INFO(log, "Object was put by an earlier attempt of this write. Key: {}, Bucket: {}", key, bucket);
-            outcome = Aws::S3::Model::PutObjectOutcome(Aws::S3::Model::PutObjectResult());
+            outcome = PutObjectResult{};
         }
     }
 
     return outcome;
 }
 
-Model::PutObjectTaggingOutcome Client::PutObjectTagging(PutObjectTaggingRequest & request) const
+Outcome<PutObjectTaggingResult> Client::putObjectTagging(PutObjectTaggingRequest & request) const
 {
     return doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
-        request, [this](const Model::PutObjectTaggingRequest & req) { return PutObjectTagging(req); });
+        request, [this](const PutObjectTaggingRequest & req) { return makeRequest<PutObjectTaggingRequest, PutObjectTaggingResult>(req); });
 }
 
-Model::UploadPartOutcome Client::UploadPart(UploadPartRequest & request) const
+Outcome<UploadPartResult> Client::uploadPart(UploadPartRequest & request) const
 {
     return doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
-        request, [this](Model::UploadPartRequest & req) { return UploadPart(req); });
+        request, [this](const UploadPartRequest & req) { return uploadPartImpl(req); });
 }
 
-Model::UploadPartCopyOutcome Client::UploadPartCopy(UploadPartCopyRequest & request) const
+Outcome<UploadPartCopyResult> Client::uploadPartCopy(UploadPartCopyRequest & request) const
 {
     return doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
-        request, [this](Model::UploadPartCopyRequest & req) { return UploadPartCopy(req); });
+        request, [this](const UploadPartCopyRequest & req) { return uploadPartCopyImpl(req); });
 }
 
-Model::DeleteObjectOutcome Client::DeleteObject(DeleteObjectRequest & request) const
+Outcome<DeleteObjectResult> Client::deleteObject(DeleteObjectRequest & request) const
 {
     return doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
-        request, [this](Model::DeleteObjectRequest & req) { Expect404ResponseScope scope; return DeleteObject(req); });
-}
-
-Model::DeleteObjectsOutcome Client::DeleteObjects(DeleteObjectsRequest & request) const
-{
-    return doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
-        request, [this](Model::DeleteObjectsRequest & req) { Expect404ResponseScope scope; return DeleteObjects(req); });
-}
-
-Client::ComposeObjectOutcome Client::ComposeObject(ComposeObjectRequest & request) const
-{
-    auto request_fn = [this](ComposeObjectRequest & req)
-    {
-        auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
-        AWS_OPERATION_CHECK_PTR(endpoint_provider, ComposeObject, Aws::Client::CoreErrors, Aws::Client::CoreErrors::ENDPOINT_RESOLUTION_FAILURE);
-
-        if (!req.BucketHasBeenSet())
+        request,
+        [this](const DeleteObjectRequest & req)
         {
-            AWS_LOGSTREAM_ERROR("ComposeObject", "Required field: Bucket, is not set")
-            return ComposeObjectOutcome(Aws::Client::AWSError<Aws::S3::S3Errors>(Aws::S3::S3Errors::MISSING_PARAMETER, "MISSING_PARAMETER", "Missing required field [Bucket]", false));
-        }
+            Expect404ResponseScope scope;
+            return makeRequest<DeleteObjectRequest, DeleteObjectResult>(req);
+        });
+}
 
-        if (!req.KeyHasBeenSet())
-        {
-            AWS_LOGSTREAM_ERROR("ComposeObject", "Required field: Key, is not set")
-            return ComposeObjectOutcome(Aws::Client::AWSError<Aws::S3::S3Errors>(Aws::S3::S3Errors::MISSING_PARAMETER, "MISSING_PARAMETER", "Missing required field [Key]", false));
-        }
-
-        auto endpointResolutionOutcome = endpoint_provider->ResolveEndpoint(req.GetEndpointContextParams());
-        AWS_OPERATION_CHECK_SUCCESS(endpointResolutionOutcome, ComposeObject, Aws::Client::CoreErrors, Aws::Client::CoreErrors::ENDPOINT_RESOLUTION_FAILURE, endpointResolutionOutcome.GetError().GetMessage());
-        endpointResolutionOutcome.GetResult().AddPathSegments(req.GetKey());
-        endpointResolutionOutcome.GetResult().SetQueryString("?compose");
-        return ComposeObjectOutcome(MakeRequest(req, endpointResolutionOutcome.GetResult(), Aws::Http::HttpMethod::HTTP_PUT));
-    };
-
+Outcome<DeleteObjectsResult> Client::deleteObjects(DeleteObjectsRequest & request) const
+{
     return doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
-        request, request_fn);
+        request,
+        [this](const DeleteObjectsRequest & req)
+        {
+            Expect404ResponseScope scope;
+            return makeRequest<DeleteObjectsRequest, DeleteObjectsResult>(req);
+        });
+}
+
+Client::ComposeObjectOutcome Client::composeObject(ComposeObjectRequest & request) const
+{
+    return doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
+        request, [this](const ComposeObjectRequest & req) { return makeRequest<ComposeObjectRequest, ComposeObjectResult>(req); });
 }
 
 template <typename RequestType, typename RequestFn>
 std::invoke_result_t<RequestFn, RequestType &>
 Client::doRequest(RequestType & request, RequestFn request_fn) const
 {
-    /// With an empty key the SDK addresses the bucket itself, e.g. `DeleteObject` becomes `DeleteBucket`.
-    if constexpr (requires { request.GetKey(); })
+    /// A request with an empty key would address the bucket itself, e.g. `DeleteObject` would become `DeleteBucket`.
+    if constexpr (requires { request.key; })
     {
-        if (request.GetKey().empty())
-            return std::invoke_result_t<RequestFn, RequestType &>(Aws::Client::AWSError<Aws::S3::S3Errors>(
-                Aws::S3::S3Errors::MISSING_PARAMETER,
+        if (request.key.empty())
+            return std::unexpected(Error(
+                ErrorType::MISSING_PARAMETER,
                 "MISSING_PARAMETER",
-                awsFormat("The object key is empty, so the request would address bucket {} itself", request.GetBucket()),
-                /*isRetryable*/ false));
+                fmt::format("The object key is empty, so the request would address bucket {} itself", request.bucket),
+                /*retryable*/ false));
     }
 
     addAdditionalAMZHeadersToCanonicalHeadersList(request, client_configuration.extra_headers);
-    const auto & bucket = request.GetBucket();
+    const auto & bucket = request.bucket;
     request.setApiMode(api_mode);
 
     if (client_settings.is_s3express_bucket)
@@ -863,7 +1617,7 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         if (!detect_region)
             LOG_INFO(log, "Using region override {} for bucket {}", region, bucket);
 
-        request.overrideRegion(std::move(region));
+        request.overrideRegion(region);
     }
 
     if (auto uri = getURIForRequest(request); uri.has_value())
@@ -891,19 +1645,20 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
             break;
 
         auto result = request_fn(request);
-        if (result.IsSuccess())
+        if (result)
             return result;
 
         CurrentThread::checkIfNotCancelled();
 
-        const auto & error = result.GetError();
+        const auto & error = result.error();
 
         if (checkIfCredentialsChanged(error))
         {
-            if (error.GetExceptionName() != "ExpiredToken")
+            if (error.code != "ExpiredToken")
             {
                 LOG_INFO(log, "Credentials changed, attempting again");
-                credentials_provider->SetNeedRefresh();
+                if (credentials_provider)
+                    credentials_provider->setNeedRefresh();
                 continue;
             }
 
@@ -918,22 +1673,24 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
             if (expired_token_retries >= client_configuration.retry_strategy.max_retries || elapsed_ms >= timeout_ms)
                 return result;
 
-            RetryStrategy retry_strategy(client_configuration.retry_strategy);
-            const auto retry_delay_ms = static_cast<UInt64>(retry_strategy.CalculateDelayBeforeNextRetry(error, expired_token_retries));
+            RetryStrategy expired_token_retry_strategy(client_configuration.retry_strategy);
+            const auto retry_delay_ms
+                = static_cast<UInt64>(expired_token_retry_strategy.getDelayBeforeNextRetry(error, expired_token_retries).count());
             if (retry_delay_ms >= timeout_ms - elapsed_ms)
                 return result;
 
             if (expired_token_retries == 0)
                 LOG_INFO(log, "ExpiredToken on S3 request, refreshing credentials and retrying");
             ++expired_token_retries;
-            credentials_provider->SetNeedRefresh();
+            if (credentials_provider)
+                credentials_provider->setNeedRefresh();
             sleepForMilliseconds(retry_delay_ms);
             if (expired_token_retry_watch->elapsedMilliseconds() >= timeout_ms)
                 return result;
             continue;
         }
 
-        Aws::String new_region;
+        String new_region;
         if (checkIfWrongRegionDefined(bucket, error, new_region))
         {
             request.overrideRegion(new_region);
@@ -944,14 +1701,14 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
         /// IllegalLocationConstraintException may indicate that we are working with an opt-in region (e.g. me-south-1)
         /// In that case, we need to update the region and try again
-        bool is_illegal_constraint_exception = error.GetExceptionName() == "IllegalLocationConstraintException";
-        if (error.GetResponseCode() != Aws::Http::HttpResponseCode::MOVED_PERMANENTLY && !is_illegal_constraint_exception)
+        bool is_illegal_constraint_exception = error.code == "IllegalLocationConstraintException";
+        if (error.http_status != Poco::Net::HTTPResponse::HTTP_MOVED_PERMANENTLY && !is_illegal_constraint_exception)
             return result;
 
         // maybe we detect a correct region
         if (!detect_region || is_illegal_constraint_exception)
         {
-            if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty())
+            if (auto region = extractRegion(error); !region.empty())
             {
                 /// Also the explicit region: the endpoint below takes the bucket's region from the request.
                 request.overrideRegion(region);
@@ -964,7 +1721,7 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         }
 
         // we possibly got new location, need to try with that one
-        auto new_uri = is_illegal_constraint_exception ? std::optional<S3::URI>(initial_endpoint) : getURIFromError(error);
+        auto new_uri = is_illegal_constraint_exception ? std::optional<S3::URI>(std::in_place, initial_endpoint) : getURIFromError(error);
         if (!new_uri)
             return result;
 
@@ -990,12 +1747,12 @@ template <bool IsReadMethod, typename RequestType, typename RequestFn>
 std::invoke_result_t<RequestFn, RequestType &>
 Client::doRequestWithRetryNetworkErrors(RequestType & request, RequestFn request_fn) const
 {
-    /// S3 does retries network errors actually.
+    /// The attempt loop of a request retries the network errors already.
     /// But it does matter when errors occur.
     /// This code retries a specific case when
     /// network error happens when XML document is being read from the response body.
     /// Hence, the response body is a stream, network errors are possible at reading.
-    /// S3 doesn't retry them.
+    /// The attempt loop of a request doesn't retry them.
 
     /// Not all requests can be retried in that way.
     /// Requests that read out response body to build the result are possible to retry.
@@ -1004,7 +1761,7 @@ Client::doRequestWithRetryNetworkErrors(RequestType & request, RequestFn request
     addAdditionalAMZHeadersToCanonicalHeadersList(request, client_configuration.extra_headers);
     auto with_retries = [this, request_fn_ = std::move(request_fn)] (RequestType & request_)
     {
-        chassert(client_configuration.retryStrategy);
+        chassert(retry_strategy);
         const Int64 max_attempts = client_configuration.retry_strategy.max_retries + 1;
 
         Int64 attempt_no = 1;
@@ -1018,15 +1775,16 @@ Client::doRequestWithRetryNetworkErrors(RequestType & request, RequestFn request
 
             tryLogCurrentException(log, fmt::format("Network error on S3 request, attempt {} of {}", attempt_no, max_attempts));
 
-            outcome = Aws::Client::AWSError<Aws::Client::CoreErrors>(
-                Aws::Client::CoreErrors::NETWORK_CONNECTION,
-                /*name*/ "",
-                /*message*/ awsFormat("All {} retry attempts failed. Last exception: {}", max_attempts, getCurrentExceptionMessage(false)),
-                /*retryable*/ true);
+            outcome = std::unexpected(Error(
+                ErrorType::NETWORK_CONNECTION,
+                /*code*/ "",
+                /*message*/ fmt::format("All {} retry attempts failed. Last exception: {}", max_attempts, getCurrentExceptionMessage(false)),
+                /*retryable*/ true));
 
             // network exceptions are always retryable, we could just return true here
-            // but we have to check cancellation points for query, ShouldRetry method does it already
-            return client_configuration.retryStrategy->ShouldRetry(outcome.GetError(), /*attemptedRetries*/ -1);
+            // but we have to check cancellation points for query, shouldRetry method does it already
+            /// Retry attempts are managed by the loop below, so the number of the attempted retries is zero.
+            return retry_strategy->shouldRetry(outcome.error(), /*attempted_retries*/ 0);
         };
 
         for (attempt_no = 1; attempt_no <= max_attempts; ++attempt_no)
@@ -1042,12 +1800,12 @@ Client::doRequestWithRetryNetworkErrors(RequestType & request, RequestFn request
                     incrementProfileEvents<IsReadMethod>(ProfileEvents::DiskS3ReadRequestRetryableErrors, ProfileEvents::DiskS3WriteRequestRetryableErrors);
 
                 // use previously attempt number to calculate delay
-                updateNextTimeToRetryAfterRetryableError(outcome.GetError(), attempt_no - 1);
+                updateNextTimeToRetryAfterRetryableError(outcome.error(), attempt_no - 1);
 
                 // update ClickHouse-specific attempt number in the request
                 // to help choose the right timeouts on the HTTP client which depends on retry attempt number
-                auto clickhouse_request_attempt = getClickHouseAttemptNumber(request_);
-                setClickHouseAttemptNumber(request_, clickhouse_request_attempt + attempt_no);
+                auto clickhouse_request_attempt = request_.getClickHouseAttemptNumber();
+                request_.setClickHouseAttemptNumber(clickhouse_request_attempt + attempt_no);
             }
 
             /// Slowing down due to a previously encountered retryable error, possibly from another thread.
@@ -1057,17 +1815,17 @@ Client::doRequestWithRetryNetworkErrors(RequestType & request, RequestFn request
             {
                 outcome = request_fn_(request_);
 
-                if (outcome.IsSuccess())
+                if (outcome)
                     break;
 
                 // do not increment S3ReadRequestsErrors/S3WriteRequestsErrors here, it has been accounted in IO/S3/PocoHTTPClient.cpp
 
-                /// Unless retries are coordinated across threads, the SDK has already retried this error.
+                /// Unless retries are coordinated across threads, the attempt loop of the request has already retried this error.
                 if (!client_configuration.s3_slow_all_threads_after_retryable_error)
                     break;
 
-                /// Retry attempts are managed by the outer loop, so the attemptedRetries argument can be ignored.
-                if (!client_configuration.retryStrategy->ShouldRetry(outcome.GetError(), /*attemptedRetries*/ -1))
+                /// Retry attempts are managed by the outer loop, so the number of the attempted retries is zero.
+                if (!retry_strategy->shouldRetry(outcome.error(), /*attempted_retries*/ 0))
                     break;
             }
             catch (Poco::Net::NetException &)
@@ -1093,29 +1851,27 @@ Client::doRequestWithRetryNetworkErrors(RequestType & request, RequestFn request
 template <typename RequestResult>
 RequestResult Client::processRequestResult(RequestResult && outcome) const
 {
-    if (outcome.IsSuccess() || !isClientForDisk())
+    if (outcome || !isClientForDisk())
         return std::forward<RequestResult>(outcome);
 
-    if (outcome.GetError().GetErrorType() == Aws::S3::S3Errors::NO_SUCH_KEY && !Expect404ResponseScope::is404Expected())
+    if (outcome.error().type == ErrorType::NO_SUCH_KEY && !Expect404ResponseScope::is404Expected())
         CurrentMetrics::add(CurrentMetrics::DiskS3NoSuchKeyErrors);
 
-    Aws::String enriched_message = awsFormat(
+    auto error = outcome.error();
+    error.message = fmt::format(
         "{} {}",
-        outcome.GetError().GetMessage(),
+        error.message,
         Expect404ResponseScope::is404Expected() ? "This error is expected for S3 disk."  : "This error happened for S3 disk.");
 
-    auto error = outcome.GetError();
-    error.SetMessage(enriched_message);
-
-    return RequestResult(error);
+    return std::unexpected(std::move(error));
 }
 
-void Client::updateNextTimeToRetryAfterRetryableError(Aws::Client::AWSError<Aws::Client::CoreErrors> error, Int64 attempt_no) const
+void Client::updateNextTimeToRetryAfterRetryableError(const Error & error, Int64 attempt_no) const
 {
     if (!client_configuration.s3_slow_all_threads_after_network_error && !client_configuration.s3_slow_all_threads_after_retryable_error)
         return;
 
-    auto sleep_ms = client_configuration.retryStrategy->CalculateDelayBeforeNextRetry(error, attempt_no);
+    UInt64 sleep_ms = retry_strategy->getDelayBeforeNextRetry(error, attempt_no).count();
     /// Other S3 requests must wait until this time.
     UInt64 current_time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     UInt64 next_time_ms = current_time_ms + sleep_ms;
@@ -1125,7 +1881,8 @@ void Client::updateNextTimeToRetryAfterRetryableError(Aws::Client::AWSError<Aws:
     {
         if (next_time_to_retry_after_retryable_error.compare_exchange_weak(stored_next_time, next_time_ms))
         {
-            LOG_TRACE(log, "Updated next retry time to {} ms forward after a retryable error, HTTP response code: {}", sleep_ms, error.GetResponseCode());
+            LOG_TRACE(log, "Updated next retry time to {} ms forward after a retryable error, HTTP response code: {}",
+                sleep_ms, httpResponseCodeToString(error.http_status));
             break;
         }
     }
@@ -1190,23 +1947,9 @@ bool Client::supportsMultiPartCopy() const
     return provider_type != ProviderType::GCS;
 }
 
-void Client::BuildHttpRequest(const Aws::AmazonWebServiceRequest& request,
-                      const std::shared_ptr<Aws::Http::HttpRequest>& httpRequest) const
-{
-    Aws::S3::S3Client::BuildHttpRequest(request, httpRequest);
-
-    if (api_mode == ApiMode::GCS)
-        translateHeadersToGCS(*httpRequest);
-}
-
 SecretString Client::getGCSOAuthToken() const
 {
     if (provider_type != ProviderType::GCS)
-        return {};
-
-    const auto & http_client = GetHttpClient();
-
-    if (!http_client)
         return {};
 
     auto * gcp_oauth_client = dynamic_cast<PocoHTTPClientGCPOAuth *>(http_client.get());
@@ -1227,23 +1970,21 @@ std::string Client::getRegionForBucket(std::string_view bucket, bool force_detec
         return "";
 
     LOG_INFO(log, "Resolving region for bucket {}", bucket);
-    Aws::S3::Model::HeadBucketRequest req;
-    req.SetBucket(bucket);
+    HeadBucketRequest req;
+    req.bucket = bucket;
 
     addAdditionalAMZHeadersToCanonicalHeadersList(req, client_configuration.extra_headers);
 
     std::string region;
-    auto outcome = HeadBucket(req);
-    if (outcome.IsSuccess())
+    auto outcome = makeRequest<HeadBucketRequest, HeadBucketResult>(req);
+    if (outcome)
     {
-        const auto & result = outcome.GetResult();
-        region = result.GetBucketRegion();
+        region = outcome->bucket_region;
     }
     else
     {
-        static const Aws::String region_header = "x-amz-bucket-region";
-        const auto & headers = outcome.GetError().GetResponseHeaders();
-        if (auto it = headers.find(region_header); it != headers.end())
+        const auto & headers = outcome.error().headers;
+        if (auto it = headers.find("x-amz-bucket-region"); it != headers.end())
             region = it->second;
     }
 
@@ -1260,23 +2001,21 @@ std::string Client::getRegionForBucket(std::string_view bucket, bool force_detec
     return it->second;
 }
 
-std::optional<S3::URI> Client::getURIFromError(const Aws::S3::S3Error & error) const
+std::optional<S3::URI> Client::getURIFromError(const Error & error) const
 {
-    auto endpoint = GetErrorMarshaller()->ExtractEndpoint(error);
+    auto endpoint = extractEndpoint(error);
     if (endpoint.empty())
         return std::nullopt;
 
-    auto & s3_client = const_cast<Client &>(*this);
-    const auto * endpoint_provider = dynamic_cast<Aws::S3::Endpoint::S3DefaultEpProviderBase *>(s3_client.accessEndpointProvider().get());
-    auto resolved_endpoint = endpoint_provider->ResolveEndpoint({});
+    /// The endpoint of the client, with the host that the response names instead of its own.
+    Poco::URI uri(initial_endpoint.empty() ? expandRegionToAmazonPath(explicit_region) : initial_endpoint);
+    if (endpoint.starts_with('[') && endpoint.ends_with(']'))
+        endpoint = endpoint.substr(1, endpoint.size() - 2);
+    uri.setHost(endpoint);
+    if (uri.getPath() == "/")
+        uri.setPath("");
 
-    if (!resolved_endpoint.IsSuccess())
-        return std::nullopt;
-
-    auto uri = resolved_endpoint.GetResult().GetURI();
-    uri.SetAuthority(endpoint);
-
-    S3::URI result(uri.GetURIString());
+    S3::URI result(uri.toString());
 
     /// The endpoint is taken from an attacker-controllable 301 response (Location header or
     /// <Endpoint> XML), so validate it against RemoteHostFilter before following the redirect,
@@ -1288,15 +2027,15 @@ std::optional<S3::URI> Client::getURIFromError(const Aws::S3::S3Error & error) c
 }
 
 // Do a list request because head requests don't have body in response
-std::optional<Aws::S3::S3Error> Client::updateURIForBucketForHead(std::string_view bucket) const
+std::optional<Error> Client::updateURIForBucketForHead(std::string_view bucket) const
 {
     ListObjectsV2Request req;
-    req.SetBucket(bucket);
-    req.SetMaxKeys(1);
-    auto result = ListObjectsV2(req);
-    if (result.IsSuccess())
+    req.bucket = bucket;
+    req.max_keys = 1;
+    auto result = listObjectsV2(req);
+    if (result)
         return std::nullopt;
-    return result.GetError();
+    return result.error();
 }
 
 std::optional<S3::URI> Client::getURIForBucket(std::string_view bucket) const
@@ -1445,80 +2184,9 @@ void ClientCacheRegistry::clearCacheForAll()
     }
 }
 
-namespace
-{
+ClientFactory::ClientFactory() = default;
 
-class NoDumpMemoryManager : public Aws::Utils::Memory::MemorySystemInterface
-{
-public:
-    NoDumpMemoryManager() { Aws::Utils::Memory::InitializeAWSMemorySystem(*this); }
-
-    void Begin() override {}
-    void End() override {}
-    void * AllocateMemory(std::size_t block_size, std::size_t alignment, const char *) override { return JemallocNoDumpArenas::allocate(block_size, alignment); }
-    void FreeMemory(void * ptr) override { JemallocNoDumpArenas::deallocate(ptr); }
-};
-
-void * awsAllocatorAcquire(aws_allocator *, size_t size) noexcept
-{
-    return JemallocNoDumpArenas::allocate(size, 0, std::nothrow);
-}
-
-void awsAllocatorRelease(aws_allocator *, void * ptr) noexcept
-{
-    JemallocNoDumpArenas::deallocate(ptr);
-}
-
-void * cJSONMalloc(size_t size) noexcept
-{
-    return JemallocNoDumpArenas::allocate(size, 0, std::nothrow);
-}
-
-void cJSONFree(void * ptr) noexcept
-{
-    JemallocNoDumpArenas::deallocate(ptr);
-}
-
-NoDumpMemoryManager no_dump_memory_manager;
-
-}
-
-ClientFactory::ClientFactory()
-{
-    aws_options = Aws::SDKOptions{};
-
-    aws_options.memoryManagementOptions.memoryManager = &no_dump_memory_manager;
-    Aws::get_aws_allocator()->mem_acquire = awsAllocatorAcquire;
-    Aws::get_aws_allocator()->mem_release = awsAllocatorRelease;
-
-    aws_options.cryptoOptions = Aws::CryptoOptions{};
-    aws_options.cryptoOptions.initAndCleanupOpenSSL = false;
-
-    aws_options.httpOptions = Aws::HttpOptions{};
-    aws_options.httpOptions.initAndCleanupCurl = false;
-    aws_options.httpOptions.httpClientFactory_create_fn = []() { return std::make_shared<PocoHTTPClientFactory>(); };
-
-    aws_options.loggingOptions = Aws::LoggingOptions{};
-    /// Log level is set to Off by default, skipping calling logger_create_fn entirely.
-    /// https://github.com/ClickHouse/aws-sdk-cpp/blob/22f694afbdc7e9766894998c3745e23f004f8b86/src/aws-cpp-sdk-core/include/aws/core/Aws.h#L31
-    aws_options.loggingOptions.logLevel = Aws::Utils::Logging::LogLevel::Trace;
-    aws_options.loggingOptions.logger_create_fn = []() { return std::make_shared<AWSLogger>(false); };
-
-    aws_options.ioOptions = Aws::IoOptions{};
-    /// We don't need to initialize TLS, because we use PocoHTTPClientFactory
-    aws_options.ioOptions.tlsConnectionOptions_create_fn = []() { return nullptr; };
-
-    Aws::InitAPI(aws_options);
-
-    cJSON_AS4CPP_Hooks cjson_hooks{.malloc_fn = cJSONMalloc, .free_fn = cJSONFree};
-    cJSON_AS4CPP_InitHooks(&cjson_hooks);
-}
-
-ClientFactory::~ClientFactory()
-{
-    Aws::ShutdownAPI(aws_options);
-    Aws::Utils::Memory::InitializeAWSMemorySystem(no_dump_memory_manager);
-}
+ClientFactory::~ClientFactory() = default;
 
 ClientFactory & ClientFactory::instance()
 {
@@ -1558,22 +2226,22 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
         if (customer_key.size() != AES256_KEY_BYTES || base64Encode(customer_key) != server_side_encryption_customer_key_base64)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "`server_side_encryption_customer_key_base64` must be a base64-encoded 256-bit key");
 
-        /// See Client::GeneratePresignedUrlWithSSEC().
+        /// The headers of the server-side encryption with a key of the customer (SSE-C): the algorithm,
+        /// the key, and the MD5 of the key, by which S3 checks that the key has arrived intact.
+        MD5Hasher hasher;
+        hasher.update(customer_key.data(), customer_key.size());
+        const auto customer_key_md5 = hasher.finalize();
 
-        headers.push_back({Aws::S3::SSEHeaders::SERVER_SIDE_ENCRYPTION_CUSTOMER_ALGORITHM,
-            Aws::S3::Model::ServerSideEncryptionMapper::GetNameForServerSideEncryption(Aws::S3::Model::ServerSideEncryption::AES256)});
-
-        headers.push_back({Aws::S3::SSEHeaders::SERVER_SIDE_ENCRYPTION_CUSTOMER_KEY,
-            server_side_encryption_customer_key_base64});
-
-        headers.push_back({Aws::S3::SSEHeaders::SERVER_SIDE_ENCRYPTION_CUSTOMER_KEY_MD5,
-            Aws::Utils::HashingUtils::Base64Encode(Aws::Utils::HashingUtils::CalculateMD5(Aws::String(customer_key)))});
+        headers.push_back({"x-amz-server-side-encryption-customer-algorithm", "AES256"});
+        headers.push_back({"x-amz-server-side-encryption-customer-key", server_side_encryption_customer_key_base64});
+        headers.push_back({"x-amz-server-side-encryption-customer-key-md5",
+            base64Encode(String(reinterpret_cast<const char *>(customer_key_md5.data()), customer_key_md5.size()))});
     }
 
     // These will be added after request signing
     client_configuration.extra_headers = std::move(headers);
 
-    Aws::Auth::AWSCredentials credentials{Aws::String(access_key_id), Aws::String(secret_access_key), Aws::String(session_token)};
+    AWS::Credentials credentials(access_key_id, secret_access_key, session_token);
 
     // we need to force environment credentials if explicit credentials are empty and we have role_arn
     // this is a crutch because we know that we have environment credentials on our Cloud.
@@ -1581,7 +2249,7 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
     // itself, which allows the role_arn STS base while refusing the other server-managed sources.
     if (!credentials_configuration.forbid_implicit_credentials)
         credentials_configuration.use_environment_credentials =
-            credentials_configuration.use_environment_credentials || (credentials.IsEmpty() && !credentials_configuration.role_arn.empty());
+            credentials_configuration.use_environment_credentials || (credentials.isEmpty() && !credentials_configuration.role_arn.empty());
 
     /// The web identity credentials provider calls STS in the region of this S3 client,
     /// which `updateSchemeAndRegion` took from the `region` setting or from the endpoint.
@@ -1593,18 +2261,8 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
     /// requests are helper traffic and must not be reported as the connection of a logged request.
     client_configuration.publish_connection_info = true;
 
-    /// Disable per-thread retry loops if global retry coordination is in use.
-    if (client_configuration.s3_slow_all_threads_after_retryable_error)
-    {
-        auto configuration = client_configuration.retry_strategy;
-        configuration.max_retries = 1;
-        client_configuration.retryStrategy = std::make_shared<Client::RetryStrategy>(configuration);
-    }
-    else
-        client_configuration.retryStrategy = std::make_shared<Client::RetryStrategy>(client_configuration.retry_strategy);
-
     /// Use virtual addressing if endpoint is not specified.
-    if (client_configuration.endpointOverride.empty())
+    if (client_configuration.endpoint_override.empty())
         client_settings.use_virtual_addressing = true;
 
     return Client::create(
@@ -1612,8 +2270,6 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
         std::move(sse_kms_config),
         credentials_provider,
         client_configuration, // Client configuration.
-        client_settings.is_s3express_bucket ? Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::RequestDependent
-                                            : Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
         client_settings,
         shared_cache);
 }
@@ -1653,147 +2309,50 @@ PocoHTTPClientConfiguration ClientFactory::createClientConfiguration( // NOLINT
         request_throttler,
         error_report);
 
-    config.scheme = Aws::Http::SchemeMapper::FromString(protocol.c_str());
+    /// Anything that is not `http` is `https`.
+    config.scheme = Poco::toLower(protocol) == "http" ? "http" : "https";
 
     return config;
 }
 
-bool Client::isGCSCreateIfAbsentWithHMAC(const Model::PutObjectRequest & request) const
+bool Client::isGCSCreateIfAbsentWithHMAC(const PutObjectRequest & request) const
 {
-    return provider_type == ProviderType::GCS && api_mode == ApiMode::AWS && request.GetIfNoneMatch() == "*";
+    return provider_type == ProviderType::GCS && api_mode == ApiMode::AWS && request.if_none_match == "*";
 }
 
-Model::PutObjectOutcome Client::putObjectWithGOOG4Signature(const Model::PutObjectRequest & request) const
+Outcome<PutObjectResult> Client::putObjectWithGOOG4Signature(const PutObjectRequest & request) const
 {
-    String body;
-    if (const auto & body_stream = request.GetBody())
-    {
-        body_stream->clear();
-        body_stream->seekg(0);
-        body.assign(std::istreambuf_iterator<char>(*body_stream), std::istreambuf_iterator<char>());
-    }
+    if (!getCredentials().isComplete())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "GCS conditional create of {} requires HMAC credentials", request.key);
 
-    const auto credentials = getCredentials();
-    const auto & secret = credentials.GetAWSSecretKey();
-    const auto & access_key = credentials.GetAWSAccessKeyId();
-    if (secret.empty() || access_key.empty())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "GCS conditional create of {} requires HMAC credentials", request.GetKey());
+    /// The object is addressed by the path, at the endpoint of the client.
+    auto url = parseEndpointURL(initial_endpoint, client_configuration.scheme);
 
-    std::time_t now = std::time(nullptr);
-    struct tm tm_buf{};
-    if (!gmtime_r(&now, &tm_buf))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "gmtime_r failed while signing a GCS create");
-
-    char goog_date[32];
-    if (strftime(goog_date, sizeof(goog_date), "%Y%m%dT%H%M%SZ", &tm_buf) == 0)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "strftime failed while signing a GCS create");
-    const String datestamp(goog_date, 8);
-
-    const String payload_sha256 = encodeSHA256(body);
-    const String payload_hash = hexString(payload_sha256.data(), payload_sha256.size());
-
-    const Poco::URI endpoint(initial_endpoint.c_str());
-    const String host = endpoint.getAuthority();
-    const String path = fmt::format("/{}/{}", request.GetBucket(), request.GetKey());
-
-    Aws::Http::HeaderValueCollection request_headers = request.GetHeaders();
-    for (const auto & [name, value] : request.GetAdditionalCustomHeaders())
-        request_headers.emplace(name, value);
-
-    MapWithMemoryTracking<String, String> headers;
-    for (const auto & [name, value] : translateHeadersToGCS(std::move(request_headers)))
-        headers[boost::algorithm::to_lower_copy(String(name))] = boost::algorithm::trim_copy(String(value));
-
-    headers.erase("content-length");
-    headers["host"] = host;
-    headers["x-goog-content-sha256"] = payload_hash;
-    headers["x-goog-date"] = goog_date;
-
-    String canonical_headers;
-    String signed_headers;
-    for (const auto & [name, value] : headers)
-    {
-        canonical_headers += fmt::format("{}:{}\n", name, value);
-        if (!signed_headers.empty())
-            signed_headers += ';';
-        signed_headers += name;
-    }
-
-    const String canonical_request = fmt::format(
-        "PUT\n{}\n\n{}\n{}\n{}",
-        S3::encodeRequestPath(path),
-        canonical_headers,
-        signed_headers,
-        payload_hash);
+    RequestTarget target;
+    target.scheme = url.scheme;
+    target.host = url.host;
+    target.port = url.port;
+    target.path_segments = std::move(url.path_segments);
+    target.path_segments.push_back(request.bucket);
 
     /// `auto` / `s3` / `goog4_request` is the scope GCS accepts for an HMAC key.
-    const String scope = fmt::format("{}/auto/s3/goog4_request", datestamp);
-    const String canonical_request_sha256 = encodeSHA256(canonical_request);
-    const String string_to_sign = fmt::format(
-        "GOOG4-HMAC-SHA256\n{}\n{}\n{}",
-        goog_date,
-        scope,
-        hexString(canonical_request_sha256.data(), canonical_request_sha256.size()));
+    target.signing.region = "auto";
+    target.signing.service = "s3";
+    target.signing.double_encode_path = false;
+    target.signing.sign_payload = true;
+    target.signing.add_content_sha256_header = true;
+    target.signing.google = true;
 
-    std::string key_secret = "GOOG4";
-    key_secret.append(secret.data(), secret.size());
-    const auto date_key = hmacSHA256(VectorWithMemoryTracking<uint8_t>(key_secret.begin(), key_secret.end()), datestamp);
-    const auto region_key = hmacSHA256(date_key, "auto");
-    const auto service_key = hmacSHA256(region_key, "s3");
-    const auto signing_key = hmacSHA256(service_key, "goog4_request");
-    const auto signature_bytes = hmacSHA256(signing_key, string_to_sign);
+    /// The signature of Google covers the headers in the spelling of Google only.
+    AWS::HTTPRequest http_request;
+    request.toHTTPRequest(http_request);
+    prepareHTTPRequest(http_request, request, target, &request.key, /*body_checksum_required*/ false, /*translate_to_gcs*/ true);
 
-    const String authorization = fmt::format(
-        "GOOG4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",
-        access_key,
-        scope,
-        signed_headers,
-        hexString(signature_bytes.data(), signature_bytes.size()));
+    auto response = sendHTTPRequest(http_request, target, request);
+    if (!response)
+        return std::unexpected(std::move(response.error()));
 
-    auto http_request = Aws::Http::CreateHttpRequest(
-        Aws::String(endpoint.getScheme() + "://" + host + path),
-        Aws::Http::HttpMethod::HTTP_PUT,
-        Aws::Utils::Stream::DefaultResponseStreamFactoryMethod);
-
-    auto payload = Aws::MakeShared<Aws::StringStream>("GCSCreateIfAbsent");
-    payload->write(body.data(), static_cast<std::streamsize>(body.size()));
-    payload->seekg(0);
-    http_request->AddContentBody(payload);
-    http_request->SetContentLength(Aws::String(std::to_string(body.size())));
-    for (const auto & [name, value] : headers)
-        if (name != "host")
-            http_request->SetHeaderValue(Aws::String(name), Aws::String(value));
-    http_request->SetHeaderValue("authorization", Aws::String(authorization));
-
-    const auto & retry_strategy = client_configuration.retryStrategy;
-    for (long retries = 0;; ++retries) // NOLINT(google-runtime-int)
-    {
-        /// `PocoHTTPClient` picks the adaptive timeouts from the attempt number, as `AWSClient` sets it. Not part of the signature.
-        http_request->SetHeaderValue(Aws::Http::SDK_REQUEST_HEADER, awsFormat("attempt={}", retries + 1));
-        auto response = GetHttpClient()->MakeRequest(http_request);
-        Aws::Client::AWSError<Aws::Client::CoreErrors> error;
-        if (!response)
-        {
-            error = Aws::Client::AWSError<Aws::Client::CoreErrors>(
-                Aws::Client::CoreErrors::NETWORK_CONNECTION, "", awsFormat("GCS create of {} returned no response", request.GetKey()), true);
-        }
-        else if (!response->HasClientError() && response->GetResponseCode() == Aws::Http::HttpResponseCode::OK)
-        {
-            Model::PutObjectResult result;
-            if (response->HasHeader("etag"))
-                result.SetETag(response->GetHeader("etag"));
-            return result;
-        }
-        else
-        {
-            error = BuildAWSError(response);
-        }
-
-        if (!retry_strategy->ShouldRetry(error, retries))
-            return Aws::S3::S3Error(error);
-
-        GetHttpClient()->RetryRequestSleep(std::chrono::milliseconds(retry_strategy->CalculateDelayBeforeNextRetry(error, retries)));
-    }
+    return parseResult<PutObjectResult>(*response);
 }
 
 bool isS3ExpressEndpoint(const std::string & endpoint)

@@ -7,16 +7,11 @@
 #include <Databases/DataLake/RestCatalog.h>
 #include <IO/S3/Credentials.h>
 
+#include <IO/AWS/Credentials.h>
+
 #include <Poco/Net/HTTPRequest.h>
 
-#include <aws/core/auth/signer/AWSAuthV4Signer.h>
-
 #include <memory>
-
-namespace Aws::Auth
-{
-class AWSCredentialsProvider;
-}
 
 namespace DataLake
 {
@@ -49,10 +44,10 @@ public:
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
 
 protected:
-    /// Override the network primitives instead of `getAuthHeaders` so the SigV4 signer has
+    /// Override the network primitives instead of `getAuthHeaders` so the SigV4 signature has
     /// access to the final URL, method, and request body for canonicalisation.
     /// `catalog_state` and `auth_headers` are unused here: authentication is derived from the
-    /// SigV4 signer rather than from the catalog state snapshot.
+    /// SigV4 signature rather than from the catalog state snapshot.
     DB::ReadWriteBufferFromHTTPPtr createReadBuffer(
         const CatalogState & catalog_state,
         const std::string & endpoint,
@@ -72,8 +67,9 @@ private:
     const String region;
     const String storage_endpoint;
     const String signing_service;
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider;
-    std::unique_ptr<Aws::Client::AWSAuthV4Signer> signer;
+    /// Every request is signed with the credentials that the provider has at that moment:
+    /// it refreshes the temporary ones as they expire.
+    DB::AWS::CredentialsProviderPtr credentials_provider;
 };
 
 }

@@ -375,7 +375,7 @@ ObjectStoragePtr StorageGCSConfiguration::createObjectStorage(
 
     /// The retry budget (`retry_attempts` of an endpoint section or a named collection, `s3_retry_attempts`
     /// of the query) bounds the native client's retry loop as well. Only an explicitly set value is taken:
-    /// the default of the S3 request settings is tuned for the AWS SDK's own backoff and would let the
+    /// the default of the S3 request settings is tuned for the backoff of the S3 client and would let the
     /// native client retry for far longer than its own default allows.
     const auto & retry_attempts = s3_settings->request_settings[S3RequestSetting::retry_attempts];
     if (retry_attempts.changed)

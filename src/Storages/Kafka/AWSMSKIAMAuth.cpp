@@ -18,18 +18,14 @@
 #include <cppkafka/configuration.h>
 #include <cppkafka/kafka_handle_base.h>
 #include <librdkafka/rdkafka.h>
+#include <IO/AWS/HTTP.h>
+#include <IO/AWS/Signer.h>
 #include <IO/S3/Client.h>
-#include <IO/S3/AwsFormat.h>
 #include <IO/S3/Credentials.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <aws/core/auth/AWSCredentialsProvider.h>
-#include <aws/core/auth/signer/AWSAuthV4Signer.h>
-#include <aws/core/http/HttpRequest.h>
-#include <aws/core/http/URI.h>
-#include <aws/core/utils/memory/stl/AWSStreamFwd.h>
 #include <algorithm>
 #include <chrono>
 
@@ -39,7 +35,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int AWS_ERROR;
 }
 
 namespace AWSMSKIAMAuth
@@ -54,10 +49,12 @@ bool isValidAWSRegion(const String & region)
 }
 
 std::chrono::seconds credentialsRemainingValidity(
-    std::chrono::system_clock::time_point expiration,
+    std::optional<std::chrono::system_clock::time_point> expiration,
     std::chrono::system_clock::time_point now)
 {
-    return std::chrono::duration_cast<std::chrono::seconds>(expiration - now);
+    if (!expiration)
+        return std::chrono::seconds::max();
+    return std::chrono::duration_cast<std::chrono::seconds>(*expiration - now);
 }
 
 std::chrono::seconds advertisedTokenLifetime(std::chrono::seconds remaining)
@@ -69,47 +66,35 @@ namespace
 {
     constexpr std::chrono::seconds PRESIGNED_URL_EXPIRY{900};
 
+    /// The token is a URL of a request to the `kafka-cluster` service, signed with the parameters of its query string:
+    /// the broker checks the signature as the service itself would. The request is never sent.
     String generateAWSMSKToken(
         const String & region,
-        const Aws::Auth::AWSCredentials & credentials)
+        const AWS::Credentials & credentials)
     {
-        try
-        {
-            Aws::String service_host = DB::S3::awsFormat("kafka.{}.amazonaws.com", region);
+        AWS::HTTPRequest request;
+        request.method = AWS::HTTPMethod::Get;
+        request.host = fmt::format("kafka.{}.amazonaws.com", region);
+        request.query["Action"] = "kafka-cluster:Connect";
 
-            Aws::Http::URI uri;
-            uri.SetScheme(Aws::Http::Scheme::HTTPS);
-            uri.SetAuthority(service_host);
-            uri.SetPath("/");
-            uri.AddQueryStringParameter("Action", "kafka-cluster:Connect");
+        AWS::SigningParameters params;
+        params.region = region;
+        params.service = "kafka-cluster";
 
-            auto request = Aws::Http::CreateHttpRequest(
-                uri,
-                Aws::Http::HttpMethod::HTTP_GET,
-                Aws::Utils::Stream::DefaultResponseStreamFactoryMethod);
+        AWS::presignRequest(request, credentials, params, PRESIGNED_URL_EXPIRY.count());
 
-            Aws::Client::AWSAuthV4Signer signer(
-                std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>(credentials),
-                "kafka-cluster",
-                Aws::String(region),
-                Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
-                true);
+        /// The signature goes after the parameters that it signs, and the user agent,
+        /// which is not signed, goes after the signature.
+        auto signature = request.query.extract("X-Amz-Signature");
+        if (signature.empty() || !signature.mapped())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot sign a token for AWS MSK IAM: no AWS credentials");
 
-            if (!signer.PresignRequest(*request, PRESIGNED_URL_EXPIRY.count()))
-            {
-                throw Exception(ErrorCodes::AWS_ERROR, "Failed to presign AWS MSK IAM request");
-            }
+        String presigned_url = request.getURL();
+        presigned_url += "&X-Amz-Signature=";
+        presigned_url += *signature.mapped();
+        presigned_url += "&User-Agent=clickhouse-msk-iam";
 
-            String presigned_url(request->GetURIString());
-
-            presigned_url += "&User-Agent=clickhouse-msk-iam";
-
-            return base64Encode(presigned_url, /* url_encoding */ true, /* no_padding */ true);
-        }
-        catch (const std::exception & e)
-        {
-            throw Exception(ErrorCodes::AWS_ERROR, "Failed to generate AWS MSK token: {}", e.what());
-        }
+        return base64Encode(presigned_url, /* url_encoding */ true, /* no_padding */ true);
     }
 }
 
@@ -201,7 +186,7 @@ void setupAuthentication(
         credentials_configuration.forbid_implicit_credentials = false;
 
         auto provider = std::make_shared<S3::S3CredentialsProviderChain>(
-            aws_client_configuration, Aws::Auth::AWSCredentials{}, credentials_configuration);
+            aws_client_configuration, AWS::Credentials{}, credentials_configuration);
 
         context_holder = std::make_shared<OAuthBearerTokenRefreshContext>();
         context_holder->log = log;
@@ -229,9 +214,9 @@ void setupAuthentication(
                     return;
                 }
 
-                auto credentials = context->provider->GetAWSCredentials();
+                auto credentials = context->provider->getCredentials();
 
-                if (credentials.IsExpiredOrEmpty())
+                if (credentials.isExpiredOrEmpty())
                 {
                     LOG_ERROR(context->log, "AWS credentials are empty or expired");
                     rd_kafka_oauthbearer_set_token_failure(handle.get_handle(), "No AWS credentials available");
@@ -244,7 +229,7 @@ void setupAuthentication(
                 /// the lifetime reported to librdkafka is capped by what those credentials have
                 /// left. With IRSA the credentials last an hour, so an uncapped `TOKEN_LIFETIME`
                 /// makes authentication fail hourly for as long as the process lives.
-                auto remaining = credentialsRemainingValidity(credentials.GetExpiration().UnderlyingTimestamp(), now);
+                auto remaining = credentialsRemainingValidity(credentials.expiration, now);
 
                 if (remaining <= std::chrono::seconds::zero())
                 {

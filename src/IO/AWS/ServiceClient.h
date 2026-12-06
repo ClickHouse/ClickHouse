@@ -8,6 +8,8 @@
 #include <IO/AWS/HTTPClient.h>
 #include <IO/AWS/Signer.h>
 
+#include <functional>
+
 
 namespace DB::AWS
 {
@@ -34,6 +36,9 @@ public:
         String endpoint;
         SigningParameters signing;
         ErrorFormat error_format = ErrorFormat::JSON;
+        /// If it is set, it makes the error out of a response that is not a success, instead of `error_format`:
+        /// for a service whose errors have rules of their own. It reads the body of the response.
+        std::function<Error(HTTPResponse &)> error_parser;
         String user_agent;
     };
 

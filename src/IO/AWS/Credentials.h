@@ -38,8 +38,11 @@ struct Credentials
     {
     }
 
-    /// A request with empty credentials is not signed: it is anonymous.
-    bool isEmpty() const { return access_key_id.empty() || secret_access_key.empty(); }
+    /// There are no credentials at all.
+    bool isEmpty() const { return access_key_id.empty() && secret_access_key.empty(); }
+    /// Both the access key and the secret key are there. A request is signed only with complete credentials:
+    /// otherwise it is sent without a signature, as an anonymous one.
+    bool isComplete() const { return !access_key_id.empty() && !secret_access_key.empty(); }
     bool isExpired() const { return expiration && *expiration <= std::chrono::system_clock::now(); }
     bool isExpiredOrEmpty() const { return isEmpty() || isExpired(); }
 

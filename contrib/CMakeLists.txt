@@ -179,23 +179,6 @@ endif()
 add_contrib (libfuzzer-cmake llvm-project)
 add_contrib (libxml2-cmake libxml2)
 
-add_contrib (aws-cmake
-    aws
-    aws-c-auth
-    aws-c-cal
-    aws-c-common
-    aws-c-compression
-    aws-c-event-stream
-    aws-c-http
-    aws-c-io
-    aws-c-mqtt
-    aws-c-s3
-    aws-c-sdkutils
-    aws-checksums
-    aws-crt-cpp
-    aws-cmake
-)
-
 add_contrib (simdjson-cmake simdjson)
 add_contrib (simdutf-cmake simdutf)
 add_contrib (rapidjson-cmake rapidjson)

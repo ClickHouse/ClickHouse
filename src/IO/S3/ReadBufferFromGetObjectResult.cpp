@@ -3,8 +3,6 @@
 #if USE_AWS_S3
 
 #include <IO/S3/ReadBufferFromGetObjectResult.h>
-#include <IO/S3Common.h>
-#include <IO/StdStreamBufFromReadBuffer.h>
 #include <Common/Exception.h>
 #include <Common/HistogramMetrics.h>
 
@@ -25,21 +23,18 @@ namespace ErrorCodes
 namespace DB::S3
 {
 
-ReadBufferFromGetObjectResult::ReadBufferFromGetObjectResult(Aws::S3::Model::GetObjectResult && result_, size_t size_, Stopwatch && watch_)
+ReadBufferFromGetObjectResult::ReadBufferFromGetObjectResult(GetObjectResult && result_, size_t size_, Stopwatch && watch_)
     : BufferWithOwnMemory<ReadBuffer>(size_), result(std::move(result_)), watch(std::move(watch_))
 {
-    /// The S3 HTTP client hands the body of a response over as a ReadBuffer wrapped into a
-    /// stream, because the AWS SDK accepts nothing else. Unwrap it and read from the buffer.
-    auto * stream_buf = dynamic_cast<StdStreamBufFromReadBuffer *>(result->GetBody().rdbuf());
-    if (!stream_buf)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The body of a GetObject response is not a ReadBuffer");
-    body = &stream_buf->getReadBuffer();
+    body = result->body.get();
+    if (!body)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A GetObject response has no body to read");
     http_body = dynamic_cast<HTTPResponseReadBuffer *>(body);
 
-    metadata.size_bytes = result->GetContentLength();
-    metadata.last_modified = Poco::Timestamp::fromEpochTime(result->GetLastModified().Seconds());
-    metadata.etag = result->GetETag();
-    metadata.attributes = objectAttributesFromAwsMap(result->GetMetadata());
+    metadata.size_bytes = result->content_length;
+    metadata.last_modified = Poco::Timestamp::fromEpochTime(std::chrono::system_clock::to_time_t(result->last_modified));
+    metadata.etag = result->etag;
+    metadata.attributes = result->metadata;
 
     /// An empty response has nothing to read at all.
     if (metadata.size_bytes == 0 && (!http_body || http_body->isResponseComplete()))

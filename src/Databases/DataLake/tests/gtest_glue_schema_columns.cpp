@@ -86,22 +86,23 @@ TEST(GlueSchemaColumns, ColumnsFromSchema)
     auto columns = GlueCatalog::glueColumnsFromIcebergSchema(schema);
     ASSERT_EQ(columns.size(), 3u);
 
-    EXPECT_EQ(columns[0].GetName(), "id");
-    EXPECT_EQ(columns[0].GetType(), "bigint");
-    EXPECT_EQ(columns[0].GetParameters().at("iceberg.field.id"), "1");
-    EXPECT_EQ(columns[0].GetParameters().at("iceberg.field.optional"), "false");
-    EXPECT_EQ(columns[0].GetParameters().at("iceberg.field.current"), "true");
-    EXPECT_FALSE(columns[0].CommentHasBeenSet());
+    EXPECT_EQ(columns[0].name, "id");
+    EXPECT_EQ(columns[0].type, "bigint");
+    EXPECT_EQ(columns[0].parameters.at("iceberg.field.id"), "1");
+    EXPECT_EQ(columns[0].parameters.at("iceberg.field.optional"), "false");
+    EXPECT_EQ(columns[0].parameters.at("iceberg.field.current"), "true");
+    EXPECT_FALSE(columns[0].comment.has_value());
 
-    EXPECT_EQ(columns[1].GetName(), "message");
-    EXPECT_EQ(columns[1].GetType(), "string");
-    EXPECT_EQ(columns[1].GetParameters().at("iceberg.field.id"), "2");
-    EXPECT_EQ(columns[1].GetParameters().at("iceberg.field.optional"), "true");
-    EXPECT_EQ(columns[1].GetComment(), "Message text");
+    EXPECT_EQ(columns[1].name, "message");
+    EXPECT_EQ(columns[1].type, "string");
+    EXPECT_EQ(columns[1].parameters.at("iceberg.field.id"), "2");
+    EXPECT_EQ(columns[1].parameters.at("iceberg.field.optional"), "true");
+    ASSERT_TRUE(columns[1].comment.has_value());
+    EXPECT_EQ(*columns[1].comment, "Message text");
 
-    EXPECT_EQ(columns[2].GetName(), "details");
-    EXPECT_EQ(columns[2].GetType(), "struct<created_by:string>");
-    EXPECT_EQ(columns[2].GetParameters().at("iceberg.field.id"), "3");
+    EXPECT_EQ(columns[2].name, "details");
+    EXPECT_EQ(columns[2].type, "struct<created_by:string>");
+    EXPECT_EQ(columns[2].parameters.at("iceberg.field.id"), "3");
 }
 
 TEST(GlueSchemaColumns, ColumnCommentWithinGlueConstraints)
@@ -132,10 +133,13 @@ TEST(GlueSchemaColumns, ColumnCommentWithinGlueConstraints)
     auto columns = GlueCatalog::glueColumnsFromIcebergSchema(schema);
     ASSERT_EQ(columns.size(), 4u);
 
-    EXPECT_EQ(columns[0].GetComment(), "first line  second\tline ");
-    EXPECT_EQ(columns[1].GetComment(), Aws::String(255, 'a'));
-    EXPECT_EQ(columns[2].GetComment(), Aws::String(254, 'b'));
-    EXPECT_EQ(columns[3].GetComment(), "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82");
+    for (const auto & column : columns)
+        ASSERT_TRUE(column.comment.has_value());
+
+    EXPECT_EQ(*columns[0].comment, "first line  second\tline ");
+    EXPECT_EQ(*columns[1].comment, String(255, 'a'));
+    EXPECT_EQ(*columns[2].comment, String(254, 'b'));
+    EXPECT_EQ(*columns[3].comment, "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82");
 }
 
 TEST(GlueSchemaColumns, CurrentSchemaSelection)
@@ -151,15 +155,15 @@ TEST(GlueSchemaColumns, CurrentSchemaSelection)
 
     auto columns = GlueCatalog::glueColumnsFromIcebergSchema(GlueCatalog::getCurrentSchema(metadata));
     ASSERT_EQ(columns.size(), 2u);
-    EXPECT_EQ(columns[1].GetName(), "b");
+    EXPECT_EQ(columns[1].name, "b");
 
     /// In v1, `schemas` takes precedence over the deprecated top-level `schema`, which may be stale.
     auto v1_metadata = parseObject(R"json({"format-version": 1, "schema": {"schema-id": 0, "fields": [{"id": 1, "name": "stale", "required": false, "type": "int"}]},
         "current-schema-id": 1, "schemas": [{"schema-id": 1, "fields": [{"id": 2, "name": "x", "required": false, "type": "double"}]}]})json");
     auto v1_columns = GlueCatalog::glueColumnsFromIcebergSchema(GlueCatalog::getCurrentSchema(v1_metadata));
     ASSERT_EQ(v1_columns.size(), 1u);
-    EXPECT_EQ(v1_columns[0].GetName(), "x");
-    EXPECT_EQ(v1_columns[0].GetType(), "double");
+    EXPECT_EQ(v1_columns[0].name, "x");
+    EXPECT_EQ(v1_columns[0].type, "double");
 
     /// An ID-less v1 `schema` defers to the `schemas` entry, as `IcebergMetadata::parseTableSchema` does.
     auto v1_no_id_metadata = parseObject(R"json({"format-version": 1, "schema": {"fields": [{"id": 1, "name": "stale", "required": false, "type": "int"}]},
@@ -177,7 +181,7 @@ TEST(GlueSchemaColumns, CurrentSchemaSelection)
         "schema": {"schema-id": 0, "fields": [{"id": 1, "name": "x", "required": false, "type": "double"}]}})json");
     auto v1_schema_only_columns = GlueCatalog::glueColumnsFromIcebergSchema(GlueCatalog::getCurrentSchema(v1_schema_only_metadata));
     ASSERT_EQ(v1_schema_only_columns.size(), 1u);
-    EXPECT_EQ(v1_schema_only_columns[0].GetName(), "x");
+    EXPECT_EQ(v1_schema_only_columns[0].name, "x");
 
     EXPECT_TRUE(GlueCatalog::glueColumnsFromIcebergSchema(nullptr).empty());
     EXPECT_TRUE(GlueCatalog::getCurrentSchema(nullptr).isNull());
