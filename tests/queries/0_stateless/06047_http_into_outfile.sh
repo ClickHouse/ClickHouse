@@ -96,3 +96,4 @@ page="$(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOS
 [ "$(echo "$page" | grep -c -F 'await detectIntoOutfile(query)')" -ge 2 ] && echo 'INTO OUTFILE is detected on run and on download: OK'
 echo "$page" | grep -q -F 'downloadBlob(name, blob);' && echo 'the result is saved as a file: OK'
 echo "$page" | grep -q -F 'const marker = parseExceptionMarker(await new Blob(chunks).slice(-INBAND_TAIL_LIMIT).text(), exception_tag);' && echo 'a failed transfer is not saved: OK'
+echo "$page" | grep -q -F 'format = null;' && echo 'the saved message restores as text: OK'

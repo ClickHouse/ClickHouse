@@ -12288,6 +12288,8 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 : 'result';
             downloadBlob(name, blob);
             reply = `Saved the result to ${name} (${blob.size} bytes).`;
+            /// The reply is this message, not the file: without a format, every restore shows it as text.
+            format = null;
             targetResultEl.updateRaw(reply);
         } else if ((content_type.startsWith('image/') || image_mime) && !content_type.startsWith('text/event-stream')) {
             /// A non-framed image response: the whole body is the image. (A framed image response is

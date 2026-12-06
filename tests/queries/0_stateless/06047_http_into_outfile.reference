@@ -116,3 +116,4 @@ f.json: curl exit code 18, last line __exception__
 INTO OUTFILE is detected on run and on download: OK
 the result is saved as a file: OK
 a failed transfer is not saved: OK
+the saved message restores as text: OK
