@@ -706,9 +706,18 @@ def sql_resets_failpoints(sql):
 
 
 SHELL_QUERY_TOKEN_RE = re.compile(
-    r"""(?P<comment>#[^\n]*)|(?P<end>[\n;|&()`])"""
-    r"""|(?P<redirect><<<|<<-|<<|<&|>&|<>|>>|>\||[<>])"""
-    r"""|(?P<word>(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[^\n]|[^\s;|&()<>'"`\\])+)"""
+    r"(?P<space>[^\S\n]+)|(?P<comment>#[^\n]*)|(?P<end>[\n;|&()])"
+    r"|(?P<redirect><<<|<<-|<<|<&|>&|<>|>>|>\||[<>])"
+)
+SHELL_WORD_PART_RE = re.compile(
+    r"""(?P<quoted>'[^']*')|(?P<double_quote>")|(?P<escaped>\\[^\n])"""
+    r"""|(?P<substitution>\$\()|(?P<backticks>`(?:\\.|[^`\\])*`)"""
+    r"""|(?:\$(?!\()|[^\s;|&()<>'"`\\$])+""",
+)
+SHELL_DOUBLE_QUOTED_PART_RE = re.compile(
+    r"""(?P<double_quote>")|(?P<escaped>\\[$`"\\])"""
+    r"""|(?P<substitution>\$\()|(?P<backticks>`(?:\\.|[^`\\])*`)"""
+    r"""|(?:\$(?!\()|\\[^$`"\\]|[^"$`\\])+""",
 )
 SERVER_CLIENT_VARIABLE = r"CLICKHOUSE_(?:CLIENT(?:_BINARY|_SECURE)?|CURL|BENCHMARK(?:_BINARY)?)"
 DIRECT_SERVER_CLIENT_RE = re.compile(
@@ -717,48 +726,89 @@ DIRECT_SERVER_CLIENT_RE = re.compile(
 
 
 def literal_client_queries(source):
-    """Yield literal SQL arguments and inline input associated with each server command."""
+    """Find literal SQL passed to server commands without running the script."""
     source = source.replace("\\\n", "")
     pos = 0
-    words = []
-    redirects = []
-    heredocs = []
-    redirect = None
-    while token := SHELL_QUERY_TOKEN_RE.search(source, pos):
-        pos = token.end()
-        if token["comment"]:
-            continue
-        if token["redirect"]:
-            redirect = token["redirect"]
-            continue
-        if token["word"]:
-            word = shlex.split(token["word"])[0]
-            if redirect is None:
-                words.append(word)
+
+    def read_word(double_quoted=False):
+        nonlocal pos
+        parts = []
+        pattern = SHELL_DOUBLE_QUOTED_PART_RE if double_quoted else SHELL_WORD_PART_RE
+        while part := pattern.match(source, pos):
+            pos = part.end()
+            if part["double_quote"]:
+                if double_quoted:
+                    break
+                parts.append((yield from read_word(double_quoted=True)))
+            elif part["substitution"]:
+                yield from read_commands(in_parentheses=True)
+                # The substitution executes now, but its output is unknown.
+                parts.append("$()")
+            elif part["backticks"]:
+                body = re.sub(r"\\([$`\\])", r"\1", part[0][1:-1])
+                yield from literal_client_queries(body)
+                parts.append("$()")
+            elif part["escaped"]:
+                parts.append(part[0][1:])
+            elif not double_quoted and part["quoted"]:
+                parts.append(part[0][1:-1])
             else:
-                redirects.append((redirect, word))
-                redirect = None
-            continue
+                parts.append(part[0])
+        return "".join(parts)
+
+    def read_commands(in_parentheses=False):
+        nonlocal pos
+        words = []
+        redirects = []
+        heredocs = []
+        redirect = None
+        while pos < len(source):
+            token = SHELL_QUERY_TOKEN_RE.match(source, pos)
+            if token is None:
+                start = pos
+                word = yield from read_word()
+                if pos == start:
+                    pos += 1
+                elif redirect is None:
+                    words.append(word)
+                else:
+                    redirects.append((redirect, word))
+                    redirect = None
+                continue
+
+            pos = token.end()
+            if token["space"] or token["comment"]:
+                continue
+            if token["redirect"]:
+                redirect = token["redirect"]
+                continue
+
+            yield from literal_simple_client_queries(words, redirects, heredocs)
+            words.clear()
+            redirects.clear()
+            redirect = None
+            if token["end"] == ")" and in_parentheses:
+                return
+            if token["end"] == "(":
+                yield from read_commands(in_parentheses=True)
+            if token["end"] == "\n":
+                # The shell reads heredoc bodies in redirection order after the whole line.
+                for operator, delimiter, is_server in heredocs:
+                    indent = r"\t*" if operator == "<<-" else ""
+                    closing = re.compile(
+                        rf"^{indent}{re.escape(delimiter)}(?:\n|$)", re.MULTILINE
+                    ).search(source, pos)
+                    if closing is None:
+                        pos = len(source)
+                        return
+                    if is_server:
+                        yield source[pos : closing.start()]
+                    pos = closing.end()
+                heredocs.clear()
 
         yield from literal_simple_client_queries(words, redirects, heredocs)
-        words.clear()
-        redirects.clear()
-        redirect = None
-        if token["end"] == "\n":
-            # The shell reads heredoc bodies in redirection order after the whole line.
-            for operator, delimiter, is_server in heredocs:
-                indent = r"\t*" if operator == "<<-" else ""
-                closing = re.compile(
-                    rf"^{indent}{re.escape(delimiter)}(?:\n|$)", re.MULTILINE
-                ).search(source, pos)
-                if closing is None:
-                    return
-                if is_server:
-                    yield source[pos : closing.start()]
-                pos = closing.end()
-            heredocs.clear()
 
-    yield from literal_simple_client_queries(words, redirects, heredocs)
+    yield from read_commands()
 
 
 def literal_simple_client_queries(words, redirects, heredocs):
@@ -766,7 +816,7 @@ def literal_simple_client_queries(words, redirects, heredocs):
     # does not make that command's input server-side.
     command = iter(words)
     first = next(command, "")
-    while first in {"if", "then", "elif", "else", "do", "!", "exec", "command", "env"} or re.match(r"^\w+=", first):
+    while first in {"if", "then", "elif", "else", "do", "{", "!", "exec", "command", "env"} or re.match(r"^\w+=", first):
         first = next(command, "")
     if first == "timeout":
         next(command, "")  # Duration.
@@ -775,6 +825,14 @@ def literal_simple_client_queries(words, redirects, heredocs):
     if first.rsplit("/", 1)[-1] == "clickhouse":
         is_server = next(command, "") in {"client", "benchmark"}
 
+    if first == "trap":
+        # A trap action is shell code even when it was supplied as a quoted word.
+        action = next(command, "")
+        if action == "--":
+            action = next(command, "")
+        if action and action != "-" and next(command, ""):
+            yield from literal_client_queries(action)
+
     for operator, word in redirects:
         if operator in {"<<", "<<-"}:
             heredocs.append((operator, word, is_server))
@@ -782,7 +840,10 @@ def literal_simple_client_queries(words, redirects, heredocs):
             yield word
 
     if is_server:
-        for arg, value in pairwise([*command, ""]):
+        arguments = list(command)
+        if arguments and not arguments[0].startswith("-"):
+            yield arguments[0]
+        for arg, value in pairwise([*arguments, ""]):
             if arg in {"-q", "-nq", "--query", "-n", "--multiquery"}:
                 yield value
             elif arg.startswith("--query="):
