@@ -12253,7 +12253,9 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             }
 
             return { format, exception_tag, reply, display_error, plain_http_each_row_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, framing_kind, exception_carrier };
-        } else if (into_outfile) {
+        } else if (into_outfile && /^\s*attachment\b/i.test(response.headers.get('Content-Disposition') ?? '')) {
+            /// Only the server knows whether the response is the file: in `EXPLAIN AST`, the explained
+            /// statement can own the clause, and then the result is shown below as usual.
             /// Save the file under the name the server sends in `Content-Disposition`. `fetch`
             /// exposes a header value as a Latin-1 byte string, so the name is decoded as UTF-8.
             /// Only the message is kept in the result, so a history or tab restore never downloads again.
@@ -19290,7 +19292,8 @@ async function detectExplicitFormat(query)
 /// Whether the query has a real `INTO OUTFILE 'file'` clause: a `BareWord` `into` at bracket depth 0,
 /// immediately followed by a `BareWord` `outfile` and a string literal or a heredoc (the parser's shape;
 /// `INSERT INTO outfile VALUES ...` has no string literal there). Over HTTP the result of such a query
-/// is the file, so `postImpl` saves it instead of rendering it. Regression coverage lives in
+/// is usually the file, so `postImpl` requests it as one and saves it when the server sends an
+/// attachment. Regression coverage lives in
 /// `src/Parsers/tests/gtest_play_detect_explicit_format.cpp`; keep the two in sync.
 async function detectIntoOutfile(query)
 {

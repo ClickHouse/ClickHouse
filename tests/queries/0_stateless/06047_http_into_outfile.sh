@@ -83,6 +83,10 @@ tr -d '\r' < "$HEADERS" | grep -i '^Access-Control-Expose-Headers:' | grep -c 'C
 echo "--- the framed Web UI request"
 run '&default_format=JSONCompactStringsEachRowWithNamesAndTypes&framing_output_format=EventStream&send_logs_level=trace' "SELECT number FROM numbers(3) INTO OUTFILE 'n.csv'"
 
+echo "--- EXPLAIN AST: the explained statement owns the clause"
+run '' "EXPLAIN AST SELECT 1 INTO OUTFILE 'inner.csv'" true
+run '' "EXPLAIN SELECT 1 INTO OUTFILE 'outer.csv'" true
+
 # The file never carries the exception, even if the query asks for it: the transfer breaks after the marker.
 echo "--- a file that fails after the first rows"
 for file in f.jsonl f.json; do
@@ -96,4 +100,5 @@ page="$(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOS
 [ "$(echo "$page" | grep -c -F 'await detectIntoOutfile(query)')" -ge 2 ] && echo 'INTO OUTFILE is detected on run and on download: OK'
 echo "$page" | grep -q -F 'downloadBlob(name, blob);' && echo 'the result is saved as a file: OK'
 echo "$page" | grep -q -F 'const marker = parseExceptionMarker(await new Blob(chunks).slice(-INBAND_TAIL_LIMIT).text(), exception_tag);' && echo 'a failed transfer is not saved: OK'
+echo "$page" | grep -q -F 'into_outfile && /^\s*attachment\b/i.test(' && echo 'only an attachment is saved: OK'
 echo "$page" | grep -q -F 'format = null;' && echo 'the saved message restores as text: OK'

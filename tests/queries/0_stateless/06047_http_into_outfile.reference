@@ -109,6 +109,14 @@ X-ClickHouse-Format: CSV
 0
 1
 2
+--- EXPLAIN AST: the explained statement owns the clause
+Content-Type: text/tab-separated-values; charset=UTF-8
+HTTP 200 OK
+X-ClickHouse-Format: TabSeparated
+Content-Disposition: attachment; filename="outer.csv"
+Content-Type: text/csv; charset=UTF-8; header=absent
+HTTP 200 OK
+X-ClickHouse-Format: CSV
 --- a file that fails after the first rows
 f.jsonl: curl exit code 18, last line __exception__
 f.json: curl exit code 18, last line __exception__
@@ -116,4 +124,5 @@ f.json: curl exit code 18, last line __exception__
 INTO OUTFILE is detected on run and on download: OK
 the result is saved as a file: OK
 a failed transfer is not saved: OK
+only an attachment is saved: OK
 the saved message restores as text: OK
