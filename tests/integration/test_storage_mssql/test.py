@@ -158,6 +158,38 @@ def test_data_types(started_cluster):
     variant = mssql("query('SELECT CAST(1 AS sql_variant) AS v')")
     assert "NOT_IMPLEMENTED" in node.query_and_get_error(f"SELECT * FROM {variant}")
 
+    # A query is sent to SQL Server as it is, not inside a subquery: it may be what Transact-SQL does not accept there,
+    # or a call of a procedure. SQL Server describes the result of a query like it describes the table,
+    # and the columns are found in the result by their names.
+    whole = mssql("query('SELECT * FROM dbo.types')")
+    assert node.query(f"DESCRIBE TABLE {whole}") == node.query(f"DESCRIBE TABLE {types}")
+    assert node.query(f"SELECT c_nvarchar, id FROM {whole} ORDER BY id") == "Ünïcödé 😀\t1\n\\N\t2\n"
+    ordered = mssql("query('WITH t AS (SELECT id, c_bit FROM dbo.types) SELECT c_bit, id FROM t ORDER BY id DESC OPTION (MAXDOP 1);')")
+    assert node.query(f"SELECT * FROM {ordered}") == "\\N\t2\ntrue\t1\n"
+    execute("IF OBJECT_ID('dbo.get_types') IS NOT NULL DROP PROCEDURE dbo.get_types")
+    execute("CREATE PROCEDURE dbo.get_types @id int AS SELECT id, c_guid FROM dbo.types WHERE id = @id")
+    procedure = mssql("query('EXEC dbo.get_types @id = 1')")
+    assert node.query(f"SELECT * FROM {procedure}") == "1\t01234567-89ab-cdef-0123-456789abcdef\n"
+    # SQL Server refuses a long expression, and a query of many lines is not one for it.
+    many_lines = mssql("query('SELECT COUNT(*) AS n FROM dbo.types" + "\n-- a line" * 5000 + "')")
+    assert node.query(f"SELECT * FROM {many_lines}") == "2\n"
+
+    # SQL Server cannot describe a batch that reads a temporary table, and it is read by a table with declared columns.
+    # A column that is not declared is skipped, whatever its type is.
+    temporary = "SELECT c_xml, CAST(c_tinyint AS sql_variant) AS v, id, c_nvarchar_max INTO #t FROM dbo.types; SELECT * FROM #t"
+    described = mssql(f"query('{temporary}')")
+    assert "error 11525" in node.query_and_get_error(f"SELECT * FROM {described}")
+    node.query("DROP TABLE IF EXISTS types_declared")
+    node.query(
+        f"""
+        CREATE TABLE types_declared (id Int64)
+        ENGINE = MSSQL('{cluster.mssql_host}:{cluster.mssql_internal_port}', '{DATABASE}', query('{temporary}'), '{mssql_user}', '{mssql_pass}')
+        SETTINGS trust_server_certificate = 1
+        """
+    )
+    assert node.query("SELECT id FROM types_declared ORDER BY id") == "1\n2\n"
+    node.query("DROP TABLE types_declared")
+
 
 def test_conditions(started_cluster):
     """A condition over the table, which may be sent to SQL Server, selects the same rows as the same condition
