@@ -1603,12 +1603,13 @@ FROM [...]
 WHERE hasToken(column_with_text_index, 'token')
 -- or: hasAllTokens(column_with_text_index, ['token', ...])
 -- or: hasAnyTokens(column_with_text_index, ['token', ...])
+-- or: hasPhrase(column_with_text_index, 'phrase'), if the index has `support_phrase_search = 1`
 ```
 
 se responde desde el índice de texto, sin leer las filas coincidentes.
-ClickHouse obtiene el recuento a partir de las cardinalidades de las listas de postings del índice, sin consultar la columna virtual que marca las filas coincidentes ni realizar la agregación sobre ella. Un único token solo requiere la cardinalidad de su diccionario, por lo que no se lee ninguna lista de postings; los predicados con varios tokens leen los postings únicamente para unirlos (`hasAnyTokens`) o intersecarlos (`hasAllTokens`). Como un índice de texto cubre toda la parte, el recuento es exacto y se mantiene rápido incluso en partes muy grandes.
+ClickHouse obtiene el recuento a partir de las cardinalidades de las listas de apariciones del índice, sin consultar la columna virtual que marca las filas coincidentes ni realizar la agregación sobre ella. Un único token solo requiere la cardinalidad de su diccionario, por lo que no se lee ninguna lista de apariciones; los predicados con varios tokens leen las listas de apariciones únicamente para unirlas (`hasAnyTokens`) o intersecarlas (`hasAllTokens`), y una frase se evalúa a partir de las posiciones de sus tokens. Como un índice de texto cubre toda la parte, el recuento es exacto y se mantiene rápido incluso en partes muy grandes.
 
-La optimización se aplica a un `count()` simple filtrado por un único predicado `hasToken`, `hasAnyTokens` o `hasAllTokens` (o un equivalente de `Array`/`Map`). Los predicados combinados con `AND`/`OR`/`NOT`, un filtro adicional (p. ej., `... AND id > 10`), un predicado en modo pista como `m['key'] = 'value'`, seleccionar cualquier elemento además del recuento o una búsqueda de frases o por `LIKE`/patrón hacen que la consulta lea filas en su lugar. Las partes sin un índice materializado se siguen contando correctamente mediante la lectura de sus filas.
+La optimización se aplica a un `count()` simple filtrado por un único predicado `hasToken`, `hasAnyTokens`, `hasAllTokens` o `hasPhrase` (o un equivalente de `Array`/`Map`). Los predicados combinados con `AND`/`OR`/`NOT`, un filtro adicional (p. ej., `... AND id > 10`), un predicado en modo pista como `m['key'] = 'value'`, seleccionar cualquier elemento además del recuento, una búsqueda de frases en un índice sin `support_phrase_search = 1` o una búsqueda por `LIKE`/patrón hacen que la consulta lea filas en su lugar. Las partes sin un índice materializado se siguen contando correctamente mediante la lectura de sus filas.
 
 Para confirmar que la optimización está activada, busque `ReadFromTextIndexCount` en el plan de consulta:
 

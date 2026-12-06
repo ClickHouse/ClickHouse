@@ -1595,7 +1595,7 @@ LIKE/ILIKE のクエリパターンが `%<alpha-numeric-characters-without-space
 
 ### 単純なカウントクエリ {#count-queries-perf}
 
-テキスト検索の条件に一致する行だけをカウントするクエリ
+テキスト検索の述語に一致する行だけをカウントするクエリ
 
 ```sql
 SELECT count()
@@ -1603,12 +1603,13 @@ FROM [...]
 WHERE hasToken(column_with_text_index, 'token')
 -- or: hasAllTokens(column_with_text_index, ['token', ...])
 -- or: hasAnyTokens(column_with_text_index, ['token', ...])
+-- or: hasPhrase(column_with_text_index, 'phrase'), if the index has `support_phrase_search = 1`
 ```
 
 テキスト索引から応答されるため、一致する行を読み取る必要はありません。
-ClickHouse は索引内のポスティングリストのカーディナリティから count を取得するため、一致する行を示す仮想カラムやその集約をスキップします。単一トークンの場合は Dictionary のカーディナリティだけで済むため、ポスティングリストは読み取りません。複数トークンの述語では、ポスティングリストをユニオン (`hasAnyTokens`) または積集合 (`hasAllTokens`) する場合にのみ読み取ります。テキスト索引はパーツ全体をカバーするため、count は正確であり、非常に大きなパーツでも高速です。
+ClickHouse は索引内のポスティングリストのカーディナリティから count を取得するため、一致する行を示す仮想カラムやその集約をスキップします。単一トークンの場合は 辞書 のカーディナリティだけで済むため、ポスティングリストは読み取りません。複数トークンの述語では、ポスティングリストをユニオン (`hasAnyTokens`) または積集合 (`hasAllTokens`) する場合にのみ読み取ります。また、フレーズは各トークンの位置情報をもとに照合されます。テキスト索引はパーツ全体をカバーするため、count は正確であり、非常に大きなパーツでも高速です。
 
-この最適化は、単一の `hasToken`、`hasAnyTokens`、または `hasAllTokens` 述語 (または `Array`/`Map` での同等の表現) でフィルタリングされた単独の `count()` に適用されます。`AND`/`OR`/`NOT` で結合した述語、追加のフィルタ (例: `... AND id > 10`) 、`m['key'] = 'value'` のようなヒントモードの述語、count 以外の値の選択、フレーズ検索、または `LIKE`/パターン検索がある場合、クエリは代わりに行を読み取ります。マテリアライズされた索引を持たないパーツも、行を読み取ることで正しくカウントされます。
+この最適化は、単一の `hasToken`、`hasAnyTokens`、`hasAllTokens`、または `hasPhrase` 述語 (または `Array`/`Map` での同等の表現) でフィルタリングされた単独の `count()` に適用されます。`AND`/`OR`/`NOT` で結合した述語、追加のフィルタ (例: `... AND id > 10`) 、`m['key'] = 'value'` のようなヒントモードの述語、count 以外の値の選択、`support_phrase_search = 1` が設定されていない索引でのフレーズ検索、または `LIKE`/パターン検索がある場合、クエリは代わりに行を読み取ります。マテリアライズされた索引を持たないパーツも、行を読み取ることで正しくカウントされます。
 
 最適化が有効になっていることを確認するには、クエリプランに `ReadFromTextIndexCount` が含まれているか確認します。
 

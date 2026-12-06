@@ -1603,12 +1603,13 @@ FROM [...]
 WHERE hasToken(column_with_text_index, 'token')
 -- or: hasAllTokens(column_with_text_index, ['token', ...])
 -- or: hasAnyTokens(column_with_text_index, ['token', ...])
+-- or: hasPhrase(column_with_text_index, 'phrase'), if the index has `support_phrase_search = 1`
 ```
 
 텍스트 인덱스에서 결과를 반환하므로 일치하는 행을 읽지 않습니다.
-ClickHouse는 인덱스의 포스팅 리스트 카디널리티에서 개수를 가져오므로, 일치하는 행을 표시하는 가상 컬럼과 이에 대한 집계를 건너뜁니다. 단일 토큰에는 딕셔너리 카디널리티만 필요하므로 포스팅 리스트를 읽지 않습니다. 여러 토큰 프레디케이트는 포스팅 리스트를 합집합(`hasAnyTokens`)하거나 교집합(`hasAllTokens`)하기 위해서만 읽습니다. 텍스트 인덱스는 파트 전체를 포괄하므로 개수는 정확하며, 매우 큰 파트에서도 빠르게 유지됩니다.
+ClickHouse는 인덱스의 포스팅 리스트 카디널리티에서 개수를 가져오므로, 일치하는 행을 표시하는 가상 컬럼과 이에 대한 집계를 건너뜁니다. 단일 토큰에는 딕셔너리 카디널리티만 필요하므로 포스팅 리스트를 읽지 않습니다. 여러 토큰 프레디케이트는 포스팅 목록(postings)을 합집합(`hasAnyTokens`)하거나 교집합(`hasAllTokens`)하기 위해서만 읽으며, 구문은 해당 토큰의 위치를 기반으로 일치 여부를 판단합니다. 텍스트 인덱스는 파트 전체를 포괄하므로 개수는 정확하며, 매우 큰 파트에서도 빠르게 유지됩니다.
 
-이 최적화는 단일 `hasToken`, `hasAnyTokens` 또는 `hasAllTokens` 프레디케이트(또는 이에 상응하는 `Array`/`Map` 표현식)로 필터링된 단독 `count()`에 적용됩니다. `AND`/`OR`/`NOT`로 결합된 프레디케이트, 추가 필터(예: `... AND id > 10`), `m['key'] = 'value'`와 같은 힌트 모드 프레디케이트, 개수 외 항목 선택, 구문 검색 또는 `LIKE`/패턴 검색이 있으면 쿼리는 대신 행을 읽습니다. 구체화된 인덱스가 없는 파트도 행을 읽어 정확하게 계산됩니다.
+이 최적화는 단일 `hasToken`, `hasAnyTokens`, `hasAllTokens` 또는 `hasPhrase` 프레디케이트(또는 이에 상응하는 `Array`/`Map` 표현식)로 필터링된 단독 `count()`에 적용됩니다. `AND`/`OR`/`NOT`로 결합된 프레디케이트, 추가 필터(예: `... AND id > 10`), `m['key'] = 'value'`와 같은 힌트 모드 프레디케이트, 개수 외 항목 선택, `support_phrase_search = 1`이 설정되지 않은 인덱스에 대한 구문 검색 또는 `LIKE`/패턴 검색이 있으면 쿼리는 대신 행을 읽습니다. 구체화된 인덱스가 없는 파트도 행을 읽어 정확하게 계산됩니다.
 
 최적화가 적용되었는지 확인하려면 쿼리 계획에서 `ReadFromTextIndexCount`를 확인하십시오:
 

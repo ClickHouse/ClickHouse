@@ -1539,7 +1539,7 @@ Prewhere filter column: and(__text_index_idx_col_like_d306f7c9c95238594618ac23eb
 
 ### استعلامات العد البسيطة {#count-queries-perf}
 
-استعلام يقتصر على عدّ الصفوف المطابقة لشرط بحث نصي
+استعلام يقتصر على عدّ الصفوف المطابقة لمسند بحث نصي
 
 ```sql
 SELECT count()
@@ -1547,12 +1547,13 @@ FROM [...]
 WHERE hasToken(column_with_text_index, 'token')
 -- or: hasAllTokens(column_with_text_index, ['token', ...])
 -- or: hasAnyTokens(column_with_text_index, ['token', ...])
+-- or: hasPhrase(column_with_text_index, 'phrase'), if the index has `support_phrase_search = 1`
 ```
 
 تُجاب من فهرس نصي دون قراءة الصفوف المطابقة.
-يستمد ClickHouse العدد من عددية قوائم الإسناد في الفهرس، متجاوزًا العمود الافتراضي الذي يعلّم الصفوف المطابقة واحتساب التجميع عليه. يحتاج الرمز الواحد إلى عددية قاموسه فقط، لذا لا تُقرأ أي قائمة إسناد؛ أما المسندات متعددة الرموز فتقرأ قوائم الإسناد فقط لإجراء الاتحاد (`hasAnyTokens`) أو التقاطع (`hasAllTokens`) بينها. وبما أن فهرس نصي يغطي الجزء بأكمله، يكون العدد دقيقًا ويظل سريعًا حتى مع الأجزاء الكبيرة جدًا.
+يستمد ClickHouse العدد من عددية قوائم الترحيلات في الفهرس، متجاوزًا العمود الافتراضي الذي يعلّم الصفوف المطابقة واحتساب التجميع عليه. يحتاج الرمز الواحد إلى عددية قاموسه فقط، لذا لا تُقرأ أي قائمة ترحيلات؛ أما المسندات متعددة الرموز فتقرأ قوائم ورود الرموز فقط لإجراء الاتحاد (`hasAnyTokens`) أو التقاطع (`hasAllTokens`) بينها، وتُطابَق العبارة بالاستناد إلى مواضع رموزها. وبما أن فهرس نصي يغطي الجزء بأكمله، يكون العدد دقيقًا ويظل سريعًا حتى مع الأجزاء الكبيرة جدًا.
 
-ينطبق هذا التحسين على `count()` وحدها عند تصفيتها بمسند واحد من `hasToken` أو `hasAnyTokens` أو `hasAllTokens` (أو ما يكافئها في `Array`/`Map`). أما المسندات المدمجة باستخدام `AND`/`OR`/`NOT`، أو عامل تصفية إضافي (مثل `... AND id > 10`)، أو مسند في وضع التلميح مثل `m['key'] = 'value'`، أو اختيار أي شيء غير العدد، أو البحث عن عبارة أو باستخدام `LIKE`/نمط، فتجعل الاستعلام يقرأ الصفوف بدلًا من ذلك. وتظل الأجزاء التي لا تحتوي على فهرس مُجسَّد تُحتسب بشكل صحيح عبر قراءة صفوفها.
+ينطبق هذا التحسين على `count()` وحدها عند تصفيتها بمسند واحد من `hasToken` أو `hasAnyTokens` أو `hasAllTokens` أو `hasPhrase` (أو ما يكافئها في `Array`/`Map`). أما المسندات المدمجة باستخدام `AND`/`OR`/`NOT`، أو عامل تصفية إضافي (مثل `... AND id > 10`)، أو مسند في وضع التلميح مثل `m['key'] = 'value'`، أو اختيار أي شيء غير العدد، أو البحث عن عبارة على فهرس لا يتضمن `support_phrase_search = 1`، أو البحث باستخدام `LIKE`/نمط، فتجعل الاستعلام يقرأ الصفوف بدلًا من ذلك. وتظل الأجزاء التي لا تحتوي على فهرس مُجسَّد تُحتسب بشكل صحيح عبر قراءة صفوفها.
 
 للتأكد من تفعيل التحسين، تحقق من وجود `ReadFromTextIndexCount` في خطة الاستعلام:
 
@@ -1567,7 +1568,7 @@ Aggregating
 └──ReadFromTextIndexCount (Trivial count from text index (idx, token = 'sometoken'))
 ```
 
-يُتحكَّم في هذا التحسين عبر [query&#95;plan&#95;optimize&#95;count&#95;from&#95;text&#95;index](/ar/reference/settings/session-settings/query-plan#query_plan_optimize_count_from_text_index) (وهو مفعّل افتراضيًا). ويستند إلى [القراءة المباشرة](#direct-read)، لذا يجب أيضًا تفعيل [query&#95;plan&#95;direct&#95;read&#95;from&#95;text&#95;index](/ar/reference/settings/session-settings/query-plan#query_plan_direct_read_from_text_index) و[use&#95;skip&#95;indexes](/ar/reference/settings/session-settings/use-skip-indexes#use_skip_indexes) و[optimize&#95;trivial&#95;count&#95;query](/ar/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query) (وجميعها مفعّلة افتراضيًا).
+يُتحكَّم في هذا التحسين عبر [query&#95;plan&#95;optimize&#95;count&#95;from&#95;text&#95;index](/ar/reference/settings/session-settings/query-plan#query_plan_optimize_count_from_text_index) (وهو مفعّل افتراضيًا). ويستند إلى [القراءة المباشرة](#direct-read)، لذا يجب أيضًا تفعيل [query&#95;plan&#95;direct&#95;read&#95;from&#95;text&#95;index](/ar/reference/settings/session-settings/query-plan#query_plan_direct_read_from_text_index) و[use&#95;skip&#95;indexes](/ar/reference/settings/session-settings/use-skip-indexes#use_skip_indexes) و[optimize&#95;trivial&#95;count&#95;query](/ar/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query) (وجميعها مفعّلة افتراضيًا).
 
 ### التخزين المؤقت {#caching}
 

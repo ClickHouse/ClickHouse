@@ -1603,14 +1603,15 @@ FROM [...]
 WHERE hasToken(column_with_text_index, 'token')
 -- or: hasAllTokens(column_with_text_index, ['token', ...])
 -- or: hasAnyTokens(column_with_text_index, ['token', ...])
+-- or: hasPhrase(column_with_text_index, 'phrase'), if the index has `support_phrase_search = 1`
 ```
 
 est traitée à partir de l’index de texte, sans lire les lignes correspondantes.
-ClickHouse récupère le décompte à partir de la cardinalité des listes de postings de l’index, sans avoir à lire la colonne virtuelle qui marque les lignes correspondantes ni à effectuer l’agrégation sur celle-ci. Un seul token ne nécessite que la cardinalité de son dictionnaire, aucune liste de postings n’est donc lue ; les prédicats portant sur plusieurs tokens lisent les postings uniquement pour les unir (`hasAnyTokens`) ou les intersecter (`hasAllTokens`). Comme un index de texte couvre l’intégralité de la part, le décompte est exact et reste rapide même pour de très grandes parts.
+ClickHouse récupère le décompte à partir de la cardinalité des listes d’occurrences de l’index, sans avoir à lire la colonne virtuelle qui marque les lignes correspondantes ni à effectuer l’agrégation sur celle-ci. Un seul token ne nécessite que la cardinalité de son dictionnaire, aucune liste d’occurrences n’est donc lue ; les prédicats portant sur plusieurs tokens lisent les listes d’occurrences uniquement pour les unir (`hasAnyTokens`) ou les intersecter (`hasAllTokens`), et une expression est mise en correspondance à partir des positions de ses tokens. Comme un index de texte couvre l’intégralité de la part, le décompte est exact et reste rapide même pour de très grandes parts.
 
-L’optimisation s’applique à un simple `count()` filtré par un unique prédicat `hasToken`, `hasAnyTokens` ou `hasAllTokens` (ou un équivalent `Array`/`Map`). Des prédicats combinés avec `AND`/`OR`/`NOT`, un filtre supplémentaire (par ex. `... AND id > 10`), un prédicat en mode indice tel que `m['key'] = 'value'`, la sélection d’un élément autre que le décompte, ou une recherche d’expression ou par `LIKE`/motif obligent la requête à lire les lignes. Les parts sans index matérialisé sont toujours comptées correctement en lisant leurs lignes.
+L’optimisation s’applique à un simple `count()` filtré par un unique prédicat `hasToken`, `hasAnyTokens`, `hasAllTokens` ou `hasPhrase` (ou un équivalent `Array`/`Map`). Des prédicats combinés avec `AND`/`OR`/`NOT`, un filtre supplémentaire (par ex. `... AND id > 10`), un prédicat en mode indice tel que `m['key'] = 'value'`, la sélection d’un élément autre que le décompte, une recherche d’expression sur un index sans `support_phrase_search = 1` ou une recherche par `LIKE`/motif obligent la requête à lire les lignes. Les parts sans index matérialisé sont toujours comptées correctement en lisant leurs lignes.
 
-Pour confirmer que l’optimisation est activée, vérifiez la présence de `ReadFromTextIndexCount` dans le plan de requête :
+Pour confirmer que l’optimisation est activée, vérifiez la présence de `ReadFromTextIndexCount` dans le plan de requête :
 
 ```sql
 EXPLAIN

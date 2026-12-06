@@ -1594,7 +1594,7 @@ fallback 机制由以下两个设置控制：
 
 ### 简单计数查询 {#count-queries-perf}
 
-仅统计匹配文本搜索条件的行数的查询
+仅统计匹配文本搜索谓词的行数的查询
 
 ```sql
 SELECT count()
@@ -1602,12 +1602,13 @@ FROM [...]
 WHERE hasToken(column_with_text_index, 'token')
 -- or: hasAllTokens(column_with_text_index, ['token', ...])
 -- or: hasAnyTokens(column_with_text_index, ['token', ...])
+-- or: hasPhrase(column_with_text_index, 'phrase'), if the index has `support_phrase_search = 1`
 ```
 
 可由文本索引直接得出，无需读取匹配的行。
-ClickHouse 从索引中倒排列表的基数获取计数，跳过标记匹配行的虚拟列及其聚合。对于单个标记，只需读取其在字典中的基数，无需读取倒排列表；对于多标记谓词，则仅读取倒排列表以进行并集 (`hasAnyTokens`) 或交集 (`hasAllTokens`) 操作。由于文本索引覆盖整个分片，即使分片非常大，计数也完全精确且速度很快。
+ClickHouse 从索引中倒排列表的基数获取计数，跳过标记匹配行的虚拟列及其聚合。对于单个标记，只需读取其在字典中的基数，无需读取倒排列表；对于多标记谓词，则仅读取倒排列表以进行并集 (`hasAnyTokens`) 或交集 (`hasAllTokens`) 操作；而 phrase 则根据其各标记的位置进行匹配。由于文本索引覆盖整个 parts，即使 parts 非常大，计数也完全精确且速度很快。
 
-该优化适用于仅按单个 `hasToken`、`hasAnyTokens` 或 `hasAllTokens` 谓词 (或等效的 `Array`/`Map`) 过滤的 `count()`。使用 `AND`/`OR`/`NOT` 组合谓词、添加额外过滤条件 (例如 `... AND id > 10`) 、使用 `m['key'] = 'value'` 之类的提示模式谓词、选择计数以外的内容，或进行短语搜索、`LIKE`/模式搜索，都会导致查询改为读取行。对于没有 materialized 索引的分片，仍会通过读取其中的行来正确计数。
+该优化适用于仅按单个 `hasToken`、`hasAnyTokens`、`hasAllTokens` 或 `hasPhrase` 谓词 (或等效的 `Array`/`Map`) 过滤的 `count()`。使用 `AND`/`OR`/`NOT` 组合谓词、添加额外过滤条件 (例如 `... AND id > 10`) 、使用 `m['key'] = 'value'` 之类的提示模式谓词、选择计数以外的内容、在未设置 `support_phrase_search = 1` 的索引上进行短语搜索，或进行 `LIKE`/模式搜索，都会导致查询改为读取行。对于没有 materialized 索引的 parts，仍会通过读取其中的行来正确计数。
 
 要确认是否启用了此优化，请在查询计划中检查 `ReadFromTextIndexCount`：
 
