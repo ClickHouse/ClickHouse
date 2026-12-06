@@ -197,9 +197,17 @@ if (TARGET ch_contrib::sqlite)
     add_headers_and_sources(dbms Databases/SQLite)
 endif()
 
-if (TARGET ch_contrib::rdkafka)
+if (USE_KAFKA)
     add_headers_and_sources(dbms Storages/Kafka)
 endif()
+
+# The Kafka protocol client; compiled unconditionally (it needs only the libraries that are always built).
+# Its record-batch codec links the always-built compression codecs below (snappy is
+# optional and guarded by USE_SNAPPY in the sources).
+add_headers_and_sources(dbms Storages/Kafka/Clients)
+add_headers_and_sources(dbms Storages/Kafka/Clients/Net)
+add_headers_and_sources(dbms Storages/Kafka/Clients/Protocol)
+add_headers_and_sources(dbms Storages/Kafka/Clients/Protocol/Messages)
 
 if (USE_NATS)
     add_headers_and_sources(dbms Storages/NATS)
@@ -744,15 +752,6 @@ if (TARGET ch_contrib::fastpfor)
     target_link_libraries(dbms PUBLIC ch_contrib::fastpfor)
 endif()
 
-if (TARGET ch_contrib::rdkafka)
-    target_link_libraries(dbms PUBLIC ch_contrib::rdkafka ch_contrib::cppkafka)
-endif()
-
-
-if (TARGET ch_contrib::sasl2)
-    target_link_libraries(dbms PRIVATE ch_contrib::sasl2)
-endif()
-
 if (TARGET ch_contrib::krb5)
     target_link_libraries(dbms PRIVATE ch_contrib::krb5)
     target_link_libraries(clickhouse_compression PRIVATE ch_contrib::krb5)
@@ -808,6 +807,8 @@ target_link_libraries(dbms PUBLIC
     ch_contrib::driftsort)
 
 target_link_libraries(dbms PRIVATE ch_contrib::zstd)
+# gzip support of the Kafka protocol client (Storages/Kafka/Clients/Protocol/Compression.cpp).
+target_link_libraries(dbms PRIVATE ch_contrib::zlib)
 
 if (TARGET ch_contrib::simdcomp)
     target_link_libraries (dbms PRIVATE ch_contrib::simdcomp)
@@ -919,8 +920,12 @@ if (TARGET ch_contrib::brotli)
     target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::brotli)
 endif()
 
+# `crc32c` is always built (see contrib/CMakeLists.txt); the snappy framing format and
+# the Kafka protocol client (Storages/Kafka/Clients) depend on it.
+target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::crc32c)
+
 if (TARGET ch_contrib::snappy)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::snappy ch_contrib::crc32c)
+    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::snappy)
 endif()
 
 if (TARGET ch_contrib::sqlite)
