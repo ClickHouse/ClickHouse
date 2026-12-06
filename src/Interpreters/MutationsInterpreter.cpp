@@ -2085,8 +2085,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         }
     }
 
-    /// A part is read without the plan optimization that gives `SELECT` the text index semantics of text-search functions;
-    /// a validation applies them too, so that a predicate they reject fails at `ALTER` time.
+    /// A part read skips the optimizer's text index transforms; a validation applies them too, so that `ALTER` rejects what they reject.
     const MergeTreeData * text_index_table = source.isMutatingDataPart() || !settings.can_execute ? source.getMergeTreeData() : nullptr;
 
     /// Now, calculate the chain of actions for each stage except the first.
