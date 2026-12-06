@@ -10,10 +10,12 @@
 #include <Processors/Transforms/SeenGroupExtractor.h>
 #include <Processors/Transforms/SortingTransform.h>
 #include <QueryPipeline/Pipe.h>
+#include <QueryPipeline/RemoteStreamBoundedness.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
+#include <atomic>
 #include <optional>
 #include <variant>
 
@@ -41,6 +43,8 @@ struct GroupLimitParams
     /// stream. Each transform holds about `1 / num_streams` of the state, so it applies that share of the
     /// spill floor.
     size_t num_streams = 1;
+    /// Remote streams on the data path of the input; spilling starts only after each has reported that it ends.
+    RemoteStreamsBoundedness remote_streams{};
 };
 
 /// The hash-based group limit (`DISTINCT` or `LIMIT BY`) that spills to disk. `Traits` supplies the in-memory
@@ -324,8 +328,11 @@ private:
     /// Whether spilled rows carry arrival numbers, which restore the input order when they do not carry its
     /// columns.
     [[nodiscard]] bool attachesArrivalNumbers() const { return preserve_input_order && input_order_description.empty(); }
+    [[nodiscard]] bool remoteStreamsEnd() const;
 
     const GroupLimitParams params;
+    /// The streams before this position reported an end, which is final; the memory scheduler reads it from another thread.
+    mutable std::atomic<size_t> reported_streams{0};
     /// Outlives the state that owns the filter and its seen-group extractor.
     DistinctSetMemoryTracker filter_memory;
     DistinctSetMemoryTracker estimated_keys;
