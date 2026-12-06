@@ -118,15 +118,15 @@ echo "$page" | grep -q -F 'const format_clause = await detectExplicitFormatClaus
 # The server parses the `FORMAT` name with an identifier parser, so a quoted spelling is a real
 # clause and the lexer walk accepts it (via `TT.QuotedIdentifier`).
 echo "$page" | grep -q -F 'tokens[i + 1].type === TT.QuotedIdentifier' && echo 'lexer walk accepts a quoted format name: OK'
-# Without WebAssembly the two request-shaping detectors (`detectFramingSetting`,
-# `detectExplicitFormatClause`) run the SAME token walk over `fallbackTokenize`'s plain-JS tokens
+# Without WebAssembly the three request-shaping detectors (`detectFramingSetting`,
+# `detectExplicitFormatClause`, `detectIntoOutfile`) run the SAME token walk over `fallbackTokenize`'s plain-JS tokens
 # instead of a divergent regex heuristic (which misread e.g. `SELECT settings x,
 # framing_output_format = 'None' FROM t` and `WITH 1 AS format SELECT format JSONCompactColumns
 # SETTINGS max_threads = 1`); the walk-level regressions live in
 # `src/Parsers/tests/gtest_play_detect_framing_setting.cpp` / `gtest_play_detect_explicit_format.cpp`
 # (every case runs through both tokenizations).
 echo "$page" | grep -q -F 'function fallbackTokenize(text)' && echo 'fallback tokenizer present: OK'
-[ "$(echo "$page" | grep -c 'await tokenizeWithFallback(')" -eq 2 ] && echo 'both detectors use the fallback tokenizer: OK'
+[ "$(echo "$page" | grep -c 'await tokenizeWithFallback(')" -eq 3 ] && echo 'all three detectors use the fallback tokenizer: OK'
 # The embedded SQL lexer must not hang or truncate on a large query: its buffers live at the
 # module's `__heap_base` (below it, the module's own shadow stack overwrote them - the cause of an
 # infinite tokenize loop on a ~64 KiB query), the memory grows to fit the text, the lexer is

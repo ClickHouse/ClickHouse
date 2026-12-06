@@ -36,6 +36,8 @@ struct QueryResultDetails
     std::optional<std::chrono::time_point<std::chrono::system_clock>> query_cache_entry_created_at = {};
     std::optional<std::chrono::time_point<std::chrono::system_clock>> query_cache_entry_expires_at = {};
     std::unordered_map<String, String> additional_headers = {};
+    /// The file name of the query's `INTO OUTFILE` clause when the result is sent as that file (HTTP only).
+    std::optional<String> out_file = {};
     /// Whether the response is a stream of packets produced by a framing format (see
     /// `framing_output_format`). The HTTP handler uses it to fail closed: once such a response
     /// has started closing, nothing may be appended to it (see `HTTPHandler::trySendExceptionToClient`).
