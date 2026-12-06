@@ -84,15 +84,6 @@ public:
     /// refiner: see refineReadRanges calls in getTask of the concrete pools.
     void setReadRangesRefiner(MergeTreeReadRangesRefinerPtr refiner) { ranges_refiner = std::move(refiner); }
 
-    /// The fewest marks of the part that a pool with these settings puts into a task. `prewhere_steps_columns` are
-    /// the columns of each step of `PREWHERE`.
-    static size_t getMinMarksPerTaskOfPart(
-        const RangesInDataPart & part,
-        const Names & columns_to_read,
-        const NamesAndTypesLists & prewhere_steps_columns,
-        const PoolSettings & pool_settings,
-        const Settings & settings);
-
 protected:
     /// Initialized in constructor
     const StorageSnapshotPtr storage_snapshot;

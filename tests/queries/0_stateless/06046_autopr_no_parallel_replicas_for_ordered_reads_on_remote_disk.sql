@@ -1,26 +1,27 @@
 -- Tags: no-fasttest
 -- no-fasttest: requires s3 storage
 
--- A read in order is split between the streams, and each split is read through a pool of its own. On a remote disk
--- such a pool makes its tasks as big as `merge_tree_min_bytes_per_task_for_remote_reading` allows, up to half of what
--- a replica would read of the whole read: more than a split holds when the marks are light. Automatic parallel
--- replicas must count the tasks of that size, otherwise the read is distributed and the first replica takes it all.
+-- A read in order is split between the streams, and each split is read through a pool of its own. For a part on a
+-- remote disk such a pool makes its tasks as big as `merge_tree_min_bytes_per_task_for_remote_reading` allows, up to
+-- half of what a replica would read of the whole read: more than a split holds. How big they get depends on the
+-- columns the pool reads first, e.g. the mask of deleted rows. Automatic parallel replicas must not count on small
+-- tasks there, otherwise the read is distributed and the first replica takes it all.
 
 DROP TABLE IF EXISTS t_ordered_remote;
 
-CREATE TABLE t_ordered_remote (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key
+CREATE TABLE t_ordered_remote (key UInt64, value String) ENGINE = MergeTree ORDER BY key
 SETTINGS storage_policy = 's3_cache', index_granularity = 128, index_granularity_bytes = '10M', min_bytes_for_wide_part = 0;
 
-INSERT INTO t_ordered_remote SELECT number, rand64() FROM numbers(49152);
+INSERT INTO t_ordered_remote SELECT number, randomString(100) FROM numbers(49152);
 OPTIMIZE TABLE t_ordered_remote FINAL;
 
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel_replicas_local_plan = 1,
     parallel_replicas_index_analysis_only_on_coordinator = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
-SET max_threads = 8, optimize_aggregation_in_order = 1;
+SET max_threads = 8, optimize_move_to_prewhere = 0;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 SET automatic_parallel_replicas_min_bytes_per_replica = 1, automatic_parallel_replicas_ignore_thresholds = 0;
--- The table has 384 marks of about 2 KiB, and 8 threads on each of 3 replicas need 24 tasks. A task is at least 8
+-- The table has 384 marks of about 13 KiB, and 8 threads on each of 3 replicas need 24 tasks. A task is at least 8
 -- marks, which gives 48 of them.
 SET merge_tree_min_read_task_size = 8;
 SET merge_tree_min_rows_for_concurrent_read = 0, merge_tree_min_bytes_for_concurrent_read = 0;
@@ -30,16 +31,25 @@ SET merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 0, merge_tre
 -- statistics.
 
 -- 2 MiB for a task: a pool of a split makes tasks of 64 marks (384 / 3 replicas / 2), which gives 6 of them.
-SELECT intDiv(key, 4096) AS g, sum(value) FROM t_ordered_remote GROUP BY g FORMAT Null
-SETTINGS merge_tree_min_bytes_per_task_for_remote_reading = '2Mi', log_comment = '06046_ordered_remote_big_tasks_0';
-SELECT intDiv(key, 4096) AS g, sum(value) FROM t_ordered_remote GROUP BY g FORMAT Null
-SETTINGS merge_tree_min_bytes_per_task_for_remote_reading = '2Mi', log_comment = '06046_ordered_remote_big_tasks_1';
+SELECT intDiv(key, 4096) AS g, sum(cityHash64(value)) FROM t_ordered_remote GROUP BY g FORMAT Null
+SETTINGS optimize_aggregation_in_order = 1, merge_tree_min_bytes_per_task_for_remote_reading = '2Mi', log_comment = '06046_ordered_remote_big_tasks_0';
+SELECT intDiv(key, 4096) AS g, sum(cityHash64(value)) FROM t_ordered_remote GROUP BY g FORMAT Null
+SETTINGS optimize_aggregation_in_order = 1, merge_tree_min_bytes_per_task_for_remote_reading = '2Mi', log_comment = '06046_ordered_remote_big_tasks_1';
 
--- Nothing asked for a task: the tasks stay 8 marks.
-SELECT intDiv(key, 2048) AS g, max(value) FROM t_ordered_remote GROUP BY g FORMAT Null
-SETTINGS merge_tree_min_bytes_per_task_for_remote_reading = 1, log_comment = '06046_ordered_remote_small_tasks_0';
-SELECT intDiv(key, 2048) AS g, max(value) FROM t_ordered_remote GROUP BY g FORMAT Null
-SETTINGS merge_tree_min_bytes_per_task_for_remote_reading = 1, log_comment = '06046_ordered_remote_small_tasks_1';
+-- 64 KiB for a task would leave the tasks at 8 marks by the size of `value`. With a deleted row a pool reads the
+-- mask first and sizes the tasks by it, which makes them 64 marks again.
+DELETE FROM t_ordered_remote WHERE key = 0 SETTINGS lightweight_deletes_sync = 2;
+
+SELECT intDiv(key, 2048) AS g, max(cityHash64(value)) FROM t_ordered_remote GROUP BY g FORMAT Null
+SETTINGS optimize_aggregation_in_order = 1, merge_tree_min_bytes_per_task_for_remote_reading = '64Ki', log_comment = '06046_ordered_remote_deleted_mask_0';
+SELECT intDiv(key, 2048) AS g, max(cityHash64(value)) FROM t_ordered_remote GROUP BY g FORMAT Null
+SETTINGS optimize_aggregation_in_order = 1, merge_tree_min_bytes_per_task_for_remote_reading = '64Ki', log_comment = '06046_ordered_remote_deleted_mask_1';
+
+-- Out of order every stream of every replica gets two tasks, whatever sizes them.
+SELECT intDiv(key, 1024) AS g, min(cityHash64(value)) FROM t_ordered_remote GROUP BY g FORMAT Null
+SETTINGS optimize_aggregation_in_order = 0, merge_tree_min_bytes_per_task_for_remote_reading = '64Ki', log_comment = '06046_ordered_remote_out_of_order_0';
+SELECT intDiv(key, 1024) AS g, min(cityHash64(value)) FROM t_ordered_remote GROUP BY g FORMAT Null
+SETTINGS optimize_aggregation_in_order = 0, merge_tree_min_bytes_per_task_for_remote_reading = '64Ki', log_comment = '06046_ordered_remote_out_of_order_1';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 

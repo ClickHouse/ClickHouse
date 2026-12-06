@@ -412,16 +412,6 @@ calculateMinMarksPerTask(
     return {min_marks_per_task, avg_mark_bytes};
 }
 
-size_t MergeTreeReadPoolBase::getMinMarksPerTaskOfPart(
-    const RangesInDataPart & part,
-    const Names & columns_to_read,
-    const NamesAndTypesLists & prewhere_steps_columns,
-    const PoolSettings & pool_settings,
-    const Settings & settings)
-{
-    return calculateMinMarksPerTask(part, columns_to_read, prewhere_steps_columns, pool_settings, settings).first;
-}
-
 MergeTreeReadTaskInfo
 MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_ranges, const Settings & settings) const
 {

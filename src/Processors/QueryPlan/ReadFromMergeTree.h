@@ -468,12 +468,11 @@ public:
     AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
 
-    /// The fewest marks a stream takes at a time when `replicas` replicas read the analyzed parts with `threads`
-    /// streams each. A replica asks the coordinator for a task per stream at once. Out of order, its pool makes the
-    /// tasks bigger than this only while every stream of every replica still gets two of them (see
-    /// `calculateMinMarksPerTask`); in order it has no such limit, and the size is the one of that pool (never
-    /// smaller, where it cannot be told exactly).
-    size_t getMinMarksPerTaskForParallelReplicas(const AnalysisResult & analysis, size_t threads, size_t replicas) const;
+    /// The fewest marks a stream takes at a time when `replicas` replicas read the given parts with `threads` streams
+    /// each. A replica asks the coordinator for a task per stream at once. Out of order, its pool makes the tasks
+    /// bigger than this only while every stream of every replica still gets two of them (see
+    /// `calculateMinMarksPerTask`); in order it has no such limit, and the size is the biggest that pool can choose.
+    size_t getMinMarksPerTaskForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t threads, size_t replicas) const;
 
     /// Adopt from another read of the same table, for the same query, everything that
     /// `optimizePrimaryKeyConditionAndLimit` and `applyFilters` would have produced. A plan optimized
