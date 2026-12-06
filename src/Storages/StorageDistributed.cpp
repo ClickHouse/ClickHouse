@@ -85,6 +85,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/InsertDependenciesBuilder.h>
 #include <Interpreters/InsertStartGates.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Interpreters/InterpreterSelectQuery.h>
@@ -121,6 +122,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/ISource.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Sinks/EmptySink.h>
@@ -243,6 +245,36 @@ namespace ActionLocks
 
 namespace
 {
+
+/// Executes the given completed pipelines one after another, each one to the end before the next
+/// one starts.
+class SequentialCompletedPipelinesSource final : public ISource
+{
+public:
+    explicit SequentialCompletedPipelinesSource(std::vector<QueryPipeline> pipelines_)
+        : ISource(std::make_shared<const Block>(Block{}))
+        , pipelines(std::move(pipelines_))
+    {
+    }
+
+    String getName() const override { return "SequentialCompletedPipelines"; }
+
+protected:
+    Chunk generate() override
+    {
+        for (; next_pipeline < pipelines.size() && !isCancelled(); ++next_pipeline)
+        {
+            CompletedPipelineExecutor executor(pipelines[next_pipeline]);
+            executor.setCancelCallback([this] { return isCancelled(); }, /* interactive_timeout_ms */ 100);
+            executor.execute();
+        }
+        return {};
+    }
+
+private:
+    std::vector<QueryPipeline> pipelines;
+    size_t next_pipeline = 0;
+};
 
 /// Calculate maximum number in file names in directory and all subdirectories.
 /// To ensure global order of data blocks yet to be sent across server restarts.
@@ -1473,10 +1505,50 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     /// This server can be local for several destination shards, and then the query runs one nested
     /// INSERT per such shard, all of them writing into the same local table. Share one registry of
     /// gates between them, so the `Too many parts` check of a nested INSERT does not count the parts
-    /// a sibling nested INSERT of the same query has already committed. The gates do not order the
-    /// quorum precondition of a non-parallel quorum insert: the nested INSERTs of the local shards are
-    /// independent pipelines here, as they are without this change.
+    /// a sibling nested INSERT of the same query has already committed.
     auto insert_start_gates = std::make_shared<InsertStartGates>();
+
+    /// The gates do not order the quorum precondition of a non-parallel quorum insert, though. Only one
+    /// in-flight quorum part per table is allowed, so two nested INSERTs of the local shards running
+    /// concurrently may race on the `/quorum/status` node of a `ReplicatedMergeTree` table they reach,
+    /// and one of them fails with `UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE` after the other has already
+    /// committed a part. Run them one after another in that case: a nested INSERT of a quorum part
+    /// returns only when the quorum is satisfied, so the next one finds the quorum status node removed.
+    /// This mirrors the sequential local jobs of `DistributedSink`.
+    bool sequential_local_shards = false;
+    if (settings[Setting::prefer_localhost_replica])
+    {
+        size_t local_shards = 0;
+        for (const auto & shard_info : shards_info)
+            if (shard_info.isLocal())
+                ++local_shards;
+
+        if (local_shards > 1)
+        {
+            /// The nested INSERT writes into the remote table directly, or into this `Distributed`
+            /// table again, which forwards the write to its local shard.
+            StoragePtr target;
+            if (settings[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL)
+            {
+                StorageID target_id(getRemoteDatabaseName(), getRemoteTableName());
+                if (target_id.database_name.empty())
+                    target_id.database_name = local_context->getCurrentDatabase();
+                target = DatabaseCatalog::instance().tryGetTable(target_id, local_context);
+            }
+            else
+            {
+                target = std::const_pointer_cast<IStorage>(shared_from_this());
+            }
+
+            /// Fail closed when the local target cannot be resolved.
+            sequential_local_shards = target
+                ? InsertDependenciesBuilder::mayCreateSequentialQuorumPart(target, local_context)
+                    || (!target->noPushingToViewsOnInserts()
+                        && InsertDependenciesBuilder::dependentViewMayCreateSequentialQuorumPart(target, local_context))
+                : InsertDependenciesBuilder::isSequentialQuorumInsert(settings);
+        }
+    }
+    std::vector<QueryPipeline> sequential_local_pipelines;
 
     /// The gates can only be shared by the nested INSERTs running in this process. With
     /// `prefer_localhost_replica = 0` a local shard is deliberately routed back to this server
@@ -1510,7 +1582,16 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
                 /* no_destination */ false,
                 /* async_isnert */ false);
             interpreter.setInsertStartGates(insert_start_gates);
-            pipeline.addCompletedPipeline(interpreter.execute().pipeline);
+            auto local_pipeline = interpreter.execute().pipeline;
+            if (sequential_local_shards)
+            {
+                local_pipeline.setProcessListElement(query_context->getProcessListElementSafe());
+                sequential_local_pipelines.push_back(std::move(local_pipeline));
+            }
+            else
+            {
+                pipeline.addCompletedPipeline(std::move(local_pipeline));
+            }
             ++available_shards;
         }
         else
@@ -1538,6 +1619,13 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
             pipeline.addCompletedPipeline(std::move(remote_pipeline));
             ++available_shards;
         }
+    }
+
+    if (!sequential_local_pipelines.empty())
+    {
+        QueryPipeline local_pipeline(std::make_shared<SequentialCompletedPipelinesSource>(std::move(sequential_local_pipelines)));
+        local_pipeline.complete(std::make_shared<EmptySink>(std::make_shared<const Block>(Block{})));
+        pipeline.addCompletedPipeline(std::move(local_pipeline));
     }
 
     if (available_shards == 0)
