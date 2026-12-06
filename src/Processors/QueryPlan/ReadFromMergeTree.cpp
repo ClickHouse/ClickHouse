@@ -1631,9 +1631,18 @@ size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
         return info.min_marks_for_concurrent_read;
     }
 
-    return std::min(
-        info.min_marks_for_concurrent_read,
-        maxMinMarksPerTaskForParallelReplicas(info.sum_marks, threads, replicas, settings[Setting::merge_tree_min_read_task_size]));
+    const size_t bound
+        = maxMinMarksPerTaskForParallelReplicas(info.sum_marks, threads, replicas, settings[Setting::merge_tree_min_read_task_size]);
+
+    /// For a part on a remote disk a pool makes the tasks bigger while every stream of every replica still gets two of
+    /// them over the whole read (see `calculateMinMarksPerTask`). Out of order that leaves enough tasks whatever the
+    /// pool does. A read in order is counted in the marks of its biggest part only (see
+    /// `getMarksInTasksForParallelReplicas`), which such a task can exceed, so it is counted in the biggest tasks.
+    if (query_info.input_order_info
+        && std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
+        return std::min(bound, std::max(info.min_marks_for_concurrent_read, info.sum_marks / (std::max<size_t>(threads, 1) * replicas) / 2));
+
+    return std::min(info.min_marks_for_concurrent_read, bound);
 }
 
 size_t ReadFromMergeTree::getMarksInTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges) const
