@@ -29,6 +29,9 @@
 #include <Core/TypeId.h>
 
 #include <Poco/String.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -70,7 +73,7 @@ namespace
         /// because components can also contain '.'
         struct PathHash
         {
-            size_t operator()(const std::vector<String> & path) const
+            size_t operator()(const VectorWithMemoryTracking<String> & path) const
             {
                 SipHash hash;
                 hash.update(path.size());
@@ -80,7 +83,7 @@ namespace
             }
         };
 
-        using Paths = std::unordered_map<std::vector<String>, DataTypePtr, PathHash>;
+        using Paths = UnorderedMapWithMemoryTracking<VectorWithMemoryTracking<String>, DataTypePtr, PathHash>;
 
         explicit DataTypeJSONPaths(Paths paths_) : paths(std::move(paths_))
         {
@@ -183,7 +186,7 @@ namespace
         {
             /// Use just map to have result tuple with names in lexicographic order.
             /// No strong reason for it, made for consistency.
-            std::map<String, PathNode> nodes;
+            MapWithMemoryTracking<String, PathNode> nodes;
             DataTypePtr leaf_type;
             /// Store path to this node for better exception message in case of ambiguous paths.
             String path;
@@ -682,7 +685,7 @@ namespace
             return;
 
         /// Collect all names and their types from all named tuples.
-        std::unordered_map<String, DataTypes> names_to_types;
+        UnorderedMapWithMemoryTracking<String, DataTypes> names_to_types;
         /// Try to save original order of element names.
         Names element_names;
         for (auto & type : data_types)
@@ -1291,7 +1294,7 @@ namespace
         return std::make_shared<DataTypeString>();
     }
 
-    bool tryReadJSONObject(ReadBuffer & buf, const FormatSettings & settings, DataTypeJSONPaths::Paths & paths, const std::vector<String> & path, JSONInferenceInfo * json_info, size_t depth)
+    bool tryReadJSONObject(ReadBuffer & buf, const FormatSettings & settings, DataTypeJSONPaths::Paths & paths, const VectorWithMemoryTracking<String> & path, JSONInferenceInfo * json_info, size_t depth)
     {
         /// max_parser_depth is the primary bound but user-tunable; keep a checkStackSize backstop.
         /// max_parser_depth == 0 means unlimited (matching the SQL parser), leaving only checkStackSize.
@@ -1322,7 +1325,7 @@ namespace
             if (!checkChar(':', buf))
                 return false;
 
-            std::vector<String> current_path = path;
+            VectorWithMemoryTracking<String> current_path = path;
             current_path.push_back(std::move(key));
 
             skipWhitespaceIfAny(buf);
