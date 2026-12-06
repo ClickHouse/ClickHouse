@@ -1,4 +1,5 @@
 #include <unistd.h>
+#include <IO/PlatformFileIO.h>
 #include <cerrno>
 #include <climits>
 #include <cstring>
@@ -316,7 +317,7 @@ void WriteBufferFromFileDescriptor::nextImpl()
             if (responsive_writes && cancellation_fd_is_socket)
                 res = ::send(fd, working_buffer.begin() + bytes_written, bytes_to_write, MSG_DONTWAIT);
             else
-                res = ::write(write_fd, working_buffer.begin() + bytes_written, bytes_to_write);
+                res = platformWrite(write_fd, working_buffer.begin() + bytes_written, bytes_to_write);
         }
 
         /// In the responsive path the write cannot sleep (a private non-blocking descriptor for a
@@ -504,11 +505,7 @@ void WriteBufferFromFileDescriptor::sync()
     Stopwatch watch;
 
     /// Request OS to sync data with storage medium.
-#if defined(OS_DARWIN)
-    int res = ::fsync(fd);
-#else
-    int res = ::fdatasync(fd);
-#endif
+    int res = platformFDataSync(fd);
     ProfileEvents::increment(ProfileEvents::FileSyncElapsedMicroseconds, watch.elapsedMicroseconds());
 
     if (-1 == res)
