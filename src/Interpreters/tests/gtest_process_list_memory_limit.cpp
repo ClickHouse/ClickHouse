@@ -11,6 +11,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_context.h>
+#include <base/defines.h>
 
 #include <string>
 #include <vector>
@@ -24,6 +25,13 @@ namespace DB::ErrorCodes
 
 namespace
 {
+
+/// ASan, MSan and TSan replace the tracking `operator new`, so the allocations of `ProcessList` do not reach `MemoryTracker`.
+#if defined(ADDRESS_SANITIZER) || defined(MEMORY_SANITIZER) || defined(THREAD_SANITIZER)
+constexpr bool sanitizer_operator_new = true;
+#else
+constexpr bool sanitizer_operator_new = false;
+#endif
 
 ProcessList::EntryPtr insertQuery(ProcessList & process_list, ContextMutablePtr context)
 {
@@ -60,6 +68,9 @@ struct ThreadMemoryLimitScope
 /// Under a memory limit, `insert` either fails with `MEMORY_LIMIT_EXCEEDED` before registering the query or registers it completely.
 TEST(ProcessList, InsertDoesNotAbortOnMemoryLimit)
 {
+    if (sanitizer_operator_new)
+        GTEST_SKIP() << "Needs the tracking `operator new`, which ASan, MSan and TSan replace";
+
     MainThreadStatus::getInstance();
 
     auto context = Context::createCopy(getContext().context);
@@ -134,6 +145,9 @@ TEST(ProcessList, InsertDoesNotAbortOnMemoryLimit)
 /// an `insert` that returns has not exceeded the memory limit, and one that throws removes the query.
 TEST(ProcessList, InsertChecksMemoryLimitAfterRegistration)
 {
+    if (sanitizer_operator_new)
+        GTEST_SKIP() << "Needs the tracking `operator new`, which ASan, MSan and TSan replace";
+
     MainThreadStatus::getInstance();
 
     auto context = Context::createCopy(getContext().context);
@@ -201,6 +215,9 @@ TEST(ProcessList, InsertChecksMemoryLimitAfterRegistration)
 /// Destroying an entry while the thread is over its memory limit removes the query without throwing.
 TEST(ProcessList, EntryDestructorDoesNotThrowOnMemoryLimit)
 {
+    if (sanitizer_operator_new)
+        GTEST_SKIP() << "Needs the tracking `operator new`, which ASan, MSan and TSan replace";
+
     MainThreadStatus::getInstance();
 
     auto context = Context::createCopy(getContext().context);
