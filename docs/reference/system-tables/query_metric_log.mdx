@@ -165,6 +165,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_IcebergMetadataJSONParsedBytes` ([UInt64](/reference/data-types/int-uint)) — Total size of the Iceberg `metadata.json` content parsed.
 - `ProfileEvent_IcebergMetadataJSONParseMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent parsing Iceberg `metadata.json` files.
 - `ProfileEvent_IcebergMetadataJSONValidations` ([UInt64](/reference/data-types/int-uint)) — Number of times an Iceberg `metadata.json` was checked for the fields the Iceberg specification requires. A file served from the Iceberg metadata cache is checked once.
+- `ProfileEvent_IcebergMetadataJSONSchemaRegistrations` ([UInt64](/reference/data-types/int-uint)) — Number of times all schemas and snapshots of an Iceberg `metadata.json` were registered in the schema processor of the table.
 - `ProfileEvent_IcebergManifestListsRead` ([UInt64](/reference/data-types/int-uint)) — Number of Iceberg manifest lists read from storage (not served from the Iceberg metadata cache).
 - `ProfileEvent_IcebergManifestListsReadMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent reading and decoding Iceberg manifest lists from storage.
 - `ProfileEvent_IcebergManifestFilesRead` ([UInt64](/reference/data-types/int-uint)) — Number of Iceberg manifest files read from storage (not served from the Iceberg metadata cache).
@@ -536,6 +537,12 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_ExternalDistinctTailKeptRows` ([UInt64](/reference/data-types/int-uint)) — Number of buffered rows retained in memory for the final external DISTINCT merge.
 - `ProfileEvent_ExternalDistinctCompressedBytes` ([UInt64](/reference/data-types/int-uint)) — Number of compressed bytes written for DISTINCT in external memory.
 - `ProfileEvent_ExternalDistinctUncompressedBytes` ([UInt64](/reference/data-types/int-uint)) — Amount of data (uncompressed, before compression) written for DISTINCT in external memory.
+- `ProfileEvent_ExternalLimitByWritePart` ([UInt64](/reference/data-types/int-uint)) — Number of times a temporary file was written to disk for LIMIT BY in external memory.
+- `ProfileEvent_ExternalLimitByMerge` ([UInt64](/reference/data-types/int-uint)) — Number of times temporary files were merged for LIMIT BY in external memory.
+- `ProfileEvent_ExternalLimitByTailSpilledRows` ([UInt64](/reference/data-types/int-uint)) — Number of buffered rows selected for spilling before the final external LIMIT BY merge.
+- `ProfileEvent_ExternalLimitByTailKeptRows` ([UInt64](/reference/data-types/int-uint)) — Number of buffered rows retained in memory for the final external LIMIT BY merge.
+- `ProfileEvent_ExternalLimitByCompressedBytes` ([UInt64](/reference/data-types/int-uint)) — Number of compressed bytes written for LIMIT BY in external memory.
+- `ProfileEvent_ExternalLimitByUncompressedBytes` ([UInt64](/reference/data-types/int-uint)) — Amount of data (uncompressed, before compression) written for LIMIT BY in external memory.
 - `ProfileEvent_ExternalSetWritePart` ([UInt64](/reference/data-types/int-uint)) — Number of times a temporary file was written to disk for an `IN` set in external memory.
 - `ProfileEvent_ExternalSetMerge` ([UInt64](/reference/data-types/int-uint)) — Number of times temporary files were merged for an `IN` set in external memory.
 - `ProfileEvent_ExternalSetTailSpilledKeys` ([UInt64](/reference/data-types/int-uint)) — Number of keys in memory written to a temporary file before the final merge of an `IN` set in external memory, so that the merge fits within the spill threshold.
@@ -567,6 +574,8 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_JoinSpillingHashJoinSwitchedToMergeJoin` ([UInt64](/reference/data-types/int-uint)) — Number of times a HashJoin was switched to MergeJoin due to memory limit in SpillingHashJoin. MergeJoin is chosen instead of GraceHashJoin when the query plan requires the join to keep the row order of the left stream.
 - `ProfileEvent_HashJoinBuiltWithParallelLayout` ([UInt64](/reference/data-types/int-uint)) — Number of hash tables built for hash joins as several parts. Up to `max_threads` threads fill the parts at the same time, and with `max_threads = 1` one thread fills them all. The `parallel_hash_join_threshold` setting decides which hash joins are built this way. A grace hash join adds one for every bucket that it builds with this layout.
 - `ProfileEvent_HashJoinBuiltWithSerialLayout` ([UInt64](/reference/data-types/int-uint)) — Number of hash tables built for hash joins as one part, one insert at a time. Each hash table counts once, so a grace hash join adds one for every bucket that it builds with this layout. See HashJoinBuiltWithParallelLayout.
+- `ProfileEvent_JoinRobinHoodHalvedBuckets` ([UInt64](/reference/data-types/int-uint)) — Number of buckets of a hash join's hash tables that were rebuilt in the Robin Hood mode in half their cells when the join reached its spill threshold. See `enable_robin_hood_hash_under_memory_pressure`.
+- `ProfileEvent_JoinRobinHoodSwitchesOnMemoryPressure` ([UInt64](/reference/data-types/int-uint)) — Number of times a bucket of a hash join's hash table switched to the Robin Hood mode in place instead of growing, or was sized up front in that mode. It switches when growing would make the join spill or exceed the memory limit, or after the join halved its hash tables. See `enable_robin_hood_hash_under_memory_pressure`.
 - `ProfileEvent_JoinReorderMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent executing JOIN reordering algorithm.
 - `ProfileEvent_JoinOptimizeMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent executing JOIN plan optimizations.
 - `ProfileEvent_QueryPlanOptimizeMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent executing query plan optimizations.
@@ -584,6 +593,8 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_UniqueKeyIndexCacheLookupMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Wall-clock time inside `UniqueKeyIndexCache::Lookup` + `UniqueKeyIndexCache::Insert` (ClickHouse-side `CacheBase` adapter for the RocksDB block cache).
 - `ProfileEvent_UniqueKeyIndexCacheHits` ([UInt64](/reference/data-types/int-uint)) — Number of times an entry has been found in the UNIQUE KEY index cache, so we didn't have to load an SST block.
 - `ProfileEvent_UniqueKeyIndexCacheMisses` ([UInt64](/reference/data-types/int-uint)) — Number of times an entry has not been found in the UNIQUE KEY index cache, so we had to load an SST block from disk.
+- `ProfileEvent_UniqueKeySSTReaderCacheHits` ([UInt64](/reference/data-types/int-uint)) — Number of times an opened UNIQUE KEY SST reader was found in the reader cache, so the SST didn't have to be reopened.
+- `ProfileEvent_UniqueKeySSTReaderCacheMisses` ([UInt64](/reference/data-types/int-uint)) — Number of times an opened UNIQUE KEY SST reader was not in the reader cache, so the SST had to be reopened (footer + index + filter blocks loaded).
 - `ProfileEvent_UniqueKeySSTWriteMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total wall-clock time spent inside an `SSTIndexWriter` lifetime — covers SST `Open`, every `addEncoded` Put, and `Finish` + `WriteBuffer` finalize (+ fsync) in `finish` (the SST bytes are streamed straight into the part storage's `WriteBuffer`). Excludes work the static helpers do before constructing the writer (encode + non-prefix-path sort). Emitted once per writer.
 - `ProfileEvent_UniqueKeyLoadTimeSSTRebuildCount` ([UInt64](/reference/data-types/int-uint)) — Number of UNIQUE KEY parts whose `unique_key_index.sst` was rebuilt at load time after the crash-before-flush window.
 - `ProfileEvent_UniqueKeyLoadTimeSSTRebuildMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent rebuilding `unique_key_index.sst` at load time (sequential read of UK columns + SST write).
@@ -957,6 +968,11 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_GCSListObjects` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API ListObjects calls.
 - `ProfileEvent_GCSDeleteObjects` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API DeleteObject calls.
 - `ProfileEvent_GCSCopyObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API RewriteObject calls.
+- `ProfileEvent_BigQueryStorageReadSessions` ([UInt64](/reference/data-types/int-uint)) — Number of read sessions created in the BigQuery Storage Read API.
+- `ProfileEvent_BigQueryStorageReadStreams` ([UInt64](/reference/data-types/int-uint)) — Number of streams that BigQuery split the read sessions of the BigQuery Storage Read API into.
+- `ProfileEvent_BigQueryStorageReadEstimatedBytesScanned` ([UInt64](/reference/data-types/int-uint)) — The size of the data that BigQuery estimated the read sessions of the BigQuery Storage Read API to scan, which is what reading them to the end is billed for. It is known before any row is read, and does not depend on how many rows satisfy the row restriction.
+- `ProfileEvent_BigQueryStorageReadStreamResumptions` ([UInt64](/reference/data-types/int-uint)) — Number of times a stream of the BigQuery Storage Read API was reopened at the row it stopped at after the connection broke.
+- `ProfileEvent_BigQueryStorageReadReceivedBytes` ([UInt64](/reference/data-types/int-uint)) — Size of the Arrow record batches received from the BigQuery Storage Read API.
 - `ProfileEvent_DiskGCSGetObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API ReadObject calls for a GCS disk.
 - `ProfileEvent_DiskGCSWriteObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API resumable upload (WriteObject) calls for a GCS disk.
 - `ProfileEvent_DiskGCSInsertObject` ([UInt64](/reference/data-types/int-uint)) — Number of GCS API single-request upload (InsertObject) calls for a GCS disk.
@@ -1825,7 +1841,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_VortexScanEmptySplits` ([UInt64](/reference/data-types/int-uint)) — Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it
 - `ProfileEvent_VortexReadRequests` ([UInt64](/reference/data-types/int-uint)) — Number of read requests a Vortex scan issued through the ClickHouse read buffer
 - `ProfileEvent_VortexReadBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes a Vortex scan read through the ClickHouse read buffer
-- `ProfileEvent_VortexConvertMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent turning the Arrow arrays a Vortex scan delivers into ClickHouse columns
+- `ProfileEvent_VortexConvertMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent exporting decoded Vortex splits into ClickHouse chunks
 - `ProfileEvent_VortexReadWaitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time the pipeline spent waiting for a Vortex scan to deliver the next split
 - `ProfileEvent_ParquetRowsDecodedAsDictionaryIndexes` ([UInt64](/reference/data-types/int-uint)) — Number of rows of Parquet PREWHERE input columns read as dictionary indexes, so that the functions applied to such a column are evaluated once per dictionary value
 - `ProfileEvent_FilterTransformPassedRows` ([UInt64](/reference/data-types/int-uint)) — Number of rows that passed the filter in the query

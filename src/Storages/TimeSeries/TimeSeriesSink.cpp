@@ -140,9 +140,9 @@ namespace
 
     /// Fills tag columns for the "tags" table by iterating over the columns metric_name and tags.
     void fillTagsColumns(
-        const PaddedPODArray<UInt8> & filter,
+        PaddedSpan<const UInt8> filter,
         const IColumn & metric_name_column,
-        const ColumnArray::Offsets & tags_offsets,
+        ColumnArray::OffsetsView tags_offsets,
         const IColumn & tags_keys,
         const IColumn & tags_values,
         IColumn & out_tags_names,
@@ -206,7 +206,7 @@ namespace
     /// Fills columns id, min_time and max_time for the "time ranges" table: the time range of a series covers every kind of samples.
     /// Time series without samples are skipped: they have no time range.
     void fillTimeRangesColumns(
-        const PaddedPODArray<UInt8> & filter,
+        PaddedSpan<const UInt8> filter,
         const IColumn & id_column,
         std::span<const TimestampsArray> timestamps_arrays,
         IColumn & out_id_column,
@@ -254,7 +254,7 @@ namespace
     /// `timestamps_arrays` are the timestamps of each kind of samples present (see TimestampsArray), the range covers them all.
     /// `num_time_series` is the number of the series in the input block, used to reserve the columns.
     Block makeTimeRangesBlock(
-        const PaddedPODArray<UInt8> & filter,
+        PaddedSpan<const UInt8> filter,
         const IColumn & id_column,
         const DataTypePtr & id_type,
         std::span<const TimestampsArray> timestamps_arrays,
@@ -281,8 +281,8 @@ namespace
 
     /// Fills columns min_time and max_time for the "tags" table (tables of earlier versions).
     void fillMinMaxTimeColumns(
-        const PaddedPODArray<UInt8> & filter,
-        const ColumnArray::Offsets & ts_offsets,
+        PaddedSpan<const UInt8> filter,
+        ColumnArray::OffsetsView ts_offsets,
         const IColumn & ts_timestamps,
         IColumn & out_min_time_column,
         IColumn & out_max_time_column)
@@ -319,11 +319,11 @@ namespace
     /// Fills columns id, timestamp, value for the "samples" table of a table storing one sample per row
     /// (tables of earlier versions, see `TimeSeriesSettings::hasBucketedSamples`).
     void fillSamplesColumns(
-        const PaddedPODArray<UInt8> & filter,
+        PaddedSpan<const UInt8> filter,
         const IColumn & id_column,
         const IColumn & ts_timestamps,
         const IColumn & ts_values,
-        const ColumnArray::Offsets & ts_offsets,
+        ColumnArray::OffsetsView ts_offsets,
         IColumn & out_id_column,
         IColumn & out_timestamp_column,
         IColumn & out_value_column)
@@ -359,8 +359,8 @@ namespace
     /// `sorted_indices` contains the indexes, and `sorted_offsets[i]` is the end of the range of row `i` in `sorted_indices`.
     template <typename TimestampColumn, typename NewSampleWins>
     void sortSamples(
-        const PaddedPODArray<UInt8> & filter,
-        const ColumnArray::Offsets & ts_offsets,
+        PaddedSpan<const UInt8> filter,
+        ColumnArray::OffsetsView ts_offsets,
         const TimestampColumn & ts_timestamps,
         const NewSampleWins & new_sample_wins,
         std::string_view kind,
@@ -519,7 +519,7 @@ namespace
         }
 
         template <typename NewSampleWins>
-        void sort(const PaddedPODArray<UInt8> & filter, const ColumnArray::Offsets & offsets, const NewSampleWins & new_sample_wins, std::string_view kind)
+        void sort(PaddedSpan<const UInt8> filter, ColumnArray::OffsetsView offsets, const NewSampleWins & new_sample_wins, std::string_view kind)
         {
             sortSamples(filter, offsets, *timestamps, new_sample_wins, kind, sorted_indices, sorted_offsets);
         }
@@ -638,7 +638,7 @@ namespace
     /// each kind (all but one may be empty), `bucket`, and `min_time`/`max_time` over the samples of every kind.
     template <typename TimestampColumn>
     Block makeSamplesBlock(
-        const PaddedPODArray<UInt8> & filter,
+        PaddedSpan<const UInt8> filter,
         const IColumn & id_column,
         const DataTypePtr & id_type,
         const TimestampColumn & ts_timestamps,
@@ -722,14 +722,14 @@ namespace
     /// Builds a block for a samples table of an earlier version storing one sample per row (the columns `id`, `timestamp`, `value`).
     /// `total_samples` is the number of the samples in the input block, used to reserve the columns.
     Block makeSamplesBlockWithOneSamplePerRow(
-        const PaddedPODArray<UInt8> & filter,
+        PaddedSpan<const UInt8> filter,
         const IColumn & id_column,
         const DataTypePtr & id_type,
         const IColumn & ts_timestamps,
         const DataTypePtr & timestamp_type,
         const IColumn & ts_values,
         const DataTypePtr & value_type,
-        const ColumnArray::Offsets & ts_offsets,
+        ColumnArray::OffsetsView ts_offsets,
         size_t total_samples)
     {
         auto out_id = id_type->createColumn();
@@ -762,14 +762,14 @@ namespace
     /// (see makeSamplesBlock). `recent_samples_bucket_step` is unset if there is no recent samples table.
     template <typename TimestampColumn>
     SamplesBlocks makeSamplesBlocksForTimestampType(
-        const PaddedPODArray<UInt8> & filter,
+        PaddedSpan<const UInt8> filter,
         const IColumn & id_column,
         const DataTypePtr & id_type,
         const TimestampColumn & ts_timestamps,
         const DataTypePtr & timestamp_type,
         const IColumn & ts_values,
         const DataTypePtr & value_type,
-        const ColumnArray::Offsets & ts_offsets,
+        ColumnArray::OffsetsView ts_offsets,
         const TimeSeriesHistogramsColumnsView * histograms,
         const DataTypePtr & histograms_array_type,
         Decimal64 samples_bucket_step,
@@ -851,14 +851,14 @@ namespace
     /// `histograms_array_type` is the type of the `histograms` column of a table storing histogram samples (see makeSamplesBlock);
     /// both are null for a table without that column. `recent_samples_bucket_step` is unset if there is no recent samples table.
     SamplesBlocks makeSamplesBlocks(
-        const PaddedPODArray<UInt8> & filter,
+        PaddedSpan<const UInt8> filter,
         const IColumn & id_column,
         const DataTypePtr & id_type,
         const IColumn & ts_timestamps,
         const DataTypePtr & timestamp_type,
         const IColumn & ts_values,
         const DataTypePtr & value_type,
-        const ColumnArray::Offsets & ts_offsets,
+        ColumnArray::OffsetsView ts_offsets,
         size_t total_samples,
         const TimeSeriesHistogramsColumnsView * histograms,
         const DataTypePtr & histograms_array_type,
@@ -893,7 +893,7 @@ namespace
     }
 
     /// Returns the total number of samples in the outer column with samples across all rows.
-    size_t getTotalSamples(const ColumnArray::Offsets & ts_offsets)
+    size_t getTotalSamples(ColumnArray::OffsetsView ts_offsets)
     {
         return ts_offsets.empty() ? 0 : ts_offsets.back();
     }
@@ -903,7 +903,7 @@ namespace
     /// The function returns 0 and leaves `filter` empty if there are no such rows.
     size_t findRowsWithMetricNameOrTags(
         const IColumn & metric_name_column,
-        const ColumnArray::Offsets & tags_offsets,
+        ColumnArray::OffsetsView tags_offsets,
         PaddedPODArray<UInt8> & filter)
     {
         filter.clear();
@@ -1105,12 +1105,21 @@ TimeSeriesSink::TimeSeriesSink(
         || is_insert_column(TimeSeriesColumnNames::Type)
         || is_insert_column(TimeSeriesColumnNames::Unit)
         || is_insert_column(TimeSeriesColumnNames::Help);
+}
+
+
+void TimeSeriesSink::initPipelines()
+{
+    if (pipelines_initialized)
+        return;
 
     if (insert_tags_and_samples)
         initTagsAndSamplesPipelines();
 
     if (insert_metric_families)
         initMetricFamiliesPipeline();
+
+    pipelines_initialized = true;
 }
 
 
@@ -1118,6 +1127,8 @@ void TimeSeriesSink::consume(Chunk & chunk)
 {
     if (!chunk.getNumRows())
         return;
+
+    initPipelines();
 
     Block block = getHeader().cloneWithColumns(chunk.getColumns());
 
@@ -1305,13 +1316,13 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
 
 
 Block TimeSeriesSink::makeTagsBlock(
-    const IColumn::Filter & filter,
+    IColumn::FilterView filter,
     size_t num_time_series,
     const IColumn & metric_name_column,
-    const IColumn::Offsets & tags_offsets,
+    IColumn::OffsetsView tags_offsets,
     const IColumn & tags_keys,
     const IColumn & tags_values,
-    const IColumn::Offsets & ts_offsets,
+    IColumn::OffsetsView ts_offsets,
     const IColumn & ts_timestamps) const
 {
     /// Build the columns for the tags block.
