@@ -734,7 +734,6 @@ MergeJoin::MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_
     if (size_t max_bytes = table_join->maxBytesInLeftBuffer(); max_bytes > 0)
     {
         /// Disabled due to https://github.com/ClickHouse/ClickHouse/issues/31009
-        // left_blocks_buffer = std::make_shared<SortedBlocksBuffer>(left_sort_description, max_bytes);
         LOG_WARNING(log, "`partial_merge_join_left_table_buffer_bytes` is disabled in current version of ClickHouse");
         UNUSED(left_blocks_buffer);
     }
@@ -801,7 +800,8 @@ void MergeJoin::mergeInMemoryRightBlocks()
         /*max_bytes_in_block_before_external_sort_*/0,
         /*max_bytes_in_query_before_external_sort_*/0,
         /*tmp_data_*/nullptr,
-        /*min_free_disk_space_*/0));
+        /*min_free_disk_space_*/0,
+        /*max_external_merge_fan_in_=*/0));
 
     auto pipeline = QueryPipelineBuilder::getPipeline(std::move(builder));
     PullingPipelineExecutor executor(pipeline);
@@ -942,6 +942,11 @@ public:
 JoinResultPtr MergeJoin::joinBlock(Block block)
 {
     return std::make_unique<MergeJoinResult>(std::move(block), *this);
+}
+
+bool MergeJoin::alwaysReturnsEmptySet() const
+{
+    return isEmptyForEmptyRightSide(table_join->kind(), table_join->strictness()) && min_max_right_blocks.empty();
 }
 
 bool MergeJoin::canPreserveLeftBlockOrder() const
@@ -1191,8 +1196,7 @@ std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Bloc
             {
                 /// INNER ANY: one output row per key
                 any_inner_matched += range.left_length;
-                if (inner_any_used_flags->setUsedOnce</*use_flags=*/true, /*flag_per_row=*/true>(
-                        static_cast<UInt32>(i), range.right_start, /*offset=*/0))
+                if (inner_any_used_flags->setUsedOnce</*use_flags=*/true>(static_cast<UInt32>(i), range.right_start))
                     runs.push_back({range.left_start, /*left_length=*/1, i, range.right_start, /*right_length=*/1});
                 right_cursor.nextN(range.right_length);
                 left_cursor.nextN(range.left_length);
@@ -1706,8 +1710,8 @@ bool MergeJoin::semiLeftJoin(MergeJoinCursor & left_cursor, const Block & left_b
         if (inner_any_used_flags)
         {
             /// INNER ANY: one output row per key.
-            if (inner_any_used_flags->setUsedOnce</*use_flags=*/true, /*flag_per_row=*/true>(
-                    static_cast<UInt32>(right_block_info.block_number), range.right_start, /*offset=*/0))
+            if (inner_any_used_flags->setUsedOnce</*use_flags=*/true>(
+                    static_cast<UInt32>(right_block_info.block_number), range.right_start))
             {
                 MergeJoinEqualRange one_row_range{range.left_start, range.right_start, /*left_length=*/1, /*right_length=*/1};
                 joinEquals<false>(left_block, r_columns_to_add, left_columns, right_columns, one_row_range, 0);
