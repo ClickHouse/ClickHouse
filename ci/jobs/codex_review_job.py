@@ -678,6 +678,19 @@ def review(info, already_reviewed):
             f"Commit {info.sha} is an empty merge commit - skipping the codex pass, "
             "evaluating the review threads only"
         )
+        # The code is identical to the already-reviewed first parent, so record the
+        # completion marker for this head too (a short note replaces the summary;
+        # the inline findings persist as their own comments). Without it this head
+        # would never count as reviewed, so a re-run could not bypass the gate the
+        # way a re-run of a normally reviewed commit does. Approval is left as the
+        # parent set it - there is no verdict file here to re-derive it from.
+        with open(REVIEW_FILE, "w", encoding="utf-8") as f:
+            f.write(
+                f"{REVIEW_HEADER}\n\nEmpty merge commit (identical to the previous head) - "
+                "not reviewed again; see the review of the previous commit.\n"
+            )
+        _append_reviewed_commit_marker(info.sha)
+        _post_review()
         return
     prompt = _pre_review_prompt(info)
     flagged_sessions = []
