@@ -3542,26 +3542,69 @@ bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(
         }
     }
 
+    Stopwatch watch;
+
     if (!source_replicas.empty() && !parts_to_wait.empty())
     {
         /// Wait only for the parts whose data the specified replicas have.
-        /// A part that is not in the common set anymore is waited for as well: the part that has replaced it can have this data.
-        auto entries = zookeeper->tryGet(paths_of_parts_to_wait);
-
+        /// A part that is not in the common set anymore was replaced by a merge or a mutation (or removed): then the parts
+        /// that have replaced it are checked instead. The entry of such a part lists the replicas that have some rows
+        /// of its source parts, so the parts that the specified replicas have never had are not waited for.
         std::vector<MergeTreePartInfo> parts_of_source_replicas;
-        for (size_t i = 0; i < parts_to_wait.size(); ++i)
+        std::vector<MergeTreePartInfo> parts_to_check = std::move(parts_to_wait);
+        Strings paths_of_parts_to_check = std::move(paths_of_parts_to_wait);
+
+        while (!parts_to_check.empty())
         {
-            bool is_needed = entries[i].error == Coordination::Error::ZNONODE;
-            if (!is_needed)
+            auto entries = zookeeper->tryGet(paths_of_parts_to_check);
+
+            std::vector<MergeTreePartInfo> replaced_parts;
+            for (size_t i = 0; i < parts_to_check.size(); ++i)
             {
+                if (entries[i].error == Coordination::Error::ZNONODE)
+                {
+                    replaced_parts.push_back(parts_to_check[i]);
+                    continue;
+                }
+                if (entries[i].error != Coordination::Error::ZOK)
+                    throw Coordination::Exception::fromPath(entries[i].error, paths_of_parts_to_check[i]);
+
                 /// A replica that has only some rows of the part counts: these rows may be on no other replica.
                 const Strings replicas_with_data = PartEntry::parse(entries[i].data).getReplicasWithSomeData();
-                is_needed = std::ranges::any_of(replicas_with_data, [&](const String & replica) { return source_replicas.contains(replica); });
+                if (std::ranges::any_of(replicas_with_data, [&](const String & replica) { return source_replicas.contains(replica); }))
+                    parts_of_source_replicas.push_back(parts_to_check[i]);
             }
 
-            if (is_needed)
-                parts_of_source_replicas.push_back(parts_to_wait[i]);
+            parts_to_check.clear();
+            paths_of_parts_to_check.clear();
+
+            if (replaced_parts.empty())
+                break;
+
+            checkCanContinueWaiting(query_context);
+            if (watch.elapsedMilliseconds() >= timeout_milliseconds)
+                return false;
+
+            /// Find out which parts have replaced them.
+            {
+                std::lock_guard lock(changes_in_keeper->mutex);
+                for (const auto & info : replaced_parts)
+                    changes_in_keeper->parts_in_partitions.insert(info.getPartitionId());
+            }
+            syncWithKeeper(zookeeper);
+
+            std::lock_guard lock(state_mutex);
+            for (const auto & [part_name, missing_part] : missing_parts)
+            {
+                bool intersects = std::ranges::any_of(replaced_parts, [&](const auto & info) { return !missing_part.info.isDisjoint(info); });
+                if (intersects)
+                {
+                    parts_to_check.push_back(missing_part.info);
+                    paths_of_parts_to_check.push_back(getPartPath(missing_part.info, part_name));
+                }
+            }
         }
+
         parts_to_wait = std::move(parts_of_source_replicas);
     }
 
@@ -3585,7 +3628,6 @@ bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(
         return true;
     };
 
-    Stopwatch watch;
     std::unique_lock lock(state_mutex);
     while (!is_synced())
     {
