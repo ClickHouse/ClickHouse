@@ -44,14 +44,19 @@ ColumnPtr convertColumn(const ColumnWithTypeAndName & column, const DataTypePtr 
     return cast->execute(arguments, type, column.column->size(), /* dry_run= */ false);
 }
 
-/// The time zone in which the local times of SQL Server are read into a column:
-/// the one of the type of the column if it has one, otherwise the time zone of the session.
+/// The time zone in which the local times of SQL Server are read into a column.
+/// A column of a date and time type holds points in time: the local times are the ones of the time zone of its type,
+/// or of the time zone of the session if the type has none.
+/// A column of another type, such as `String` or `Date`, gets its value by a conversion from the type that the value
+/// has by default (see `MSSQL::getNaturalDataType`), whose time zone is UTC: the local time is read in UTC,
+/// so that the conversion gives the date and time as they are written in SQL Server, whatever the time zone of the session.
 const DateLUTImpl & getTimeZone(const DataTypePtr & type)
 {
     const auto nested = removeLowCardinalityAndNullable(type);
-    if (const auto * with_time_zone = dynamic_cast<const TimezoneMixin *>(nested.get()); with_time_zone && with_time_zone->hasExplicitTimeZone())
-        return with_time_zone->getTimeZone();
-    return DateLUT::instance();
+    const auto * with_time_zone = dynamic_cast<const TimezoneMixin *>(nested.get());
+    if (!with_time_zone)
+        return DateLUT::instance("UTC");
+    return with_time_zone->hasExplicitTimeZone() ? with_time_zone->getTimeZone() : DateLUT::instance();
 }
 
 }
