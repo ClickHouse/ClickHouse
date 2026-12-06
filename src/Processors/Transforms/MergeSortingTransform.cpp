@@ -53,27 +53,24 @@ MergeSortingTransform::MergeSortingTransform(
     chassert(merge_mode == MergeSorter::Mode::PreserveRows || limit_ == 0);
 }
 
-void MergeSortingTransform::updatePipeline(PipelineUpdate & update)
+IProcessor::PipelineUpdate MergeSortingTransform::updatePipeline()
 {
-    auto & processors_to_add = update.to_add;
-    processors_to_add = std::move(processors);
-
     if (inputs.size() == 1)
     {
         /// Add external_merging_sorted.
-        processors_to_add.emplace_back(external_merging_sorted);
         inputs.emplace_back(header_without_constants, this);
         connect(external_merging_sorted->getOutputs().front(), inputs.back());
+        processors.emplace_back(external_merging_sorted);
     }
 
-    auto & source = processors_to_add.front();
+    auto & source = processors.front();
 
     external_merging_sorted->addInput(header_without_constants);
     connect(source->getOutputs().back(), external_merging_sorted->getInputs().back());
 
     if (stage == Stage::Serialize)
     {
-        auto & sink = *std::next(processors_to_add.begin());
+        auto & sink = *std::next(processors.begin());
         /// Serialize
         outputs.emplace_back(header_without_constants, this);
         connect(sink->getOutputs().front(), source->getInputs().front());
@@ -82,14 +79,16 @@ void MergeSortingTransform::updatePipeline(PipelineUpdate & update)
 
     for (auto & spilled_source : spilled_sources)
     {
-        processors_to_add.emplace_back(spilled_source);
         external_merging_sorted->addInput(header_without_constants);
         connect(spilled_source->getOutputs().front(), external_merging_sorted->getInputs().back());
+        processors.emplace_back(std::move(spilled_source));
     }
     spilled_sources.clear();
 
     if (stage == Stage::Generate)
         external_merging_sorted->setHaveAllInputs();
+
+    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 void MergeSortingTransform::consume(Chunk chunk)
@@ -122,9 +121,7 @@ void MergeSortingTransform::consume(Chunk chunk)
     const size_t bytes_for_remerge = isSpillDue() ? sum_bytes_in_blocks : sum_bytes_in_blocks - bytes_kept_by_remerge;
     if ((chunks.size() > 1
         && limit
-        /// Equivalent to `limit * 2 < sum_rows_in_blocks`, which wraps for the huge limits that
-        /// mean "no limit" and then spuriously asks for a remerge. 2 is just a guess.
-        && limit < (sum_rows_in_blocks + 1) / 2
+        && limit * 2 < sum_rows_in_blocks   /// 2 is just a guess.
         && remerge_is_useful
         && max_bytes_before_remerge
         && bytes_for_remerge > max_bytes_before_remerge) || (threshold_tracker && (static_cast<double>(sum_rows_in_blocks) > static_cast<double>(limit) * 1.5)))
@@ -161,10 +158,9 @@ ProcessorMemoryStats MergeSortingTransform::getMemoryStats() const
 
     ProcessorMemoryStats res;
     res.spillable_memory_bytes = sum_bytes_in_blocks;
-    /// One merged block is alive while it is being written. It has no more rows than are held, which also keeps the
-    /// estimate from overflowing for a huge `max_block_size`.
+    /// One merged block is alive while it is being written
     if (sum_rows_in_blocks)
-        res.need_reserved_memory_bytes = sum_bytes_in_blocks / sum_rows_in_blocks * std::min<size_t>(max_merged_block_size, sum_rows_in_blocks);
+        res.need_reserved_memory_bytes = sum_bytes_in_blocks / sum_rows_in_blocks * max_merged_block_size;
     return res;
 }
 
@@ -203,7 +199,7 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
         formatReadableSizeWithBinarySuffix(max_bytes_in_query_before_external_sort));
 
     /// If there's less free disk space than reserve_size, an exception will be thrown
-    size_t reserve_size = getTemporaryFileReserveSize(sum_bytes_in_blocks, min_free_disk_space);
+    size_t reserve_size = sum_bytes_in_blocks + min_free_disk_space;
     SharedHeader shared_header_without_constants = std::make_shared<const Block>(header_without_constants);
     TemporaryBlockStreamHolder tmp_stream(shared_header_without_constants, tmp_data, reserve_size);
     merge_sorter = std::make_unique<MergeSorter>(
@@ -238,6 +234,7 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
                 limit,
                 /*always_read_till_end_=*/ false,
                 /*out_row_sources_buf=*/ nullptr,
+                /*filter_column_name=*/ std::nullopt,
                 use_average_block_sizes,
                 apply_virtual_row,
                 /*virtual_row_prefetch_window=*/ 0,

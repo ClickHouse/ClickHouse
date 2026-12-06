@@ -7,13 +7,19 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
-#include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/HashTable/ClearableHashSet.h>
+#include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+}
+
 
 /// Find different elements in an array.
 class FunctionArrayDistinct final : public IFunction
@@ -26,22 +32,32 @@ public:
         return std::make_shared<FunctionArrayDistinct>();
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    [[nodiscard]] bool isVariadic() const override { return false; }
+    bool isVariadic() const override { return false; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override { return "(Array(T)) -> Array(removeNullable(T))"; }
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        const DataTypeArray * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].get());
+        if (!array_type)
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Argument for function {} must be array but it has type {}.",
+                getName(), arguments[0]->getName());
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+        auto nested_type = removeNullable(array_type->getNestedType());
+
+        return std::make_shared<DataTypeArray>(nested_type);
+    }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
 private:
     /// Initially allocate a piece of memory for 512 elements. NOTE: This is just a guess.
@@ -259,7 +275,6 @@ void FunctionArrayDistinct::executeHashed(
         src_null_map = &nullable_col->getNullMapData();
 
     Set set;
-    ColumnsHashing::Hash128InOrder hashes({&src_data}, src_data.size(), src_null_map ? src_null_map->data() : nullptr);
 
     ColumnArray::Offset prev_src_offset = 0;
     ColumnArray::Offset res_offset = 0;
@@ -273,7 +288,9 @@ void FunctionArrayDistinct::executeHashed(
             if (nullable_col && (*src_null_map)[j])
                 continue;
 
-            const auto hash = hashes.get(j);
+            SipHash hash_function;
+            src_data.updateHashWithValue(j, hash_function);
+            const auto hash = hash_function.get128();
 
             if (set.insert(hash).second)
                 res_data_col.insertFrom(src_data, j);

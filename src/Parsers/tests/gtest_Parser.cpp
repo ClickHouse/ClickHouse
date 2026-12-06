@@ -22,7 +22,6 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/PRQL/ParserPRQLQuery.h>
-#include "config.h"
 #include <Common/re2.h>
 #include <span>
 #include <string_view>
@@ -874,27 +873,6 @@ INSTANTIATE_TEST_SUITE_P(ParserCreateMaskingPolicyQuery, ParserTest,
         {
             "ATTACH MASKING POLICY p ON db.t UPDATE email = '***' TO ALL",
             nullptr  // only the loader of the access entities parses ATTACH
-        },
-        {
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5",
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5"
-        },
-        {
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 0",
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 0"
-        },
-        {
-            /// An explicit `PRIORITY 0` must be kept, so it can be told apart from omitting the clause.
-            "ALTER MASKING POLICY p ON db.t PRIORITY 0",
-            "ALTER MASKING POLICY p ON db.t PRIORITY 0"
-        },
-        {
-            "ALTER MASKING POLICY p ON db.t PRIORITY 5",
-            "ALTER MASKING POLICY p ON db.t PRIORITY 5"
-        },
-        {
-            "ALTER MASKING POLICY p ON db.t",
-            "ALTER MASKING POLICY p ON db.t"
         }
 })));
 
@@ -952,7 +930,6 @@ TEST(ParserRenameQueryDeathTest, FormatNullToDatabaseAborts)
 }
 #endif
 
-#if USE_PRQL
 static constexpr size_t kDummyMaxQuerySize = 256 * 1024;
 static constexpr size_t kDummyMaxParserDepth = 256;
 static constexpr size_t kDummyMaxParserBacktracks = 1000000;
@@ -972,7 +949,6 @@ INSTANTIATE_TEST_SUITE_P(
                 "WITH\n    table_0 AS\n    (\n        SELECT\n            country,\n            city,\n            AVG(c + some_derived_value) AS _expr_0,\n            MAX(c + some_derived_value) AS aggr\n        FROM matches\n        WHERE (start_date > toDate('2023-05-30')) AND ((c + some_derived_value) > 0)\n        GROUP BY\n            country,\n            city\n    )\nSELECT\n    country,\n    city,\n    _expr_0,\n    aggr,\n    CONCAT(city, ' in ', country) AS place,\n    LEFT(country, 2) AS country_code\nFROM table_0\nORDER BY\n    aggr ASC,\n    country DESC\nLIMIT 20",
             },
         })));
-#endif
 
 namespace
 {
@@ -1239,7 +1215,7 @@ TEST(RemoveSettingsFromQuery, StripsRepeatedOverrides)
 /// Not every SETTINGS carrier the fuzzer can use lives where a plain `children` walk reaches it, and
 /// some carriers were stripped but never pruned. Two carriers that InterpreterSetQuery::
 /// applySettingsFromQuery reads back onto the query context were missed:
-///   - `ASTBackupQuery::settings` was held outside `children` (and it is not `settings_ast`), so a
+///   - `ASTBackupQuery::settings` is held outside `children` (and outside `settings_ast`), so a
 ///     `BACKUP ... SETTINGS max_execution_time = 0` survived the strip and re-applied the override
 ///     (a strip miss, only reachable with `ast_fuzzer_any_query = 1`).
 ///   - `ASTStorage::settings` is in `children` and was stripped, but had no prune branch, so a
@@ -1259,7 +1235,7 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         "max_result_bytes",
     };
 
-    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, not in `settings_ast`.
+    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, outside `children`.
     {
         const String query = "BACKUP TABLE t TO Null SETTINGS max_execution_time = 0";
         ParserQuery parser(query.data() + query.size());

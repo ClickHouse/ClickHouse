@@ -1,13 +1,11 @@
 #pragma once
 
-#include <optional>
-#include <string>
 #include <string_view>
 
 namespace DB
 {
 
-#define THREAD_NAME_VALUES(M) \
+#define THREAD_NAME_VALUES(M)\
     M(AGGREGATED_ZOOKEEPER_LOG, "AggrZooLog") \
     M(AGGREGATOR_DESTRUCTION, "AggregDestruct") \
     M(AGGREGATOR_POOL, "AggregatorPool") \
@@ -27,7 +25,6 @@ namespace DB
     M(AZURE_BACKUP_WRITER, "BackupWRAzure") \
     M(AZURE_COPY_POOL, "AzureObjCopy") \
     M(AZURE_LIST_POOL, "AzureObjList") \
-    M(GCS_LIST_POOL, "GCSObjList") \
     M(BACKGROUND_BUFFER_FLUSH_SCHEDULE_POOL, "BgBufSchPool") \
     M(BACKGROUND_QUERY, "BackgroundQuery") \
     M(BACKGROUND_SCHEDULE_POOL, "BgSchPool") \
@@ -45,11 +42,11 @@ namespace DB
     M(CLUSTER_DISCOVERY, "ClusterDiscover") \
     M(COMPLETED_PIPELINE_EXECUTOR, "QueryCompPipeEx") \
     M(CONFIG_RELOADER, "ConfigReloader") \
+    M(CONCURRENT_JOIN, "ConcurrentJoin") \
     M(CREATE_TABLES, "CreateTables") \
     M(DATABASE_BACKUP, "DatabaseBackup") \
     M(DATABASE_ON_DISK, "DatabaseOnDisk") \
     M(DATABASE_REPLICAS, "DBReplicas") \
-    M(DATALAKE_GLUE_CATALOG, "GlueCatalog") \
     M(DATALAKE_REST_CATALOG, "RestCatalog") \
     M(DATALAKE_TABLE_SNAPSHOT, "TableSnapshot") \
     M(DDL_WORKER, "DDLWorker") \
@@ -70,18 +67,14 @@ namespace DB
     M(DWARF_DECODER, "DWARFDecoder") \
     M(ERROR_LOG, "ErrorLog") \
     M(EXTERNAL_LOADER, "ExternalLoader") \
-    M(FILE_LOG_WATCH, "FileLogWatch") \
     M(FILESYSTEM_CACHE_DROP, "FSCacheDropKeys") \
-    M(GRACE_HASH_JOIN_LOAD, "GraceJoinLoad") \
     M(GRPC_SERVER_CALL, "gRPCServerCall") \
     M(GRPC_SERVER_QUEUE, "gRPCServerQueue") \
     M(HASHED_DICT_DTOR, "HashedDictDtor") \
     M(HASHED_DICT_LOAD, "HashedDictLoad") \
-    M(HASH_JOIN_DTOR, "HashJoinDtor") \
-    M(HDFS_CLIENT_TASKS, "HDFSClientTasks") \
-    M(HDFS_LEASE_RENEWER, "HDFSLeaseRenew") \
     M(HTTP_HANDLER, "HTTPHandler") \
     M(HTTP_SERVER_CONN, "HTTPSrvConn") \
+    M(ICEBERG_DELETE_DECODE, "IcebergDelDec") \
     M(ICEBERG_ITERATOR, "IcebergIter") \
     M(ICEBERG_SCHEDULE_POOL, "IcebergSchPool") \
     M(INTERSERVER_HANDLER, "IntersrvHandler") \
@@ -160,6 +153,7 @@ namespace DB
     M(RESTORE_MAKE_TABLE, "Restore_MakeTbl") \
     M(RESTORE_TABLE_DATA, "Restore_TblData") \
     M(RESTORE_TABLE_TASK, "Restore_TblTask") \
+    M(RUNTIME_DATA, "RuntimeData") \
     M(S3_BACKUP_READER, "BackupReaderS3") \
     M(S3_BACKUP_WRITER, "BackupWriterS3") \
     M(S3_COPY_POOL, "S3ObjStor_copy") \
@@ -183,8 +177,6 @@ namespace DB
     M(UNIQ_EXACT_CONVERT, "UniqExaConvert") \
     M(UNIQ_EXACT_MERGER, "UniqExactMerger") \
     M(USER_DEFINED_WATCH, "UserDefWatch") \
-    M(VORTEX_DECODER, "VortexDecoder") \
-    M(VORTEX_READER, "VortexReader") \
     M(WORKLOAD_ENTRY_WATCH, "WrkldEntWatch") \
     M(WORKLOAD_RESOURCE_MANAGER, "WorkloadResMgr") \
     M(ZOOKEEPER_ACL_WATCHER, "ZooACLWatch") \
@@ -195,7 +187,7 @@ namespace DB
     M(DISK_OBJECT_STORAGE_COPY, "DiskObjStCopy") \
     M(DISK_OBJECT_STORAGE_WRITE_BLOB, "DiskObjStWrBlob") \
     M(DISTRIBUTED_CACHE, "DistribCache") \
-    M(DISTRIBUTED_CACHE_DROP, "DropDistCache")
+    M(DISTRIBUTED_CACHE_DROP, "DropDistCache") \
 
 
 enum class ThreadName : uint8_t
@@ -221,20 +213,6 @@ enum class ThreadName : uint8_t
   */
 void setThreadName(ThreadName name);
 ThreadName getThreadName();
-/// The calling thread's cached name, by reference: valid while the thread lives, and current after a
-/// later setThreadName. The macOS query profiler reads it for a stopped thread (StackTrace::SuspendedThread).
-const ThreadName & getThreadNameRef();
-
-struct ThreadNamePair
-{
-    /// The OS-level name, restored verbatim; nullopt where it cannot be read
-    std::optional<std::string> comm;
-    /// Restored otherwise
-    ThreadName cached = ThreadName::UNKNOWN;
-};
-
-std::optional<ThreadNamePair> saveThreadName();
-void restoreThreadName(const ThreadNamePair & snapshot);
 
 std::string_view toString(ThreadName name);
 

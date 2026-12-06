@@ -7,32 +7,12 @@
 namespace DB
 {
 
-#if USE_EMBEDDED_COMPILER
-/// The code of the JIT of `GreatestBaseImpl`. It is not in the method of the struct, which is a function for every pair of types
-/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
-static NO_INLINE llvm::Value * compileGreatest(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
-{
-    if (!left->getType()->isIntegerTy())
-    {
-        /// Same as `apply`.
-        auto * left_wins = b.CreateOr(b.CreateFCmpOGT(left, right), b.CreateFCmpUNO(right, right));
-        return b.CreateSelect(left_wins, left, right);
-    }
-
-    auto * compare_value = is_signed ? b.CreateICmpSGT(left, right) : b.CreateICmpUGT(left, right);
-    return b.CreateSelect(compare_value, left, right);
-}
-#endif
-
 template <typename A, typename B>
 struct GreatestBaseImpl
 {
     using ResultType = NumberTraits::ResultOfGreatest<A, B>;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
-    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
-    static constexpr bool has_left_constant_loop = true;
-    static constexpr bool has_right_constant_loop = true;
 
     template <typename Result = ResultType>
     static Result apply(A a, B b)
@@ -48,7 +28,15 @@ struct GreatestBaseImpl
 
     static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        return compileGreatest(b, left, right, is_signed);
+        if (!left->getType()->isIntegerTy())
+        {
+            /// Same as `apply`.
+            auto * left_wins = b.CreateOr(b.CreateFCmpOGT(left, right), b.CreateFCmpUNO(right, right));
+            return b.CreateSelect(left_wins, left, right);
+        }
+
+        auto * compare_value = is_signed ? b.CreateICmpSGT(left, right) : b.CreateICmpUGT(left, right);
+        return b.CreateSelect(compare_value, left, right);
     }
 #endif
 };
@@ -59,9 +47,6 @@ struct GreatestSpecialImpl
     using ResultType = make_unsigned_t<A>;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
-    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
-    static constexpr bool has_left_constant_loop = true;
-    static constexpr bool has_right_constant_loop = true;
 
     template <typename Result = ResultType>
     static Result apply(A a, B b)

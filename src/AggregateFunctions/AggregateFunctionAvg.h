@@ -169,7 +169,7 @@ struct AvgFraction
 
     /// Allow division by zero as sometimes we need to return NaN.
     /// Invoked only is either Numerator or Denominator are Decimal.
-    [[nodiscard]] Float64 NO_SANITIZE_UNDEFINED divideIfAnyDecimal(UInt32 num_scale, UInt32 denom_scale [[maybe_unused]]) const
+    Float64 NO_SANITIZE_UNDEFINED divideIfAnyDecimal(UInt32 num_scale, UInt32 denom_scale [[maybe_unused]]) const
     {
         Float64 numerator_float = 0;
         if constexpr (is_decimal<Numerator>)
@@ -186,7 +186,7 @@ struct AvgFraction
         return numerator_float / denominator_float;
     }
 
-    [[nodiscard]] Float64 NO_SANITIZE_UNDEFINED divide() const
+    Float64 NO_SANITIZE_UNDEFINED divide() const
     {
         if constexpr (DecimalOrExtendedInt<Denominator>) /// if extended int
             return static_cast<Float64>(numerator) / static_cast<Float64>(denominator);
@@ -224,9 +224,9 @@ public:
         , denom_scale(denom_scale_)
     {}
 
-    [[nodiscard]] DataTypePtr createResultType() const { return std::make_shared<DataTypeNumber<Float64>>(); }
+    DataTypePtr createResultType() const { return std::make_shared<DataTypeNumber<Float64>>(); }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+    bool allocatesMemoryInArena() const override { return false; }
 
     void NO_SANITIZE_UNDEFINED mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
@@ -246,7 +246,7 @@ public:
 
     /// final: AggregateFunctionAvg is not final (AggregateFunctionSumCount derives from it), so the
     /// batch loop can only devirtualize these if the methods themselves are.
-    [[nodiscard]] std::optional<size_t> getSerializedSizeBound(std::optional<size_t> /* version */) const final
+    std::optional<size_t> getSerializedSizeBound(std::optional<size_t> /* version */) const final
     {
         return sizeof(Numerator) + (std::is_unsigned_v<Denominator> ? VAR_UINT_MAX_SIZE : sizeof(Denominator));
     }
@@ -340,7 +340,7 @@ public:
 
 #if USE_EMBEDDED_COMPILER
 
-    [[nodiscard]] bool isCompilable() const override
+    bool isCompilable() const override
     {
         if constexpr (!canBeNativeType<Numerator>() || !canBeNativeType<Denominator>())
             return false;
@@ -467,18 +467,12 @@ using AvgFieldType = std::conditional_t<is_decimal<T>,
     std::conditional_t<std::is_same_v<T, Decimal256>, Decimal256, Decimal128>,
     NearestFieldType<T>>;
 
-/// It has `addBatchLookupTable8`, unlike the other descendants of `AggregateFunctionAvgBase`.
 template <typename T>
-class AggregateFunctionAvg
-    : public IAggregateFunctionDataHelperWithLookupTable8<
-        AvgFraction<AvgFieldType<T>, UInt64>,
-        AggregateFunctionAvg<T>,
-        AggregateFunctionAvgBase<AvgFieldType<T>, UInt64, AggregateFunctionAvg<T>>>
+class AggregateFunctionAvg : public AggregateFunctionAvgBase<AvgFieldType<T>, UInt64, AggregateFunctionAvg<T>>
 {
 public:
     using Base = AggregateFunctionAvgBase<AvgFieldType<T>, UInt64, AggregateFunctionAvg<T>>;
-    using WithLookupTable8 = IAggregateFunctionDataHelperWithLookupTable8<AvgFraction<AvgFieldType<T>, UInt64>, AggregateFunctionAvg<T>, Base>;
-    using WithLookupTable8::WithLookupTable8;
+    using Base::Base;
 
     using Numerator = typename Base::Numerator;
     using Denominator = typename Base::Denominator;
@@ -562,16 +556,7 @@ public:
         increment(place, sum_data.get());
     }
 
-    void setSumAndCount(AggregateDataPtr __restrict place, const Field & sum, UInt64 count) const override
-    {
-        if constexpr (is_decimal<Numerator>)
-            increment(place, sum.safeGet<DecimalField<Numerator>>().getValue());
-        else
-            increment(place, sum.safeGet<Numerator>());
-        this->data(place).denominator += count;
-    }
-
-    [[nodiscard]] String getName() const override { return "avg"; }
+    String getName() const override { return "avg"; }
 
 #if USE_EMBEDDED_COMPILER
 

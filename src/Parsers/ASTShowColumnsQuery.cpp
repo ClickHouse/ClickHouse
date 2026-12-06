@@ -20,25 +20,19 @@ ASTPtr ASTShowColumnsQuery::clone() const
 {
     auto res = make_intrusive<ASTShowColumnsQuery>(*this);
     res->children.clear();
-    res->where_expression.reset();
-    res->limit_length.reset();
-    /// In the order of `ParserShowColumnsQuery`, so that the clone has the same tree hash.
+    /// `where_expression` and `limit_length` are not children: the parser puts them into the
+    /// members only. Do not leave them shared with the source.
     if (where_expression)
-        res->set(res->where_expression, where_expression->clone());
+        res->where_expression = where_expression->clone();
     if (limit_length)
-        res->set(res->limit_length, limit_length->clone());
+        res->limit_length = limit_length->clone();
     cloneOutputOptions(*res);
     return res;
 }
 
-void ASTShowColumnsQuery::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
-{
-    f(nullptr, &where_expression);
-    f(nullptr, &limit_length);
-}
-
 void ASTShowColumnsQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
+    /// `where_expression` and `limit_length` are deliberately member-only to match the parser.
     hash_state.update(extended);
     hash_state.update(full);
     hash_state.update(has_like);
@@ -53,9 +47,12 @@ void ASTShowColumnsQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_a
     update_string(database);
     update_string(table);
     update_string(like);
-    /// The expressions are children and are hashed as such; their presence tells which child is which.
     hash_state.update(where_expression != nullptr);
+    if (where_expression)
+        where_expression->updateTreeHash(hash_state, ignore_aliases);
     hash_state.update(limit_length != nullptr);
+    if (limit_length)
+        limit_length->updateTreeHash(hash_state, ignore_aliases);
     ASTQueryWithOutput::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
@@ -129,8 +126,8 @@ void ASTShowColumnsQuery::readJSON(const Poco::JSON::Object & json)
     has_like = r.has("like");
     not_like = r.getBool("not_like");
     case_insensitive_like = r.getBool("case_insensitive_like");
-    set(where_expression, r.readChild("where_expression"));
-    set(limit_length, r.readChild("limit_length"));
+    where_expression = r.readChild("where_expression");
+    limit_length = r.readChild("limit_length");
 
     /// `ParserShowColumnsQuery` consumes `NOT` and `ILIKE` only as part of a LIKE clause, so these
     /// flags cannot exist without a pattern; `formatQueryImpl` silently drops them when 'like' is empty.

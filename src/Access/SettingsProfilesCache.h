@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Access/EnabledSettings.h>
-#include <Common/CacheBase.h>
+#include <Poco/LRUCache.h>
 #include <base/scope_guard.h>
 #include <map>
 #include <unordered_map>
@@ -51,8 +51,7 @@ private:
     scope_guard subscription;
     std::map<EnabledSettings::Params, std::weak_ptr<EnabledSettings>> enabled_settings;
     std::optional<UUID> default_profile_id;
-    CacheBase<UUID, const SettingsProfilesInfo> profile_infos_cache{std::make_unique<LRUCachePolicy<UUID, const SettingsProfilesInfo>>(
-        CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes*/ 1024, /*max_count*/ 0, /*on_remove_entry_function*/ nullptr)};
+    Poco::LRUCache<UUID, std::shared_ptr<const SettingsProfilesInfo>> profile_infos_cache;
     mutable std::mutex mutex;
 };
 }

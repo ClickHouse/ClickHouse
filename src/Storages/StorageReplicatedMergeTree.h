@@ -215,7 +215,6 @@ public:
 
     /// Wait till replication queue's current last entry is processed or till size becomes 0
     /// If timeout is exceeded returns false
-    /// Throws if the current query is cancelled or exceeds `max_execution_time`, whatever its `timeout_overflow_mode`.
     bool waitForProcessingQueue(UInt64 max_wait_milliseconds, SyncReplicaMode sync_mode, std::unordered_set<String> source_replicas);
 
     /// Get the status of the table. If with_zk_fields = false - do not fill in the fields that require queries to ZK.
@@ -235,7 +234,7 @@ public:
     void getReplicaDelays(time_t & out_absolute_delay, time_t & out_relative_delay);
 
     /// Add a part to the queue of parts whose data you want to check in the background thread.
-    void enqueuePartForCheck(const String & part_name, time_t delay_to_check_seconds = 0, bool after_read_error = false);
+    void enqueuePartForCheck(const String & part_name, time_t delay_to_check_seconds = 0);
 
     DataValidationTasksPtr getCheckTaskList(const CheckTaskFilter & check_task_filter, ContextPtr context) override;
     std::optional<CheckResult> checkDataNext(DataValidationTasksPtr & check_task_list) override;
@@ -818,8 +817,8 @@ private:
     /// With the quorum being tracked, add a replica to the quorum for the part.
     void updateQuorum(const String & part_name, bool is_parallel);
 
-    /// Deletes info from quorum/last_part node for the partition of drop_range if drop_range contains the part stored there.
-    void cleanLastPartNode(const MergeTreePartInfo & drop_range);
+    /// Deletes info from quorum/last_part node for particular partition_id.
+    void cleanLastPartNode(const String & partition_id);
 
     /// Part name is stored in quorum/last_part for corresponding partition_id.
     bool partIsLastQuorumPart(const MergeTreePartInfo & part_info) const;
@@ -913,7 +912,7 @@ private:
     void dropPartitions(const zkutil::ZooKeeperPtr & zookeeper, const Strings & partition_ids, bool detach, ContextPtr query_context);
     void dropAllPartsInPartitions(zkutil::ZooKeeper & zookeeper, const Strings & partition_ids, std::vector<LogEntryPtr> & entries, ContextPtr query_context, bool detach);
 
-    void dropPartsNoWaitNoThrow(const Strings & part_names) override;
+    void dropPartNoWaitNoThrow(const String & part_name) override;
     void dropPart(const String & part_name, bool detach, ContextPtr query_context) override;
 
     // Partition helpers
@@ -1055,24 +1054,12 @@ private:
     };
 
     const String TMP_PREFIX_REPLACE_PARTITION_FROM = "tmp_replace_from_";
-    /// A partition of a source table with a different partition key: its parts,
-    /// and the partition of this table for them (see `getPartitionOfAdoptedParts`).
-    struct AdoptedSourcePartition
-    {
-        DataPartsVector parts;
-        MergeTreePartition partition;
-    };
-
-    /// `adopted_source_partition` is set if the source table has a different partition key.
-    /// Then its parts are attached, and the parts of the partition are not read again.
     std::unique_ptr<ReplicatedMergeTreeLogEntryData> replacePartitionFromImpl(
         const Stopwatch & watch,
         ProfileEventsScope & profile_events_scope,
         const StorageMetadataPtr & metadata_snapshot,
-        const StorageMetadataPtr & source_metadata_snapshot,
         const MergeTreeData & src_data,
-        const String & src_partition_id,
-        const AdoptedSourcePartition * adopted_source_partition,
+        const String & partition_id,
         const zkutil::ZooKeeperPtr & zookeeper,
         bool replace,
         const bool & zero_copy_enabled,

@@ -71,9 +71,9 @@ namespace
             }
         }
 
-        [[nodiscard]] bool hasError() const { return !error_message.empty(); }
-        [[nodiscard]] size_t getErrorPos() const { return error_pos; }
-        [[nodiscard]] const String & getErrorMessage() const { return error_message; }
+        bool hasError() const { return !error_message.empty(); }
+        size_t getErrorPos() const { return error_pos; }
+        const String & getErrorMessage() const { return error_message; }
 
     protected:
         void syntaxError(antlr4::Recognizer * /* recognizer */, antlr4::Token * offending_symbol,
@@ -102,7 +102,7 @@ namespace
 
         /// ANTLR4's lexer returns the position of an error as a line number and a position in that line;
         /// we need to convert them to a byte offset.
-        [[nodiscard]] size_t convertLineAndPositionInLine(size_t line, size_t position_in_line) const
+        size_t convertLineAndPositionInLine(size_t line, size_t position_in_line) const
         {
             size_t char_index = 0;
             if (line != 1)
@@ -337,11 +337,11 @@ namespace
             return true;
         }
 
-        bool parseOffset(const antlr4::tree::TerminalNode * ctx, DurationType & result)
+        bool parseDuration(const antlr4::tree::TerminalNode * ctx, DurationType & result)
         {
             String error_message;
             size_t error_pos = 0;
-            if (!PrometheusQueryParsingUtil::tryParseOffset(
+            if (!PrometheusQueryParsingUtil::tryParseDuration(
                     getText(ctx), time_scale, result, &error_message, &error_pos, /* allow_octal_literals */ true))
             {
                 error_listener.setError(error_message, error_pos + getStartPos(ctx));
@@ -543,7 +543,7 @@ namespace
             return matcher;
         }
 
-        [[nodiscard]] bool matcherMatchesEmptyString(const Matcher & matcher) const
+        bool matcherMatchesEmptyString(const Matcher & matcher) const
         {
             switch (matcher.matcher_type)
             {
@@ -684,8 +684,6 @@ namespace
                     new_node->at_modifier = Offset::AtModifier::Timestamp;
                     auto & timestamp = new_node->at_timestamp.emplace();
                     ok &= parseTimestamp(number_ctx, timestamp);
-                    if (ok && timestamp_ctx->SUB())
-                        timestamp = -timestamp;
                 }
                 else if (timestamp_ctx->START())
                 {
@@ -705,7 +703,7 @@ namespace
                 if (!number_ctx)
                     throwInconsistentSchema("OffsetOp", ctx->getText());
                 auto & offset_value = new_node->offset_value.emplace();
-                ok &= parseOffset(number_ctx, offset_value);
+                ok &= parseDuration(number_ctx, offset_value);
                 if (ok && offset_value_ctx->SUB())
                     offset_value = -offset_value;
             }
@@ -1036,7 +1034,7 @@ namespace
             if (!res_node)
             {
                 chassert(error_listener.hasError());
-                return {};
+                return nullptr;
             }
 
             auto * offset_op_ctx = ctx->offsetOp();

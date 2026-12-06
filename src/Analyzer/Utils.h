@@ -18,7 +18,6 @@
 namespace DB
 {
 
-struct StorageID;
 class FunctionNode;
 class ColumnNode;
 using ColumnNodePtr = std::shared_ptr<ColumnNode>;
@@ -48,9 +47,6 @@ bool isNameOfLocalInFunction(const std::string & function_name);
 
 /// Returns true if function name is name of global IN function or its variations, false otherwise
 bool isNameOfGlobalInFunction(const std::string & function_name);
-
-/// Returns true if the function returns only 0, 1 or NULL; `with_index_functions` adds the index predicates (`has`, `startsWith`, ...)
-bool isBooleanFunction(const std::string & function_name, bool with_index_functions = false);
 
 /// Returns global IN function name for local IN function name
 std::string getGlobalInFunctionNameForLocalInFunctionName(const std::string & function_name);
@@ -238,7 +234,11 @@ void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const Strin
 
 /// Resolves function node as aggregate function with given name.
 /// Arguments and parameters are taken from the node.
+/// A node that carries a window definition stays a window function.
 void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const String & function_name);
+
+/// Returns the types the arguments of a window function must be cast to before it is resolved.
+DataTypes bindWindowFunctionArgumentTypes(const String & function_name, DataTypes argument_types);
 
 /// Returns single source of expression node.
 /// First element of pair is source node, can be nullptr if there are no sources or multiple sources.
@@ -358,10 +358,5 @@ bool verifyMaterializedCTESubqueryMatchesStorage(
     const std::string & cte_name,
     const QueryTreeNodePtr & scope_node,
     bool throw_on_mismatch);
-
-/// Returns true if the table is the data inserted into a table function by `INSERT INTO FUNCTION ... RETURNING`,
-/// which the RETURNING query reads instead of the table function. The access to the table function is checked when it is executed,
-/// and its name is not in the database catalog, so the `SELECT` grants are not checked for it.
-bool isInsertedDataOfTableFunction(const StoragePtr & storage, const StorageID & storage_id, const ContextPtr & context);
 
 }

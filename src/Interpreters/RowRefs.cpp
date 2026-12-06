@@ -1,12 +1,9 @@
 #include <Interpreters/RowRefs.h>
 
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
-#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
@@ -17,17 +14,13 @@
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
 #include <Interpreters/RowDataStore.h>
-#include <base/Decimal.h>
-#include <base/sort.h>
 #include <base/types.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/RadixSort.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
-#include <algorithm>
 #include <limits>
 #include <mutex>
 
@@ -72,9 +65,6 @@ void callWithType(TypeIndex type, F && f)
     UNREACHABLE();
 }
 
-/// Entries are sorted by the ASOF key in ascending order with a stable sort, so equal keys keep the insertion order.
-/// Among equal keys the lookup returns the row adjacent to the searched value:
-/// the last inserted one for `>` and `>=`, the first inserted one for `<` and `<=`.
 template <typename TKey, ASOFJoinInequality inequality>
 class SortedLookupVector : public SortedLookupVectorBase
 {
@@ -99,18 +89,21 @@ class SortedLookupVector : public SortedLookupVectorBase
         }
     };
 
-    /// Decimal and DateTime64 wrap an integer, radix sort works on it.
-    using KeyNative = NativeType<TKey>;
-    static constexpr bool can_radix_sort = std::is_arithmetic_v<KeyNative> && !is_floating_point<KeyNative>;
+    struct GreaterEntryOperator
+    {
+        ALWAYS_INLINE bool operator()(const Entry & lhs, const Entry & rhs) const
+        {
+            return lhs.value > rhs.value;
+        }
+    };
+
 
 public:
     using Entries = PODArrayWithStackMemory<Entry, sizeof(Entry)>;
     using RowRefs = PODArrayWithStackMemory<RowRef, sizeof(RowRef)>;
 
-    /// Greater and GreaterOrEquals take the last entry before the boundary found by `boundSearch`, the other two take the boundary itself.
-    static constexpr bool take_last = (inequality == ASOFJoinInequality::Greater || inequality == ASOFJoinInequality::GreaterOrEquals);
-    /// Less and GreaterOrEquals need the first entry greater than the value, the other two the first entry not less than it.
-    static constexpr bool use_upper_bound = (inequality == ASOFJoinInequality::Less || inequality == ASOFJoinInequality::GreaterOrEquals);
+    static constexpr bool is_descending = (inequality == ASOFJoinInequality::Greater || inequality == ASOFJoinInequality::GreaterOrEquals);
+    static constexpr bool is_strict = (inequality == ASOFJoinInequality::Less) || (inequality == ASOFJoinInequality::Greater);
 
     void insert(const IColumn & asof_column, UInt32 block_no, size_t row_num) override
     {
@@ -125,7 +118,7 @@ public:
     }
 
     /// Unrolled version of upper_bound and lower_bound
-    /// Loosely based on https://web.archive.org/web/20190917063426/https://academy.realm.io/posts/how-we-beat-cpp-stl-binary-search/
+    /// Loosely based on https://academy.realm.io/posts/how-we-beat-cpp-stl-binary-search/
     /// In the future it'd interesting to replace it with a B+Tree Layout as described
     /// at https://en.algorithmica.org/hpc/data-structures/s-tree/
     size_t boundSearch(TKey value)
@@ -133,8 +126,9 @@ public:
         size_t size = entries.size();
         size_t low = 0;
 
-        /// This is a single binary search iteration as a macro to unroll.
-        /// upper_bound skips the entries not greater than the value, lower_bound skips the entries less than it.
+        /// This is a single binary search iteration as a macro to unroll. Takes into account the inequality:
+        /// is_strict -> Equal values are not requested
+        /// is_descending -> The vector is sorted in reverse (for greater or greaterOrEquals)
 #define BOUND_ITERATION \
     { \
         size_t half = size / 2; \
@@ -143,10 +137,20 @@ public:
         size_t other_low = low + other_half; \
         TKey & v = entries[probe].value; \
         size = half; \
-        if constexpr (use_upper_bound) \
-            low = value >= v ? other_low : low; \
+        if constexpr (is_descending) \
+        { \
+            if constexpr (is_strict) \
+                low = value <= v ? other_low : low; \
+            else \
+                low = value < v ? other_low : low; \
+        } \
         else \
-            low = value > v ? other_low : low; \
+        { \
+            if constexpr (is_strict) \
+                low = value >= v ? other_low : low; \
+            else \
+                low = value > v ? other_low : low; \
+        } \
     }
 
         while (size >= 8)
@@ -174,21 +178,13 @@ public:
         TKey k = column.getElement(row_num);
 
         size_t pos = boundSearch(k);
-        if constexpr (take_last)
+        if (pos != entries.size())
         {
-            /// The last entry before the boundary
-            if (pos == 0)
-                return nullptr;
-            --pos;
-        }
-        else
-        {
-            if (pos == entries.size())
-                return nullptr;
+            size_t row_ref_index = entries[pos].row_ref_index;
+            return &row_refs[row_ref_index];
         }
 
-        size_t row_ref_index = entries[pos].row_ref_index;
-        return &row_refs[row_ref_index];
+        return nullptr;
     }
 
 private:
@@ -212,43 +208,31 @@ private:
         if (sorted.load(std::memory_order_relaxed))
             return;
 
-        sortEntries();
-        sorted.store(true, std::memory_order_release);
-    }
-
-    /// Stable sort in ascending order: the order of equal values decides which of the tied rows is returned.
-    void sortEntries()
-    {
-        /// The right side is often already sorted by the ASOF key (e.g. it is in the table ORDER BY)
-        if (std::is_sorted(entries.begin(), entries.end(), LessEntryOperator()))
-            return;
-
-        if constexpr (can_radix_sort)
+        if constexpr (std::is_arithmetic_v<TKey> && !is_floating_point<TKey>)
         {
-            /// LSD radix sort is stable. For small arrays comparison sort is faster.
             if (likely(entries.size() > 256))
             {
-                struct RadixSortTraits : RadixSortNumTraits<KeyNative>
+                struct RadixSortTraits : RadixSortNumTraits<TKey>
                 {
                     using Element = Entry;
                     using Result = Element;
 
-                    static KeyNative & extractKey(Element & elem)
-                    {
-                        if constexpr (is_decimal<TKey>)
-                            return elem.value.value;
-                        else
-                            return elem.value;
-                    }
+                    static TKey & extractKey(Element & elem) { return elem.value; }
                     static Result extractResult(Element & elem) { return elem; }
                 };
 
-                RadixSort<RadixSortTraits>::executeLSD(entries.data(), entries.size());
+                RadixSort<RadixSortTraits>::executeLSDWithTrySort(entries.data(), entries.size(), is_descending /*reverse*/);
+                sorted.store(true, std::memory_order_release);
                 return;
             }
         }
 
-        ::stableSort(entries.begin(), entries.end(), LessEntryOperator());
+        if constexpr (is_descending)
+            ::sort(entries.begin(), entries.end(), GreaterEntryOperator());
+        else
+            ::sort(entries.begin(), entries.end(), LessEntryOperator());
+
+        sorted.store(true, std::memory_order_release);
     }
 };
 
@@ -362,86 +346,6 @@ void StoredColumnsIndex::invalidateEmitTable()
     ++blocks_generation;
 }
 
-namespace
-{
-
-/// Bytes of a column's rows, a `LowCardinality` counting its indexes, and of one dictionary value per index.
-struct EmitByteSize
-{
-    size_t rows = 0;
-    size_t dictionary_values = 0;
-};
-
-/// The dictionary values `indexes` indexes can point to, each counted once.
-size_t getDictionaryValuesBytes(const IColumnUnique & dictionary, size_t indexes)
-{
-    const size_t values = dictionary.size();
-    return values ? dictionary.byteSize() / values * std::min(values, indexes) : 0;
-}
-
-/// Calls `on_dictionary(dictionary, indexes)` for every `LowCardinality` in `column`.
-template <typename OnDictionary>
-EmitByteSize getEmitByteSize(const IColumn & column, OnDictionary & on_dictionary)
-{
-    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
-    {
-        const IColumnUnique & dictionary = low_cardinality->getDictionary();
-        on_dictionary(dictionary, low_cardinality->size());
-        return {
-            .rows = low_cardinality->getIndexes().byteSize(),
-            .dictionary_values = dictionary.byteSize() / std::max<size_t>(1, dictionary.size()) * low_cardinality->size()};
-    }
-
-    if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
-    {
-        /// Row 0 of the values is the default, the other rows are the non-default rows.
-        const IColumn & sparse_values = sparse->getValuesColumn();
-        const size_t values_bytes = getEmitByteSize(sparse_values, on_dictionary).rows;
-        const size_t default_bytes = std::min(values_bytes, sparse_values.byteSizeAt(0));
-        return {.rows = values_bytes - default_bytes + default_bytes * sparse->getNumberOfDefaultRows()};
-    }
-
-    const IColumn * values = nullptr;
-    if (const auto * replicated = typeid_cast<const ColumnReplicated *>(&column))
-        values = replicated->getNestedColumn().get();
-    else if (const auto * const_column = typeid_cast<const ColumnConst *>(&column))
-        values = &const_column->getDataColumn();
-    else
-    {
-        const size_t bytes = column.byteSize();
-        size_t subcolumns_bytes = 0;
-        EmitByteSize subcolumns_size;
-        column.forEachSubcolumn(
-            [&](const auto & subcolumn)
-            {
-                subcolumns_bytes += subcolumn->byteSize();
-                const EmitByteSize subcolumn_size = getEmitByteSize(*subcolumn, on_dictionary);
-                subcolumns_size.rows += subcolumn_size.rows;
-                subcolumns_size.dictionary_values += subcolumn_size.dictionary_values;
-            });
-        subcolumns_size.rows += bytes - std::min(bytes, subcolumns_bytes);
-        return subcolumns_size;
-    }
-    if (values->empty())
-        return {.rows = column.byteSize()};
-
-    const EmitByteSize values_size = getEmitByteSize(*values, on_dictionary);
-    return {
-        .rows = values_size.rows / values->size() * column.size(),
-        .dictionary_values = values_size.dictionary_values / values->size() * column.size()};
-}
-
-}
-
-size_t getMaterializedByteSize(const IColumn & column)
-{
-    size_t dictionaries_bytes = 0;
-    auto on_dictionary = [&](const IColumnUnique & dictionary, size_t indexes)
-    { dictionaries_bytes += getDictionaryValuesBytes(dictionary, indexes); };
-    const size_t rows_bytes = getEmitByteSize(column, on_dictionary).rows;
-    return rows_bytes + dictionaries_bytes;
-}
-
 void StoredColumnsIndex::resolveEmitColumns(
     size_t saved_columns_count, const std::vector<EmitColumnRequest> & requests, std::vector<GatherColumn> & out_gather)
 {
@@ -478,19 +382,6 @@ void StoredColumnsIndex::resolveEmitColumns(
         {
             auto emit_column = std::make_unique<EmitColumn>();
             emit_column->request_type = request.type;
-            /// The share of the bytes held by the rows the block's selector keeps, as `StoredBlock::allocatedBytes` counts.
-            auto add_live_rows_bytes = [&](const StoredBlock & block, EmitByteSize size)
-            {
-                const size_t block_rows = block.blockRows();
-                if (block_rows == 0)
-                    return;
-                emit_column->emit_bytes += size.rows * block.selector.size() / block_rows;
-                emit_column->emit_dictionary_values_bytes += size.dictionary_values * block.selector.size() / block_rows;
-                emit_column->emit_rows += block.selector.size();
-            };
-            /// A shared dictionary is one dictionary for all the blocks pointing to it.
-            UnorderedMapWithMemoryTracking<const IColumnUnique *, size_t> dictionary_indexes;
-            auto on_dictionary = [&](const IColumnUnique & dictionary, size_t indexes) { dictionary_indexes[&dictionary] += indexes; };
             /// Sized on the first replicated block; most columns never have one and skip it.
             VectorWithMemoryTracking<GatherRowRemap> remap;
             for (size_t b = 0; b < num_blocks; ++b)
@@ -508,9 +399,8 @@ void StoredColumnsIndex::resolveEmitColumns(
                             ErrorCodes::LOGICAL_ERROR,
                             "Join emit column {} is a row store field, but stored block {} has no row store", pos, b);
                     resolveRowStoreGatherNode(
-                        emit_column->gather_root, request.type, *row_store, row_store->getFieldLayout(request.access.index), b, num_blocks);
+                        emit_column->gather_root, request.type, *row_store, request.access, b, num_blocks);
                     emit_column->in_row_store = true;
-                    add_live_rows_bytes(*block, {.rows = row_store->fieldByteSize(request.access.index)});
                     continue;
                 }
 
@@ -541,10 +431,7 @@ void StoredColumnsIndex::resolveEmitColumns(
                             ErrorCodes::NOT_IMPLEMENTED,
                             "Too many deduplicated rows in right table block for HashJoin: {}",
                             column->size());
-                    add_live_rows_bytes(*block, getEmitByteSize(*replicated, on_dictionary));
                 }
-                else
-                    add_live_rows_bytes(*block, getEmitByteSize(*column, on_dictionary));
 
                 resolveGatherNode(emit_column->gather_root, request.type, *column, b, num_blocks);
             }
@@ -559,19 +446,13 @@ void StoredColumnsIndex::resolveEmitColumns(
             }
             if (!remap.empty())
                 emit_column->gather_remap_by_block = std::move(remap);
-            for (const auto & [dictionary, indexes] : dictionary_indexes)
-                emit_column->emit_dictionary_bytes += getDictionaryValuesBytes(*dictionary, indexes);
             emit_columns[pos] = std::move(emit_column);
         }
         const EmitColumn & emit_column = *emit_columns[pos];
         out_gather[pos]
             = {.node = &emit_column.gather_root,
                .remap_by_block = emit_column.gather_remap_by_block.empty() ? nullptr : emit_column.gather_remap_by_block.data(),
-               .in_row_store = emit_column.in_row_store,
-               .emit_bytes = emit_column.emit_bytes,
-               .emit_rows = emit_column.emit_rows,
-               .emit_dictionary_bytes = emit_column.emit_dictionary_bytes,
-               .emit_dictionary_values_bytes = emit_column.emit_dictionary_values_bytes};
+               .in_row_store = emit_column.in_row_store};
     }
 }
 
