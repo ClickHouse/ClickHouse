@@ -137,7 +137,12 @@ public:
 
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override { getTargetTable()->checkMutationIsPossible(commands, settings); }
 
-    void checkInsertIsAllowed(ContextPtr local_context) const override { getTargetTable()->checkInsertIsAllowed(local_context); }
+    /// The `INSERT` grant on the target is checked here, and not only in `write`, because the sink of an asynchronous
+    /// insert is created in a background flush, after the query has already reported success to the user.
+    void checkInsertIsAllowed(ContextPtr local_context) const override
+    {
+        getTargetTable(TargetAccess{local_context, AccessType::INSERT})->checkInsertIsAllowed(local_context);
+    }
 
     /// Mutate target table
     void mutate(
