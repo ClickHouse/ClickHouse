@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -115,3 +117,133 @@ def test_inconsistent_parts_if_drop_while_replica_not_active(start_cluster):
             "SELECT count() FROM system.replication_queue WHERE type != 'MERGE_PARTS'",
             "0",
         )
+
+
+def wait_for_readonly(node, table, value):
+    assert_eq_with_retry(
+        node,
+        f"SELECT is_readonly FROM system.replicas WHERE database = 'default' AND table = '{table}'",
+        value,
+        retry_count=120,
+    )
+
+
+def test_alter_after_alter_mutation_killed_while_replica_disconnected(start_cluster):
+    table = "t_alter_sequence"
+    zk_path = f"/clickhouse/tables/alter_sequence_{uuid.uuid4().hex}/t"
+    for node in [node1, node2]:
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        node.query(
+            f"CREATE TABLE {table} (id Int64, val Int64) "
+            f"ENGINE = ReplicatedMergeTree('{zk_path}', '{node.name}') ORDER BY id"
+        )
+
+    node2.query(f"INSERT INTO {table} VALUES (1, 10)")
+    node1.query(f"SYSTEM SYNC REPLICA {table}")
+    for node in [node1, node2]:
+        node.query(f"SYSTEM STOP MERGES {table}")
+
+    # Alter version 1: node1 applies the metadata, its mutation stays unfinished.
+    node2.query(f"ALTER TABLE {table} MODIFY COLUMN val String SETTINGS alter_sync = 0")
+    assert_eq_with_retry(
+        node1,
+        f"SELECT type FROM system.columns WHERE database = 'default' AND table = '{table}' AND name = 'val'",
+        "String",
+    )
+
+    with PartitionManager() as pm:
+        pm.drop_instance_zk_connections(node1, action="REJECT --reject-with tcp-reset")
+        wait_for_readonly(node1, table, "1")
+        node2.query(
+            f"KILL MUTATION WHERE database = 'default' AND table = '{table}' SYNC"
+        )
+        pm.heal_all()
+
+    wait_for_readonly(node1, table, "0")
+    for node in [node1, node2]:
+        node.query(f"SYSTEM START MERGES {table}")
+
+    node2.query(
+        f"ALTER TABLE {table} ADD COLUMN w Int64 DEFAULT 0 SETTINGS alter_sync = 0"
+    )
+    assert_eq_with_retry(
+        node1,
+        f"SELECT count() FROM system.columns WHERE database = 'default' AND table = '{table}' AND name = 'w'",
+        "1",
+        retry_count=120,
+    )
+    assert_eq_with_retry(
+        node1,
+        f"SELECT count() FROM system.replication_queue WHERE database = 'default' AND table = '{table}' AND type = 'ALTER_METADATA'",
+        "0",
+    )
+
+    for node in [node1, node2]:
+        node.query(f"DROP TABLE {table} SYNC")
+
+
+def test_merge_after_clone_of_replica_with_queued_drop_part(start_cluster):
+    table = "t_drop_part_clone"
+    zk_path = f"/clickhouse/tables/drop_part_clone_{uuid.uuid4().hex}/t"
+    for node in [node1, node2]:
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        node.query(
+            f"""
+            CREATE TABLE {table} (id UInt32)
+            ENGINE = ReplicatedMergeTree('{zk_path}', '{node.name}') ORDER BY id
+            SETTINGS min_replicated_logs_to_keep=3, max_replicated_logs_to_keep=5, cleanup_delay_period=0,
+            cleanup_delay_period_random_add=0, cleanup_thread_preferred_points_per_iteration=0
+            """
+        )
+        node.query(f"SYSTEM STOP MERGES {table}")
+
+    for i in range(3):
+        node2.query(f"INSERT INTO {table} VALUES ({i})")
+    node1.query(f"SYSTEM SYNC REPLICA {table}")
+
+    # node1 keeps the DROP_PART entry in its queue without executing it.
+    node1.query(f"SYSTEM STOP REPLICATION QUEUES {table}")
+    node2.query(f"ALTER TABLE {table} DROP PART 'all_1_1_0'")
+    assert_eq_with_retry(
+        node1,
+        f"SELECT count() FROM system.replication_queue WHERE database = 'default' AND table = '{table}' AND type = 'DROP_PART'",
+        "1",
+    )
+
+    with PartitionManager() as pm:
+        pm.drop_instance_zk_connections(node1, action="REJECT --reject-with tcp-reset")
+        # The log grows past max_replicated_logs_to_keep, so node1 is marked as lost and cloned on reconnect.
+        for i in range(3, 13):
+            node2.query(f"INSERT INTO {table} VALUES ({i})")
+        assert_eq_with_retry(
+            node2,
+            f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}/replicas/node1' AND name = 'is_lost'",
+            "1",
+            retry_count=120,
+        )
+        node1.query(f"SYSTEM START REPLICATION QUEUES {table}")
+        pm.heal_all()
+
+    wait_for_readonly(node1, table, "0")
+    assert_eq_with_retry(node1, f"SELECT count() FROM {table}", "12", retry_count=120)
+
+    for node in [node1, node2]:
+        node.query(f"SYSTEM START MERGES {table}")
+    # The merged part covers the dropped block.
+    node2.query_with_retry(
+        f"OPTIMIZE TABLE {table} FINAL SETTINGS optimize_throw_if_noop = 1"
+    )
+    assert_eq_with_retry(
+        node1,
+        f"SELECT count() FROM system.parts WHERE database = 'default' AND table = '{table}' AND active",
+        "1",
+        retry_count=120,
+    )
+    assert_eq_with_retry(
+        node1,
+        f"SELECT count() FROM system.replication_queue WHERE database = 'default' AND table = '{table}'",
+        "0",
+    )
+
+    for node in [node1, node2]:
+        node.query(f"DROP TABLE {table} SYNC")
