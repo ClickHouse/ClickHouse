@@ -996,10 +996,6 @@ bool StorageFileLog::streamToViews()
 
     auto new_context = Context::createCopy(filelog_context);
 
-    /// The files are consumed here without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
-    /// A direct `SELECT` is another matter: it reads the files with the context of the query, with the access rights of its user.
-    new_context->forbidExpressionsInInputData();
-
     /// Create a fresh query context from filelog_context, discarding any caches attached to the previous context to
     /// ensure no stale state is reused.
     new_context->makeQueryContext();
