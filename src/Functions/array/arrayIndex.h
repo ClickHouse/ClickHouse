@@ -768,7 +768,7 @@ private:
         /// The elements that are a represented `FixedString` are compared with the `String` of the needle by their bytes as well.
         const bool elements_represented = hasFixedStringWithTextRepresentation(*array_type->getNestedType());
         DataTypes active_types(input_rows_count);
-        std::vector<UInt8> unwrap(input_rows_count);
+        PaddedPODArray<UInt8> unwrap(input_rows_count, 0);
         bool has_unwrapped = false;
         for (size_t row = 0; row < input_rows_count; ++row)
         {
