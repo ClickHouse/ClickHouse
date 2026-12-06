@@ -3,6 +3,7 @@
 
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
+#include <Analyzer/Utils.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnVector.h>
 #include <Core/AccurateComparison.h>
@@ -478,36 +479,45 @@ ColumnPtr convertColumnToTypeOrNull(
         return full;
 
     /// A `Dynamic` or a `Variant` in the elements of an `Array`, a `Tuple` or a `Map` hides the type of its values, and a `Field` has none:
-    /// a value that holds a `FixedString(N, 'representation')` would be read from its bytes as a text. `CAST` knows the type of every value.
-    /// The other values of the column keep the policy of the caller: a float is rounded to the nearest one when the caller asks for it.
-    if (hasDynamicOrVariant(*from) && columnHoldsRepresentedFixedString(unwrapped, from))
-        return convert_inexact_floats ? castColumn(ColumnWithTypeAndName{full, from, ""}, to)
-                                      : castColumnAccurate(ColumnWithTypeAndName{full, from, ""}, to);
+    /// a value that holds a `FixedString(N, 'representation')` would be read from its bytes as a text. So such a value is given as its text, and the other
+    /// values keep their own `Field`: every leaf is converted with the policy of the caller (`strict`, `convert_inexact_floats`).
+    const bool holds_represented = hasDynamicOrVariant(*from) && columnHoldsRepresentedFixedString(unwrapped, from);
 
-    if (auto native = tryConvertNumericColumnNative(unwrapped, from, to, strict, convert_inexact_floats))
-        return std::move(*native);
+    if (!holds_represented)
+    {
+        if (auto native = tryConvertNumericColumnNative(unwrapped, from, to, strict, convert_inexact_floats))
+            return std::move(*native);
 
-    /// `X -> Decimal` column-native (an engaged optional whose value may be a null `ColumnPtr`, meaning
-    /// a strict-rejected lossy value; std::nullopt means "not handled here, use the `Field` fallback").
-    if (auto decimal = tryConvertToDecimalColumnNative(unwrapped, from, to, strict))
-        return std::move(*decimal);
+        /// `X -> Decimal` column-native (an engaged optional whose value may be a null `ColumnPtr`, meaning
+        /// a strict-rejected lossy value; std::nullopt means "not handled here, use the `Field` fallback").
+        if (auto decimal = tryConvertToDecimalColumnNative(unwrapped, from, to, strict))
+            return std::move(*decimal);
 
-    /// numeric -> `Date`/`Date32`/`DateTime` column-native (same optional convention as above).
-    if (auto date = tryConvertToDateColumnNative(unwrapped, from, to, convert_inexact_floats))
-        return std::move(*date);
+        /// numeric -> `Date`/`Date32`/`DateTime` column-native (same optional convention as above).
+        if (auto date = tryConvertToDateColumnNative(unwrapped, from, to, convert_inexact_floats))
+            return std::move(*date);
 
-    /// cross-calendar `Date`/`Date32` <-> `DateTime` (timezone-aware).
-    if (auto date = tryConvertBetweenDateAndDateTimeColumnNative(unwrapped, from, to))
-        return std::move(*date);
+        /// cross-calendar `Date`/`Date32` <-> `DateTime` (timezone-aware).
+        if (auto date = tryConvertBetweenDateAndDateTimeColumnNative(unwrapped, from, to))
+            return std::move(*date);
+    }
 
     /// Fallback: materialize a `Field`, reuse `convertFieldToType`, rebuild a column. Column-native
     /// fast paths above shrink this over time; the differential test pins equivalence.
     Field field;
-    unwrapped.get(0, field);
-    /// `get` keeps neither the `Bool` tag nor the active `Variant`/`Dynamic` alternative; restore both so
-    /// the delegated `convertFieldToType` behaves as it would for a genuine value of the constant.
-    const DataTypePtr source = resolveActiveAlternativeType(unwrapped, from);
-    retagBoolInField(field, source);
+    DataTypePtr source;
+    if (holds_represented)
+    {
+        field = getFieldFromColumnForFunctionParameter(full, 0, from);
+    }
+    else
+    {
+        unwrapped.get(0, field);
+        /// `get` keeps neither the `Bool` tag nor the active `Variant`/`Dynamic` alternative; restore both so
+        /// the delegated `convertFieldToType` behaves as it would for a genuine value of the constant.
+        source = resolveActiveAlternativeType(unwrapped, from);
+        retagBoolInField(field, source);
+    }
 
     const Field converted = convertFieldToType(field, *to, source.get(), format_settings, strict, convert_inexact_floats);
 

@@ -253,3 +253,20 @@ AKb	7A7A
 1636266600123
 -- values converts a float next to a Dynamic that holds a represented FixedString
 ('6162',0.1)
+-- A Dynamic needle and a Dynamic haystack, or a Dynamic String needle and a represented haystack
+1	1
+1	1	1
+-- An Array(Dynamic) searched for a composite represented value
+1	1
+-- indexOfAssumeSorted reads the array in the order of the text, not of the bytes
+1	1
+-- The default of an arrayReduce that is a raw FixedString is read through the type of the arguments
+['AKb','4k8']
+['zz','ab']
+-- A carrier is converted with the policy of the caller for every leaf
+0
+-- The text bloom indexes do not prune the granules of a represented FixedString
+6162
+6162
+1
+1

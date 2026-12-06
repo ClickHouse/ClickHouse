@@ -325,3 +325,31 @@ SELECT toUnixTimestamp64Milli(tupleElement({p:Tuple(FixedString(2, 'Hex'), DateT
 
 SELECT '-- values converts a float next to a Dynamic that holds a represented FixedString';
 SELECT * FROM values('v Tuple(String, Float32)', tuple(CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic), toFloat64(0.1)));
+
+SELECT '-- A Dynamic needle and a Dynamic haystack, or a Dynamic String needle and a represented haystack';
+SELECT CAST('ABCD' AS Dynamic) = CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic), has([CAST('ABCD' AS Dynamic)], CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic));
+SELECT CAST('ABCD' AS Dynamic) = CAST('abcd' AS FixedString(2, 'Hex')), has([CAST('abcd' AS FixedString(2, 'Hex'))], CAST('ABCD' AS Dynamic)), indexOf([CAST('abcd' AS FixedString(2, 'Hex'))], CAST('ABCD' AS Dynamic));
+
+SELECT '-- An Array(Dynamic) searched for a composite represented value';
+SELECT has([CAST(['ABCD'] AS Dynamic)], [CAST('abcd' AS FixedString(2, 'Hex'))]), CAST(['ABCD'] AS Dynamic) = [CAST('abcd' AS FixedString(2, 'Hex'))];
+
+SELECT '-- indexOfAssumeSorted reads the array in the order of the text, not of the bytes';
+SELECT indexOf(['ABCD', 'aaaa', 'bbbb'], CAST('ABCD' AS FixedString(2, 'Hex'))), indexOfAssumeSorted(['ABCD', 'aaaa', 'bbbb'], CAST('ABCD' AS FixedString(2, 'Hex')));
+
+SELECT '-- The default of an arrayReduce that is a raw FixedString is read through the type of the arguments';
+SELECT arrayReduce($$groupArrayInsertAt(toFixedString('zz', 2), 2)$$, [CAST('4k8' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+SELECT arrayReduce($$groupArrayInsertAt(CAST('7a7a' AS FixedString(2, 'Hex')), 2)$$, [toFixedString('ab', 2)], [toUInt64(1)]);
+
+SELECT '-- A carrier is converted with the policy of the caller for every leaf';
+SELECT * FROM values('v Tuple(String, UInt8)', tuple(CAST([CAST(1 AS Dynamic)] AS Dynamic), toUInt64(256))); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT [tuple(CAST('6162' AS FixedString(2, 'Hex')), toDecimal64('33.3', 1))] IN ([tuple(CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic), toDecimal64('33.33', 2))]);
+
+SELECT '-- The text bloom indexes do not prune the granules of a represented FixedString';
+DROP TABLE IF EXISTS t_fs_repr_text_index;
+CREATE TABLE t_fs_repr_text_index (s FixedString(2, 'Hex'), t String, v UInt8, INDEX ix s TYPE ngrambf_v1(2, 1024, 3, 0) GRANULARITY 1, INDEX iy t TYPE ngrambf_v1(2, 1024, 3, 0) GRANULARITY 1) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1;
+INSERT INTO t_fs_repr_text_index VALUES ('6162', 'ABCD', 1), ('6364', '0102', 2);
+SELECT s FROM t_fs_repr_text_index WHERE s = '6162';
+SELECT s FROM t_fs_repr_text_index WHERE s IN ('6162');
+SELECT v FROM t_fs_repr_text_index WHERE t = CAST('abcd' AS FixedString(2, 'Hex'));
+SELECT v FROM t_fs_repr_text_index WHERE t IN (CAST('abcd' AS FixedString(2, 'Hex')));
+DROP TABLE t_fs_repr_text_index;

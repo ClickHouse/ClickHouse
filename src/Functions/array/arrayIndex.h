@@ -609,6 +609,12 @@ public:
 };
 }
 
+/// The name of the linear search that `indexOfAssumeSorted` falls back to when the order of the array is not the order of the values it is compared in.
+struct NameIndexOfInDecodedOrder
+{
+    static constexpr auto name = "indexOf";
+};
+
 template <typename ConcreteAction, typename Name>
 class FunctionArrayIndex final : public IFunction
 {
@@ -755,17 +761,23 @@ private:
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         const auto & needle = arguments[1];
-        if (!isDynamic(needle.type) || !checkAndGetDataType<DataTypeArray>(arguments[0].type.get()) || input_rows_count == 0)
+        const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
+        if (!isDynamic(needle.type) || !array_type || input_rows_count == 0)
             return nullptr;
 
+        /// The elements that are a represented `FixedString` are compared with the `String` of the needle by their bytes as well.
+        const bool elements_represented = hasFixedStringWithTextRepresentation(*array_type->getNestedType());
         DataTypes active_types(input_rows_count);
-        bool has_represented = false;
+        std::vector<UInt8> unwrap(input_rows_count);
+        bool has_unwrapped = false;
         for (size_t row = 0; row < input_rows_count; ++row)
         {
             active_types[row] = getActiveValueType(*needle.column, row, needle.type);
-            has_represented |= hasFixedStringWithTextRepresentation(*active_types[row]);
+            unwrap[row] = hasFixedStringWithTextRepresentation(*active_types[row])
+                || (elements_represented && isStringOrFixedString(removeLowCardinalityAndNullable(active_types[row])));
+            has_unwrapped |= unwrap[row];
         }
-        if (!has_represented)
+        if (!has_unwrapped)
             return nullptr;
 
         auto result = ResultColumnType::create();
@@ -775,14 +787,16 @@ private:
             ColumnsWithTypeAndName row_arguments = arguments;
             row_arguments[0].column = arguments[0].column->cut(row, 1);
             row_arguments[1].column = needle.column->cut(row, 1);
-            if (hasFixedStringWithTextRepresentation(*active_types[row]))
+            if (unwrap[row])
             {
                 row_arguments[1].column = castColumn(row_arguments[1], active_types[row]);
                 row_arguments[1].type = active_types[row];
             }
 
             /// The rows that hold no such value are searched as they were: the carrier must not be looked at again.
-            const ColumnPtr row_result = executeWithoutCarriers(row_arguments, result_type);
+            ColumnPtr row_result = executeDynamicElementsAsNeedleType(row_arguments, result_type);
+            if (!row_result)
+                row_result = executeWithoutCarriers(row_arguments, result_type);
             result->getData().push_back(static_cast<ResultType>(row_result->getUInt(0)));
         }
         return result;
@@ -799,10 +813,13 @@ private:
         if (!hasFixedStringWithTextRepresentation(*needle_type))
             return nullptr;
 
-        const DataTypePtr elements_type = makeNullable(needle_type);
+        /// A composite type (`Array`, `Map`) cannot be a NULL: its elements must all be valid, as for `equals`.
+        const bool nullable_elements = needle_type->canBeInsideNullable();
+        const DataTypePtr elements_type = nullable_elements ? makeNullable(needle_type) : needle_type;
         const auto convert = [&](const ColumnArray & array)
         {
-            ColumnPtr elements = castColumnAccurateOrNull(ColumnWithTypeAndName{array.getDataPtr(), array_type->getNestedType(), ""}, elements_type);
+            const ColumnWithTypeAndName source{array.getDataPtr(), array_type->getNestedType(), ""};
+            ColumnPtr elements = nullable_elements ? castColumnAccurateOrNull(source, elements_type) : castColumnAccurate(source, elements_type);
             return ColumnArray::create(elements, array.getOffsetsPtr());
         };
 
@@ -920,6 +937,16 @@ private:
         new_arguments[0].type = common_array_type;
         new_arguments[1].column = castColumnToCommonType(arguments[1], common_type);
         new_arguments[1].type = common_type;
+
+        if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
+        {
+            /// The array is sorted by the text of its elements, and the cast decodes them to bytes, which are not in the same order.
+            if (hasFixedStringWithTextRepresentation(*common_type))
+            {
+                FunctionArrayIndex<IndexOfAction, NameIndexOfInDecodedOrder> linear_search(skip_null_typed_paths);
+                return linear_search.executeImpl(new_arguments, result_type, new_arguments[0].column->size());
+            }
+        }
 
         return executeArrayImpl(new_arguments, result_type);
     }
