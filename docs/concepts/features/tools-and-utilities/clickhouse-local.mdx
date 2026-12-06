@@ -263,7 +263,13 @@ Also, there are arguments for each ClickHouse configuration variable which are m
 ### Configuration files {#configuration-files}
 
 When you pass `--config-file`, `clickhouse-local` uses that path and exits with an error if the file is missing.
-When you omit the option, it searches the locations listed under [Usage](#usage).
+
+When you omit `--config-file`, `clickhouse-local` uses the first configuration file it finds in this order:
+
+1. `./config.xml`, `./config.yaml`, or `./config.yml`
+2. `./clickhouse-local.xml`, `./clickhouse-local.yaml`, or `./clickhouse-local.yml`
+3. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml`, or `~/.clickhouse-local/config.yml`
+4. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml`, or `/etc/clickhouse-local/config.yml`
 
 Just like for `clickhouse-server`, the `.xml`, `.yaml`, `.yml` and `.conf` files from the merge
 directories next to the main configuration file are merged into it: `config.d` and `conf.d` for
