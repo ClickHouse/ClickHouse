@@ -57,6 +57,7 @@
 #include <Parsers/parseQuery.h>
 #include <Parsers/ASTFromJSON.h>
 #include <Parsers/ParserQuery.h>
+#include <Parsers/maskSecretSettingValuesInText.h>
 #include <Parsers/queryNormalization.h>
 #include <Common/quoteString.h>
 #include <Parsers/toOneLineQuery.h>
@@ -3117,7 +3118,9 @@ static BlockIO executeQueryImpl(
         if (query.empty())
             query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
 
-        query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+        /// The query may have failed to parse, so there can be no AST to hide the secret parts of. Hide at least
+        /// the values of secret settings, which can be found in the text.
+        query_for_logging = wipeSensitiveDataAndCutToLength(maskSecretSettingValues(query), log_queries_cut_to_length, true);
         logQuery(query_for_logging, context, internal, stage);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
