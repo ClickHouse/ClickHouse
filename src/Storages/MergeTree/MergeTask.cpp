@@ -1667,7 +1667,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
     /// new types, but a merged projection part keeps what it computed with the old ones, and the mutation then finds the new type
     /// in the merged part and does not rebuild the projection. The snapshot of the merge has the alter mutations only for patch
     /// parts, so they are taken separately, as for a read, see `getMutationsSnapshotForProjections`.
-    std::vector<MutationCommands> pending_alter_commands;
+    VectorWithMemoryTracking<MutationCommands> pending_alter_commands;
     if (!projections.empty())
     {
         auto alter_mutations_snapshot = global_ctx->data->getMutationsSnapshot({
@@ -1741,9 +1741,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
                 ++parts_with_unloaded_projection;
         }
 
-        if (projection_input_changes_type)
+        if (projection_input_changes_type && projection_parts.size() == global_ctx->future_part->parts.size())
         {
-            /// Not a deduplication matter: a merged projection part would keep the values of the old type after the mutation.
+            /// Not a deduplication matter: a merged projection part would keep the values of the old type after the mutation. A
+            /// projection that some parts do not have is handled below: it is rebuilt or not written, as without the mutation.
             LOG_DEBUG(
                 ctx->log,
                 "Projection {} will be rebuilt because a pending mutation changes the type of a column that it computes from",
