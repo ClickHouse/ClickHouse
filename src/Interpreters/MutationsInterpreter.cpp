@@ -32,6 +32,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
@@ -1371,6 +1372,7 @@ void MutationsInterpreter::prepare(bool dry_run)
 
                 stages.back().column_to_updated.emplace(column_name, updated_column);
             }
+            stages.back().has_command_assignments = true;
 
             emit_materialized_recompute_stages(affected_materialized, command.mutation_version);
 
@@ -2083,6 +2085,10 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         }
     }
 
+    /// A part is read without the plan optimization that gives `SELECT` the text index semantics of text-search functions;
+    /// a validation applies them too, so that a predicate they reject fails at `ALTER` time.
+    const MergeTreeData * text_index_table = source.isMutatingDataPart() || !settings.can_execute ? source.getMergeTreeData() : nullptr;
+
     /// Now, calculate the chain of actions for each stage except the first.
     /// Do it backwards to propagate information about columns required as input for a stage to the previous stage.
     for (int64_t i = prepared_stages.size() - 1; i >= 0; --i)
@@ -2251,6 +2257,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             dag_outputs.push_back(expression_nodes[0]);
 
             stage.filter_column_names.push_back(expression_nodes[0]->result_name);
+            if (text_index_table)
+                QueryPlanOptimizations::applyTextIndexTransforms(filter_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
             actions_chain.addStep(
                 std::make_unique<ActionsChainStep>(std::move(filter_actions)));
         }
@@ -2325,6 +2333,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                     update_dag_outputs.push_back(it->second);
             }
 
+            if (text_index_table && stage.has_command_assignments)
+                QueryPlanOptimizations::applyTextIndexTransforms(update_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
             actions_chain.addStep(
                 std::make_unique<ActionsChainStep>(std::move(update_actions)));
         }
