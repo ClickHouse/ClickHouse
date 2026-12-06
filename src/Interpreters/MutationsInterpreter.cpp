@@ -73,6 +73,7 @@
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -891,7 +892,7 @@ static bool isComputedFromColumn(
     const String & column_name,
     const ColumnsDescription & columns,
     const std::function<bool(const String &)> & is_computed_for_part,
-    NameSet & visited)
+    UnorderedSetWithMemoryTracking<String> & visited)
 {
     const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
     if (!column)
@@ -941,7 +942,7 @@ bool MutationsInterpreter::projectionComputesFromColumn(
     if (projection.where_clause_ast && usesColumn(projection.where_clause_ast, column_name))
         return true;
 
-    NameSet visited;
+    UnorderedSetWithMemoryTracking<String> visited;
     for (const auto & required_column : projection.required_columns)
         if (!is_column_or_subcolumn(required_column) && isComputedFromColumn(required_column, column_name, columns, is_computed_for_part, visited))
             return true;
@@ -1800,12 +1801,19 @@ void MutationsInterpreter::prepare(bool dry_run)
 
                     for (const auto & projection : metadata_snapshot->getProjections())
                     {
-                        if (projectionComputesFromColumn(projection, command.column_name, columns_desc, is_computed_for_part))
-                        {
-                            for (const auto & col : projection.required_columns)
-                                dependencies.emplace(col, ColumnDependency::PROJECTION);
-                            materialized_projections.insert(projection.name);
-                        }
+                        if (!projectionComputesFromColumn(projection, command.column_name, columns_desc, is_computed_for_part))
+                            continue;
+
+                        /// A projection that the part does not have is not built, such as one added without `MATERIALIZE PROJECTION`,
+                        /// except one with the column in its primary key, which the type change has always built.
+                        const auto & pk_columns = projection.metadata->getPrimaryKeyColumns();
+                        if (part && !source.hasProjection(projection.name) && !source.hasUnloadedProjection(projection.name)
+                            && std::ranges::find(pk_columns, command.column_name) == pk_columns.end())
+                            continue;
+
+                        for (const auto & col : projection.required_columns)
+                            dependencies.emplace(col, ColumnDependency::PROJECTION);
+                        materialized_projections.insert(projection.name);
                     }
 
                     for (const auto & index : metadata_snapshot->getSecondaryIndices())

@@ -1580,7 +1580,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
         }
 
         auto empty_mutations_snapshot = reading->getMutationsSnapshot()->cloneEmpty();
-        const auto mutations_snapshot = getMutationsSnapshotForProjections(*reading);
+        const auto mutations_snapshot = reading->getMutationsSnapshotForProjections();
 
         /// If there are remaining parts to read, attempt to select the best candidate.
         if (!parent_reading_select_result->parts_with_ranges.empty() || relax_projection_checks)

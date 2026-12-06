@@ -453,20 +453,6 @@ static bool partHasPendingTypeChangeOfProjectionInput(
         mutations_snapshot->getOnFlyMutationCommandsForPart(part), part->getColumns(), projection, parent_metadata->getColumns());
 }
 
-MergeTreeData::MutationsSnapshotPtr getMutationsSnapshotForProjections(const ReadFromMergeTree & reading)
-{
-    /// The snapshot of the read has the pending alter mutations if the read applies them or patch parts, see
-    /// `MergeTreeData::getStorageSnapshot`.
-    const auto & settings = reading.getContext()->getSettingsRef();
-    if (settings[Setting::apply_mutations_on_fly] || settings[Setting::apply_patch_parts])
-        return reading.getMutationsSnapshot();
-
-    return reading.getMergeTreeData().getMutationsSnapshot({
-        .metadata_version = reading.getStorageMetadata()->getMetadataVersion(),
-        .need_alter_mutations = true,
-    });
-}
-
 /// Projection candidate analysis is an optional optimization: when the filter does not constrain
 /// a projection's primary key, the candidate is rejected, not the query. The `force_primary_key`
 /// and `force_index_by_date` guardrails apply to the main table read, which is analyzed with the
@@ -626,7 +612,7 @@ void filterPartsAndCollectProjectionCandidates(
     /// Defensive: such a part cannot currently reach here (a projection sort/INDEX column may not be an
     /// ALIAS, the only known drift source).
     const auto parent_metadata = reading.getStorageMetadata();
-    const auto mutations_snapshot = getMutationsSnapshotForProjections(reading);
+    const auto mutations_snapshot = reading.getMutationsSnapshotForProjections();
     Names filter_required_columns;
     if (projection_query_info.filter_actions_dag)
     {

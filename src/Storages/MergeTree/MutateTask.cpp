@@ -62,6 +62,7 @@
 #include <Common/Jemalloc.h>
 #include <Common/ThreadStatus.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/thread_local_rng.h>
 #include <base/sleep.h>
 #include <Common/JemallocMergeTreeArena.h>
@@ -946,7 +947,7 @@ static void splitAndModifyMutationCommands(
     /// builds it, whether the mutation rewrites the part in full or some of its columns.
     MutationCommands projection_rebuilds;
     {
-        NameSet rebuilt_projections;
+        UnorderedSetWithMemoryTracking<String> rebuilt_projections;
         for (const auto & command : mutation_commands)
         {
             if (command.type != MutationCommand::Type::READ_COLUMN || !command.data_type || command.read_for_patch)
@@ -1255,7 +1256,7 @@ static void splitAndModifyMutationCommands(
 
         /// If it's compact part, then we don't need to actually remove files
         /// from disk we just don't read dropped columns
-        NameSet columns_converted_by_rewrite;
+        UnorderedSetWithMemoryTracking<String> columns_converted_by_rewrite;
         for (const auto & column : part_columns)
         {
             if (!mutated_columns.contains(column.name))
@@ -1345,7 +1346,7 @@ static void splitAndModifyMutationCommands(
         /// would rebuild it, see `MutationsInterpreter::projectionComputesFromColumn`. The command keeps the type of the part: it is
         /// not a change of the type of the column, which also rebuilds or rejects its indices, as the part may keep a type
         /// that differs from the table for good, e.g. after a skipped conversion to `Nullable`.
-        NameSet projections_to_rebuild;
+        UnorderedSetWithMemoryTracking<String> projections_to_rebuild;
         for (const auto & projection : metadata_snapshot->getProjections())
         {
             if (projections_being_dropped.contains(projection.name))
@@ -5194,7 +5195,7 @@ static void addRebuildOfProjectionsComputedFromColumn(
     const StorageMetadataPtr & metadata_snapshot,
     const AlterConversionsPtr & alter_conversions,
     const String & column_name,
-    NameSet & rebuilt_projections,
+    UnorderedSetWithMemoryTracking<String> & rebuilt_projections,
     MutationCommands & commands)
 {
     const auto & part_columns = part->getColumns();
@@ -5540,7 +5541,7 @@ bool MutateTask::prepare()
     /// disable parallel replicas for mutations
     context_for_reading->setSetting("enable_parallel_replicas", false);
 
-    NameSet rebuilt_projections;
+    UnorderedSetWithMemoryTracking<String> rebuilt_projections;
     for (const auto & command : *ctx->commands)
     {
         if (canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))

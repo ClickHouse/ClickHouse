@@ -516,6 +516,11 @@ public:
     /// Known from construction on, since a later analysis may select no parts at all.
     bool readsProjectionParts() const { return reads_projection_parts; }
     MergeTreeData::MutationsSnapshotPtr getMutationsSnapshot() const { return mutations_snapshot; }
+    /// The mutations snapshot with the pending alter mutations, such as `MODIFY COLUMN`, for the projection optimizers: a part with a
+    /// pending change of the type of a column that its projection computes from is read from the parent part. It is the snapshot
+    /// of the read if the read has the alter mutations, otherwise it is taken once per read, so that every optimizer decides with
+    /// the same mutations.
+    [[nodiscard]] MergeTreeData::MutationsSnapshotPtr getMutationsSnapshotForProjections() const;
 
     const MergeTreeData & getMergeTreeData() const { return data; }
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
@@ -860,6 +865,8 @@ private:
 
     RangesInDataPartsPtr prepared_parts;
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
+    /// See `getMutationsSnapshotForProjections`.
+    mutable MergeTreeData::MutationsSnapshotPtr mutations_snapshot_for_projections;
     bool reads_projection_parts = false;
 
     Names all_column_names;

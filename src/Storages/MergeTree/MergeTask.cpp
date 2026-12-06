@@ -1666,7 +1666,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
     /// The pending `MODIFY COLUMN` of each source part that changes the type of a column. The merge writes the columns with the
     /// new types, but a merged projection part keeps what it computed with the old ones, and the mutation then finds the new type
     /// in the merged part and does not rebuild the projection. The snapshot of the merge has the alter mutations only for patch
-    /// parts, so they are taken separately, as for a read, see `getMutationsSnapshotForProjections`.
+    /// parts, so they are taken separately, as for a read, see `ReadFromMergeTree::getMutationsSnapshotForProjections`.
     VectorWithMemoryTracking<MutationCommands> pending_alter_commands;
     if (!projections.empty())
     {

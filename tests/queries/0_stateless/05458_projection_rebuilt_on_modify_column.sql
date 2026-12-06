@@ -14,6 +14,7 @@ DROP TABLE IF EXISTS t_subcolumn;
 DROP TABLE IF EXISTS t_default_subcolumn;
 DROP TABLE IF EXISTS t_absent_plain;
 DROP TABLE IF EXISTS t_absent_plain_default;
+DROP TABLE IF EXISTS t_not_materialized;
 
 CREATE TABLE t_aggregate (id UInt64, dt DateTime('UTC'), PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h))
 ENGINE = MergeTree ORDER BY id;
@@ -167,6 +168,13 @@ ALTER TABLE t_plain MODIFY COLUMN dt DateTime64(0, 'Asia/Tokyo') SETTINGS mutati
 SELECT groupArray(toHour(dt)) FROM (SELECT dt FROM t_plain WHERE dt >= toDateTime64('2026-01-01 10:00:00', 0, 'Asia/Tokyo') ORDER BY dt)
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
+-- A projection that the part does not have is not built by the type change.
+CREATE TABLE t_not_materialized (id UInt64, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_not_materialized SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR FROM numbers(5);
+ALTER TABLE t_not_materialized ADD PROJECTION p (SELECT toHour(dt) AS h, count() GROUP BY h);
+ALTER TABLE t_not_materialized MODIFY COLUMN dt DateTime64(0, 'Asia/Tokyo') SETTINGS mutations_sync = 2;
+SELECT count() FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_not_materialized' AND active;
+
 DROP TABLE t_aggregate;
 DROP TABLE t_expression;
 DROP TABLE t_plain;
@@ -181,3 +189,4 @@ DROP TABLE t_absent_plain;
 DROP TABLE t_absent_plain_default;
 DROP TABLE t_nullable;
 DROP TABLE t_variant;
+DROP TABLE t_not_materialized;

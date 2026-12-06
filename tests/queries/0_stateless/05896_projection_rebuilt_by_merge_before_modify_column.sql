@@ -1,5 +1,6 @@
 -- Tags: no-parallel, no-fasttest
 -- no-parallel: the failpoint holds the mutations of every table
+-- no-fasttest: the test uses a failpoint
 -- `max_bytes_to_merge_at_max_space_in_pool = 1`: only `OPTIMIZE` merges the parts
 
 -- A merge that runs before the mutation of a `MODIFY COLUMN` that changes the type of a column writes the column with the new

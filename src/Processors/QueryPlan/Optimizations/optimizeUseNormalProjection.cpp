@@ -589,7 +589,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     }
 
     auto empty_mutations_snapshot = reading->getMutationsSnapshot()->cloneEmpty();
-    const auto mutations_snapshot = getMutationsSnapshotForProjections(*reading);
+    const auto mutations_snapshot = reading->getMutationsSnapshotForProjections();
 
     auto ratio = static_cast<double>(context->getSettingsRef()[Setting::optimize_projection_skip_index_ratio]);
     if (ratio < 0 || ratio > 1)
