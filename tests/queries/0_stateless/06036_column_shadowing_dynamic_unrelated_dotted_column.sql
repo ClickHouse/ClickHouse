@@ -32,3 +32,22 @@ INSERT INTO t_dynamic_dotted VALUES (1, 22, 3);
 ALTER TABLE t_dynamic_dotted DROP COLUMN `a.other`;
 SELECT id, a FROM t_dynamic_dotted;
 DROP TABLE t_dynamic_dotted;
+
+-- A column whose name is a prefix of a deeper subcolumn of a variant of `a` (`Map(IPv4, UInt64).key_127.0.0.1`)
+-- shadows it, so its type may not change in a way that moves that name from one column to the other, and it may
+-- not be dropped alone.
+CREATE TABLE t_dynamic_dotted (id UInt64, a Dynamic, `a.Map(IPv4, UInt64).key_127` String)
+ENGINE = MergeTree ORDER BY assumeNotNull(`a.Map(IPv4, UInt64).key_127.0.0.1`)
+SETTINGS share_nested_offsets = 0, index_granularity = 1;
+INSERT INTO t_dynamic_dotted VALUES (1, map(toIPv4('127.0.0.1'), toUInt64(11)), '(55)'), (2, map(toIPv4('127.0.0.1'), toUInt64(22)), '(44)');
+ALTER TABLE t_dynamic_dotted MODIFY COLUMN `a.Map(IPv4, UInt64).key_127` Tuple(`0.0.1` UInt64) SETTINGS mutations_sync = 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_dynamic_dotted DROP COLUMN `a.Map(IPv4, UInt64).key_127`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT id, assumeNotNull(`a.Map(IPv4, UInt64).key_127.0.0.1`) AS k FROM t_dynamic_dotted ORDER BY k;
+SELECT count() FROM t_dynamic_dotted WHERE assumeNotNull(`a.Map(IPv4, UInt64).key_127.0.0.1`) = 22;
+DROP TABLE t_dynamic_dotted;
+
+CREATE TABLE t_dynamic_dotted (id UInt64, a Dynamic) ENGINE = MergeTree ORDER BY id SETTINGS share_nested_offsets = 0;
+ALTER TABLE t_dynamic_dotted ADD COLUMN `a.Map(IPv4, UInt64).key_127` String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_dynamic_dotted ADD COLUMN `a.Map(IPv4, UInt64).other` String;
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_dynamic_dotted' ORDER BY position;
+DROP TABLE t_dynamic_dotted;
