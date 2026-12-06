@@ -17,6 +17,9 @@ skip index, before and after the optimize_on_insert merge
 partition key
 1
 3
+partition of parts attached from a table with another partition key
+1	4
+2
 TTL
 [1]
 optimize_on_insert merge of GraphiteMergeTree

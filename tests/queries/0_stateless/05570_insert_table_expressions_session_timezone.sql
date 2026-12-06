@@ -10,6 +10,8 @@ DROP TABLE IF EXISTS t_agg_proj;
 DROP TABLE IF EXISTS t_index;
 DROP TABLE IF EXISTS t_index_rmt;
 DROP TABLE IF EXISTS t_part;
+DROP TABLE IF EXISTS t_attach_src;
+DROP TABLE IF EXISTS t_attach;
 DROP TABLE IF EXISTS t_ttl;
 DROP TABLE IF EXISTS t_graphite_ref;
 DROP TABLE IF EXISTS t_graphite_tokyo;
@@ -72,6 +74,22 @@ INSERT INTO t_part SELECT toDate('2024-01-02') SETTINGS session_timezone = 'Amer
 INSERT INTO t_part SELECT toDate('2024-01-02');
 SELECT uniqExact(partition_id) FROM system.parts WHERE database = currentDatabase() AND table = 't_part' AND active;
 SELECT count() FROM t_part WHERE d = '2024-01-02';
+
+SELECT 'partition of parts attached from a table with another partition key';
+CREATE TABLE t_attach_src (d Date, k UInt8) ENGINE = MergeTree PARTITION BY (k, toYYYYMM(d)) ORDER BY d;
+CREATE TABLE t_attach (d Date, k UInt8) ENGINE = MergeTree PARTITION BY intDiv(toRelativeHourNum(d), 48) ORDER BY d;
+-- Two days in one partition in the server time zone, and in two partitions in Asia/Tokyo or in America/Los_Angeles.
+INSERT INTO t_attach_src SELECT d + number, 1
+    FROM (SELECT toDate('2024-01-10') + (intDiv(toRelativeHourNum(toDate('2024-01-10')), 48) != intDiv(toRelativeHourNum(toDate('2024-01-11')), 48)) AS d), numbers(2);
+-- Two days in two partitions in the server time zone, and in one partition in Asia/Tokyo or in America/Los_Angeles.
+INSERT INTO t_attach_src SELECT d + number, 2
+    FROM (SELECT toDate('2024-01-20') + (intDiv(toRelativeHourNum(toDate('2024-01-20')), 48) = intDiv(toRelativeHourNum(toDate('2024-01-21')), 48)) AS d), numbers(2);
+ALTER TABLE t_attach ATTACH PARTITION (1, 202401) FROM t_attach_src SETTINGS session_timezone = 'Asia/Tokyo';
+ALTER TABLE t_attach ATTACH PARTITION (1, 202401) FROM t_attach_src SETTINGS session_timezone = 'America/Los_Angeles';
+ALTER TABLE t_attach ATTACH PARTITION (2, 202401) FROM t_attach_src SETTINGS session_timezone = 'Asia/Tokyo'; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_attach ATTACH PARTITION (2, 202401) FROM t_attach_src SETTINGS session_timezone = 'America/Los_Angeles'; -- { serverError BAD_ARGUMENTS }
+SELECT uniqExact(_partition_id), count() FROM t_attach;
+SELECT count() FROM t_attach WHERE d = (SELECT max(d) FROM t_attach_src WHERE k = 1);
 
 SELECT 'TTL';
 CREATE TABLE t_ttl (d Date) ENGINE = MergeTree ORDER BY tuple() TTL toDateTime(d) + INTERVAL 10 YEAR;
@@ -146,6 +164,8 @@ DROP TABLE t_agg_proj;
 DROP TABLE t_index;
 DROP TABLE t_index_rmt;
 DROP TABLE t_part;
+DROP TABLE t_attach_src;
+DROP TABLE t_attach;
 DROP TABLE t_ttl;
 DROP TABLE t_graphite_ref;
 DROP TABLE t_graphite_tokyo;

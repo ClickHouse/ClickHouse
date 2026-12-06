@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnConst.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/quoteString.h>
 #include <Core/Range.h>
 #include <Core/SettingsEnums.h>
@@ -91,6 +92,9 @@ std::optional<MergeTreePartition> tryGetPartitionOfAdoptedParts(
 
     if (src_parts.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find a partition for an empty set of data parts");
+
+    /// The partition and its proof use the time zone of merges, as `MergeTreePartition::create` does.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
 
     /// The partition key the values of a partition are calculated with, see `MergeTreePartition::create`.
     const auto partition_key = MergeTreePartition::adjustPartitionKey(dst_metadata, context);
