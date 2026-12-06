@@ -381,7 +381,7 @@ StoragePulsar::StoragePulsar(
             /// A failure to subscribe must fail CREATE TABLE, but must not prevent the server
             /// from loading an already existing table when the broker is temporarily unreachable.
             /// The missing consumers are then recreated by `init_task` once the broker is back.
-            if (mode <= LoadingStrictnessLevel::CREATE)
+            if (mode == LoadingStrictnessLevel::CREATE)
                 throw;
             tryLogCurrentException(log, "Failed to subscribe to Pulsar topics on startup; will keep retrying in the background");
         }
@@ -669,7 +669,7 @@ size_t StoragePulsar::getPollMaxBatchSize() const
         : getContext()->getSettingsRef()[Setting::max_block_size].value;
 
     /// A single `batchReceive` must not prefetch more than one block: a larger prefetch would leave
-    /// an unread tail attached to the consumer, which an aborted SELECT then has to negative-ack.
+    /// an unread tail attached to the consumer, which an aborted SELECT then has to give up.
     /// The generic `max_block_size` / `max_insert_block_size` defaults are not validated at CREATE,
     /// so the result is clamped to the same bound as `pulsar_poll_max_batch_size`.
     return std::min({batch_size, getMaxBlockSize(), static_cast<size_t>(std::numeric_limits<int>::max())});
@@ -973,8 +973,8 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
     }
     catch (...)
     {
-        /// The blocks were not written: request redelivery of the polled messages
-        /// instead of acknowledging them, to keep at-least-once delivery.
+        /// The blocks were not written: give up the polled messages instead of acknowledging
+        /// them, so that they are delivered again, to keep at-least-once delivery.
         for (auto & source : sources)
             source->rollback();
         throw;
@@ -984,7 +984,7 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
 
     /// The pipeline finished successfully, so the blocks that the sources returned are written to the views
     /// and their messages can be acknowledged. This holds after `SYSTEM STOP/CANCEL` as well: a source that
-    /// noticed the cancellation returned no block and has already requested redelivery of its messages, so
+    /// noticed the cancellation returned no block and has already given up its messages, so
     /// it has nothing to acknowledge, while a block that was already on its way to the views is committed,
     /// as for the other streaming engines, rather than written and then delivered once more.
     bool some_stream_is_stalled = false;
@@ -1002,8 +1002,7 @@ void registerStoragePulsar(StorageFactory & factory)
 {
     auto creator_fn = [](const StorageFactory::Arguments & args)
     {
-        const bool is_fresh_definition = args.mode <= LoadingStrictnessLevel::CREATE
-            || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
+        const bool is_fresh_definition = isFreshDefinition(args.mode);
 
         /// Existing tables must load on server startup and short ATTACH must keep working
         /// regardless of the current value of the setting. A full ATTACH supplies a new

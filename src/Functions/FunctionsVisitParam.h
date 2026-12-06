@@ -91,8 +91,8 @@ struct ExtractParamImpl
 
     /// It is assumed that `res` is the correct size and initialized with zeros.
     static void vectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         std::string needle,
         const ColumnPtr & start_pos,
         PaddedPODArray<ResultType> & res,
@@ -172,7 +172,7 @@ struct ExtractParamToStringImpl
 {
     static constexpr bool supports_json_haystack = true;
 
-    static void vector(const ColumnString::Chars & haystack_data, const ColumnString::Offsets & haystack_offsets,
+    static void vector(ColumnString::CharsView haystack_data, ColumnString::OffsetsView haystack_offsets,
                        std::string needle,
                        ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,
                        size_t input_rows_count)
