@@ -1440,7 +1440,11 @@ void Aggregator::executeImpl(
 
     auto execute = [&]<bool prefetch_v, bool top_k_v>(bool no_more_keys_arg, bool use_compiled_functions)
     {
-        executeImplBatch<prefetch_v, top_k_v>(
+        /// No prefetch along with the top-K filter. The filter skips rows without a lookup in the hash table,
+        /// and the look-ahead would calculate the hashes and prefetch the cells for these rows as well.
+        /// The hash table is small with the filter, unless the limit is large or only a prefix of the keys
+        /// is ranked, and in these cases the prefetch does not make the aggregation faster either.
+        executeImplBatch<prefetch_v && !top_k_v, top_k_v>(
             method, state, key_columns, aggregates_pool, row_begin, row_end,
             aggregate_instructions, no_more_keys_arg, all_keys_are_const,
             use_compiled_functions, overflow_row, distinct_key_counter);
@@ -3157,10 +3161,17 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
         ReadableSize(static_cast<double>(compressed_size) / elapsed_seconds));
 }
 
+bool Aggregator::canSpill(const AggregatedDataVariants & variants) const
+{
+    return variants.isTwoLevel() || (variants.isConvertibleToTwoLevel() && !params.spill_keeps_single_level);
+}
+
 size_t Aggregator::spill(AggregatedDataVariants & data_variants, bool no_more_keys) const
 {
     /// An emptied two-level table retains its buffers, but spilling it again cannot reclaim them.
     if (!data_variants.hasData())
+        return 0;
+    if (!canSpill(data_variants))
         return 0;
     if (!spillAllowedUnderKeptKeysCutoff(no_more_keys, data_variants))
         return 0;

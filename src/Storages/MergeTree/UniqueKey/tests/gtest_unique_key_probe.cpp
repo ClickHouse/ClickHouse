@@ -450,6 +450,48 @@ TEST_F(UniqueKeyProbeTest, FindRowIndexBatchExceedsMultiGetBatchLimit)
         EXPECT_EQ(out[i], expected[i]) << "mismatch at batch row " << i;
 }
 
+TEST_F(UniqueKeyProbeTest, FindRowIndexBatchEmptyBatchIsNoOp)
+{
+    auto t = makeTarget({{10, 0}});
+    ASSERT_NE(t, nullptr);
+
+    std::vector<std::optional<UInt64>> out{7};
+    t->findRowIndexBatch({}, out);
+    EXPECT_TRUE(out.empty());
+}
+
+/// Keys the bloom filter rejects never reach `multiGet`, so they must still
+/// read as misses, whatever `out` held before.
+TEST_F(UniqueKeyProbeTest, FindRowIndexBatchAllAbsentKeysMiss)
+{
+    constexpr UInt64 N = 100;
+    std::vector<std::pair<UInt64, UInt32>> kv;
+    kv.reserve(N);
+    for (UInt64 i = 0; i < N; ++i)
+        kv.emplace_back(i * 10, static_cast<UInt32>(i));
+    auto reader = makeReader("all_absent_part", std::move(kv));
+
+    std::vector<String> storage;
+    storage.reserve(N);
+    for (UInt64 i = 0; i < N; ++i)
+        storage.push_back(encodeKey(i * 10 + 5));
+
+    std::vector<rocksdb::Slice> keys(storage.begin(), storage.end());
+    const auto may_match = std::make_unique<bool[]>(N);
+    reader->mayMatch(keys, may_match.get());
+    EXPECT_LE(std::count(may_match.get(), may_match.get() + N, true), static_cast<std::ptrdiff_t>(N / 10))
+        << "the bloom filter must reject most absent keys";
+
+    SSTProbeTargetPart target(/*part=*/nullptr, std::make_shared<DeleteBitmap>(), std::move(reader));
+    std::vector<std::string_view> views(storage.begin(), storage.end());
+    std::vector<std::optional<UInt64>> out(N, 0);
+    target.findRowIndexBatch(views, out);
+
+    ASSERT_EQ(out.size(), N);
+    for (size_t i = 0; i < N; ++i)
+        EXPECT_FALSE(out[i].has_value()) << "absent key at batch row " << i;
+}
+
 /// `BlockBasedTable::MultiGet` asserts on an empty range - an empty batch
 /// must short-circuit as a no-op instead.
 TEST_F(UniqueKeyProbeTest, MultiGetEmptyBatchIsNoOp)
