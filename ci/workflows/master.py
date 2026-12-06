@@ -14,18 +14,19 @@ from ci.jobs.scripts.workflow_hooks.filter_job import should_skip_job
 from ci.workflows.pull_request import REGULAR_BUILD_NAMES
 
 # On master the plain (non-sanitizer) stateless suite runs against the optimized release
-# binary, the same `arm_release` `functional_tests_jobs` that pull requests run, plus the
-# master-only `amd_release` full-suite jobs. Master does not run the LLVM coverage jobs (the
-# scheduled coverage workflow does), so the `amd_llvm_coverage` jobs of `functional_tests_jobs`
-# are dropped and the `DBReplicated`, `ParallelReplicas` and `AsyncInsert` configurations run
-# on the `arm_release` build, exactly as in pull requests (see `ci/workflows/pull_request.py`).
+# binary, the same `arm_release` `functional_tests_jobs` that pull requests run. Master does
+# not run the LLVM coverage jobs (the scheduled coverage workflow does), so the
+# `amd_llvm_coverage` jobs of `functional_tests_jobs` are dropped and the `DBReplicated`,
+# `ParallelReplicas` and `AsyncInsert` configurations run on the `arm_release` build, exactly
+# as in pull requests (see `ci/workflows/pull_request.py`). The full `amd_release` suite that
+# used to run here moved to the merge queue (`functional_tests_full_mq_jobs`), where it gates
+# the merge instead of only reporting a failure after it already reached master.
 MASTER_FUNCTIONAL_TESTS_JOBS = (
     [
         job
         for job in JobConfigs.functional_tests_jobs
         if "llvm_coverage" not in job.name
     ]
-    + JobConfigs.functional_tests_master_release_jobs
     + JobConfigs.functional_tests_arm_release_coverage_replacement_pr_jobs
     + JobConfigs.functional_tests_arm_release_plan_based_parallel_replicas_jobs
 )

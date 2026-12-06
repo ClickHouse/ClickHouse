@@ -52,6 +52,10 @@ public:
     /// key: a miss is `NotFound`, other errors throw (fail closed).
     std::vector<rocksdb::Status> multiGet(const std::vector<rocksdb::Slice> & keys, std::vector<String> & values_out) const;
 
+    /// Bloom filter check of any number of keys, with no file reads: `results[i]` false means `keys[i]` is absent;
+    /// true means it may be present or the filter cannot answer.
+    void mayMatch(const std::vector<rocksdb::Slice> & keys, bool * results) const;
+
     [[nodiscard]] std::shared_ptr<const rocksdb::TableProperties> getProperties() const;
 
     /// Bytes the reader keeps, measured at its open by `openCachedSSTReaderFromStorage`; 0 for other readers.
