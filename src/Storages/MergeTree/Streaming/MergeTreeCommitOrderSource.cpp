@@ -302,7 +302,7 @@ void MergeTreeCommitOrderSource::work()
     if (!has_work)
         return;
 
-    pending_round = read_manager.build(read_state, classification, safe_block_numbers);
+    pending_round = read_manager.buildReadRound(read_state, classification, safe_block_numbers);
     if (!pending_round->pipeline.has_value())
     {
         startRound();

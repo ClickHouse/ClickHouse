@@ -133,7 +133,7 @@ ReadManager::ReadManager(const ReadRoundContext & context_, ReadBudget & budget_
 {
 }
 
-ReadRound ReadManager::build(const ReadState & state, const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers) const
+ReadRound ReadManager::buildReadRound(const ReadState & state, const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers) const
 {
     auto end_block_numbers = applyBudget(context, state, partitions.pending_partitions, safe_block_numbers, budget);
     auto pipeline = buildReadRoundPipeline(context, state, partitions, end_block_numbers);

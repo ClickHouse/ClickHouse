@@ -8,7 +8,6 @@
 
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 
 namespace DB
@@ -26,7 +25,7 @@ class ReadManager
 public:
     ReadManager(const ReadRoundContext & context_, ReadBudget & budget_);
 
-    [[nodiscard]] ReadRound build(const ReadState & state, const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers) const;
+    [[nodiscard]] ReadRound buildReadRound(const ReadState & state, const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers) const;
 
 private:
     const ReadRoundContext & context;
