@@ -54,7 +54,7 @@ public:
         StorageDistributed & storage_,
         const DiskPtr & disk_,
         const std::string & relative_path_,
-        ConnectionPoolWithFailoverPtr pool_,
+        const std::string & directory_name_,
         ActionBlocker & monitor_blocker_,
         const BackgroundSchedulePoolPtr & bg_pool);
 
@@ -116,6 +116,9 @@ private:
 
     std::string getLoggerName() const;
 
+    /// The pool for the current definition of the cluster, rebuilt after a reload of `remote_servers`.
+    ConnectionPoolWithFailoverPtr getPool();
+
 public:
     /// Backoff delay from error_count, saturating at max_sleep_time. Static and public for unit testing.
     static std::chrono::milliseconds calculateSleepTime(
@@ -125,9 +128,14 @@ public:
 
 private:
     StorageDistributed & storage;
-    const ConnectionPoolWithFailoverPtr pool;
+    std::mutex pool_mutex;
+    ConnectionPoolWithFailoverPtr pool TSA_GUARDED_BY(pool_mutex);
+    /// `Context::getClustersVersion()` that `pool` was built for.
+    size_t pool_clusters_version TSA_GUARDED_BY(pool_mutex) = 0;
 
     DiskPtr disk;
+    /// The name of the directory, which tells the shard and replica it is sent to; not changed by a rename of the table.
+    const std::string directory_name;
     std::string relative_path;
     std::string path;
     std::string broken_relative_path;
