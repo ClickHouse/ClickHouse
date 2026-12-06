@@ -387,8 +387,10 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
 
     /// The subcolumn is named by the bytes of a `FixedString(N, 'representation')` key, while `arrayElement` matches such a key with
     /// a `String` of the map by the text, which has several spellings. So the key cannot be named, in both directions.
+    /// A `Dynamic` or a `Variant` key hides the type of its value.
     if (hasFixedStringWithTextRepresentation(*key_type)
-        || hasFixedStringWithTextRepresentation(*second_argument_constant_node->getResultType()))
+        || hasFixedStringWithTextRepresentation(*second_argument_constant_node->getResultType())
+        || hasDynamicOrVariant(*second_argument_constant_node->getResultType()))
         return;
 
     Field key_value = second_argument_constant_node->getValue();

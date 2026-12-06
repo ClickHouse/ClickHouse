@@ -678,7 +678,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
                         return false;
 
                     /// The key replaces the compared constant: see the guard at the top of this function.
-                    if (hasFixedStringWithTextRepresentation(*const_type))
+                    if (hasFixedStringWithTextRepresentation(*const_type) || hasDynamicOrVariant(*const_type))
                         return false;
 
                     const_source_type = const_type;

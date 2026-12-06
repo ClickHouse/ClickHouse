@@ -508,17 +508,29 @@ ColumnPtr convertColumnToTypeOrNull(
     /// fast paths above shrink this over time; the differential test pins equivalence.
     Field field;
     DataTypePtr source;
+    DataTypePtr active_type;
     if (holds_represented)
+        active_type = getActiveValueType(unwrapped, 0, from);
+
+    if (holds_represented && !hasDynamicOrVariant(*active_type))
     {
+        /// Every `Dynamic` and `Variant` is resolved to its active type, also in the elements of a `Tuple`: the `Field` is the ordinary one, and the
+        /// type of each leaf is the hint, so the bytes of a `FixedString` are read as bytes and every other leaf keeps its own conversion.
+        unwrapped.get(0, field);
+        source = active_type;
+        retagBoolInField(field, source);
+    }
+    else if (holds_represented)
+    {
+        /// The elements of an `Array` or a `Map` still hide the type of their values, which a `Field` does not know: a represented `FixedString` is
+        /// given as its text. The type of each leaf of the `Field` is the hint: a represented `FixedString` and a `Date` are strings in it.
         field = getFieldFromColumnForFunctionParameter(full, 0, from);
-        /// The type of each leaf of the `Field`: a represented `FixedString` is given as its text, so it is a `String`, and a raw `FixedString`
-        /// holds bytes that must not be parsed as a text.
         source = rewriteTypeTree(
-            getActiveValueType(unwrapped, 0, from),
+            active_type,
             [](const DataTypePtr & type) -> DataTypePtr
             {
                 const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(type.get());
-                if (fixed_string && fixed_string->hasCustomTextRepresentation())
+                if ((fixed_string && fixed_string->hasCustomTextRepresentation()) || isDateOrDate32(type))
                     return std::make_shared<DataTypeString>();
                 return type;
             },

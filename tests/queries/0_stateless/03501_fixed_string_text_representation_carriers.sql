@@ -378,3 +378,29 @@ WITH CAST('AKb' AS FixedString(2, 'Base58')) AS x, tuple(x, x) AS a, tuple(CAST(
 SELECT '-- A nullable needle does not match the NULL of an element that cannot be read';
 SELECT has([CAST('abcd' AS Dynamic)], CAST(NULL AS Nullable(FixedString(2, 'Hex')))), indexOf([CAST('abcd' AS Dynamic)], CAST(NULL AS Nullable(FixedString(2, 'Hex')))), countEqual([CAST('abcd' AS Dynamic)], CAST(NULL AS Nullable(FixedString(2, 'Hex'))));
 SELECT has([CAST('zz' AS Dynamic)], CAST(NULL AS Nullable(FixedString(2, 'Hex')))), has([CAST('zz' AS Dynamic), NULL::Dynamic], CAST(NULL AS Nullable(FixedString(2, 'Hex')))), has([CAST('zz' AS Dynamic), CAST('6162' AS Dynamic)], CAST('6162' AS Nullable(FixedString(2, 'Hex'))));
+
+SELECT '-- A represented FixedString held by Dynamic is converted to a raw FixedString by its bytes';
+SELECT hex(v) FROM values('v FixedString(2)', CAST(CAST('11' AS FixedString(2, 'Base58')) AS Dynamic));
+SELECT hex(CAST(CAST(CAST('11' AS FixedString(2, 'Base58')) AS Dynamic) AS FixedString(2)));
+
+SELECT '-- A represented key held by Dynamic does not use the bloom_filter index of the keys of a Map';
+DROP TABLE IF EXISTS t_fs_repr_map_bloom;
+CREATE TABLE t_fs_repr_map_bloom (m Map(String, String), v UInt8, INDEX ix mapKeys(m) TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1;
+INSERT INTO t_fs_repr_map_bloom VALUES (map('ABCD', 'hit'), 1), (map('6364', 'miss'), 2);
+SELECT v FROM t_fs_repr_map_bloom WHERE m[CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic)] = 'hit';
+SELECT v FROM t_fs_repr_map_bloom WHERE m[CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic)] = 'hit' SETTINGS use_skip_indexes = 0;
+DROP TABLE t_fs_repr_map_bloom;
+
+SELECT '-- The other leaves of a carrier keep their own conversion in INSERT VALUES';
+DROP TABLE IF EXISTS t_fs_repr_values_policy;
+CREATE TABLE t_fs_repr_values_policy (x Tuple(String, Nullable(UInt8))) ENGINE = Memory;
+INSERT INTO t_fs_repr_values_policy SETTINGS input_format_values_deduce_templates_of_expressions = 0 VALUES (tuple(CAST([CAST(1 AS Dynamic)] AS Dynamic), toUInt64(257)));
+SELECT x FROM t_fs_repr_values_policy;
+DROP TABLE t_fs_repr_values_policy;
+
+SELECT '-- indexOf keeps the position of the elements that cannot be read as the needle';
+SELECT indexOf([CAST(toUInt64(1) AS Dynamic), CAST('ABCD' AS Dynamic)], CAST('abcd' AS FixedString(2, 'Hex'))), indexOf([CAST(toUInt64(1) AS Dynamic), CAST('ab' AS Dynamic)], toFixedString('ab', 2));
+
+SELECT '-- A Date next to a represented FixedString in values';
+SELECT * FROM values('v Tuple(String, Date)', tuple(CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic), toDate('2026-12-06')));
+SELECT * FROM values('v Tuple(String, Date32)', tuple(CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic), toDate32('2026-12-06')));

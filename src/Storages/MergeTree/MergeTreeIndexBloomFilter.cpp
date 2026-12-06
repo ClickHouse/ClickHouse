@@ -648,8 +648,8 @@ std::optional<MapIndexInfo> tryResolveMapInfoFromNode(
                     map_key_type = map_type->getKeyType();
             }
 
-            /// A represented key constant is a value of bytes, but the index of the keys holds the String keys.
-            if (constant_type && hasFixedStringWithTextRepresentation(*constant_type))
+            /// A represented key constant is a value of bytes, but the index of the keys holds the String keys. A `Dynamic` or a `Variant` hides the type of its value.
+            if (constant_type && (hasFixedStringWithTextRepresentation(*constant_type) || hasDynamicOrVariant(*constant_type)))
                 return std::nullopt;
 
             return tryResolveMapIndexInfo(

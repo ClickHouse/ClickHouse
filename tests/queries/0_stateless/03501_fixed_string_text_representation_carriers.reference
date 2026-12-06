@@ -285,3 +285,16 @@ AKb	7A7A
 -- A nullable needle does not match the NULL of an element that cannot be read
 0	0	0
 0	1	1
+-- A represented FixedString held by Dynamic is converted to a raw FixedString by its bytes
+0000
+0000
+-- A represented key held by Dynamic does not use the bloom_filter index of the keys of a Map
+1
+1
+-- The other leaves of a carrier keep their own conversion in INSERT VALUES
+('[1]',NULL)
+-- indexOf keeps the position of the elements that cannot be read as the needle
+2	2
+-- A Date next to a represented FixedString in values
+('6162','2026-12-06')
+('6162','2026-12-06')

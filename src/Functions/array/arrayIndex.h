@@ -817,6 +817,34 @@ private:
         if (!hasFixedStringWithTextRepresentation(*needle_type))
             return nullptr;
 
+        /// A NULL needle matches the NULLs of the array, and not the ones that the conversion makes of the elements that it cannot read, so the rows of a
+        /// NULL needle are searched in the array as it is.
+        if (arguments[1].type->isNullable() || arguments[1].type->isLowCardinalityNullable())
+        {
+            const size_t rows = arguments[1].column->size();
+            size_t null_rows = 0;
+            for (size_t row = 0; row < rows; ++row)
+                null_rows += arguments[1].column->isNullAt(row);
+            if (null_rows == rows)
+                return executeWithoutCarriers(arguments, result_type);
+            if (null_rows)
+            {
+                auto result = ResultColumnType::create();
+                result->reserve(rows);
+                for (size_t row = 0; row < rows; ++row)
+                {
+                    ColumnsWithTypeAndName row_arguments = arguments;
+                    row_arguments[0].column = arguments[0].column->cut(row, 1);
+                    row_arguments[1].column = arguments[1].column->cut(row, 1);
+                    ColumnPtr row_result = executeDynamicElementsAsNeedleType(row_arguments, result_type);
+                    if (!row_result)
+                        row_result = executeWithoutCarriers(row_arguments, result_type);
+                    result->getData().push_back(static_cast<ResultType>(row_result->getUInt(0)));
+                }
+                return result;
+            }
+        }
+
         /// A composite type (`Array`, `Map`) cannot be a NULL: its elements must all be valid, as for `equals`.
         const bool nullable_elements = needle_type->canBeInsideNullable();
         const DataTypePtr elements_type = nullable_elements ? makeNullable(needle_type) : needle_type;
@@ -826,34 +854,9 @@ private:
             if (!nullable_elements)
                 return ColumnArray::create(castColumnAccurate(source, elements_type), array.getOffsetsPtr());
 
-            /// An element that cannot be read is dropped: it matches nothing, and it is not the NULL that a NULL needle matches.
-            ColumnPtr elements = castColumnAccurateOrNull(source, elements_type);
-            const auto & converted_nulls = assert_cast<const ColumnNullable &>(*elements).getNullMapData();
-            IColumn::Filter keep(elements->size(), 1);
-            bool dropped = false;
-            for (size_t i = 0; i < elements->size(); ++i)
-            {
-                if (converted_nulls[i] && !source.column->isNullAt(i))
-                {
-                    keep[i] = 0;
-                    dropped = true;
-                }
-            }
-            if (!dropped)
-                return ColumnArray::create(elements, array.getOffsetsPtr());
-
-            const auto & offsets = array.getOffsets();
-            auto new_offsets = ColumnArray::ColumnOffsets::create();
-            auto & new_offsets_data = new_offsets->getData();
-            new_offsets_data.reserve(offsets.size());
-            size_t kept = 0;
-            for (size_t row = 0; row < offsets.size(); ++row)
-            {
-                for (size_t i = offsets[static_cast<ssize_t>(row) - 1]; i < offsets[row]; ++i)
-                    kept += keep[i];
-                new_offsets_data.push_back(kept);
-            }
-            return ColumnArray::create(elements->filter(keep, -1), std::move(new_offsets));
+            /// An element that cannot be read is a NULL, which keeps the positions of the others: it is not the NULL of the array, so a NULL needle is not
+            /// searched here, see the rows of a NULL needle below.
+            return ColumnArray::create(castColumnAccurateOrNull(source, elements_type), array.getOffsetsPtr());
         };
 
         ColumnsWithTypeAndName new_arguments = arguments;
