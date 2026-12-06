@@ -124,6 +124,7 @@ namespace Setting
     extern const SettingsBool async_query_sending_for_remote;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsBool parallel_replicas_support_projection;
+    extern const SettingsUInt64 distributed_group_by_top_k;
 }
 
 namespace DistributedSetting
@@ -174,6 +175,15 @@ void stripDatabaseSetting(Settings & settings)
 
 void stripInitiatorOnlySettings(Settings & settings)
 {
+    /// Not propagated to the next layer of distribution: it applies only to the servers the initiator queries directly,
+    /// which have the initiator's sort above them. The initiator sets it for those reads (`enableGroupByTopK`) after
+    /// this strip.
+    if (settings[Setting::distributed_group_by_top_k].changed || settings[Setting::distributed_group_by_top_k] != 0)
+    {
+        settings[Setting::distributed_group_by_top_k] = 0;
+        settings[Setting::distributed_group_by_top_k].changed = false;
+    }
+
     /// All of the settings below are interpreted only at the initiator: they either shape the
     /// final query (`select`, `order`, `sort`, `filter`, `limit`, `offset`, `page`,
     /// `additional_result_filter`) or shape how the result is serialised to the user
@@ -329,6 +339,7 @@ constexpr std::string_view initiator_only_setting_names[] = {
     "async_insert_select_as_async_insert",
     "parallel_replicas_for_object_storage_tables",
     "database",
+    "distributed_group_by_top_k",
 };
 
 bool isInitiatorOnlySettingName(std::string_view name)
@@ -1759,7 +1770,8 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
     String formatted_query;
     {
         InterpreterSelectQueryAnalyzer analyzer(query_ast.select, new_context, {});
-        const auto & query_tree = analyzer.getQueryTree();
+        auto query_tree = analyzer.getQueryTree()->clone();
+        removeGroupingFunctionSpecializations(query_tree, /*keep_ordinary=*/ true);
         auto select_ast = query_tree->toAST();
 
         auto new_query_ast = query_ast.clone();
@@ -1834,9 +1846,11 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
             Scalars{},
             Tables{},
             QueryProcessingStage::Complete,
-            RemoteQueryExecutor::Extension{.parallel_reading_coordinator = *coordinator, .replica_info = replica_info});
+            /// A replica without the source or the target table fails analyzing the `INSERT`, before it is given ranges to
+            /// read: it is excluded, and the other replicas insert its share.
+            RemoteQueryExecutor::Extension{
+                .parallel_reading_coordinator = *coordinator, .replica_info = replica_info, .skip_replica_without_table = true});
         remote_query_executor->setLogger(logger);
-        // TODO: check if source table is present on remote, similar to reading with PR
 
         QueryPipeline remote_pipeline(std::make_shared<RemoteSource>(
             remote_query_executor, false, settings[Setting::async_socket_for_remote], settings[Setting::async_query_sending_for_remote]));
