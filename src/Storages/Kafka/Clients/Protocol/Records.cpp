@@ -3,11 +3,11 @@
 #include <Storages/Kafka/Clients/Protocol/Compression.h>
 #include <Storages/Kafka/Clients/Protocol/CRC32C.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <base/arithmeticOverflow.h>
 
 #include <algorithm>
 #include <limits>
-#include <unordered_set>
 
 namespace DB::Kafka::Protocol
 {
@@ -405,7 +405,7 @@ DecodedBatches decodeBatches(std::string_view blob)
 }
 
 AssembledRecords assembleFetchedRecords(
-    std::string_view blob, Int64 min_offset, bool read_committed, std::vector<AbortedTransactionRange> aborted_transactions)
+    std::string_view blob, Int64 min_offset, bool read_committed, VectorWithMemoryTracking<AbortedTransactionRange> aborted_transactions)
 {
     AssembledRecords result;
     result.next_offset = min_offset;
@@ -418,7 +418,7 @@ AssembledRecords assembleFetchedRecords(
         aborted_transactions.end(),
         [](const AbortedTransactionRange & a, const AbortedTransactionRange & b) { return a.first_offset < b.first_offset; });
     size_t next_aborted = 0;
-    std::unordered_set<Int64> aborted_producers;
+    UnorderedSetWithMemoryTracking<Int64> aborted_producers;
 
     /// NOTE: no reserve() here on purpose — an exact-size reserve of a
     /// multi-MB vector per fetch keeps hitting the glibc mmap threshold

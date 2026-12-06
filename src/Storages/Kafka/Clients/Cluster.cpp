@@ -260,9 +260,9 @@ Cluster::Lease Cluster::acquire(Int32 node_id, const BrokerAddress & address, co
     return Lease(*this, node_id, std::move(connection), pooled);
 }
 
-std::vector<std::pair<Int32, BrokerAddress>> Cluster::controlCandidates()
+Cluster::ControlCandidates Cluster::controlCandidates()
 {
-    std::vector<std::pair<Int32, BrokerAddress>> candidates;
+    ControlCandidates candidates;
     {
         std::lock_guard lock(cache_mutex);
         for (const auto & [node_id, broker] : brokers)
@@ -307,9 +307,9 @@ std::vector<std::pair<Int32, BrokerAddress>> Cluster::controlCandidates()
     /// turn, also in the calls that have the time for one candidate only. This is by address, and whoever
     /// asks marks the address in the same way: the callers of several threads do not make each other skip
     /// a candidate.
-    std::vector<std::pair<Int32, BrokerAddress>> answering_known;
-    std::vector<std::pair<Int32, BrokerAddress>> answering_configured;
-    std::vector<std::pair<UInt64, size_t>> unanswered;
+    ControlCandidates answering_known;
+    ControlCandidates answering_configured;
+    VectorWithMemoryTracking<std::pair<UInt64, size_t>> unanswered;
     for (size_t i = 0; i < candidates.size(); ++i)
     {
         const auto it = control_unanswered.find(std::pair{candidates[i].second.host, candidates[i].second.port});
@@ -325,7 +325,7 @@ std::vector<std::pair<Int32, BrokerAddress>> Cluster::controlCandidates()
     /// too: a call gets to them when no known broker gives a connection. The circle is of the ones that answer:
     /// with the others in it, the broker after one that does not answer would be the first twice as often.
     const size_t start = control_round_robin++;
-    const auto rotate = [&](std::vector<std::pair<Int32, BrokerAddress>> & list)
+    const auto rotate = [&](ControlCandidates & list)
     {
         if (!list.empty())
             std::rotate(list.begin(), list.begin() + static_cast<ptrdiff_t>(start % list.size()), list.end());
@@ -334,7 +334,7 @@ std::vector<std::pair<Int32, BrokerAddress>> Cluster::controlCandidates()
     rotate(answering_configured);
     std::sort(unanswered.begin(), unanswered.end());
 
-    std::vector<std::pair<Int32, BrokerAddress>> result;
+    ControlCandidates result;
     result.reserve(candidates.size());
     result.insert(result.end(), answering_known.begin(), answering_known.end());
     result.insert(result.end(), answering_configured.begin(), answering_configured.end());
@@ -436,17 +436,23 @@ void Cluster::refreshMetadata(
     request.allow_auto_topic_creation = allow_auto_create;
 
     auto lease = acquireControl(deadline);
-    const auto response = lease->call(request, deadline);
+    auto response = lease->call(request, deadline);
+
+    /// Allocated before the cache is changed: the brokers of the cache are the ones of one response, all of
+    /// them or none of them, also when the limit of memory refuses a part of them.
+    MapWithMemoryTracking<Int32, BrokerMetadata> new_brokers;
+    for (const auto & broker : response.brokers)
+        new_brokers[broker.node_id] = BrokerMetadata{broker.node_id, broker.host, broker.port, broker.rack};
 
     std::lock_guard lock(cache_mutex);
-    brokers.clear();
-    for (const auto & broker : response.brokers)
-        brokers[broker.node_id] = BrokerMetadata{broker.node_id, broker.host, broker.port, broker.rack};
+    brokers = std::move(new_brokers);
     cluster_id = response.cluster_id;
     controller_id = response.controller_id;
 
+    /// A topic is cached whole or stays as it was, so what is thrown in the middle (an error of a topic, the
+    /// limit of memory) leaves the cache as a refresh of the topics before it would.
     const auto now = std::chrono::steady_clock::now();
-    for (const auto & topic : response.topics)
+    for (auto & topic : response.topics)
     {
         if (!topic.name || isTopicExcluded(*topic.name))
             continue;
@@ -457,7 +463,9 @@ void Cluster::refreshMetadata(
                 continue;
             throw Exception(BrokerCode{topic.error_code}, "Metadata for topic '{}' failed", *topic.name);
         }
-        topics[*topic.name] = CachedTopic{topic, now};
+        /// The name stays in what is cached.
+        const String name = *topic.name;
+        topics.insert_or_assign(name, CachedTopic{std::move(topic), now});
     }
     LOG_DEBUG(log, "Metadata refreshed: {} brokers, {} topics", response.brokers.size(), response.topics.size());
 }

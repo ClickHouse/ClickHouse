@@ -56,7 +56,7 @@ ConsumerAssignment ConsumerAssignment::decode(std::string_view data)
     struct TopicPartitions
     {
         String topic;
-        std::vector<Int32> partitions;
+        VectorWithMemoryTracking<Int32> partitions;
     };
     auto topics = r.readArray<TopicPartitions>([](Reader & rt)
     {

@@ -25,7 +25,7 @@ namespace DB::Kafka::Protocol
 struct OffsetFetchTopic
 {
     String name;
-    std::vector<Int32> partition_indexes;
+    VectorWithMemoryTracking<Int32> partition_indexes;
 
     bool operator==(const OffsetFetchTopic &) const = default;
 };
@@ -34,7 +34,7 @@ struct OffsetFetchGroup
 {
     String group_id;
     /// nullopt means "all topics this group has committed offsets for" (v2+).
-    std::optional<std::vector<OffsetFetchTopic>> topics;
+    std::optional<VectorWithMemoryTracking<OffsetFetchTopic>> topics;
 
     bool operator==(const OffsetFetchGroup &) const = default;
 };
@@ -53,7 +53,7 @@ struct OffsetFetchPartitionResponse
 struct OffsetFetchTopicResponse
 {
     String name;
-    std::vector<OffsetFetchPartitionResponse> partitions;
+    VectorWithMemoryTracking<OffsetFetchPartitionResponse> partitions;
 
     bool operator==(const OffsetFetchTopicResponse &) const = default;
 };
@@ -61,7 +61,7 @@ struct OffsetFetchTopicResponse
 struct OffsetFetchGroupResponse
 {
     String group_id; /// v8+ (not echoed back by older versions)
-    std::vector<OffsetFetchTopicResponse> topics;
+    VectorWithMemoryTracking<OffsetFetchTopicResponse> topics;
     Int16 error_code = 0; /// v2+
 
     bool operator==(const OffsetFetchGroupResponse &) const = default;
@@ -70,7 +70,7 @@ struct OffsetFetchGroupResponse
 struct OffsetFetchResponse
 {
     Int32 throttle_time_ms = 0; /// v3+
-    std::vector<OffsetFetchGroupResponse> groups;
+    VectorWithMemoryTracking<OffsetFetchGroupResponse> groups;
 
     bool operator==(const OffsetFetchResponse &) const = default;
 
@@ -87,7 +87,7 @@ struct OffsetFetchRequest
     static constexpr bool flexible(Int16 version) { return version >= 6; }
     static constexpr bool responseHeaderFlexible(Int16 version) { return version >= 6; }
 
-    std::vector<OffsetFetchGroup> groups;
+    VectorWithMemoryTracking<OffsetFetchGroup> groups;
     bool require_stable = false; /// v7+
 
     bool operator==(const OffsetFetchRequest &) const = default;

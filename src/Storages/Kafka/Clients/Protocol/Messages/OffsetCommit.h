@@ -33,7 +33,7 @@ struct OffsetCommitPartition
 struct OffsetCommitTopic
 {
     String name;
-    std::vector<OffsetCommitPartition> partitions;
+    VectorWithMemoryTracking<OffsetCommitPartition> partitions;
 
     bool operator==(const OffsetCommitTopic &) const = default;
 };
@@ -49,7 +49,7 @@ struct OffsetCommitPartitionResponse
 struct OffsetCommitTopicResponse
 {
     String name;
-    std::vector<OffsetCommitPartitionResponse> partitions;
+    VectorWithMemoryTracking<OffsetCommitPartitionResponse> partitions;
 
     bool operator==(const OffsetCommitTopicResponse &) const = default;
 };
@@ -57,7 +57,7 @@ struct OffsetCommitTopicResponse
 struct OffsetCommitResponse
 {
     Int32 throttle_time_ms = 0; /// v3+
-    std::vector<OffsetCommitTopicResponse> topics;
+    VectorWithMemoryTracking<OffsetCommitTopicResponse> topics;
 
     bool operator==(const OffsetCommitResponse &) const = default;
 
@@ -82,7 +82,7 @@ struct OffsetCommitRequest
     std::optional<String> group_instance_id;
     /// v2-v4 only; -1 = the broker's `offsets.retention.minutes`.
     Int64 retention_time_ms = -1;
-    std::vector<OffsetCommitTopic> topics;
+    VectorWithMemoryTracking<OffsetCommitTopic> topics;
 
     bool operator==(const OffsetCommitRequest &) const = default;
 

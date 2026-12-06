@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <numeric>
 #include <set>
 #include <thread>
 #include <utility>
@@ -48,6 +49,8 @@ using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
 using namespace std::chrono_literals;
 using DB::Kafka::Tests::ScriptedTransport;
+using DB::MapWithMemoryTracking;
+using DB::VectorWithMemoryTracking;
 
 namespace
 {
@@ -780,10 +783,12 @@ void letAMillisecondPass()
 
 using Strings = std::vector<String>;
 using Errors = std::vector<std::pair<ErrorKind, Int16>>;
+/// Topic -> partitions, as in `ConsumerAssignment`.
+using AssignedPartitions = MapWithMemoryTracking<String, VectorWithMemoryTracking<Int32>>;
 
 /// The answers that make the consumer a follower in the generation, with this assignment.
 void expectJoin(
-    FakeBrokers & brokers, Int32 generation, std::map<String, std::vector<Int32>> assignment, const String & member_id = "member-1")
+    FakeBrokers & brokers, Int32 generation, AssignedPartitions assignment, const String & member_id = "member-1")
 {
     JoinGroupResponse join;
     join.generation_id = generation;
@@ -835,7 +840,7 @@ struct Rig
         return callbacks;
     }
 
-    void expectJoin(Int32 generation, std::map<String, std::vector<Int32>> assignment, const String & member_id = "member-1")
+    void expectJoin(Int32 generation, AssignedPartitions assignment, const String & member_id = "member-1")
     {
         ::expectJoin(brokers, generation, std::move(assignment), member_id);
     }
@@ -946,7 +951,7 @@ TEST(KafkaClientGroupConsumer, JoinsAsTheLeaderAssignsAndFetches)
     ASSERT_EQ(coordinator_lookups.size(), 1);
     EXPECT_EQ(coordinator_lookups[0].host, "bootstrap");
     EXPECT_EQ(coordinator_lookups[0].version, 4);
-    EXPECT_EQ(coordinator_lookups[0].request.coordinator_keys, (Strings{"g"}));
+    EXPECT_EQ(coordinator_lookups[0].request.coordinator_keys, (VectorWithMemoryTracking<String>{"g"}));
 
     const auto joins = rig.brokers.sent<JoinGroupRequest>();
     ASSERT_EQ(joins.size(), 2);
@@ -961,7 +966,7 @@ TEST(KafkaClientGroupConsumer, JoinsAsTheLeaderAssignsAndFetches)
     ASSERT_EQ(joins[0].request.protocols.size(), 2);
     EXPECT_EQ(joins[0].request.protocols[0].name, "range");
     EXPECT_EQ(joins[0].request.protocols[1].name, "roundrobin");
-    EXPECT_EQ(ConsumerSubscription::decode(joins[0].request.protocols[0].metadata).topics, (Strings{"t"}));
+    EXPECT_EQ(ConsumerSubscription::decode(joins[0].request.protocols[0].metadata).topics, (VectorWithMemoryTracking<String>{"t"}));
     EXPECT_EQ(joins[0].request.protocols[1].metadata, joins[0].request.protocols[0].metadata);
     /// The same request again, with the member id.
     JoinGroupRequest expected_second = joins[0].request;
@@ -991,11 +996,11 @@ TEST(KafkaClientGroupConsumer, JoinsAsTheLeaderAssignsAndFetches)
     EXPECT_EQ(syncs[0].request.assignments[0].member_id, "member-1");
     EXPECT_EQ(
         ConsumerAssignment::decode(syncs[0].request.assignments[0].assignment).partitions,
-        (std::map<String, std::vector<Int32>>{{"t", {0, 1}}}));
+        (AssignedPartitions{{"t", {0, 1}}}));
     EXPECT_EQ(syncs[0].request.assignments[1].member_id, "member-2");
     EXPECT_EQ(
         ConsumerAssignment::decode(syncs[0].request.assignments[1].assignment).partitions,
-        (std::map<String, std::vector<Int32>>{{"t", {2, 3}}}));
+        (AssignedPartitions{{"t", {2, 3}}}));
 
     /// No committed offsets: the positions come from the start of the log, as configured.
     const auto offset_fetches = rig.brokers.sent<OffsetFetchRequest>();
@@ -1006,7 +1011,7 @@ TEST(KafkaClientGroupConsumer, JoinsAsTheLeaderAssignsAndFetches)
     ASSERT_TRUE(offset_fetches[0].request.groups[0].topics.has_value());
     ASSERT_EQ(offset_fetches[0].request.groups[0].topics->size(), 1);
     EXPECT_EQ((*offset_fetches[0].request.groups[0].topics)[0].name, "t");
-    EXPECT_EQ((*offset_fetches[0].request.groups[0].topics)[0].partition_indexes, (std::vector<Int32>{0, 1}));
+    EXPECT_EQ((*offset_fetches[0].request.groups[0].topics)[0].partition_indexes, (VectorWithMemoryTracking<Int32>{0, 1}));
 
     const auto list_offsets = rig.brokers.sent<ListOffsetsRequest>();
     ASSERT_EQ(list_offsets.size(), 2);
@@ -2558,6 +2563,36 @@ TEST(KafkaClientGroupConsumer, AResponseThatDoesNotFitIntoTheMemoryLimitLeavesNo
     EXPECT_TRUE(rig.errors.empty());
 }
 
+TEST(KafkaClientGroupConsumer, AnAssignmentThatDoesNotFitIntoTheMemoryLimitIsNotTakenInPart)
+{
+    Rig rig(consumerConfigWithRetryBackoff(0ms));
+    /// The assignment is many partitions: four bytes of the answer of the coordinator each, and many times
+    /// as much in memory, where every partition has its state.
+    constexpr Int32 many = 200'000;
+    VectorWithMemoryTracking<Int32> all(many);
+    std::iota(all.begin(), all.end(), 0);
+    rig.expectJoin(1, {{"t", all}});
+
+    /// The one who polls has a limit of the memory that the answers fit into, and the partitions do not: the
+    /// poll ends with the exception about the limit, which is not an error of a broker.
+    EXPECT_TRUE(Tests::memoryLimitRefuses(16 << 20, [&] { rig.poll(); }));
+    EXPECT_TRUE(rig.errors.empty());
+    /// The consumer has none of the partitions, and it is not a member that has got its assignment: a member
+    /// with a part of its partitions would read them, and nobody would read the rest until the next rebalance.
+    EXPECT_TRUE(rig.consumer.getAssignment().empty());
+    EXPECT_TRUE(rig.events.empty());
+    EXPECT_EQ(rig.consumer.getStatistics().state, "unjoined");
+
+    /// The next poll joins the group again as the same member, and takes what the group gives it then.
+    rig.expectJoin(2, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
+    const auto joins = rig.brokers.sent<JoinGroupRequest>();
+    ASSERT_EQ(joins.size(), 2);
+    EXPECT_EQ(joins[1].request.member_id, "member-1");
+    EXPECT_TRUE(rig.errors.empty());
+}
+
 TEST(KafkaClientGroupConsumer, AnExceptionThatIsNotOfTheClientInTheMiddleOfAResponseDoesNotLeaveItsConnectionToTheNextPoll)
 {
     Rig rig;
@@ -2628,7 +2663,7 @@ TEST(KafkaClientGroupConsumer, ExcludedTopicsAreNotInTheSubscription)
 
     const auto joins = rig.brokers.sent<JoinGroupRequest>();
     ASSERT_EQ(joins.size(), 1);
-    EXPECT_EQ(ConsumerSubscription::decode(joins[0].request.protocols.at(0).metadata).topics, (Strings{"t"}));
+    EXPECT_EQ(ConsumerSubscription::decode(joins[0].request.protocols.at(0).metadata).topics, (VectorWithMemoryTracking<String>{"t"}));
     EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
 }
 
@@ -2668,7 +2703,7 @@ TEST(KafkaClientGroupConsumer, TheLeaderDoesNotAssignExcludedTopics)
         response.members = {other, self};
         return response;
     });
-    std::map<String, std::map<String, std::vector<Int32>>> assigned;
+    std::map<String, AssignedPartitions> assigned;
     rig.brokers.replyWith<SyncGroupRequest>([&](const SyncGroupRequest & request)
     {
         SyncGroupResponse response;
@@ -2685,7 +2720,7 @@ TEST(KafkaClientGroupConsumer, TheLeaderDoesNotAssignExcludedTopics)
 
     EXPECT_TRUE(rig.poll().empty());
     EXPECT_EQ(rig.events, (Strings{"assigned t[0]"}));
-    EXPECT_EQ(assigned["member-1"], (std::map<String, std::vector<Int32>>{{"t", {0}}}));
+    EXPECT_EQ(assigned["member-1"], (AssignedPartitions{{"t", {0}}}));
     EXPECT_TRUE(assigned["member-2"].empty());
     /// The metadata of the excluded topic is not asked for.
     for (const auto & sent : rig.brokers.sent<MetadataRequest>())
@@ -2920,7 +2955,7 @@ TEST(KafkaClientGroupConsumer, WorksWithKafka22)
     ASSERT_EQ(syncs[0].request.assignments.size(), 1);
     EXPECT_EQ(
         ConsumerAssignment::decode(syncs[0].request.assignments[0].assignment).partitions,
-        (std::map<String, std::vector<Int32>>{{"t", {0, 1}}}));
+        (AssignedPartitions{{"t", {0, 1}}}));
 
     /// The topics are named, not identified; the rack of the client is not on the wire below v11.
     const auto fetches = rig.brokers.sent<FetchRequest>();

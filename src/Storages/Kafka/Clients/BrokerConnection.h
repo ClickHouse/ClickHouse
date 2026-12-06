@@ -195,6 +195,13 @@ private:
     template <typename Req>
     typename Req::Response decodeResponse(Protocol::Reader & r, Int16 version) const
     {
+        const auto add_context = [&](DB::Exception & e)
+        {
+            e.addMessage(
+                "while reading the response to {} v{} of the broker {}:{}",
+                Protocol::apiKeyName(Req::api_key), version, host, port);
+        };
+
         try
         {
             auto response = Req::Response::decode(r, version);
@@ -205,9 +212,14 @@ private:
         catch (Exception & e)
         {
             if (e.getKind() == ErrorKind::Protocol)
-                e.addMessage(
-                    "while reading the response to {} v{} of the broker {}:{}",
-                    Protocol::apiKeyName(Req::api_key), version, host, port);
+                add_context(e);
+            throw;
+        }
+        catch (DB::Exception & e)
+        {
+            /// Not an error of the client: the limit of memory has refused what the response takes. Without
+            /// the context, nothing in the error would say that it is about what a broker has answered.
+            add_context(e);
             throw;
         }
     }

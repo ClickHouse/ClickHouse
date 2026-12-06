@@ -21,7 +21,7 @@ namespace DB::Kafka::Protocol
 struct SASLHandshakeResponse
 {
     Int16 error_code = 0;
-    std::vector<String> mechanisms;
+    VectorWithMemoryTracking<String> mechanisms;
 
     bool operator==(const SASLHandshakeResponse &) const = default;
 

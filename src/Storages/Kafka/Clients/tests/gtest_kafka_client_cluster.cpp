@@ -24,6 +24,7 @@ using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
 using DB::Kafka::Tests::ScriptedTransport;
 using DB::Kafka::Tests::SharedScriptedTransport;
+using DB::VectorWithMemoryTracking;
 
 namespace
 {
@@ -1209,7 +1210,7 @@ TEST(KafkaClientCluster, MetadataLeaderAndCoordinatorResolveAgainstAKafka22Broke
         EXPECT_EQ(header.api_key, toWire(APIKey::FindCoordinator));
         EXPECT_EQ(header.api_version, 2);
         const auto request = FindCoordinatorRequest::decode(r, 2);
-        EXPECT_EQ(request.coordinator_keys, (std::vector<String>{"g"}));
+        EXPECT_EQ(request.coordinator_keys, (VectorWithMemoryTracking<String>{"g"}));
         EXPECT_EQ(request.key_type, coordinator_type_group);
         EXPECT_TRUE(r.empty());
     }

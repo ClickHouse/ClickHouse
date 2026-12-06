@@ -12,6 +12,7 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <chrono>
@@ -146,7 +147,7 @@ public:
 
     struct BrokersSnapshot
     {
-        std::vector<BrokerMetadata> brokers;
+        VectorWithMemoryTracking<BrokerMetadata> brokers;
         std::optional<String> cluster_id;
         Int32 controller_id = -1;
     };
@@ -175,7 +176,9 @@ private:
 
     std::unique_ptr<BrokerConnection> makeConnection() const;
     void releaseConnection(Int32 node_id, std::unique_ptr<BrokerConnection> connection, bool pooled);
-    std::vector<std::pair<Int32, BrokerAddress>> controlCandidates();
+    /// As many as the brokers that the cluster has listed, see `brokers`.
+    using ControlCandidates = VectorWithMemoryTracking<std::pair<Int32, BrokerAddress>>;
+    ControlCandidates controlCandidates();
     /// Without a deadline, each step has the time of the configuration, see `acquireCoordinatorWithConfiguredTimeouts`.
     Lease acquireCoordinatorImpl(const String & group, const Net::Deadline * deadline);
 
@@ -188,9 +191,10 @@ private:
     LoggerPtr log;
 
     mutable std::mutex cache_mutex;
-    std::unordered_map<String, CachedTopic> topics;
+    /// The topics and the brokers are as many as the brokers say.
+    UnorderedMapWithMemoryTracking<String, CachedTopic> topics;
     std::unordered_map<String, std::pair<Int32, BrokerAddress>> coordinators;
-    std::map<Int32, BrokerMetadata> brokers;
+    MapWithMemoryTracking<Int32, BrokerMetadata> brokers;
     std::optional<String> cluster_id;
     Int32 controller_id = -1;
 

@@ -8,14 +8,16 @@
 #include <Storages/Kafka/Clients/GroupAssignor.h>
 
 using namespace DB::Kafka;
+using DB::MapWithMemoryTracking;
+using DB::VectorWithMemoryTracking;
 
 namespace
 {
 
-using Partitions = std::vector<Int32>;
-using MemberAssignment = std::map<String, Partitions>;
+using Partitions = VectorWithMemoryTracking<Int32>;
+using MemberAssignment = MapWithMemoryTracking<String, Partitions>;
 
-GroupMemberSubscription member(String member_id, std::vector<String> topics, std::optional<String> group_instance_id = {})
+GroupMemberSubscription member(String member_id, VectorWithMemoryTracking<String> topics, std::optional<String> group_instance_id = {})
 {
     return {std::move(member_id), std::move(group_instance_id), std::move(topics)};
 }
@@ -67,7 +69,7 @@ TEST(KafkaClientAssignor, RangeTwoMembersTwoTopicsSixPartitions)
 
 TEST(KafkaClientAssignor, RangeUnevenDivision)
 {
-    const std::vector<GroupMemberSubscription> members = {member("a", {"t"}), member("b", {"t"}), member("c", {"t"})};
+    const VectorWithMemoryTracking<GroupMemberSubscription> members = {member("a", {"t"}), member("b", {"t"}), member("c", {"t"})};
 
     auto assignment = assignPartitions("range", members, {{"t", 8}});
     EXPECT_EQ(assignment.at("a"), (MemberAssignment{{"t", {0, 1, 2}}}));

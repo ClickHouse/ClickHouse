@@ -9,6 +9,7 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/OffsetCommit.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
@@ -201,7 +202,7 @@ std::vector<ConsumedRecord> GroupConsumer::poll(std::chrono::milliseconds timeou
 
             if (state != State::Stable)
             {
-                std::optional<std::map<String, std::vector<Int32>>> assigned;
+                std::optional<PreparedAssignment> assigned;
                 {
                     std::unique_lock lock(coordinator_mutex);
                     driveJoin(deadline);
@@ -211,7 +212,7 @@ std::vector<ConsumedRecord> GroupConsumer::poll(std::chrono::milliseconds timeou
                     new_assignment.reset();
                 }
                 if (assigned)
-                    applyAssignment(*assigned);
+                    applyAssignment(std::move(*assigned));
             }
 
             checkSubscribedTopicsChanged();
@@ -309,8 +310,12 @@ void GroupConsumer::driveJoin(const Deadline & deadline)
         catch (...)
         {
             /// Not an error of the client (the memory limit, for example). The join cannot be
-            /// continued from the middle, so the next call starts it over.
+            /// continued from the middle, so the next call starts it over. It waits before that as after
+            /// any other failure, longer every time: when the consumer is the leader of the group, every
+            /// join of it makes the whole group rebalance, and a join that fails for the same reason
+            /// twice a second would not let the other members read.
             abandonJoin();
+            delayNextJoin();
             throw;
         }
     }
@@ -334,7 +339,9 @@ void GroupConsumer::sendJoinGroup()
     request.rebalance_timeout_ms = static_cast<Int32>(config.max_poll_interval.count());
     request.member_id = member_id;
     request.group_instance_id = config.group_instance_id;
-    const Bytes metadata = Protocol::ConsumerSubscription{subscription}.encode();
+    Protocol::ConsumerSubscription own;
+    own.topics.assign(subscription.begin(), subscription.end());
+    const Bytes metadata = own.encode();
     for (const auto & strategy : config.assignment_strategies)
         request.protocols.push_back({strategy, metadata});
 
@@ -389,7 +396,11 @@ void GroupConsumer::onSyncGroupResponse(const Protocol::SyncGroupResponse & resp
     if (response.error_code != BrokerError::NONE)
         throw Exception(BrokerCode{response.error_code}, "Cannot get an assignment in the group '{}'", config.group_id);
 
-    new_assignment = Protocol::ConsumerAssignment::decode(response.assignment).partitions;
+    /// All that the partitions of the assignment take is allocated here, while the join can still be abandoned:
+    /// when the limit of memory refuses it, the next call joins the group again. If `poll` allocated it after
+    /// the consumer has become a stable member, a refusal would leave the consumer with a part of its
+    /// partitions, and nobody would read the rest of them until the next rebalance.
+    new_assignment = prepareAssignment(Protocol::ConsumerAssignment::decode(response.assignment).partitions);
     const auto now = Clock::now();
     last_heartbeat = now;
     last_rebalance = now;
@@ -407,6 +418,14 @@ void GroupConsumer::abandonJoin()
     is_leader = false;
     state = State::Unjoined;
     next_join_attempt = Clock::now() + config.retry_backoff;
+}
+
+void GroupConsumer::delayNextJoin()
+{
+    static constexpr size_t max_doublings = 16;
+    const std::chrono::milliseconds backoff = std::min(max_join_backoff, config.retry_backoff * (Int64{1} << std::min(failed_joins, max_doublings)));
+    ++failed_joins;
+    next_join_attempt = Clock::now() + backoff;
 }
 
 bool GroupConsumer::failJoin(const Exception & e)
@@ -440,10 +459,7 @@ bool GroupConsumer::failJoin(const Exception & e)
 
     /// Every next attempt after a failure waits twice as long, so that brokers that are down are not
     /// asked, and the same error is not reported, twice a second for hours.
-    static constexpr size_t max_doublings = 16;
-    const std::chrono::milliseconds backoff = std::min(max_join_backoff, config.retry_backoff * (Int64{1} << std::min(failed_joins, max_doublings)));
-    ++failed_joins;
-    next_join_attempt = Clock::now() + backoff;
+    delayNextJoin();
 
     if (callbacks.on_rebalance_failed)
         callbacks.on_rebalance_failed();
@@ -464,10 +480,10 @@ std::map<String, Int32> GroupConsumer::loadPartitionCounts(const std::vector<Str
     return counts;
 }
 
-std::vector<Protocol::SyncGroupAssignment> GroupConsumer::assignAsLeader(const Protocol::JoinGroupResponse & response)
+VectorWithMemoryTracking<Protocol::SyncGroupAssignment> GroupConsumer::assignAsLeader(const Protocol::JoinGroupResponse & response)
 {
-    std::vector<GroupMemberSubscription> members;
-    std::set<String> all_topics;
+    VectorWithMemoryTracking<GroupMemberSubscription> members;
+    SetWithMemoryTracking<String> all_topics;
     members.reserve(response.members.size());
     for (const auto & member : response.members)
     {
@@ -485,7 +501,7 @@ std::vector<Protocol::SyncGroupAssignment> GroupConsumer::assignAsLeader(const P
 
     const auto assignment = assignPartitions(assignment_strategy, members, assigned_partition_counts);
 
-    std::vector<Protocol::SyncGroupAssignment> res;
+    VectorWithMemoryTracking<Protocol::SyncGroupAssignment> res;
     res.reserve(assignment.size());
     for (const auto & [member, member_partitions] : assignment)
         res.push_back({member, Protocol::ConsumerAssignment{member_partitions}.encode()});
@@ -594,6 +610,10 @@ void GroupConsumer::close(std::chrono::milliseconds timeout)
     /// A heartbeat that was sent before, on another thread, looks at the flag now.
     cluster.notify();
 
+    /// Before the request to leave: it changes nothing of what is published, and it can fail with an error
+    /// that is not one of the client (the memory limit), which goes to the caller.
+    publishSnapshot();
+
     if (!leaving.empty() && !config.group_instance_id)
     {
         try
@@ -610,7 +630,6 @@ void GroupConsumer::close(std::chrono::milliseconds timeout)
                 cluster.invalidateCoordinator(config.group_id);
         }
     }
-    publishSnapshot();
 }
 
 void GroupConsumer::rejoin(std::chrono::milliseconds timeout)
@@ -731,14 +750,10 @@ std::chrono::milliseconds GroupConsumer::heartbeat()
 
 // -- Assignment ------------------------------------------------------------------
 
-void GroupConsumer::applyAssignment(const std::map<String, std::vector<Int32>> & assigned)
+GroupConsumer::PreparedAssignment
+GroupConsumer::prepareAssignment(const MapWithMemoryTracking<String, VectorWithMemoryTracking<Int32>> & assigned)
 {
-    partitions.clear();
-    fetchers.clear();
-    last_served.reset();
-    last_offset_reset.reset();
-
-    std::vector<TopicPartition> list;
+    PreparedAssignment res;
     for (const auto & [topic, topic_partitions] : assigned)
     {
         const auto shared_topic = std::make_shared<const String>(topic);
@@ -748,10 +763,20 @@ void GroupConsumer::applyAssignment(const std::map<String, std::vector<Int32>> &
             PartitionState partition;
             partition.topic = shared_topic;
             partition.statistics.partition = tp;
-            partitions.emplace(tp, std::move(partition));
-            list.push_back(std::move(tp));
+            res.partitions.emplace(tp, std::move(partition));
+            res.list.push_back(std::move(tp));
         }
     }
+    return res;
+}
+
+void GroupConsumer::applyAssignment(PreparedAssignment && assigned)
+{
+    /// The partitions are taken as they were prepared, all of them at once: nothing is allocated for them here.
+    fetchers.clear();
+    last_served.reset();
+    last_offset_reset.reset();
+    partitions = std::move(assigned.partitions);
     has_assignment = true;
     publishSnapshot();
 
@@ -760,9 +785,9 @@ void GroupConsumer::applyAssignment(const std::map<String, std::vector<Int32>> &
         std::lock_guard lock(coordinator_mutex);
         generation = generation_id;
     }
-    LOG_INFO(log, "Group '{}': assigned [{}] in generation {}", config.group_id, formatPartitions(list), generation);
+    LOG_INFO(log, "Group '{}': assigned [{}] in generation {}", config.group_id, formatPartitions(assigned.list), generation);
     if (callbacks.on_assigned)
-        callbacks.on_assigned(list);
+        callbacks.on_assigned(assigned.list);
 }
 
 void GroupConsumer::revokeAssignment()
@@ -1071,7 +1096,7 @@ void GroupConsumer::sendFetches(Clock::time_point now, const Deadline & deadline
         /// The partitions to fetch, in the order of `partitions`: by the topic and by the number.
         std::vector<FetchedPartition> fetched;
         /// What to ask about each of them, and the id of its topic.
-        std::vector<Protocol::FetchPartition> asked;
+        VectorWithMemoryTracking<Protocol::FetchPartition> asked;
         std::vector<TopicID> topic_ids;
     };
     std::map<Int32, Draft> drafts;
@@ -1576,7 +1601,7 @@ void GroupConsumer::onFetchResponse(Int32 node_id, Fetcher & fetcher, const Prot
 
         try
         {
-            std::vector<Protocol::AbortedTransactionRange> aborted;
+            VectorWithMemoryTracking<Protocol::AbortedTransactionRange> aborted;
             if (read_committed && found->aborted_transactions)
                 for (const auto & transaction : *found->aborted_transactions)
                     aborted.push_back({transaction.producer_id, transaction.first_offset});

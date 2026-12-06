@@ -1,6 +1,8 @@
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 
+#include "MemoryPeak.h"
+
 #include <gtest/gtest.h>
 
 #include <base/types.h>
@@ -9,6 +11,7 @@
 
 using namespace DB::Kafka::Protocol;
 using DB::Kafka::TopicID;
+using DB::VectorWithMemoryTracking;
 
 namespace
 {
@@ -35,7 +38,7 @@ TEST(KafkaClientMetadata, MetadataRequestRoundTripsAtEverySupportedVersion)
     for (Int16 version = MetadataRequest::min_version; version <= MetadataRequest::max_version; ++version)
     {
         MetadataRequest req;
-        req.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"topic-a"}}};
+        req.topics = VectorWithMemoryTracking<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"topic-a"}}};
         req.allow_auto_topic_creation = true;
         /// On the wire from v8 only.
         req.include_topic_authorized_operations = version >= 8;
@@ -70,7 +73,7 @@ TEST(KafkaClientMetadata, MetadataRequestEncodesByteExactAtV4)
     /// The oldest supported version (Kafka 0.11): classic array and string,
     /// no authorized operations flags, no tagged fields.
     MetadataRequest req;
-    req.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t1"}}};
+    req.topics = VectorWithMemoryTracking<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t1"}}};
     req.allow_auto_topic_creation = true;
 
     Writer w;
@@ -94,7 +97,7 @@ TEST(KafkaClientMetadata, MetadataRequestEncodesByteExactAtV8)
 {
     /// The last non-flexible version: both authorized operations flags.
     MetadataRequest req;
-    req.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t1"}}};
+    req.topics = VectorWithMemoryTracking<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t1"}}};
     req.include_topic_authorized_operations = true;
 
     Writer w;
@@ -153,8 +156,8 @@ TEST(KafkaClientMetadata, MetadataResponseDecodesByteExactAtV4)
     EXPECT_EQ(partition.partition_index, 3);
     EXPECT_EQ(partition.leader_id, 2);
     EXPECT_EQ(partition.leader_epoch, -1);
-    EXPECT_EQ(partition.replica_nodes, (std::vector<Int32>{2, 5}));
-    EXPECT_EQ(partition.isr_nodes, (std::vector<Int32>{2}));
+    EXPECT_EQ(partition.replica_nodes, (VectorWithMemoryTracking<Int32>{2, 5}));
+    EXPECT_EQ(partition.isr_nodes, (VectorWithMemoryTracking<Int32>{2}));
     EXPECT_TRUE(partition.offline_replicas.empty());
 
     /// And the encoder produces the same bytes.
@@ -263,7 +266,7 @@ TEST(KafkaClientMetadata, MetadataResponseDecodesByteExactAtV7)
     EXPECT_TRUE(got.topics[0].is_internal);
     ASSERT_EQ(got.topics[0].partitions.size(), 1);
     EXPECT_EQ(got.topics[0].partitions[0].leader_epoch, 9);
-    EXPECT_EQ(got.topics[0].partitions[0].offline_replicas, (std::vector<Int32>{4}));
+    EXPECT_EQ(got.topics[0].partitions[0].offline_replicas, (VectorWithMemoryTracking<Int32>{4}));
 
     Writer w;
     got.encode(w, 7);
@@ -327,6 +330,33 @@ TEST(KafkaClientMetadata, MetadataResponseRoundTripsAtEverySupportedVersion)
         EXPECT_EQ(got, expected);
         EXPECT_TRUE(r.empty());
     }
+}
+
+TEST(KafkaClientMetadata, ADenseArrayOfAResponseIsRefusedByTheMemoryLimit)
+{
+    /// A broker takes eleven bytes in a response of version 9 and `sizeof(MetadataBroker)` bytes in memory, so
+    /// a response that is within the limit of a frame can be several times as large when it is decoded. The
+    /// arrays of the messages are containers with memory tracking: the limit of memory refuses them while
+    /// they grow, where plain ones would be counted and not refused.
+    constexpr size_t count = 100'000;
+    MetadataResponse dense;
+    dense.brokers.resize(count);
+    Writer w;
+    dense.encode(w, 9);
+    const String bytes = w.take();
+
+    constexpr Int64 limit = 4 << 20;
+    ASSERT_LT(bytes.size(), static_cast<size_t>(limit) / 2);
+    ASSERT_GT(count * sizeof(MetadataBroker), static_cast<size_t>(limit));
+
+    const auto decode = [&]
+    {
+        Reader r(bytes);
+        EXPECT_EQ(MetadataResponse::decode(r, 9).brokers.size(), count);
+    };
+    EXPECT_TRUE(DB::Kafka::Tests::memoryLimitRefuses(limit, decode));
+    /// With room for them, the same bytes are the brokers.
+    EXPECT_FALSE(DB::Kafka::Tests::memoryLimitRefuses(Int64{1} << 30, decode));
 }
 
 TEST(KafkaClientMetadata, MetadataCodecRejectsUnsupportedVersions)

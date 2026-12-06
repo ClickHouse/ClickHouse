@@ -34,7 +34,7 @@ struct ListOffsetsPartition
 struct ListOffsetsTopic
 {
     String name;
-    std::vector<ListOffsetsPartition> partitions;
+    VectorWithMemoryTracking<ListOffsetsPartition> partitions;
 
     bool operator==(const ListOffsetsTopic &) const = default;
 };
@@ -53,7 +53,7 @@ struct ListOffsetsPartitionResponse
 struct ListOffsetsTopicResponse
 {
     String name;
-    std::vector<ListOffsetsPartitionResponse> partitions;
+    VectorWithMemoryTracking<ListOffsetsPartitionResponse> partitions;
 
     bool operator==(const ListOffsetsTopicResponse &) const = default;
 };
@@ -61,7 +61,7 @@ struct ListOffsetsTopicResponse
 struct ListOffsetsResponse
 {
     Int32 throttle_time_ms = 0; /// v2+
-    std::vector<ListOffsetsTopicResponse> topics;
+    VectorWithMemoryTracking<ListOffsetsTopicResponse> topics;
 
     bool operator==(const ListOffsetsResponse &) const = default;
 
@@ -80,7 +80,7 @@ struct ListOffsetsRequest
 
     Int32 replica_id = -1;
     Int8 isolation_level = 0; /// v2+
-    std::vector<ListOffsetsTopic> topics;
+    VectorWithMemoryTracking<ListOffsetsTopic> topics;
 
     bool operator==(const ListOffsetsRequest &) const = default;
 

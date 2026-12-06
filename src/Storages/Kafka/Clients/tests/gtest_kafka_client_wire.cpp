@@ -12,6 +12,7 @@ using DB::Kafka::Exception;
 using DB::Kafka::ErrorKind;
 using DB::Kafka::Protocol::Reader;
 using DB::Kafka::Protocol::Writer;
+using DB::VectorWithMemoryTracking;
 
 namespace
 {
@@ -161,7 +162,7 @@ TEST(KafkaClientWire, BytesVariantsRoundTrip)
 
 TEST(KafkaClientWire, CompactArrayRoundTrip)
 {
-    const std::vector<Int32> items{10, 20, 30};
+    const VectorWithMemoryTracking<Int32> items{10, 20, 30};
     Writer w;
     w.writeCompactArray(items, [](Writer & wr, Int32 v) { wr.writeInt32(v); });
     Reader r(w.view());
@@ -172,7 +173,7 @@ TEST(KafkaClientWire, CompactArrayRoundTrip)
 
 TEST(KafkaClientWire, LegacyArrayRoundTrip)
 {
-    const std::vector<String> items{"a", "bc"};
+    const VectorWithMemoryTracking<String> items{"a", "bc"};
     Writer w;
     w.writeArray(items, [](Writer & wr, const String & s) { wr.writeString(s); });
     Reader r(w.view());

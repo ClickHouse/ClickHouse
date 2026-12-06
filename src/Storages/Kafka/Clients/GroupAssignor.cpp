@@ -2,8 +2,9 @@
 
 #include <Storages/Kafka/Clients/Error.h>
 
+#include <Common/SetWithMemoryTracking.h>
+
 #include <algorithm>
-#include <set>
 
 namespace DB::Kafka
 {
@@ -22,9 +23,9 @@ bool memberLess(const GroupMemberSubscription * lhs, const GroupMemberSubscripti
     return lhs->member_id < rhs->member_id;
 }
 
-std::vector<const GroupMemberSubscription *> sortedMembers(const std::vector<GroupMemberSubscription> & members)
+VectorWithMemoryTracking<const GroupMemberSubscription *> sortedMembers(const VectorWithMemoryTracking<GroupMemberSubscription> & members)
 {
-    std::vector<const GroupMemberSubscription *> res;
+    VectorWithMemoryTracking<const GroupMemberSubscription *> res;
     res.reserve(members.size());
     for (const auto & member : members)
         res.push_back(&member);
@@ -37,9 +38,9 @@ bool subscribedTo(const GroupMemberSubscription & member, const String & topic)
     return std::find(member.topics.begin(), member.topics.end(), topic) != member.topics.end();
 }
 
-std::set<String> allTopics(const std::vector<GroupMemberSubscription> & members)
+SetWithMemoryTracking<String> allTopics(const VectorWithMemoryTracking<GroupMemberSubscription> & members)
 {
-    std::set<String> topics;
+    SetWithMemoryTracking<String> topics;
     for (const auto & member : members)
         topics.insert(member.topics.begin(), member.topics.end());
     return topics;
@@ -49,7 +50,7 @@ std::set<String> allTopics(const std::vector<GroupMemberSubscription> & members)
 /// members in their order, and give every member a contiguous range. The first members get
 /// one partition more when the division is not even.
 GroupAssignment assignRange(
-    const std::vector<GroupMemberSubscription> & members, const std::map<String, Int32> & partition_counts, GroupAssignment res)
+    const VectorWithMemoryTracking<GroupMemberSubscription> & members, const std::map<String, Int32> & partition_counts, GroupAssignment res)
 {
     const auto ordered = sortedMembers(members);
     for (const auto & topic : allTopics(members))
@@ -58,7 +59,7 @@ GroupAssignment assignRange(
         if (count_it == partition_counts.end() || count_it->second <= 0)
             continue;
 
-        std::vector<const GroupMemberSubscription *> subscribers;
+        VectorWithMemoryTracking<const GroupMemberSubscription *> subscribers;
         for (const auto * member : ordered)
             if (subscribedTo(*member, topic))
                 subscribers.push_back(member);
@@ -85,7 +86,7 @@ GroupAssignment assignRange(
 /// Lay all partitions of all topics out in the order of (topic, partition) and deal them to
 /// the members in a circle, skipping the members that are not subscribed to the topic.
 GroupAssignment assignRoundRobin(
-    const std::vector<GroupMemberSubscription> & members, const std::map<String, Int32> & partition_counts, GroupAssignment res)
+    const VectorWithMemoryTracking<GroupMemberSubscription> & members, const std::map<String, Int32> & partition_counts, GroupAssignment res)
 {
     const auto ordered = sortedMembers(members);
     if (ordered.empty())
@@ -119,7 +120,7 @@ bool isAssignmentStrategySupported(std::string_view strategy)
 
 GroupAssignment assignPartitions(
     std::string_view strategy,
-    const std::vector<GroupMemberSubscription> & members,
+    const VectorWithMemoryTracking<GroupMemberSubscription> & members,
     const std::map<String, Int32> & partition_counts)
 {
     GroupAssignment res;

@@ -18,6 +18,7 @@ using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
 using DB::Kafka::Tests::ScriptedTransport;
 using DB::Kafka::Tests::SharedScriptedTransport;
+using DB::VectorWithMemoryTracking;
 
 namespace
 {
@@ -297,7 +298,7 @@ TEST(KafkaClientOffsets, OffsetsWorkAgainstPre30Brokers)
         const auto header = RequestHeader::decode(r, true);
         EXPECT_EQ(header.api_version, 3);
         const auto request = FindCoordinatorRequest::decode(r, 3);
-        EXPECT_EQ(request.coordinator_keys, std::vector<String>{"g"});
+        EXPECT_EQ(request.coordinator_keys, VectorWithMemoryTracking<String>{"g"});
     }
     {
         const auto frames = rig.transports[1]->writtenFrames();

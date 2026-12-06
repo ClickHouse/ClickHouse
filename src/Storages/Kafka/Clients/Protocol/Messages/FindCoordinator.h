@@ -37,7 +37,7 @@ struct Coordinator
 struct FindCoordinatorResponse
 {
     Int32 throttle_time_ms = 0;
-    std::vector<Coordinator> coordinators;
+    VectorWithMemoryTracking<Coordinator> coordinators;
 
     bool operator==(const FindCoordinatorResponse &) const = default;
 
@@ -55,7 +55,7 @@ struct FindCoordinatorRequest
     static constexpr bool responseHeaderFlexible(Int16 version) { return version >= 3; }
 
     Int8 key_type = coordinator_type_group;
-    std::vector<String> coordinator_keys;
+    VectorWithMemoryTracking<String> coordinator_keys;
 
     bool operator==(const FindCoordinatorRequest &) const = default;
 

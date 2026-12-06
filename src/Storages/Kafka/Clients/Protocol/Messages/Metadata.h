@@ -51,10 +51,10 @@ struct MetadataPartition
     Int32 leader_id = 0;
     /// v7+; decoded as -1 (unknown) from older versions.
     Int32 leader_epoch = 0;
-    std::vector<Int32> replica_nodes;
-    std::vector<Int32> isr_nodes;
+    VectorWithMemoryTracking<Int32> replica_nodes;
+    VectorWithMemoryTracking<Int32> isr_nodes;
     /// v5+.
-    std::vector<Int32> offline_replicas;
+    VectorWithMemoryTracking<Int32> offline_replicas;
 
     bool operator==(const MetadataPartition &) const = default;
 };
@@ -66,7 +66,7 @@ struct MetadataTopic
     /// v10+.
     TopicID topic_id;
     bool is_internal = false;
-    std::vector<MetadataPartition> partitions;
+    VectorWithMemoryTracking<MetadataPartition> partitions;
     /// v8+.
     Int32 topic_authorized_operations = 0;
 
@@ -76,10 +76,10 @@ struct MetadataTopic
 struct MetadataResponse
 {
     Int32 throttle_time_ms = 0;
-    std::vector<MetadataBroker> brokers;
+    VectorWithMemoryTracking<MetadataBroker> brokers;
     std::optional<String> cluster_id;
     Int32 controller_id = 0;
-    std::vector<MetadataTopic> topics;
+    VectorWithMemoryTracking<MetadataTopic> topics;
 
     bool operator==(const MetadataResponse &) const = default;
 
@@ -97,7 +97,7 @@ struct MetadataRequest
     static constexpr bool responseHeaderFlexible(Int16 version) { return version >= 9; }
 
     /// nullopt requests metadata for every topic the client can access.
-    std::optional<std::vector<MetadataRequestTopic>> topics;
+    std::optional<VectorWithMemoryTracking<MetadataRequestTopic>> topics;
     bool allow_auto_topic_creation = false;
     /// v8+.
     bool include_topic_authorized_operations = false;

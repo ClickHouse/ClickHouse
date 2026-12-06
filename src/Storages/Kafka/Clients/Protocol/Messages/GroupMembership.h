@@ -50,7 +50,7 @@ struct JoinGroupResponse
     bool skip_assignment = false; /// v9+
     String member_id;
     /// Filled only for the group leader.
-    std::vector<JoinGroupMember> members;
+    VectorWithMemoryTracking<JoinGroupMember> members;
 
     bool operator==(const JoinGroupResponse &) const = default;
 
@@ -74,7 +74,7 @@ struct JoinGroupRequest
     String member_id;
     std::optional<String> group_instance_id; /// v5+
     String protocol_type = "consumer";
-    std::vector<JoinGroupProtocol> protocols;
+    VectorWithMemoryTracking<JoinGroupProtocol> protocols;
     std::optional<String> reason; /// v8+
 
     bool operator==(const JoinGroupRequest &) const = default;
@@ -123,7 +123,7 @@ struct SyncGroupRequest
     std::optional<String> protocol_type; /// v5+
     std::optional<String> protocol_name; /// v5+
     /// Filled only by the group leader.
-    std::vector<SyncGroupAssignment> assignments;
+    VectorWithMemoryTracking<SyncGroupAssignment> assignments;
 
     bool operator==(const SyncGroupRequest &) const = default;
 
@@ -175,7 +175,7 @@ struct LeaveGroupResponse
 {
     Int32 throttle_time_ms = 0; /// v1+
     Int16 error_code = 0;
-    std::vector<LeaveGroupMemberResponse> members; /// v3+
+    VectorWithMemoryTracking<LeaveGroupMemberResponse> members; /// v3+
 
     bool operator==(const LeaveGroupResponse &) const = default;
 

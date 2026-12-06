@@ -170,6 +170,6 @@ struct AssembledRecords
 /// the fetch response lists an aborted range starting at or before the batch,
 /// and stops being aborted at its ABORT control marker.
 AssembledRecords assembleFetchedRecords(
-    std::string_view blob, Int64 min_offset, bool read_committed, std::vector<AbortedTransactionRange> aborted_transactions);
+    std::string_view blob, Int64 min_offset, bool read_committed, VectorWithMemoryTracking<AbortedTransactionRange> aborted_transactions);
 
 }

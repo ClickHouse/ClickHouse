@@ -11,6 +11,7 @@
 
 using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
+using DB::VectorWithMemoryTracking;
 
 namespace
 {
@@ -574,7 +575,7 @@ TEST(KafkaClientGroupMessages, ConsumerSubscriptionBytes)
         0xFF, 0xFF, 0xFF, 0xFF,
     }));
     EXPECT_EQ(ConsumerSubscription::decode(subscription_t), ConsumerSubscription{{"t"}});
-    EXPECT_EQ(ConsumerSubscription::decode(ConsumerSubscription{{"a", "bc"}}.encode()).topics, (std::vector<String>{"a", "bc"}));
+    EXPECT_EQ(ConsumerSubscription::decode(ConsumerSubscription{{"a", "bc"}}.encode()).topics, (VectorWithMemoryTracking<String>{"a", "bc"}));
 }
 
 TEST(KafkaClientGroupMessages, ConsumerSubscriptionOfANewerVersionIsReadWithoutTheNewFields)
@@ -594,7 +595,7 @@ TEST(KafkaClientGroupMessages, ConsumerSubscriptionOfANewerVersionIsReadWithoutT
         0x00, 0x00, 0x00, 0x05,
         0x00, 0x04, 'r', 'a', 'c', 'k',
     });
-    EXPECT_EQ(ConsumerSubscription::decode(v3).topics, (std::vector<String>{"t", "u"}));
+    EXPECT_EQ(ConsumerSubscription::decode(v3).topics, (VectorWithMemoryTracking<String>{"t", "u"}));
 
     /// Garbage is not a subscription.
     EXPECT_THROW(ConsumerSubscription::decode(bytes({0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00})), Exception);
@@ -654,8 +655,8 @@ TEST(KafkaClientGroupMessages, ConsumerAssignmentFromAnotherClientIsNormalized)
     });
     const auto assignment = ConsumerAssignment::decode(other);
     ASSERT_EQ(assignment.partitions.size(), 2);
-    EXPECT_EQ(assignment.partitions.at("a"), (std::vector<Int32>{7}));
-    EXPECT_EQ(assignment.partitions.at("t"), (std::vector<Int32>{0, 1, 3}));
+    EXPECT_EQ(assignment.partitions.at("a"), (VectorWithMemoryTracking<Int32>{7}));
+    EXPECT_EQ(assignment.partitions.at("t"), (VectorWithMemoryTracking<Int32>{0, 1, 3}));
 
     EXPECT_THROW(ConsumerAssignment::decode(bytes({0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00})), Exception);
     EXPECT_THROW(ConsumerAssignment::decode(bytes({0x00, 0x00, 0x00, 0x00, 0x00, 0x01})), Exception);

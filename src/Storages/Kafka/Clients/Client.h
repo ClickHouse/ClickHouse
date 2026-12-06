@@ -36,8 +36,8 @@ struct PartitionMetadata
     Int32 partition = 0;
     Int32 leader_id = -1;
     Int32 leader_epoch = -1;
-    std::vector<Int32> replicas;
-    std::vector<Int32> isr;
+    VectorWithMemoryTracking<Int32> replicas;
+    VectorWithMemoryTracking<Int32> isr;
 };
 
 struct TopicMetadata
@@ -45,15 +45,15 @@ struct TopicMetadata
     String name;
     TopicID topic_id;
     bool is_internal = false;
-    std::vector<PartitionMetadata> partitions;
+    VectorWithMemoryTracking<PartitionMetadata> partitions;
 };
 
 struct ClusterMetadata
 {
-    std::vector<BrokerMetadata> brokers;
+    VectorWithMemoryTracking<BrokerMetadata> brokers;
     std::optional<String> cluster_id;
     Int32 controller_id = -1;
-    std::vector<TopicMetadata> topics;
+    VectorWithMemoryTracking<TopicMetadata> topics;
 };
 
 /// One stateless "give me messages from this topic-partition" call.

@@ -28,6 +28,7 @@ using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
 using DB::Kafka::Tests::ScriptedTransport;
 using DB::Kafka::Tests::SharedScriptedTransport;
+using DB::VectorWithMemoryTracking;
 
 namespace
 {
@@ -283,7 +284,7 @@ TEST(KafkaClientOldVersionsData, FetchResponseDecodesByteExactAtV10)
     const auto & partition = response.responses[0].partitions[0];
     EXPECT_EQ(partition.log_start_offset, 1);
     ASSERT_TRUE(partition.aborted_transactions.has_value());
-    EXPECT_EQ(*partition.aborted_transactions, (std::vector<AbortedTransaction>{{9, 4}}));
+    EXPECT_EQ(*partition.aborted_transactions, (VectorWithMemoryTracking<AbortedTransaction>{{9, 4}}));
     EXPECT_FALSE(partition.records.has_value());
 }
 
@@ -319,7 +320,7 @@ TEST(KafkaClientOldVersionsData, FetchRoundTripsAtV4ToV10)
         partition.last_stable_offset = 90;
         if (version >= 5)
             partition.log_start_offset = 10;
-        partition.aborted_transactions = std::vector<AbortedTransaction>{{1, 50}};
+        partition.aborted_transactions = VectorWithMemoryTracking<AbortedTransaction>{{1, 50}};
         partition.records = blob;
         FetchTopicResponse topic;
         topic.name = "t";
@@ -545,7 +546,7 @@ TEST(KafkaClientOldVersionsData, OffsetCommitRoundTripsAtV2ToV7)
 TEST(KafkaClientOldVersionsData, OffsetFetchEncodesAndDecodesByteExactAtV1)
 {
     OffsetFetchRequest req;
-    req.groups = {{"g", std::vector<OffsetFetchTopic>{{"t", {0, 1}}}}};
+    req.groups = {{"g", VectorWithMemoryTracking<OffsetFetchTopic>{{"t", {0, 1}}}}};
     req.require_stable = true; // not on the wire below v7
     EXPECT_EQ(
         encoded(req, 1),
@@ -615,7 +616,7 @@ TEST(KafkaClientOldVersionsData, OffsetFetchRoundTripsAtV1ToV5)
     for (Int16 version = 1; version <= 5; ++version)
     {
         OffsetFetchRequest req;
-        req.groups = {{"g", std::vector<OffsetFetchTopic>{{"t", {0, 1}}}}};
+        req.groups = {{"g", VectorWithMemoryTracking<OffsetFetchTopic>{{"t", {0, 1}}}}};
         EXPECT_EQ(roundTrip(req, version), req) << "version " << version;
 
         OffsetFetchResponse resp;
@@ -810,7 +811,7 @@ TEST(KafkaClientOldVersionsData, OffsetsWorkAgainstKafka22)
         ASSERT_EQ(request.groups.size(), 1);
         EXPECT_EQ(request.groups[0].group_id, "g");
         ASSERT_TRUE(request.groups[0].topics.has_value());
-        EXPECT_EQ((*request.groups[0].topics)[0].partition_indexes, (std::vector<Int32>{0, 1}));
+        EXPECT_EQ((*request.groups[0].topics)[0].partition_indexes, (VectorWithMemoryTracking<Int32>{0, 1}));
     }
 }
 

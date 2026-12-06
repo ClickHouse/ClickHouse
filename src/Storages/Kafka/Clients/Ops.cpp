@@ -154,7 +154,7 @@ FetchResult fetchFrom(
     result.next_offset = spec.offset;
     if (p->records && !p->records->empty())
     {
-        std::vector<Protocol::AbortedTransactionRange> aborted;
+        VectorWithMemoryTracking<Protocol::AbortedTransactionRange> aborted;
         if (read_committed && p->aborted_transactions)
             for (const auto & txn : *p->aborted_transactions)
                 aborted.push_back({txn.producer_id, txn.first_offset});
@@ -217,7 +217,7 @@ Int64 listOffset(Cluster & cluster, const TopicPartition & tp, OffsetSpec spec, 
 
 ClusterMetadata getMetadata(Cluster & cluster, const std::vector<String> & topics, const Deadline & deadline)
 {
-    std::vector<Protocol::MetadataTopic> raw_topics;
+    VectorWithMemoryTracking<Protocol::MetadataTopic> raw_topics;
     raw_topics.reserve(topics.size());
     if (topics.empty())
     {
@@ -231,10 +231,10 @@ ClusterMetadata getMetadata(Cluster & cluster, const std::vector<String> & topic
     }
 
     ClusterMetadata out;
-    const auto brokers = cluster.knownBrokers();
-    out.brokers = brokers.brokers;
-    out.cluster_id = brokers.cluster_id;
-    out.controller_id = brokers.controller_id;
+    auto known = cluster.knownBrokers();
+    out.brokers = std::move(known.brokers);
+    out.cluster_id = std::move(known.cluster_id);
+    out.controller_id = known.controller_id;
     for (const auto & raw : raw_topics)
     {
         TopicMetadata topic;

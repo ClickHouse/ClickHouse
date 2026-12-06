@@ -34,7 +34,7 @@ struct APIVersionRange
 struct APIVersionsResponse
 {
     Int16 error_code = 0;
-    std::vector<APIVersionRange> api_keys;
+    VectorWithMemoryTracking<APIVersionRange> api_keys;
     /// On the wire from v1.
     Int32 throttle_time_ms = 0;
 

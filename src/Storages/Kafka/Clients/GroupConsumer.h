@@ -279,6 +279,14 @@ private:
         std::optional<TopicPartition> last_start;
     };
 
+    /// The partitions of an assignment, as `poll` takes them: with all that they need allocated.
+    struct PreparedAssignment
+    {
+        MapWithMemoryTracking<TopicPartition, PartitionState> partitions;
+        /// The same partitions, for `Callbacks::on_assigned`.
+        std::vector<TopicPartition> list;
+    };
+
     /// Deadlines of the steps `poll` cannot abandon in the middle because its own timeout is
     /// short: connecting to a broker, and a request with its response.
     Net::Deadline connectDeadline() const;
@@ -291,9 +299,12 @@ private:
     void sendJoinGroup();
     void onJoinGroupResponse(const Protocol::JoinGroupResponse & response);
     void onSyncGroupResponse(const Protocol::SyncGroupResponse & response);
-    std::vector<Protocol::SyncGroupAssignment> assignAsLeader(const Protocol::JoinGroupResponse & response);
+    VectorWithMemoryTracking<Protocol::SyncGroupAssignment> assignAsLeader(const Protocol::JoinGroupResponse & response);
     /// Forget the join that is in progress; the next `poll` starts a new one after a pause.
     void abandonJoin();
+    /// The pause before the next attempt to join, after one that has failed: twice as long as after the failure
+    /// before it.
+    void delayNextJoin();
     /// Returns true when the error has to be thrown to the caller of `poll`.
     bool failJoin(const Exception & e);
     /// `coordinator_mutex` is held.
@@ -304,7 +315,8 @@ private:
     void leaveGroup(const String & member_id_, const Net::Deadline & deadline);
 
     /// The assignment; the consuming thread.
-    void applyAssignment(const std::map<String, std::vector<Int32>> & assigned);
+    static PreparedAssignment prepareAssignment(const MapWithMemoryTracking<String, VectorWithMemoryTracking<Int32>> & assigned);
+    void applyAssignment(PreparedAssignment && assigned);
     void revokeAssignment();
     void publishSnapshot();
 
@@ -396,7 +408,7 @@ private:
     std::optional<BrokerConnection::PendingResponse> join_pending;
     Clock::time_point join_sent_at{};
     /// The assignment from `SyncGroup` that `poll` has to apply.
-    std::optional<std::map<String, std::vector<Int32>>> new_assignment;
+    std::optional<PreparedAssignment> new_assignment;
     /// For the group leader: the topics of all members and the partition counts used for the
     /// assignment. When the counts change, the leader starts a rebalance.
     std::vector<String> group_topics;

@@ -35,7 +35,7 @@ struct ProducePartitionData
 struct ProduceTopicData
 {
     String name;
-    std::vector<ProducePartitionData> partition_data;
+    VectorWithMemoryTracking<ProducePartitionData> partition_data;
 
     bool operator==(const ProduceTopicData &) const = default;
 };
@@ -55,7 +55,7 @@ struct ProducePartitionResponse
     Int64 base_offset = -1;
     Int64 log_append_time_ms = -1;
     Int64 log_start_offset = -1; /// v5+
-    std::vector<RecordError> record_errors; /// v8+
+    VectorWithMemoryTracking<RecordError> record_errors; /// v8+
     std::optional<String> error_message; /// v8+
 
     bool operator==(const ProducePartitionResponse &) const = default;
@@ -64,14 +64,14 @@ struct ProducePartitionResponse
 struct ProduceTopicResponse
 {
     String name;
-    std::vector<ProducePartitionResponse> partition_responses;
+    VectorWithMemoryTracking<ProducePartitionResponse> partition_responses;
 
     bool operator==(const ProduceTopicResponse &) const = default;
 };
 
 struct ProduceResponse
 {
-    std::vector<ProduceTopicResponse> responses;
+    VectorWithMemoryTracking<ProduceTopicResponse> responses;
     Int32 throttle_time_ms = 0;
 
     bool operator==(const ProduceResponse &) const = default;
@@ -93,7 +93,7 @@ struct ProduceRequest
     /// -1 = all in-sync replicas, 1 = leader only, 0 = fire-and-forget.
     Int16 acks = -1;
     Int32 timeout_ms = 30'000;
-    std::vector<ProduceTopicData> topic_data;
+    VectorWithMemoryTracking<ProduceTopicData> topic_data;
 
     bool operator==(const ProduceRequest &) const = default;
 

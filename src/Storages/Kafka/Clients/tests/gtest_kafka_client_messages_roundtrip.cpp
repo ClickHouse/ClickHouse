@@ -19,6 +19,7 @@
 using namespace DB::Kafka::Protocol;
 using DB::Kafka::Bytes;
 using DB::Kafka::TopicID;
+using DB::VectorWithMemoryTracking;
 
 namespace
 {
@@ -179,7 +180,7 @@ TEST(KafkaClientMessagesRoundtrip, FetchRoundTripsAtV11V12AndV13)
         presp.high_watermark = 100;
         presp.last_stable_offset = 100;
         presp.log_start_offset = 0;
-        presp.aborted_transactions = std::vector<AbortedTransaction>{{1, 50}};
+        presp.aborted_transactions = VectorWithMemoryTracking<AbortedTransaction>{{1, 50}};
         presp.preferred_read_replica = -1;
         presp.records = blob;
         FetchTopicResponse topic_resp;
@@ -255,7 +256,7 @@ TEST(KafkaClientMessagesRoundtrip, OffsetFetchRoundTripsAtV6V7AndV8)
         OffsetFetchRequest req;
         OffsetFetchGroup group;
         group.group_id = "g";
-        group.topics = std::vector<OffsetFetchTopic>{{"t", {0, 1}}};
+        group.topics = VectorWithMemoryTracking<OffsetFetchTopic>{{"t", {0, 1}}};
         req.groups = {group};
         req.require_stable = version >= 7;  // field absent at v6: decode default false
         EXPECT_EQ(requestRoundTrip(req, version), req);

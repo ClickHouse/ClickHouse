@@ -5,6 +5,7 @@
 #include "config.h"
 
 #include <Common/Base64.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/getRandomASCIIString.h>
 
 #if USE_SSL
@@ -26,7 +27,6 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
-#include <vector>
 
 namespace DB::Kafka
 {
@@ -111,9 +111,11 @@ String digestOf(const EVP_MD * md, const String & data)
 /// Splits a SCRAM message into single-letter attribute/value pairs
 /// ("r=abc,i=4096" -> {{'r', "abc"}, {'i', "4096"}}). Values never contain
 /// commas by the RFC 5802 grammar, so splitting on commas is exact.
-std::vector<std::pair<char, String>> parseSCRAMAttributes(const String & message)
+/// The attributes are as many as the server says: an attribute takes several times as many bytes in the list
+/// as in the message, so the list is one that the limit of memory refuses.
+VectorWithMemoryTracking<std::pair<char, String>> parseSCRAMAttributes(const String & message)
 {
-    std::vector<std::pair<char, String>> attributes;
+    VectorWithMemoryTracking<std::pair<char, String>> attributes;
     size_t pos = 0;
     while (pos <= message.size())
     {

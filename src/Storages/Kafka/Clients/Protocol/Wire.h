@@ -98,7 +98,7 @@ public:
     }
 
     template <typename T, typename F>
-    void writeArr(const std::vector<T> & items, bool compact, F && encodeOne)
+    void writeArr(const VectorWithMemoryTracking<T> & items, bool compact, F && encodeOne)
     {
         if (compact)
             writeCompactArray(items, std::forward<F>(encodeOne));
@@ -107,7 +107,7 @@ public:
     }
 
     template <typename T, typename F>
-    void writeNullableArr(const std::optional<std::vector<T>> & items, bool compact, F && encodeOne)
+    void writeNullableArr(const std::optional<VectorWithMemoryTracking<T>> & items, bool compact, F && encodeOne)
     {
         if (compact)
         {
@@ -124,7 +124,7 @@ public:
 
     /// COMPACT_ARRAY: uvarint(len + 1), then elements via `encodeOne(writer, item)`.
     template <typename T, typename F>
-    void writeCompactArray(const std::vector<T> & items, F && encodeOne)
+    void writeCompactArray(const VectorWithMemoryTracking<T> & items, F && encodeOne)
     {
         writeUnsignedVarint(static_cast<UInt32>(items.size()) + 1);
         for (const auto & item : items)
@@ -133,7 +133,7 @@ public:
 
     /// Nullable COMPACT_ARRAY: 0 = null.
     template <typename T, typename F>
-    void writeCompactNullableArray(const std::optional<std::vector<T>> & items, F && encodeOne)
+    void writeCompactNullableArray(const std::optional<VectorWithMemoryTracking<T>> & items, F && encodeOne)
     {
         if (!items)
         {
@@ -145,7 +145,7 @@ public:
 
     /// Legacy ARRAY: i32 count (never null here).
     template <typename T, typename F>
-    void writeArray(const std::vector<T> & items, F && encodeOne)
+    void writeArray(const VectorWithMemoryTracking<T> & items, F && encodeOne)
     {
         writeInt32(static_cast<Int32>(items.size()));
         for (const auto & item : items)
@@ -241,7 +241,7 @@ public:
     }
 
     template <typename T, typename F>
-    std::vector<T> readArr(bool compact, F && decodeOne)
+    VectorWithMemoryTracking<T> readArr(bool compact, F && decodeOne)
     {
         if (compact)
             return readCompactArray<T>(std::forward<F>(decodeOne));
@@ -249,7 +249,7 @@ public:
     }
 
     template <typename T, typename F>
-    std::optional<std::vector<T>> readNullableArr(bool compact, F && decodeOne)
+    std::optional<VectorWithMemoryTracking<T>> readNullableArr(bool compact, F && decodeOne)
     {
         if (compact)
             return readCompactNullableArray<T>(std::forward<F>(decodeOne));
@@ -265,7 +265,7 @@ public:
     /// client, as it does for a null string (`readCompactString`). The nullable fields are read with
     /// `readNullableArr`.
     template <typename T, typename F>
-    std::vector<T> readCompactArray(F && decodeOne)
+    VectorWithMemoryTracking<T> readCompactArray(F && decodeOne)
     {
         auto items = readCompactNullableArray<T>(std::forward<F>(decodeOne));
         if (!items)
@@ -274,7 +274,7 @@ public:
     }
 
     template <typename T, typename F>
-    std::optional<std::vector<T>> readCompactNullableArray(F && decodeOne)
+    std::optional<VectorWithMemoryTracking<T>> readCompactNullableArray(F && decodeOne)
     {
         const UInt32 raw = readUnsignedVarint();
         if (raw == 0)
@@ -285,7 +285,7 @@ public:
     /// Legacy ARRAY (i32 count) for a field that is not nullable: a negative count, which is how a null
     /// array is written, is refused. See `readCompactArray`.
     template <typename T, typename F>
-    std::vector<T> readArray(F && decodeOne)
+    VectorWithMemoryTracking<T> readArray(F && decodeOne)
     {
         const Int32 len = readInt32();
         if (len < 0)
@@ -299,13 +299,16 @@ public:
 
 private:
     template <typename T, typename F>
-    std::vector<T> readElements(UInt32 count, F && decodeOne)
+    VectorWithMemoryTracking<T> readElements(UInt32 count, F && decodeOne)
     {
         /// Every element consumes at least one byte; a count beyond remaining()
         /// is corrupt.
         if (count > remaining())
             throwProtocol(fmt::format("Array count {} exceeds remaining bytes {}", count, remaining()));
-        std::vector<T> out;
+        /// The array is a container with memory tracking: what a broker sends decides how large it is (an
+        /// element can take several times as many bytes in memory as in the message), so the limit of memory
+        /// refuses it while it grows, where a plain container would be counted and not refused.
+        VectorWithMemoryTracking<T> out;
         /// The count does not size the allocation by itself. An element takes `sizeof(T)` bytes in memory and
         /// can take one byte in the message, so a count that the message does not back (a 512 MiB frame can
         /// declare 512 million elements and hold none of them) would reserve many times the size of the frame

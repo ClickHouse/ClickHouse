@@ -13,7 +13,7 @@ void encodeTopic(Writer & w, const OffsetFetchTopic & topic, bool flex)
     w.writeTags(flex);
 }
 
-void encodeTopics(Writer & w, const std::optional<std::vector<OffsetFetchTopic>> & topics, Int16 version)
+void encodeTopics(Writer & w, const std::optional<VectorWithMemoryTracking<OffsetFetchTopic>> & topics, Int16 version)
 {
     const bool flex = OffsetFetchRequest::flexible(version);
     /// A null array ("all topics of the group") can be expressed from v2 on.
@@ -22,7 +22,7 @@ void encodeTopics(Writer & w, const std::optional<std::vector<OffsetFetchTopic>>
     w.writeNullableArr(topics, flex, [flex](Writer & wt, const OffsetFetchTopic & topic) { encodeTopic(wt, topic, flex); });
 }
 
-std::optional<std::vector<OffsetFetchTopic>> decodeTopics(Reader & r, Int16 version)
+std::optional<VectorWithMemoryTracking<OffsetFetchTopic>> decodeTopics(Reader & r, Int16 version)
 {
     const bool flex = OffsetFetchRequest::flexible(version);
     auto topics = r.readNullableArr<OffsetFetchTopic>(flex, [flex](Reader & rt)
@@ -38,7 +38,7 @@ std::optional<std::vector<OffsetFetchTopic>> decodeTopics(Reader & r, Int16 vers
     return topics;
 }
 
-void encodeTopicResponses(Writer & w, const std::vector<OffsetFetchTopicResponse> & topics, Int16 version)
+void encodeTopicResponses(Writer & w, const VectorWithMemoryTracking<OffsetFetchTopicResponse> & topics, Int16 version)
 {
     const bool flex = OffsetFetchRequest::flexible(version);
     w.writeArr(topics, flex, [flex, version](Writer & wt, const OffsetFetchTopicResponse & topic)
@@ -58,7 +58,7 @@ void encodeTopicResponses(Writer & w, const std::vector<OffsetFetchTopicResponse
     });
 }
 
-std::vector<OffsetFetchTopicResponse> decodeTopicResponses(Reader & r, Int16 version)
+VectorWithMemoryTracking<OffsetFetchTopicResponse> decodeTopicResponses(Reader & r, Int16 version)
 {
     const bool flex = OffsetFetchRequest::flexible(version);
     return r.readArr<OffsetFetchTopicResponse>(flex, [flex, version](Reader & rt)

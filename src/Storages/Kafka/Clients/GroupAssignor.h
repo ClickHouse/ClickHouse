@@ -8,6 +8,8 @@
 
 #include <Storages/Kafka/Clients/Types.h>
 
+#include <Common/MapWithMemoryTracking.h>
+
 #include <map>
 #include <optional>
 #include <string_view>
@@ -21,11 +23,13 @@ struct GroupMemberSubscription
     String member_id;
     /// Static membership (KIP-345): such members come first in the order used by the assignors.
     std::optional<String> group_instance_id;
-    std::vector<String> topics;
+    VectorWithMemoryTracking<String> topics;
 };
 
 /// Member id -> topic -> sorted partitions. Every member has an entry, possibly an empty one.
-using GroupAssignment = std::map<String, std::map<String, std::vector<Int32>>>;
+/// The members and their topics are what the other members of the group have sent, and the partitions are
+/// as many as the brokers say, so the containers are the ones with memory tracking.
+using GroupAssignment = MapWithMemoryTracking<String, MapWithMemoryTracking<String, VectorWithMemoryTracking<Int32>>>;
 
 bool isAssignmentStrategySupported(std::string_view strategy);
 
@@ -33,7 +37,7 @@ bool isAssignmentStrategySupported(std::string_view strategy);
 /// (they do not exist) are not assigned to anybody.
 GroupAssignment assignPartitions(
     std::string_view strategy,
-    const std::vector<GroupMemberSubscription> & members,
+    const VectorWithMemoryTracking<GroupMemberSubscription> & members,
     const std::map<String, Int32> & partition_counts);
 
 }

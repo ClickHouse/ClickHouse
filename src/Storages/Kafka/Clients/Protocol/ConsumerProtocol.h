@@ -17,16 +17,16 @@
 
 #include <Storages/Kafka/Clients/Types.h>
 
-#include <map>
+#include <Common/MapWithMemoryTracking.h>
+
 #include <string_view>
-#include <vector>
 
 namespace DB::Kafka::Protocol
 {
 
 struct ConsumerSubscription
 {
-    std::vector<String> topics;
+    VectorWithMemoryTracking<String> topics;
 
     bool operator==(const ConsumerSubscription &) const = default;
 
@@ -37,7 +37,7 @@ struct ConsumerSubscription
 struct ConsumerAssignment
 {
     /// Topic -> partitions, both sorted.
-    std::map<String, std::vector<Int32>> partitions;
+    MapWithMemoryTracking<String, VectorWithMemoryTracking<Int32>> partitions;
 
     bool operator==(const ConsumerAssignment &) const = default;
 

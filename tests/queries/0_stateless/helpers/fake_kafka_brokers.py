@@ -12,10 +12,15 @@ that is the choice of `--after-move`:
   like this when a broker is started again under another name.
 
 Usage: fake_kafka_brokers.py --port-file FILE --log FILE --topic TOPIC [--after-move refuse|close]
+           [--metadata-brokers COUNT]
 
 The brokers listen on free ports that the kernel selects, and the ports are written to the port file, the one
 of A and the one of B, one per line. The log gets a line for every `Produce` request: the broker, the number
 of the messages of the request, and what the broker answered.
+
+With `--metadata-brokers`, a `Metadata` response lists the node that many times, for the tests of a response
+that takes little on the wire and much in the memory of a client. The entries are the same, so the cluster is
+the same: one broker.
 
 The brokers speak the versions of the protocol that are not flexible (`Metadata` v7, `Produce` v7), so
 the encoding is short.
@@ -41,10 +46,11 @@ def string(value):
 
 
 class Cluster:
-    def __init__(self, topic, log, after_move):
+    def __init__(self, topic, log, after_move, metadata_brokers):
         self.topic = topic.encode()
         self.log = log
         self.after_move = after_move
+        self.metadata_brokers = metadata_brokers
         self.lock = threading.Lock()
         self.ports = {}
         self.moved = False
@@ -64,8 +70,8 @@ class Cluster:
         with self.lock:
             port = self.ports["B" if self.moved else "A"]
         body = struct.pack(">i", 0)  # throttle_time_ms
-        body += struct.pack(">i", 1)  # brokers
-        body += struct.pack(">i", NODE) + string(b"127.0.0.1") + struct.pack(">i", port) + struct.pack(">h", -1)
+        body += struct.pack(">i", self.metadata_brokers)  # brokers
+        body += (struct.pack(">i", NODE) + string(b"127.0.0.1") + struct.pack(">i", port) + struct.pack(">h", -1)) * self.metadata_brokers
         body += string(b"cluster")
         body += struct.pack(">i", NODE)  # controller_id
         body += struct.pack(">i", 1)  # topics
@@ -215,9 +221,10 @@ def main():
     parser.add_argument("--log", required=True)
     parser.add_argument("--topic", required=True)
     parser.add_argument("--after-move", choices=("refuse", "close"), default="refuse")
+    parser.add_argument("--metadata-brokers", type=int, default=1)
     arguments = parser.parse_args()
 
-    cluster = Cluster(arguments.topic, arguments.log, arguments.after_move)
+    cluster = Cluster(arguments.topic, arguments.log, arguments.after_move, arguments.metadata_brokers)
     servers = []
     for broker in ("A", "B"):
         server = Server(("127.0.0.1", 0), Handler, cluster, broker)

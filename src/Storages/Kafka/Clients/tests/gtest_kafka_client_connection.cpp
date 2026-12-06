@@ -23,6 +23,7 @@
 using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
 using DB::Kafka::Tests::ScriptedTransport;
+using DB::VectorWithMemoryTracking;
 
 namespace
 {
@@ -80,7 +81,7 @@ APIVersionsResponse kafka22APIVersions()
 
 /// The answer of a broker to an APIVersions request of a version it does not
 /// know: UNSUPPORTED_VERSION in the v0 layout, whatever version was asked.
-String unsupportedAPIVersionsFrame(Int32 correlation_id, std::vector<APIVersionRange> listed)
+String unsupportedAPIVersionsFrame(Int32 correlation_id, VectorWithMemoryTracking<APIVersionRange> listed)
 {
     APIVersionsResponse response;
     response.error_code = BrokerError::UNSUPPORTED_VERSION;
@@ -149,7 +150,7 @@ TEST(KafkaClientConnection, CallClampsTheVersionAndRoundTripsAMetadataRequest)
     rig.transport->script(frameResponse(2, true, [&](Writer & w) { scripted.encode(w, 12); }));
 
     MetadataRequest request;
-    request.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
+    request.topics = VectorWithMemoryTracking<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
     const auto response = rig.connection.call(request, forever);
     EXPECT_EQ(response, scripted);
 
@@ -217,6 +218,64 @@ TEST(KafkaClientConnection, AProtocolErrorOfAResponseNamesTheRequestAndTheBroker
                 [[maybe_unused]] const auto response = rig.connection.receiveResponse<MetadataRequest>(pending, forever);
             }),
             expected);
+    }
+}
+
+/// The same when it is the limit of memory that refuses a response. The error is not one of the client then, and
+/// without the request and the broker nothing in it would say that it is about what a broker has answered.
+TEST(KafkaClientConnection, AResponseRefusedByTheMemoryLimitNamesTheRequestAndTheBroker)
+{
+    /// The brokers take several times as much in the array as in the response, and more than the limit.
+    constexpr Int64 limit = 4 << 20;
+    MetadataResponse dense;
+    dense.brokers.resize(100'000);
+    ASSERT_GT(dense.brokers.size() * sizeof(MetadataBroker), static_cast<size_t>(limit));
+    const auto refused = [&](Int32 correlation_id)
+    {
+        return frameResponse(correlation_id, true, [&](Writer & w) { dense.encode(w, 12); });
+    };
+    const String expected = ": while reading the response to Metadata v12 of the broker broker-7:9093";
+    const auto message_of = [](const std::function<void()> & read) -> String
+    {
+        String message;
+        const bool is_refused = Tests::memoryLimitRefuses(limit, [&]
+        {
+            try
+            {
+                read();
+            }
+            catch (const DB::Exception & e)
+            {
+                message = e.message();
+                throw;
+            }
+        });
+        EXPECT_TRUE(is_refused);
+        return message;
+    };
+
+    /// A request that waits for its response,
+    {
+        Rig rig;
+        rig.transport->script(apiVersionsFrame());
+        rig.connection.open("broker-7", 9093, forever);
+        rig.transport->script(refused(2));
+        const String message
+            = message_of([&] { [[maybe_unused]] const auto response = rig.connection.call(MetadataRequest{}, forever); });
+        EXPECT_TRUE(message.ends_with(expected)) << message;
+    }
+    /// and a response that is read apart from its request.
+    {
+        Rig rig;
+        rig.transport->script(apiVersionsFrame());
+        rig.connection.open("broker-7", 9093, forever);
+        const auto pending = rig.connection.sendRequest(MetadataRequest{}, forever);
+        rig.transport->script(refused(2));
+        const String message = message_of([&]
+        {
+            [[maybe_unused]] const auto response = rig.connection.receiveResponse<MetadataRequest>(pending, forever);
+        });
+        EXPECT_TRUE(message.ends_with(expected)) << message;
     }
 }
 
@@ -422,7 +481,7 @@ TEST(KafkaClientConnection, TheLimitOfAResponseIsTheOneOfTheConnection)
     ASSERT_LT(apiVersionsFrame().size(), frame.size());
 
     MetadataRequest request;
-    request.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
+    request.topics = VectorWithMemoryTracking<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
 
     {
         /// A response of the size of the limit is read.
@@ -477,7 +536,7 @@ TEST(KafkaClientConnection, AFrameLargerThanTheBufferIsAssembledAsItArrives)
     rig.transport->script(frame, 1000);
 
     MetadataRequest request;
-    request.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
+    request.topics = VectorWithMemoryTracking<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
     EXPECT_EQ(rig.connection.call(request, forever), scripted);
 
     /// The buffer is kept: a small frame after the large one is read into it.
@@ -641,7 +700,7 @@ TEST(KafkaClientConnection, CallAgainstAnOldBrokerUsesNonFlexibleHeaders)
     rig.transport->script(frameResponse(3, false, [&](Writer & w) { scripted.encode(w, 7); }));
 
     MetadataRequest request;
-    request.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
+    request.topics = VectorWithMemoryTracking<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
     const auto response = rig.connection.call(request, forever);
     EXPECT_EQ(response, scripted);
 

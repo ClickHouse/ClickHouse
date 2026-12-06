@@ -39,7 +39,7 @@ struct FetchTopic
     TopicID topic_id;
     /// Used by v4-v12.
     String name;
-    std::vector<FetchPartition> partitions;
+    VectorWithMemoryTracking<FetchPartition> partitions;
 
     bool operator==(const FetchTopic &) const = default;
 };
@@ -48,7 +48,7 @@ struct ForgottenTopic
 {
     TopicID topic_id;
     String name;
-    std::vector<Int32> partitions;
+    VectorWithMemoryTracking<Int32> partitions;
 
     bool operator==(const ForgottenTopic &) const = default;
 };
@@ -68,7 +68,7 @@ struct FetchPartitionResponse
     Int64 high_watermark = -1;
     Int64 last_stable_offset = -1;
     Int64 log_start_offset = -1; /// v5+
-    std::optional<std::vector<AbortedTransaction>> aborted_transactions;
+    std::optional<VectorWithMemoryTracking<AbortedTransaction>> aborted_transactions;
     Int32 preferred_read_replica = -1; /// v11+
     /// Encoded record-batch blob — zero-copy: a view into the buffer the
     /// response was decoded from (the connection's receive buffer), valid
@@ -82,7 +82,7 @@ struct FetchTopicResponse
 {
     TopicID topic_id; /// v13+
     String name; /// v4-v12
-    std::vector<FetchPartitionResponse> partitions;
+    VectorWithMemoryTracking<FetchPartitionResponse> partitions;
 
     bool operator==(const FetchTopicResponse &) const = default;
 };
@@ -92,7 +92,7 @@ struct FetchResponse
     Int32 throttle_time_ms = 0;
     Int16 error_code = 0; /// v7+
     Int32 session_id = 0; /// v7+
-    std::vector<FetchTopicResponse> responses;
+    VectorWithMemoryTracking<FetchTopicResponse> responses;
 
     bool operator==(const FetchResponse &) const = default;
 
@@ -122,8 +122,8 @@ struct FetchRequest
     Int8 isolation_level = 0; /// 0 = read_uncommitted
     Int32 session_id = 0; /// v7+
     Int32 session_epoch = -1; /// v7+; -1 = sessionless (KIP-227 not used)
-    std::vector<FetchTopic> topics;
-    std::vector<ForgottenTopic> forgotten_topics_data; /// v7+
+    VectorWithMemoryTracking<FetchTopic> topics;
+    VectorWithMemoryTracking<ForgottenTopic> forgotten_topics_data; /// v7+
     String rack_id; /// v11+
 
     bool operator==(const FetchRequest &) const = default;
