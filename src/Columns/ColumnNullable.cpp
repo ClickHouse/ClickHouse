@@ -213,9 +213,8 @@ std::string_view ColumnNullable::getDataAt(size_t n) const
 
 void ColumnNullable::updateHashWithValue(size_t n, SipHash & hash) const
 {
-    /// Any nonzero byte of the null map means NULL: hash 1, so that equal values have equal hashes.
     const auto * arr = tryGetNullMapData();
-    const UInt8 is_null = arr && (*arr)[n] != 0;
+    const UInt8 is_null = arr ? (*arr)[n] : 0;
     hash.update(is_null);
     if (is_null == 0)
         nested_column->updateHashWithValue(n, hash);
@@ -379,9 +378,8 @@ void ColumnNullable::insertData(const char * pos, size_t length)
 
 std::string_view ColumnNullable::serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const
 {
-    /// Any nonzero byte of the null map means NULL: write 1, so that equal values are serialized identically.
     const auto * arr = tryGetNullMapData();
-    const UInt8 is_null = arr && (*arr)[n] != 0;
+    const UInt8 is_null = arr ? (*arr)[n] : 0;
 
     /// First serialize the NULL map byte.
     auto * pos = arena.allocContinue(1, begin);
@@ -400,9 +398,8 @@ std::string_view ColumnNullable::serializeValueIntoArena(size_t n, Arena & arena
 
 char * ColumnNullable::serializeValueIntoMemory(size_t n, char * memory, const IColumn::SerializationSettings * settings) const
 {
-    /// Any nonzero byte of the null map means NULL: write 1, so that equal values are serialized identically.
     const auto * arr = tryGetNullMapData();
-    const UInt8 is_null = arr && (*arr)[n] != 0;
+    const UInt8 is_null = arr ? (*arr)[n] : 0;
 
     *memory = is_null;
     ++memory;
