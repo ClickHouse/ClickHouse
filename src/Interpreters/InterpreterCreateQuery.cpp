@@ -1433,7 +1433,14 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             auto validation_context = Context::createCopy(getContext());
             validation_context->setSetting("data_type_default_nullable", false);
             validation_context->setSetting("flatten_nested", false);
-            getColumnsDescription(*copied_columns, validation_context, mode, is_restore_from_backup, /*check_defaults_over_virtual_columns=*/ true);
+            /// The copied types are already resolved, so `uuid_type_version` must not turn their `UUID` into a `UUID2`.
+            getColumnsDescription(
+                *copied_columns,
+                validation_context,
+                mode,
+                is_restore_from_backup,
+                /*check_defaults_over_virtual_columns=*/ true,
+                /*materialize_uuid_type_version=*/ false);
         }
 
         if (create.is_clone_as)
