@@ -1038,6 +1038,7 @@ void MergeTreeReadersChain::evaluateDefaultsInRowsFilledByDefaults(
     std::unordered_map<String, ColumnPtr> needed_rows;
     std::unordered_map<String, NameSet> inputs;
     NameSet skipped;
+    NameSet completed_partial_columns;
     for (auto it = order.rbegin(); it != order.rend(); ++it)
     {
         inputs[it->name] = reader.getDefaultExpressionInputs(it->name);
@@ -1045,7 +1046,24 @@ void MergeTreeReadersChain::evaluateDefaultsInRowsFilledByDefaults(
         if (!intermediate_names.contains(it->name))
         {
             const auto * mask = result.rows_filled_by_defaults.findByName(it->name);
-            filters[it->name] = mask ? mask->column : nullptr;
+            ColumnPtr filter = mask ? mask->column : nullptr;
+
+            /// A column kept in `result.default_intermediates` with a value only in some rows, e.g. a requested `b` the
+            /// first evaluation completed from the values before the patches (see `completeDefaultIntermediates`), holds
+            /// its value after the patches in those rows, and the columns evaluated from it agree with it there.
+            if (const auto * valid_rows = result.default_intermediates_rows.findByName(it->name))
+            {
+                const auto & valid_data = assert_cast<const ColumnUInt8 &>(*valid_rows->column).getData();
+                const auto * mask_data = filter ? &assert_cast<const ColumnUInt8 &>(*filter).getData() : nullptr;
+                auto rows_to_evaluate = ColumnUInt8::create(valid_data.size());
+                auto & rows_to_evaluate_data = rows_to_evaluate->getData();
+                for (size_t row = 0; row < valid_data.size(); ++row)
+                    rows_to_evaluate_data[row] = !valid_data[row] && (!mask_data || (*mask_data)[row]);
+                filter = std::move(rows_to_evaluate);
+                completed_partial_columns.insert(it->name);
+            }
+
+            filters[it->name] = filter;
             continue;
         }
 
@@ -1144,6 +1162,13 @@ void MergeTreeReadersChain::evaluateDefaultsInRowsFilledByDefaults(
     if (!batch.empty())
         evaluateDefaultsInRows(reader, block, batch, batch_filter);
 
+    /// Such a column now holds its value after the patches in every row it holds its `DEFAULT` in.
+    for (const auto & name : completed_partial_columns)
+    {
+        result.default_intermediates.getByName(name).column = block.getByName(name).column;
+        result.default_intermediates_rows.erase(name);
+    }
+
     /// The intermediates evaluated here are kept with the rows they hold a value in: a column evaluated by a later step,
     /// or evaluated again after the next patches, reads the same values as the columns evaluated here.
     for (const auto & column : intermediates)
@@ -1237,12 +1262,15 @@ void MergeTreeReadersChain::evaluateDefaultsInRows(
     }
 }
 
-void MergeTreeReadersChain::completeDefaultIntermediates(
+NameSet MergeTreeReadersChain::completeDefaultIntermediates(
     const IMergeTreeReader & reader,
     ReadResult & result,
     Block & block,
-    const NamesAndTypesList & missing_columns)
+    const NamesAndTypesList & missing_columns,
+    const NameSet & read_before_patches)
 {
+    NameSet completed_before_patches;
+
     /// The columns to evaluate in the rest of their rows: the ones the expressions of the missing columns read,
     /// directly or not, and the missing columns themselves (or their parents, for subcolumns).
     NamesAndTypesList columns_to_complete;
@@ -1275,9 +1303,22 @@ void MergeTreeReadersChain::completeDefaultIntermediates(
         block.insert(kept);
         evaluateDefaultsInRows(reader, block, {column}, std::move(rows_to_evaluate));
 
+        /// A column evaluated from a value before the patches, directly or through another one completed so, is used
+        /// only by this evaluation and is not kept: its rows evaluated here are stale after the patches.
+        if (!read_before_patches.empty()
+            && (!reader.getDefaultsDependingOn({column.name}, read_before_patches).empty()
+                || std::ranges::any_of(reader.getDefaultExpressionInputs(column.name),
+                    [&](const String & input) { return completed_before_patches.contains(input); })))
+        {
+            completed_before_patches.insert(column.name);
+            continue;
+        }
+
         kept.column = block.getByName(column.name).column;
         result.default_intermediates_rows.erase(column.name);
     }
+
+    return completed_before_patches;
 }
 
 void MergeTreeReadersChain::forgetColumnsOverwrittenByStep(ReadResult & result, const MergeTreeRangeReader & range_reader)
@@ -1411,20 +1452,6 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
             additional_columns.insert(col);
     }
 
-    if (!result.default_intermediates_rows.empty())
-    {
-        NamesAndTypesList missing_columns;
-        size_t pos = 0;
-        for (const auto & column : range_reader.getReader()->getOriginalRequestedColumns())
-        {
-            if (pos < columns.size() && !columns[pos])
-                missing_columns.push_back(column);
-            ++pos;
-        }
-
-        completeDefaultIntermediates(*range_reader.getReader(), result, additional_columns, missing_columns);
-    }
-
     Block * intermediates = keep_intermediates ? &result.default_intermediates : nullptr;
 
     /// A column of the previous steps that a patch or an evaluation after patches changed is read with the value its
@@ -1448,21 +1475,41 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
                 read_before_patches.insert(col.name);
             }
         }
+    }
 
-        if (!read_before_patches.empty())
+    /// The intermediates that hold a value only in some rows are evaluated in the other rows after the substitution
+    /// above: in those rows they are a part of the first evaluation of the columns reading them, which reads the values
+    /// before the patches. Executing their expressions on the patched values instead could throw in a row whose
+    /// consumer a patch overwrites, e.g. `b DEFAULT intDiv(100, a)` read only by `y DEFAULT b` with both `a` and `y` patched.
+    NameSet completed_before_patches;
+    if (!result.default_intermediates_rows.empty())
+    {
+        NamesAndTypesList missing_columns;
+        size_t pos = 0;
+        for (const auto & column : range_reader.getReader()->getOriginalRequestedColumns())
         {
-            for (const auto & col : result.default_intermediates)
-            {
-                if (additional_columns.has(col.name) && !read_before_patches.contains(col.name)
-                    && (previous_header.empty() || !previous_header.has(col.name)) && !result.additional_columns.has(col.name))
-                    kept_intermediates.insert(col.name);
-            }
+            if (pos < columns.size() && !columns[pos])
+                missing_columns.push_back(column);
+            ++pos;
+        }
 
-            if (intermediates)
-            {
-                new_intermediates = result.default_intermediates;
-                intermediates = &new_intermediates;
-            }
+        completed_before_patches = completeDefaultIntermediates(
+            *range_reader.getReader(), result, additional_columns, missing_columns, read_before_patches);
+    }
+
+    if (!read_before_patches.empty())
+    {
+        for (const auto & col : result.default_intermediates)
+        {
+            if (additional_columns.has(col.name) && !read_before_patches.contains(col.name) && !completed_before_patches.contains(col.name)
+                && (previous_header.empty() || !previous_header.has(col.name)) && !result.additional_columns.has(col.name))
+                kept_intermediates.insert(col.name);
+        }
+
+        if (intermediates)
+        {
+            new_intermediates = result.default_intermediates;
+            intermediates = &new_intermediates;
         }
     }
 

@@ -150,11 +150,14 @@ private:
     /// Evaluates the columns of `result.default_intermediates` that hold a value only in some rows
     /// (see `ReadResult::default_intermediates_rows`) in their other rows, if the `DEFAULT` expressions of `missing_columns`
     /// read them or they are among `missing_columns`, and adds them to `block`, which holds the inputs.
-    static void completeDefaultIntermediates(
+    /// The columns of `read_before_patches` in `block` hold their values before the patches: the columns evaluated
+    /// from them are not kept in `result.default_intermediates` with the rows evaluated here, and are returned.
+    static NameSet completeDefaultIntermediates(
         const IMergeTreeReader & reader,
         ReadResult & result,
         Block & block,
-        const NamesAndTypesList & missing_columns);
+        const NamesAndTypesList & missing_columns,
+        const NameSet & read_before_patches);
 
     /// Evaluates the `DEFAULT` expressions of the columns in `result.columns_filled_by_defaults`
     /// once more, after patches were applied to `patched_columns` of the result accumulated up to
