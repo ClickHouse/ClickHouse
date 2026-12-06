@@ -59,3 +59,7 @@
 {'k':'2106-02-06 00:00:00'}
 2106-02-06 00:00:00
 ['2106-02-06 00:00:00']
+-- an integer carried by Dynamic or Variant follows the setting like CAST
+100
+[3599999]	1
+[3599999]
