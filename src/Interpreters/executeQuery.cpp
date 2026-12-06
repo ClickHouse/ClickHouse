@@ -771,7 +771,7 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     /// opted in to caching via explicit SETTINGS use_query_cache = true even when the outer query doesn't use the cache.
     query_pipeline.finalizeWriteInQueryResultCache();
 
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = getProcessorsProfileLogInfo(query_pipeline.getProcessors());
+    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = query_pipeline.getProcessorsProfileLogInfo();
 
     /// The pipeline is reset below, so its dump can only be logged here.
     if (!processors_profile_infos.empty())
@@ -4029,7 +4029,7 @@ static BlockIO executeQueryImpl(
                     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
                     try
                     {
-                        logProcessorProfile(context, query_pipeline.getProcessors(), elem.exception_code, elem.exception);
+                        logProcessorProfile(context, query_pipeline, elem.exception_code, elem.exception);
                     }
                     catch (...)
                     {

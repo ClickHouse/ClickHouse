@@ -63,6 +63,7 @@ namespace
 
 constexpr auto ANTHROPIC_KEYS_URL = "https://platform.claude.com/settings/keys";
 constexpr auto OPENAI_KEYS_URL = "https://platform.openai.com/api-keys";
+constexpr auto GOOGLE_KEYS_URL = "https://aistudio.google.com/apikey";
 
 constexpr auto OLLAMA_DEFAULT_HOST = "127.0.0.1";
 constexpr UInt16 OLLAMA_DEFAULT_PORT = 11434;
@@ -269,10 +270,18 @@ VectorWithMemoryTracking<UInt64> getVersionOfModel(std::string_view name)
         version.push_back(number);
 
         /// `6.2`, `5-5`: the next number is a part of the version when only a separator is between them.
-        if (pos + 1 < name.size() && (name[pos] == '.' || name[pos] == '-') && isNumericASCII(name[pos + 1]))
-            ++pos;
-        else
+        if (pos + 1 >= name.size() || (name[pos] != '.' && name[pos] != '-') || !isNumericASCII(name[pos + 1]))
             break;
+
+        /// A number with a letter right after it is a size, not a version: the `27b` of
+        /// `gemma-3-27b-it`, the `16k` of `gpt-3.5-turbo-16k`.
+        size_t next_end = pos + 1;
+        while (next_end < name.size() && isNumericASCII(name[next_end]))
+            ++next_end;
+        if (next_end < name.size() && isAlphaASCII(name[next_end]))
+            break;
+
+        ++pos;
     }
 
     return version;
@@ -646,6 +655,13 @@ VectorWithMemoryTracking<AIProviderSetup::Option> AIProviderSetup::findOptions()
         .path = {},
         .server = {}});
 
+    options.push_back(Option{
+        .kind = Option::Kind::GoogleKey,
+        .label = "Google: an API key",
+        .description = fmt::format("A key of the Gemini API is created at {}", GOOGLE_KEYS_URL),
+        .path = {},
+        .server = {}});
+
     return options;
 }
 
@@ -706,6 +722,8 @@ std::optional<AIConfiguration> AIProviderSetup::setUp(const Option & option)
             return setUpAPIKey("anthropic", "Anthropic", ANTHROPIC_KEYS_URL);
         case Option::Kind::OpenAIKey:
             return setUpAPIKey("openai", "OpenAI", OPENAI_KEYS_URL);
+        case Option::Kind::GoogleKey:
+            return setUpAPIKey("google", "Gemini", GOOGLE_KEYS_URL);
     }
 }
 
@@ -847,13 +865,13 @@ void AIProviderSetup::keepModelsWithNamePart(ModelList & models, std::string_vie
     std::erase_if(models, [&](const String & model) { return std::ranges::search(model, name_part, same_letter).empty(); });
 }
 
-std::optional<AIConfiguration> AIProviderSetup::setUpAPIKey(const String & provider_name, const String & provider_title, std::string_view keys_url)
+std::optional<AIConfiguration> AIProviderSetup::setUpAPIKey(const String & provider_name, const String & key_title, std::string_view keys_url)
 {
     /// The menu, where the address was shown, is not on the screen anymore.
     writeString(fmt::format("\nA key is created at {}\n\n", keys_url), out);
 
     /// The key is not shown: a bullet is echoed for every character of it.
-    const auto typed = readSecretInTerminal(terminal_fd, out, fmt::format("{} API key: ", provider_title));
+    const auto typed = readSecretInTerminal(terminal_fd, out, fmt::format("{} API key: ", key_title));
     if (!typed)
         return {};
 
@@ -888,6 +906,7 @@ bool AIProviderSetup::askToSave(const Option & option)
             break;
         case Option::Kind::AnthropicKey:
         case Option::Kind::OpenAIKey:
+        case Option::Kind::GoogleKey:
             question = fmt::format("Save the key for future sessions in {}? Only you can read the file. [Y/n] ", path.string());
             break;
     }
