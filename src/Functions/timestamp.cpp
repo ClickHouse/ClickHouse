@@ -25,10 +25,11 @@ namespace
 /// '2024 April 4' would otherwise be silently truncated to the Unix timestamp 2024. Reject any
 /// characters left after the value. The `Time64` parser also pads a fractional part that consists of a
 /// bare '.' with zeros, so reject a value that ends with '.', like '12:00:00.'.
-/// `value_begin` is the start of the argument: it cannot be taken from `buf.buffer()`, because
+/// `value` is the whole argument: its start cannot be taken from `buf.buffer()`, because
 /// `ReadBuffer::next` resets the working buffer to an empty one at the end of the data.
-void assertDateTimeFullyParsed(ReadBufferFromMemory & buf, const char * value_begin, bool skip_zero_padding)
+void assertDateTimeFullyParsed(ReadBufferFromMemory & buf, std::string_view value, bool skip_zero_padding)
 {
+    const char * value_begin = value.data();
     const char * value_end = buf.position();
 
     /// FixedString values are right-padded with zero bytes.
@@ -86,7 +87,7 @@ public:
         ReadBufferFromMemory read_buffer(str);
         DateTime64 value = 0;
         readDateTime64Text(value, DATETIME_SCALE, read_buffer, time_zone);
-        assertDateTimeFullyParsed(read_buffer, str.data(), skip_zero_padding);
+        assertDateTimeFullyParsed(read_buffer, str, skip_zero_padding);
         return value;
     }
 
@@ -95,7 +96,7 @@ public:
         ReadBufferFromMemory read_buffer(str);
         Decimal64 value = 0;
         readTime64Text(value, DATETIME_SCALE, read_buffer);
-        assertDateTimeFullyParsed(read_buffer, str.data(), skip_zero_padding);
+        assertDateTimeFullyParsed(read_buffer, str, skip_zero_padding);
         return value;
     }
 
