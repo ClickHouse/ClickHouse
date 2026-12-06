@@ -1,9 +1,14 @@
 #include <Storages/MergeTree/Streaming/ReadManager.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
+#include <Storages/StorageSnapshot.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/Streaming/Utils.h>
 
 #include <Processors/IProcessor.h>
+#include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
 
 #include <Core/Settings.h>
 
@@ -59,16 +64,53 @@ UInt64 getUncompressedBytes(const IMergeTreeDataPart & part, const Names & colum
     return bytes;
 }
 
+/// The parts and their ranges that the read round reads after the index analysis by the filters of the query.
+/// The parts that the filters prune are not read, so they must not be counted against the read budget.
+RangesInDataParts selectPartsToRead(const ReadRoundContext & context)
+{
+    const auto storage_metadata = context.storage.getInMemoryMetadataPtr(context.context, /*bypass_metadata_cache=*/true);
+    const auto streaming_metadata = extendMetadataWithStream(storage_metadata, context.stream_settings);
+    const auto storage_snapshot = context.storage.getStorageSnapshot(streaming_metadata, context.context);
+
+    auto plan = MergeTreeDataSelectExecutor(context.storage).read(
+        context.columns_to_read,
+        storage_snapshot,
+        context.query_info,
+        context.context,
+        context.max_block_size,
+        context.requested_num_streams,
+        /*max_block_numbers_to_read=*/nullptr,
+        /*enable_parallel_reading=*/false);
+
+    if (!plan || !plan->getRootNode())
+        return {};
+
+    auto & reading = typeid_cast<ReadFromMergeTree &>(*plan->getRootNode()->step);
+    for (const auto * filter : {&context.index_filter, &context.row_level_filter, &context.prewhere_filter})
+        if (filter->has_value())
+            reading.addFilter((*filter)->actions.clone(), (*filter)->column_name);
+
+    static_cast<SourceStepWithFilterBase &>(reading).applyFilters();
+    return reading.selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/false)->parts_with_ranges;
+}
+
 VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
     const ReadRoundContext & context,
     const ReadState & state,
     const std::set<String> & pending_partitions,
     const std::map<String, Int64> & safe_block_numbers)
 {
+    auto parts_to_read = selectPartsToRead(context);
+    std::ranges::sort(parts_to_read, [](const RangesInDataPart & lhs, const RangesInDataPart & rhs)
+    {
+        return lhs.data_part->info < rhs.data_part->info;
+    });
+
     VectorWithMemoryTracking<ReadyPart> ready_parts;
 
-    for (const auto & part : context.storage.getDataPartsVectorForInternalUsage())
+    for (const auto & part_to_read : parts_to_read)
     {
+        const auto & part = part_to_read.data_part;
         const auto & partition_id = part->info.getPartitionId();
         if (!pending_partitions.contains(partition_id))
             continue;
@@ -77,13 +119,18 @@ VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
         if (!isReadyPart(*part, cursor.block_number, safe_block_numbers.at(partition_id)))
             continue;
 
+        /// Only the selected ranges of the part are read, the bytes are counted in proportion to their rows.
+        const UInt64 rows = part_to_read.getRowsCount();
+        const UInt64 part_bytes = getUncompressedBytes(*part, context.columns_to_read, context.context->getSettingsRef());
+        const UInt64 bytes = part->rows_count ? static_cast<UInt64>(static_cast<double>(part_bytes) * static_cast<double>(rows) / static_cast<double>(part->rows_count)) : part_bytes;
+
         const bool is_first_of_partition = ready_parts.empty() || ready_parts.back().partition_id != partition_id;
         const time_t previous_time = is_first_of_partition ? 0 : ready_parts.back().time;
         ready_parts.push_back(ReadyPart{
             .partition_id = partition_id,
             .part = part,
-            .rows = part->rows_count,
-            .bytes = getUncompressedBytes(*part, context.columns_to_read, context.context->getSettingsRef()),
+            .rows = rows,
+            .bytes = bytes,
             .time = std::max(previous_time, part->modification_time),
         });
     }

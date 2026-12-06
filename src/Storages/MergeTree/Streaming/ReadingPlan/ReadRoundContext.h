@@ -17,6 +17,8 @@ struct ReadRoundContext
     const StreamSettings stream_settings;
     const std::optional<FilterDAGInfo> row_level_filter;
     const std::optional<FilterDAGInfo> prewhere_filter;
+    /// The filter of the query for the index analysis of the data read. It does not filter the rows.
+    const std::optional<FilterDAGInfo> index_filter;
     const ContextPtr context;
     const Names columns_to_read;
     const size_t requested_num_streams;
