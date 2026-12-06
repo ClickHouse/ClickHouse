@@ -1,0 +1,88 @@
+Shared result of EXISTS and NOT EXISTS
+364	265106
+364	265106
+364	265106
+364	265106
+A runtime filter built inside the shared part
+364	265106
+Nested EXISTS and NOT EXISTS
+846	354041
+846	354041
+Scalar subquery
+1200	519400	402211
+1200	519400	402211
+Empty outer input
+0
+1200
+Fragments
+Query fragment 7 (main) · tasks=1
+GatherSend
+  Expression
+    MergingAggregated
+      GatherReceive
+
+Query fragment 6 (stage_6) · tasks=3
+GatherSend
+  Aggregating
+    Expression
+      JoinLogical
+        Filter
+          JoinLogical
+            Expression
+              Distinct
+                Filter
+                  ShuffleReceive
+            Expression
+              ReadFromMergeTree
+        BuildRuntimeFilter
+          Expression
+            ShuffleReceive
+
+Query fragment 5 (stage_5) · tasks=3
+ShuffleSend
+  ShuffleReceive
+
+Query fragment 4 (stage_4) · tasks=3
+ShuffleSend
+  ShuffleReceive
+
+Query fragment 3 (stage_3) · tasks=3
+ShuffleSend
+  ShuffleReceive
+
+Query fragment 2 (stage_2) · tasks=3
+ShuffleSend
+  ShuffleReceive
+
+Query fragment 1 (stage_1) · tasks=3
+ShuffleSend
+  Expression
+    JoinLogical
+      Expression
+        Filter
+          JoinLogical
+            Expression
+              Distinct
+                Filter
+                  ShuffleReceive
+            Expression
+              ReadFromMergeTree
+      BuildRuntimeFilter
+        ShuffleReceive
+
+Query fragment 0 (stage_0) · tasks=3
+ShuffleSend
+  Expression
+    ReadFromMergeTree
+
+Exchanges:
+  exchange_0: any, persisted, F0 -> F3, buckets 3 -> 3
+  exchange_0: any, persisted, F0 -> F4, buckets 3 -> 3
+  exchange_1: any, persisted, F1 -> F2, buckets 3 -> 3
+  exchange_1: any, persisted, F1 -> F5, buckets 3 -> 3
+  exchange_2: hash(__table1.v), streaming, F2 -> F6, buckets 3 -> 3
+  exchange_3: hash(__table1.g), streaming, F3 -> F1, buckets 3 -> 3
+  exchange_4: hash(__table1.g), streaming, F4 -> F1, buckets 3 -> 3
+  exchange_5: hash(__table1.v), streaming, F5 -> F6, buckets 3 -> 3
+  exchange_6: gather, streaming, F6 -> F7, buckets 3 -> 1
+Levels: [F0] -> [F3, F4] -> [F1] -> [F2, F5] -> [F6] -> [F7]

@@ -26,6 +26,7 @@
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
+#include <Processors/QueryPlan/SubqueryResultFilesSteps.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/StorageMemory.h>
 #include <Storages/StorageValues.h>
@@ -212,8 +213,9 @@ UnaryStepStatsKind classifyUnaryStepStats(const IQueryPlanStep & step)
         return UnaryStepStatsKind::LogicalExchange;
 
     /// These steps leave the rows and the existing columns unchanged: they tee their input to several consumers, copy it
-    /// into a buffer or the query result cache, build a runtime filter or extremes from it, or append window columns.
+    /// into a buffer, files or the query result cache, build a runtime filter or extremes from it, or append window columns.
     if (typeid_cast<const CommonSubplanStep *>(&step) || typeid_cast<const SaveSubqueryResultToBufferStep *>(&step)
+        || typeid_cast<const SaveSubqueryResultToFilesStep *>(&step)
         || typeid_cast<const StreamInQueryResultCacheStep *>(&step) || typeid_cast<const BuildRuntimeFilterStep *>(&step)
         || typeid_cast<const ExtremesStep *>(&step) || typeid_cast<const WindowStep *>(&step))
         return UnaryStepStatsKind::PassThrough;

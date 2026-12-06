@@ -30,6 +30,7 @@
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/PreparedSets.h>
@@ -87,7 +88,6 @@ namespace Setting
 {
 
 extern const SettingsBool correlated_subqueries_substitute_equivalent_expressions;
-extern const SettingsBool correlated_subqueries_use_in_memory_buffer;
 extern const SettingsBool join_use_nulls;
 extern const SettingsBool use_variant_as_common_type;
 extern const SettingsDecorrelationJoinKind correlated_subqueries_default_join_kind;
@@ -404,15 +404,13 @@ std::optional<ColumnWithType> traceUnionColumnIntoArm(
 /// buffer, so neither alone is authoritative: keep the protection when either would buffer.
 bool referencedInputUsesInMemoryBuffer(const DecorrelationContext & context)
 {
-    auto would_buffer = [](const Settings & settings_to_check)
+    auto would_buffer = [](const ContextPtr & context_to_check)
     {
-        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
-            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT;
+        return QueryPlanOptimizationSettings::correlatedSubqueriesUseBuffer(context_to_check->getSettingsRef(), context_to_check->getConfigRef());
     };
-    const auto & settings = context.planner_context->getQueryContext()->getSettingsRef();
     const auto top_level_context = context.planner_context->getQueryContext();
-    return would_buffer(settings)
-        || (top_level_context->hasQueryContext() && would_buffer(top_level_context->getQueryContext()->getSettingsRef()));
+    return would_buffer(top_level_context)
+        || (top_level_context->hasQueryContext() && would_buffer(top_level_context->getQueryContext()));
 }
 
 /// The distinct values of the correlated columns in the outer plan (the domain of the correlated subquery),

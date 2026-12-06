@@ -371,10 +371,9 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     enable_full_text_index = from[Setting::enable_full_text_index];
     const auto & through_join = from[Setting::query_plan_read_in_order_through_join];
     read_in_order_through_join = through_join.is_keyword ? 2 : through_join.base.value;
-    /// In-memory buffer for correlated subqueries uses a non-serializable ChunkBuffer,
-    /// incompatible with distributed execution. When make_distributed_plan is enabled,
-    /// always use the materialization path (materializeQueryPlanReferences) instead.
-    correlated_subqueries_use_in_memory_buffer = from[Setting::correlated_subqueries_use_in_memory_buffer]
+    /// Without the server configuration a distributed plan cannot know if the storage for temporary files
+    /// exists, so it copies the subplans; the constructor from a context decides with the configuration.
+    correlated_subqueries_use_buffer = from[Setting::correlated_subqueries_use_in_memory_buffer]
         && from[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
         && !from[Setting::make_distributed_plan];
 
@@ -531,6 +530,8 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
                 max_parallel_replicas = std::min<size_t>(nodes, max_parallel_replicas);
     }
 
+    correlated_subqueries_use_buffer = correlatedSubqueriesUseBuffer(from->getSettingsRef(), from->getConfigRef());
+
 #if defined(OS_LINUX) || defined(OS_DARWIN)
     /// Auto-select the exchange kind when it is not forced: use Streaming only when its listener will
     /// run (both the port and a listen host are configured), otherwise Persisted. This avoids planning
@@ -573,4 +574,16 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
         && from->getSettingsRef()[Setting::parallel_replicas_plan_based]
         && !ClusterProxy::hasForeignShardScope(from);
 }
+
+bool QueryPlanOptimizationSettings::correlatedSubqueriesUseBuffer(const Settings & settings, const Poco::Util::AbstractConfiguration & config)
+{
+    if (!settings[Setting::correlated_subqueries_use_in_memory_buffer]
+        || settings[Setting::correlated_subqueries_default_join_kind] != DecorrelationJoinKind::RIGHT)
+        return false;
+    if (!settings[Setting::make_distributed_plan])
+        return true;
+    return settings[Setting::enable_cascades_optimizer]
+        && (settings[Setting::distributed_plan_execute_locally] || config.has("distributed_query.temporary_files_storage"));
+}
+
 }

@@ -167,6 +167,8 @@ public:
 
 private:
     void startStageWithDependencies(const String & stage_name, UnorderedSetWithMemoryTracking<String> & executed_stages);
+    /// Starts the stages that merge the runtime filters built in `producer`, and the next levels of their merge trees.
+    void startFilterStagesReadingFrom(const String & producer, UnorderedSetWithMemoryTracking<String> & executed_stages);
 
 protected:
     DistributedQueryPlanExecutor(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_);

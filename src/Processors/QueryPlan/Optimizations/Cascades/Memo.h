@@ -4,6 +4,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/OptimizerContext.h>
 #include <Common/Logger.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -28,10 +29,16 @@ public:
     void dump(WriteBuffer & out) const;
     [[nodiscard]] String dump() const;
 
+    /// The group of the writer of the result `result_id` of a common subplan; its readers take their
+    /// statistics from it.
+    void setSubqueryResultWriterGroup(size_t result_id, GroupId group_id);
+    [[nodiscard]] GroupId getSubqueryResultWriterGroup(size_t result_id) const;
+
 private:
     LoggerPtr log;
     VectorWithMemoryTracking<GroupPtr> groups_by_id;
     OptimizerContext context;
+    UnorderedMapWithMemoryTracking<size_t, GroupId> subquery_result_writer_groups;
 };
 
 }
