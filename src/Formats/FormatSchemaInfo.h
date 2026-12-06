@@ -30,7 +30,8 @@ public:
         bool require_message,
         bool is_server,
         const String & format_schema_path,
-        bool generated_ = false);
+        bool generated_ = false,
+        ContextPtr definer_context_ = nullptr);
     FormatSchemaInfo(const FormatSettings & settings, const String & format, bool require_message);
 
     inline static const String CACHE_DIR_NAME = "__cache__";
@@ -70,7 +71,8 @@ private:
         const String & format_schema, const String & format, bool require_message, bool is_server, const String & format_schema_path);
     void verifySchemaFileName(const String & format_schema, bool require_message, fs::path & path);
     void handleSchemaContent(const String & content, const String & format, bool is_server, const String & format_schema_path);
-    void handleSchemaSourceQuery(const String & format_schema, const String & format, bool is_server, const String & format_schema_path);
+    void handleSchemaSourceQuery(
+        const String & format_schema, const String & format, bool is_server, const String & format_schema_path, const ContextPtr & definer_context);
     String querySchema(const String & query, const ContextPtr & query_context);
     void storeSchemaOnDisk(const fs::path & file_path, const String & content);
     void processSchemaFile(fs::path path, const String & default_file_extension, bool is_server, const String & format_schema_path);

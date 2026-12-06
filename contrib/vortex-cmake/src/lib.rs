@@ -1,5 +1,5 @@
-//! C bindings over the `vortex` crate for ClickHouse's `Vortex` input and output formats. Arrays
-//! cross the boundary as Arrow C Data Interface structs, and reads and writes are delegated back
+//! C bindings over the `vortex` crate for ClickHouse's `Vortex` input and output formats.
+//! Scans export ClickHouse columns. Reads and writes are delegated back
 //! through callbacks, so a file is always accessed through ClickHouse's own buffers - local disk,
 //! S3, HTTP - with their throttling and accounting.
 //!
@@ -15,6 +15,11 @@
 // The handle and value types spell out that they live on the C boundary, the way `FFI_ArrowSchema`
 // and `FFI_ArrowArray` do in the signatures right next to them.
 #![allow(non_camel_case_types)]
+// The expression builders are called through function pointers, which Clang CFI checks against the C type.
+#![feature(cfi_encoding)]
+
+mod exporter;
+pub use exporter::FFI_VortexColumn;
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -26,9 +31,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 
-use arrow_array::cast::AsArray;
 use arrow_array::ffi::{from_ffi, FFI_ArrowArray, FFI_ArrowSchema};
-use arrow_array::{Array, RecordBatch, StructArray};
+use arrow_array::{RecordBatch, StructArray};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use async_task::Runnable;
 use concurrent_queue::ConcurrentQueue;
@@ -38,9 +42,12 @@ use vortex::array::buffer::BufferHandle;
 use vortex::array::VortexSessionExecute;
 use vortex::arrow::ArrowSessionExt;
 use vortex::buffer::{Alignment, Buffer, ByteBufferMut};
-use vortex::dtype::{FieldName, Nullability};
+use vortex::dtype::extension::{ExtDType, ExtVTable};
+use vortex::dtype::{DType, FieldName, Nullability};
 use vortex::error::{vortex_err, VortexResult};
-use vortex::expr::{get_item, is_null, lit, merge, not, pack, root, select, Expression};
+use vortex::expr::{
+    and, compare, get_item, is_null, lit, merge, not, or, pack, root, select, Expression,
+};
 use vortex::extension::datetime::{Date, TimeUnit, Timestamp, TimestampOptions};
 use vortex::file::{OpenOptionsSessionExt, VortexFile, WriteOptionsSessionExt};
 use vortex::io::runtime::{AbortHandle, AbortHandleRef, Executor, Handle, Task};
@@ -48,9 +55,7 @@ use vortex::io::session::RuntimeSessionExt;
 use vortex::io::{CoalesceConfig, IoBuf, VortexReadAt, VortexWrite};
 use vortex::layout::layouts::row_idx::row_idx;
 use vortex::scalar::Scalar;
-use vortex::scalar_fn::fns::binary::Binary;
-use vortex::scalar_fn::fns::operators::Operator;
-use vortex::scalar_fn::ScalarFnVTableExt;
+use vortex::scalar_fn::builtin::operators::CompareOperator;
 use vortex::scan::selection::Selection;
 use vortex::scan::strict_sorted_buffer::StrictSortedBuffer;
 use vortex::session::VortexSession;
@@ -71,7 +76,7 @@ pub type FFI_VortexWriteCallback =
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FFI_VortexTaskQueue {
-    /// Decoding, filtering and exporting to Arrow: work that needs a core.
+    /// Decoding, filtering and exporting columns: work that needs a core.
     CPU = 0,
     /// Work that calls the read callback and blocks until it returns.
     IO = 1,
@@ -274,7 +279,11 @@ struct ParkedRegistration<'a> {
 impl Drop for ParkedRegistration<'_> {
     fn drop(&mut self) {
         self.runtime.num_parked.fetch_sub(1, Ordering::Release);
-        let mut parked = self.runtime.parked.lock().unwrap_or_else(|e| e.into_inner());
+        let mut parked = self
+            .runtime
+            .parked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         parked.retain(|(parked_id, _)| *parked_id != self.id);
     }
 }
@@ -440,6 +449,7 @@ impl Drop for FFI_VortexScan {
     }
 }
 
+#[cfi_encoding = "20FFI_VortexExpression"]
 pub struct FFI_VortexExpression(Expression);
 
 pub struct FFI_VortexWriter {
@@ -739,7 +749,7 @@ pub struct FFI_VortexScanOptions {
     /// `io_concurrency` and `coalesce_max_read_bytes`.
     pub max_splits_in_flight: u32,
 
-    /// Whether a split the filter emptied is still handed to `on_chunk` as a null array. It only
+    /// Whether a split the filter emptied is still handed to `on_chunk` as a null pointer. It only
     /// tells the caller that the file order moved on, so a caller that does not restore the file
     /// order has nothing to do with it - and on a selective scan almost every split is empty, so
     /// reporting them costs far more than the rows do.
@@ -747,24 +757,22 @@ pub struct FFI_VortexScanOptions {
 }
 
 /// The callbacks a scan reports to. Both run on the caller's own threads, possibly several at a
-/// time. Neither of them may call back into the library. `on_chunk` has no handle to call with in
-/// the first place - the scan is only handed over once `vortex_ffi_scan_create` returns, and chunks
-/// can arrive before that - so it stops the scan by returning non-zero instead. `on_finish` runs
+/// time. The chunk callback can read its column exporters. Neither callback may call scan or
+/// runtime functions. Chunks can arrive before `vortex_ffi_scan_create` returns the scan handle,
+/// so the chunk callback stops the scan by returning nonzero. The finish callback runs
 /// inside the scan's own driver task, which `vortex_ffi_scan_cancel` would drop from under itself.
 /// `vortex_ffi_scan_cancel` and `vortex_ffi_scan_release` are for the other threads of the caller.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FFI_VortexScanCallbacks {
     pub context: *mut c_void,
-    /// Delivers one chunk: an Arrow struct array in the scan's schema, together with the position
-    /// of its split in the file. The array is borrowed for the duration of the call - the callback
-    /// takes the data out of it (or releases it) before returning, and must not keep the pointer.
-    /// A null array means the split matched no rows; it is reported only when
-    /// `report_empty_splits` is set, so that a caller restoring the file order can see the gap. Returning non-zero stops the scan; it is the only way `on_chunk` has
-    /// to stop it, and it surfaces from `on_finish` as an error.
+    /// Delivers a decoded split, borrowed until the callback returns. The callback reads it in
+    /// blocks with `vortex_ffi_split_next`.
+    /// With `report_empty_splits`, a null pointer reports an empty split so the caller can restore
+    /// file order. A nonzero return stops the scan and reports an error through `on_finish`.
     pub on_chunk: unsafe extern "C" fn(
         context: *mut c_void,
-        array: *mut FFI_ArrowArray,
+        split: *mut FFI_VortexSplit,
         split_index: u64,
     ) -> i32,
     /// Reports the end of the scan, exactly once: null if every split was delivered, otherwise
@@ -777,50 +785,135 @@ pub struct FFI_VortexScanCallbacks {
     pub on_finish: unsafe extern "C" fn(context: *mut c_void, error: *const c_char),
 }
 
+/// The decoded columns of a split and the next row to export.
+// The C representation gives the chunk callback the same CFI type name in Rust and C++.
+#[repr(C)]
+pub struct FFI_VortexSplit {
+    root: FFI_VortexColumn,
+    offset: usize,
+}
+
+/// A borrowed row range and the dimensions needed to allocate its ClickHouse buffers.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FFI_VortexColumnView {
+    pub column: *const FFI_VortexColumn,
+    pub offset: usize,
+    pub rows: usize,
+    pub value_bytes: usize,
+    pub num_children: usize,
+    /// The ClickHouse type of the values that `vortex_ffi_column_write` writes, or null if the
+    /// column writes no values. A timestamp type has no time zone.
+    pub clickhouse_type: *const c_char,
+}
+
+/// Takes the next block of up to `max_rows` rows and sets `last` when no rows are left. The view
+/// and its children are valid until `on_chunk` returns.
+///
+/// # Safety
+/// `split` must be the split of the current `on_chunk` call, `max_rows` must be positive, and
+/// `last` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_split_next(
+    split: *mut FFI_VortexSplit,
+    max_rows: usize,
+    last: *mut bool,
+) -> FFI_VortexColumnView {
+    let split = unsafe { &mut *split };
+
+    let end = split
+        .offset
+        .saturating_add(max_rows)
+        .min(split.root.validity.len());
+    let view = split.root.view(split.offset..end);
+    split.offset = end;
+
+    unsafe { *last = end == split.root.validity.len() };
+    view
+}
+
+/// Returns a child view covering the parent rows or their list elements.
+///
+/// # Safety
+/// `view` must be an unmodified view of a live split and `index` must be below `num_children`.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_column_child(
+    view: FFI_VortexColumnView,
+    index: usize,
+) -> FFI_VortexColumnView {
+    unsafe { &*view.column }.child_view(view.offset..view.offset + view.rows, index)
+}
+
+/// Fills the host column's value storage, end offsets and byte null map.
+///
+/// # Safety
+/// `view` must be an unmodified view of a live split. Each output buffer
+/// must be disjoint, aligned and writable for its given length. Empty buffers may be null.
+/// A non-null `error` must point to a writable error pointer.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_column_write(
+    view: FFI_VortexColumnView,
+    values: *mut u8,
+    value_bytes: usize,
+    offsets: *mut u64,
+    num_offsets: usize,
+    nulls: *mut u8,
+    num_nulls: usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe fn buffer<'a, T>(ptr: *mut T, len: usize) -> &'a mut [std::mem::MaybeUninit<T>] {
+        if len == 0 {
+            &mut []
+        } else {
+            unsafe { std::slice::from_raw_parts_mut(ptr.cast(), len) }
+        }
+    }
+    unsafe {
+        ffi_wrap(error, -1, || {
+            (*view.column)
+                .write(
+                    view,
+                    buffer(values, value_bytes),
+                    buffer(offsets, num_offsets),
+                    buffer(nulls, num_nulls),
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(0)
+        })
+    }
+}
+
 /// The callbacks as the tasks carry them: the pointer is kept as an integer so that the struct
 /// stays `Send`. The caller guarantees the context outlives the scan.
 #[derive(Clone, Copy)]
 struct ScanCallbacks {
     context: usize,
-    on_chunk: unsafe extern "C" fn(*mut c_void, *mut FFI_ArrowArray, u64) -> i32,
+    on_chunk: unsafe extern "C" fn(*mut c_void, *mut FFI_VortexSplit, u64) -> i32,
     on_finish: unsafe extern "C" fn(*mut c_void, *const c_char),
     report_empty_splits: bool,
 }
 
 impl ScanCallbacks {
-    fn deliver(&self, array: Option<FFI_ArrowArray>, split_index: u64) -> VortexResult<()> {
+    fn deliver(&self, array: Option<FFI_VortexColumn>, split_index: u64) -> VortexResult<()> {
         let empty = array.is_none();
         if empty && !self.report_empty_splits {
             return Ok(());
         }
-        let result = match array {
-            None => unsafe {
-                (self.on_chunk)(
-                    self.context as *mut c_void,
-                    std::ptr::null_mut(),
-                    split_index,
-                )
-            },
-            Some(array) => {
-                // The array lives on this stack frame for the duration of the call: the callback
-                // consumes it - imports it, which moves the data out and marks the struct released,
-                // or releases it - and does not keep the pointer. It must not be released here as
-                // well, so the local is a `ManuallyDrop`.
-                let mut array = std::mem::ManuallyDrop::new(array);
-                unsafe {
-                    (self.on_chunk)(
-                        self.context as *mut c_void,
-                        &mut *array as *mut FFI_ArrowArray,
-                        split_index,
-                    )
-                }
-            }
+        let mut split = array.map(|root| FFI_VortexSplit { root, offset: 0 });
+        let result = unsafe {
+            (self.on_chunk)(
+                self.context as *mut c_void,
+                split
+                    .as_mut()
+                    .map_or(std::ptr::null_mut(), std::ptr::from_mut),
+                split_index,
+            )
         };
         if result != 0 {
             return Err(if empty {
                 vortex_err!("ClickHouse rejected the empty split {split_index}")
             } else {
-                vortex_err!("ClickHouse failed to convert the chunk of split {split_index}")
+                vortex_err!("ClickHouse failed to convert split {split_index}")
             });
         }
         Ok(())
@@ -878,9 +971,9 @@ fn scan_task_error(outcome: Result<VortexResult<()>, Box<dyn Any + Send>>) -> Op
 
 /// Creates a scan and starts it. Optimizing the expression and computing the splits happens here,
 /// on the calling thread; from then on the scan is a driver task that spawns one task per split, as
-/// far ahead as the `max_splits_in_flight` permits allow. A split task reads, decodes and exports
-/// its data, then calls `on_chunk` on the thread it is running on, and the permit it took is only
-/// returned when the caller releases that chunk - so the caller sets the pace.
+/// far ahead as the `max_splits_in_flight` permits allow. A split task reads and decodes its data,
+/// then lends it to `on_chunk` on the same thread. The permit it took is only returned when the
+/// caller releases it with `vortex_ffi_scan_release` - so the caller sets the pace.
 ///
 /// A split that matched no rows returns its own permit, as there is nothing for the caller to
 /// release. The driver joins finished tasks even while it is waiting for a permit: with every
@@ -1011,25 +1104,10 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                 }
             };
 
-            // The export to Arrow happens inside the split task, on the caller's thread, and is
-            // checked against the scan schema so that every chunk can be imported with the single
-            // schema `vortex_ffi_scan_schema` returns.
             let session = reader.session.clone();
-            let struct_field = Field::new_struct("", schema.fields().clone(), false);
-            let expected_type = struct_field.data_type().clone();
+            let dtype = builder.dtype().map_err(|e| e.to_string())?;
             let builder = builder.map(move |chunk| {
-                let mut ctx = session.create_execution_ctx();
-                let arrow = session
-                    .arrow()
-                    .execute_arrow(chunk, Some(&struct_field), &mut ctx)?;
-                if arrow.data_type() != &expected_type {
-                    return Err(vortex_err!(
-                        "Vortex chunk exported as {} instead of the scan schema {}",
-                        arrow.data_type(),
-                        expected_type
-                    ));
-                }
-                Ok(FFI_ArrowArray::new(&arrow.as_struct().to_data()))
+                FFI_VortexColumn::batch(chunk, &dtype, &mut session.create_execution_ctx())
             });
 
             // Why the splits are driven as futures over a channel rather than one thread per split:
@@ -1204,6 +1282,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_free(scan: *mut FFI_VortexScan) {
 /// Vortex requires both sides of a comparison to have the same type.
 #[repr(i32)]
 #[derive(Clone, Copy)]
+#[cfi_encoding = "23FFI_VortexPrimitiveType"]
 pub enum FFI_VortexPrimitiveType {
     I8 = 0,
     I16 = 1,
@@ -1220,6 +1299,7 @@ pub enum FFI_VortexPrimitiveType {
 /// The operator of `vortex_ffi_expr_compare`.
 #[repr(i32)]
 #[derive(Clone, Copy)]
+#[cfi_encoding = "28FFI_VortexComparisonOperator"]
 pub enum FFI_VortexComparisonOperator {
     Eq = 0,
     NotEq = 1,
@@ -1232,6 +1312,7 @@ pub enum FFI_VortexComparisonOperator {
 /// The unit of a temporal literal; the values mirror the discriminants of the Vortex `TimeUnit`.
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfi_encoding = "18FFI_VortexTimeUnit"]
 pub enum FFI_VortexTimeUnit {
     Nanoseconds = 0,
     Microseconds = 1,
@@ -1252,20 +1333,40 @@ impl From<FFI_VortexTimeUnit> for TimeUnit {
     }
 }
 
-// Every builder below returns null for input it cannot use, borrows rather than consumes its
-// arguments, and returns a handle that has to be freed with `vortex_ffi_expr_free`.
+// Every builder below borrows rather than consumes its arguments and returns a handle that has to
+// be freed with `vortex_ffi_expr_free`. Null without an error is input the builder cannot use, and
+// the caller does not push that condition down. Null with an error is a failure in Vortex, a panic
+// included, and the caller reports it.
+
+/// Creates an extension scalar. `Scalar::extension` would panic where this fails.
+fn extension_scalar<V: ExtVTable + Default>(
+    metadata: V::Metadata,
+    storage: Scalar,
+) -> Result<Scalar, String> {
+    let dtype = ExtDType::<V>::try_new(metadata, storage.dtype().nullability())
+        .map_err(|e| e.to_string())?;
+    Scalar::try_new(DType::Extension(dtype.erased()), storage.into_value())
+        .map_err(|e| e.to_string())
+}
 
 /// Creates an expression referencing the top-level column `name`.
 #[no_mangle]
-pub unsafe extern "C" fn vortex_ffi_expr_column(name: *const c_char) -> *mut FFI_VortexExpression {
-    if name.is_null() {
-        return std::ptr::null_mut();
+pub unsafe extern "C" fn vortex_ffi_expr_column(
+    name: *const c_char,
+    error: *mut *mut c_char,
+) -> *mut FFI_VortexExpression {
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            if name.is_null() {
+                return Ok(std::ptr::null_mut());
+            }
+            let Ok(name) = CStr::from_ptr(name).to_str() else {
+                return Ok(std::ptr::null_mut());
+            };
+            let expr = get_item(FieldName::from(name), root());
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
+        })
     }
-    let Ok(name) = (unsafe { CStr::from_ptr(name) }).to_str() else {
-        return std::ptr::null_mut();
-    };
-    let expr = get_item(FieldName::from(name), root());
-    Box::into_raw(Box::new(FFI_VortexExpression(expr)))
 }
 
 /// Creates a signed integer literal of the given type. Returns null if the value does not fit.
@@ -1273,25 +1374,30 @@ pub unsafe extern "C" fn vortex_ffi_expr_column(name: *const c_char) -> *mut FFI
 pub unsafe extern "C" fn vortex_ffi_expr_literal_int(
     ptype: FFI_VortexPrimitiveType,
     value: i64,
+    error: *mut *mut c_char,
 ) -> *mut FFI_VortexExpression {
-    let nullability = Nullability::NonNullable;
-    let scalar = match ptype {
-        FFI_VortexPrimitiveType::I8 => match i8::try_from(value) {
-            Ok(v) => Scalar::primitive(v, nullability),
-            Err(_) => return std::ptr::null_mut(),
-        },
-        FFI_VortexPrimitiveType::I16 => match i16::try_from(value) {
-            Ok(v) => Scalar::primitive(v, nullability),
-            Err(_) => return std::ptr::null_mut(),
-        },
-        FFI_VortexPrimitiveType::I32 => match i32::try_from(value) {
-            Ok(v) => Scalar::primitive(v, nullability),
-            Err(_) => return std::ptr::null_mut(),
-        },
-        FFI_VortexPrimitiveType::I64 => Scalar::primitive(value, nullability),
-        _ => return std::ptr::null_mut(),
-    };
-    Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar))))
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            let nullability = Nullability::NonNullable;
+            let scalar = match ptype {
+                FFI_VortexPrimitiveType::I8 => match i8::try_from(value) {
+                    Ok(v) => Scalar::primitive(v, nullability),
+                    Err(_) => return Ok(std::ptr::null_mut()),
+                },
+                FFI_VortexPrimitiveType::I16 => match i16::try_from(value) {
+                    Ok(v) => Scalar::primitive(v, nullability),
+                    Err(_) => return Ok(std::ptr::null_mut()),
+                },
+                FFI_VortexPrimitiveType::I32 => match i32::try_from(value) {
+                    Ok(v) => Scalar::primitive(v, nullability),
+                    Err(_) => return Ok(std::ptr::null_mut()),
+                },
+                FFI_VortexPrimitiveType::I64 => Scalar::primitive(value, nullability),
+                _ => return Ok(std::ptr::null_mut()),
+            };
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar)))))
+        })
+    }
 }
 
 /// Creates an unsigned integer literal of the given type. Returns null if the value does not fit.
@@ -1299,25 +1405,30 @@ pub unsafe extern "C" fn vortex_ffi_expr_literal_int(
 pub unsafe extern "C" fn vortex_ffi_expr_literal_uint(
     ptype: FFI_VortexPrimitiveType,
     value: u64,
+    error: *mut *mut c_char,
 ) -> *mut FFI_VortexExpression {
-    let nullability = Nullability::NonNullable;
-    let scalar = match ptype {
-        FFI_VortexPrimitiveType::U8 => match u8::try_from(value) {
-            Ok(v) => Scalar::primitive(v, nullability),
-            Err(_) => return std::ptr::null_mut(),
-        },
-        FFI_VortexPrimitiveType::U16 => match u16::try_from(value) {
-            Ok(v) => Scalar::primitive(v, nullability),
-            Err(_) => return std::ptr::null_mut(),
-        },
-        FFI_VortexPrimitiveType::U32 => match u32::try_from(value) {
-            Ok(v) => Scalar::primitive(v, nullability),
-            Err(_) => return std::ptr::null_mut(),
-        },
-        FFI_VortexPrimitiveType::U64 => Scalar::primitive(value, nullability),
-        _ => return std::ptr::null_mut(),
-    };
-    Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar))))
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            let nullability = Nullability::NonNullable;
+            let scalar = match ptype {
+                FFI_VortexPrimitiveType::U8 => match u8::try_from(value) {
+                    Ok(v) => Scalar::primitive(v, nullability),
+                    Err(_) => return Ok(std::ptr::null_mut()),
+                },
+                FFI_VortexPrimitiveType::U16 => match u16::try_from(value) {
+                    Ok(v) => Scalar::primitive(v, nullability),
+                    Err(_) => return Ok(std::ptr::null_mut()),
+                },
+                FFI_VortexPrimitiveType::U32 => match u32::try_from(value) {
+                    Ok(v) => Scalar::primitive(v, nullability),
+                    Err(_) => return Ok(std::ptr::null_mut()),
+                },
+                FFI_VortexPrimitiveType::U64 => Scalar::primitive(value, nullability),
+                _ => return Ok(std::ptr::null_mut()),
+            };
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar)))))
+        })
+    }
 }
 
 /// Creates a floating-point literal of the given type. An `F32` value has to be exactly
@@ -1326,27 +1437,39 @@ pub unsafe extern "C" fn vortex_ffi_expr_literal_uint(
 pub unsafe extern "C" fn vortex_ffi_expr_literal_float(
     ptype: FFI_VortexPrimitiveType,
     value: f64,
+    error: *mut *mut c_char,
 ) -> *mut FFI_VortexExpression {
-    let nullability = Nullability::NonNullable;
-    let scalar = match ptype {
-        FFI_VortexPrimitiveType::F32 => {
-            let narrowed = value as f32;
-            if f64::from(narrowed) != value {
-                return std::ptr::null_mut();
-            }
-            Scalar::primitive(narrowed, nullability)
-        }
-        FFI_VortexPrimitiveType::F64 => Scalar::primitive(value, nullability),
-        _ => return std::ptr::null_mut(),
-    };
-    Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar))))
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            let nullability = Nullability::NonNullable;
+            let scalar = match ptype {
+                FFI_VortexPrimitiveType::F32 => {
+                    let narrowed = value as f32;
+                    if f64::from(narrowed) != value {
+                        return Ok(std::ptr::null_mut());
+                    }
+                    Scalar::primitive(narrowed, nullability)
+                }
+                FFI_VortexPrimitiveType::F64 => Scalar::primitive(value, nullability),
+                _ => return Ok(std::ptr::null_mut()),
+            };
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar)))))
+        })
+    }
 }
 
 /// Creates a boolean literal.
 #[no_mangle]
-pub unsafe extern "C" fn vortex_ffi_expr_literal_bool(value: bool) -> *mut FFI_VortexExpression {
-    let scalar = Scalar::bool(value, Nullability::NonNullable);
-    Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar))))
+pub unsafe extern "C" fn vortex_ffi_expr_literal_bool(
+    value: bool,
+    error: *mut *mut c_char,
+) -> *mut FFI_VortexExpression {
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            let scalar = Scalar::bool(value, Nullability::NonNullable);
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar)))))
+        })
+    }
 }
 
 /// Creates a string literal. `is_utf8` selects a `Utf8` literal, whose bytes have to be valid
@@ -1356,25 +1479,30 @@ pub unsafe extern "C" fn vortex_ffi_expr_literal_string(
     data: *const u8,
     length: u64,
     is_utf8: bool,
+    error: *mut *mut c_char,
 ) -> *mut FFI_VortexExpression {
-    // `from_raw_parts` requires a non-null, aligned pointer even for an empty slice.
-    let bytes: &[u8] = if data.is_null() {
-        if length != 0 {
-            return std::ptr::null_mut();
-        }
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(data, length as usize) }
-    };
-    let scalar = if is_utf8 {
-        let Ok(string) = std::str::from_utf8(bytes) else {
-            return std::ptr::null_mut();
-        };
-        Scalar::utf8(string.to_string(), Nullability::NonNullable)
-    } else {
-        Scalar::binary(bytes.to_vec(), Nullability::NonNullable)
-    };
-    Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar))))
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            // `from_raw_parts` requires a non-null, aligned pointer even for an empty slice.
+            let bytes: &[u8] = if data.is_null() {
+                if length != 0 {
+                    return Ok(std::ptr::null_mut());
+                }
+                &[]
+            } else {
+                std::slice::from_raw_parts(data, length as usize)
+            };
+            let scalar = if is_utf8 {
+                let Ok(string) = std::str::from_utf8(bytes) else {
+                    return Ok(std::ptr::null_mut());
+                };
+                Scalar::utf8(string.to_string(), Nullability::NonNullable)
+            } else {
+                Scalar::binary(bytes.to_vec(), Nullability::NonNullable)
+            };
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar)))))
+        })
+    }
 }
 
 /// Creates a `vortex.date` literal: days or milliseconds since the Unix epoch. The only units a
@@ -1384,17 +1512,24 @@ pub unsafe extern "C" fn vortex_ffi_expr_literal_string(
 pub unsafe extern "C" fn vortex_ffi_expr_literal_date(
     unit: FFI_VortexTimeUnit,
     value: i64,
+    error: *mut *mut c_char,
 ) -> *mut FFI_VortexExpression {
-    let storage = match unit {
-        FFI_VortexTimeUnit::Days => match i32::try_from(value) {
-            Ok(days) => Scalar::primitive(days, Nullability::NonNullable),
-            Err(_) => return std::ptr::null_mut(),
-        },
-        FFI_VortexTimeUnit::Milliseconds => Scalar::primitive(value, Nullability::NonNullable),
-        _ => return std::ptr::null_mut(),
-    };
-    let scalar = Scalar::extension::<Date>(TimeUnit::from(unit), storage);
-    Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar))))
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            let storage = match unit {
+                FFI_VortexTimeUnit::Days => match i32::try_from(value) {
+                    Ok(days) => Scalar::primitive(days, Nullability::NonNullable),
+                    Err(_) => return Ok(std::ptr::null_mut()),
+                },
+                FFI_VortexTimeUnit::Milliseconds => {
+                    Scalar::primitive(value, Nullability::NonNullable)
+                }
+                _ => return Ok(std::ptr::null_mut()),
+            };
+            let scalar = extension_scalar::<Date>(TimeUnit::from(unit), storage)?;
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar)))))
+        })
+    }
 }
 
 /// Creates a `vortex.timestamp` literal: ticks of `unit` since the Unix epoch, with `timezone`
@@ -1406,25 +1541,30 @@ pub unsafe extern "C" fn vortex_ffi_expr_literal_timestamp(
     unit: FFI_VortexTimeUnit,
     timezone: *const c_char,
     value: i64,
+    error: *mut *mut c_char,
 ) -> *mut FFI_VortexExpression {
-    if unit == FFI_VortexTimeUnit::Days {
-        return std::ptr::null_mut();
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            if unit == FFI_VortexTimeUnit::Days {
+                return Ok(std::ptr::null_mut());
+            }
+            let tz = if timezone.is_null() {
+                None
+            } else {
+                match CStr::from_ptr(timezone).to_str() {
+                    Ok(name) => Some(std::sync::Arc::<str>::from(name)),
+                    Err(_) => return Ok(std::ptr::null_mut()),
+                }
+            };
+            let options = TimestampOptions {
+                unit: TimeUnit::from(unit),
+                tz,
+            };
+            let storage = Scalar::primitive(value, Nullability::NonNullable);
+            let scalar = extension_scalar::<Timestamp>(options, storage)?;
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar)))))
+        })
     }
-    let tz = if timezone.is_null() {
-        None
-    } else {
-        match (unsafe { CStr::from_ptr(timezone) }).to_str() {
-            Ok(name) => Some(std::sync::Arc::<str>::from(name)),
-            Err(_) => return std::ptr::null_mut(),
-        }
-    };
-    let options = TimestampOptions {
-        unit: TimeUnit::from(unit),
-        tz,
-    };
-    let storage = Scalar::primitive(value, Nullability::NonNullable);
-    let scalar = Scalar::extension::<Timestamp>(options, storage);
-    Box::into_raw(Box::new(FFI_VortexExpression(lit(scalar))))
 }
 
 /// Creates a comparison `lhs op rhs`. A comparison with a null value yields null, which the scan
@@ -1434,20 +1574,25 @@ pub unsafe extern "C" fn vortex_ffi_expr_compare(
     comparison: FFI_VortexComparisonOperator,
     lhs: *const FFI_VortexExpression,
     rhs: *const FFI_VortexExpression,
+    error: *mut *mut c_char,
 ) -> *mut FFI_VortexExpression {
-    if lhs.is_null() || rhs.is_null() {
-        return std::ptr::null_mut();
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            if lhs.is_null() || rhs.is_null() {
+                return Ok(std::ptr::null_mut());
+            }
+            let operator = match comparison {
+                FFI_VortexComparisonOperator::Eq => CompareOperator::Eq,
+                FFI_VortexComparisonOperator::NotEq => CompareOperator::NotEq,
+                FFI_VortexComparisonOperator::Lt => CompareOperator::Lt,
+                FFI_VortexComparisonOperator::Lte => CompareOperator::Lte,
+                FFI_VortexComparisonOperator::Gt => CompareOperator::Gt,
+                FFI_VortexComparisonOperator::Gte => CompareOperator::Gte,
+            };
+            let expr = compare(operator, (*lhs).0.clone(), (*rhs).0.clone());
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
+        })
     }
-    let operator = match comparison {
-        FFI_VortexComparisonOperator::Eq => Operator::Eq,
-        FFI_VortexComparisonOperator::NotEq => Operator::NotEq,
-        FFI_VortexComparisonOperator::Lt => Operator::Lt,
-        FFI_VortexComparisonOperator::Lte => Operator::Lte,
-        FFI_VortexComparisonOperator::Gt => Operator::Gt,
-        FFI_VortexComparisonOperator::Gte => Operator::Gte,
-    };
-    let expr = unsafe { Binary.new_expr(operator, [(*lhs).0.clone(), (*rhs).0.clone()]) };
-    Box::into_raw(Box::new(FFI_VortexExpression(expr)))
 }
 
 /// Creates a Kleene, three-valued AND of two boolean expressions.
@@ -1455,12 +1600,17 @@ pub unsafe extern "C" fn vortex_ffi_expr_compare(
 pub unsafe extern "C" fn vortex_ffi_expr_and(
     lhs: *const FFI_VortexExpression,
     rhs: *const FFI_VortexExpression,
+    error: *mut *mut c_char,
 ) -> *mut FFI_VortexExpression {
-    if lhs.is_null() || rhs.is_null() {
-        return std::ptr::null_mut();
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            if lhs.is_null() || rhs.is_null() {
+                return Ok(std::ptr::null_mut());
+            }
+            let expr = and((*lhs).0.clone(), (*rhs).0.clone());
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
+        })
     }
-    let expr = unsafe { Binary.new_expr(Operator::And, [(*lhs).0.clone(), (*rhs).0.clone()]) };
-    Box::into_raw(Box::new(FFI_VortexExpression(expr)))
 }
 
 /// Creates a Kleene, three-valued OR of two boolean expressions.
@@ -1468,36 +1618,51 @@ pub unsafe extern "C" fn vortex_ffi_expr_and(
 pub unsafe extern "C" fn vortex_ffi_expr_or(
     lhs: *const FFI_VortexExpression,
     rhs: *const FFI_VortexExpression,
+    error: *mut *mut c_char,
 ) -> *mut FFI_VortexExpression {
-    if lhs.is_null() || rhs.is_null() {
-        return std::ptr::null_mut();
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            if lhs.is_null() || rhs.is_null() {
+                return Ok(std::ptr::null_mut());
+            }
+            let expr = or((*lhs).0.clone(), (*rhs).0.clone());
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
+        })
     }
-    let expr = unsafe { Binary.new_expr(Operator::Or, [(*lhs).0.clone(), (*rhs).0.clone()]) };
-    Box::into_raw(Box::new(FFI_VortexExpression(expr)))
 }
 
 /// Creates a logical NOT of a boolean expression. NOT of a null is null.
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_expr_not(
     child: *const FFI_VortexExpression,
+    error: *mut *mut c_char,
 ) -> *mut FFI_VortexExpression {
-    if child.is_null() {
-        return std::ptr::null_mut();
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            if child.is_null() {
+                return Ok(std::ptr::null_mut());
+            }
+            let expr = not((*child).0.clone());
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
+        })
     }
-    let expr = unsafe { not((*child).0.clone()) };
-    Box::into_raw(Box::new(FFI_VortexExpression(expr)))
 }
 
 /// Creates an expression that is true for the rows where the child expression is null.
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_expr_is_null(
     child: *const FFI_VortexExpression,
+    error: *mut *mut c_char,
 ) -> *mut FFI_VortexExpression {
-    if child.is_null() {
-        return std::ptr::null_mut();
+    unsafe {
+        ffi_wrap(error, std::ptr::null_mut(), || {
+            if child.is_null() {
+                return Ok(std::ptr::null_mut());
+            }
+            let expr = is_null((*child).0.clone());
+            Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
+        })
     }
-    let expr = unsafe { is_null((*child).0.clone()) };
-    Box::into_raw(Box::new(FFI_VortexExpression(expr)))
 }
 
 /// Renders the expression the way the library prints it, for logs and error messages. The string
@@ -1507,10 +1672,13 @@ pub unsafe extern "C" fn vortex_ffi_expr_display(expr: *const FFI_VortexExpressi
     if expr.is_null() {
         return std::ptr::null_mut();
     }
-    let rendered = format!("{}", unsafe { &(*expr).0 });
-    let rendered = CString::new(rendered.replace('\0', " "))
-        .unwrap_or_else(|_| CString::new("invalid expression string").expect("valid literal"));
-    rendered.into_raw()
+    catch_unwind(AssertUnwindSafe(|| {
+        let rendered = format!("{}", unsafe { &(*expr).0 });
+        let rendered = CString::new(rendered.replace('\0', " "))
+            .unwrap_or_else(|_| CString::new("invalid expression string").expect("valid literal"));
+        rendered.into_raw()
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Frees an expression handle.
@@ -1630,11 +1798,17 @@ pub unsafe extern "C" fn vortex_ffi_free_string(string: *mut c_char) {
     }
 }
 
+#[no_mangle]
+pub extern "C" fn vortex_ffi_version() -> *const c_char {
+    concat!(env!("VORTEX_CRATE_VERSION"), "\0").as_ptr().cast()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     use arrow_array::ffi::to_ffi;
+    use arrow_array::Array;
     use arrow_array::{Int64Array, StringArray};
     use arrow_schema::{DataType, Field};
     use std::ptr;
@@ -1809,10 +1983,147 @@ mod tests {
         }
     }
 
-    /// Collects the chunks of a scan the way the ClickHouse reader does.
+    #[derive(Debug, PartialEq)]
+    struct TestColumn {
+        data: Vec<u8>,
+        offsets: Vec<u64>,
+        nulls: Vec<u8>,
+        children: Vec<TestColumn>,
+    }
+
+    impl TestColumn {
+        unsafe fn read(info: FFI_VortexColumnView, field: &Field) -> Self {
+            let child_fields: &[Arc<Field>] = match field.data_type() {
+                DataType::Struct(fields) => fields,
+                DataType::List(field)
+                | DataType::FixedSizeList(field, _)
+                | DataType::Map(field, _) => std::slice::from_ref(field),
+                _ => &[],
+            };
+            assert_eq!(info.num_children, child_fields.len());
+            let children = child_fields
+                .iter()
+                .enumerate()
+                .map(|(i, field)| unsafe { Self::read(vortex_ffi_column_child(info, i), field) })
+                .collect();
+            let list = matches!(
+                field.data_type(),
+                DataType::List(_) | DataType::FixedSizeList(..) | DataType::Map(..)
+            );
+            let with_offsets =
+                list || matches!(field.data_type(), DataType::Utf8View | DataType::BinaryView);
+            let mut data = vec![0; info.value_bytes];
+            let mut offsets = vec![0; if with_offsets { info.rows } else { 0 }];
+            let mut nulls = vec![
+                0;
+                if field.is_nullable() && !list {
+                    info.rows
+                } else {
+                    0
+                }
+            ];
+            if *field.data_type() == DataType::Null {
+                nulls.fill(1);
+            } else {
+                let mut error = ptr::null_mut();
+                assert_eq!(
+                    unsafe {
+                        vortex_ffi_column_write(
+                            info,
+                            data.as_mut_ptr(),
+                            data.len(),
+                            offsets.as_mut_ptr(),
+                            offsets.len(),
+                            nulls.as_mut_ptr(),
+                            nulls.len(),
+                            &mut error,
+                        )
+                    },
+                    0,
+                    "{}",
+                    unsafe { CStr::from_ptr(error) }.to_string_lossy()
+                );
+            }
+            Self {
+                data,
+                offsets,
+                nulls,
+                children,
+            }
+        }
+
+        /// Reads the rest of the split as one block. Before that, it reads the split in blocks
+        /// of several sizes and checks that they add up to the same block.
+        unsafe fn read_split(split: &mut FFI_VortexSplit, field: &Field) -> Self {
+            let rows = split.root.validity.len() - split.offset;
+            let start = split.offset;
+            let mut last = false;
+
+            // Bounds the number of blocks, so that the big scan tests stay fast.
+            let block_sizes = [1, 2, 3, rows / 2 + 1, rows.saturating_sub(1)]
+                .into_iter()
+                .filter(|&size| size > 0 && size < rows && rows / size <= 10_000);
+            let blocks = block_sizes
+                .map(|max_rows| {
+                    split.offset = start;
+                    let mut blocks: Option<Self> = None;
+                    while !last {
+                        let view = unsafe { vortex_ffi_split_next(split, max_rows, &mut last) };
+                        assert!(view.rows > 0 && view.rows <= max_rows);
+                        let block = unsafe { Self::read(view, field) };
+                        match &mut blocks {
+                            Some(blocks) => blocks.append(block),
+                            None => blocks = Some(block),
+                        }
+                    }
+                    last = false;
+                    (max_rows, blocks)
+                })
+                .collect::<Vec<_>>();
+
+            split.offset = start;
+            let whole =
+                unsafe { Self::read(vortex_ffi_split_next(split, usize::MAX, &mut last), field) };
+            assert!(last);
+
+            for (max_rows, blocks) in blocks {
+                assert_eq!(blocks.as_ref(), Some(&whole), "blocks of {max_rows} rows");
+            }
+            whole
+        }
+
+        /// Appends the next block. Its end offsets start again from zero, so they are rebased
+        /// on the last end offset, which counts bytes for strings and elements for lists.
+        fn append(&mut self, block: Self) {
+            let base = self.offsets.last().copied().unwrap_or(0);
+            self.data.extend(block.data);
+            self.offsets
+                .extend(block.offsets.iter().map(|end| end + base));
+            self.nulls.extend(block.nulls);
+            for (child, block) in self.children.iter_mut().zip(block.children) {
+                child.append(block);
+            }
+        }
+
+        fn integers(&self) -> impl Iterator<Item = i64> + '_ {
+            self.data
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .copied()
+                .map(i64::from_ne_bytes)
+        }
+    }
+
+    struct TestBatch {
+        schema: SchemaRef,
+        rows: usize,
+        columns: Vec<TestColumn>,
+    }
+
     struct TestConsumer {
         schema: Mutex<Option<SchemaRef>>,
-        chunks: Mutex<Vec<(u64, RecordBatch)>>,
+        chunks: Mutex<Vec<(u64, TestBatch)>>,
         finished: Mutex<Option<Option<String>>>,
         condvar: Condvar,
         /// Rejects this one split.
@@ -1884,7 +2195,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .iter()
-                .map(|(_, batch)| batch.num_rows())
+                .map(|(_, batch)| batch.rows)
                 .sum()
         }
 
@@ -1903,20 +2214,15 @@ mod tests {
 
     unsafe extern "C" fn test_on_chunk(
         context: *mut c_void,
-        array: *mut FFI_ArrowArray,
+        split: *mut FFI_VortexSplit,
         split_index: u64,
     ) -> i32 {
+        let split = unsafe { split.as_mut() };
         let consumer = unsafe { &*(context as *const TestConsumer) };
-        // Rejecting a chunk does not hand it back: releasing it is still on us.
         if consumer.fail_all || consumer.fail_on_split == Some(split_index) {
-            if !array.is_null() {
-                drop(unsafe { std::ptr::read(array) });
-            }
             return 1;
         }
-        if array.is_null() {
-            return 0;
-        }
+        let Some(split) = split else { return 0 };
         let outstanding = consumer.outstanding.fetch_add(1, Ordering::Relaxed) + 1;
         consumer
             .max_outstanding
@@ -1928,9 +2234,14 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .expect("schema is set before the scan starts");
-        let ffi_schema = FFI_ArrowSchema::try_from(schema.as_ref()).expect("schema");
-        let data = from_ffi(unsafe { std::ptr::read(array) }, &ffi_schema).expect("from_ffi");
-        let batch = RecordBatch::from(StructArray::from(data));
+        let rows = split.root.validity.len();
+        let root = Field::new("", DataType::Struct(schema.fields().clone()), false);
+        let columns = unsafe { TestColumn::read_split(split, &root) }.children;
+        let batch = TestBatch {
+            schema,
+            rows,
+            columns,
+        };
         consumer
             .chunks
             .lock()
@@ -2069,7 +2380,12 @@ mod tests {
                 std::mem::forget(ffi_schema);
                 assert_eq!(result, 0, "{:?}", CStr::from_ptr(error));
             }
-            assert_eq!(vortex_ffi_writer_finish(writer, &mut error), 0);
+            assert_eq!(
+                vortex_ffi_writer_finish(writer, &mut error),
+                0,
+                "{:?}",
+                CStr::from_ptr(error)
+            );
             vortex_ffi_writer_free(writer);
         }
         file
@@ -2222,15 +2538,20 @@ mod tests {
             let consumer = run_scan(reader, &options, None, true);
             assert_eq!(consumer.rows(), 5);
             let chunks = consumer.chunks.lock().expect("lock");
-            assert_eq!(chunks[0].1.num_columns(), 1);
-            assert_eq!(chunks[0].1.schema().field(0).name(), "name");
+            assert_eq!(chunks[0].1.columns.len(), 1);
+            assert_eq!(chunks[0].1.schema.field(0).name(), "name");
             drop(chunks);
 
             let id = CString::new("id").expect("valid name");
-            let id_column = vortex_ffi_expr_column(id.as_ptr());
-            let threshold = vortex_ffi_expr_literal_int(FFI_VortexPrimitiveType::I64, 2);
-            let filter =
-                vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Gt, id_column, threshold);
+            let id_column = vortex_ffi_expr_column(id.as_ptr(), std::ptr::null_mut());
+            let threshold =
+                vortex_ffi_expr_literal_int(FFI_VortexPrimitiveType::I64, 2, std::ptr::null_mut());
+            let filter = vortex_ffi_expr_compare(
+                FFI_VortexComparisonOperator::Gt,
+                id_column,
+                threshold,
+                std::ptr::null_mut(),
+            );
             assert!(!filter.is_null());
             let mut options = scan_options();
             options.filter = filter;
@@ -2270,6 +2591,222 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ffi_export_clickhouse_buffers() {
+        use arrow_array::types::Int64Type;
+        use arrow_array::{
+            BooleanArray, Date64Array, Decimal128Array, ListArray, Time32SecondArray,
+        };
+        let list = ListArray::from_iter_primitive::<Int64Type, _, _>([
+            Some(vec![Some(1), None]),
+            Some(vec![Some(99)]),
+            None,
+            Some(vec![Some(4)]),
+        ]);
+        let fields = vec![
+            Field::new("a", list.data_type().clone(), true),
+            Field::new("s", DataType::Utf8, true),
+            Field::new("b", DataType::Boolean, false),
+        ]
+        .into();
+        let tuple = StructArray::new(
+            fields,
+            vec![
+                Arc::new(list),
+                Arc::new(StringArray::from(vec![
+                    Some("a long string with a zero\0byte"),
+                    Some("hidden"),
+                    None,
+                    Some(""),
+                ])),
+                Arc::new(BooleanArray::from(vec![true, true, false, true])),
+            ],
+            Some(vec![true, false, true, true].into()),
+        );
+        let decimals = Decimal128Array::from(vec![Some(-17), None, Some(0), Some(99999)])
+            .with_precision_and_scale(6, 2)
+            .unwrap();
+        let batch = RecordBatch::try_from_iter(vec![
+            ("t", Arc::new(tuple) as arrow_array::ArrayRef),
+            ("d", Arc::new(decimals)),
+            (
+                "day",
+                Arc::new(Date64Array::from(vec![0, 86400000, 172800000, 259200000])),
+            ),
+            (
+                "time",
+                Arc::new(Time32SecondArray::from(vec![0, 1, 3600, 86399])),
+            ),
+        ])
+        .unwrap();
+        let mut file = TestFile::new(unsafe { write_file(vec![batch]) });
+        let host = TestHost::new(2);
+        unsafe {
+            let reader = open_reader(host.runtime(), &mut file, &reader_options(1, None));
+            let consumer = run_scan(reader, &scan_options(), None, true);
+            vortex_ffi_reader_free(reader);
+            let chunks = consumer.chunks.lock().unwrap();
+            let cols = &chunks[0].1.columns;
+            assert_eq!(cols[0].nulls, [0, 1, 0, 0]);
+            let fields = &cols[0].children;
+            assert_eq!(fields[0].offsets, [2, 2, 2, 3]);
+            let elements = &fields[0].children[0];
+            assert_eq!(elements.integers().collect::<Vec<_>>(), [1, 0, 4]);
+            assert_eq!(elements.nulls, [0, 1, 0]);
+            assert_eq!(fields[1].data, b"a long string with a zero\0byte");
+            let n = fields[1].data.len() as u64;
+            assert_eq!(fields[1].offsets, [n, n, n, n]);
+            assert_eq!(fields[2].data, [1, 0, 0, 1]);
+            assert_eq!(
+                cols[1].data,
+                [-17i32, 0, 0, 99999].map(i32::to_ne_bytes).concat()
+            );
+            assert_eq!(cols[1].nulls, [0, 1, 0, 0]);
+            assert_eq!(
+                cols[2].data,
+                [0u32, 86400, 172800, 259200].map(u32::to_ne_bytes).concat()
+            );
+            assert_eq!(cols[3].integers().collect::<Vec<_>>(), [0, 1, 3600, 86399]);
+        }
+    }
+
+    #[test]
+    fn ffi_export_block_ranges() {
+        use vortex::array::arrays::{ListArray, PrimitiveArray, StructArray, VarBinViewArray};
+        use vortex::array::validity::Validity;
+        use vortex::array::IntoArray;
+
+        let session = VortexSession::default();
+        let mut ctx = session.create_execution_ctx();
+        let strings = VarBinViewArray::from_iter_nullable_str([
+            Some("first"),
+            None,
+            Some("a non-inlined string"),
+            Some(""),
+            Some("last"),
+        ]);
+        let lists = ListArray::new(
+            strings.into_array(),
+            PrimitiveArray::from_iter([0u64, 1, 1, 3, 4, 5]).into_array(),
+            Validity::NonNullable,
+        );
+        let batch = StructArray::from_fields(&[("strings", lists.into_array())])
+            .unwrap()
+            .into_array();
+        let field = session.arrow().to_arrow_field("", batch.dtype()).unwrap();
+        let root = FFI_VortexColumn::batch(batch.clone(), batch.dtype(), &mut ctx).unwrap();
+        let mut split = FFI_VortexSplit { root, offset: 0 };
+        let mut last = false;
+        for (i, (list_ends, string_ends, nulls, bytes)) in [
+            (&[1, 1][..], &[5][..], &[0][..], b"first".as_slice()),
+            (&[2, 3], &[0, 20, 20], &[1, 0, 0], b"a non-inlined string"),
+            (&[1], &[4], &[0], b"last"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let view = unsafe { vortex_ffi_split_next(&mut split, 2, &mut last) };
+            assert_eq!(view.rows, list_ends.len());
+            assert_eq!(last, i == 2);
+            let block = unsafe { TestColumn::read(view, &field) };
+            let lists = &block.children[0];
+            assert_eq!(lists.offsets, list_ends);
+            let strings = &lists.children[0];
+            assert_eq!(strings.offsets, string_ends);
+            assert_eq!(strings.nulls, nulls);
+            assert_eq!(strings.data, bytes);
+        }
+    }
+
+    #[test]
+    fn ffi_export_list_views() {
+        use vortex::array::arrays::{ListViewArray, PrimitiveArray, StructArray};
+        use vortex::array::validity::Validity;
+        use vortex::array::IntoArray;
+
+        let elements = PrimitiveArray::from_iter(0i64..260).into_array();
+        let session = VortexSession::default();
+        let mut ctx = session.create_execution_ctx();
+        let lists = |offsets: [u8; 2], sizes: [u8; 2]| {
+            ListViewArray::new(
+                elements.clone(),
+                PrimitiveArray::from_iter(offsets).into_array(),
+                PrimitiveArray::from_iter(sizes).into_array(),
+                Validity::NonNullable,
+            )
+        };
+        let batch = StructArray::from_fields(&[
+            ("overlap", lists([3, 2], [2, 3]).into_array()),
+            ("narrow", lists([250, 255], [5, 5]).into_array()),
+        ])
+        .unwrap()
+        .into_array();
+        let field = session.arrow().to_arrow_field("", batch.dtype()).unwrap();
+        let root = FFI_VortexColumn::batch(batch.clone(), batch.dtype(), &mut ctx).unwrap();
+        let column =
+            unsafe { TestColumn::read_split(&mut FFI_VortexSplit { root, offset: 0 }, &field) };
+        let lists = &column.children;
+        assert_eq!(lists[0].offsets, [2, 5]);
+        assert_eq!(
+            lists[0].children[0].integers().collect::<Vec<_>>(),
+            [3, 4, 2, 3, 4]
+        );
+        assert_eq!(lists[1].offsets, [5, 10]);
+        assert_eq!(
+            lists[1].children[0].integers().collect::<Vec<_>>(),
+            (250..260).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn ffi_export_uuid_and_map() {
+        use arrow_array::{
+            builder::{Int64Builder, MapBuilder, StringBuilder},
+            FixedSizeBinaryArray,
+        };
+        use arrow_schema::extension::Uuid;
+        let mut map = MapBuilder::new(None, StringBuilder::new(), Int64Builder::new());
+        map.keys().append_value("one");
+        map.values().append_value(1);
+        map.keys().append_value("missing");
+        map.values().append_null();
+        map.append(true).unwrap();
+        map.append(false).unwrap();
+        let map = map.finish();
+        let uuid = FixedSizeBinaryArray::try_from_sparse_iter_with_size(
+            [Some(std::array::from_fn::<_, 16, _>(|i| i as u8)), None].into_iter(),
+            16,
+        )
+        .unwrap();
+        let schema = Schema::new(vec![
+            Field::new("u", uuid.data_type().clone(), true).with_extension_type(Uuid),
+            Field::new("m", map.data_type().clone(), true),
+        ]);
+        let batch =
+            RecordBatch::try_new(Arc::new(schema), vec![Arc::new(uuid), Arc::new(map)]).unwrap();
+        let mut file = TestFile::new(unsafe { write_file(vec![batch]) });
+        let host = TestHost::new(2);
+        unsafe {
+            let reader = open_reader(host.runtime(), &mut file, &reader_options(1, None));
+            let consumer = run_scan(reader, &scan_options(), None, true);
+            vortex_ffi_reader_free(reader);
+            let chunks = consumer.chunks.lock().unwrap();
+            let cols = &chunks[0].1.columns;
+            assert_eq!(cols[0].nulls, [0, 1]);
+            assert_eq!(
+                cols[0].data[..16],
+                [7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8]
+            );
+            assert_eq!(cols[0].data[16..], [0; 16]);
+            assert_eq!(cols[1].offsets, [2, 2]);
+            let entries = &cols[1].children[0].children;
+            assert_eq!(entries[0].data, b"onemissing");
+            assert_eq!(entries[0].offsets, [3, 10]);
+            assert_eq!(entries[1].integers().collect::<Vec<_>>(), [1, 0]);
+            assert_eq!(entries[1].nulls, [0, 1]);
+        }
+    }
+
     /// The row index column gets a name no projected column has, so a file with a column called
     /// `_row_index` is still readable with row numbers.
     #[test]
@@ -2304,24 +2841,21 @@ mod tests {
             let chunks = consumer.chunks.lock().expect("lock");
             let batch = &chunks[0].1;
             let names: Vec<&str> = batch
-                .schema_ref()
+                .schema
                 .fields()
                 .iter()
                 .map(|field| field.name().as_str())
                 .collect();
             assert_eq!(names, ["___row_index", "_row_index", "__row_index"]);
-            let row_index = batch
-                .column(0)
-                .as_primitive::<arrow_array::types::UInt64Type>()
-                .values()
-                .to_vec();
-            assert_eq!(row_index, [0, 1, 2]);
-            let values = batch
-                .column(1)
-                .as_primitive::<arrow_array::types::Int64Type>()
-                .values()
-                .to_vec();
-            assert_eq!(values, [10, 20, 30]);
+            assert_eq!(batch.columns[0].integers().collect::<Vec<_>>(), [0, 1, 2]);
+            assert_eq!(
+                batch.columns[1].integers().collect::<Vec<_>>(),
+                [10, 20, 30]
+            );
+            let strings = &batch.columns[2];
+            assert_eq!(strings.data, b"ac");
+            assert_eq!(strings.offsets, [1, 1, 2]);
+            assert_eq!(strings.nulls, [0, 1, 0]);
             drop(chunks);
 
             vortex_ffi_reader_free(reader);
@@ -2339,17 +2873,21 @@ mod tests {
             let reader = open_reader(host.runtime(), &mut test_file, &reader_options(1, None));
 
             let date_column_name = CString::new("d").expect("valid name");
-            let date_column = vortex_ffi_expr_column(date_column_name.as_ptr());
-            let date_literal = vortex_ffi_expr_literal_date(FFI_VortexTimeUnit::Days, 15);
+            let date_column =
+                vortex_ffi_expr_column(date_column_name.as_ptr(), std::ptr::null_mut());
+            let date_literal =
+                vortex_ffi_expr_literal_date(FFI_VortexTimeUnit::Days, 15, std::ptr::null_mut());
             assert!(!date_literal.is_null());
             let date_filter = vortex_ffi_expr_compare(
                 FFI_VortexComparisonOperator::Gt,
                 date_column,
                 date_literal,
+                std::ptr::null_mut(),
             );
             let mut options = scan_options();
             options.filter = date_filter;
             let consumer = run_scan(reader, &options, None, true);
+            assert_eq!(consumer.wait(), None);
             assert_eq!(consumer.rows(), 2);
 
             let rendered = vortex_ffi_expr_display(date_filter);
@@ -2362,16 +2900,21 @@ mod tests {
             vortex_ffi_expr_free(date_column);
 
             let ts_column_name = CString::new("ts").expect("valid name");
-            let ts_column = vortex_ffi_expr_column(ts_column_name.as_ptr());
+            let ts_column = vortex_ffi_expr_column(ts_column_name.as_ptr(), std::ptr::null_mut());
             let timezone = CString::new("UTC").expect("valid name");
             let ts_literal = vortex_ffi_expr_literal_timestamp(
                 FFI_VortexTimeUnit::Microseconds,
                 timezone.as_ptr(),
                 2_000_000,
+                std::ptr::null_mut(),
             );
             assert!(!ts_literal.is_null());
-            let ts_filter =
-                vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Lte, ts_column, ts_literal);
+            let ts_filter = vortex_ffi_expr_compare(
+                FFI_VortexComparisonOperator::Lte,
+                ts_column,
+                ts_literal,
+                std::ptr::null_mut(),
+            );
             let mut options = scan_options();
             options.filter = ts_filter;
             let consumer = run_scan(reader, &options, None, true);
@@ -2383,14 +2926,21 @@ mod tests {
             // Values and units that no literal exists for.
             assert!(vortex_ffi_expr_literal_date(
                 FFI_VortexTimeUnit::Days,
-                i64::from(i32::MAX) + 1
+                i64::from(i32::MAX) + 1,
+                std::ptr::null_mut()
             )
             .is_null());
-            assert!(vortex_ffi_expr_literal_date(FFI_VortexTimeUnit::Seconds, 1).is_null());
+            assert!(vortex_ffi_expr_literal_date(
+                FFI_VortexTimeUnit::Seconds,
+                1,
+                std::ptr::null_mut()
+            )
+            .is_null());
             assert!(vortex_ffi_expr_literal_timestamp(
                 FFI_VortexTimeUnit::Days,
                 std::ptr::null(),
-                1
+                1,
+                std::ptr::null_mut()
             )
             .is_null());
 
@@ -2429,15 +2979,7 @@ mod tests {
                 .lock()
                 .expect("lock")
                 .iter()
-                .flat_map(|(_, batch)| {
-                    batch
-                        .column(0)
-                        .as_primitive::<arrow_array::types::Int64Type>()
-                        .values()
-                        .iter()
-                        .copied()
-                        .collect::<Vec<i64>>()
-                })
+                .flat_map(|(_, batch)| batch.columns[0].integers())
                 .collect();
             ids.sort_unstable();
             assert_eq!(ids.len(), total_rows);
@@ -2720,9 +3262,10 @@ mod tests {
     fn ffi_runtime_run_reports_panic() {
         unsafe {
             let runtime = vortex_ffi_runtime_new(std::ptr::null_mut(), None);
-            let handle = (*runtime)
-                .inner
-                .spawn_on(FFI_VortexTaskQueue::CPU, async { panic!("task failure") }.boxed());
+            let handle = (*runtime).inner.spawn_on(
+                FFI_VortexTaskQueue::CPU,
+                async { panic!("task failure") }.boxed(),
+            );
             drop(handle);
 
             let mut error: *mut c_char = std::ptr::null_mut();
