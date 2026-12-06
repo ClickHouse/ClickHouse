@@ -649,12 +649,20 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     const auto & current_user_access_rights = context->getAccess()->getAccessRightsWithImplicit();
     if (current_user_access_rights->contains(required_access_rights))
     {
-        /// The grants are enough, but a table engine can be refused for another reason:
-        /// see `ContextAccess::checkRemoteSourcesAllowed`.
+        /// The grants are enough, but a table engine or a source can be refused for another reason:
+        /// see `ContextAccess::checkRemoteSourcesAllowed`. A source is required e.g. by `QueryRunner`
+        /// with a cluster (`READ` and `WRITE` on `REMOTE`), a table engine by most external engines.
+        /// The flags of an element are split, because the check is done only for the flags of one parameter type.
         for (const auto & element : required_access_rights.getElements())
         {
-            if (element.access_flags.contains(AccessType::TABLE_ENGINE))
-                context->checkAccess(element);
+            for (const auto & [parameter_type, flags] : element.access_flags.splitIntoParameterTypes())
+            {
+                if (parameter_type != AccessFlags::TABLE_ENGINE && parameter_type != AccessFlags::SOURCE)
+                    continue;
+                AccessRightsElement element_of_type = element;
+                element_of_type.access_flags = flags;
+                context->checkAccess(element_of_type);
+            }
         }
         return;
     }

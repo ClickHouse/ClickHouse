@@ -215,6 +215,35 @@ def test_restore_dictionary_with_remote_source():
     cleanup(node)
 
 
+def test_restore_query_runner_with_cluster():
+    # `QueryRunner` with a cluster requires `READ` and `WRITE` on `REMOTE` rather than a remote table engine.
+    # The restored table is created by an internal query, so the source is checked by `RESTORE` itself.
+    backup = "File('/backups/remote_source_query_runner/')"
+    node.query(
+        "CREATE TABLE remote_source_query_runner (query String) ENGINE = QueryRunner SETTINGS cluster = 'some_cluster'",
+        **ALICE,
+    )
+    node.query(f"BACKUP TABLE remote_source_query_runner TO {backup}", **ALICE)
+    node.query("DROP TABLE remote_source_query_runner", **ALICE)
+
+    node.query("CREATE USER nobody IDENTIFIED WITH no_password", **DEFAULT)
+    try:
+        error = node.query_and_get_error(
+            f"RESTORE TABLE remote_source_query_runner FROM {backup}", **ALICE
+        )
+        assert "ACCESS_DENIED" in error
+        assert USERS_WITHOUT_PASSWORD in error
+        assert (
+            node.query("EXISTS TABLE remote_source_query_runner", **DEFAULT).strip()
+            == "0"
+        )
+    finally:
+        node.query("DROP USER nobody", **DEFAULT)
+
+    node.query(f"RESTORE TABLE remote_source_query_runner FROM {backup}", **ALICE)
+    node.query("DROP TABLE remote_source_query_runner", **ALICE)
+
+
 def test_attach_detached_remote_database():
     # A short `ATTACH DATABASE` takes the engine from the stored definition, which is checked as well.
     node.query(
