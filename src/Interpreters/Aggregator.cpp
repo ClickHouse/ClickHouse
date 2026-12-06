@@ -101,6 +101,12 @@ namespace CurrentMetrics
 namespace DB
 {
 
+/// Defined in AggregationMethod.cpp (see `AggregationMethodNullableFixedKeys`).
+template <typename Key>
+void insertNullableFixedKeysIntoColumns(const Key * keys, size_t num_keys, std::vector<IColumn *> & key_columns, const Sizes & key_sizes);
+extern template void insertNullableFixedKeysIntoColumns<NullableFixedKey<UInt128>>(
+    const NullableFixedKey<UInt128> *, size_t, std::vector<IColumn *> &, const Sizes &);
+
 namespace ErrorCodes
 {
     extern const int UNKNOWN_AGGREGATED_DATA_VARIANT;
@@ -842,6 +848,11 @@ AggregatedDataVariants::Type chooseMergeBlocksMethod(AggregatedDataVariants::Typ
         case AggregatedDataVariants::Type::keys64_packed_string_void:
         case AggregatedDataVariants::Type::keys128_packed_string_void:
             return AggregatedDataVariants::Type::prealloc_serialized_void_hash64;
+        /// The split nullable keys are packed as `nullable_keys256` packs them.
+        case AggregatedDataVariants::Type::nullable_keys128_split:
+            return AggregatedDataVariants::Type::nullable_keys256_hash64;
+        case AggregatedDataVariants::Type::nullable_keys128_split_void:
+            return AggregatedDataVariants::Type::nullable_keys256_void_hash64;
         default:
             break;
     }
@@ -5105,25 +5116,67 @@ Chunks Aggregator::convertToBlockImplKeysOnly(
     // should be invoked at least once, because null data might be the only content of the `data`
     init_out_cols();
 
-    data.forEachValue(
-        [&](const auto & key)
+    if constexpr (is_nullable_fixed_key<typename Method::Key>)
+    {
+        /// The method inserts keys column by column: collect them into batches.
+        static constexpr size_t batch_size = 256;
+        std::array<typename Method::Key, batch_size> batch;
+        size_t keys_in_batch = 0;
+        const auto flush = [&]
         {
-            if (!out_cols.has_value())
-                init_out_cols();
-
+            if (keys_in_batch == 0)
+                return;
             const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
-            IColumn::SerializationSettings serialization_settings{
-                .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
-            method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref, &serialization_settings);
+            insertNullableFixedKeysIntoColumns(batch.data(), keys_in_batch, out_cols->raw_key_columns, key_sizes_ref);
+            keys_in_batch = 0;
+        };
 
-            ++rows_in_current_block;
-            if (!return_single_block && rows_in_current_block >= max_block_size)
+        data.forEachValue(
+            [&](const auto & key)
             {
-                chunks.emplace_back(finalizeChunk(params, std::move(out_cols.value()), final));
-                out_cols.reset();
-                rows_in_current_block = 0;
-            }
-        });
+                if (!out_cols.has_value())
+                    init_out_cols();
+
+                batch[keys_in_batch++] = key;
+                if (keys_in_batch == batch_size)
+                    flush();
+
+                ++rows_in_current_block;
+                if (!return_single_block && rows_in_current_block >= max_block_size)
+                {
+                    flush();
+                    chunks.emplace_back(finalizeChunk(params, std::move(out_cols.value()), final));
+                    out_cols.reset();
+                    rows_in_current_block = 0;
+                }
+            });
+
+        if (out_cols.has_value())
+            flush();
+        chassert(keys_in_batch == 0);
+    }
+    else
+    {
+        data.forEachValue(
+            [&](const auto & key)
+            {
+                if (!out_cols.has_value())
+                    init_out_cols();
+
+                const auto & key_sizes_ref = shuffled_key_sizes ? *shuffled_key_sizes : key_sizes;
+                IColumn::SerializationSettings serialization_settings{
+                    .serialize_string_with_zero_byte = params.serialize_string_with_zero_byte};
+                method.insertKeyIntoColumns(key, out_cols->raw_key_columns, key_sizes_ref, &serialization_settings);
+
+                ++rows_in_current_block;
+                if (!return_single_block && rows_in_current_block >= max_block_size)
+                {
+                    chunks.emplace_back(finalizeChunk(params, std::move(out_cols.value()), final));
+                    out_cols.reset();
+                    rows_in_current_block = 0;
+                }
+            });
+    }
 
     if (return_single_block)
     {

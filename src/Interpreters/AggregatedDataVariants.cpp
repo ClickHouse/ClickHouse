@@ -50,7 +50,14 @@ AggregatedDataVariants::~AggregatedDataVariants()
 template <typename Method>
 auto constructWithReserveIfPossible(AggregatedDataVariants::SizeHint size_hint)
 {
-    if constexpr (HasConstructorOfNumberOfElements<typename Method::Data>::value)
+    if constexpr (requires { Method::Data::keeps_keys_with_null_apart; })
+    {
+        /// The hint tells the keys with a NULL as its part with an empty string (see `SizeHint`). Without it, all
+        /// the keys are taken to have no NULL.
+        ProfileEvents::increment(ProfileEvents::AggregationPreallocatedElementsInHashTables, size_hint.keys);
+        return std::make_unique<Method>(size_hint.keys, size_hint.keys_with_empty_string.value_or(0));
+    }
+    else if constexpr (HasConstructorOfNumberOfElements<typename Method::Data>::value)
     {
         ProfileEvents::increment(ProfileEvents::AggregationPreallocatedElementsInHashTables, size_hint.keys);
         return std::make_unique<Method>(size_hint.keys);
@@ -115,6 +122,8 @@ size_t sizeWithEmptyStringOf(const Method & method)
 {
     if constexpr (is_keys_and_packed_string<typename Method::Data::key_type>)
         return method.data.sizeWithEmptyString();
+    else if constexpr (requires { Method::Data::keeps_keys_with_null_apart; })
+        return method.data.sizeWithNull();
     else
         return 0;
 }
@@ -558,6 +567,11 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
             /// into a fixed 16- or 32-byte blob.
             if (std::tuple_size_v<KeysNullMap<UInt128>> + keys_bytes <= 16)
                 return Type::nullable_keys128;
+            /// The values fit in 128 bits, but not together with their null bitmap: pack them with it into 256
+            /// bits as `nullable_keys256` does, and store the keys in 128-bit cells (see `NullableFixedKeysHashTable`),
+            /// which takes the bitmap of at most 8 keys.
+            if (keys_bytes <= 16 && keys_size <= 8)
+                return Type::nullable_keys128_split;
             if (std::tuple_size_v<KeysNullMap<UInt256>> + keys_bytes <= 32)
                 return Type::nullable_keys256;
         }

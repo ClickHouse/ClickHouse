@@ -2,6 +2,7 @@
 
 #include <Common/ColumnsHashingImpl.h>
 #include <Common/HashTable/Hash.h>
+#include <Common/HashTable/NullableFixedKeysHashTable.h>
 #include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <algorithm>
@@ -1075,6 +1076,173 @@ struct SubRangeStateOf<HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys
 {
     using Type = HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys, has_low_cardinality, use_cache, need_offset,
         !has_low_cardinality && (has_nullable_keys || sizeof(Key) <= 16)>;
+};
+
+
+/// For `NullableFixedKeysHashTable`: at most 8 fixed-width keys, some of them `Nullable`, whose values fit in `Narrow`
+/// but not together with their null bitmap. A key is the narrow form of the values and whether one of them is NULL
+/// (see `NullableFixedKey`). The state packs the keys of the block at once: the values of every row as
+/// `packFixedBatchOrdered` packs them, then the rows with a NULL once more, as `HashMethodKeysFixed` does for packed
+/// nullable keys. A row thus takes `sizeof(Narrow)` bytes and one of packed keys instead of the 32 bytes that
+/// `packFixed` gives the values together with their null bitmap. A state built for a sub-range of the block
+/// (`for_sub_range`) packs only that range and packs a row outside it on its own.
+template <typename Value, typename Narrow, typename Mapped, bool for_sub_range = false>
+struct HashMethodNullableFixedKeys
+    : public columns_hashing_impl::HashMethodBase<HashMethodNullableFixedKeys<Value, Narrow, Mapped, for_sub_range>, Value, Mapped, false>
+{
+    using Key = NullableFixedKey<Narrow>;
+
+    static constexpr bool has_nullable_keys = true;
+    static constexpr bool has_low_cardinality = false;
+    static constexpr bool has_cheap_key_calculation = true;
+    /// The key is read from the packed forms; no allocation.
+    static constexpr bool has_cheap_key_holder = true;
+    static constexpr bool has_pre_computed_hashes = false;
+
+    HashMethodNullableFixedKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes_, const HashMethodContextPtr &, RowRange rows = {})
+        : key_sizes(key_sizes_)
+    {
+        chassert(key_columns.size() <= 8 && key_columns.size() == key_sizes.size());
+        actual_columns.reserve(key_columns.size());
+        null_maps.reserve(key_columns.size());
+        for (const auto * column : key_columns)
+        {
+            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(column))
+            {
+                actual_columns.push_back(&nullable_column->getNestedColumn());
+                null_maps.push_back(nullable_column->getNullMapData().data());
+            }
+            else
+            {
+                actual_columns.push_back(column);
+                null_maps.push_back(nullptr);
+            }
+        }
+
+        const size_t block_rows = key_columns.empty() ? 0 : key_columns[0]->size();
+        size_t end = block_rows;
+        if constexpr (for_sub_range)
+        {
+            end = std::min(rows.end, block_rows);
+            keys_begin = std::min(rows.begin, end);
+            covers_sub_range = keys_begin != 0 || end != block_rows;
+        }
+        packKeys(keys_begin, end);
+    }
+
+    ALWAYS_INLINE Key getKeyHolder(size_t row, Arena &) const
+    {
+        if constexpr (for_sub_range)
+        {
+            if (covers_sub_range && (row < keys_begin || row - keys_begin >= narrow_keys.size()))
+                return packKey(row);
+        }
+        return Key{narrow_keys[row - keys_begin], has_null[row - keys_begin]};
+    }
+
+    /// The keys are packed in `GROUP BY` order, so the columns keep their order.
+    static std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> &, const Sizes &) { return {}; }
+
+private:
+    Sizes key_sizes;
+    ColumnRawPtrs actual_columns;
+    /// The null map of each key column, or `nullptr` for a column that is not `Nullable`.
+    std::vector<const UInt8 *> null_maps;
+    /// The packed keys of the rows from `keys_begin` on.
+    PaddedPODArray<Narrow> narrow_keys;
+    PaddedPODArray<UInt8> has_null;
+    size_t keys_begin = 0;
+    bool covers_sub_range = false;
+
+    const char * valuesOf(size_t key) const
+    {
+        return static_cast<const ColumnFixedSizeHelper *>(actual_columns[key])->getRawDataBegin<1>();
+    }
+
+    void packKeys(size_t begin, size_t end)
+    {
+        const size_t rows = end - begin;
+        bool batch = true;
+        for (const size_t size : key_sizes)
+            batch = batch && (size == 1 || size == 2 || size == 4 || size == 8 || size == 16);
+
+        if (batch)
+            packFixedBatchOrdered<Narrow>(actual_columns.size(), actual_columns, key_sizes, /*offset=*/ 0, narrow_keys, begin, end);
+        else
+        {
+            narrow_keys.resize(rows);
+            for (size_t i = 0; i < rows; ++i)
+                narrow_keys[i] = packRow</*with_null=*/ false>(begin + i);
+        }
+        has_null.resize_fill(rows, 0);
+
+        /// A row whose null-map bytes are all zero has no NULL, so only the other rows need packing again.
+        std::array<const UInt8 *, 8> maps_with_nulls{};
+        size_t num_maps_with_nulls = 0;
+        for (const UInt8 * null_map : null_maps)
+            if (null_map && !memoryIsZero(null_map, begin, end))
+                maps_with_nulls[num_maps_with_nulls++] = null_map;
+
+        if (num_maps_with_nulls == 0)
+            return;
+
+        for (size_t i = 0; i < rows; ++i)
+        {
+            UInt8 any_null = 0;
+            for (size_t k = 0; k < num_maps_with_nulls; ++k)
+                any_null |= maps_with_nulls[k][begin + i];
+            has_null[i] = any_null != 0;
+            if (any_null)
+                narrow_keys[i] = packRow</*with_null=*/ true>(begin + i);
+        }
+    }
+
+    /// The key of a row that the packed keys do not hold.
+    NO_INLINE Key packKey(size_t row) const
+    {
+        for (const UInt8 * null_map : null_maps)
+            if (null_map && null_map[row])
+                return Key{packRow</*with_null=*/ true>(row), 1};
+        return Key{packRow</*with_null=*/ false>(row), 0};
+    }
+
+    /// The narrow form of the key of `row` (see `NullableFixedKey`). With `with_null`, the row has a NULL: the values of
+    /// the keys that are not NULL follow each other, and the null bitmap takes the last byte, which they leave zero.
+    template <bool with_null>
+    Narrow packRow(size_t row) const
+    {
+        Narrow key{};
+        char * bytes = reinterpret_cast<char *>(&key);
+        size_t offset = 0;
+        [[maybe_unused]] UInt8 bitmap = 0;
+        for (size_t k = 0; k < actual_columns.size(); ++k)
+        {
+            if constexpr (with_null)
+            {
+                if (null_maps[k] && null_maps[k][row])
+                {
+                    bitmap |= static_cast<UInt8>(1u << k);
+                    continue;
+                }
+            }
+            const size_t size = key_sizes[k];
+            memcpy(bytes + offset, valuesOf(k) + row * size, size);
+            offset += size;
+        }
+        if constexpr (with_null)
+        {
+            chassert(bitmap != 0 && offset < sizeof(Narrow));
+            bytes[sizeof(Narrow) - 1] = static_cast<char>(bitmap);
+        }
+        return key;
+    }
+};
+
+/// The sub-range variant packs only the rows of its range (see `SubRangeState`).
+template <typename Value, typename Narrow, typename Mapped>
+struct SubRangeStateOf<HashMethodNullableFixedKeys<Value, Narrow, Mapped, false>>
+{
+    using Type = HashMethodNullableFixedKeys<Value, Narrow, Mapped, true>;
 };
 
 /// Bitwise comparator of rows over fixed-width contiguous key columns, flattening tuples

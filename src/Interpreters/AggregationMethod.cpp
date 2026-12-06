@@ -1,6 +1,9 @@
 #include <Interpreters/AggregatedData.h>
 #include <Interpreters/AggregationCommon.h>
 #include <Interpreters/AggregationMethod.h>
+#include <Columns/ColumnFixedSizeHelper.h>
+#include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnNullable.h>
 #include <IO/ReadBufferFromString.h>
 
 namespace DB
@@ -142,6 +145,157 @@ void AggregationMethodKeysFixed<TData, has_nullable_keys, has_low_cardinality, c
     /// key bytes map onto the columns sequentially and no unpack order is needed.
     unpackFixedKeyIntoColumns<has_nullable_keys>(key, /*unpack_order=*/ nullptr, key_columns, key_sizes);
 }
+
+template <typename TData>
+void AggregationMethodNullableFixedKeys<TData>::insertKeyIntoColumns(
+    const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings *)
+{
+    /// The values of the keys follow each other from the first byte of the narrow form, but for the keys that are
+    /// NULL, whose bits the last byte holds (see `NullableFixedKey`).
+    const char * bytes = reinterpret_cast<const char *>(&key.narrow);
+    const UInt8 bitmap = key.has_null ? static_cast<UInt8>(bytes[sizeof(key.narrow) - 1]) : 0;
+    size_t pos = 0;
+    for (size_t i = 0; i < key_columns.size(); ++i)
+    {
+        IColumn * column = key_columns[i];
+        if (auto * nullable_column = typeid_cast<ColumnNullable *>(column))
+        {
+            const bool is_null = (bitmap >> i) & 1;
+            nullable_column->getNullMapData().push_back(is_null);
+            column = &nullable_column->getNestedColumn();
+            if (is_null)
+            {
+                column->insertDefault();
+                continue;
+            }
+        }
+        column->insertData(bytes + pos, key_sizes[i]);
+        pos += key_sizes[i];
+    }
+}
+
+namespace
+{
+
+/// The values of key `key_index` of `num_keys` keys (see `NullableFixedKey`) written to `out`, `value_size` bytes each,
+/// zero bytes for a NULL, and its null flags to `null_map` if it is not `nullptr`. `offset_without_null` is the offset of
+/// its value in a key without a NULL.
+template <size_t value_size, typename Key>
+void unpackNullableFixedKeyColumn(
+    const Key * keys, size_t num_keys, size_t key_index, size_t offset_without_null, const Sizes & key_sizes, char * __restrict out, UInt8 * __restrict null_map)
+{
+    for (size_t row = 0; row < num_keys; ++row)
+    {
+        const char * bytes = reinterpret_cast<const char *>(&keys[row].narrow);
+        char * dst = out + row * value_size;
+        if (likely(!keys[row].has_null))
+        {
+            memcpy(dst, bytes + offset_without_null, value_size);
+            if (null_map)
+                null_map[row] = 0;
+            continue;
+        }
+
+        /// The values of the keys that are not NULL follow each other, and the last byte holds the null bitmap.
+        const UInt8 bitmap = static_cast<UInt8>(bytes[sizeof(keys[row].narrow) - 1]);
+        const bool is_null = (bitmap >> key_index) & 1;
+        if (null_map)
+            null_map[row] = is_null;
+        if (is_null)
+        {
+            memset(dst, 0, value_size);
+            continue;
+        }
+        size_t offset = 0;
+        for (size_t i = 0; i < key_index; ++i)
+            if (!((bitmap >> i) & 1))
+                offset += key_sizes[i];
+        memcpy(dst, bytes + offset, value_size);
+    }
+}
+
+}
+
+/// Inserts `num_keys` keys of the split nullable fixed-key method (see `NullableFixedKey`) as its `insertKeyIntoColumns`
+/// does, but column by column: each key column is looked at once for all of them, and its values are written into its
+/// buffer rather than inserted one by one.
+template <typename Key>
+void insertNullableFixedKeysIntoColumns(const Key * keys, size_t num_keys, std::vector<IColumn *> & key_columns, const Sizes & key_sizes)
+{
+    if (num_keys == 0)
+        return;
+
+    size_t offset_without_null = 0;
+    for (size_t i = 0; i < key_columns.size(); ++i)
+    {
+        IColumn * column = key_columns[i];
+        UInt8 * null_map = nullptr;
+        if (auto * nullable_column = typeid_cast<ColumnNullable *>(column))
+        {
+            auto & null_map_data = nullable_column->getNullMapData();
+            const size_t old_size = null_map_data.size();
+            null_map_data.resize(old_size + num_keys);
+            null_map = null_map_data.data() + old_size;
+            column = &nullable_column->getNestedColumn();
+        }
+
+        const size_t value_size = key_sizes[i];
+        /// The values of a `FixedString` are in a buffer of bytes; any other fixed-width key column holds them in a buffer
+        /// of elements of their width (see `ColumnFixedSizeHelper`).
+        const auto write = [&]<size_t size>()
+        {
+            auto * helper = static_cast<ColumnFixedSizeHelper *>(column);
+            const size_t old_size = column->size();
+            char * out = helper->template resizeRawData<size>(old_size + num_keys) + old_size * size;
+            unpackNullableFixedKeyColumn<size>(keys, num_keys, i, offset_without_null, key_sizes, out, null_map);
+        };
+
+        const bool is_fixed_string = typeid_cast<ColumnFixedString *>(column) != nullptr;
+        if (!is_fixed_string && value_size == 1)
+            write.template operator()<1>();
+        else if (!is_fixed_string && value_size == 2)
+            write.template operator()<2>();
+        else if (!is_fixed_string && value_size == 4)
+            write.template operator()<4>();
+        else if (!is_fixed_string && value_size == 8)
+            write.template operator()<8>();
+        else if (!is_fixed_string && value_size == 16)
+            write.template operator()<16>();
+        else
+        {
+            /// Inserted one by one, as `insertKeyIntoColumns` does.
+            [[maybe_unused]] const size_t old_size = column->size();
+            for (size_t row = 0; row < num_keys; ++row)
+            {
+                const char * bytes = reinterpret_cast<const char *>(&keys[row].narrow);
+                const UInt8 bitmap = keys[row].has_null ? static_cast<UInt8>(bytes[sizeof(keys[row].narrow) - 1]) : 0;
+                const bool is_null = (bitmap >> i) & 1;
+                if (null_map)
+                    null_map[row] = is_null;
+                if (is_null)
+                {
+                    column->insertDefault();
+                    continue;
+                }
+                size_t offset = 0;
+                for (size_t k = 0; k < i; ++k)
+                    if (!((bitmap >> k) & 1))
+                        offset += key_sizes[k];
+                column->insertData(bytes + offset, value_size);
+            }
+            chassert(column->size() == old_size + num_keys);
+        }
+        offset_without_null += value_size;
+    }
+}
+
+template void insertNullableFixedKeysIntoColumns<NullableFixedKey<UInt128>>(
+    const NullableFixedKey<UInt128> *, size_t, std::vector<IColumn *> &, const Sizes &);
+
+template struct AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128Split>;
+template struct AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128SplitTwoLevel>;
+template struct AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128SplitVoid>;
+template struct AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128SplitVoidTwoLevel>;
 
 template struct AggregationMethodKeysFixed<AggregatedDataWithUInt16Key, false, false, false>;
 template struct AggregationMethodKeysFixed<AggregatedDataWithUInt32Key>;

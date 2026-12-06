@@ -199,6 +199,13 @@ struct AggregatedDataVariants : private boost::noncopyable
     std::unique_ptr<AggregationMethodKeysFixed<AggregatedDataWithKeys256Void, true>>         nullable_keys256_void;
     std::unique_ptr<AggregationMethodKeysFixed<AggregatedDataWithKeys128VoidTwoLevel, true>> nullable_keys128_void_two_level;
     std::unique_ptr<AggregationMethodKeysFixed<AggregatedDataWithKeys256VoidTwoLevel, true>> nullable_keys256_void_two_level;
+    /// Nullable fixed-width keys whose values fit in 128 bits but not together with their null bitmap: the key is the
+    /// 128-bit narrow form of the values and whether one of them is NULL, and the keys take 128-bit cells (see
+    /// `NullableFixedKeysHashTable`).
+    std::unique_ptr<AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128Split>>             nullable_keys128_split;
+    std::unique_ptr<AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128SplitTwoLevel>>     nullable_keys128_split_two_level;
+    std::unique_ptr<AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128SplitVoid>>         nullable_keys128_split_void;
+    std::unique_ptr<AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128SplitVoidTwoLevel>> nullable_keys128_split_void_two_level;
 
     /// Support for low cardinality.
     std::unique_ptr<AggregationMethodSingleLowCardinalityColumn<AggregationMethodOneNumber<UInt8, AggregatedDataWithNullableUInt8Key, false>>> low_cardinality_key8;
@@ -325,6 +332,10 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(nullable_keys256_void,           false) \
         M(nullable_keys128_void_two_level, true) \
         M(nullable_keys256_void_two_level, true) \
+        M(nullable_keys128_split,           false) \
+        M(nullable_keys128_split_two_level, true) \
+        M(nullable_keys128_split_void,           false) \
+        M(nullable_keys128_split_void_two_level, true) \
         M(low_cardinality_key8, false) \
         M(low_cardinality_key16, false) \
         M(low_cardinality_key32, false) \
@@ -380,6 +391,8 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(nullable_keys256) \
         M(nullable_keys128_void) \
         M(nullable_keys256_void) \
+        M(nullable_keys128_split) \
+        M(nullable_keys128_split_void) \
         M(low_cardinality_key32) \
         M(low_cardinality_key64) \
         M(low_cardinality_keys128) \
@@ -462,6 +475,7 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(nullable_key64) \
         M(nullable_keys128) \
         M(nullable_keys256) \
+        M(nullable_keys128_split) \
         M(keys32_packed_string) \
         M(keys64_packed_string) \
         M(keys128_packed_string) \
@@ -507,6 +521,8 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(nullable_keys256_two_level) \
         M(nullable_keys128_void_two_level) \
         M(nullable_keys256_void_two_level) \
+        M(nullable_keys128_split_two_level) \
+        M(nullable_keys128_split_void_two_level) \
         M(low_cardinality_key32_two_level) \
         M(low_cardinality_key64_two_level) \
         M(low_cardinality_keys128_two_level) \
@@ -585,15 +601,16 @@ struct AggregatedDataVariants : private boost::noncopyable
         size_t keys = 0;
         /// The part of `keys` with an empty string, which a table of fixed-width keys and one `String` keeps
         /// in a sub-table of its own (see `KeysAndPackedStringHashTable`). Such a table is preallocated only
-        /// when the hint tells this part.
+        /// when the hint tells this part. For a table that keeps the keys with a NULL apart (see
+        /// `NullableFixedKeysHashTable`), the part of `keys` with a NULL.
         std::optional<size_t> keys_with_empty_string = std::nullopt;
     };
 
     void init(Type type_, std::optional<SizeHint> size_hint = std::nullopt);
     /// Number of rows (different keys).
     size_t size() const;
-    /// The number of keys with an empty string in a table of fixed-width keys and one `String` (see
-    /// `SizeHint`), and 0 for the other methods.
+    /// The number of keys with an empty string in a table of fixed-width keys and one `String`, or with a NULL
+    /// in a table that keeps those apart (see `SizeHint`), and 0 for the other methods.
     size_t sizeWithEmptyString() const;
     size_t sizeWithoutOverflowRow() const;
     /// Memory held by the variants: the arenas (keys and states) plus the active method's

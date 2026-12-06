@@ -379,6 +379,52 @@ struct AggregationMethodKeysFixed
         const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings * settings);
 };
 
+/// For at most 8 fixed-width keys, some of them `Nullable`, whose values fit in 128 bits but not together with their
+/// null bitmap (see `NullableFixedKeysHashTable`). A key is the narrow form of the values and whether one of them is
+/// NULL (see `NullableFixedKey`), so no key is packed into, or unpacked from, the 32 bytes of the `nullable_keys256`
+/// method.
+template <typename TData>
+struct AggregationMethodNullableFixedKeys
+{
+    using Data = TData;
+    using Key = typename Data::key_type;
+    using Mapped = AggregationMethodMapped<Data>;
+    static constexpr bool has_nullable_keys = true;
+    static constexpr bool has_low_cardinality = false;
+
+    Data data;
+    TopKAggregationHeap<Key> top_k_heap;
+
+    AggregationMethodNullableFixedKeys() = default;
+
+    explicit AggregationMethodNullableFixedKeys(size_t size_hint) : data(size_hint) { }
+
+    /// Preallocates for `size_hint` keys, `size_hint_with_null` of them with a NULL.
+    AggregationMethodNullableFixedKeys(size_t size_hint, size_t size_hint_with_null) : data(size_hint, size_hint_with_null) { }
+
+    template <typename Other>
+    explicit AggregationMethodNullableFixedKeys(const Other & other) : data(other.data)
+    {
+    }
+
+    template <bool use_cache>
+    using StateImpl = ColumnsHashing::HashMethodNullableFixedKeys<typename Data::value_type, decltype(Key::narrow), Mapped>;
+
+    using State = StateImpl<true>;
+    using StateNoCache = StateImpl<false>;
+
+    static const bool low_cardinality_optimization = false;
+    static const bool one_key_nullable_optimization = false;
+
+    std::optional<Sizes> shuffleKeyColumns(std::vector<IColumn *> & key_columns, const Sizes & key_sizes)
+    {
+        return State::shuffleKeyColumns(key_columns, key_sizes);
+    }
+
+    static void insertKeyIntoColumns(
+        const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings * settings);
+};
+
 /** Aggregates by concatenating serialized key values.
   * The serialized value differs in that it uniquely allows to deserialize it, having only the position with which it starts.
   * That is, for example, for strings, it contains first the serialized length of the string, and then the bytes.
