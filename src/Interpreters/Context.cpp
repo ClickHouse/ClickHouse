@@ -9725,6 +9725,11 @@ void Context::setHTTPClientInfo(const Poco::Net::HTTPRequest & request)
     need_recalculate_access = true;
 }
 
+void Context::setTLSServerNameIndication(const String & tls_sni)
+{
+    client_info.tls_sni = tls_sni;
+}
+
 void Context::setForwardedFor(const String & forwarded_for)
 {
     client_info.forwarded_for = forwarded_for;

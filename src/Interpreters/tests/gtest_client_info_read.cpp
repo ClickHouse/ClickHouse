@@ -84,6 +84,7 @@ String makeFullClientInfoWire(
     writeBinary(String(""), buf);                              /// client_agent (>= 54485)
     writeBinary(false, buf);                                   /// is_internal (>= 54486)
     writeBinary(static_cast<UInt8>(0), buf);                   /// have_current_roles = no (>= 54488)
+    writeBinary(String(""), buf);                              /// tls_sni (>= 54499)
     buf.finalize();
     return buf.str();
 }
@@ -387,14 +388,48 @@ TEST(ClientInfoRead, CurrentRolesRoundTripsTriState)
     EXPECT_EQ(*some, (std::vector<String>{"role_a", "role_b"}));
 }
 
+/// `http_host` and `tls_sni` are forwarded from revision 54499: an older peer is not sent them and sends none.
+TEST(ClientInfoRead, HTTPHostAndTLSSNIAreGatedByRevision)
+{
+    ClientInfo out;
+    out.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
+    out.initial_user = "default";
+    out.initial_query_id = "query-id";
+    out.initial_address = std::make_optional<Poco::Net::SocketAddress>("127.0.0.1:9000");
+    out.interface = ClientInfo::Interface::HTTP;
+    out.http_host = "some.host:8443";
+    out.tls_sni = "some.host";
+
+    auto round_trip = [&](UInt64 revision)
+    {
+        WriteBufferFromOwnString buf;
+        out.write(buf, revision);
+        buf.finalize();
+
+        ClientInfo in_info;
+        ReadBufferFromString in(buf.str());
+        in_info.read(in, revision);
+        EXPECT_TRUE(in.eof()) << "revision: " << revision;
+        return in_info;
+    };
+
+    const auto current = round_trip(DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO);
+    EXPECT_EQ(current.http_host, "some.host:8443");
+    EXPECT_EQ(current.tls_sni, "some.host");
+
+    const auto older = round_trip(DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO - 1);
+    EXPECT_TRUE(older.http_host.empty());
+    EXPECT_TRUE(older.tls_sni.empty());
+}
+
 /// A full `ClientInfo` wire payload whose `current_roles` declares `declared_roles` names, the first of
 /// which declares `declared_name_size` bytes, with no role bytes following: the declared sizes come
 /// from the peer, and in interserver mode they are read before the secret hash of the query is checked.
 static String makeClientInfoWireWithOversizedRoles(UInt64 declared_roles, UInt64 declared_name_size)
 {
     String wire = makeFullClientInfoWire(ClientInfo::QueryKind::SECONDARY_QUERY, "127.0.0.1:9000");
-    /// Drop the trailing `have_current_roles = no`.
-    wire.pop_back();
+    /// Drop the trailing `have_current_roles = no` and the empty `tls_sni` that follows it.
+    wire.resize(wire.size() - 2);
 
     WriteBufferFromString buf(wire, AppendModeTag{});
     writeBinary(static_cast<UInt8>(1), buf);
