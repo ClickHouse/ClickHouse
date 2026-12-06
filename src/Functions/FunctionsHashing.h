@@ -103,7 +103,7 @@ namespace impl
         }
 
         /// Replicate key columns so that each array element gets the key of its parent row.
-        [[nodiscard]] SipHashKeyColumns replicateForArray(const ColumnArray::Offsets & offsets) const
+        [[nodiscard]] SipHashKeyColumns replicateForArray(ColumnArray::OffsetsView offsets) const
         {
             if (is_const)
                 return *this;
@@ -1415,8 +1415,8 @@ private:
     /// that have an element there. Returns whether it did that.
     template <bool first>
     static NO_INLINE bool combineManyArrays(
-        const ColumnArray::Offsets & offsets,
-        const typename ColumnVector<ToType>::Container & element_hashes,
+        ColumnArray::OffsetsView offsets,
+        typename ColumnVector<ToType>::ContainerView element_hashes,
         typename ColumnVector<ToType>::Container & vec_to)
     {
         if constexpr (hashes_many_rows)
@@ -1493,8 +1493,8 @@ private:
     /// whether it did that.
     template <bool first>
     static bool combineManyNulls(
-        const NullMap & null_map,
-        const typename ColumnVector<ToType>::Container & original_vec_to,
+        NullMapView null_map,
+        typename ColumnVector<ToType>::ContainerView original_vec_to,
         ToType null_hash,
         typename ColumnVector<ToType>::Container & vec_to)
     {
