@@ -20,7 +20,7 @@ namespace DB
   * it is one row also where no row came.
   *
   * As `AggregatingStep` on the CPU, a few streams add the rows of the chunks they take to the groups of the step, a
-  * `GPU::IGroupByStrategy`, and once all are done, its buckets are finalized each on its own. `GPU::makeGroupByStrategy`
+  * `GPU::IGroupByStrategy`, and once all are done, its parts are finalized each on its own. `GPU::makeGroupByStrategy`
   * chooses how.
   */
 class GPUAggregatingStep : public ITransformingStep

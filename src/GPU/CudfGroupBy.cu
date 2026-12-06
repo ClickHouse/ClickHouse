@@ -723,6 +723,8 @@ public:
         return num_groups;
     }
 
+    __host__ size_t numBuckets() const { return num_buckets; }
+
     __host__ DeviceColumnView key(size_t bucket, size_t index) const { return buckets.at(bucket)->key(index); }
     __host__ DeviceColumnView value(size_t bucket, size_t index) const { return buckets.at(bucket)->value(index); }
 
@@ -834,19 +836,24 @@ __host__ void CudfGroupBy::finishLane(size_t)
 {
 }
 
-__host__ size_t CudfGroupBy::finalizeBucket(size_t bucket, cuda::stream_ref stream)
+__host__ size_t CudfGroupBy::finalize()
 {
-    return guarded("merging a bucket of the groups of a `GROUP BY`", [&] { return impl->finalizeBucket(bucket, stream); });
+    return impl->numBuckets();
 }
 
-__host__ DeviceColumnView CudfGroupBy::key(size_t bucket, size_t index) const
+__host__ size_t CudfGroupBy::finalizePart(size_t part, cuda::stream_ref stream)
 {
-    return guarded("viewing a key of a `GROUP BY`", [&] { return impl->key(bucket, index); });
+    return guarded("merging a bucket of the groups of a `GROUP BY`", [&] { return impl->finalizeBucket(part, stream); });
 }
 
-__host__ DeviceColumnView CudfGroupBy::value(size_t bucket, size_t index) const
+__host__ DeviceColumnView CudfGroupBy::key(size_t part, size_t index) const
 {
-    return guarded("viewing an aggregate of a `GROUP BY`", [&] { return impl->value(bucket, index); });
+    return guarded("viewing a key of a `GROUP BY`", [&] { return impl->key(part, index); });
+}
+
+__host__ DeviceColumnView CudfGroupBy::value(size_t part, size_t index) const
+{
+    return guarded("viewing an aggregate of a `GROUP BY`", [&] { return impl->value(part, index); });
 }
 
 __host__ CudfRowFilter::CudfRowFilter(GPUSpan<GPUElementType> values, cuda::stream_ref stream)

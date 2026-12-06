@@ -63,9 +63,9 @@ constexpr size_t initial_capacity = 1UL << 20;
 /// Each growth waits for the streams and moves every group, with both tables on the device: by 4 times, A18 took 15 GB.
 constexpr size_t min_growth = 2;
 
-/// A slice of the groups that a bucket emits has at least this many rows, so that what comes after takes them at once: 54M
-/// groups of TPC-H A20 in one chunk took 0.6 s to copy to the host.
-constexpr size_t min_rows_per_slice = 1UL << 20;
+/// The groups come out in parts of this many rows, the last fewer, so that what comes after the step takes them in several
+/// streams, and a few at once: 54M groups of TPC-H A20 in one chunk took 0.6 s to copy to the host.
+constexpr size_t rows_per_part = 1UL << 20;
 
 /// Of 4 bytes where the keys fit, the slots took 4 bytes less, but no query was faster.
 using Key = uint64_t;
@@ -412,8 +412,7 @@ __global__ void gatherKernel(
 
 }
 
-/** The table, and then the groups, under one mutex. The groups are gathered at the first bucket, and come out in slices, one
-  * per bucket, the last ones empty.
+/** The table, and then the groups, under one mutex. `finalize` gathers the groups, and a part is a view of its rows of them.
   */
 struct CucoGroupBy::Impl
 {
@@ -423,12 +422,10 @@ struct CucoGroupBy::Impl
         GPUSpan<GPUGroupByAggregate> aggregates_,
         size_t expected_groups,
         size_t num_lanes,
-        size_t num_buckets_,
         cuda::stream_ref stream_)
         : key_types(key_types_.begin(), key_types_.end())
         , value_types(value_types_.begin(), value_types_.end())
         , aggregates(aggregates_.begin(), aggregates_.end())
-        , num_buckets(num_buckets_)
         , stream(stream_)
         , host_counts(num_lanes + 2)
         , size(stream)
@@ -468,11 +465,11 @@ struct CucoGroupBy::Impl
         for (const auto & last_pass : last_passes)
             if (last_pass)
                 cudaEventSynchronize(last_pass->get());
-        /// The groups are freed on the stream of the table once the buckets are done with them on theirs.
+        /// The groups are freed on the stream of the table once the parts are done with them on theirs.
         try
         {
-            for (const cuda::stream_ref bucket_stream : bucket_streams)
-                stream.wait(bucket_stream);
+            for (const cuda::stream_ref part_stream : part_streams)
+                stream.wait(part_stream);
         }
         catch (...) // NOLINT(bugprone-empty-catch): a destructor does not throw.
         {
@@ -547,24 +544,33 @@ struct CucoGroupBy::Impl
         }
     }
 
-    size_t finalizeBucket(size_t bucket, cuda::stream_ref bucket_stream)
+    size_t finalize()
+    {
+        const std::lock_guard lock(mutex);
+        if (finalized)
+            throwGPUError("the groups of a `GROUP BY` were finalized twice");
+        gather();
+        return std::max<size_t>(1, (num_groups + rows_per_part - 1) / rows_per_part);
+    }
+
+    size_t finalizePart(size_t part, cuda::stream_ref part_stream)
     {
         const std::lock_guard lock(mutex);
         if (!finalized)
-            finalize();
-        if (bucket_stream != stream)
+            throwGPUError("a part of the groups of a `GROUP BY` before they were finalized");
+        if (part_stream != stream)
         {
-            bucket_stream.wait(stream);
-            bucket_streams.push_back(bucket_stream);
+            part_stream.wait(stream);
+            part_streams.push_back(part_stream);
         }
-        return end(bucket) - begin(bucket);
+        return end(part) - begin(part);
     }
 
-    DeviceColumnView key(size_t bucket, size_t index) const { return slice(key_types[index], outputs[index], bucket); }
+    DeviceColumnView key(size_t part, size_t index) const { return slice(key_types[index], outputs[index], part); }
 
-    DeviceColumnView value(size_t bucket, size_t index) const
+    DeviceColumnView value(size_t part, size_t index) const
     {
-        return slice(aggregates[index].result_type, outputs[key_types.size() + index], bucket);
+        return slice(aggregates[index].result_type, outputs[key_types.size() + index], part);
     }
 
 private:
@@ -644,7 +650,7 @@ private:
         grown.record(stream);
     }
 
-    void finalize()
+    void gather()
     {
         for (const auto & last_pass : last_passes)
             if (last_pass)
@@ -686,17 +692,16 @@ private:
 
         table.reset();
         finalized = true;
-        num_slices = std::clamp<size_t>(num_groups / min_rows_per_slice, 1, num_buckets);
     }
 
-    size_t begin(size_t bucket) const { return bucket < num_slices ? num_groups * bucket / num_slices : num_groups; }
-    size_t end(size_t bucket) const { return bucket < num_slices ? num_groups * (bucket + 1) / num_slices : num_groups; }
+    size_t begin(size_t part) const { return std::min(part * rows_per_part, num_groups); }
+    size_t end(size_t part) const { return std::min((part + 1) * rows_per_part, num_groups); }
 
-    DeviceColumnView slice(GPUElementType type, const rmm::device_buffer & column, size_t bucket) const
+    DeviceColumnView slice(GPUElementType type, const rmm::device_buffer & column, size_t part) const
     {
-        const size_t first = begin(bucket);
+        const size_t first = begin(part);
         return DeviceFixedColumn{
-            .element_type = type, .data = static_cast<const char *>(column.data()) + first * sizeOf(type), .rows = end(bucket) - first};
+            .element_type = type, .data = static_cast<const char *>(column.data()) + first * sizeOf(type), .rows = end(part) - first};
     }
 
     const std::vector<GPUElementType> key_types;
@@ -706,7 +711,6 @@ private:
     /// Of each aggregate, as in `Aggregate::state`.
     std::vector<uint32_t> aggregate_states;
     uint32_t count_state = no_state;
-    const size_t num_buckets;
     const cuda::stream_ref stream;
 
     /// Pinned, for the counts that the host waits for: that of the rows each lane kept aside, then those of `finalize`.
@@ -727,10 +731,9 @@ private:
 
     bool finalized = false;
     size_t num_groups = 0;
-    size_t num_slices = 0;
     std::vector<rmm::device_buffer> outputs;
-    /// Of the buckets other than the stream of the table.
-    std::vector<cuda::stream_ref> bucket_streams;
+    /// Of the parts other than the stream of the table.
+    std::vector<cuda::stream_ref> part_streams;
 };
 
 bool CucoGroupBy::canGroup(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates)
@@ -777,18 +780,15 @@ CucoGroupBy::CucoGroupBy(
     GPUSpan<GPUGroupByAggregate> aggregates,
     size_t expected_groups,
     size_t num_lanes,
-    size_t num_buckets,
     cuda::stream_ref stream)
 {
     if (!canGroup(keys, values, aggregates))
         throwGPUError("a `GROUP BY` in a hash table of keys or aggregates it does not take");
     if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
         throwGPUError("a `GROUP BY` in a hash table on the device's default stream, which every other stream waits for");
-    if (num_buckets == 0)
-        throwGPUError("a `GROUP BY` in a hash table of no buckets");
     impl = guarded("making a `GROUP BY` in a hash table", [&]
     {
-        return std::make_unique<Impl>(keys, values, aggregates, expected_groups, num_lanes, num_buckets, stream);
+        return std::make_unique<Impl>(keys, values, aggregates, expected_groups, num_lanes, stream);
     });
 }
 
@@ -804,19 +804,24 @@ void CucoGroupBy::finishLane(size_t)
 {
 }
 
-size_t CucoGroupBy::finalizeBucket(size_t bucket, cuda::stream_ref stream)
+size_t CucoGroupBy::finalize()
 {
-    return guarded("finalizing a `GROUP BY` in a hash table", [&] { return impl->finalizeBucket(bucket, stream); });
+    return guarded("finalizing a `GROUP BY` in a hash table", [&] { return impl->finalize(); });
 }
 
-DeviceColumnView CucoGroupBy::key(size_t bucket, size_t index) const
+size_t CucoGroupBy::finalizePart(size_t part, cuda::stream_ref stream)
 {
-    return impl->key(bucket, index);
+    return guarded("viewing a part of a `GROUP BY` in a hash table", [&] { return impl->finalizePart(part, stream); });
 }
 
-DeviceColumnView CucoGroupBy::value(size_t bucket, size_t index) const
+DeviceColumnView CucoGroupBy::key(size_t part, size_t index) const
 {
-    return impl->value(bucket, index);
+    return impl->key(part, index);
+}
+
+DeviceColumnView CucoGroupBy::value(size_t part, size_t index) const
+{
+    return impl->value(part, index);
 }
 
 }
