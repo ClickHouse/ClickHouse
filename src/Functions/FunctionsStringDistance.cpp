@@ -161,7 +161,7 @@ struct ByteJaccardIndexImpl
     /// For byte strings (and ASCII chars of UTF8) use an array
     struct ScratchASCII
     {
-        using CalcType = UInt8;
+        using CalcType = UInt32;
         constexpr static size_t max_size = std::numeric_limits<unsigned char>::max() + 1;
         UInt8 haystack_set[max_size]{};
         UInt8 needle_set[max_size]{};
