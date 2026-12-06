@@ -672,6 +672,9 @@ const QueryPlan::Node * findCountingAggregateOfScalarSubqueryResult(Decorrelatio
     QueryPlan::Node * node = plan.getRootNode();
     while (const auto * expression_step = typeid_cast<const ExpressionStep *>(node->step.get()))
     {
+        /// An `arrayJoin` in the step can drop the row of a nonempty group, whose result must then stay `NULL`.
+        if (expression_step->getExpression().hasArrayJoin())
+            return nullptr;
         const auto * output = expression_step->getExpression().tryFindInOutputs(column_name);
         if (!output)
             return nullptr;

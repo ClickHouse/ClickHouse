@@ -158,5 +158,11 @@ SELECT o.number, (SELECT count() FROM (SELECT count() FROM numbers(3) AS i WHERE
 ORDER BY o.number
 SETTINGS correlated_subqueries_default_join_kind = 'right', correlated_subqueries_use_in_memory_buffer = 1, make_distributed_plan = 0;
 
+-- An `arrayJoin` above the counting aggregate can drop the row of a nonempty group, whose result then stays NULL.
+SELECT o.number, (SELECT c FROM (SELECT count() AS c, arrayJoin(if(c = 2, emptyArrayUInt8(), [1])) AS a FROM values('n UInt8', 0, 1, 1, 2) AS i WHERE i.n = o.number))
+FROM numbers(4) AS o
+ORDER BY o.number
+SETTINGS correlated_subqueries_default_join_kind = 'right', correlated_subqueries_use_in_memory_buffer = 1, make_distributed_plan = 0;
+
 DROP TABLE t04630_outer;
 DROP TABLE t04630_inner;
