@@ -1,7 +1,6 @@
 #include <array>
 #include <bit>
 #include <cstring>
-#include <limits>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -558,7 +557,7 @@ void findMinMax(const char * src, UInt32 src_size, T & min, T & max)
 template <typename U>
 struct BitPermutation
 {
-    static constexpr UInt32 num_bits = std::numeric_limits<U>::digits;
+    static constexpr UInt32 num_bits = 8 * sizeof(U);
     static constexpr UInt32 num_steps = std::countr_zero(num_bits);
 
     U mask = 0;
@@ -646,7 +645,7 @@ T64Masks<T> findMasks(const char * src, UInt32 src_size)
         if constexpr (is_signed_v<T>)
         {
             /// All ones for a negative value. A value does not change the accumulators of the other group.
-            const U is_negative = static_cast<U>(static_cast<T>(value) >> (std::numeric_limits<U>::digits - 1));
+            const U is_negative = static_cast<U>(static_cast<T>(value) >> (8 * sizeof(T) - 1));
             all &= static_cast<U>(value | is_negative);
             any |= static_cast<U>(value & ~is_negative);
             negative_all &= static_cast<U>(value | ~is_negative);
@@ -690,7 +689,9 @@ UInt32 getMaskBitsNumber(const T64Masks<T> & masks, T & negative_bit)
 {
     using U = std::make_unsigned_t<T>;
 
-    UInt32 num_bits = std::max(std::popcount(static_cast<U>(masks.mask)), std::popcount(static_cast<U>(masks.negative_mask)));
+    /// The functions of <bit> get `UInt64`: `Int8` is `signed _BitInt(8)`, and not every standard library takes its unsigned type.
+    UInt32 num_bits = std::max(
+        std::popcount(static_cast<UInt64>(static_cast<U>(masks.mask))), std::popcount(static_cast<UInt64>(static_cast<U>(masks.negative_mask))));
     negative_bit = 0;
 
     if constexpr (is_signed_v<T>)
@@ -790,7 +791,7 @@ public:
             const BitPermutation<U> diff = difference;
             const U common_diff = common_difference;
             const U stored_bits = static_cast<U>(negative_bit - 1);
-            const UInt32 flag_to_sign_shift = BitPermutation<U>::num_bits - 1 - std::countr_zero(negative_bit);
+            const UInt32 flag_to_sign_shift = BitPermutation<U>::num_bits - 1 - std::countr_zero(static_cast<UInt64>(negative_bit));
 
             /// The bit that tells the groups apart is moved to the sign bit, where the steps keep it.
             for (UInt32 i = 0; i < count; ++i)
