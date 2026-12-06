@@ -181,7 +181,7 @@ private:
 
     /// `max_rows_in_join` / `max_bytes_in_join` as a hard cap on the whole right side. False means
     /// `join_overflow_mode = 'break'`; it throws for `'throw'`.
-    bool checkSizeLimits() const;
+    bool checkSizeLimits();
 
     size_t getNumBuckets() const;
     Buckets getCurrentBuckets() const;

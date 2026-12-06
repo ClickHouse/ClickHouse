@@ -442,17 +442,30 @@ bool GraceHashJoin::addBlockToJoin(const Block & block, size_t /*num_rows*/, Joi
     return false;
 }
 
-bool GraceHashJoin::checkSizeLimits() const
+bool GraceHashJoin::checkSizeLimits()
 {
     /// Count what the hash tables hold, exactly as `HashJoin` does when it checks the same limits: the
     /// buckets built so far plus the one in memory now. Rows a bucket drops (NULL keys) or collapses
     /// behind one key are not counted, and the map overhead is. A bucket still on disk has no hash table
     /// yet, so a spilled join reaches the cap only once that bucket is loaded in `getDelayedBlocks`.
-    return table_join->sizeLimits().check(
-        accounted_right_rows + getTotalRowCount(),
-        accounted_right_bytes + getTotalByteCount(),
-        "JOIN",
-        ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
+    const auto & size_limits = table_join->sizeLimits();
+    size_t total_rows = accounted_right_rows + getTotalRowCount();
+    size_t total_bytes = accounted_right_bytes + getTotalByteCount();
+
+    /// The inner `HashJoin` leaves the limits to us, so it does not catch up its build streams before they are
+    /// checked: one of them may still hold blocks stored uncompressed before `enable_join_in_memory_compression`
+    /// decided to compress. Compress them before reporting that the limit is exceeded, as `HashJoin` does.
+    if (!size_limits.softCheck(total_rows, total_bytes))
+    {
+        {
+            std::lock_guard lock(hash_join_mutex);
+            if (hash_join)
+                hash_join->compressPendingBuildStreams();
+        }
+        total_rows = accounted_right_rows + getTotalRowCount();
+        total_bytes = accounted_right_bytes + getTotalByteCount();
+    }
+    return size_limits.check(total_rows, total_bytes, "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
 }
 
 bool GraceHashJoin::hasMemoryOverflow(size_t total_rows, size_t total_bytes) const
