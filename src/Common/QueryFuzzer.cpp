@@ -2992,6 +2992,7 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
            "ZSTD",
            "ZXC",
            "GDeflate",
+           "MinLZ",
            "MISA77",
            "AES_128_GCM_SIV",
            "AES_256_GCM_SIV",
@@ -3049,6 +3050,12 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
         else if (chosen == "GDeflate" && fuzz_rand() % 2 == 0)
             /// Optional compression level, 1 (fastest) to 12 (densest); default is 6.
             return makeASTFunction("GDeflate", make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 12 + 1)));
+        else if (chosen == "MinLZ" && fuzz_rand() % 2 == 0)
+        {
+            /// Optional compression level: -1, 1 or 2; default is 1.
+            const UInt64 level = fuzz_rand() % 3;
+            return makeASTFunction("MinLZ", level == 0 ? make_intrusive<ASTLiteral>(Int64(-1)) : make_intrusive<ASTLiteral>(level));
+        }
         else if (chosen == "MISA77" && fuzz_rand() % 2 == 0)
         {
             /// Optional compression level: 1 to 6 (pure LZ) or 11 to 13 (with entropy coding); default is 3.

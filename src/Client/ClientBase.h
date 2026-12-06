@@ -12,6 +12,7 @@
 #include <Common/QueryFuzzer.h>
 #include <Common/ShellCommand.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/ExternalTable.h>
 #include <Core/Field.h>
 #include <Interpreters/Context.h>
@@ -301,6 +302,20 @@ protected:
     /// `? logout`: forget the provider that was set up with `? login`, and the model that was
     /// chosen with `? model`.
     void forgetAIProvider();
+
+    /// Whether the `?` command has an AI provider to use without one being set up first: the
+    /// agent of this session exists already, or a provider is set in the client configuration,
+    /// was chosen with `? login` (in this session, or in an earlier one and saved), or has its
+    /// credential in the environment. The server is not asked whether its `aiGenerate` function
+    /// can be used, so that one counts only once the agent uses it.
+    bool aiProviderIsSetUp();
+
+    /// Called after an input of the SQL mode was processed: when it has failed, tell how to have
+    /// the AI agent fix it (`? fix`), and how to set the agent up first when it has no provider
+    /// to use (`? login`). `context_seqno_before_input` is `QueryContextBuffer::latestSeqno` as it
+    /// was before the input: the hint is shown only for a failure that the context of the agent
+    /// holds as the last query of the user, which is the query that `? fix` is about.
+    void suggestAIFix(UInt64 context_seqno_before_input);
 
     /// `? model`: let the user choose the model of the AI agent among the ones the provider lists
     /// for the credential. With `name_part` (`? model <name>`), the model of that name is set, or
@@ -880,9 +895,9 @@ protected:
     /// The interactive setup was offered in this session because no provider is configured.
     /// It is offered by itself once: after that, `? login` runs it.
     bool ai_provider_setup_offered = false;
-    /// The environment variable of another provider whose API key is also set but not used
-    /// (e.g. "ANTHROPIC_API_KEY" when both it and OPENAI_API_KEY are present)
-    std::string ai_unused_environment_key;
+    /// The environment variables of the other providers whose credentials are also set but
+    /// not used (e.g. "ANTHROPIC_API_KEY" when both it and OPENAI_API_KEY are present)
+    VectorWithMemoryTracking<std::string> ai_unused_environment_keys;
     /// Set while the AI agent runs a query through the normal query path, so the
     /// query context buffer can attribute the entry to the agent
     bool ai_running_query = false;
