@@ -141,7 +141,9 @@ private:
         typename Groups<Key>::Map::LookupResult & group,
         bool & inserted);
 
-    [[nodiscard]] size_t shardOf(size_t hash) const { return (hash >> 32) % num_shards; }
+    /// The CRC32 hashes of packed keys have 32 bits, so the shard comes from the high bits of the low 32, as the bucket of
+    /// `TwoLevelHashTable` does. The hash table of a shard starts from the low bits.
+    [[nodiscard]] size_t shardOf(size_t hash) const { return (hash >> 28) % num_shards; }
 
     const size_t num_shards;
 
