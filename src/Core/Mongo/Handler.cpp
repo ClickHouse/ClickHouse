@@ -106,68 +106,49 @@ static void flattenSubdocument(
     }
 }
 
-static void AddPrefixToKeys(
-    rapidjson::Value & value, rapidjson::Document::AllocatorType & allocator, const String & current_path = "", bool in_projection = false)
+/** Rewrites a filter for the parser: a nested field is the column of its dotted path, so the keys of
+  * a subdocument get the path of the subdocument as a prefix. The projection, which `FindHandler`
+  * passes as the member `$projection`, is left as it is: its computed fields are aggregation
+  * expressions, where a string is a literal and `"$a"` refers to a field, so nothing in it is a
+  * relative field name - `{"label": {"$literal": "hello"}}` must not become `"label.hello"`.
+  */
+static void AddPrefixToKeys(rapidjson::Value & value, rapidjson::Document::AllocatorType & allocator, const String & current_path = "")
 {
     if (value.IsObject())
     {
         rapidjson::Value new_object(rapidjson::kObjectType);
         for (auto it = value.MemberBegin(); it != value.MemberEnd(); ++it)
         {
-            if (!in_projection)
-            {
-                std::string key = it->name.GetString();
-                if (key.empty() || key[0] == '$')
-                {
-                    new_object.AddMember(it->name, it->value, allocator);
-                }
-                else
-                {
-                    auto result_path = current_path.empty() ? key : current_path + "." + key;
-                    if (isSubdocument(it->value))
-                    {
-                        flattenSubdocument(it->value, result_path, new_object, allocator);
-                    }
-                    else
-                    {
-                        rapidjson::Value new_key(result_path.c_str(), allocator);
-                        new_object.AddMember(new_key, it->value, allocator);
-                    }
-                }
-            }
-            else if (it->value.IsString())
-            {
-                std::string str_value = it->value.GetString();
-                if (str_value.empty() || str_value[0] == '$')
-                {
-                    new_object.AddMember(it->name, it->value, allocator);
-                }
-                else
-                {
-                    auto result_path = current_path.empty() ? str_value : current_path + "." + str_value;
-                    rapidjson::Value new_value(result_path.c_str(), allocator);
-                    new_object.AddMember(it->name, new_value, allocator);
-                }
-            }
-            else
+            std::string key = it->name.GetString();
+            if (key.empty() || key[0] == '$')
             {
                 new_object.AddMember(it->name, it->value, allocator);
             }
+            else
+            {
+                auto result_path = current_path.empty() ? key : current_path + "." + key;
+                if (isSubdocument(it->value))
+                {
+                    flattenSubdocument(it->value, result_path, new_object, allocator);
+                }
+                else
+                {
+                    rapidjson::Value new_key(result_path.c_str(), allocator);
+                    new_object.AddMember(new_key, it->value, allocator);
+                }
+            }
         }
         value = std::move(new_object);
-    }
 
-    if (value.IsObject())
-    {
         for (auto & member : value.GetObject())
         {
             String name = member.name.GetString();
             if (name == "$projection")
-                AddPrefixToKeys(member.value, allocator, current_path, true);
-            else if (!current_path.empty())
-                AddPrefixToKeys(member.value, allocator, current_path + "." + name, in_projection);
+                continue;
+            if (!current_path.empty())
+                AddPrefixToKeys(member.value, allocator, current_path + "." + name);
             else
-                AddPrefixToKeys(member.value, allocator, name, in_projection);
+                AddPrefixToKeys(member.value, allocator, name);
         }
     }
     else if (value.IsArray())

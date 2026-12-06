@@ -192,6 +192,17 @@ def test_find_query(started_cluster):
         {"abacaba": "David Williams"},
     ]
 
+    # A string inside a computed projection field is a literal, also below an operator: the
+    # wire path must not prefix it with the name of the field.
+    find_docs = [
+        doc
+        for doc in collection.find(
+            {"age": 24},
+            {"label": {"$literal": "hello"}, "who": {"$concat": ["$name", "!"]}, "_id": 0},
+        )
+    ]
+    assert find_docs == [{"label": "hello", "who": "Charlie Brown!"}]
+
     find_docs = [doc for doc in collection.find().sort("city", 1)]
     assert find_docs == [
         {"name": "David Williams", "age": 40, "city": "Chicago"},
