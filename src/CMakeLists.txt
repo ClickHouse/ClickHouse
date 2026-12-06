@@ -259,8 +259,6 @@ if (TARGET ch_contrib::rocksdb)
     add_headers_and_sources(dbms Storages/RocksDB)
 endif()
 
-add_headers_and_sources(dbms Storages/SFTP)
-
 if (TARGET ch_contrib::aws_s3)
     add_headers_and_sources(dbms Common/S3)
     add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/S3)
@@ -274,6 +272,11 @@ endif()
 if (TARGET ch_contrib::google_cloud_cpp)
     add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/GCS)
     add_headers_and_sources(dbms Storages/ObjectStorage/GCS)
+endif()
+
+if (TARGET ch_contrib::ssh)
+    add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/SFTP)
+    add_headers_and_sources(dbms Storages/ObjectStorage/SFTP)
 endif()
 
 if (USE_HDFS)

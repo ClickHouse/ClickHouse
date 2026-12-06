@@ -65,6 +65,7 @@ std::shared_ptr<PlainRewritableMetrics> createPlainRewritableMetrics(ObjectStora
         case ObjectStorageType::GCS:
         case ObjectStorageType::HDFS:
         case ObjectStorageType::Web:
+        case ObjectStorageType::SFTP:
         case ObjectStorageType::Max:
         {
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,

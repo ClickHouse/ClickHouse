@@ -78,6 +78,8 @@ String DataSourceDescription::name() const
                     return "local_blob_storage";
                 case ObjectStorageType::Web:
                     return "web";
+                case ObjectStorageType::SFTP:
+                    return "sftp";
                 case ObjectStorageType::None:
                     return "none";
                 case ObjectStorageType::Max:

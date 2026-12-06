@@ -65,7 +65,6 @@ void registerStorageHive(StorageFactory & factory);
 #  endif
 #endif
 
-void registerStorageSFTP(StorageFactory & factory);
 void registerStorageODBC(StorageFactory & factory);
 void registerStorageJDBC(StorageFactory & factory);
 
@@ -183,7 +182,6 @@ void registerStorages()
 #  endif
 #endif
 
-    registerStorageSFTP(factory);
     registerStorageODBC(factory);
     registerStorageJDBC(factory);
 

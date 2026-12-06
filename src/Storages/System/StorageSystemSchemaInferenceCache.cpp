@@ -14,6 +14,7 @@
 #include <Formats/ReadSchemaUtils.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
+#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Storages/ObjectStorage/GCS/Configuration.h>
 
@@ -92,6 +93,9 @@ void StorageSystemSchemaInferenceCache::fillData(MutableColumns & res_columns, C
     fillDataImpl(res_columns, StorageObjectStorage::getSchemaCache(context, StorageHDFSConfiguration::type_name), "HDFS");
 #endif
     fillDataImpl(res_columns, StorageURL::getSchemaCache(context), "URL");
+#if USE_SSH
+    fillDataImpl(res_columns, StorageObjectStorage::getSchemaCache(context, StorageSFTPConfiguration::type_name), "SFTP");
+#endif
 #if USE_AZURE_BLOB_STORAGE
     fillDataImpl(res_columns, StorageObjectStorage::getSchemaCache(context, StorageAzureConfiguration::type_name), "Azure");
 #endif

@@ -14,6 +14,7 @@
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
+#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
@@ -58,7 +59,7 @@ namespace
 {
 
 // LocalObjectStorage is only supported for Iceberg Datalake operations where Avro format is required. For regular file access, use FileStorage instead.
-#if USE_AWS_S3 || USE_AZURE_BLOB_STORAGE || USE_HDFS || USE_AVRO
+#if USE_AWS_S3 || USE_AZURE_BLOB_STORAGE || USE_HDFS || USE_AVRO || USE_SSH
 
 bool hasClusterVariant(std::string_view engine_name)
 {
@@ -1141,6 +1142,83 @@ up to `dfs_client_failover_max_attempts` times.
 }
 #endif
 
+#if USE_SSH
+static void registerStorageSFTP(StorageFactory & factory)
+{
+    factory.registerStorage(SFTPDefinition::storage_engine_name, [=](const StorageFactory::Arguments & args)
+    {
+        checkStorageSettingNames(args);
+        auto configuration = std::make_shared<StorageSFTPConfiguration>();
+        return createStorageObjectStorage(args, configuration);
+    },
+    SecretArgumentsSpec{.positional_secret_slots = {2}, .secret_keys = {"password"}},
+    {
+        .supports_settings = true,
+        .supports_schema_inference = true,
+        .source_access_type = AccessTypeObjects::Source::SFTP,
+        .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
+    },
+    Documentation{
+        .description = R"DOCS_MD(
+# SFTP table engine
+
+This engine allows reading files from an SFTP server. It is similar to the [HDFS](/reference/engines/table-engines/integrations/hdfs) and [URL](/reference/engines/table-engines/special/url) engines. The engine is read-only.
+
+## Usage {#usage}
+
+```sql
+ENGINE = SFTP(url, user, password [, format [, compression_method]])
+ENGINE = SFTP(named_collection[, option=value [,..]])
+```
+
+**Engine Parameters**
+
+- `url` - The URL of the file in the form `sftp://[user@]host[:port]/absolute/path`. The default port is 22. The path can contain globs.
+- `user` - The user name. If it is empty, the user from the URL is used, or the name of the operating system user of the ClickHouse server.
+- `password` - The password. If it is empty, the public key authentication is used, with the keys of the ssh-agent and the default identity files (`~/.ssh/id_*`) of the operating system user of the ClickHouse server.
+- `format` - The [format](/reference/formats/index) of the file. By default, it is detected from the file name or from the data.
+- `compression_method` - The compression method of the file. By default, it is detected from the file extension.
+
+The parameters can also be passed in a [named collection](/concepts/features/configuration/server-config/named-collections) with the keys `url`, `user`, `password`, `format` and `compression_method`.
+
+The host key of the server is checked against the `known_hosts` files of the operating system user of the ClickHouse server: a host with a key different from the one in the file is refused, and a host that is not in the file is accepted.
+The configuration files of `ssh` (`~/.ssh/config`) are not used.
+
+**Example**
+
+```sql
+CREATE TABLE sftp_table (name String, value UInt32)
+ENGINE = SFTP('sftp://sftp.example.com/data/*.tsv', 'alice', 'secret', 'TSV');
+
+SELECT * FROM sftp_table;
+```
+
+## Globs in path {#globs-in-path}
+
+Files must match the whole path pattern, not only the suffix or prefix.
+
+- `*` — Represents arbitrarily many characters except `/` but including the empty string.
+- `**` — Represents all files inside a folder recursively.
+- `?` — Represents an arbitrary single character.
+- `{some_string,another_string,yet_another_one}` — Substitutes any of strings `'some_string', 'another_string', 'yet_another_one'`.
+- `{N..M}` — Represents any number `>= N` and `<= M`.
+
+## Virtual columns {#virtual-columns}
+
+- `_path` — Path to the file. Type: `LowCardinality(String)`.
+- `_file` — Name of the file. Type: `LowCardinality(String)`.
+- `_size` — Size of the file in bytes. Type: `Nullable(UInt64)`.
+- `_time` — Last modified time of the file. Type: `Nullable(DateTime)`.
+
+## Storage settings {#storage-settings}
+
+- [sftp_skip_empty_files](/reference/settings/session-settings#sftp_skip_empty_files) - allows to skip empty files while reading. Disabled by default.
+)DOCS_MD",
+        .syntax = "ENGINE = SFTP(url, user, password [, format] [, compression])",
+        .related = {"HDFS", "URL"}});
+}
+#endif
+
 void registerStorageObjectStorage(StorageFactory & factory);
 void registerStorageObjectStorage(StorageFactory & factory)
 {
@@ -1155,6 +1233,9 @@ void registerStorageObjectStorage(StorageFactory & factory)
 #endif
 #if USE_HDFS
     registerStorageHDFS(factory);
+#endif
+#if USE_SSH
+    registerStorageSFTP(factory);
 #endif
     UNUSED(factory);
 }

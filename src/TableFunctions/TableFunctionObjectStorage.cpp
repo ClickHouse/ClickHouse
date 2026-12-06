@@ -24,6 +24,7 @@
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Local/Configuration.h>
+#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
 #include <Storages/ObjectStorage/GCS/Configuration.h>
@@ -1531,6 +1532,69 @@ SELECT * FROM HDFS('hdfs://hdfs1:9000/data/path/date=*/country=*/code=*/*.parque
         {.allow_readonly = false}
     );
 #endif
+#if USE_SSH
+    factory.registerFunction<TableFunctionObjectStorage<SFTPDefinition, StorageSFTPConfiguration>>(
+        {.description = R"DOCS_MD(
+Reads files from an SFTP server. This table function is similar to the [url](/reference/functions/table-functions/url) and [hdfs](/reference/functions/table-functions/hdfs) table functions. It is read-only.
+
+## Syntax {#syntax}
+
+```sql
+sftp(url, user, password [, format [, structure [, compression_method]]])
+sftp(named_collection[, option=value [,..]])
+```
+
+## Arguments {#arguments}
+
+| Argument  | Description |
+|-----------|-------------|
+| `url` | The URL of the file in the form `sftp://[user@]host[:port]/absolute/path`. The default port is 22. The path supports the following globs: `*`, `**`, `?`, `{abc,def}` and `{N..M}` where `N`, `M` — numbers, `'abc', 'def'` — strings. |
+| `user` | The user name. If it is empty, the user from the URL is used, or the name of the operating system user of the ClickHouse server. |
+| `password` | The password. If it is empty, the public key authentication is used, with the keys of the ssh-agent and the default identity files (`~/.ssh/id_*`) of the operating system user of the ClickHouse server. |
+| `format` | The [format](/reference/formats/index) of the file. By default, it is detected from the file name or from the data. |
+| `structure` | Structure of the table. Format `'column1_name column1_type, column2_name column2_type, ...'`. By default, it is inferred from the data. |
+| `compression_method` | The compression method of the file. By default, it is detected from the file extension. |
+
+The arguments can also be passed in a [named collection](/concepts/features/configuration/server-config/named-collections) with the keys `url`, `user`, `password`, `format`, `structure` and `compression_method`.
+
+The host key of the server is checked against the `known_hosts` files of the operating system user of the ClickHouse server: a host with a key different from the one in the file is refused, and a host that is not in the file is accepted.
+The configuration files of `ssh` (`~/.ssh/config`) are not used.
+
+## Returned value {#returned-value}
+
+A table with the specified structure for reading data from the specified files.
+
+## Examples {#examples}
+
+```sql
+SELECT count(), sum(number)
+FROM sftp('sftp://sftp.example.com/data/numbers_*.csv.gz', 'alice', 'secret', 'CSVWithNames')
+```
+
+```sql
+SELECT * FROM sftp('sftp://alice@sftp.example.com:2222/data/events.parquet', '', '') LIMIT 10
+```
+
+## Virtual columns {#virtual-columns}
+
+- `_path` — Path to the file. Type: `LowCardinality(String)`.
+- `_file` — Name of the file. Type: `LowCardinality(String)`.
+- `_size` — Size of the file in bytes. Type: `Nullable(UInt64)`.
+- `_time` — Last modified time of the file. Type: `Nullable(DateTime)`.
+
+## Settings {#settings}
+
+- [sftp_skip_empty_files](/reference/settings/session-settings#sftp_skip_empty_files) - allows to skip empty files while reading. Disabled by default.
+- [schema_inference_use_cache_for_sftp](/reference/settings/session-settings/schema-inference#schema_inference_use_cache_for_sftp) - whether to cache the inferred schema. Enabled by default.
+
+## Related {#related}
+
+- [SFTP table engine](/reference/engines/table-engines/integrations/sftp)
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
+        SecretArgumentsSpec{.positional_secret_slots = {2}, .secret_keys = {"password"}},
+        {.allow_readonly = false}
+    );
+#endif
 }
 
 #if USE_AZURE_BLOB_STORAGE
@@ -1549,6 +1613,10 @@ template class TableFunctionObjectStorage<OSSDefinition, StorageS3Configuration>
 #if USE_HDFS
 template class TableFunctionObjectStorage<HDFSDefinition, StorageHDFSConfiguration>;
 template class TableFunctionObjectStorage<HDFSClusterDefinition, StorageHDFSConfiguration>;
+#endif
+
+#if USE_SSH
+template class TableFunctionObjectStorage<SFTPDefinition, StorageSFTPConfiguration>;
 #endif
 
 #if USE_AVRO

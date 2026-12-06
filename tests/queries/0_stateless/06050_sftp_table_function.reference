@@ -1,0 +1,9 @@
+sftp
+SFTP
+CREATE TABLE default.sftp_secret
+(
+    `a` String
+)
+ENGINE = SFTP('sftp://127.0.0.1:1/data/*.csv', 'user', '[HIDDEN]', 'CSV')
+SFTP(\'sftp://127.0.0.1:1/data/*.csv\', \'user\', \'[HIDDEN]\', \'CSV\')
+1	0

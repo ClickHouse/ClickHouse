@@ -35,6 +35,7 @@ enum class Source : uint8_t
     M(ODBC, "") \
     M(JDBC, "") \
     M(HDFS, "") \
+    M(SFTP, "") \
     M(S3, "") \
     M(HIVE, "Hive") \
     M(AZURE, "AzureBlobStorage") \
@@ -461,6 +462,7 @@ enum class AccessType : uint16_t
     M(BIGQUERY, "", GLOBAL, ALL) \
     M(ELASTICSEARCH, "", GLOBAL, ALL) \
     M(DISK, "", GLOBAL, ALL) \
+    M(SFTP, "", GLOBAL, ALL) \
     M(SOURCES, "", GLOBAL, ALL) \
     \
     /* AI functions */ \

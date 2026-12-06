@@ -1032,6 +1032,14 @@ Possible values:
 - 1 — files with a hidden path segment below the non-glob prefix are skipped.
 )", 0, \
         {"26.11", false, false, "New setting: skip files with a path segment starting with `_` or `.` below the non-glob prefix when listing files by glob, like other Hive-ecosystem readers do. Tables with `partition_strategy = 'hive'` always skip such paths."}) \
+    DECLARE(Bool, sftp_skip_empty_files, false, R"(
+Enables or disables skipping empty files in [SFTP](/reference/engines/table-engines/integrations/sftp) engine tables and the `sftp` table function.
+
+Possible values:
+- 0 — `SELECT` throws an exception if empty file is not compatible with requested format.
+- 1 — `SELECT` returns empty result for empty file.
+)", 0, \
+        {"26.12", false, false, "New setting for the new `SFTP` table engine and `sftp` table function."}) \
     DECLARE(Bool, enable_hdfs_pread, true, R"(
 Enable or disables pread for HDFS files. By default, `hdfsPread` is used. If disabled, `hdfsRead` and `hdfsSeek` will be used to read hdfs files.)", 0, \
         {"25.4", true, true, "New setting."}) \
@@ -9425,6 +9433,10 @@ Use cache in schema inference while using azure table function
     DECLARE(Bool, schema_inference_use_cache_for_hdfs, true, R"(
 Use cache in schema inference while using hdfs table function
 )", 0) \
+    DECLARE(Bool, schema_inference_use_cache_for_sftp, true, R"(
+Use cache in schema inference while using sftp table function
+)", 0, \
+        {"26.12", true, true, "New setting for the new `SFTP` table engine and `sftp` table function."}) \
     DECLARE(Bool, schema_inference_use_cache_for_url, true, R"(
 Use cache in schema inference while using url table function
 )", 0) \

@@ -49,6 +49,13 @@ struct HDFSDefinition
     static constexpr auto object_storage_type = "hdfs";
 };
 
+struct SFTPDefinition
+{
+    static constexpr auto name = "sftp";
+    static constexpr auto storage_engine_name = "SFTP";
+    static constexpr auto object_storage_type = "sftp";
+};
+
 struct IcebergDefinition
 {
     static constexpr auto name = "iceberg";

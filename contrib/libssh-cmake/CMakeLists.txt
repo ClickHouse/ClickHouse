@@ -60,6 +60,9 @@ set(libssh_SRCS
     ${LIB_SOURCE_DIR}/src/poll.c
     ${LIB_SOURCE_DIR}/src/scp.c
     ${LIB_SOURCE_DIR}/src/session.c
+    ${LIB_SOURCE_DIR}/src/sftp.c
+    ${LIB_SOURCE_DIR}/src/sftp_aio.c
+    ${LIB_SOURCE_DIR}/src/sftp_common.c
     ${LIB_SOURCE_DIR}/src/socket.c
     ${LIB_SOURCE_DIR}/src/string.c
     ${LIB_SOURCE_DIR}/src/threads.c
@@ -98,6 +101,10 @@ add_library(_ssh ${libssh_SRCS})
 add_library(ch_contrib::ssh ALIAS _ssh)
 
 target_link_libraries(_ssh PRIVATE OpenSSL::Crypto)
+
+# The SFTP client is used by the `sftp` table function and the `SFTP` table engine.
+# The generated `config.h` files below do not define it, so it is enabled here for every platform.
+target_compile_definitions(_ssh PRIVATE WITH_SFTP=1)
 
 target_include_directories(_ssh PUBLIC "${LIB_SOURCE_DIR}/include" "${LIB_BINARY_DIR}/include")
 
