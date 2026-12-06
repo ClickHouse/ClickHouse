@@ -69,7 +69,8 @@ TEST(AIClientFactory, NoConfiguration)
 
     // If environment variables are set, it will create a client
     if (Poco::Environment::has("OPENAI_API_KEY") || Poco::Environment::has("ANTHROPIC_API_KEY")
-        || Poco::Environment::has("ANTHROPIC_AUTH_TOKEN"))
+        || Poco::Environment::has("ANTHROPIC_AUTH_TOKEN") || Poco::Environment::has("GOOGLE_API_KEY")
+        || Poco::Environment::has("GEMINI_API_KEY"))
     {
         EXPECT_FALSE(result.no_configuration_found);
         EXPECT_TRUE(result.client.has_value());
@@ -390,18 +391,22 @@ TEST(AIClientFactory, EmptyEnvironmentKeysAreIgnored)
     {
         ScopedEnvironment openai_env("OPENAI_API_KEY", "");
         ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", "test-anthropic-key");
+        ScopedEnvironment google_env("GOOGLE_API_KEY", "");
+        ScopedEnvironment gemini_env("GEMINI_API_KEY", "");
 
         auto result = AIClientFactory::createClient(config);
         ASSERT_TRUE(result.client.has_value());
         EXPECT_EQ("anthropic", result.provider);
         EXPECT_TRUE(result.inferred_from_env);
-        EXPECT_TRUE(result.unused_environment_key.empty());
+        EXPECT_TRUE(result.unused_environment_keys.empty());
     }
 
     {
         ScopedEnvironment openai_env("OPENAI_API_KEY", "");
         ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", "");
         ScopedEnvironment anthropic_token_env("ANTHROPIC_AUTH_TOKEN", "");
+        ScopedEnvironment google_env("GOOGLE_API_KEY", "");
+        ScopedEnvironment gemini_env("GEMINI_API_KEY", "");
 
         auto result = AIClientFactory::createClient(config);
         EXPECT_FALSE(result.client.has_value());
@@ -418,6 +423,8 @@ TEST(AIClientFactory, AuthTokenAndBaseURLFromEnvironment)
     ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", std::nullopt);
     ScopedEnvironment anthropic_token_env("ANTHROPIC_AUTH_TOKEN", "test-token");
     ScopedEnvironment anthropic_url_env("ANTHROPIC_BASE_URL", "https://gateway.example.com/");
+    ScopedEnvironment google_env("GOOGLE_API_KEY", std::nullopt);
+    ScopedEnvironment gemini_env("GEMINI_API_KEY", std::nullopt);
 
     {
         auto result = AIClientFactory::createClient({});
@@ -450,7 +457,7 @@ TEST(AIClientFactory, AuthTokenAndBaseURLFromEnvironment)
         ASSERT_TRUE(result.client.has_value());
         EXPECT_EQ("openai", result.provider);
         EXPECT_EQ("OPENAI_API_KEY", result.environment_variable);
-        EXPECT_EQ("ANTHROPIC_AUTH_TOKEN", result.unused_environment_key);
+        EXPECT_EQ(VectorWithMemoryTracking<std::string>{"ANTHROPIC_AUTH_TOKEN"}, result.unused_environment_keys);
         EXPECT_TRUE(result.base_url.empty());
     }
 }
@@ -466,6 +473,11 @@ TEST(AIClientFactory, NormalizeBaseURL)
     /// Only the version at the end is the one that the SDK adds itself.
     EXPECT_EQ("https://example.com/v1/proxy", AIClientFactory::normalizeBaseURL("https://example.com/v1/proxy"));
     EXPECT_EQ("https://example.com/api-v1", AIClientFactory::normalizeBaseURL("https://example.com/api-v1"));
+
+    /// The Gemini API is under `/v1beta`.
+    EXPECT_EQ("https://gemini.example.com", AIClientFactory::normalizeBaseURL("https://gemini.example.com/v1beta/", "/v1beta"));
+    EXPECT_EQ("https://gemini.example.com", AIClientFactory::normalizeBaseURL("https://gemini.example.com/", "/v1beta"));
+    EXPECT_EQ("https://gemini.example.com/v1", AIClientFactory::normalizeBaseURL("https://gemini.example.com/v1", "/v1beta"));
 }
 
 /// The settings that take a credential exclude each other, and the ones that make sense only
@@ -494,6 +506,7 @@ TEST(AIClientFactory, CredentialSettings)
     EXPECT_THROW(load({{"provider", "anthropic"}, {"auth_token", "token"}, {"auth_token_command", "print-token"}}), Exception);
     EXPECT_THROW(load({{"provider", "openai"}, {"auth_token", "token"}}), Exception);
     EXPECT_THROW(load({{"provider", "openai"}, {"auth_token_command", "print-token"}}), Exception);
+    EXPECT_THROW(load({{"provider", "google"}, {"auth_token", "token"}}), Exception);
     EXPECT_THROW(load({{"api_key_command", "print-key"}}), Exception);
     EXPECT_THROW(load({{"base_url", "https://gateway.example.com"}}), Exception);
 }
@@ -560,11 +573,19 @@ TEST(AIClientTransport, AuthenticationErrors)
         R"(Failed after 1 attempts with non-retryable error: {"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}})"));
     EXPECT_TRUE(AIClientTransport::isAuthenticationError("Failed after 1 attempts with non-retryable error: Unauthorized"));
     EXPECT_TRUE(AIClientTransport::isAuthenticationError("Anthropic API error (401): OAuth token has expired"));
+    /// The Gemini API answers a key that it does not know with the status code 400.
+    EXPECT_TRUE(AIClientTransport::isAuthenticationError(
+        "Google API error (400): API key not valid. Please pass a valid API key. [INVALID_ARGUMENT]"));
+    EXPECT_TRUE(AIClientTransport::isAuthenticationError(
+        "Google API error (401): Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other"
+        " valid authentication credential. [UNAUTHENTICATED]"));
 
     EXPECT_FALSE(AIClientTransport::isAuthenticationError(""));
     EXPECT_FALSE(AIClientTransport::isAuthenticationError("Network error: Failed to connect to API"));
     EXPECT_FALSE(AIClientTransport::isAuthenticationError(
         R"(Failed after 1 attempts with non-retryable error: {"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 4010 > 4000"}})"));
+    EXPECT_FALSE(AIClientTransport::isAuthenticationError(
+        "Google API error (400): Invalid value at 'generation_config.max_output_tokens' [INVALID_ARGUMENT]"));
 }
 
 /// The provider says that it does not serve the model to the credential: another model is to be
@@ -578,6 +599,9 @@ TEST(AIClientTransport, ModelUnavailableErrors)
     EXPECT_TRUE(AIClientTransport::isModelUnavailableError(
         R"(Failed after 1 attempts with non-retryable error: {"type":"error","error":{"type":"not_found_error","message":"model: claude-3-opus-20240229"}})"));
     EXPECT_TRUE(AIClientTransport::isModelUnavailableError(R"({"error":{"message":"model \"llama9\" not found, try pulling it first"}})"));
+    EXPECT_TRUE(AIClientTransport::isModelUnavailableError(
+        "Google API error (404): models/gemini-9 is not found for API version v1beta, or is not supported for generateContent."
+        " Call ListModels to see the list of available models and their supported methods. [NOT_FOUND]"));
 
     EXPECT_FALSE(AIClientTransport::isModelUnavailableError(""));
     EXPECT_FALSE(AIClientTransport::isModelUnavailableError("Network error: Failed to connect to API"));
@@ -713,6 +737,14 @@ TEST(AIProviderSetup, SortModelsByVersion)
     EXPECT_EQ(
         (AIProviderSetup::ModelList{"claude-opus-5-5", "claude-fable-5-2", "claude-opus-5", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"}),
         models);
+
+    /// The models of the Gemini API. A size in the name of a model, such as `27b`, is not a part
+    /// of its version.
+    models = {"gemini-3.6-flash", "gemini-3.8-flash", "gemma-3-27b-it", "gemini-4-hydrogen", "gemma-3-1b-it", "gemini-4-carbon"};
+    AIProviderSetup::sortModelsByVersion(models);
+    EXPECT_EQ(
+        (AIProviderSetup::ModelList{"gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemma-3-1b-it", "gemma-3-27b-it"}),
+        models);
 }
 
 TEST(AIProviderSetup, KeepModelsWithNamePart)
@@ -812,12 +844,125 @@ TEST(AIClientFactory, ReportsUnusedEnvironmentKey)
 
     ScopedEnvironment openai_env("OPENAI_API_KEY", "test-openai-key");
     ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", "test-anthropic-key");
+    ScopedEnvironment no_anthropic_token_env("ANTHROPIC_AUTH_TOKEN", std::nullopt);
+    ScopedEnvironment no_google_env("GOOGLE_API_KEY", std::nullopt);
+    ScopedEnvironment no_gemini_env("GEMINI_API_KEY", std::nullopt);
 
     auto result = AIClientFactory::createClient(config);
     ASSERT_TRUE(result.client.has_value());
     EXPECT_EQ("openai", result.provider);
     EXPECT_TRUE(result.inferred_from_env);
-    EXPECT_EQ("ANTHROPIC_API_KEY", result.unused_environment_key);
+    EXPECT_EQ(VectorWithMemoryTracking<std::string>{"ANTHROPIC_API_KEY"}, result.unused_environment_keys);
+
+    /// For each of the other providers, the variable that would be used.
+    {
+        ScopedEnvironment anthropic_token_env("ANTHROPIC_AUTH_TOKEN", "test-anthropic-token");
+        ScopedEnvironment gemini_key_env("GEMINI_API_KEY", "test-gemini-key");
+
+        result = AIClientFactory::createClient(config);
+        EXPECT_EQ("openai", result.provider);
+        EXPECT_EQ((VectorWithMemoryTracking<std::string>{"ANTHROPIC_API_KEY", "GEMINI_API_KEY"}), result.unused_environment_keys);
+
+        ScopedEnvironment google_key_env("GOOGLE_API_KEY", "test-google-key");
+        result = AIClientFactory::createClient(config);
+        EXPECT_EQ((VectorWithMemoryTracking<std::string>{"ANTHROPIC_API_KEY", "GOOGLE_API_KEY"}), result.unused_environment_keys);
+    }
+
+    {
+        ScopedEnvironment no_openai_env("OPENAI_API_KEY", std::nullopt);
+        ScopedEnvironment gemini_key_env("GEMINI_API_KEY", "test-gemini-key");
+
+        result = AIClientFactory::createClient(config);
+        EXPECT_EQ("anthropic", result.provider);
+        EXPECT_EQ(VectorWithMemoryTracking<std::string>{"GEMINI_API_KEY"}, result.unused_environment_keys);
+    }
+}
+
+/// The `google` provider is the Gemini API. Its key is in `GOOGLE_API_KEY` or `GEMINI_API_KEY`,
+/// and the first one takes precedence, as in the SDKs of Google.
+TEST(AIClientFactory, GoogleProvider)
+{
+    ScopedEnvironment openai_env("OPENAI_API_KEY", std::nullopt);
+    ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", std::nullopt);
+    ScopedEnvironment anthropic_token_env("ANTHROPIC_AUTH_TOKEN", std::nullopt);
+    ScopedEnvironment google_env("GOOGLE_API_KEY", std::nullopt);
+    ScopedEnvironment gemini_env("GEMINI_API_KEY", std::nullopt);
+
+    /// A key of the configuration.
+    {
+        AIConfiguration config;
+        config.provider = "google";
+        config.api_key = "configured-key";
+        config.base_url = "https://gemini-gateway.example.com/v1beta/";
+
+        auto result = AIClientFactory::createClient(config);
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_EQ("google", result.provider);
+        EXPECT_EQ("google", result.client->provider_name());
+        EXPECT_FALSE(result.client->default_model().empty());
+        EXPECT_FALSE(result.inferred_from_env);
+        EXPECT_TRUE(result.environment_variable.empty());
+        EXPECT_EQ("https://gemini-gateway.example.com", result.base_url);
+
+        config.base_url.clear();
+        result = AIClientFactory::createClient(config);
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_TRUE(result.base_url.empty());
+    }
+
+    /// The provider without a key, and no key in the environment.
+    {
+        AIConfiguration config;
+        config.provider = "google";
+        EXPECT_ANY_THROW(AIClientFactory::createClient(config));
+    }
+
+    /// Nothing is configured: the key of the environment selects the provider.
+    {
+        ScopedEnvironment gemini_key_env("GEMINI_API_KEY", "test-gemini-key");
+
+        auto result = AIClientFactory::createClient({});
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_EQ("google", result.provider);
+        EXPECT_TRUE(result.inferred_from_env);
+        EXPECT_EQ("GEMINI_API_KEY", result.environment_variable);
+        EXPECT_TRUE(result.unused_environment_keys.empty());
+        EXPECT_TRUE(result.base_url.empty());
+
+        /// An empty variable is not a key.
+        {
+            ScopedEnvironment empty_google_key_env("GOOGLE_API_KEY", "");
+            EXPECT_EQ("GEMINI_API_KEY", AIClientFactory::createClient({}).environment_variable);
+        }
+
+        ScopedEnvironment google_key_env("GOOGLE_API_KEY", "test-google-key");
+        EXPECT_EQ("GOOGLE_API_KEY", AIClientFactory::createClient({}).environment_variable);
+
+        /// The provider is configured, and its key is not: it comes from the environment.
+        AIConfiguration config;
+        config.provider = "google";
+        result = AIClientFactory::createClient(config);
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_TRUE(result.inferred_from_env);
+        EXPECT_EQ("GOOGLE_API_KEY", result.environment_variable);
+
+        /// The keys of OpenAI and of Anthropic are looked for first.
+        ScopedEnvironment anthropic_key_env("ANTHROPIC_API_KEY", "test-anthropic-key");
+        result = AIClientFactory::createClient({});
+        EXPECT_EQ("anthropic", result.provider);
+        EXPECT_EQ(VectorWithMemoryTracking<std::string>{"GOOGLE_API_KEY"}, result.unused_environment_keys);
+    }
+
+    /// The settings that are of another provider.
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration();
+        config->setString("ai.provider", "google");
+        config->setString("ai.api_key", "configured-key");
+        EXPECT_EQ("google", AIClientFactory::loadConfiguration(*config).provider);
+
+        config->setString("ai.api", "responses");
+        EXPECT_THROW(AIClientFactory::loadConfiguration(*config), Exception);
+    }
 }
 
 /// Test configuration loading with missing required fields
