@@ -12,6 +12,9 @@ enum class StreamColumn : uint8_t
     TimeAttribute,
 };
 
+/// Returns whether name is the name that a stream column has in a query plan.
+bool isStreamColumnName(const String & name);
+
 /// Returns the name that the column has in a query plan.
 String getStreamColumnName(StreamColumn column);
 

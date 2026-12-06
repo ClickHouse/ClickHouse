@@ -3322,7 +3322,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             }
             else
             {
-                if (is_single_table_expression && output_node->result_name == getStreamColumnName(StreamColumn::TimeAttribute))
+                const bool is_stream_column = isStreamColumnName(output_node->result_name);
+                const bool is_table_expression_column = table_expression_data.hasColumn(output_node->result_name);
+                if (is_single_table_expression && is_stream_column && !is_table_expression_column)
                 {
                     updated_actions_dag_outputs.push_back(output_node);
                     continue;
