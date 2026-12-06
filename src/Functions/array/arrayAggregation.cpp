@@ -542,7 +542,7 @@ struct ArrayAggregateImpl
 
     static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped, const DataTypePtr & result_type)
     {
-        const IColumn::Offsets & offsets = array.getOffsets();
+        IColumn::OffsetsView offsets = array.getOffsets();
         ColumnPtr res;
 
         if constexpr (aggregate_operation == AggregateOperation::min || aggregate_operation == AggregateOperation::max)

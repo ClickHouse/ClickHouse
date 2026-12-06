@@ -502,7 +502,7 @@ namespace
                     to = &to_data[start];
                     to_size = to_offsets[idx] - start;
                 }
-                else if constexpr (std::is_same_v<DefData, ColumnString::Chars>)
+                else if constexpr (std::is_same_v<DefData, ColumnString::CharsView>)
                 {
                     const auto start = def_offsets[static_cast<ssize_t>(i) - 1];
                     to = &def_data[start];
@@ -633,8 +633,8 @@ namespace
         }
 
         bool executeStringToString(
-            const ColumnString::Chars & data,
-            const ColumnString::Offsets & offsets,
+            ColumnString::CharsView data,
+            ColumnString::OffsetsView offsets,
             IColumn & column_result,
             const ColumnPtr default_non_const,
             size_t input_rows_count) const
@@ -703,7 +703,7 @@ namespace
                     to = &to_data[start];
                     to_size = to_offsets[idx] - start;
                 }
-                else if constexpr (std::is_same_v<DefData, ColumnString::Chars>)
+                else if constexpr (std::is_same_v<DefData, ColumnString::CharsView>)
                 {
                     const auto start = def_offsets[static_cast<ssize_t>(i) - 1];
                     to = &def_data[start];

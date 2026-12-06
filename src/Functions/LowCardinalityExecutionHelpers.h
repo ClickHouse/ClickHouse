@@ -74,7 +74,7 @@ struct FilterAndOffsets
 struct LowCardinalityArrayView
 {
     const ColumnLowCardinality & elements;
-    const ColumnArray::Offsets & offsets;
+    ColumnArray::OffsetsView offsets;
     size_t rows;
 
     template <typename Function>

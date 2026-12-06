@@ -3279,7 +3279,7 @@ template <typename LeftColumnType, typename A, typename B>
         if (!col_left)
             return nullptr;
 
-        const typename LeftColumnType::Chars & in_vec = col_left->getChars();
+        typename LeftColumnType::CharsView in_vec = col_left->getChars();
 
         typename LeftColumnType::MutablePtr col_res;
         if constexpr (std::is_same_v<LeftDataType, DataTypeFixedString>)

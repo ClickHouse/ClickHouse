@@ -209,7 +209,6 @@ private:
     using ResultArr = PaddedPODArray<ResultType>;
 
     using ArrOffset = ColumnArray::Offset;
-    using ArrOffsets = ColumnArray::Offsets;
 
     static bool compare(const Initial & left, PaddedSpan<const Result> right, size_t, size_t i)
     {
@@ -368,7 +367,7 @@ private:
     template <size_t Case, typename Data, typename Target>
     static void process(
         const Data & data,
-        const ArrOffsets & offsets,
+        ColumnArray::OffsetsView offsets,
         const Target & target,
         ResultArr & result,
         [[maybe_unused]] const NullMap * const null_map_data,
@@ -398,7 +397,7 @@ public:
     template <typename Data, typename Target>
     static void vector(
         const Data & data,
-        const ArrOffsets & offsets,
+        ColumnArray::OffsetsView offsets,
         const Target & value,
         ResultArr & result,
         const NullMap * const null_map_data,
@@ -1002,7 +1001,7 @@ private:
     {
         const IColumn & left;
         const IColumn & right;
-        const ColumnArray::Offsets & offsets;
+        ColumnArray::OffsetsView offsets;
         NullMaps null_maps;
     };
 

@@ -147,7 +147,7 @@ private:
         // input data
         const ColumnArray * array = typeid_cast<const ColumnArray *>(arguments[0].column.get());
         const ColumnPtr & mapped = array->getDataPtr();
-        const ColumnArray::Offsets & offsets = array->getOffsets();
+        ColumnArray::OffsetsView offsets = array->getOffsets();
         const ColumnVector<T> & column = checkAndGetColumn<ColumnVector<T>>(*mapped);
         const typename ColumnVector<T>::Container & input_data = column.getData();
 
@@ -511,7 +511,7 @@ private:
         else
             array1 = &typeid_cast<const ColumnArray &>(*column_ptrs[1]);
 
-        const ColumnArray::Offsets & from_offsets = array1->getOffsets();
+        ColumnArray::OffsetsView from_offsets = array1->getOffsets();
         const ColumnVector<UInt64>::Container & from_container = typeid_cast<const ColumnVector<UInt64> &>(array1->getData()).getData();
 
         if (is_column_const[2])
@@ -519,7 +519,7 @@ private:
         else
             array2 = &typeid_cast<const ColumnArray &>(*column_ptrs[2]);
 
-        const ColumnArray::Offsets & to_offsets = array2->getOffsets();
+        ColumnArray::OffsetsView to_offsets = array2->getOffsets();
         const ColumnVector<UInt64>::Container & to_container = typeid_cast<const ColumnVector<UInt64> &>(array2->getData()).getData();
         auto col_to = ColumnAggregateFunction::create(col_agg_func->getAggregateFunction());
         col_to->reserve(input_rows_count);

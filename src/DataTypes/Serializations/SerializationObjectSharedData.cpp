@@ -259,7 +259,7 @@ struct SharedDataColumns
 {
     const IColumn & keys_column;
     const IColumn & values_column;
-    const ColumnArray::Offsets & offsets;
+    ColumnArray::OffsetsView offsets;
     const IColumn & offsets_column;
 };
 

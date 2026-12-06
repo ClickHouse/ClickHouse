@@ -341,22 +341,21 @@ private:
     template <typename T>
     [[nodiscard]] ColumnPtr executeQBitWithArrayIndex(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const;
 
-    using Offsets = ColumnArray::Offsets;
 
     static bool matchKeyToIndexNumber(
-        const IColumn & data, const Offsets & offsets, bool is_key_const, const IColumn & index, PaddedPODArray<UInt64> & matched_idxs);
+        const IColumn & data, ColumnArray::OffsetsView offsets, bool is_key_const, const IColumn & index, PaddedPODArray<UInt64> & matched_idxs);
 
     static bool
-    matchKeyToIndexNumberConst(const IColumn & data, const Offsets & offsets, const Field & index, PaddedPODArray<UInt64> & matched_idxs);
+    matchKeyToIndexNumberConst(const IColumn & data, ColumnArray::OffsetsView offsets, const Field & index, PaddedPODArray<UInt64> & matched_idxs);
 
     static bool matchKeyToIndexString(
-        const IColumn & data, const Offsets & offsets, bool is_key_const, const IColumn & index, PaddedPODArray<UInt64> & matched_idxs);
+        const IColumn & data, ColumnArray::OffsetsView offsets, bool is_key_const, const IColumn & index, PaddedPODArray<UInt64> & matched_idxs);
 
     static bool
-    matchKeyToIndexStringConst(const IColumn & data, const Offsets & offsets, const Field & index, PaddedPODArray<UInt64> & matched_idxs);
+    matchKeyToIndexStringConst(const IColumn & data, ColumnArray::OffsetsView offsets, const Field & index, PaddedPODArray<UInt64> & matched_idxs);
 
     template <typename Matcher>
-    static void executeMatchKeyToIndex(const Offsets & offsets, PaddedPODArray<UInt64> & matched_idxs, const Matcher & matcher);
+    static void executeMatchKeyToIndex(ColumnArray::OffsetsView offsets, PaddedPODArray<UInt64> & matched_idxs, const Matcher & matcher);
 
     template <typename Matcher>
     static void
@@ -2124,7 +2123,7 @@ struct MatcherLowCardinalityConst
 template <ArrayElementExceptionMode mode>
 template <typename Matcher>
 void FunctionArrayElement<mode>::executeMatchKeyToIndex(
-    const Offsets & offsets, PaddedPODArray<UInt64> & matched_idxs, const Matcher & matcher)
+    ColumnArray::OffsetsView offsets, PaddedPODArray<UInt64> & matched_idxs, const Matcher & matcher)
 {
     size_t rows = offsets.size();
 
@@ -2187,7 +2186,7 @@ bool castColumnString(const IColumn * column, F && f)
 
 template <ArrayElementExceptionMode mode>
 bool FunctionArrayElement<mode>::matchKeyToIndexStringConst(
-    const IColumn & data, const Offsets & offsets, const Field & index, PaddedPODArray<UInt64> & matched_idxs)
+    const IColumn & data, ColumnArray::OffsetsView offsets, const Field & index, PaddedPODArray<UInt64> & matched_idxs)
 {
     if (index.getType() != Field::Types::String)
         return false;
@@ -2228,7 +2227,7 @@ bool FunctionArrayElement<mode>::matchKeyToIndexStringConst(
 
 template <ArrayElementExceptionMode mode>
 bool FunctionArrayElement<mode>::matchKeyToIndexString(
-    const IColumn & data, const Offsets & offsets, bool is_key_const, const IColumn & index, PaddedPODArray<UInt64> & matched_idxs)
+    const IColumn & data, ColumnArray::OffsetsView offsets, bool is_key_const, const IColumn & index, PaddedPODArray<UInt64> & matched_idxs)
 {
     return castColumnString(
         &data,
@@ -2279,7 +2278,7 @@ bool castColumnNumeric(const IColumn * column, F && f)
 
 template <ArrayElementExceptionMode mode>
 bool FunctionArrayElement<mode>::matchKeyToIndexNumberConst(
-    const IColumn & data, const Offsets & offsets, const Field & index, PaddedPODArray<UInt64> & matched_idxs)
+    const IColumn & data, ColumnArray::OffsetsView offsets, const Field & index, PaddedPODArray<UInt64> & matched_idxs)
 {
     return castColumnNumeric(
         &data,
@@ -2308,7 +2307,7 @@ bool FunctionArrayElement<mode>::matchKeyToIndexNumberConst(
 
 template <ArrayElementExceptionMode mode>
 bool FunctionArrayElement<mode>::matchKeyToIndexNumber(
-    const IColumn & data, const Offsets & offsets, bool is_key_const, const IColumn & index, PaddedPODArray<UInt64> & matched_idxs)
+    const IColumn & data, ColumnArray::OffsetsView offsets, bool is_key_const, const IColumn & index, PaddedPODArray<UInt64> & matched_idxs)
 {
     return castColumnNumeric(
         &data,

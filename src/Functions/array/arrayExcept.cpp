@@ -39,10 +39,10 @@ template <typename ColT, bool is_const = false>
 struct ColumnInfoImpl
 {
     using ColumnType = std::conditional_t<is_const, const ColT, ColT>;
-    using OffsetsType = std::conditional_t<is_const, const ColumnArray::Offsets, ColumnArray::Offsets>;
+    using OffsetsType = std::conditional_t<is_const, ColumnArray::OffsetsView, ColumnArray::Offsets &>;
 
     ColumnType & col;
-    OffsetsType & offsets;
+    OffsetsType offsets;
     std::conditional_t<is_const, const PaddedPODArray<UInt8>, PaddedPODArray<UInt8>> * null_map;
 };
 
@@ -337,8 +337,8 @@ public:
             exclude_data = &n->getNestedColumn();
             exclude_null_map = &n->getNullMapData();
         }
-        const ColumnArray::Offsets & source_offsets = source_col->getOffsets();
-        const ColumnArray::Offsets & exclude_offsets = exclude_col->getOffsets();
+        ColumnArray::OffsetsView source_offsets = source_col->getOffsets();
+        ColumnArray::OffsetsView exclude_offsets = exclude_col->getOffsets();
         auto const exclude_single_row = exclude_offsets.size() == 1;
 
         // Prepare the result column

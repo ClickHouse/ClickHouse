@@ -122,8 +122,7 @@ namespace detail
         auto col_res = column_create();
         auto & vec_res = get_vector(col_res, column_size);
 
-        using Chars = typename StringColumnType::Chars;
-        const Chars & vec_src = string_column.getChars();
+        const auto vec_src = string_column.getChars();
 
         size_t src_offset = 0;
 
@@ -237,8 +236,8 @@ ColumnPtr convertToIPv4(ColumnPtr column, const PaddedPODArray<UInt8> * null_map
     auto & vec_res = col_res->getData();
     vec_res.resize(column_size);
 
-    const ColumnString::Chars & vec_src = column_string->getChars();
-    const ColumnString::Offsets & offsets_src = column_string->getOffsets();
+    ColumnString::CharsView vec_src = column_string->getChars();
+    ColumnString::OffsetsView offsets_src = column_string->getOffsets();
     size_t prev_offset = 0;
 
     for (size_t i = 0; i < vec_res.size(); ++i)

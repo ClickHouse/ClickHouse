@@ -11,6 +11,8 @@
 #include <Common/HashTable/ClearableHashSet.h>
 #include <Common/ColumnsHashing.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -115,7 +117,7 @@ private:
 
 ColumnPtr FunctionArrayUniq::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const
 {
-    const ColumnArray::Offsets * offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> offsets;
     const size_t num_arguments = arguments.size();
     chassert(num_arguments > 0);
     ColumnRawPtrs data_columns(num_arguments);
@@ -136,9 +138,9 @@ ColumnPtr FunctionArrayUniq::executeImpl(const ColumnsWithTypeAndName & argument
             array = checkAndGetColumn<ColumnArray>(array_holders.back().get());
         }
 
-        const ColumnArray::Offsets & offsets_i = array->getOffsets();
+        ColumnArray::OffsetsView offsets_i = array->getOffsets();
         if (i == 0)
-            offsets = &offsets_i;
+            offsets = offsets_i;
         else if (offsets_i != *offsets)
             throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Lengths of all arrays passed to {} must be equal.",
                 getName());

@@ -16,6 +16,8 @@
 #include <base/arithmeticOverflow.h>
 #include <base/sanitizer_defs.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -251,7 +253,7 @@ public:
                                size_t num_rows) const
     {
         const IColumn * values = nullptr;
-        const IColumn::Offsets * values_offsets = nullptr;
+        std::optional<IColumn::OffsetsView> values_offsets;
         const NullMap * null_map = nullptr;
 
         if constexpr (with_values)
@@ -272,7 +274,7 @@ public:
                                 "Illegal column {} of argument #{} of function {}, it must be {}",
                                 values_column->getName(), 1, name, "Array(Nullable(Float64)) or Array(Float64)");
             }
-            values_offsets = &array_column->getOffsets();
+            values_offsets = array_column->getOffsets();
             values = &array_column->getData();
             if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(values))
             {

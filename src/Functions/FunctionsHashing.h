@@ -1526,8 +1526,8 @@ private:
             key = Impl::getKey(key_cols, 0);
         if (const ColumnString * col_from = checkAndGetColumn<ColumnString>(column))
         {
-            const typename ColumnString::Chars & data = col_from->getChars();
-            const typename ColumnString::Offsets & offsets = col_from->getOffsets();
+            typename ColumnString::CharsView data = col_from->getChars();
+            typename ColumnString::OffsetsView offsets = col_from->getOffsets();
             size_t size = offsets.size();
 
             if constexpr (hashes_many_strings)
@@ -1558,7 +1558,7 @@ private:
         }
         else if (const ColumnFixedString * col_from_fixed = checkAndGetColumn<ColumnFixedString>(column))
         {
-            const typename ColumnString::Chars & data = col_from_fixed->getChars();
+            typename ColumnString::CharsView data = col_from_fixed->getChars();
             size_t n = col_from_fixed->getN();
             size_t size = data.size() / n;
 
@@ -1623,7 +1623,7 @@ private:
         if (const ColumnArray * col_from = checkAndGetColumn<ColumnArray>(column))
         {
             const IColumn * nested_column = &col_from->getData();
-            const ColumnArray::Offsets & offsets = col_from->getOffsets();
+            ColumnArray::OffsetsView offsets = col_from->getOffsets();
             const size_t nested_size = nested_column->size();
 
             typename ColumnVector<ToType>::Container vec_temp(nested_size);

@@ -70,8 +70,8 @@ struct KeyMatcherVector
 /// using size check + memcmp, avoiding virtual dispatch and assert_cast.
 struct KeyMatcherString
 {
-    const ColumnString::Chars & chars;
-    const ColumnString::Offsets & string_offsets;
+    ColumnString::CharsView chars;
+    ColumnString::OffsetsView string_offsets;
     const char * key_data;
     size_t key_size;
 
@@ -89,7 +89,7 @@ struct KeyMatcherString
 /// directly using memcmpSmallAllowOverflow15.
 struct KeyMatcherFixedString
 {
-    const ColumnFixedString::Chars & chars;
+    ColumnFixedString::CharsView chars;
     size_t n;
     const UInt8 * key_data;
 

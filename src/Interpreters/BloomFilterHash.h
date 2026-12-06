@@ -332,8 +332,8 @@ struct BloomFilterHash
     {
         if (const auto * index_column = typeid_cast<const ColumnString *>(column))
         {
-            const ColumnString::Chars & data = index_column->getChars();
-            const ColumnString::Offsets & offsets = index_column->getOffsets();
+            ColumnString::CharsView data = index_column->getChars();
+            ColumnString::OffsetsView offsets = index_column->getOffsets();
 
             for (size_t index = 0, size = vec.size(); index < size; ++index)
             {

@@ -299,14 +299,14 @@ checkAndGetNestedArrayOffset(const IColumn ** columns, size_t num_arguments)
 {
     chassert(num_arguments > 0);
     VectorWithMemoryTracking<const IColumn *> nested_columns(num_arguments);
-    const ColumnArray::Offsets * offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> offsets;
     for (size_t i = 0; i < num_arguments; ++i)
     {
-        const ColumnArray::Offsets * offsets_i = nullptr;
+        std::optional<ColumnArray::OffsetsView> offsets_i;
         if (const ColumnArray * arr = checkAndGetColumn<const ColumnArray>(columns[i]))
         {
             nested_columns[i] = &arr->getData();
-            offsets_i = &arr->getOffsets();
+            offsets_i = arr->getOffsets();
         }
         else
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function", columns[i]->getName());

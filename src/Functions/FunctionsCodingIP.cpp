@@ -730,8 +730,8 @@ public:
             ColumnUInt64::Container & vec_res = col_res->getData();
             vec_res.resize(input_rows_count);
 
-            const ColumnString::Chars & vec_src = col->getChars();
-            const ColumnString::Offsets & offsets_src = col->getOffsets();
+            ColumnString::CharsView vec_src = col->getChars();
+            ColumnString::OffsetsView offsets_src = col->getOffsets();
             size_t prev_offset = 0;
 
             for (size_t i = 0; i < input_rows_count; ++i)
@@ -1047,8 +1047,8 @@ public:
         ColumnUInt8::Container & vec_res = col_res->getData();
         vec_res.resize(input_rows_count);
 
-        const ColumnString::Chars & vec_src = input_column->getChars();
-        const ColumnString::Offsets & offsets_src = input_column->getOffsets();
+        ColumnString::CharsView vec_src = input_column->getChars();
+        ColumnString::OffsetsView offsets_src = input_column->getOffsets();
         size_t prev_offset = 0;
         ColumnString::Offset result = 0;
 
@@ -1105,8 +1105,8 @@ public:
         ColumnUInt8::Container & vec_res = col_res->getData();
         vec_res.resize(input_rows_count);
 
-        const ColumnString::Chars & vec_src = input_column->getChars();
-        const ColumnString::Offsets & offsets_src = input_column->getOffsets();
+        ColumnString::CharsView vec_src = input_column->getChars();
+        ColumnString::OffsetsView offsets_src = input_column->getOffsets();
         ColumnString::Offset prev_offset = 0;
         char buffer[IPV6_BINARY_LENGTH];
 

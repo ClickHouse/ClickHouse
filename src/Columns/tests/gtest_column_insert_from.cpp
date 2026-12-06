@@ -3,6 +3,7 @@
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
@@ -127,6 +128,38 @@ TEST(ColumnInsertFrom, ArraySelfInsertionWithGrowth)
     EXPECT_EQ(column->getData().getUInt(old_size), old_size + 16);
     for (size_t i = 0; i < column->size(); ++i)
         EXPECT_EQ(column->getOffsets()[i], i + 1);
+}
+
+TEST(ColumnInsertFrom, SparseSelfInsertionOfRangeWithOffsetsGrowth)
+{
+    /// The offsets of the rows with non-default values occupy the whole capacity,
+    /// so the insertion has to reallocate them while it reads them as the source.
+    auto offsets = ColumnUInt64::create();
+    auto & offsets_data = offsets->getData();
+    offsets_data.resize(1);
+    offsets_data.resize(offsets_data.capacity());
+    const size_t num_non_default_rows = offsets_data.size();
+
+    /// Every odd row has a non-default value.
+    auto values = ColumnUInt64::create();
+    values->insertDefault();
+    for (size_t i = 0; i < num_non_default_rows; ++i)
+    {
+        offsets_data[i] = 2 * i + 1;
+        values->insertValue(i + 17);
+    }
+    const size_t old_size = 2 * num_non_default_rows;
+    auto column = ColumnSparse::create(std::move(values), std::move(offsets), old_size);
+
+    column->insertRangeFrom(*column, 0, old_size);
+
+    ASSERT_EQ(column->size(), 2 * old_size);
+    ASSERT_EQ(column->getNumberOfDefaultRows(), old_size);
+    for (size_t i = 0; i < 2 * old_size; ++i)
+    {
+        const size_t source_row = i % old_size;
+        EXPECT_EQ(column->getUInt(i), source_row % 2 ? source_row / 2 + 17 : 0);
+    }
 }
 
 TEST(ColumnInsertFrom, ArrayPreservesDynamicRangeStructure)

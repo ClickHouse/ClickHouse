@@ -227,7 +227,7 @@ ColumnPtr sortNumericValues(const ColumnType & column, const ColumnArray & array
             ::sort(from, to, std::greater<T>());
     };
 
-    const ColumnArray::Offsets & offsets = array.getOffsets();
+    ColumnArray::OffsetsView offsets = array.getOffsets();
     T * base = data.data();
     ColumnArray::Offset current_offset = 0;
     for (auto next_offset : offsets)
@@ -309,7 +309,7 @@ ColumnPtr ArraySortImpl<positive, is_partial>::execute(
     IColumn::Permutation permutation(nested_size);
     iota(permutation.data(), nested_size, IColumn::Permutation::value_type(0));
 
-    const ColumnArray::Offsets & offsets = array.getOffsets();
+    ColumnArray::OffsetsView offsets = array.getOffsets();
     if (!trySortRangesByKeys(offsets, *mapped, positive, limit_column, permutation))
         sortRangesByColumn<positive>(offsets, *mapped, limit_column, permutation);
 

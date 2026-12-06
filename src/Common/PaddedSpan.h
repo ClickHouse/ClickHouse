@@ -37,6 +37,10 @@ public:
     using iterator = T *;
     using const_iterator = const T *;
 
+    /// The number of bytes that can be read after the end of the sequence, same as in `PaddedPODArray`.
+    /// Generic code checks it to know that the memory is padded (see the concept `PaddedBufferStorage`).
+    static constexpr size_t pad_right = PADDING_FOR_SIMD - 1;
+
     /// The implicit conversions from `PaddedPODArray` allow passing an array where a span is expected.
     /// A span of mutable elements can be created only from a mutable array.
 
@@ -86,6 +90,20 @@ public:
     [[nodiscard]] iterator end() const { return start + count; }
     [[nodiscard]] const_iterator cbegin() const { return start; }
     [[nodiscard]] const_iterator cend() const { return start + count; }
+
+    /// Compares the elements, not the pointers, same as the comparison of `PODArray`.
+    /// An array can be compared with a span as well, because it converts to the span.
+    friend bool operator==(PaddedSpan lhs, PaddedSpan rhs)
+    {
+        if (lhs.count != rhs.count)
+            return false;
+
+        for (size_t i = 0; i < lhs.count; ++i)
+            if (lhs.start[i] != rhs.start[i])
+                return false;
+
+        return true;
+    }
 
 private:
     T * start;

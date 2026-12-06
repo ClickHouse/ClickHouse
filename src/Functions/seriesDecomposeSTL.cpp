@@ -61,7 +61,7 @@ public:
         }
 
         const IColumn & src_data = array->getData();
-        const ColumnArray::Offsets & src_offsets = array->getOffsets();
+        ColumnArray::OffsetsView src_offsets = array->getOffsets();
 
         auto res = ColumnFloat32::create();
         auto & res_data = res->getData();

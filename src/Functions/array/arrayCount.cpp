@@ -63,7 +63,7 @@ struct ArrayCountImpl
 
             if (column_filter_const->getValue<UInt8>())
             {
-                const IColumn::Offsets & offsets = array.getOffsets();
+                IColumn::OffsetsView offsets = array.getOffsets();
                 auto out_column = ColumnVector<ResultType>::create(offsets.size());
                 typename ColumnVector<ResultType>::Container & out_counts = out_column->getData();
 
@@ -88,7 +88,7 @@ struct ArrayCountImpl
         }
 
         const IColumn::Filter & filter = column_filter->getData();
-        const IColumn::Offsets & offsets = array.getOffsets();
+        IColumn::OffsetsView offsets = array.getOffsets();
         auto out_column = ColumnVector<ResultType>::create(offsets.size());
         typename ColumnVector<ResultType>::Container & out_counts = out_column->getData();
 

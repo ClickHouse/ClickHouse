@@ -29,7 +29,7 @@ ColumnPtr ArrayFilterImpl::execute(const ColumnArray & array, ColumnPtr mapped)
     }
 
     const IColumn::Filter & filter = column_filter->getData();
-    const IColumn::Offsets & in_offsets = array.getOffsets();
+    IColumn::OffsetsView in_offsets = array.getOffsets();
 
     if (filter.size() != array.getData().size())
         throw Exception(

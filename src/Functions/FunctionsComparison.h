@@ -1091,8 +1091,8 @@ private:
         if (!((c0_string || c0_fixed_string || c0_const) && (c1_string || c1_fixed_string || c1_const)))
             return nullptr;
 
-        const ColumnString::Chars * c0_const_chars = nullptr;
-        const ColumnString::Chars * c1_const_chars = nullptr;
+        std::optional<ColumnString::CharsView> c0_const_chars;
+        std::optional<ColumnString::CharsView> c1_const_chars;
         ColumnString::Offset c0_const_size = 0;
         ColumnString::Offset c1_const_size = 0;
         const ColumnString      * c0_const_string       = nullptr;
@@ -1107,12 +1107,12 @@ private:
 
             if (c0_const_string)
             {
-                c0_const_chars = &c0_const_string->getChars();
+                c0_const_chars = c0_const_string->getChars();
                 c0_const_size = c0_const_string->getDataAt(0).size();
             }
             else if (c0_const_fixed_string)
             {
-                c0_const_chars = &c0_const_fixed_string->getChars();
+                c0_const_chars = c0_const_fixed_string->getChars();
                 c0_const_size = c0_const_fixed_string->getN();
             }
             else
@@ -1126,12 +1126,12 @@ private:
 
             if (c1_const_string)
             {
-                c1_const_chars = &c1_const_string->getChars();
+                c1_const_chars = c1_const_string->getChars();
                 c1_const_size = c1_const_string->getDataAt(0).size();
             }
             else if (c1_const_fixed_string)
             {
-                c1_const_chars = &c1_const_fixed_string->getChars();
+                c1_const_chars = c1_const_fixed_string->getChars();
                 c1_const_size = c1_const_fixed_string->getN();
             }
             else

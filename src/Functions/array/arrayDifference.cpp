@@ -122,7 +122,7 @@ struct ArrayDifferenceImpl
         if (!column)
             return false;
 
-        const IColumn::Offsets & offsets = array.getOffsets();
+        IColumn::OffsetsView offsets = array.getOffsets();
         const typename ColVecType::Container & data = column->getData();
 
         typename ColVecResult::MutablePtr res_nested;

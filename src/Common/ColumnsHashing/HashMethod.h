@@ -691,7 +691,7 @@ struct HashMethodFixedString : public columns_hashing_impl::HashMethodBase<
     static constexpr bool has_pre_computed_hashes = false;
 
     size_t n;
-    const ColumnFixedString::Chars * chars;
+    const UInt8 * chars;
 
     HashMethodFixedString(const ColumnRawPtrs & key_columns, const Sizes & /*key_sizes*/, const HashMethodContextPtr &, RowRange /*rows*/ = {}) : Base(key_columns[0])
     {
@@ -706,14 +706,14 @@ struct HashMethodFixedString : public columns_hashing_impl::HashMethodBase<
         }
         const ColumnFixedString & column_string = assert_cast<const ColumnFixedString &>(*column);
         n = column_string.getN();
-        chars = &column_string.getChars();
+        chars = column_string.getChars().data();
     }
 
     /// Returns the row's bytes in the padded source column, without persisting the key. The view remains
     /// valid for this block and permits reads up to 15 bytes past its end.
     [[nodiscard]] std::string_view getKeyBytes(size_t row) const
     {
-        return {reinterpret_cast<const char *>(&(*chars)[row * n]), n};
+        return {reinterpret_cast<const char *>(&chars[row * n]), n};
     }
 
     auto getKeyHolder(size_t row, [[maybe_unused]] Arena & pool) const

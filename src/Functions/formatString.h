@@ -31,18 +31,18 @@ struct FormatStringImpl
             format<false, false>(std::forward<Args>(args)...);
     }
 
-    /// data for ColumnString and ColumnFixed. Nullptr means no data, it is const string.
-    /// offsets for ColumnString, nullptr is an indicator that there is a fixed string rather than ColumnString.
+    /// data for ColumnString and ColumnFixed. No value means no data, it is const string.
+    /// offsets for ColumnString, no value is an indicator that there is a fixed string rather than ColumnString.
     /// fixed_string_N for savings N to fixed strings.
-    /// constant_strings for constant strings. If data[i] is nullptr, it is constant string.
+    /// constant_strings for constant strings. If data[i] has no value, it is constant string.
     /// res_data is result_data, res_offsets is offset result.
     /// input_rows_count is the number of rows processed.
     /// Precondition: data.size() == offsets.size() == fixed_string_N.size() == constant_strings.size().
     template <bool has_column_string, bool has_column_fixed_string>
     static void format(
         String pattern,
-        const VectorWithMemoryTracking<const ColumnString::Chars *> & data,
-        const VectorWithMemoryTracking<const ColumnString::Offsets *> & offsets,
+        const VectorWithMemoryTracking<std::optional<ColumnString::CharsView>> & data,
+        const VectorWithMemoryTracking<std::optional<ColumnString::OffsetsView>> & offsets,
         [[maybe_unused]] /* Because sometimes !has_column_fixed_string */ const VectorWithMemoryTracking<size_t> & fixed_string_N,
         const VectorWithMemoryTracking<std::optional<String>> & constant_strings,
         ColumnString::Chars & res_data,
@@ -92,7 +92,7 @@ struct FormatStringImpl
                 for (size_t j = 1; j < substrings.size(); ++j)
                 {
                     UInt64 arg = index_positions[j - 1];
-                    const auto * offset_ptr = offsets[arg];
+                    const auto & offset_ptr = offsets[arg];
                     UInt64 arg_offset = 0;
                     UInt64 size = 0;
 

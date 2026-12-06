@@ -66,7 +66,7 @@ ColumnPtr FunctionArrayReverse::executeImpl(const ColumnsWithTypeAndName & argum
     res.getOffsetsPtr() = array->getOffsetsPtr();
 
     const IColumn & src_data = array->getData();
-    const ColumnArray::Offsets & offsets = array->getOffsets();
+    ColumnArray::OffsetsView offsets = array->getOffsets();
 
     IColumn & res_data = res.getData();
 
@@ -241,7 +241,7 @@ bool FunctionArrayReverse::executeFixedString(const IColumn & src_data, ColumnAr
     if (const ColumnFixedString * src_data_concrete = checkAndGetColumn<ColumnFixedString>(&src_data))
     {
         const size_t n = src_data_concrete->getN();
-        const ColumnFixedString::Chars & src_data_chars = src_data_concrete->getChars();
+        ColumnFixedString::CharsView src_data_chars = src_data_concrete->getChars();
         ColumnFixedString::Chars & res_chars = typeid_cast<ColumnFixedString &>(res_data).getChars();
         size_t size = src_offsets.size();
         res_chars.resize(src_data_chars.size());
@@ -277,10 +277,10 @@ bool FunctionArrayReverse::executeString(const IColumn & src_data, ColumnArray::
 {
     if (const ColumnString * src_data_concrete = checkAndGetColumn<ColumnString>(&src_data))
     {
-        const ColumnString::Offsets & src_string_offsets = src_data_concrete->getOffsets();
+        ColumnString::OffsetsView src_string_offsets = src_data_concrete->getOffsets();
         ColumnString::Offsets & res_string_offsets = typeid_cast<ColumnString &>(res_data).getOffsets();
 
-        const ColumnString::Chars & src_data_chars = src_data_concrete->getChars();
+        ColumnString::CharsView src_data_chars = src_data_concrete->getChars();
         ColumnString::Chars & res_chars = typeid_cast<ColumnString &>(res_data).getChars();
 
         size_t size = src_array_offsets.size();

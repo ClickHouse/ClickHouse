@@ -182,7 +182,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
             auto nested_type = assert_cast<const DataTypeArray &>(*data_type).getNestedType();
             const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
             const IColumn & nested_column = column_array.getData();
-            const ColumnArray::Offsets & offsets = column_array.getOffsets();
+            ColumnArray::OffsetsView offsets = column_array.getOffsets();
             size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
             size_t size = offsets[row_num] - offset;
             packer.pack_array(static_cast<unsigned>(size));

@@ -265,8 +265,8 @@ public:
         {
             auto col_to = ColumnFixedString::create(Impl::length);
 
-            const typename ColumnString::Chars & data = col_from->getChars();
-            const typename ColumnString::Offsets & offsets = col_from->getOffsets();
+            typename ColumnString::CharsView data = col_from->getChars();
+            typename ColumnString::OffsetsView offsets = col_from->getOffsets();
             auto & chars_to = col_to->getChars();
             chars_to.resize(input_rows_count * Impl::length);
 
@@ -288,7 +288,7 @@ public:
         if (const ColumnFixedString * col_from_fix = checkAndGetColumn<ColumnFixedString>(arguments[0].column.get()))
         {
             auto col_to = ColumnFixedString::create(Impl::length);
-            const typename ColumnFixedString::Chars & data = col_from_fix->getChars();
+            typename ColumnFixedString::CharsView data = col_from_fix->getChars();
             auto & chars_to = col_to->getChars();
             const auto length = col_from_fix->getN();
             chars_to.resize(input_rows_count * Impl::length);

@@ -11,6 +11,8 @@
 #include <Common/HashTable/ClearableHashMap.h>
 #include <Common/ColumnsHashing.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -136,7 +138,7 @@ private:
 template <typename Derived>
 ColumnPtr FunctionArrayEnumerateExtended<Derived>::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const
 {
-    const ColumnArray::Offsets * offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> offsets;
     size_t num_arguments = arguments.size();
     ColumnRawPtrs data_columns(num_arguments);
 
@@ -157,10 +159,10 @@ ColumnPtr FunctionArrayEnumerateExtended<Derived>::executeImpl(const ColumnsWith
             array = checkAndGetColumn<ColumnArray>(array_holders.back().get());
         }
 
-        const ColumnArray::Offsets & offsets_i = array->getOffsets();
+        ColumnArray::OffsetsView offsets_i = array->getOffsets();
         if (i == 0)
         {
-            offsets = &offsets_i;
+            offsets = offsets_i;
             offsets_column = array->getOffsetsPtr();
         }
         else if (offsets_i != *offsets)

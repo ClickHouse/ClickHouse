@@ -49,7 +49,7 @@ public:
         const ColumnArray & col_arr = checkAndGetColumn<ColumnArray>(*col);
 
         const IColumn & arr_data = col_arr.getData();
-        const ColumnArray::Offsets & arr_offsets = col_arr.getOffsets();
+        ColumnArray::OffsetsView arr_offsets = col_arr.getOffsets();
 
         ColumnPtr col_res;
         if (input_rows_count == 0)

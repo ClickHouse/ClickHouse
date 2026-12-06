@@ -113,7 +113,7 @@ private:
             bool is_const = false;
             const NullMap * null_map = nullptr;
             const NullMap * overflow_mask = nullptr;
-            const ColumnArray::ColumnOffsets::Container * offsets = nullptr;
+            std::optional<ColumnArray::ColumnOffsets::ContainerView> offsets;
             const IColumn * nested_column = nullptr;
 
         };
@@ -420,7 +420,7 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
             if (!arg.is_const)
                 all_const = false;
 
-            arg.offsets = &argument_column_array->getOffsets();
+            arg.offsets = argument_column_array->getOffsets();
             arg.nested_column = &argument_column_array->getData();
 
             initial_column = &typeid_cast<const ColumnArray &>(*initial_column).getData();

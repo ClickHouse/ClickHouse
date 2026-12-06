@@ -240,7 +240,7 @@ void ArrayJoinResultIterator::initAnyArray()
     }
 }
 
-const IColumn::Offsets & ArrayJoinResultIterator::anyOffsets() const
+IColumn::OffsetsView ArrayJoinResultIterator::anyOffsets() const
 {
     return any_array ? any_array->getOffsets() : replicated_offsets;
 }
@@ -423,7 +423,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// first use: a query without eagerly-replicated passengers (e.g. count()) never needs them.
         IColumn::Offsets new_offsets;
         bool new_offsets_built = false;
-        auto get_result_offsets = [&]() -> const IColumn::Offsets &
+        auto get_result_offsets = [&]() -> IColumn::OffsetsView
         {
             if (all_survive)
                 return win_offsets;

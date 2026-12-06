@@ -161,7 +161,7 @@ private:
 
     struct Input
     {
-        const ColumnArray::Offsets & offsets;
+        ColumnArray::OffsetsView offsets;
         const IColumn & ids_data;
         const IColumn & parents_data;
         const NullMap * ids_null_map;

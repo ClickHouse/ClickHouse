@@ -1627,18 +1627,18 @@ struct ConvertThroughParsingImpl
             vec_null_map_to = &col_null_map_to->getData();
         }
 
-        const ColumnString::Chars * chars = nullptr;
-        const IColumn::Offsets * offsets = nullptr;
+        std::optional<ColumnString::CharsView> chars;
+        std::optional<IColumn::OffsetsView> offsets;
         size_t fixed_string_size = 0;
 
         if constexpr (std::is_same_v<FromDataType, DataTypeString>)
         {
-            chars = &col_from_string->getChars();
-            offsets = &col_from_string->getOffsets();
+            chars = col_from_string->getChars();
+            offsets = col_from_string->getOffsets();
         }
         else
         {
-            chars = &col_from_fixed_string->getChars();
+            chars = col_from_fixed_string->getChars();
             fixed_string_size = col_from_fixed_string->getN();
         }
 
@@ -3374,7 +3374,7 @@ struct ConvertTypesImpl
             {
                 auto col_to = ColumnString::create();
 
-                const ColumnFixedString::Chars & data_from = col_from->getChars();
+                ColumnFixedString::CharsView data_from = col_from->getChars();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = col_from->size();
