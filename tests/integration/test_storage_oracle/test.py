@@ -314,6 +314,39 @@ def test_pushdown(started_cluster):
             f"SELECT count() FROM {numbers_table} WHERE {condition}", settings=strict
         ), condition
 
+    # ClickHouse converts a string to the type of the column that it is compared with: it drops the digits of the
+    # fraction of a second that the type does not have, and it reads the hour 37 as an hour of the next day.
+    # Oracle compares the column with the date and time as it is written, or refuses it. So such a comparison is
+    # executed by ClickHouse, and a string that both read as the same date and time is sent to Oracle.
+    types_table = oracle("'types_table'")
+    utc = {"session_timezone": "UTC"}
+    for condition in [
+        "TS = '2024-02-29 13:14:15.1234567'",
+        "TS IN ('2024-02-29 13:14:15.1234567')",
+        "TS >= '2024-02-29 13:14:15.1234569' AND ID = 1",
+        "TS = '2024-02-28 37:14:15.123456'",
+    ]:
+        assert node.query(f"SELECT count() FROM {types_table} WHERE {condition}", settings=utc) == "1\n", condition
+        assert "external_table_strict_query" in node.query_and_get_error(
+            f"SELECT count() FROM {types_table} WHERE {condition}", settings=strict | utc
+        ), condition
+    for condition in ["TS = '2024-02-29 13:14:15.123456'", "TS IN ('9999-12-31 23:59:59.999999')", "D >= '0001-01-01' AND ID = 2"]:
+        assert node.query(f"SELECT count() FROM {types_table} WHERE {condition}", settings=strict | utc) == "1\n", condition
+
+    # A date out of the range of `DateTime` is replaced by ClickHouse with the nearest one of the range.
+    # The time zone of the column is written, because a condition is sent only if it is the one of the session.
+    node.query("DROP TABLE IF EXISTS oracle_created")
+    node.query(
+        f"CREATE TABLE oracle_created (ID Int32, CREATED DateTime('UTC')) ENGINE = Oracle"
+        f"('{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}', 'numbers_table', '{cluster.oracle_user}', '{cluster.oracle_password}')"
+    )
+    assert node.query("SELECT count() FROM oracle_created WHERE CREATED < '2024-01-01 03:00:00'", settings=strict | utc) == "2\n"
+    assert "external_table_strict_query" in node.query_and_get_error(
+        "SELECT count() FROM oracle_created WHERE CREATED > '1960-01-01 00:00:00'", settings=strict | utc
+    )
+    assert node.query("SELECT count() FROM oracle_created WHERE CREATED > '1960-01-01 00:00:00'", settings=utc) == "30000\n"
+    node.query("DROP TABLE oracle_created")
+
     assert node.query(f"SELECT count() FROM {numbers_table} WHERE NAME = 'name7' AND ID <= 1000") == "10\n"
     assert node.query(f"SELECT count() FROM (SELECT ID FROM {numbers_table} WHERE ID > 100 LIMIT 3)") == "3\n"
 

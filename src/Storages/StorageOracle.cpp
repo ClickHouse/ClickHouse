@@ -152,8 +152,8 @@ struct ComparedConstants
     /// so the text of a string from a query never gets into the query for Oracle as it is.
     bool has_text = false;
 
-    /// A string that is not a date and time in the format `YYYY-MM-DD[ hh:mm:ss[.fraction]]`.
-    /// ClickHouse and Oracle may read it differently as a date.
+    /// A string that is not a date and time in the format `YYYY-MM-DD[ hh:mm:ss[.fraction]]`,
+    /// or that ClickHouse and Oracle read as different dates when they compare it with the column.
     bool has_other_text = false;
 
     void addType(const DataTypePtr & type, const DateLUTImpl & session_time_zone)
@@ -200,7 +200,12 @@ struct ComparedConstants
         }
     }
 
-    void addText(std::string_view text)
+    /// ClickHouse converts a string to the type of the column that it is compared with, and it is lenient about it:
+    /// it drops the digits of the fraction of a second that the type does not have, reads the hour 25 as an hour
+    /// of the next day, and replaces a date out of the range of `DateTime` with the nearest one of the range.
+    /// Oracle compares the column with the date and time as it is written, or refuses it. So a string is a date and
+    /// time for Oracle only if ClickHouse reads it as exactly what is written in it.
+    void addText(std::string_view text, const DataTypePtr & column_type, const DateLUTImpl & session_time_zone)
     {
         has_text = true;
 
@@ -214,17 +219,84 @@ struct ComparedConstants
         };
 
         constexpr size_t date_size = 10;
-        if (text.size() == date_size && matches(date_size))
-            return;
-        if (text.size() == pattern.size() && matches(pattern.size()))
-            return;
-        if (text.size() > pattern.size() + 1 && text.size() <= pattern.size() + 10 && matches(pattern.size()) && text[pattern.size()] == '.'
+        const bool has_time_of_day = text.size() >= pattern.size();
+        UInt32 text_scale = 0;
+        if (text.size() == date_size || text.size() == pattern.size())
+        {
+            if (!matches(text.size()))
+            {
+                has_other_text = true;
+                return;
+            }
+        }
+        else if (text.size() > pattern.size() + 1 && text.size() <= pattern.size() + 10 && matches(pattern.size()) && text[pattern.size()] == '.'
             && std::all_of(text.begin() + pattern.size() + 1, text.end(), isNumericASCII))
         {
-            max_time_scale = std::max(max_time_scale, static_cast<UInt32>(text.size() - pattern.size() - 1));
+            text_scale = static_cast<UInt32>(text.size() - pattern.size() - 1);
+        }
+        else
+        {
+            has_other_text = true;
             return;
         }
-        has_other_text = true;
+
+        const DataTypePtr nested_column_type = removeNullable(removeLowCardinality(column_type));
+        const WhichDataType which(nested_column_type);
+
+        /// The years in which ClickHouse reads every date and time exactly as a value of the type.
+        UInt32 min_year = 1;
+        UInt32 max_year = 9998;
+        UInt32 column_scale = 0;
+        if (which.isDateTime())
+        {
+            /// The range of `DateTime` is from 1970-01-01 to 2106-02-07 in UTC.
+            min_year = 1971;
+            max_year = 2105;
+        }
+        else if (which.isDateTime64())
+        {
+            column_scale = assert_cast<const DataTypeDateTime64 &>(*nested_column_type).getScale();
+            if (column_scale >= 8)
+            {
+                /// With 9 digits of the fraction of a second, the ticks of 292 years before and after 1970 fit into 64 bits.
+                min_year = 1678;
+                max_year = 2261;
+            }
+            else if (session_time_zone.getOffsetAtStartOfEpoch() >= 0)
+            {
+                /// In a time zone behind UTC the last hours of the year 9999 are in the year 10000 in UTC,
+                /// and ClickHouse does not find such a value equal to the string that it is read from.
+                max_year = 9999;
+            }
+        }
+        else
+        {
+            /// A condition on a column of another type with a string is not sent to Oracle.
+            return;
+        }
+
+        const auto number = [&](size_t offset, size_t size)
+        {
+            UInt32 res = 0;
+            for (size_t i = 0; i < size; ++i)
+                res = res * 10 + static_cast<UInt32>(text[offset + i] - '0');
+            return res;
+        };
+
+        const UInt32 year = number(0, 4);
+        const UInt32 month = number(5, 2);
+        const UInt32 day = number(8, 2);
+        const bool is_valid_date = year >= min_year && year <= max_year && month >= 1 && month <= 12 && day >= 1
+            && day <= session_time_zone.daysInMonth(static_cast<Int16>(year), static_cast<UInt8>(month));
+        const bool is_valid_time_of_day = !has_time_of_day || (number(11, 2) <= 23 && number(14, 2) <= 59 && number(17, 2) <= 59);
+
+        if (!is_valid_date || !is_valid_time_of_day || text_scale > column_scale)
+        {
+            has_other_text = true;
+            return;
+        }
+
+        max_time_scale = std::max(max_time_scale, text_scale);
     }
 
     /// The text of an integer or a decimal number. A `NUMBER` of Oracle holds 38 significant decimal digits,
@@ -247,12 +319,12 @@ struct ComparedConstants
             has_inexact_number = true;
     }
 
-    void addValue(const Field & value)
+    void addValue(const Field & value, const DataTypePtr & column_type, const DateLUTImpl & session_time_zone)
     {
         switch (value.getType())
         {
             case Field::Types::String:
-                addText(value.safeGet<String>());
+                addText(value.safeGet<String>(), column_type, session_time_zone);
                 break;
             case Field::Types::Float64:
                 has_float = true;
@@ -269,11 +341,11 @@ struct ComparedConstants
                 break;
             case Field::Types::Tuple:
                 for (const auto & element : value.safeGet<Tuple>())
-                    addValue(element);
+                    addValue(element, column_type, session_time_zone);
                 break;
             case Field::Types::Array:
                 for (const auto & element : value.safeGet<Array>())
-                    addValue(element);
+                    addValue(element, column_type, session_time_zone);
                 break;
             default:
                 break;
@@ -465,7 +537,7 @@ FilterAnalysis analyzeFilter(const SelectQueryInfo & query_info)
                     {
                         auto & constants = res.constants[column_node->getColumnName()];
                         constants.addType(compared_constant->getResultType(), session_time_zone);
-                        constants.addValue(compared_constant->getValue());
+                        constants.addValue(compared_constant->getValue(), column_node->getResultType(), session_time_zone);
                     }
                 }
             }
@@ -1275,6 +1347,8 @@ Simple conditions of the `WHERE` clause (`=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, 
 - `DATE` or `TIMESTAMP(n)` in Oracle and `DateTime64` with a scale of at least `n` in ClickHouse (or `DateTime` for `DATE`), if the time zone of the column is the time zone of the session, it has no clock changes (for example, `UTC`), and all the date and time constants of the `WHERE` clause are in the same time zone.
 
 A condition is not sent to Oracle either if the column is compared with a number of more than 38 significant digits, such as a `Decimal256` or an `Int256` constant, because Oracle rounds it to the precision of `NUMBER`.
+
+A date and time column can be compared with a string. ClickHouse converts the string to the type of the column, and Oracle reads it as it is written, so the condition is sent to Oracle only if both give the same date and time: the string has the format `YYYY-MM-DD[ hh:mm:ss[.fraction]]`, it is a valid date and time, it has no more digits of the fraction of a second than the type of the column in ClickHouse (ClickHouse drops the other digits: a `DateTime64(3)` column is equal to `'2024-01-01 00:00:00.0001'` if it is equal to `'2024-01-01 00:00:00.000'`), and its year is one of those in which ClickHouse reads every date and time exactly: from 1971 to 2105 for `DateTime`, from 1678 to 2261 for `DateTime64` with 8 or 9 digits of the fraction, from 1 to 9998 for `DateTime64` with fewer digits (and 9999 if the time zone of the session is not behind UTC).
 
 The column must be either `Nullable` in ClickHouse or `NOT NULL` in Oracle. `IN` with more than 1000 elements, and `IN` with the `transform_null_in` setting are not sent to Oracle.
 
