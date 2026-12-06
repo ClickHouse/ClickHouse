@@ -43,6 +43,7 @@
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -91,8 +92,6 @@
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
 #include <base/scope_guard.h>
-#include <Common/ListWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <base/Decimal_fwd.h>
 #include <base/types.h>
 #include <base/sanitizer_defs.h>
