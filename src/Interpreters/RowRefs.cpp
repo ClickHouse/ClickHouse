@@ -435,11 +435,17 @@ EmitByteSize getEmitByteSize(const IColumn & column, OnDictionary & on_dictionar
 
 size_t getMaterializedByteSize(const IColumn & column)
 {
+    const MaterializedByteSize size = getMaterializedByteSizeParts(column);
+    return size.rows + size.dictionaries;
+}
+
+MaterializedByteSize getMaterializedByteSizeParts(const IColumn & column)
+{
     size_t dictionaries_bytes = 0;
     auto on_dictionary = [&](const IColumnUnique & dictionary, size_t indexes)
     { dictionaries_bytes += getDictionaryValuesBytes(dictionary, indexes); };
-    const size_t rows_bytes = getEmitByteSize(column, on_dictionary).rows;
-    return rows_bytes + dictionaries_bytes;
+    const EmitByteSize size = getEmitByteSize(column, on_dictionary);
+    return {.rows = size.rows, .dictionary_values = size.dictionary_values, .dictionaries = dictionaries_bytes};
 }
 
 void StoredColumnsIndex::resolveEmitColumns(

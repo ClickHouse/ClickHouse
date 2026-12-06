@@ -810,20 +810,31 @@ public:
     bool haveCompressed() const { return have_compressed.load(std::memory_order_relaxed); }
 
     /// The size the stored columns that went through `enable_join_in_memory_compression` take once emitted
-    /// into the output (`getMaterializedByteSize`: the values of a `ColumnReplicated` or `ColumnConst` expanded
-    /// to every row, the values of a `LowCardinality` dictionary that its rows use), and their stored footprint
-    /// after it, compressed or not. Their ratio converts the compressed `allocated_size` to the size of the
-    /// output, which the output block size estimates (`max_joined_block_size_bytes`) are about.
+    /// into the output (`getMaterializedByteSizeParts`: the values of a `ColumnReplicated` or `ColumnConst` expanded
+    /// to every row), and their stored footprint after it, compressed or not. Their ratio converts the compressed
+    /// `allocated_size` to the size of the output, which the output block size estimates (`max_joined_block_size_bytes`)
+    /// are about. The values of `LowCardinality` dictionaries are not in `emit_bytes`: an output block copies the
+    /// values its rows use again, so they are counted apart, as one value per row in `emit_dictionary_values_bytes`
+    /// and as every dictionary value once in `emit_dictionary_bytes`.
     /// Updated by all build streams, and `compressed_any` is set when some column was kept compressed.
     struct InMemoryCompressionStats
     {
         std::atomic<size_t> emit_bytes = 0;
+        std::atomic<size_t> emit_dictionary_values_bytes = 0;
+        std::atomic<size_t> emit_dictionary_bytes = 0;
         std::atomic<size_t> stored_bytes = 0;
     };
 
-    /// The average size of a stored right-side row as the join emits it, decompressed and with replicated
-    /// values expanded.
-    size_t getAvgJoinedBytesPerRow() const;
+    /// The size of a stored right-side row as the join emits it, decompressed and with replicated values expanded,
+    /// as `HashJoinResult::Properties` takes it: `bytes_per_row` on average without the `LowCardinality` dictionary
+    /// values, which an output block copies at most `dictionary_bytes` of, and at most `dictionary_bytes_per_row` per row.
+    struct JoinedBytesEstimate
+    {
+        size_t bytes_per_row = 0;
+        size_t dictionary_bytes = 0;
+        size_t dictionary_bytes_per_row = 0;
+    };
+    JoinedBytesEstimate getJoinedBytesEstimate() const;
 
     /// Returns a decompressed view of the given stored (compressed) `StoredBlock`. Every call
     /// decompresses anew: keeping decompressed data resident would defeat the purpose of

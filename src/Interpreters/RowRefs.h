@@ -518,6 +518,16 @@ struct GatherColumn
 /// each dictionary value they point to once.
 size_t getMaterializedByteSize(const IColumn & column);
 
+/// The parts of `getMaterializedByteSize`: `rows` without the `LowCardinality` dictionary values, `dictionary_values`
+/// one dictionary value for every row, and `dictionaries` each dictionary value the rows point to once.
+struct MaterializedByteSize
+{
+    size_t rows = 0;
+    size_t dictionary_values = 0;
+    size_t dictionaries = 0;
+};
+MaterializedByteSize getMaterializedByteSizeParts(const IColumn & column);
+
 /// One column an emit table is asked for. `position` is the column's position in the saved block
 /// sample, which keys the table; `access` says where a stored block keeps it. The destination type
 /// is part of the request: it decides what an unmatched row writes, and its column class has to

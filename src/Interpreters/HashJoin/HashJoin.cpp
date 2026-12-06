@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1056,7 +1057,10 @@ ColumnPtr compressColumnIfWorthwhile(const ColumnPtr & column, std::atomic<bool>
         result = column->cloneResized(column->size());
     /// Not `source_bytes`: `byteSize` counts the values of a `ColumnReplicated` once, while the output repeats them
     /// for every row that points to them.
-    stats.emit_bytes.fetch_add(getMaterializedByteSize(*column), std::memory_order_relaxed);
+    const MaterializedByteSize emit_size = getMaterializedByteSizeParts(*column);
+    stats.emit_bytes.fetch_add(emit_size.rows, std::memory_order_relaxed);
+    stats.emit_dictionary_values_bytes.fetch_add(emit_size.dictionary_values, std::memory_order_relaxed);
+    stats.emit_dictionary_bytes.fetch_add(emit_size.dictionaries, std::memory_order_relaxed);
     stats.stored_bytes.fetch_add(result->allocatedBytes(), std::memory_order_relaxed);
     return result;
 }
@@ -1645,15 +1649,24 @@ void HashJoin::compactBuildStreamBlocks(BuildStreamData & build_stream, bool com
     }
 }
 
-size_t HashJoin::getAvgJoinedBytesPerRow() const
+HashJoin::JoinedBytesEstimate HashJoin::getJoinedBytesEstimate() const
 {
-    size_t bytes = data->allocated_size.load(std::memory_order_relaxed);
+    const size_t allocated_bytes = data->allocated_size.load(std::memory_order_relaxed);
+    const size_t rows = std::max<size_t>(1, data->rows_to_join.load(std::memory_order_relaxed));
     const size_t stored_bytes = in_memory_compression_stats.stored_bytes.load(std::memory_order_relaxed);
-    if (stored_bytes)
-        bytes = static_cast<size_t>(static_cast<double>(bytes)
-            * static_cast<double>(in_memory_compression_stats.emit_bytes.load(std::memory_order_relaxed))
-            / static_cast<double>(stored_bytes));
-    return bytes / std::max<size_t>(1, data->rows_to_join.load(std::memory_order_relaxed));
+    if (!stored_bytes)
+        return {.bytes_per_row = allocated_bytes / rows};
+
+    /// Scale the parts of the emitted size measured on compression to all the stored bytes, rounding up as `planJoinEmit` does.
+    auto per_row = [&](size_t emit_bytes)
+    {
+        const double bytes = static_cast<double>(allocated_bytes) * static_cast<double>(emit_bytes) / static_cast<double>(stored_bytes);
+        return static_cast<size_t>(std::ceil(bytes / static_cast<double>(rows)));
+    };
+    return {
+        .bytes_per_row = per_row(in_memory_compression_stats.emit_bytes.load(std::memory_order_relaxed)),
+        .dictionary_bytes = in_memory_compression_stats.emit_dictionary_bytes.load(std::memory_order_relaxed),
+        .dictionary_bytes_per_row = per_row(in_memory_compression_stats.emit_dictionary_values_bytes.load(std::memory_order_relaxed))};
 }
 
 void HashJoin::compressBuildStreamBlocks(BuildStreamData & build_stream)
