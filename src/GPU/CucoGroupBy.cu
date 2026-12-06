@@ -60,7 +60,7 @@ namespace cg = cooperative_groups;
 
 /// Linear probing slows down fast past it. With 0.5, TPC-H A17 was 3% faster, and A18 ran out of the 24 GB of an A10G.
 constexpr double max_load = 0.7;
-/// Of a table where no statistics of the query tell how many groups it has, 2 MiB of keys and 1 MiB of each state. Of 1M
+/// Of a table where no statistics of the query tell how many groups it has, 1 MiB of keys and 1 MiB of each state. Of 1M
 /// slots, it took 8 times as much memory, for queries of few groups too, and queries of many, without the statistics, were
 /// faster, as the table grew less: of TPC-H, A17 took 0.079 s instead of 0.084 s, and two_keys 0.070 s instead of 0.075 s.
 constexpr size_t initial_capacity = 1UL << 17;
