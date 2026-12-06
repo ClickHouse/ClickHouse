@@ -2,6 +2,7 @@ set hasToken	1
 set hasAnyTokens	1
 set hasAllTokens	1
 set hasPhrase	1
+text index forced	2
 set or	2
 set preprocessor	1
 set nullable	1
@@ -20,3 +21,6 @@ no transforms	1
 no transforms tokenized	1
 other column	1
 other condition	1
+folding	2
+folding or	1
+not materialized	2

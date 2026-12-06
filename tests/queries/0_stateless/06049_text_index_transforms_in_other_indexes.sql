@@ -14,6 +14,9 @@ DROP TABLE IF EXISTS tab_json;
 DROP TABLE IF EXISTS tab_plain;
 DROP TABLE IF EXISTS tab_other;
 DROP TABLE IF EXISTS tab_pk_s;
+DROP TABLE IF EXISTS tab_fold;
+DROP TABLE IF EXISTS tab_fold_or;
+DROP TABLE IF EXISTS tab_unmat;
 
 CREATE TABLE tab_set (id UInt64, s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s)), INDEX si(s) TYPE set(0) GRANULARITY 1, INDEX mi(id) TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 INSERT INTO tab_set VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
@@ -21,6 +24,9 @@ SELECT 'set hasToken', count() FROM tab_set WHERE hasToken(s, 'hello');
 SELECT 'set hasAnyTokens', count() FROM tab_set WHERE hasAnyTokens(s, 'hello');
 SELECT 'set hasAllTokens', count() FROM tab_set WHERE hasAllTokens(s, 'hello world');
 SELECT 'set hasPhrase', count() FROM tab_set WHERE hasPhrase(s, 'hello world');
+-- The other index is not used for a call the text index transforms; the text index still is.
+SELECT 'set forced', count() FROM tab_set WHERE hasToken(s, 'hello') SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'si'; -- { serverError INDEX_NOT_USED }
+SELECT 'text index forced', id FROM tab_set WHERE hasToken(s, 'hello') SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'idx';
 -- Two useful skip indexes, so this runs in disjunction mode (also correct without the fix).
 SELECT 'set or', count() FROM tab_set WHERE hasToken(s, 'hello') OR id = 3 SETTINGS use_skip_indexes_for_disjunctions = 1;
 
@@ -81,6 +87,21 @@ CREATE TABLE tab_pk_s (s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonA
 INSERT INTO tab_pk_s VALUES ('xyz'), ('Hello world'), ('foo');
 SELECT 'other condition', count() FROM tab_pk_s WHERE s = 'Hello world' AND hasToken(s, 'hello') SETTINGS use_primary_key = 1, force_primary_key = 1;
 
+-- Partition folding: the text index must not fold a call it transforms, and all indexes must keep one RPN shape.
+CREATE TABLE tab_fold (id UInt64, s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s))) ENGINE = MergeTree PARTITION BY s ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO tab_fold VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
+SELECT 'folding', id FROM tab_fold WHERE hasToken(s, 'hello') AND id > 0 ORDER BY id SETTINGS use_constant_folding_in_index_analysis = 1, use_partition_pruning = 0;
+
+CREATE TABLE tab_fold_or (id UInt64, s String, s2 String, INDEX mm(id) TYPE minmax GRANULARITY 1, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s)), INDEX idx2(s2) TYPE text(tokenizer = 'splitByNonAlpha')) ENGINE = MergeTree PARTITION BY s ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO tab_fold_or VALUES (1, 'xyz', 'aaa');
+SELECT 'folding or', count() FROM tab_fold_or WHERE (hasToken(s, 'hello') AND id = 5) OR id = 1 OR (hasToken(s2, 'bbb') AND id = 7) SETTINGS use_constant_folding_in_index_analysis = 1, use_skip_indexes_on_data_read = 0, use_skip_indexes_for_disjunctions = 1, use_partition_pruning = 0, query_plan_direct_read_from_text_index = 0;
+
+-- A part without the text index: only the hiding protects the call.
+CREATE TABLE tab_unmat (id UInt64, s String, INDEX si(s) TYPE set(0) GRANULARITY 1) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO tab_unmat VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
+ALTER TABLE tab_unmat ADD INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s));
+SELECT 'not materialized', id FROM tab_unmat WHERE hasToken(s, 'hello');
+
 DROP TABLE tab_set;
 DROP TABLE tab_set_pre;
 DROP TABLE tab_set_nullable;
@@ -95,3 +116,6 @@ DROP TABLE tab_json;
 DROP TABLE tab_plain;
 DROP TABLE tab_other;
 DROP TABLE tab_pk_s;
+DROP TABLE tab_fold;
+DROP TABLE tab_fold_or;
+DROP TABLE tab_unmat;

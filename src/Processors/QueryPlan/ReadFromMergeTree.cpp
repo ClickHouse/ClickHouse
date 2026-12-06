@@ -3701,7 +3701,7 @@ static ReadFromMergeTree::IndexAnalysisFilter hideTextIndexTransformedCalls(
     /// The push-down drops the aliases, so no node keeps the name of a hidden call.
     return {
         std::make_shared<ActionsDAGWithInversionPushDown>(mapping.at(filter.dag->predicate), query_context, /* boolean_context */ true),
-        filter.skip_constant_folding};
+        /* skip_constant_folding */ true};
 }
 
 void ReadFromMergeTree::buildPartitionPruningIndexes(
@@ -3980,6 +3980,9 @@ void ReadFromMergeTree::buildIndexes(
     const auto filter = prepareIndexAnalysisFilter(
         filter_actions_dag_, data.merging_params, *metadata_snapshot, query_info_.isFinal(), query_context, skip_partition_pruning_);
     const auto other_indexes_filter = hideTextIndexTransformedCalls(filter, metadata_snapshot, *data.getSettings(), query_context);
+    /// Partition folding is off when a call is hidden: the disjunction analysis matches the results of all indexes by RPN
+    /// position, and the text index must not fold a call it transforms.
+    const IndexAnalysisFilter text_index_filter{filter.dag, filter.skip_constant_folding || other_indexes_filter.dag != filter.dag};
 
     buildKeyConditions(indexes, other_indexes_filter, metadata_snapshot, query_context);
 
@@ -3989,8 +3992,8 @@ void ReadFromMergeTree::buildIndexes(
         = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(metadata_snapshot, data, parts, filter.dag->predicate, query_context);
 
     buildOffsetAndSkipIndexConditions(
-        *indexes, other_indexes_filter, filter, metadata_snapshot, *data.getSettings(), vector_search_parameters, top_k_filter_info,
-        query_context, query_info_.isFinal());
+        *indexes, other_indexes_filter, text_index_filter, metadata_snapshot, *data.getSettings(), vector_search_parameters,
+        top_k_filter_info, query_context, query_info_.isFinal());
 }
 
 String SkipIndexOrderCache::makeKey(const IMergeTreeDataPart & part)
