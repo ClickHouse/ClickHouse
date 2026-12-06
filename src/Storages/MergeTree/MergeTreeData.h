@@ -1077,9 +1077,9 @@ public:
     /// Forgets the deduplication entries of a part whose transaction rolled back, so a retry of its INSERT is not a duplicate.
     virtual void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & /*part*/) {}
 
-    /// Removes all parts covered by drop_range from the working set parts.
+    /// Removes all parts covered by drop_range from the working set parts and returns the ones that were active.
     /// Used in REPLACE PARTITION command.
-    void removePartsInRangeFromWorkingSet(
+    DataPartsVector removePartsInRangeFromWorkingSet(
         MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock, bool clear_without_timeout);
 
     DataPartsVector grabActivePartsToRemoveForDropRange(
