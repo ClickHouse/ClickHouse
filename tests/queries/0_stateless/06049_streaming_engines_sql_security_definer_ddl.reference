@@ -70,13 +70,19 @@ dropped
 dropped
 -- RabbitMQ: a definer is refused with a schema from the named collection
 BAD_ARGUMENTS
+-- RabbitMQ: ALTER cannot add a definer when the schema comes from the named collection
+BAD_ARGUMENTS
 -- RabbitMQ: a schema in the table definition wins over the named collection
 1
 -- NATS: a definer is refused with a schema from the named collection
 BAD_ARGUMENTS
+-- NATS: ALTER cannot add a definer when the schema comes from the named collection
+BAD_ARGUMENTS
 -- NATS: a schema in the table definition wins over the named collection
 1
 -- Pulsar: a definer is refused with a schema from the named collection
+BAD_ARGUMENTS
+-- Pulsar: ALTER cannot add a definer when the schema comes from the named collection
 BAD_ARGUMENTS
 -- Pulsar: a schema in the table definition wins over the named collection
 1

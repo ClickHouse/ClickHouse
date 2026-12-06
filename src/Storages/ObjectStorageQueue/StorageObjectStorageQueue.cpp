@@ -1730,9 +1730,14 @@ static AlterCommands normalizeAlterCommands(const AlterCommands & alter_commands
 
 void StorageObjectStorageQueue::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
-    if (!commands.empty()
-        && std::ranges::all_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_SQL_SECURITY; }))
+    auto is_sql_security_alter = [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_SQL_SECURITY; };
+    if (std::ranges::any_of(commands, is_sql_security_alter))
     {
+        if (!std::ranges::all_of(commands, is_sql_security_alter))
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "MODIFY SQL SECURITY cannot be combined with other alters for {}, run it in a separate ALTER",
+                getName());
         StreamingSQLSecurity::checkAlterIsPossible(commands, getName(), /*schema_query_from_named_collection=*/false, /*collection_name=*/"");
         return;
     }
