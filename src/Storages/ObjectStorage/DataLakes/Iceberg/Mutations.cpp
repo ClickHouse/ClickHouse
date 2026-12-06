@@ -155,7 +155,7 @@ using DataFilePartitions = UnorderedMapWithMemoryTracking<String, LiveDataFile>;
 
 struct DeleteFileWriteResultWithStats
 {
-    std::unordered_map<DataFilePartition, PartitionFiles, DataFilePartitionHasher> files_by_partition;
+    UnorderedMapWithMemoryTracking<DataFilePartition, PartitionFiles, DataFilePartitionHasher> files_by_partition;
 };
 
 static Block getPositionDeleteFileSampleBlock()
