@@ -13439,7 +13439,7 @@ void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
             /// A lost conversion matters only where it changes which column of the part a column of the table
             /// reads, so these are a reader's own lookups: the `Nested` sharing that decides whether dropping
             /// `n` also drops the part's `n.a`, and the marker that stands in for a column skipped on insert.
-            AlterConversions conversions(commands, PatchPartsForReader{}, getContext());
+            AlterConversions conversions(*part, commands, PatchPartsForReader{}, getContext());
             bool share_nested = (*getSettings())[MergeTreeSetting::share_nested_offsets];
             auto part_columns = part->getColumns().getNameSet();
             const auto & serialization_infos = part->getSerializationInfos();
@@ -15807,7 +15807,7 @@ AlterConversionsPtr MergeTreeData::getAlterConversionsForPart(
     for (auto & patch : patches)
     {
         auto patch_commands = mutations->getOnFlyMutationCommandsForPart(patch.part);
-        auto patch_conversions = std::make_shared<AlterConversions>(patch_commands, PatchPartsForReader{}, query_context);
+        auto patch_conversions = std::make_shared<AlterConversions>(*patch.part, patch_commands, PatchPartsForReader{}, query_context);
         auto patch_for_reader = std::make_shared<LoadedMergeTreeDataPartInfoForReader>(std::move(patch.part), std::move(patch_conversions));
 
         patches_for_reader.push_back(PatchPartInfoForReader
@@ -15823,7 +15823,7 @@ AlterConversionsPtr MergeTreeData::getAlterConversionsForPart(
         });
     }
 
-    return std::make_shared<AlterConversions>(commands, patches_for_reader, query_context);
+    return std::make_shared<AlterConversions>(*part, commands, patches_for_reader, query_context);
 }
 
 #if CLICKHOUSE_CLOUD

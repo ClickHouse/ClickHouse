@@ -240,7 +240,7 @@ static bool hasStatefulDefaultOfMissingColumn(
                 if (AlterConversions::isSupportedMetadataMutation(command.type))
                     metadata_commands.push_back(command);
 
-            AlterConversions conversions(metadata_commands, PatchPartsForReader{}, context);
+            AlterConversions conversions(*part.data_part, metadata_commands, PatchPartsForReader{}, context);
             if (conversions.isColumnRenamed(name_in_storage))
                 name_in_part = conversions.getColumnOldName(name_in_storage);
             if (conversions.isColumnDropped(name_in_part) || conversions.isColumnDropped(name_in_storage))

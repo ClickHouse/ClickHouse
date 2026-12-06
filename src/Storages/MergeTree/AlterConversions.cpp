@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/AlterConversions.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -132,12 +133,13 @@ static MutationCommand createLightweightDeleteCommand(const MutationCommand & co
 }
 
 AlterConversions::AlterConversions(
+    const IMergeTreeDataPart & part,
     const MutationCommands & mutation_commands_,
     const PatchPartsForReader & patch_parts_,
     const ContextPtr & context)
 {
     for (const auto & command : mutation_commands_)
-        addMutationCommand(command, context);
+        addMutationCommand(part, command, context);
 
     for (const auto & patch : patch_parts_)
         addPatchPart(patch);
@@ -208,7 +210,7 @@ void AlterConversions::addUpdatedColumns(const MutationCommand & command, NameSe
     }
 }
 
-void AlterConversions::addMutationCommand(const MutationCommand & command, const ContextPtr & context)
+void AlterConversions::addMutationCommand(const IMergeTreeDataPart & part, const MutationCommand & command, const ContextPtr & context)
 {
     using enum MutationCommand::Type;
 
@@ -255,6 +257,13 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
         {
             dropped_column_name = it->rename_from;
             rename_map.erase(it);
+        }
+        else if (!part.getColumnsDescription().has(dropped_column_name)
+                 && !part.getSerializationInfos().isMissingColumn(dropped_column_name))
+        {
+            /// Match the part schema's exact column first, even if the part stores only a default marker for it.
+            /// A physical column `a` can coexist with an independent column `a.b`.
+            dropped_nested_columns.insert(dropped_column_name);
         }
 
         /// The reader returns the replacement column's defaults instead of the stored values.
@@ -381,7 +390,7 @@ bool AlterConversions::isColumnDropped(const std::string & name, bool share_nest
 
     /// Check if the parent nested column was dropped (e.g. DROP COLUMN `n` should match `n.s`, `n.d`, etc.)
     auto nested_prefix_end = name.find('.');
-    if (nested_prefix_end != std::string::npos && dropped_columns.contains(name.substr(0, nested_prefix_end)))
+    if (nested_prefix_end != std::string::npos && dropped_nested_columns.contains(name.substr(0, nested_prefix_end)))
         return true;
 
     return false;

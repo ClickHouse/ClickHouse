@@ -8,6 +8,7 @@ namespace DB
 {
 
 struct StorageInMemoryMetadata;
+class IMergeTreeDataPart;
 class IMergeTreeDataPartInfoForReader;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
@@ -21,6 +22,7 @@ public:
     AlterConversions() = default;
 
     AlterConversions(
+        const IMergeTreeDataPart & part,
         const MutationCommands & mutation_commands_,
         const PatchPartsForReader & patch_parts_,
         const ContextPtr & context);
@@ -93,7 +95,7 @@ public:
     [[nodiscard]] PatchPartsForReader getPatchesForColumns(const NamesAndTypesList & read_columns, bool apply_deleted_mask) const;
 
 private:
-    void addMutationCommand(const MutationCommand & command, const ContextPtr & context);
+    void addMutationCommand(const IMergeTreeDataPart & part, const MutationCommand & command, const ContextPtr & context);
     void addPatchPart(PatchPartInfoForReader patch_part);
 
     /// The commands of the on-fly chain a read task needs, and the storage columns that chain reads.
@@ -130,6 +132,9 @@ private:
     /// Columns that were dropped by pending mutations.
     /// If a column with the same name is re-added, old data in parts should be ignored.
     NameSet dropped_columns;
+
+    /// Drop targets that can match flattened `Nested` groups in the source part.
+    NameSet dropped_nested_columns;
 
     /// Every name used by a pending `RENAME COLUMN` (both sides) or `DROP COLUMN` command, as written
     /// in the command, before the normalization done for `rename_map` and `dropped_columns`.
