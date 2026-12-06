@@ -131,22 +131,32 @@ SupervisorPidFile createPidFile(const std::string & path, pid_t pid)
             closeDescriptor(result.directory_fd);
             result.directory_fd = next;
         }
-        /// Not blocking on a FIFO.
-        result.fd = ::openat(result.directory_fd, result.name.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0666);
-        if (result.fd < 0)
-            throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot open the pid file {}", path);
-        struct stat st{};
-        if (::fstat(result.fd, &st) != 0)
-            throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot stat the pid file {}", path);
-        if (!S_ISREG(st.st_mode) || st.st_nlink != 1)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pid file {} is not a regular file with a single link", path);
-        result.device = st.st_dev;
-        result.inode = st.st_ino;
-        if (::flock(result.fd, LOCK_EX | LOCK_NB) != 0)
+        /// The previous holder may have unlinked the file before we locked it; such a lock protects nothing, so open the path again.
+        while (true)
         {
-            if (errno == EWOULDBLOCK)
-                throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot lock file {}. Another server instance in same directory is already running.", path);
-            throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot lock the pid file {}", path);
+            /// Not blocking on a FIFO.
+            result.fd = ::openat(result.directory_fd, result.name.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0666);
+            if (result.fd < 0)
+                throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot open the pid file {}", path);
+            struct stat st{};
+            if (::fstat(result.fd, &st) != 0)
+                throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot stat the pid file {}", path);
+            if (!S_ISREG(st.st_mode) || st.st_nlink != 1)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The pid file {} is not a regular file with a single link", path);
+            result.device = st.st_dev;
+            result.inode = st.st_ino;
+            if (::flock(result.fd, LOCK_EX | LOCK_NB) != 0)
+            {
+                if (errno == EWOULDBLOCK)
+                    throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot lock file {}. Another server instance in same directory is already running.", path);
+                throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot lock the pid file {}", path);
+            }
+            if (::fstat(result.fd, &st) != 0)
+                throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot stat the pid file {}", path);
+            if (st.st_nlink > 0)
+                break;
+            closeDescriptor(result.fd);
+            result.fd = -1;
         }
         if (::ftruncate(result.fd, 0) != 0)
             throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot truncate the pid file {}", path);
