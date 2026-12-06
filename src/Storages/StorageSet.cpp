@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <filesystem>
 #include <optional>
 #include <Access/Common/AccessFlags.h>
@@ -20,9 +21,10 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageSet.h>
 #include <Common/CurrentThread.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <IO/ReadHelpers.h>
@@ -111,6 +113,7 @@ void SetOrJoinSink::cancelBuffers() noexcept
 
 void SetOrJoinSink::consume(Chunk & chunk)
 {
+    auto component_guard = Coordination::setCurrentComponent("SetOrJoinSink::consume");
     Block block = getHeader().cloneWithColumns(chunk.getColumns());
 
     table.insertBlock(block, getContext());
@@ -118,7 +121,7 @@ void SetOrJoinSink::consume(Chunk & chunk)
     {
         if (!backup_buf)
         {
-            backup_buf = table.disk->writeFile(fs::path(backup_tmp_path) / backup_file_name);
+            backup_buf = table.disk->writeFile(pathToGenericString(fs::path(backup_tmp_path) / backup_file_name));
             compressed_backup_buf.emplace(*backup_buf);
             backup_stream.emplace(*compressed_backup_buf, 0, std::make_shared<const Block>(metadata_snapshot->getSampleBlock()));
         }
@@ -128,6 +131,7 @@ void SetOrJoinSink::consume(Chunk & chunk)
 
 void SetOrJoinSink::onFinish()
 {
+    auto component_guard = Coordination::setCurrentComponent("SetOrJoinSink::onFinish");
     table.finishInsert();
     setCurrentQueryMemoryDriftExpected();
     if (backup_buf)
@@ -136,7 +140,7 @@ void SetOrJoinSink::onFinish()
         compressed_backup_buf->finalize();
         backup_buf->finalize();
 
-        table.disk->replaceFile(fs::path(backup_tmp_path) / backup_file_name, fs::path(backup_path) / backup_file_name);
+        table.disk->replaceFile(pathToGenericString(fs::path(backup_tmp_path) / backup_file_name), pathToGenericString(fs::path(backup_path) / backup_file_name));
 
         backup_stream.reset();
         compressed_backup_buf.reset();
@@ -156,7 +160,7 @@ SinkToStoragePtr StorageSetOrJoinBase::write(const ASTPtr & /*query*/, const Sto
 {
     UInt64 id = ++increment;
     return std::make_shared<SetOrJoinSink>(
-        context, *this, metadata_snapshot, path, fs::path(path) / "tmp/", toString(id) + ".bin", persistent);
+        context, *this, metadata_snapshot, path, pathToGenericString(fs::path(path) / "tmp/"), toString(id) + ".bin", persistent);
 }
 
 
@@ -288,13 +292,14 @@ std::optional<UInt64> StorageSet::totalBytes(ContextPtr) const
 
 void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSet::truncate");
     if (disk->existsDirectory(path))
         disk->removeRecursive(path);
     else
         LOG_INFO(getLogger("StorageSet"), "Path {} is already removed from disk {}", path, disk->getName());
 
     disk->createDirectories(path);
-    disk->createDirectories(fs::path(path) / "tmp/");
+    disk->createDirectories(pathToGenericString(fs::path(path) / "tmp/"));
 
     Block header = metadata_snapshot->getSampleBlock();
 
@@ -304,7 +309,7 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
     new_set->setHeader(header.getColumnsWithTypeAndName());
     {
         /// Table data belongs to the server, not to the query releasing it.
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         std::lock_guard lock(mutex);
         set = new_set;
     }
@@ -313,9 +318,10 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
 
 void StorageSetOrJoinBase::restore()
 {
-    if (!disk->existsDirectory(fs::path(path) / "tmp"))
+    auto component_guard = Coordination::setCurrentComponent("StorageSetOrJoinBase::restore");
+    if (!disk->existsDirectory(pathToGenericString(fs::path(path) / "tmp")))
     {
-        disk->createDirectories(fs::path(path) / "tmp");
+        disk->createDirectories(pathToGenericString(fs::path(path) / "tmp"));
         return;
     }
 

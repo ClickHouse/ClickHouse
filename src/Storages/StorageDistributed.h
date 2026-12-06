@@ -149,6 +149,8 @@ public:
     std::string getRemoteDatabaseName() const { return remote_database; }
     std::string getRemoteTableName() const { return remote_table; }
     ClusterPtr getCluster() const;
+    /// Returns nullptr instead of throwing if the cluster is not known, e.g. before cluster discovery has started.
+    ClusterPtr tryGetCluster() const;
 
     /// Used by InterpreterSystemQuery
     void flushClusterNodesAllData(ContextPtr context, const SettingsChanges & settings_changes);
