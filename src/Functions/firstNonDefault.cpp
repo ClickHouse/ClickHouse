@@ -105,9 +105,7 @@ void executeLazyArguments(ColumnsWithTypeAndName & arguments, size_t last_lazy_a
         /// Only rows where every preceding argument is default need the next argument.
         const auto probe = getDefaultRowsProbe(arguments[i]);
         const auto num_defaults = probe->getNumberOfDefaultRows();
-        if (num_defaults == 0)
-            unresolved_rows = 0;
-        else if (num_defaults != input_rows_count)
+        if (num_defaults != 0 && num_defaults != input_rows_count)
         {
             if (unresolved.empty())
                 unresolved.resize_fill(input_rows_count, 1);
@@ -121,7 +119,7 @@ void executeLazyArguments(ColumnsWithTypeAndName & arguments, size_t last_lazy_a
             }
         }
 
-        if (unresolved_rows == 0)
+        if (num_defaults == 0 || unresolved_rows == 0)
         {
             arguments.resize(i + 1);
             return;
@@ -193,30 +191,23 @@ public:
         return IFunction::getReturnTypeImpl(arguments);
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & input_arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
-        const auto last_lazy_argument = checkShortCircuitArguments(arguments);
+        const auto last_lazy_argument = checkShortCircuitArguments(input_arguments);
+        ColumnsWithTypeAndName evaluated;
         if (last_lazy_argument >= 0)
         {
             if (input_rows_count == 0)
                 return result_type->createColumn();
 
-            auto evaluated = arguments;
+            evaluated = input_arguments;
             executeLazyArguments(evaluated, static_cast<size_t>(last_lazy_argument), input_rows_count);
-            if (evaluated.size() == 1)
-                return castColumn(evaluated.front(), result_type);
-            return selectFirstNonDefault(evaluated, result_type, input_rows_count);
         }
 
+        const auto & arguments = last_lazy_argument >= 0 ? evaluated : input_arguments;
         if (arguments.size() == 1)
-            return arguments[0].column;
+            return last_lazy_argument >= 0 ? castColumn(arguments[0], result_type) : arguments[0].column;
 
-        return selectFirstNonDefault(arguments, result_type, input_rows_count);
-    }
-
-private:
-    static ColumnPtr selectFirstNonDefault(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count)
-    {
         size_t num_columns = arguments.size();
 
         auto result_col = result_type->createColumn();
@@ -326,11 +317,7 @@ private:
 REGISTER_FUNCTION(FirstNonDefault)
 {
     FunctionDocumentation doc{};
-    doc.description = R"(
-Returns the first non-default value from a set of arguments.
-
-The setting [`short_circuit_function_evaluation`](/reference/settings/session-settings/short-circuit-function-evaluation#short_circuit_function_evaluation) controls whether expressions in later arguments can be skipped on rows where an earlier argument returns a non-default value. All argument types participate in determining the result type.
-)";
+    doc.description = "Returns the first non-default value from a set of arguments";
     doc.syntax = "firstNonDefault(arg1[, arg2[ ...]])";
     doc.arguments = {
         {"arg1", "The first argument to check"},
