@@ -29,4 +29,3 @@ $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'branch'"
 
 $CH --query "DROP TABLE ${TABLE}"
 rm -rf "${TABLE_PATH}"
-
