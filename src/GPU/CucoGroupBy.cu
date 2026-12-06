@@ -6,12 +6,15 @@
 
 #include <rmm/device_buffer.hpp>
 #include <rmm/device_scalar.hpp>
+#include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
 #include <rmm/mr/polymorphic_allocator.hpp>
 
 #include <cudf/detail/utilities/device_atomics.cuh>
 #include <cudf/detail/utilities/device_operators.cuh>
 #include <cudf/detail/utilities/grid_1d.cuh>
+#include <cudf/detail/utilities/vector_factories.hpp>
+#include <cudf/utilities/memory_resource.hpp>
 
 #include <cooperative_groups.h>
 #include <cooperative_groups/reduce.h>
@@ -54,8 +57,6 @@ namespace
 
 namespace cg = cooperative_groups;
 
-constexpr uint32_t max_keys = 8;
-constexpr uint32_t max_aggregates = 16;
 
 /// Linear probing slows down fast past it. With 0.5, TPC-H A17 was 3% faster, and A18 ran out of the 24 GB of an A10G.
 constexpr double max_load = 0.7;
@@ -70,6 +71,8 @@ constexpr size_t rows_per_part = 1UL << 20;
 /// Of 4 bytes where the keys fit, the slots took 4 bytes less, but no query was faster.
 using Key = uint64_t;
 constexpr Key empty_slot = std::numeric_limits<Key>::max();
+/// As `canGroup` takes keys of at least a byte each, in `Key`.
+constexpr uint32_t max_keys = sizeof(Key);
 
 using Set = cuco::static_set<
     Key,
@@ -185,7 +188,9 @@ struct Aggregate
 struct Batch
 {
     cuda::std::inplace_vector<Column, max_keys> keys;
-    cuda::std::inplace_vector<Aggregate, max_aggregates> aggregates;
+    /// On the device, of this batch.
+    const Aggregate * aggregates = nullptr;
+    uint32_t num_aggregates = 0;
     /// The bits of the kept rows, or none for all.
     const uint32_t * kept = nullptr;
     uint32_t states_per_slot = 0;
@@ -198,22 +203,27 @@ struct OutputColumn
     uint32_t bytes = 0;
 };
 
+/// The column of the result of an aggregate, and what it is of.
+struct Result
+{
+    OutputColumn column;
+    GPUAggregationKind kind = GPUAggregationKind::Count;
+    /// Of its values, but of a `count`.
+    GPUElementType value_type = GPUElementType::UInt64;
+    /// As `Aggregate::state`.
+    uint32_t state = 0;
+};
+
 struct Output
 {
     cuda::std::inplace_vector<OutputColumn, max_keys> keys;
-    cuda::std::inplace_vector<OutputColumn, max_aggregates> results;
-    cuda::std::inplace_vector<GPUAggregationKind, max_aggregates> kinds;
-    /// Of the values of each aggregate, but `count`.
-    cuda::std::inplace_vector<GPUElementType, max_aggregates> value_types;
-    /// Of each aggregate, as in `Aggregate::state`.
-    cuda::std::inplace_vector<uint32_t, max_aggregates> states;
+    /// On the device.
+    const Result * results = nullptr;
+    uint32_t num_results = 0;
     uint32_t count_state = no_state;
 };
 
-/// The states of a slot before any key: the identity of each aggregate, and a count of 0.
-using InitialStates = cuda::std::inplace_vector<unsigned long long, 1 + max_aggregates>;
-
-static_assert(std::is_trivially_copyable_v<Batch> && std::is_trivially_copyable_v<Output> && std::is_trivially_copyable_v<InitialStates>);
+static_assert(std::is_trivially_copyable_v<Batch> && std::is_trivially_copyable_v<Output>);
 
 /// The low bytes of a value.
 __device__ void store(const OutputColumn & column, size_t row, unsigned long long value)
@@ -242,8 +252,10 @@ __device__ Key keyOf(const Batch & batch, size_t row)
 /// State `i` of the states of all the slots before any key, for `thrust::tabulate`.
 struct InitialStateAt
 {
-    InitialStates initial;
-    __device__ unsigned long long operator()(size_t i) const { return initial[i % initial.size()]; }
+    /// Of a slot, on the device: the identity of each aggregate, and a count of 0.
+    const unsigned long long * initial;
+    uint32_t states_per_slot;
+    __device__ unsigned long long operator()(size_t i) const { return initial[i % states_per_slot]; }
 };
 
 /// The keys of the slots of the set, `capacity` of them.
@@ -294,7 +306,7 @@ __device__ void addToSlot(const cg::coalesced_group & same_key, const Batch & ba
     const bool leads = same_key.thread_rank() == 0;
     if (leads && batch.count_state != no_state)
         atomicAdd(slot_states + batch.count_state, static_cast<unsigned long long>(same_key.size()));
-    for (uint32_t a = 0; a < batch.aggregates.size(); ++a)
+    for (uint32_t a = 0; a < batch.num_aggregates; ++a)
     {
         const Aggregate & aggregate = batch.aggregates[a];
         if (aggregate.kind == GPUAggregationKind::Count)
@@ -393,19 +405,20 @@ __global__ void gatherKernel(
             store(output.keys[k], row, key >> shift);
             shift += 8 * output.keys[k].bytes;
         }
-        for (uint32_t r = 0; r < output.results.size(); ++r)
+        for (uint32_t r = 0; r < output.num_results; ++r)
         {
-            const unsigned long long state = slot_states[output.states[r]];
+            const Result & of = output.results[r];
+            const unsigned long long state = slot_states[of.state];
             unsigned long long result = state;
-            if (output.kinds[r] == GPUAggregationKind::Mean)
+            if (of.kind == GPUAggregationKind::Mean)
             {
-                const double sum = dispatch(output.value_types[r], GPUAggregationKind::Sum, [state](auto values, auto)
+                const double sum = dispatch(of.value_type, GPUAggregationKind::Sum, [state](auto values, auto)
                 {
                     return static_cast<double>(cuda::std::bit_cast<StateOf<typename decltype(values)::type>>(state));
                 });
                 result = cuda::std::bit_cast<unsigned long long>(sum / static_cast<double>(count));
             }
-            store(output.results[r], row, result);
+            store(of.column, row, result);
         }
     }
 }
@@ -427,6 +440,7 @@ struct CucoGroupBy::Impl
         , value_types(value_types_.begin(), value_types_.end())
         , aggregates(aggregates_.begin(), aggregates_.end())
         , stream(stream_)
+        , device_initial_states(0, stream_)
         , host_counts(num_lanes + 2)
         , size(stream)
         , empty_key_seen(stream)
@@ -451,11 +465,12 @@ struct CucoGroupBy::Impl
             aggregate_states.push_back(static_cast<uint32_t>(initial_states.size()));
             initial_states.push_back(identityOf(aggregate, value_types));
         }
+        device_initial_states = cudf::detail::make_device_uvector_async(initial_states, stream, cudf::get_current_device_resource_ref());
         size.set_value_to_zero_async(stream);
         empty_key_seen.set_value_to_zero_async(stream);
         /// So that the table does not grow at the last of the expected groups.
         const auto expected_capacity = static_cast<size_t>(static_cast<double>(expected_groups) / max_load * 1.1);
-        table = std::make_unique<Table>(std::max(initial_capacity, expected_capacity), initial_states, stream);
+        table = std::make_unique<Table>(std::max(initial_capacity, expected_capacity), device_initial_states, stream);
         grown.record(stream);
     }
 
@@ -483,7 +498,12 @@ struct CucoGroupBy::Impl
         if (lane >= last_passes.size())
             throwGPUError(("lane " + std::to_string(lane) + " of a `GROUP BY` of " + std::to_string(last_passes.size())).c_str());
         size_t rows = keys.empty() ? 0 : keys[0].rows();
-        const Batch batch = batchOf(keys, values, kept, rows);
+        /// Kept until the copy is done, as `addBatch` waits for its passes.
+        std::vector<Aggregate> host_aggregates;
+        Batch batch = batchOf(keys, values, kept, rows, host_aggregates);
+        const auto device_aggregates
+            = cudf::detail::make_device_uvector_async(host_aggregates, batch_stream, cudf::get_current_device_resource_ref());
+        batch.aggregates = device_aggregates.data();
         rmm::device_scalar<unsigned long long> num_kept_aside(batch_stream);
         /// The rows of a pass, or none for all of them.
         rmm::device_buffer indices;
@@ -576,14 +596,18 @@ struct CucoGroupBy::Impl
 private:
     struct Table
     {
-        Table(size_t requested, const InitialStates & initial_states, cuda::stream_ref stream)
+        Table(size_t requested, const rmm::device_uvector<unsigned long long> & initial_states, cuda::stream_ref stream)
             : set(requested, cuco::empty_key<Key>{empty_slot}, {}, {}, {}, {}, rmm::mr::polymorphic_allocator<char>{}, stream)
             , capacity(set.capacity())
             , limit(static_cast<unsigned long long>(static_cast<double>(capacity) * max_load))
             , all_states((capacity + 1) * initial_states.size() * sizeof(unsigned long long), stream)
         {
             const size_t num_states = (capacity + 1) * initial_states.size();
-            thrust::tabulate(rmm::exec_policy_nosync(stream), states(), states() + num_states, InitialStateAt{.initial = initial_states});
+            thrust::tabulate(
+                rmm::exec_policy_nosync(stream),
+                states(),
+                states() + num_states,
+                InitialStateAt{.initial = initial_states.data(), .states_per_slot = static_cast<uint32_t>(initial_states.size())});
         }
 
         unsigned long long * states() { return static_cast<unsigned long long *>(all_states.data()); }
@@ -612,7 +636,10 @@ private:
         return {.data = view.fixed.data, .type = expected};
     }
 
-    Batch batchOf(GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, size_t rows) const
+    /// Of the aggregates in `host_aggregates`, which the batch takes once they are on the device.
+    Batch batchOf(
+        GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, size_t rows,
+        std::vector<Aggregate> & host_aggregates) const
     {
         if (keys.size() != key_types.size() || values.size() != value_types.size())
             throwGPUError("a batch of other columns than its `GROUP BY` takes");
@@ -621,7 +648,11 @@ private:
         if (!kept.keepsAll() && kept.rows != rows)
             throwGPUError(("a filter of " + std::to_string(kept.rows) + " rows over " + std::to_string(rows)).c_str());
 
-        Batch batch{.kept = kept.words, .states_per_slot = statesPerSlot(), .count_state = count_state};
+        Batch batch{
+            .num_aggregates = static_cast<uint32_t>(aggregates.size()),
+            .kept = kept.words,
+            .states_per_slot = statesPerSlot(),
+            .count_state = count_state};
         for (size_t k = 0; k < keys.size(); ++k)
             batch.keys.push_back(columnOf(keys[k], key_types[k], rows));
         for (size_t a = 0; a < aggregates.size(); ++a)
@@ -629,7 +660,7 @@ private:
             Aggregate aggregate{.kind = aggregates[a].aggregation, .state = aggregate_states[a]};
             if (aggregate.kind != GPUAggregationKind::Count)
                 aggregate.column = columnOf(values[aggregates[a].column], value_types[aggregates[a].column], rows);
-            batch.aggregates.push_back(aggregate);
+            host_aggregates.push_back(aggregate);
         }
         return batch;
     }
@@ -641,7 +672,7 @@ private:
             if (last_pass)
                 stream.wait(*last_pass);
         const auto needed = static_cast<size_t>(static_cast<double>(table->limit + more_keys) / max_load) + 1;
-        auto bigger = std::make_unique<Table>(std::max(min_growth * table->capacity, needed), initial_states, stream);
+        auto bigger = std::make_unique<Table>(std::max(min_growth * table->capacity, needed), device_initial_states, stream);
         rehashKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
             bigger->ref(), bigger->states(), table->ref(), table->states(), statesPerSlot());
         checkLaunch("Cannot launch the kernel that grows the hash table of a `GROUP BY`");
@@ -677,12 +708,17 @@ private:
         {
             const size_t bytes = sizeOf(aggregates[a].result_type);
             outputs.emplace_back(num_groups * bytes, stream);
-            output.results.push_back({.data = static_cast<char *>(outputs.back().data()), .bytes = static_cast<uint32_t>(bytes)});
-            output.kinds.push_back(aggregates[a].aggregation);
-            output.states.push_back(aggregate_states[a]);
-            output.value_types.push_back(
-                aggregates[a].aggregation == GPUAggregationKind::Count ? GPUElementType::UInt64 : value_types[aggregates[a].column]);
+            host_results.push_back({
+                .column = {.data = static_cast<char *>(outputs.back().data()), .bytes = static_cast<uint32_t>(bytes)},
+                .kind = aggregates[a].aggregation,
+                .value_type
+                = aggregates[a].aggregation == GPUAggregationKind::Count ? GPUElementType::UInt64 : value_types[aggregates[a].column],
+                .state = aggregate_states[a],
+            });
         }
+        const auto device_results = cudf::detail::make_device_uvector_async(host_results, stream, cudf::get_current_device_resource_ref());
+        output.results = device_results.data();
+        output.num_results = static_cast<uint32_t>(host_results.size());
 
         rmm::device_scalar<unsigned long long> num_gathered(stream);
         num_gathered.set_value_to_zero_async(stream);
@@ -707,7 +743,11 @@ private:
     const std::vector<GPUElementType> key_types;
     const std::vector<GPUElementType> value_types;
     const std::vector<GPUGroupByAggregate> aggregates;
-    InitialStates initial_states;
+    /// Of a slot: the identity of each aggregate, and a count of 0.
+    std::vector<unsigned long long> initial_states;
+    rmm::device_uvector<unsigned long long> device_initial_states;
+    /// Of the results, on the host until their copy to the device is done.
+    std::vector<Result> host_results;
     /// Of each aggregate, as in `Aggregate::state`.
     std::vector<uint32_t> aggregate_states;
     uint32_t count_state = no_state;
@@ -738,7 +778,7 @@ private:
 
 bool CucoGroupBy::canGroup(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates)
 {
-    if (keys.empty() || keys.size() > max_keys || aggregates.empty() || aggregates.size() > max_aggregates)
+    if (keys.empty() || aggregates.empty())
         return false;
     size_t key_bytes = 0;
     for (const GPUElementType key : keys)
