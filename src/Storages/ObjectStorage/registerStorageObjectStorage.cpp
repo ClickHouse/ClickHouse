@@ -1043,9 +1043,9 @@ The timeouts are in milliseconds.
 | dfs\_client\_read\_shortcircuit                       | true                    |
 | dfs\_domain\_socket\_path                             | ""                      |
 | dfs\_client\_use\_legacy\_blockreader\_local          | false                   |
-| input\_connect\_timeout                               | 60 * 1000               |
-| input\_read\_timeout                                  | 60 * 1000               |
-| input\_write\_timeout                                 | 60 * 1000               |
+| input\_connect\_timeout                               | 600 * 1000              |
+| input\_read\_timeout                                  | 3600 * 1000             |
+| input\_write\_timeout                                 | 3600 * 1000             |
 | input\_read\_getblockinfo\_retry                      | 3                       |
 | input\_read\_max\_retry                               | 60                      |
 | input\_notretry-another-node                          | false                   |
