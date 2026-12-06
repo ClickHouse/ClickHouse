@@ -338,6 +338,33 @@ bool keyMatchesValuesEqualsRejects(const DataTypePtr & type)
         { return canContainNull(*element) || keyMatchesValuesEqualsRejects(element); });
 }
 
+namespace
+{
+
+bool hasFunction(const ActionsDAG & dag, const std::function<bool(const IFunctionBase &)> & matches)
+{
+    return std::ranges::any_of(
+        dag.getNodes(),
+        [&](const ActionsDAG::Node & node)
+        {
+            return (node.type == ActionsDAG::ActionType::FUNCTION && matches(*node.function_base))
+                || ActionsDAG::hasUnsafeHiddenLambdaBody(node, matches);
+        });
+}
+
+}
+
+bool evaluatesEachRowAlone(const ActionsDAG & dag)
+{
+    return !hasFunction(dag, [](const IFunctionBase & function) { return function.isStateful() || function.hasObservableSideEffects(); });
+}
+
+bool evaluatesEqualRowsAlike(const ActionsDAG & dag)
+{
+    return evaluatesEachRowAlone(dag)
+        && !hasFunction(dag, [](const IFunctionBase & function) { return !function.isDeterministicInScopeOfQuery(); });
+}
+
 bool canBecomeNullable(const DataTypePtr & type)
 {
     bool can_be_inside = type->canBeInsideNullable();

@@ -348,3 +348,5 @@ nullable values: build rows, anti
 [1]
 nullable values: left rows, semi
 100
+sleepEachRow	10
+sleepEachRow calls	100

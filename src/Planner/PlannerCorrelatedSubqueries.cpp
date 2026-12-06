@@ -1517,20 +1517,12 @@ std::optional<ExistsJoinConditions> tryCollectExistsJoinConditions(
         if (dag.hasArrayJoin())
             return {};
 
-        for (const auto & dag_node : dag.getNodes())
-        {
-            /// The set of an `IN` is built for the plan of the subquery, not for a join condition.
-            if (WhichDataType(dag_node.result_type).isSet())
-                return {};
-            /// The join evaluates the conditions for other rows than the filter does, so such a function would give
-            /// other values or other side effects, such as the time that `sleepEachRow` takes.
-            static constexpr auto depends_on_evaluated_rows = [](const IFunctionBase & function)
-            { return function.isStateful() || !function.isDeterministicInScopeOfQuery() || function.hasObservableSideEffects(); };
-            if (dag_node.type == ActionsDAG::ActionType::FUNCTION && depends_on_evaluated_rows(*dag_node.function_base))
-                return {};
-            if (ActionsDAG::hasUnsafeHiddenLambdaBody(dag_node, depends_on_evaluated_rows))
-                return {};
-        }
+        /// The set of an `IN` is built for the plan of the subquery, not for a join condition.
+        if (std::ranges::any_of(dag.getNodes(), [](const ActionsDAG::Node & dag_node) { return WhichDataType(dag_node.result_type).isSet(); }))
+            return {};
+        /// The join evaluates the conditions for other rows than the filter does: each outer row, not each distinct outer value.
+        if (!JoinCommon::evaluatesEqualRowsAlike(dag))
+            return {};
 
         for (const auto * input : dag.getInputs())
         {

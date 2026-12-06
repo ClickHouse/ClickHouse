@@ -718,8 +718,10 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     const size_t num_disjuncts = data.tables.size();
     const bool flag_per_row = Features::right || Features::full || num_disjuncts > 1;
     /// A right row of these joins gets its result from its first passing pair, so a used row does not need more pairs.
-    static constexpr bool skip_used_right_rows
+    static constexpr bool counts_unused_right_rows
         = Features::right && Features::need_flags && (Features::is_semi_join || Features::is_any_join || Features::is_anti_join);
+    /// Leaving out a pair changes what a function sees that keeps a state between rows or has side effects.
+    const bool skip_used_right_rows = counts_unused_right_rows && added_columns.filter_evaluates_each_row_alone;
 
     const size_t batch_position = data.batch_first_row - data.first_row;
     if (batch_position == 0)
@@ -788,9 +790,8 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                         {
                             for (const UInt64 ref_word : refsOf(word))
                             {
-                                if constexpr (skip_used_right_rows)
-                                    if (used_flags.isUsed(refWordBlockNo(ref_word), refWordRowNo(ref_word)))
-                                        continue;
+                                if (skip_used_right_rows && used_flags.isUsed(refWordBlockNo(ref_word), refWordRowNo(ref_word)))
+                                    continue;
                                 selected_rows.push_back(ref_word);
                                 ++current_added_rows;
                             }
@@ -870,12 +871,12 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
             const bool range_has_match = hasPassingPair(filter_flags, prev_replicated_row, replicate_offsets[i]);
             /// A left row with pairs has the next range of `selected_ranges`.
             [[maybe_unused]] std::atomic<UInt32> * unused_rows_of_key = nullptr;
-            if constexpr (skip_used_right_rows)
+            if constexpr (counts_unused_right_rows)
                 if (collect_ranges && replicate_offsets[i] != prev_replicated_row)
                     unused_rows_of_key = &added_columns.unusedRowsOf(selected_ranges[next_range++]);
             [[maybe_unused]] const auto on_right_row_used = [&]
             {
-                if constexpr (skip_used_right_rows)
+                if constexpr (counts_unused_right_rows)
                     if (unused_rows_of_key)
                         unused_rows_of_key->fetch_sub(1, std::memory_order_relaxed);
             };

@@ -150,3 +150,15 @@ FROM (SELECT toUInt8(1) AS k, nullIf(repeat('x', number), repeat('x', number)) A
 RIGHT SEMI JOIN (SELECT number AS id, toUInt8(1) AS k, number AS v FROM numbers(100)) AS b
 ON p.k = b.k AND length(assumeNotNull(p.s)) > b.v % 1 + 1
 SETTINGS join_algorithm = 'hash', max_threads = 1, max_block_size = 65536, query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;
+
+-- A function with side effects sees every pair: the probe does not leave out the pairs of a right row that an earlier
+-- probe call used. A small row limit makes each probe call take one left row.
+SELECT 'sleepEachRow', count()
+FROM (SELECT intDiv(number, 100) AS k, number AS v FROM numbers(10)) AS p
+RIGHT SEMI JOIN (SELECT intDiv(number, 100) AS k, number + 100 AS v FROM numbers(10)) AS b
+ON p.k = b.k AND p.v + sleepEachRow(0) <= b.v
+SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_join_swap_table = 0, enable_join_runtime_filters = 0,
+    query_plan_convert_join_to_in = 0, max_joined_block_size_rows = 10, log_comment = '06038_sleep_each_row';
+SYSTEM FLUSH LOGS query_log;
+SELECT 'sleepEachRow calls', ProfileEvents['SleepFunctionCalls'] FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment = '06038_sleep_each_row' AND type = 'QueryFinish';

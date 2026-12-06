@@ -767,6 +767,7 @@ public:
 
     bool enableLazyColumnsReplication() const { return enable_lazy_columns_replication; }
     bool enableSoftwarePrefetch() const { return enable_prefetch; }
+    bool filterEvaluatesEachRowAlone() const { return filter_evaluates_each_row_alone; }
 
     void setEnableLazyColumnsIndexing(bool value) override { enable_lazy_columns_indexing = value; }
 
@@ -830,6 +831,9 @@ private:
     /// equal rows goes into the hash table (`RightTableData::equal_row_groups`), and a left row equal to an earlier left row of
     /// its block is skipped (`JoinProbe::LeftBlockState::first_equal_rows`).
     bool join_equal_rows_once = false;
+    /// Whether the additional filter gives each pair a result from the values of the pair alone, see
+    /// `JoinCommon::evaluatesEachRowAlone`. Then the probe can leave out the pairs whose result it does not need.
+    bool filter_evaluates_each_row_alone = false;
 
     /// Maximum number of rows in result block. If it is 0, then no limits.
     size_t max_joined_block_rows = 0;

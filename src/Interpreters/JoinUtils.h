@@ -14,6 +14,7 @@ namespace DB
 
 struct ColumnWithTypeAndName;
 class TableJoin;
+class ActionsDAG;
 class IColumn;
 struct JoinSettings;
 
@@ -124,6 +125,14 @@ DataTypePtr removeNullableInsideTuple(const DataTypePtr & type);
 /// Whether a JOIN key of this type can match a pair for which `equals` is not true: a NaN, a NULL nested
 /// in a Tuple, or a NULL Variant or Dynamic.
 bool keyMatchesValuesEqualsRejects(const DataTypePtr & type);
+
+/// Whether the result of `dag` for a row depends only on the values of that row: no function, also in a lambda body, keeps a
+/// state between rows or has a side effect that depends on the rows it evaluates. Then a join can leave out rows whose result
+/// it does not need.
+bool evaluatesEachRowAlone(const ActionsDAG & dag);
+
+/// Whether, in addition, equal values give equal results, so that a join can reuse the result of a row for an equal row.
+bool evaluatesEqualRowsAlike(const ActionsDAG & dag);
 
 bool canBecomeNullable(const DataTypePtr & type);
 DataTypePtr convertTypeToNullable(const DataTypePtr & type);

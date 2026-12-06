@@ -105,21 +105,6 @@ size_t getMinBytesForPrefetchInJoin()
 namespace
 {
 
-/// Whether evaluating `dag` once for a group of equal rows can replace evaluating it for each row: its functions return the
-/// same values for equal arguments and have no side effect that depends on the number of rows, also in lambda bodies.
-bool evaluatesSameForEqualRows(const ActionsDAG & dag)
-{
-    static constexpr auto depends_on_evaluated_rows = [](const IFunctionBase & function)
-    { return function.isStateful() || !function.isDeterministicInScopeOfQuery() || function.hasObservableSideEffects(); };
-    return std::ranges::none_of(
-        dag.getNodes(),
-        [](const ActionsDAG::Node & node)
-        {
-            return (node.type == ActionsDAG::ActionType::FUNCTION && depends_on_evaluated_rows(*node.function_base))
-                || ActionsDAG::hasUnsafeHiddenLambdaBody(node, depends_on_evaluated_rows);
-        });
-}
-
 /// With zero-copy approach we won't copy the source columns, but will store them as they are.
 /// This is not beneficial when the whole set of columns is e.g. a single small column.
 /// The threshold is the size of one selector index. `ConcurrentHashJoin` chose it because its zero-copy approach stored an index per row.
@@ -545,12 +530,14 @@ HashJoin::HashJoin(
             ++pos;
         }
 
+        filter_evaluates_each_row_alone = JoinCommon::evaluatesEachRowAlone(table_join->getMixedJoinExpression()->getActionsDAG());
+
         /// In these joins the result of a right row depends only on whether a left row passes the filter with it, so all right
         /// rows with the same key and the same filter inputs have the same result.
         join_equal_rows_once = kind == JoinKind::Right
             && (strictness == JoinStrictness::Any || strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti)
             && table_join->oneDisjunct()
-            && evaluatesSameForEqualRows(table_join->getMixedJoinExpression()->getActionsDAG())
+            && JoinCommon::evaluatesEqualRowsAlike(table_join->getMixedJoinExpression()->getActionsDAG())
             && std::ranges::all_of(
                 table_join->getMixedJoinExpression()->getRequiredColumnsWithTypes(),
                 [](const NameAndTypePair & input) { return canCompareRowsByBytes(input.type); });
