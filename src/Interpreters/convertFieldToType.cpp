@@ -1199,6 +1199,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         {
             const Array & src_arr = src.safeGet<Array>();
             size_t size = type_fixed_array->getArraySize();
+            /// Strict: an array of another size is not representable, like a value out of range,
+            /// so that it is skipped in a set, like `[]` in `fixed_array IN ([], [1, 2])`.
+            if (src_arr.size() != size && strict)
+                return Field(Null());
             if (src_arr.size() != size)
                 throw Exception(
                     ErrorCodes::TYPE_MISMATCH,
