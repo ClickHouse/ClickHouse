@@ -2018,6 +2018,57 @@ private:
         return num_undecided;
     }
 
+    /// Decides the undecided rows of a comparison of arrays whose elements consist only of `String` and `FixedString`
+    /// (inside `Array`, `Tuple`, `Nullable` and `LowCardinality`) where the arrays are equal after the cast to their
+    /// common type: `decide_equal(row)` is called for them, and the number of the remaining undecided rows is returned.
+    /// Values of these types that are equal after the cast are equal zero-padded too, and a NULL is equal only to
+    /// another NULL in both comparisons, so such arrays are equal for the element by element comparison as well.
+    /// A single comparison of the cast arrays, as for arrays of the same type, decides the common case of equal arrays
+    /// without gathering their elements.
+    template <typename DecideEqual>
+    static size_t decideEqualStringArrayRows(
+        const ColumnWithTypeAndName & column_type_name0,
+        const ColumnWithTypeAndName & column_type_name1,
+        size_t input_rows_count,
+        PaddedPODArray<UInt8> & undecided,
+        size_t num_undecided,
+        DecideEqual && decide_equal)
+    {
+        auto consists_of_strings = [](const IDataType & type)
+        {
+            return !anyInTypeTree(type, [](const IDataType & t)
+            {
+                return !(isArray(t) || isTuple(t) || t.isNullable() || t.lowCardinality() || isString(t) || isFixedString(t));
+            });
+        };
+        if (!num_undecided || !consists_of_strings(*column_type_name0.type) || !consists_of_strings(*column_type_name1.type))
+            return num_undecided;
+
+        DataTypePtr common_type = tryGetLeastSupertype(DataTypes{column_type_name0.type, column_type_name1.type});
+        if (!common_type)
+            return num_undecided;
+
+        ColumnPtr column0 = castColumn(column_type_name0, common_type);
+        ColumnPtr column1 = castColumn(column_type_name1, common_type);
+        const bool is_const0 = isColumnConst(*column0);
+        const bool is_const1 = isColumnConst(*column1);
+        if (is_const0)
+            column0 = assert_cast<const ColumnConst &>(*column0).getDataColumnPtr();
+        if (is_const1)
+            column1 = assert_cast<const ColumnConst &>(*column1).getDataColumnPtr();
+
+        for (size_t row = 0; row < input_rows_count; ++row)
+        {
+            if (undecided[row] && column0->compareAt(is_const0 ? 0 : row, is_const1 ? 0 : row, *column1, 1) == 0)
+            {
+                decide_equal(row);
+                undecided[row] = 0;
+                --num_undecided;
+            }
+        }
+        return num_undecided;
+    }
+
     /// Lexicographic equality of two arrays: they are equal iff their lengths match and all aligned elements are equal
     /// (a NULL element is equal only to another NULL). For `!=` and `isDistinctFrom` (instantiated with `NotEqualsOp`)
     /// the result is inverted into inequality.
@@ -2040,6 +2091,8 @@ private:
             column_type_name0, column_type_name1, input_rows_count, undecided,
             [&](size_t row, Int8 length_cmp) { decide(row, length_cmp == 0); },
             /*skip_unequal_lengths=*/ true);
+        num_undecided = decideEqualStringArrayRows(
+            column_type_name0, column_type_name1, input_rows_count, undecided, num_undecided, [&](size_t row) { decide(row, true); });
 
         /// The element pairs are compared in windows of positions that double in size, only in the rows that are not
         /// decided yet: the first unequal pair usually decides early, and the other pairs are never gathered.
@@ -2124,6 +2177,8 @@ private:
         PaddedPODArray<UInt8> undecided;
         size_t num_undecided = initArrayLexicographicRows(
             column_type_name0, column_type_name1, input_rows_count, undecided, decide_by_length, /*skip_unequal_lengths=*/ false);
+        num_undecided = decideEqualStringArrayRows(
+            column_type_name0, column_type_name1, input_rows_count, undecided, num_undecided, [&](size_t row) { res[row] = or_equals; });
 
         /// The element pairs are compared in windows of positions that double in size, only in the rows that are not
         /// decided yet: the first differing pair usually decides early, and the other pairs are never gathered.
