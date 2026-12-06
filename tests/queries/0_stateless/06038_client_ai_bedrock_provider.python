@@ -80,6 +80,23 @@ REASONING_MARK = "think first: "
 REASONED_TOOL_QUESTION = REASONING_MARK + TOOL_QUESTION
 REASONING_BLOCK = {"reasoningContent": {"reasoningText": {"text": "", "signature": "bW9jay1zaWduYXR1cmU="}}}
 
+# The question that makes the mock ask for large results, a few of them in every turn and with a
+# block of reasoning in every turn, until the conversation is larger than what the client keeps of
+# it. The model gets the first and the last rows of a result, and the beginning of every row.
+LONG_TURN_MARK = "ask many times: "
+LONG_TURN_QUERY = "SELECT repeat('x', 600) AS payload FROM numbers(20)"
+LONG_TURN_CALLS_OF_A_STEP = 3
+LONG_TURN_STEPS = 10
+
+# The question that makes the mock write, before the call, more than the client keeps of one turn.
+LONG_TEXT_MARK = "write a lot: "
+LONG_TEXT = "MOCK-LONG-PREAMBLE. " * 2500
+
+# What the client leaves in the place of a tool result that it gives up, and at the place where
+# it cuts a text of the model.
+RESULT_DROPPED = "This result was dropped from the conversation"
+TEXT_CUT = "[This text was cut here:"
+
 # A Region that AWS does not have.
 REGION = "mock-region-1"
 
@@ -250,6 +267,25 @@ def describe_messages(messages):
     return [f"{turn.get('role')}: {', '.join(describe_block(block) for block in turn.get('content', []))}" for turn in messages]
 
 
+def is_question(turn):
+    """A turn of the user that is a text: a question, and not the results of tool calls."""
+    return turn.get("role") == "user" and describe_messages([turn]) == ["user: text"]
+
+
+def what_is_carried(request):
+    """What a request of the model carries of the conversation, in numbers, and what it is made
+    with besides the messages."""
+    blocks = [block for turn in request.get("messages", []) for block in turn.get("content", [])]
+    return {
+        "messages": len(request.get("messages", [])),
+        "reasoning": sum("reasoningContent" in block for block in blocks),
+        "results dropped": sum("toolResult" in block and RESULT_DROPPED in json.dumps(block) for block in blocks),
+        "texts cut": sum(TEXT_CUT in block.get("text", "") for block in blocks),
+        "system": json.dumps(request.get("system"), sort_keys=True),
+        "tools": json.dumps(request.get("toolConfig"), sort_keys=True),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     """Amazon Bedrock: `POST /model/<model>/converse` of its runtime answers, and
     `GET /foundation-models` and `GET /inference-profiles` of its control plane list the models."""
@@ -401,7 +437,16 @@ class Handler(BaseHTTPRequestHandler):
         if all(turn in ("user: text", "assistant: text") for turn in described):
             described = None
         credential = self.credential(body)
-        requests.append({"method": "POST", "path": path, "credential": credential, "tls": self.over_tls(), "messages": described})
+        requests.append(
+            {
+                "method": "POST",
+                "path": path,
+                "credential": credential,
+                "tls": self.over_tls(),
+                "messages": described,
+                "carried": what_is_carried(request),
+            }
+        )
         if self.refuse_wrong_signature(credential):
             return
 
@@ -428,11 +473,29 @@ class Handler(BaseHTTPRequestHandler):
 
         # The question is the last turn until the result of the call follows it.
         last = messages[-1] if messages else {}
-        call_tool = last.get("role") == "user" and describe_messages([last]) == ["user: text"] and TOOL_QUESTION in json.dumps(last)
+        call_tool = is_question(last) and TOOL_QUESTION in json.dumps(last)
 
-        if call_tool:
-            content = [{"text": PREAMBLE}, {"toolUse": {"toolUseId": "tooluse_mock_1", "name": "list_databases", "input": {}}}]
-            if REASONING_MARK in json.dumps(last):
+        # The question that the model works on, and how many results of tool calls it has got
+        # for it so far.
+        question = ""
+        results = 0
+        for turn in messages:
+            if is_question(turn):
+                question = json.dumps(turn)
+                results = 0
+            else:
+                results += sum("toolResult" in block for block in turn.get("content", []))
+
+        if LONG_TURN_MARK in question and results < LONG_TURN_CALLS_OF_A_STEP * LONG_TURN_STEPS:
+            call_tool = True
+            content = [REASONING_BLOCK, {"text": PREAMBLE}]
+            for number in range(results + 1, results + 1 + LONG_TURN_CALLS_OF_A_STEP):
+                call = {"toolUseId": f"tooluse_mock_{number}", "name": "run_readonly_query", "input": {"query": LONG_TURN_QUERY}}
+                content.append({"toolUse": call})
+        elif call_tool:
+            text = PREAMBLE + (LONG_TEXT if LONG_TEXT_MARK in question else "")
+            content = [{"text": text}, {"toolUse": {"toolUseId": "tooluse_mock_1", "name": "list_databases", "input": {}}}]
+            if REASONING_MARK in question:
                 content.insert(0, REASONING_BLOCK)
         else:
             content = [{"text": ANSWER + model}]
@@ -609,6 +672,17 @@ class Session:
         self.send("? " + question)
         return self.expect(ANSWER_LINE, MENU_HINT)
 
+    def run(self, query):
+        """Run a query after a question. The client is in the AI chat mode then, where a line is
+        a question: Backspace on the empty line leaves the mode (see `leave` about the prompt)."""
+        self.expect(AI_PROMPT, since=self.output.rfind(ANSWER))
+        self.press(BACKSPACE)
+        self.expect(":)")
+        self.send(query)
+        self.expect("Ok.")
+        # What is typed before the line editor has the terminal again is lost.
+        self.expect(":)", since=self.output.rfind("Ok."))
+
     def saved(self):
         """What the file of the saved provider holds, or how it is absent."""
         if not os.path.exists(self.saved_path):
@@ -626,6 +700,22 @@ class Session:
             show(f"  request: {request['method']} {request['path']}, {request['credential']}{', over TLS' if request['tls'] else ''}")
             for turn in request.get("messages") or []:
                 show(f"    {turn}")
+        requests.clear()
+
+    def show_what_requests_carry(self):
+        """One line for every request of the model: what it carries of the conversation, and
+        whether it is made with the system prompt and the tools of the request before it."""
+        previous = None
+        for request in requests:
+            if request["method"] != "POST":
+                continue
+            carried = request["carried"]
+            line = ", ".join(f"{carried[name]} {name}" for name in ("messages", "reasoning", "results dropped", "texts cut"))
+            if previous is not None:
+                line += ", the same system prompt" if carried["system"] == previous["system"] else ", another system prompt"
+                line += ", the same tools" if carried["tools"] == previous["tools"] else ", other tools"
+            show(f"  request: {line}")
+            previous = carried
         requests.clear()
 
     def leave(self):
@@ -997,6 +1087,55 @@ def reasoning_goes_back_with_the_tool_result(base, url):
         session.close()
 
 
+def reasoning_session(name, base, url):
+    return Session(
+        name,
+        base,
+        environment={**CREDENTIALS, "AWS_ENDPOINT_URL": url},
+        configuration={"provider": "bedrock", "aws_region": REGION, "model": "us.mock.text-profiled-v1:0"},
+    )
+
+
+def reasoning_does_not_outlive_a_change_of_the_session(base, url):
+    """A block of reasoning is valid in the conversation that it was made in: its signature is
+    made of the system prompt, of the tools and of the messages before the block, and a request
+    that sends it back with another one of these is refused. The session becomes read-only here,
+    which the system prompt says and which takes a tool away, so the reasoning that the
+    conversation has is not sent any more. What the model reasons from then on is."""
+    session = reasoning_session("reasoning_does_not_outlive_a_change_of_the_session", base, url)
+    try:
+        show_answer(session.ask(REASONED_TOOL_QUESTION))
+        session.run("SET readonly = 1")
+        show_answer(session.ask())
+        show_answer(session.ask(REASONED_TOOL_QUESTION))
+        session.show_what_requests_carry()
+    finally:
+        session.close()
+
+
+def reasoning_does_not_outlive_a_cut_of_the_history(base, url):
+    """One question takes many tool calls with large results, and the conversation outgrows what
+    the client keeps of it: the oldest results are dropped. A message before every block of
+    reasoning has changed then, so the reasoning is not sent any more."""
+    session = reasoning_session("reasoning_does_not_outlive_a_cut_of_the_history", base, url)
+    try:
+        show_answer(session.ask(LONG_TURN_MARK + "how long is the payload"))
+        session.show_what_requests_carry()
+    finally:
+        session.close()
+
+
+def reasoning_of_a_turn_that_is_kept_cut_is_not_sent_back(base, url):
+    """The model writes more before a call than the client keeps of one turn. The turn that goes
+    back is not the one that the reasoning was made with, so it goes back without it."""
+    session = reasoning_session("reasoning_of_a_turn_that_is_kept_cut_is_not_sent_back", base, url)
+    try:
+        show_answer(session.ask(LONG_TEXT_MARK + REASONED_TOOL_QUESTION))
+        session.show_what_requests_carry()
+    finally:
+        session.close()
+
+
 def login(base, url):
     """The Region of the environment is offered, and the menu of the models opens at the default
     model of the client, which the mock has this time."""
@@ -1150,6 +1289,9 @@ def main():
         model_by_its_arn(base, url)
         tool_call(base, url)
         reasoning_goes_back_with_the_tool_result(base, url)
+        reasoning_does_not_outlive_a_change_of_the_session(base, url)
+        reasoning_does_not_outlive_a_cut_of_the_history(base, url)
+        reasoning_of_a_turn_that_is_kept_cut_is_not_sent_back(base, url)
         login(base, url)
         login_without_the_list_of_models(base, url)
         saved_provider(base, url)

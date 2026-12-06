@@ -89,6 +89,16 @@ public:
     /// does not know.
     static bool asksNotToStore(const std::string & provider, const std::string & base_url);
 
+    /// Whether the models of `provider` (the name the SDK gives its client) tie the reasoning of
+    /// a turn to the conversation that it was made in. The current Claude models do: the signature
+    /// of a block of reasoning records the system prompt, the tools and every message before the
+    /// block, and a request that sends the block back after any of them has changed can be
+    /// refused: it is, by default, for the newest models and for the accounts that are new.
+    /// Amazon Bedrock serves these models, and says the same of its own API: the signature is "a
+    /// hash of all the messages in the conversation". The API of Anthropic is named here as well,
+    /// though the SDK does not return the reasoning of its turns yet: it is the same models.
+    static bool bindsReasoningToConversation(const std::string & provider);
+
     struct CommandResult
     {
         int exit_code = 0;

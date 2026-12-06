@@ -234,6 +234,11 @@ AIAgentStep AIClientTransport::generate(const String & system_prompt, const ai::
     return step;
 }
 
+bool AIClientTransport::bindsReasoningToConversation() const
+{
+    return AIClientFactory::bindsReasoningToConversation(client.provider_name());
+}
+
 String AIClientTransport::description() const
 {
     /// With a custom endpoint the name of the provider says only which API is spoken, so the

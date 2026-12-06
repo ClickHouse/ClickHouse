@@ -98,6 +98,32 @@ reasoning_goes_back_with_the_tool_result:
     user: toolResult(id=tooluse_mock_1, status=success)
     assistant: text
     user: text
+reasoning_does_not_outlive_a_change_of_the_session:
+  answered by: us.mock.text-profiled-v1:0
+  answered by: us.mock.text-profiled-v1:0
+  answered by: us.mock.text-profiled-v1:0
+  request: 1 messages, 0 reasoning, 0 results dropped, 0 texts cut
+  request: 3 messages, 1 reasoning, 0 results dropped, 0 texts cut, the same system prompt, the same tools
+  request: 5 messages, 0 reasoning, 0 results dropped, 0 texts cut, another system prompt, other tools
+  request: 7 messages, 0 reasoning, 0 results dropped, 0 texts cut, the same system prompt, the same tools
+  request: 9 messages, 1 reasoning, 0 results dropped, 0 texts cut, the same system prompt, the same tools
+reasoning_does_not_outlive_a_cut_of_the_history:
+  answered by: us.mock.text-profiled-v1:0
+  request: 1 messages, 0 reasoning, 0 results dropped, 0 texts cut
+  request: 3 messages, 1 reasoning, 0 results dropped, 0 texts cut, the same system prompt, the same tools
+  request: 5 messages, 2 reasoning, 0 results dropped, 0 texts cut, the same system prompt, the same tools
+  request: 7 messages, 3 reasoning, 0 results dropped, 0 texts cut, the same system prompt, the same tools
+  request: 9 messages, 4 reasoning, 0 results dropped, 0 texts cut, the same system prompt, the same tools
+  request: 11 messages, 5 reasoning, 0 results dropped, 0 texts cut, the same system prompt, the same tools
+  request: 13 messages, 6 reasoning, 0 results dropped, 0 texts cut, the same system prompt, the same tools
+  request: 15 messages, 7 reasoning, 0 results dropped, 0 texts cut, the same system prompt, the same tools
+  request: 17 messages, 8 reasoning, 0 results dropped, 0 texts cut, the same system prompt, the same tools
+  request: 19 messages, 0 reasoning, 3 results dropped, 0 texts cut, the same system prompt, the same tools
+  request: 21 messages, 0 reasoning, 6 results dropped, 0 texts cut, the same system prompt, the same tools
+reasoning_of_a_turn_that_is_kept_cut_is_not_sent_back:
+  answered by: us.mock.text-profiled-v1:0
+  request: 1 messages, 0 reasoning, 0 results dropped, 0 texts cut
+  request: 3 messages, 0 reasoning, 0 results dropped, 1 texts cut, the same system prompt, the same tools
 login:
   offered: Anthropic: an API key  <- selected
   offered: OpenAI: an API key

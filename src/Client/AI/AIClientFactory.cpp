@@ -375,6 +375,11 @@ bool AIClientFactory::asksNotToStore(const std::string & provider, const std::st
     return provider == "openai" && isOpenAIItself(base_url);
 }
 
+bool AIClientFactory::bindsReasoningToConversation(const std::string & provider)
+{
+    return provider == "bedrock" || provider == "anthropic";
+}
+
 bool AIClientFactory::hasBedrock()
 {
 #if defined(AI_SDK_HAS_BEDROCK)

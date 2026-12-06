@@ -69,6 +69,12 @@ public:
     /// The models that can be chosen, in the order the backend lists them. Throws if the backend
     /// cannot list them.
     [[nodiscard]] virtual AIModelList listModels() = 0;
+
+    /// Whether what only the provider understands of a turn (`AIAgentStep::provider_turn`) is
+    /// valid only while everything that the turn was made from is sent back as it was: the system
+    /// prompt, the tools, and the messages before the turn. The agent then gives these parts up
+    /// before it changes any of that (see `AIAgent::forgetProviderParts`).
+    [[nodiscard]] virtual bool bindsReasoningToConversation() const { return false; }
 };
 
 /// Talks to an AI provider directly through the ai-sdk-cpp client, using native tool calling.
@@ -89,6 +95,7 @@ public:
     void setModel(const String & model_) override { model = model_; }
     /// Asks the provider (`GET /v1/models`) which models it serves to the credential.
     [[nodiscard]] AIModelList listModels() override;
+    [[nodiscard]] bool bindsReasoningToConversation() const override;
 
     /// Whether the error of a model call says that the provider did not accept the credential.
     /// The SDK reports a failed request as a text, with the body of the response in it and
