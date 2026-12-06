@@ -42,7 +42,7 @@ Int32 OpMessageSection::size() const
     Int32 result = sizeof(UInt8);
     for (const auto & doc : documents)
     {
-        result += static_cast<Int32>(doc.size());
+        result += doc.size();
     }
     return result;
 }
