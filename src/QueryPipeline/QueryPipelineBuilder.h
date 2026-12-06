@@ -262,12 +262,12 @@ public:
     /// dependency of the stream, such as the build side of a hash join or a set for `IN`, do not count.
     /// Streams read from other servers do not count either: whether they end is known only at run time, from
     /// the reports of `getRemoteStreams`.
-    bool isUnbounded() const { return unbounded; }
+    bool isUnbounded() const { return boundedness.unbounded; }
 
     /// The run-time reports of the streams on the data path that other servers send, one per stream, which
     /// tell whether each stream ends (see `RemoteStreamBoundedness`). Dependencies do not count, as in
     /// `isUnbounded`.
-    const RemoteStreamsBoundedness & getRemoteStreams() const { return remote_streams; }
+    const RemoteStreamsBoundedness & getRemoteStreams() const { return boundedness.remote_streams; }
 
     void setProcessListElement(QueryStatusPtr elem);
     void setProgressCallback(ProgressCallback callback);
@@ -334,10 +334,24 @@ private:
 
     bool concurrency_control = false;
     bool read_stream_count_was_reduced = false;
-    /// See `isUnbounded`.
-    bool unbounded = false;
-    /// See `getRemoteStreams`.
-    RemoteStreamsBoundedness remote_streams;
+
+    /// Whether the stream of the pipeline ends. The two parts form one value, so that every function that
+    /// unites pipelines combines both by the same rule.
+    struct StreamBoundedness
+    {
+        /// See `isUnbounded`.
+        bool unbounded = false;
+        /// See `getRemoteStreams`.
+        RemoteStreamsBoundedness remote_streams;
+
+        /// The stream of `other` also feeds the output, so the output ends only when both streams end.
+        void add(const StreamBoundedness & other)
+        {
+            unbounded = unbounded || other.unbounded;
+            remote_streams.insert(remote_streams.end(), other.remote_streams.begin(), other.remote_streams.end());
+        }
+    };
+    StreamBoundedness boundedness;
 
     QueryStatusPtr process_list_element;
     StepProfilerPtr step_profiler;
@@ -347,9 +361,6 @@ private:
     void checkInitializedAndNotCompleted();
 
     void setCollectedProcessors(Processors * processors);
-
-    /// The stream of `other` feeds the output of this pipeline.
-    void addStreamOf(const QueryPipelineBuilder & other);
 
     /// Merges the streams, sorted by the keys, into one sorted stream.
     static void mergeToSingleSortedStream(
