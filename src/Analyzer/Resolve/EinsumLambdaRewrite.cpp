@@ -660,12 +660,17 @@ String findLocalNameInCalledFunction(
 
 /** A name in the expression that is bound inside the lambda function of einsum (see `isLocalName`), or an empty string.
   * The parameters of the lambda functions inside the expression itself, in `inner_parameters`, are bound in the expression.
+  * Only the parameters in `inner_function_parameters` hide the functions with the same names: the parameters of the lambda functions
+  * in `lambdas_with_scalar_parameters` (the arguments of builtin functions) are values, and the analyzer does not look at them
+  * when it resolves the name of a called function, like `g` in `arrayMap(g -> g(0), arr)`, which calls the function `g` from outside.
   * The free names of the functions called in the expression are checked as well, see `findLocalNameInCalledFunction`.
   */
 String findLocalName(
     const IQueryTreeNode & node,
     const AliasScope & scope,
     std::unordered_set<String> & inner_parameters,
+    std::unordered_multiset<String> & inner_function_parameters,
+    const std::unordered_set<const IQueryTreeNode *> & lambdas_with_scalar_parameters,
     const ScopedFunctionLookup & is_scoped_function,
     const ScopedFunctionLookup & get_called_lambda,
     size_t max_expanded_nodes)
@@ -676,7 +681,7 @@ String findLocalName(
     if (const auto * function = node.as<FunctionNode>())
     {
         const auto & name = function->getFunctionName();
-        if (!inner_parameters.contains(name))
+        if (!inner_function_parameters.contains(name))
         {
             if (resolveFunctionName(name, scope, is_scoped_function).is_local)
                 return name;
@@ -700,11 +705,21 @@ String findLocalName(
 
     if (const auto * lambda = node.as<LambdaNode>())
     {
+        const auto & parameters = lambda->getArguments().getNames();
+        bool parameters_are_functions = !lambdas_with_scalar_parameters.contains(lambda);
         Names added;
-        for (const auto & name : lambda->getArguments().getNames())
+        for (const auto & name : parameters)
             if (inner_parameters.insert(name).second)
                 added.push_back(name);
-        String res = findLocalName(*lambda->getExpression(), scope, inner_parameters, is_scoped_function, get_called_lambda, max_expanded_nodes);
+        if (parameters_are_functions)
+            for (const auto & name : parameters)
+                inner_function_parameters.insert(name);
+        String res = findLocalName(
+            *lambda->getExpression(), scope, inner_parameters, inner_function_parameters, lambdas_with_scalar_parameters,
+            is_scoped_function, get_called_lambda, max_expanded_nodes);
+        if (parameters_are_functions)
+            for (const auto & name : parameters)
+                inner_function_parameters.erase(inner_function_parameters.find(name));
         for (const auto & name : added)
             inner_parameters.erase(name);
         return res;
@@ -714,7 +729,10 @@ String findLocalName(
     {
         if (!child)
             continue;
-        if (String res = findLocalName(*child, scope, inner_parameters, is_scoped_function, get_called_lambda, max_expanded_nodes); !res.empty())
+        if (String res = findLocalName(
+                *child, scope, inner_parameters, inner_function_parameters, lambdas_with_scalar_parameters,
+                is_scoped_function, get_called_lambda, max_expanded_nodes);
+            !res.empty())
             return res;
     }
     return {};
@@ -1012,11 +1030,18 @@ private:
                 /// of the nested lambda functions, like `a` in `arrayMap(a -> a[i], arrays)`, and on the aliases inside
                 /// the lambda function: in the arguments of einsum, these names would refer to something else.
                 std::unordered_set<String> inner_parameters;
-                if (String name = findLocalName(*array, scope, inner_parameters, is_scoped_function, get_called_lambda, max_expanded_nodes); !name.empty())
+                std::unordered_multiset<String> inner_function_parameters;
+                auto find_local_name = [&](const IQueryTreeNode & expression)
+                {
+                    return findLocalName(
+                        expression, scope, inner_parameters, inner_function_parameters, lambdas_with_scalar_parameters,
+                        is_scoped_function, get_called_lambda, max_expanded_nodes);
+                };
+                if (String name = find_local_name(*array); !name.empty())
                     throwLocalNameInsideTensorElement(name, *node);
                 for (const auto & subscript : subscripts)
                     if (!getIndex(*subscript))
-                        if (String name = findLocalName(*subscript, scope, inner_parameters, is_scoped_function, get_called_lambda, max_expanded_nodes); !name.empty())
+                        if (String name = find_local_name(*subscript); !name.empty())
                             throwLocalNameInsideTensorElement(name, *node);
 
                 /// The alias of the element, like in `(a[i] AS v) + v`, is the alias of its value now.
