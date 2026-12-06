@@ -11,6 +11,7 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/TableFunctionPrometheusQuery.h>
 #include <TableFunctions/TableFunctionTimeSeriesSelector.h>
+#include <TableFunctions/TableFunctionTimeSeriesWriteTargets.h>
 
 
 namespace DB
@@ -290,6 +291,43 @@ The float samples and the native histogram samples of each time series of a tabl
 SELECT id, timeSeriesGroupArray(samples) AS samples, timeSeriesGroupArray(histograms) AS histograms
 FROM timeSeriesSelector(mytable, 'http_request_duration_seconds{job="prometheus"}', now() - INTERVAL 10 MINUTES, now(), 'samples_and_histograms')
 GROUP BY id
+```
+)DOCS_MD", .category = FunctionDocumentation::Category::Internal}, SecretArgumentsSpec{}, {.allow_readonly = true});
+
+    /// Readonly: it reads table metadata and the caller's own grants only, so the write probe over a
+    /// Distributed table does not make CREATE TEMPORARY TABLE a hidden requirement of the cluster's user.
+    factory.registerFunction<TableFunctionTimeSeriesWriteTargets>(
+        {.description = R"DOCS_MD(
+This function is used internally by ClickHouse to check the target tables of a remote write over a Distributed table and is not part of the public interface.
+It should not be used directly and may change or be removed at any time.
+
+Returns the target tables that an INSERT into a TimeSeries table writes to in-process, with the columns the INSERT names in each of them and whether the current user may INSERT those columns there.
+
+## Syntax {#syntax}
+
+```sql
+timeSeriesWriteTargets('db_name', 'time_series_table')
+timeSeriesWriteTargets('db_name', 'time_series_table', column, ...)
+```
+
+## Arguments {#arguments}
+
+- `db_name` - The name of the database where a TimeSeries table is located.
+- `time_series_table` - The name of a TimeSeries table.
+- `column` - The names of the columns the INSERT sends. When no column is given, every column of the table is assumed.
+
+## Returned value {#returned-value}
+
+The function returns the columns `target_database`, `target_table`, `target_columns` and `granted`: one row per target table that the INSERT writes to, with the columns its INSERT names there and whether the current user may INSERT those columns into it. There is no row for a target table that the table does not have.
+
+The rows follow the order the INSERT writes the targets in, so the first row whose `granted` is 0 is the first target the INSERT would be denied on.
+
+The function asks for INSERT on the TimeSeries table itself, with the columns the argument names, so it reveals nothing that a write of those columns would not.
+
+## Examples {#examples}
+
+```sql
+SELECT * FROM timeSeriesWriteTargets('db_name', 'time_series_table', 'metric_name', 'tags', 'samples')
 ```
 )DOCS_MD", .category = FunctionDocumentation::Category::Internal}, SecretArgumentsSpec{}, {.allow_readonly = true});
 

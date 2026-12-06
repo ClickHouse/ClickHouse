@@ -222,6 +222,20 @@ def grant_half_granted(statement, shard_db):
         )
 
 
+def grant_inner_denied(statement, shard_db):
+    """GRANT or REVOKE the cluster user's INSERT on one shard's `ts_inner_denied` inner tables."""
+    preposition = "TO" if statement == "GRANT" else "FROM"
+    ts_uuid = node.query(
+        f"SELECT uuid FROM system.tables WHERE database = '{shard_db}' AND name = 'ts_inner_denied'"
+    ).strip()
+    for table in node.query(
+        f"SELECT name FROM system.tables WHERE database = '{shard_db}' AND endsWith(name, '{ts_uuid}')"
+    ).split():
+        node.query(
+            f"{statement} INSERT ON {shard_db}.`{table}` {preposition} {CLUSTER_COLUMN_USER}"
+        )
+
+
 def write(path, metric_name, hosts=("h0",)):
     """One sample per host, staggered so the samples of a batch stay distinct."""
     time_series = [
@@ -809,6 +823,49 @@ def test_a_shard_the_cluster_user_may_not_write_is_refused_before_any_shard_is()
         )
         == 0
     )
+
+
+def test_a_shard_denying_an_inner_target_write_is_refused_before_any_shard_is():
+    """The cluster user may write the shard tables' written columns but not their inner tables: the batch is
+    refused with a retryable status before either shard takes its rows, not by an insert that has already
+    committed its part."""
+    for shard_db in ("shard_0", "shard_1"):
+        node.query(f"CREATE TABLE {shard_db}.ts_inner_denied ENGINE=TimeSeries")
+        node.query(
+            f"GRANT INSERT({WRITTEN_COLUMNS}) ON {shard_db}.ts_inner_denied TO {CLUSTER_COLUMN_USER}"
+        )
+    node.query(
+        "CREATE TABLE prom_inner_denied AS prom_column_granted "
+        "ENGINE = Distributed(two_shards_column_granted, '', ts_inner_denied, cityHash64(tags['host']))"
+    )
+    try:
+        response = write("/inner_denied/write", "inner_denied_metric", HOSTS)
+        assert response.status_code == 500, response.text
+        assert "ALL_CONNECTION_TRIES_FAILED" in response.text
+        assert "no INSERT grant on shard_0." in response.text
+        assert "no INSERT grant on shard_1." in response.text
+        assert (
+            count_on_the_shards(
+                "prom_inner_denied", "inner_denied_metric", table="ts_inner_denied"
+            )
+            == 0
+        )
+
+        # Not vacuous: granting the inner tables the write needs is all it takes.
+        for shard_db in ("shard_0", "shard_1"):
+            grant_inner_denied("GRANT", shard_db)
+        response = write("/inner_denied/write", "inner_denied_metric", HOSTS)
+        assert response.status_code == 204, response.text
+        assert (
+            count_on_the_shards(
+                "prom_inner_denied", "inner_denied_metric", table="ts_inner_denied"
+            )
+            == len(HOSTS)
+        )
+    finally:
+        node.query("DROP TABLE IF EXISTS prom_inner_denied")
+        for shard_db in ("shard_0", "shard_1"):
+            node.query(f"DROP TABLE IF EXISTS {shard_db}.ts_inner_denied")
 
 
 def test_a_shard_denying_the_insert_after_the_check_is_a_retryable_refusal():

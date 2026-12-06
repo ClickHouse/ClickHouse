@@ -199,6 +199,8 @@ namespace
         const auto create_header = std::make_shared<const Block>(Block{{string_type, "statement"}});
         const auto describe_header = std::make_shared<const Block>(Block{{string_type, "name"}, {string_type, "type"}});
         const auto setting_header = std::make_shared<const Block>(Block{{string_type, "s"}});
+        const auto targets_header = std::make_shared<const Block>(
+            Block{{string_type, "target_database"}, {string_type, "target_table"}, {std::make_shared<DataTypeUInt8>(), "granted"}});
 
         /// On the server's own context, and only ever after the caller's own grants are checked: a read
         /// requires READ ON REMOTE above, so the probe reports nothing the caller's own cluster() could not.
@@ -326,6 +328,56 @@ namespace
             return granted ? "" : fmt::format("no INSERT grant on {}", replica_table);
         };
 
+        /// A string literal for the function's arguments, escaped as the parser reads it back.
+        auto sql_string = [](const String & value)
+        {
+            String literal;
+            literal.reserve(value.size() + 2);
+            literal += '\'';
+            for (const char c : value)
+            {
+                if (c == '\'' || c == '\\')
+                    literal += '\\';
+                literal += c;
+            }
+            literal += '\'';
+            return literal;
+        };
+        /// Why the sink's own insert into the target tables of the replica's table would be refused there, empty when it
+        /// would not: the function enumerates them on the replica, in the order the insert writes them.
+        auto inner_target_refusal = [&](const auto & pool) -> String
+        {
+            String query = "SELECT target_database, target_table, granted FROM timeSeriesWriteTargets(";
+            query += sql_string(remote_id.database_name) + ", " + sql_string(remote_id.table_name);
+            for (const auto & column : columns_to_send)
+                query += ", " + sql_string(column);
+            query += ")";
+            String refusal;
+            try
+            {
+                ask(pool, query, targets_header, [&](const Block & block)
+                {
+                    const auto & databases = block.getByPosition(0).column;
+                    const auto & tables = block.getByPosition(1).column;
+                    const auto & granted_flags = block.getByPosition(2).column;
+                    for (size_t row = 0; row != block.rows() && refusal.empty(); ++row)
+                        if (!(*granted_flags)[row].safeGet<UInt64>())
+                            refusal = fmt::format("no INSERT grant on {}.{}",
+                                backQuoteIfNeed((*databases)[row].safeGet<String>()),
+                                backQuoteIfNeed((*tables)[row].safeGet<String>()));
+                });
+            }
+            catch (const Exception & e)
+            {
+                /// A replica that does not know the function yet, or finds no TimeSeries table there, is left to the
+                /// checks of its own insert, as an older one is; anything else leaves the target unverified.
+                if (e.code() == ErrorCodes::UNKNOWN_FUNCTION || e.code() == ErrorCodes::UNEXPECTED_TABLE_ENGINE)
+                    return "";
+                return "unreachable";
+            }
+            return refusal;
+        };
+
         for (const auto [shard_info, shard_addresses] : std::views::zip(cluster->getShardsInfo(), cluster->getShardsAddresses()))
         {
             unavailable_on_shard.clear();
@@ -422,6 +474,8 @@ namespace
                         /// Refused before any shard is written, rather than by that insert once another shard took its rows.
                         unavailable = insert_refusal(pool, replica_table);
                         if (unavailable.empty())
+                            unavailable = inner_target_refusal(pool);
+                        if (unavailable.empty())
                         {
                             ++verified_on_shard;
                             continue;
@@ -454,7 +508,12 @@ namespace
                 /// connection that the write subject may also INSERT the outer table before it counts.
                 if (for_write && unavailable.empty() && engine == "TimeSeries" && !ts_type.empty()
                     && ts_type == time_series_type)
+                {
                     unavailable = insert_refusal(pool, replica_table);
+                    /// And the target tables that insert writes in-process, as a local shard's checks name them.
+                    if (unavailable.empty())
+                        unavailable = inner_target_refusal(pool);
+                }
                 judge(pool->getAddress(), replica_table, engine, ts_type, unavailable);
             }
 

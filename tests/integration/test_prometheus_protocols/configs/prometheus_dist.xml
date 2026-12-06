@@ -104,6 +104,14 @@
                     <table>default.prom_half_granted</table>
                 </handler>
             </half_granted_write>
+            <!-- Over the same credentials, a shard target whose inner tables the cluster user may not write. -->
+            <inner_denied_write>
+                <url>/inner_denied/write</url>
+                <handler>
+                    <type>write</type>
+                    <table>default.prom_inner_denied</table>
+                </handler>
+            </inner_denied_write>
             <!-- Wrappers retyped away from the outer schema of a TimeSeries table, and one declaring it. -->
             <retyped_name_write>
                 <url>/retyped_name/write</url>
