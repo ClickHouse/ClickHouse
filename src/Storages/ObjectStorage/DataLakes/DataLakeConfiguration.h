@@ -179,18 +179,23 @@ public:
     {
         BaseStorageConfiguration::update(object_storage, local_context);
         assertLocalPathCorrect(object_storage, local_context);
-        if (auto metadata = tryGetMetadata(); metadata && metadata->supportsUpdate())
-        {
-            if (metadata->update(local_context))
-                return;
-        }
+        const auto previous = tryGetMetadata();
+        if (previous && previous->supportsUpdate() && previous->update(local_context))
+            return;
         auto fresh = DataLakeMetadata::create(object_storage, weak_from_this(), local_context);
         /// Destroyed after the lock is released: ~IcebergMetadata waits for its background
         /// prefetch task, so it must never run while metadata_mutex is held.
         std::shared_ptr<IDataLakeMetadata> displaced;
         {
             std::lock_guard lock(metadata_mutex);
-            displaced = std::exchange(current_metadata, std::move(fresh));
+            /// Compare-and-set: publish only over the object this update started from. If a concurrent update has already
+            /// replaced it, that object is newer than the one this update found stale, and queries may already have
+            /// registered their schemas in it, so it stays and the fresh one is dropped. Replacing it would make a query
+            /// that took its state from one object read the schema from another, which has not registered it.
+            if (current_metadata == previous)
+                displaced = std::exchange(current_metadata, std::move(fresh));
+            else
+                displaced = std::move(fresh);
         }
     }
 
