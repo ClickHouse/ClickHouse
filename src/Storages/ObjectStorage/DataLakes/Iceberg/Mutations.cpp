@@ -47,7 +47,6 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <base/scope_guard.h>
@@ -124,8 +123,32 @@ struct DataFileWriteResultWithStats
 
 using DeletedPositionsByDataFile = std::map<String, roaring::Roaring64Map>;
 
-/// By data file path: the partition tuple index and the recorded value of each `truncate` field of a `long` column.
-using RecordedTruncateValues = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::pair<size_t, Field>>>;
+/// The partition a live data file of the mutated snapshot was written under, as recorded in its manifest entry.
+struct DataFilePartition
+{
+    Int32 partition_spec_id = 0;
+    Int32 schema_id = 0;
+    Row partition_value;
+
+    bool operator==(const DataFilePartition & other) const = default;
+};
+
+struct DataFilePartitionHasher
+{
+    size_t operator()(const DataFilePartition & key) const
+    {
+        UInt64 ids = (static_cast<UInt64>(static_cast<UInt32>(key.partition_spec_id)) << 32) | static_cast<UInt32>(key.schema_id);
+        return ChunkPartitioner::PartitionKeyHasher{}(key.partition_value) ^ std::hash<UInt64>{}(ids);
+    }
+};
+
+/// Keyed by the `_iceberg_metadata_file_path` value of each live data file of the mutated snapshot.
+using DataFilePartitions = UnorderedMapWithMemoryTracking<String, DataFilePartition>;
+
+struct DeleteFileWriteResultWithStats
+{
+    std::unordered_map<DataFilePartition, PartitionFiles, DataFilePartitionHasher> files_by_partition;
+};
 
 static Block getPositionDeleteFileSampleBlock()
 {
@@ -519,8 +542,9 @@ static UpdatedDataFiles writeUpdatedDataFiles(
     return result;
 }
 
+template <typename WrittenFiles>
 static void removeWrittenFiles(
-    const DataFileWriteResultWithStats & files, const ObjectStoragePtr & object_storage, const Iceberg::IcebergPathResolver & path_resolver)
+    const WrittenFiles & files, const ObjectStoragePtr & object_storage, const Iceberg::IcebergPathResolver & path_resolver)
 {
     for (const auto & [_, partition_files] : files.files_by_partition)
         for (const auto & file : partition_files.files)
@@ -536,7 +560,7 @@ static void removeWrittenFiles(
         }
 }
 
-static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
+static std::optional<DeleteFileWriteResultWithStats> writePositionDeleteFiles(
     const MutationCommands & commands,
     ContextPtr context,
     StorageMetadataPtr metadata,
@@ -546,11 +570,10 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
     FileNamesGenerator & generator,
     const Iceberg::IcebergPathResolver & path_resolver,
     const std::optional<FormatSettings> & format_settings,
-    std::optional<ChunkPartitioner> & chunk_partitioner,
-    const RecordedTruncateValues & recorded_truncate_values)
+    const DataFilePartitions & data_file_partitions)
 {
     chassert(commands.size() == 1);
-    DataFileWriteResultWithStats delete_files;
+    DeleteFileWriteResultWithStats delete_files;
 
     /// No snapshot references these files until the caller commits them, so remove them if writing fails.
     bool written = false;
@@ -574,7 +597,7 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
     auto header = interpreter->getUpdatedHeader();
 
     /// The deleted rows arrive in any order of data files and positions.
-    std::unordered_map<ChunkPartitioner::PartitionKey, DeletedPositionsByDataFile, ChunkPartitioner::PartitionKeyHasher> deleted_positions;
+    DeletedPositionsByDataFile deleted_positions;
     PaddedPODArray<UInt64> positions_buffer;
 
     Block block;
@@ -585,75 +608,59 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
             continue;
 
         has_any_rows = true;
-        Chunk chunk(block.getColumns(), block.rows());
-        auto partition_result = getPartitionedChunks(chunk, chunk_partitioner);
 
-        size_t col_data_filename_index = block.getPositionByName(block_datafile_path);
-        size_t col_position_index = block.getPositionByName(block_row_number);
-
-        for (const auto & [partition_key, partition_chunk] : partition_result)
+        /// The virtual column `_iceberg_metadata_file_path` may arrive as LowCardinality(String).
+        const IColumn & file_paths = *block.getByName(block_datafile_path).column;
+        ColumnPtr row_numbers = block.getByName(block_row_number).column;
+        if (const ColumnNullable * nullable = typeid_cast<const ColumnNullable *>(row_numbers.get()))
         {
-            /// The virtual column `_iceberg_metadata_file_path` may arrive as LowCardinality(String).
-            const IColumn & file_paths = *partition_chunk.getColumns()[col_data_filename_index];
-            ColumnPtr row_numbers = partition_chunk.getColumns()[col_position_index];
-            if (const ColumnNullable * nullable = typeid_cast<const ColumnNullable *>(row_numbers.get()))
-            {
-                const auto & null_map = nullable->getNullMapData();
-                if (std::any_of(null_map.begin(), null_map.end(), [](UInt8 x) { return x != 0; }))
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected null _row_number");
-                row_numbers = nullable->getNestedColumnPtr();
-            }
+            const auto & null_map = nullable->getNullMapData();
+            if (std::any_of(null_map.begin(), null_map.end(), [](UInt8 x) { return x != 0; }))
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected null _row_number");
+            row_numbers = nullable->getNestedColumnPtr();
+        }
 
-            /// Row numbers are non-negative.
-            const size_t num_rows = partition_chunk.getNumRows();
-            const UInt64 * positions = nullptr;
-            if (const auto * row_numbers_int64 = typeid_cast<const ColumnInt64 *>(row_numbers.get()))
+        /// Row numbers are non-negative.
+        const size_t num_rows = block.rows();
+        const UInt64 * positions = nullptr;
+        if (const auto * row_numbers_int64 = typeid_cast<const ColumnInt64 *>(row_numbers.get()))
+        {
+            positions = reinterpret_cast<const UInt64 *>(row_numbers_int64->getData().data());
+        }
+        else
+        {
+            positions_buffer.resize(num_rows);
+            for (size_t row = 0; row < num_rows; ++row)
+                positions_buffer[row] = row_numbers->get64(row);
+            positions = positions_buffer.data();
+        }
+
+        /// The rows of one data file come in runs.
+        const auto * low_cardinality_file_paths = typeid_cast<const ColumnLowCardinality *>(&file_paths);
+        size_t run_begin = 0;
+        while (run_begin < num_rows)
+        {
+            size_t run_end = run_begin + 1;
+            if (isColumnConst(file_paths))
             {
-                positions = reinterpret_cast<const UInt64 *>(row_numbers_int64->getData().data());
+                run_end = num_rows;
+            }
+            else if (low_cardinality_file_paths)
+            {
+                const IColumn & indexes = low_cardinality_file_paths->getIndexes();
+                const UInt64 index = indexes.getUInt(run_begin);
+                while (run_end < num_rows && indexes.getUInt(run_end) == index)
+                    ++run_end;
             }
             else
             {
-                positions_buffer.resize(num_rows);
-                for (size_t row = 0; row < num_rows; ++row)
-                    positions_buffer[row] = row_numbers->get64(row);
-                positions = positions_buffer.data();
+                const std::string_view path = file_paths.getDataAt(run_begin);
+                while (run_end < num_rows && file_paths.getDataAt(run_end) == path)
+                    ++run_end;
             }
 
-            /// The rows of one data file come in runs.
-            const auto * low_cardinality_file_paths = typeid_cast<const ColumnLowCardinality *>(&file_paths);
-            size_t run_begin = 0;
-            while (run_begin < num_rows)
-            {
-                size_t run_end = run_begin + 1;
-                if (isColumnConst(file_paths))
-                {
-                    run_end = num_rows;
-                }
-                else if (low_cardinality_file_paths)
-                {
-                    const IColumn & indexes = low_cardinality_file_paths->getIndexes();
-                    const UInt64 index = indexes.getUInt(run_begin);
-                    while (run_end < num_rows && indexes.getUInt(run_end) == index)
-                        ++run_end;
-                }
-                else
-                {
-                    const std::string_view path = file_paths.getDataAt(run_begin);
-                    while (run_end < num_rows && file_paths.getDataAt(run_end) == path)
-                        ++run_end;
-                }
-
-                String data_file_path(file_paths.getDataAt(run_begin));
-                auto delete_partition_key = partition_key;
-                if (auto it = recorded_truncate_values.find(data_file_path); it != recorded_truncate_values.end())
-                    for (const auto & [index, value] : it->second)
-                    {
-                        chassert(index < delete_partition_key.size());
-                        delete_partition_key[index] = value;
-                    }
-                deleted_positions[delete_partition_key][data_file_path].addMany(run_end - run_begin, positions + run_begin);
-                run_begin = run_end;
-            }
+            deleted_positions[String(file_paths.getDataAt(run_begin))].addMany(run_end - run_begin, positions + run_begin);
+            run_begin = run_end;
         }
     }
 
@@ -664,20 +671,24 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
     std::deque<PendingDeleteFileUpload> pending_uploads;
     try
     {
-        for (const auto & [partition_key, positions_by_data_file] : deleted_positions)
+        for (const auto & [data_file_path, positions] : deleted_positions)
         {
-            auto & partition_files = delete_files.files_by_partition[partition_key];
-            for (const auto & [data_file_path, positions] : positions_by_data_file)
+            auto partition_it = data_file_partitions.find(data_file_path);
+            if (partition_it == data_file_partitions.end())
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR,
+                    "Iceberg data file `{}` of a mutated row is not a live data file of the mutated snapshot",
+                    data_file_path);
+            auto & partition_files = delete_files.files_by_partition[partition_it->second];
+
+            if (pending_uploads.size() == max_pending_uploads)
             {
-                if (pending_uploads.size() == max_pending_uploads)
-                {
-                    finishDeleteFileUpload(pending_uploads.front(), object_storage, path_resolver);
-                    pending_uploads.pop_front();
-                }
-                auto write_buffer = writePositionDeleteFile(
-                    data_file_path, positions, context, object_storage, write_format, generator, path_resolver, format_settings, partition_files);
-                pending_uploads.push_back({&partition_files, partition_files.files.size() - 1, std::move(write_buffer)});
+                finishDeleteFileUpload(pending_uploads.front(), object_storage, path_resolver);
+                pending_uploads.pop_front();
             }
+            auto write_buffer = writePositionDeleteFile(
+                data_file_path, positions, context, object_storage, write_format, generator, path_resolver, format_settings, partition_files);
+            pending_uploads.push_back({&partition_files, partition_files.files.size() - 1, std::move(write_buffer)});
         }
         for (auto & upload : pending_uploads)
             finishDeleteFileUpload(upload, object_storage, path_resolver);
@@ -1023,7 +1034,7 @@ static void writeDeletionVectorManifests(
 }
 
 static bool writeMetadataFiles(
-    const DataFileWriteResultWithStats & delete_files,
+    const DeleteFileWriteResultWithStats & delete_files,
     const DataFileWriteResultWithStats & data_files,
     IcebergColumnSketches * updated_rows_sketches,
     bool write_statistics,
@@ -1051,7 +1062,7 @@ static bool writeMetadataFiles(
     if (metadata->has(Iceberg::f_current_snapshot_id))
         parent_snapshot = metadata->getValue<Int64>(Iceberg::f_current_snapshot_id);
 
-    auto sum_files = [](const DataFileWriteResultWithStats & set) -> std::tuple<Int64, Int64, Int64>
+    auto sum_files = [](const auto & set) -> std::tuple<Int64, Int64, Int64>
     {
         Int64 rows = 0;
         Int64 bytes = 0;
@@ -1071,11 +1082,11 @@ static bool writeMetadataFiles(
     auto [delete_rows, delete_bytes, delete_files_count] = sum_files(delete_files);
     auto [data_rows, data_bytes, data_files_count] = sum_files(data_files);
 
-    std::unordered_set<ChunkPartitioner::PartitionKey, ChunkPartitioner::PartitionKeyHasher> touched_partitions;
-    for (const auto & [partition_key, _] : delete_files.files_by_partition)
-        touched_partitions.insert(partition_key);
+    std::set<std::pair<Int32, Row>> touched_partitions;
+    for (const auto & [partition, _] : delete_files.files_by_partition)
+        touched_partitions.emplace(partition.partition_spec_id, partition.partition_value);
     for (const auto & [partition_key, _] : data_files.files_by_partition)
-        touched_partitions.insert(partition_key);
+        touched_partitions.emplace(partition_spec_id, partition_key);
     Int64 num_partitions = static_cast<Int64>(touched_partitions.size());
 
     SnapshotRemovals removals;
@@ -1134,10 +1145,14 @@ static bool writeMetadataFiles(
     {
         try
         {
-            for (const auto * set : {&delete_files, &data_files})
-                for (const auto & [_, partition_files] : set->files_by_partition)
+            auto remove_files = [&](const auto & set)
+            {
+                for (const auto & [_, partition_files] : set.files_by_partition)
                     for (const auto & data_file : partition_files.files)
                         object_storage->removeObjectIfExists(StoredObject(path_resolver.resolve(data_file.path)));
+            };
+            remove_files(delete_files);
+            remove_files(data_files);
             if (deletion_vectors)
                 object_storage->removeObjectIfExists(StoredObject(path_resolver.resolve(deletion_vectors->file.path)));
 
@@ -1154,51 +1169,80 @@ static bool writeMetadataFiles(
         }
     };
 
-    auto write_manifest_entries = [&](const DataFileWriteResultWithStats & set, Iceberg::FileContentType content_type, SharedHeader sample_block)
+    /// One manifest per partition, with an entry and the statistics of each of its files.
+    auto write_manifest = [&](
+        const PartitionFiles & partition_files,
+        const Row & partition_value,
+        Iceberg::FileContentType content_type,
+        SharedHeader sample_block,
+        Iceberg::ManifestPartitioning partitioning,
+        Poco::JSON::Object::Ptr schema)
     {
-        /// One manifest per partition, with an entry and the statistics of each of its files.
-        for (const auto & [partition_key, partition_files] : set.files_by_partition)
+        const bool with_partition_summary = !partitioning.types.empty();
+        Iceberg::Manifest manifest(
+            filename_generator.generateManifestEntryName(),
+            content_type,
+            std::move(partitioning),
+            write_format,
+            sample_block,
+            with_partition_summary);
+        if (schema)
+            manifest.setSchema(schema);
+        for (size_t i = 0; i < partition_files.files.size(); ++i)
         {
-            Iceberg::Manifest manifest(
-                filename_generator.generateManifestEntryName(),
-                content_type,
+            const auto & data_file = partition_files.files[i];
+            manifest.addEntry(Iceberg::ManifestEntry{
+                .path = data_file.path,
+                .record_count = static_cast<UInt64>(data_file.total_rows),
+                .file_size_in_bytes = static_cast<UInt64>(data_file.total_bytes),
+                .partition_value = partition_value,
+                .statistics = &partition_files.statistics[i]});
+        }
+
+        manifest_entries_in_storage->push_back(path_resolver.resolve(manifest.getPath()));
+        try
+        {
+            manifest.writeToObjectStorage(object_storage, path_resolver, metadata, new_snapshot, context->getWriteSettings());
+        }
+        catch (...)
+        {
+            cleanup();
+            throw;
+        }
+        snapshot.addManifest(manifest);
+    };
+
+    try
+    {
+        /// A position delete applies only to the data files of its own partition spec and partition.
+        PartitionSpecResolver partition_spec_resolver(metadata, persistent_table_components.schema_processor, context);
+        for (const auto & [partition, partition_files] : delete_files.files_by_partition)
+        {
+            const auto & resolved_spec = partition_spec_resolver.resolve(partition.partition_spec_id, partition.schema_id);
+            write_manifest(
+                partition_files,
+                partition.partition_value,
+                Iceberg::FileContentType::POSITION_DELETE,
+                delete_sample_block,
+                Iceberg::ManifestPartitioning{
+                    .spec_id = partition.partition_spec_id,
+                    .spec = resolved_spec.spec,
+                    .columns = resolved_spec.partition_columns,
+                    .types = resolved_spec.partition_types},
+                persistent_table_components.schema_processor->getIcebergTableSchemaById(partition.schema_id));
+        }
+        for (const auto & [partition_key, partition_files] : data_files.files_by_partition)
+            write_manifest(
+                partition_files,
+                partition_key,
+                Iceberg::FileContentType::DATA,
+                data_sample_block,
                 Iceberg::ManifestPartitioning{
                     .spec_id = partition_spec_id,
                     .spec = partititon_spec,
                     .columns = chunk_partitioner ? chunk_partitioner->getColumns() : std::vector<String>{},
                     .types = chunk_partitioner ? chunk_partitioner->getResultTypes() : DataTypes{}},
-                write_format,
-                sample_block,
-                /*with_partition_summary=*/ chunk_partitioner.has_value());
-            for (size_t i = 0; i < partition_files.files.size(); ++i)
-            {
-                const auto & data_file = partition_files.files[i];
-                manifest.addEntry(Iceberg::ManifestEntry{
-                    .path = data_file.path,
-                    .record_count = static_cast<UInt64>(data_file.total_rows),
-                    .file_size_in_bytes = static_cast<UInt64>(data_file.total_bytes),
-                    .partition_value = partition_key,
-                    .statistics = &partition_files.statistics[i]});
-            }
-
-            manifest_entries_in_storage->push_back(path_resolver.resolve(manifest.getPath()));
-            try
-            {
-                manifest.writeToObjectStorage(object_storage, path_resolver, metadata, new_snapshot, context->getWriteSettings());
-            }
-            catch (...)
-            {
-                cleanup();
-                throw;
-            }
-            snapshot.addManifest(manifest);
-        }
-    };
-
-    try
-    {
-        write_manifest_entries(delete_files, Iceberg::FileContentType::POSITION_DELETE, delete_sample_block);
-        write_manifest_entries(data_files, Iceberg::FileContentType::DATA, data_sample_block);
+                /* schema */ nullptr);
 
         if (deletion_vectors)
             writeDeletionVectorManifests(
@@ -1301,7 +1345,7 @@ namespace
 /// the `mutate` retry loop so validation is bound to the exact metadata version
 /// that will be written, closing the TOCTOU gap where a concurrent writer commits
 /// incompatible files after a pre-check. See issue #102508 and the PR #105893 review.
-/// Also collects the `truncate` values that position deletes take from their data files.
+/// Also collects the partition of each live data file, which its position deletes take.
 void validateSnapshotForMutation(
     Poco::JSON::Object::Ptr metadata,
     ObjectStoragePtr object_storage,
@@ -1310,8 +1354,7 @@ void validateSnapshotForMutation(
     LoggerPtr log,
     Int32 current_schema_id,
     bool allow_deletion_vectors,
-    const Poco::JSON::Object::Ptr & partition_spec,
-    RecordedTruncateValues & recorded_truncate_values)
+    DataFilePartitions & data_file_partitions)
 {
     if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
         return;
@@ -1335,16 +1378,6 @@ void validateSnapshotForMutation(
     }
     if (!current_snapshot || !current_snapshot->has(f_manifest_list))
         return;
-
-    const auto spec_fields = partition_spec && partition_spec->has(f_fields) ? partition_spec->getArray(f_fields) : nullptr;
-    auto is_current_spec_field = [&](const PartitionSpecsEntry & field)
-    {
-        if (!spec_fields || static_cast<size_t>(field.tuple_index) >= spec_fields->size())
-            return false;
-        const auto spec_field = spec_fields->getObject(static_cast<UInt32>(field.tuple_index));
-        return spec_field->getValue<Int32>(f_source_id) == field.source_id
-            && Poco::toLower(spec_field->getValue<String>(f_partition_transform)) == Poco::toLower(field.transform_name);
-    };
 
     auto manifest_list_path = IcebergPathFromMetadata::deserialize(current_snapshot->getValue<String>(f_manifest_list));
     auto manifest_list_entries = getManifestList(object_storage, persistent_table_components, context, manifest_list_path, log);
@@ -1374,10 +1407,7 @@ void validateSnapshotForMutation(
 
                 const auto source = persistent_table_components.schema_processor->tryGetFieldCharacteristics(
                     current_schema_id, partition_field.source_id);
-                if (!source)
-                    continue;
-                const WhichDataType source_type(removeNullable(source->type));
-                if (!source_type.isInt32() && !source_type.isInt64())
+                if (!source || !WhichDataType(removeNullable(source->type)).isInt32())
                     continue;
 
                 const auto & value = partition_value[partition_field.tuple_index];
@@ -1385,8 +1415,7 @@ void validateSnapshotForMutation(
                     continue;
 
                 const Int64 recorded_value = value.safeGet<Int64>();
-                if (source_type.isInt32()
-                    && (recorded_value < std::numeric_limits<Int32>::min() || recorded_value > std::numeric_limits<Int32>::max()))
+                if (recorded_value < std::numeric_limits<Int32>::min() || recorded_value > std::numeric_limits<Int32>::max())
                     throw Exception(
                         ErrorCodes::NOT_IMPLEMENTED,
                         "Iceberg DELETE and UPDATE are not supported for this table: data file `{}` has `{}` partition value {}, "
@@ -1395,13 +1424,11 @@ void validateSnapshotForMutation(
                         file_entry->parsed_entry->file_path_key.serialize(),
                         partition_field.partition_name,
                         recorded_value);
-
-                /// The data file may predate an `int` -> `long` promotion, and Iceberg truncates an `int` in 32-bit arithmetic,
-                /// so a `long` truncation of its rows may give another value.
-                if (source_type.isInt64() && is_current_spec_field(partition_field))
-                    recorded_truncate_values[file_entry->parsed_entry->file_path_key.serialize()].emplace_back(
-                        partition_field.tuple_index, value);
             }
+
+            data_file_partitions.emplace(
+                file_entry->parsed_entry->file_path_key.serialize(),
+                DataFilePartition{manifest_list_entry.partition_spec_id, file_entry->resolved_schema_id, partition_value});
         }
 
         for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
@@ -1497,7 +1524,7 @@ void mutate(
         /// Validate against the freshly-fetched snapshot. Bound to this exact
         /// metadata version, so a concurrent writer that commits non-Parquet
         /// data files between iterations is caught by the next retry.
-        RecordedTruncateValues recorded_truncate_values;
+        DataFilePartitions data_file_partitions;
         validateSnapshotForMutation(
             metadata,
             object_storage,
@@ -1506,8 +1533,7 @@ void mutate(
             log,
             static_cast<Int32>(current_schema_id),
             /* allow_deletion_vectors */ format_version >= 3,
-            partititon_spec,
-            recorded_truncate_values);
+            data_file_partitions);
 
         TableStateSnapshot current_iceberg_snapshot;
         current_iceberg_snapshot.metadata_file_path = metadata_path;
@@ -1599,8 +1625,7 @@ void mutate(
             filename_generator,
             persistent_table_components.path_resolver,
             format_settings,
-            chunk_partitioner,
-            recorded_truncate_values);
+            data_file_partitions);
         if (!delete_files)
             break;
 
