@@ -105,7 +105,6 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Parsers/ASTSystemQuery.h>
 #include <Parsers/stripQuerySettings.h>
-#include <QueryPipeline/printPipeline.h>
 #include <IO/Progress.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #if CLICKHOUSE_CLOUD
@@ -734,13 +733,13 @@ static void logQueryMetricLogFinish(ContextPtr context, bool internal, String qu
     }
 }
 
-static ResultProgress flushQueryProgress(const QueryPipeline & pipeline, bool pulling_pipeline, const ProgressCallback & progress_callback, QueryStatusPtr process_list_elem)
+static ResultProgress flushQueryProgress(BlockIO & io, bool pulling_pipeline, const ProgressCallback & progress_callback, QueryStatusPtr process_list_elem)
 {
     ResultProgress res(0, 0, 0);
 
     if (pulling_pipeline)
     {
-        pipeline.tryGetResultRowsAndBytes(res.result_rows, res.result_bytes);
+        io.pipeline.tryGetResultRowsAndBytes(res.result_rows, res.result_bytes);
     }
     else if (process_list_elem) /// will be used only for ordinary INSERT queries
     {
@@ -758,6 +757,7 @@ static ResultProgress flushQueryProgress(const QueryPipeline & pipeline, bool pu
         Progress p;
         p.incrementPiecewiseAtomically(Progress{res});
         progress_callback(p);
+        io.result_progress_reported = true;
     }
 
     return res;
@@ -771,13 +771,11 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     /// opted in to caching via explicit SETTINGS use_query_cache = true even when the outer query doesn't use the cache.
     query_pipeline.finalizeWriteInQueryResultCache();
 
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = getProcessorsProfileLogInfo(query_pipeline.getProcessors());
+    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = query_pipeline.getProcessorsProfileLogInfo();
 
-    String pipeline_dump;
-    {
-        WriteBufferFromString out(pipeline_dump);
-        printPipeline(query_pipeline.getProcessors(), out, true);
-    }
+    /// The pipeline is reset below, so its dump can only be logged here.
+    if (!processors_profile_infos.empty())
+        logProcessorsPipeline(context, query_pipeline.getProcessors());
 
     std::optional<ResultProgress> result_progress;
     if (pulling_pipeline)
@@ -799,8 +797,7 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
 
     return QueryPipelineFinalizedInfo{
         .result_progress = std::move(result_progress),
-        .processors_profile_infos = std::move(processors_profile_infos),
-        .pipeline_dump = std::move(pipeline_dump)};
+        .processors_profile_infos = std::move(processors_profile_infos)};
 }
 
 static bool isAsyncInsertFlush(const ASTPtr & query_ast)
@@ -1073,7 +1070,8 @@ static void logQueryFinishImpl(
                 result_progress.result_bytes = progress_out.written_bytes;
             }
 
-            if (auto progress_callback = context->getProgressCallback())
+            if (auto progress_callback = context->getProgressCallback();
+                progress_callback && !query_pipeline_finalized_info.result_progress_reported)
             {
                 Progress p;
                 p.incrementPiecewiseAtomically(Progress{result_progress});
@@ -1164,7 +1162,7 @@ static void logQueryFinishImpl(
     }
 
     if (!query_pipeline_finalized_info.processors_profile_infos.empty())
-        logProcessorProfile(context, query_pipeline_finalized_info.processors_profile_infos, query_pipeline_finalized_info.pipeline_dump);
+        logProcessorProfile(context, query_pipeline_finalized_info.processors_profile_infos);
 }
 
 void logQueryFinish(
@@ -2948,28 +2946,19 @@ static BlockIO executeQueryImpl(
 
                 String formatted1 = format_ast(out_ast);
 
-                /// The query can become more verbose after formatting, so:
-                size_t size_t_max = -1;
-                size_t new_max_query_size = 0;
-                if (max_query_size_for_query_text == 0)
-                    new_max_query_size = 0;
-                else if (max_query_size_for_query_text > (size_t_max - 1000) / 2)
-                    new_max_query_size = size_t_max;
-                else
-                    new_max_query_size = 1000 + 2 * max_query_size_for_query_text;
-
                 ASTPtr ast2;
                 try
                 {
-                    /// Reparse with the same limits the query text itself was parsed with: a server-owned
+                    /// Reparse with the same depth and backtracking limits the query text itself was parsed with: a server-owned
                     /// query (see `QueryFlags::parse_server_owned_query_without_limits`) may exceed the
                     /// caller's parser limits, and this verification must not reject what the main parse accepted.
+                    /// No size limit: the formatted text can be much longer than the query, e.g. `x BETWEEN a AND b` prints `x` twice.
                     ast2 = parseQuery(
                         parser,
                         formatted1.data(),
                         formatted1.data() + formatted1.size(),
                         "",
-                        new_max_query_size,
+                        /*max_query_size=*/0,
                         max_parser_depth_for_query_text,
                         max_parser_backtracks_for_query_text);
                 }
@@ -4031,7 +4020,7 @@ static BlockIO executeQueryImpl(
                     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
                     try
                     {
-                        logProcessorProfile(context, query_pipeline.getProcessors(), elem.exception_code, elem.exception);
+                        logProcessorProfile(context, query_pipeline, elem.exception_code, elem.exception);
                     }
                     catch (...)
                     {
@@ -4773,6 +4762,47 @@ void setFramingQueues(IFramingFormat & framing, const ContextMutablePtr & contex
             queues.profile_events_queue, getFQDNOrHostName(), context->getSettingsRef()[Setting::interactive_delay]);
 }
 
+/// The output format is created after the query is interpreted, but the contexts copied during
+/// interpretation (nested pipelines, sinks running their own `INSERT`) already hold the progress callback.
+/// The progress made before the format exists (scalar subqueries, the `INSERT` of `CREATE ... AS SELECT`,
+/// the inner query of `EXECUTE AS`) is kept and handed to the format once it is set.
+class OutputFormatForProgress
+{
+public:
+    void set(OutputFormatPtr format_)
+    {
+        std::lock_guard lock(mutex);
+        format = std::move(format_);
+        if (format)
+        {
+            /// Replaces what the format took from the process list element at creation: the summary
+            /// got exactly the progress kept here, including the inner queries the element does not see.
+            format->setProgress(std::move(progress_before_format));
+            progress_before_format.reset();
+        }
+    }
+
+    void onProgress(const Progress & progress)
+    {
+        OutputFormatPtr current;
+        {
+            std::lock_guard lock(mutex);
+            if (!format)
+            {
+                progress_before_format.incrementPiecewiseAtomically(progress);
+                return;
+            }
+            current = format;
+        }
+        current->onProgress(progress);
+    }
+
+private:
+    std::mutex mutex;
+    OutputFormatPtr format;
+    Progress progress_before_format;
+};
+
 }
 
 std::future<void> executeQueryInBackground(std::string_view query, ContextMutablePtr context)
@@ -4815,7 +4845,7 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
     auto background_query_execution_started = std::make_shared<ExecutionStart>();
     background_context->setQueryExecutionStartedCallback([background_query_execution_started] { background_query_execution_started->setStarted(); });
 
-    context->getBackgroundQueryPool().scheduleOrThrow([query_text = String(query), background_context, background_query_execution_started]
+    context->getBackgroundQueryPool().scheduleOrThrow(NamedJob{ThreadName::BACKGROUND_QUERY, [query_text = String(query), background_context, background_query_execution_started]
     {
         try
         {
@@ -4860,7 +4890,7 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
             tryLogCurrentException("executeQueryInBackground");
             background_query_execution_started->setException(std::current_exception());
         }
-    });
+    }});
 
     return background_query_execution_started->promise.get_future();
 }
@@ -5074,6 +5104,23 @@ void executeQuery(
     };
     auto implicit_tcl_executor = std::make_shared<ImplicitTransactionControlExecutor>();
 
+    /// Everything that reports progress through the context reaches the output format too, not only the
+    /// caller's callback (`X-ClickHouse-Summary`), so the format sees the same counters as the summary.
+    auto caller_progress_callback = context->getProgressCallback();
+    auto output_format_for_progress = std::make_shared<OutputFormatForProgress>();
+    context->setProgressCallback([caller_progress_callback, output_format_for_progress](const Progress & progress)
+    {
+        if (caller_progress_callback)
+            caller_progress_callback(progress);
+        output_format_for_progress->onProgress(progress);
+    });
+    /// The context may serve the next query (startup scripts), and the format must not outlive the response.
+    SCOPE_EXIT({
+        output_format_for_progress->set(nullptr);
+        /// Moved: a copy could allocate and throw out of the scope guard.
+        context->setProgressCallback(std::move(caller_progress_callback));
+    });
+
     try
     {
         streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, implicit_tcl_executor, http_continue_callback, result_details);
@@ -5184,13 +5231,8 @@ void executeQuery(
         /// Route progress to the framing format so `progress` packets are emitted during execution
         /// (relevant for a long-running `INSERT`); the logs and profile events accumulated in the
         /// queues are drained when the framing format is finalized after the query-finish logging.
-        auto previous_progress_callback = context->getProgressCallback();
-        pipeline.setProgressCallback([captured_output_format = output_format, previous_progress_callback] (const Progress & progress)
-        {
-            if (previous_progress_callback)
-                previous_progress_callback(progress);
-            captured_output_format->onProgress(progress);
-        });
+        output_format_for_progress->set(output_format);
+        pipeline.setProgressCallback(context->getProgressCallback());
 
         result_details.content_type = framing->getContentType();
         result_details.framed = true;
@@ -5258,16 +5300,9 @@ void executeQuery(
 
             output_format->setAutoFlush();
 
-            /// Save previous progress callback if any. TODO Do it more conveniently.
-            auto previous_progress_callback = context->getProgressCallback();
-
-            /// NOTE Progress callback takes shared ownership of 'out'.
-            pipeline.setProgressCallback([output_format, previous_progress_callback] (const Progress & progress)
-            {
-                if (previous_progress_callback)
-                    previous_progress_callback(progress);
-                output_format->onProgress(progress);
-            });
+            /// NOTE The progress callback takes shared ownership of 'out' until this function returns.
+            output_format_for_progress->set(output_format);
+            pipeline.setProgressCallback(context->getProgressCallback());
 
             result_details.content_type = output_format->getFraming()
                 ? output_format->getFraming()->getContentType()
@@ -5360,7 +5395,8 @@ void executeQuery(
             ///   4. run the HTTP `query_finish_callback`, which closes the response stream.
             finishExecutedQuery(streams, [&]()
             {
-                auto progress_callback = context->getProgressCallback();
+                /// The final counters go to `writeFinalProgress` below, not to `onProgress` once more.
+                auto progress_callback = caller_progress_callback;
 
                 /// Forward the final progress flush (`result_rows` / `result_bytes` / `memory_usage`)
                 /// to the framing format too, so the framed stream ends with a `progress` packet
@@ -5384,7 +5420,7 @@ void executeQuery(
                     captured_output_format->writeFinalProgress(progress);
                 };
 
-                flushQueryProgress(pipeline, pulling_pipeline, progress_callback, context->getProcessListElement());
+                flushQueryProgress(streams, pulling_pipeline, progress_callback, context->getProcessListElement());
 
                 /// Test-only: emulate a failure after the final counters were stashed in the framing
                 /// format (see `writeFinalProgress` above) but before the query fully finished - the
@@ -5453,7 +5489,7 @@ void executeQuery(
             {
                 /// Flush the progress (result_rows/result_bytes) before query_finish_callback sends the final HTTP header,
                 /// so the X-ClickHouse-Summary header is correct.
-                flushQueryProgress(pipeline, pulling_pipeline, context->getProgressCallback(), context->getProcessListElement());
+                flushQueryProgress(streams, pulling_pipeline, caller_progress_callback, context->getProcessListElement());
                 query_finish_callback();
             };
         }

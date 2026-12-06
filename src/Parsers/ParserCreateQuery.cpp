@@ -2917,6 +2917,51 @@ High compression levels are useful for asymmetric scenarios, like compress once,
 This codec is in beta and requires `SET enable_zxc_codec = 1` to use.
 </Note>
 
+### MinLZ {#minlz}
+
+<ExperimentalBadge/>
+
+`MinLZ[(level)]` — [MinLZ compression algorithm](https://github.com/minio/minlz) with configurable `level`. Possible levels: -1, 1, 2, 4, 5, 6 and 7. Default level: 1.
+
+`MinLZ` has levels of two kinds. Levels -1, 1 and 2 are of the same kind as `LZ4`, byte-aligned LZ without entropy coding, made for fast compression: level -1 is the fastest one, and level 2 makes the smallest data of the three. Levels 4 to 7 add entropy coding: the matches and the literals are written to separate streams with Huffman codes, in a layout that is made for decoding with vector instructions. Their data is 27 to 38% smaller than the data of levels -1, 1 and 2, and it is decompressed about as fast as the data of levels 1 and 2 with NEON and with AVX2, and 1.4 to 1.65 times faster with AVX-512. Levels 4, 5 and 6 search for matches as levels -1, 1 and 2 do, and level 7 searches much longer. Where a block without entropy coding is smaller (long runs of equal values, and data of a few kilobytes or less), levels 4 to 7 write such a block. ClickHouse has its own implementation of the block formats of MinLZ, so the compressed data is blocks that the MinLZ libraries read. Level 3 of those libraries is not available: it compresses tens of times slower than level 4 and makes larger data.
+
+Levels 4 to 7 have kernels with NEON, with AVX2 and with AVX-512. On x86-64, the kernels with AVX-512 are chosen when the server runs, on a CPU that has the instructions of Intel Ice Lake (VBMI, VBMI2, BITALG and GFNI among them; for example, Intel Xeon since Ice Lake and AMD EPYC since Zen 4), and other CPUs run the kernels with AVX2. The compressed data does not depend on the CPU.
+
+The geometric mean over samples of the five tables of the [detailed comparison](#detailed-comparison-on-five-tables) below, with the speed in MB of uncompressed data per second on one CPU core, on two machines of AWS: Graviton4 (aarch64) and Intel Xeon Platinum 8488C (x86-64):
+
+| Codec | Compression ratio | Compression speed, Graviton4 | Decompression speed, Graviton4 | Compression speed, Xeon | Decompression speed, Xeon |
+|---|---:|---:|---:|---:|---:|
+| `LZ4` | 3.10 | 1112 | 3945 | 1214 | 4161 |
+| `LZ4HC` | 4.16 | 43.4 | 4283 | 40.7 | 4710 |
+| `ZXC(1)` | 2.51 | 1332 | 12006 | 1330 | 10325 |
+| `ZXC(3)` | 3.21 | 403 | 9498 | 376 | 8312 |
+| `ZXC(7)` | 5.28 | 11.6 | 5664 | 12.1 | 6106 |
+| `ZSTD(1)` | 5.16 | 650 | 2037 | 719 | 2206 |
+| `ZSTD(3)` | 5.44 | 544 | 2268 | 590 | 2580 |
+| `ZSTD(9)` | 5.74 | 93.6 | 2419 | 116 | 2742 |
+| `MinLZ(-1)` | 2.79 | 1999 | 6072 | 2023 | 5475 |
+| `MinLZ(1)` | 3.48 | 1204 | 4612 | 1260 | 4412 |
+| `MinLZ(2)` | 3.92 | 666 | 4369 | 682 | 4236 |
+| `MinLZ(4)` | 4.48 | 963 | 4886 | 1332 | 7008 |
+| `MinLZ(5)` | 5.01 | 737 | 4544 | 936 | 6411 |
+| `MinLZ(6)` | 5.39 | 441 | 4385 | 507 | 6135 |
+| `MinLZ(7)` | 5.79 | 86.3 | 4506 | 106 | 6156 |
+
+- `MinLZ(1)`, the default, makes the data 11% smaller than `LZ4` and is somewhat faster in both directions: it compresses 1.08 times faster on Graviton4 and 1.04 times faster on the Xeon, and it is decompressed 1.17 times faster on Graviton4 and 1.06 times faster on the Xeon. It depends on the table: the data is from 24% smaller to 2% larger, the compression speed is 0.9 to 1.2 of the speed of `LZ4`, and the decompression speed is 0.75 to 0.8 of it on text, 0.8 to 1.0 of it on JSON, the same on a table of web analytics, and 1.3 to 2.0 of it on columns of numbers with many repeated values.
+- `MinLZ(-1)` is the fastest to compress: 1.7 to 1.8 times faster than `LZ4` (1.25 to 2.3 times, depending on the table), with 11% larger data. It is decompressed 1.5 times faster than `LZ4` on Graviton4 and 1.3 times faster on the Xeon.
+- `MinLZ(2)` makes the data 21% smaller than `LZ4`, at 0.6 of its compression speed and with about the same decompression speed (1.11 of it on Graviton4, 1.02 on the Xeon). `ZSTD(1)` compresses as fast as `MinLZ(2)` and makes the data 24% smaller still, so `MinLZ(2)` is a choice only for its decompression, which is 1.9 to 2.15 times faster than the decompression of `ZSTD(1)`.
+- At the same compression ratio (`MinLZ(-1)`, `MinLZ(1)` and `MinLZ(2)` against `ZXC(2)`, `ZXC(4)` and `ZXC(5)`), `MinLZ` compresses 2.4 to 4.5 times faster than `ZXC`, and `ZXC` decompresses 1.6 to 2.1 times faster than `MinLZ`. `ZXC` suits data that is written once and read many times, and `MinLZ` suits data whose compression speed matters as much as the decompression speed.
+- `MinLZ(4)` makes the data 31% smaller than `LZ4`. On Graviton4 it compresses at 0.87 of the speed of `LZ4` and is decompressed 1.24 times faster (0.96 to 1.66 times, depending on the table). On the Xeon it compresses 1.1 times faster than `LZ4` and is decompressed 1.7 times faster (1.4 to 2.25 times, depending on the table). On average over the tables it is better than `MinLZ(2)` in everything: the data is 13% smaller, the compression is 1.45 times faster on Graviton4 and 1.95 times faster on the Xeon, and the decompression is 1.12 and 1.65 times faster.
+- `MinLZ(5)`, `MinLZ(6)` and `MinLZ(7)` are close to `ZSTD(1)`, `ZSTD(3)` and `ZSTD(9)` in the compression ratio and the compression speed, and they are decompressed much faster: 1.9 to 2.2 times on average on Graviton4 and 2.25 to 2.9 times on the Xeon, and at least 1.5 times on every table. `MinLZ(5)` makes the data 3% larger than `ZSTD(1)` and compresses 1.13 times faster on Graviton4 and 1.3 times faster on the Xeon. `MinLZ(6)` makes the data 1% larger than `ZSTD(3)` at 0.81 of its compression speed on Graviton4 and 0.86 of it on the Xeon. `MinLZ(7)` makes the data 1% smaller than `ZSTD(9)` at 0.92 of its compression speed; it also makes the data 28% smaller than `LZ4HC` and compresses 2 to 2.6 times faster.
+- `ZXC(7)`, whose compression ratio is between the ratios of `MinLZ(5)` and `MinLZ(6)`, compresses 38 to 78 times slower than they do. On Graviton4 it is decompressed 1.25 to 1.3 times faster than they are. On the Xeon they are decompressed as fast as `ZXC(7)`: `MinLZ(5)` 1.05 times faster, and `MinLZ(6)` at the same speed.
+- The numbers of levels 4 to 7 on the Xeon are with the kernels with AVX-512. With the kernels with AVX2, on the same CPU, levels 4, 5, 6 and 7 compress at 1080, 826, 477 and 101 MB/s and are decompressed at 5002, 4637, 4458 and 4571 MB/s: 1.05 to 1.23 times slower to compress and 1.35 to 1.4 times slower to decompress, which is still 1.07 to 1.2 times faster to decompress than `LZ4`. AMD CPUs are not measured.
+
+The codec keeps no memory between blocks. The tables of the compressor are allocated for the time of one block: 32 KiB, 128 KiB and 576 KiB for levels -1, 1 and 2, and less for a block of 64 KiB or smaller. Levels 4, 5 and 6 have the tables of levels -1, 1 and 2, and level 7 has tables of 10 MiB. Levels 4 to 7 also keep the streams of a block in memory for the time of the block: when compressing, 1.1 MB for a block of 64 KiB and 2.1 MB for a block of 1 MiB (3.3 MB at level 7), and when decompressing, at most the size of the block and 0.4 MB.
+
+<Note>
+This codec is experimental and requires `SET enable_minlz_codec = 1` to use.
+</Note>
+
 ### GDeflate {#gdeflate}
 
 <ExperimentalBadge/>
@@ -3041,7 +3086,7 @@ These codecs are designed to make compression more effective by exploiting speci
 
 ### Delta {#delta}
 
-`Delta(delta_bytes)` — Compression approach in which raw values are replaced by the difference of two neighboring values, except for the first value that stays unchanged. `delta_bytes` is the maximum size of raw values, the default value is `sizeof(type)`. Specifying `delta_bytes` as an argument is deprecated and support will be removed in a future release. Delta is a data preparation codec, i.e. it cannot be used stand-alone.
+`Delta(delta_bytes)` — Compression approach in which raw values are replaced by the difference of two neighboring values, except for the first value that stays unchanged. `delta_bytes` is the maximum size of raw values, the default value is `sizeof(type)`. Specifying `delta_bytes` as an argument is deprecated and support will be removed in a future release. Applicable to any fixed-size data type of 1, 2, 4, 8, 16 or 32 bytes. This includes the wide types such as `UInt128`, `Int256` and `Decimal256`, and also `UUID`, `IPv6` and `FixedString` of such a size. Delta is a data preparation codec, i.e. it cannot be used stand-alone.
 
 ### DoubleDelta {#doubledelta}
 
@@ -3083,6 +3128,18 @@ The payload of each compression block is a standalone [`.pco`](https://github.co
 
 <Note>
 This codec is in beta and requires `SET enable_pco_codec = 1` to use. Because it needs the column type, it can only be specified per column; it cannot be used in the untyped compression settings (`marks_compression_codec`, `primary_key_compression_codec`, `default_compression_codec`) or in `TTL ... RECOMPRESS`, except as an alternative of [`FirstApplicable`](#firstapplicable), e.g. `FirstApplicable(PCO, ZSTD(3))`.
+</Note>
+
+### Wallaby {#wallaby}
+
+<ExperimentalBadge/>
+
+`Wallaby` — Lossless compression for `Float32` and `Float64` columns that combines the integerization of floating-point values with entropy coding. For every chunk of up to 16384 values, the codec turns the values into integers in the cheapest of several ways: as numerators of a common denominator (decimals such as `12.34`, but also other grids, such as averages of decimals over 60 samples), as multiples of a constant (decimals produced by a multiplication, such as `x * 0.01`, which are not correctly rounded decimals), or as their bit patterns with the common trailing zeros removed. The integers are then predicted from the previous ones (differences of order up to 7, so smooth and monotonic series cost little), and the residuals are coded with an entropy coder (tANS) whose alphabet is fitted to the chunk: frequent exact values get dictionary symbols, the others fall into logarithmic or fixed-width bins, and runs of repeated values are single symbols. Values that do not fit the chosen representation (`NaN`, infinities, a minority of other precision) are stored separately, so the codec is lossless for every bit pattern. Constant chunks collapse to a single value, and incompressible data is stored as is with one byte of overhead per block.
+
+Compared with `ALP`, which bit-packs the integers, `Wallaby` is slower but compresses better, most notably on data with a skewed or clustered distribution, repeated values, or a smooth trend. Compared with `PCO`, it finds the integer representation more reliably on blocks of a few thousand values and describes its entropy model more compactly.
+
+<Note>
+This codec is experimental and requires `SET enable_wallaby_codec = 1` to use.
 </Note>
 
 ### FPC {#fpc}
@@ -3977,7 +4034,7 @@ COMMENT 'Comment'
 Creates a new named collection.
 
 <Note>
-DDL-created named collections can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability.
+DDL-created named collections are in private preview in ClickHouse Cloud. Contact Support to enable them for your service.
 </Note>
 
 **Syntax**

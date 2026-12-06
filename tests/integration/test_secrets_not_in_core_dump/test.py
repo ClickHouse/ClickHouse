@@ -118,7 +118,8 @@ def test_core_dump_has_no_secrets(started_cluster):
     )
     node.query(
         "ATTACH DATABASE data_lake ENGINE = DataLakeCatalog('http://localhost:1/') "
-        f"SETTINGS catalog_type = 'rest', warehouse = 'warehouse', catalog_credential = 'client_id:{DATA_LAKE_CATALOG_CREDENTIAL}'"
+        f"SETTINGS catalog_type = 'rest', warehouse = 'warehouse', catalog_credential = 'client_id:{DATA_LAKE_CATALOG_CREDENTIAL}'",
+        settings={"allow_database_iceberg": 1},
     )
     node.query(
         "ATTACH DATABASE lazy_bearer_catalog ENGINE = DataLakeCatalog('http://localhost:1/') "
