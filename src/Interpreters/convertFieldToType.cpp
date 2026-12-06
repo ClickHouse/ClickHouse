@@ -588,6 +588,107 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : std::make_shared<DataTypeUInt256>();
 }
 
+/// An integer that a materialization caller (`convert_inexact_floats`: the `INSERT ... VALUES` expression fallback in
+/// `ValuesBlockInputFormat` and the `values` table function) stores into a `Date`, `Date32`, `DateTime` or `Time`
+/// column under `date_time_overflow_behavior = 'throw'` or `'saturate'`. Such a caller consumes the `Field` as the
+/// value to store and does not retry through `CAST`, so it gets what `ConvertImpl` gives for the same constant (see
+/// `ToDateTransformFromSecondsOrDays`, `ToDate32TransformFromSecondsOrDays`, `ToDateTimeTransform64Signed` and
+/// `ToTimeTransform64Signed`): `throw` raises `VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE` and `saturate` clamps to the nearest
+/// end of the range. Like `CAST`, a `Date` / `Date32` constant above the greatest day number is a unix timestamp.
+///
+/// The default `ignore` mode does not get here: it keeps the range check of the storage type, so the constant is Null
+/// ("cannot convert") for every caller, see the branches below. That is also what every exact caller gets under any
+/// mode: clamping an `IN` constant, a key range bound or a partition literal would turn "matches no row" into "matches
+/// the rows at the boundary".
+template <typename T>
+Field materializeIntegerAsDateOrTime(
+    T value, const WhichDataType & which_type, const IDataType & type, FormatSettings::DateTimeOverflowBehavior overflow_behavior)
+{
+    /// Returns the bound to store instead, unless the mode is `throw`.
+    const auto saturate = [&](Field bound) -> Field
+    {
+        if (overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
+            throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type {}", value, type.getName());
+        return bound;
+    };
+
+    if (which_type.isTime())
+    {
+        if (accurate::greaterOp(value, MAX_TIME_TIMESTAMP))
+            return saturate(static_cast<Int64>(MAX_TIME_TIMESTAMP));
+        if (accurate::lessOp(value, -MAX_TIME_TIMESTAMP))
+            return saturate(static_cast<Int64>(-MAX_TIME_TIMESTAMP));
+        return static_cast<Int64>(value);
+    }
+
+    if (which_type.isDateTime())
+    {
+        if (accurate::greaterOp(value, MAX_DATETIME_TIMESTAMP))
+            return saturate(static_cast<UInt64>(MAX_DATETIME_TIMESTAMP));
+        if (accurate::lessOp(value, 0))
+            return saturate(static_cast<UInt64>(0));
+        return static_cast<UInt64>(value);
+    }
+
+    const auto & time_zone = DateLUT::instance();
+
+    if (which_type.isDate())
+    {
+        if (accurate::lessOp(value, 0))
+            return saturate(static_cast<UInt64>(0));
+        if (accurate::greaterOp(value, MAX_DATETIME_TIMESTAMP))
+            return saturate(static_cast<UInt64>(static_cast<UInt16>(time_zone.toDayNum(MAX_DATETIME_TIMESTAMP))));
+        if (accurate::greaterOp(value, DATE_LUT_MAX_DAY_NUM))
+            return static_cast<UInt64>(static_cast<UInt16>(time_zone.toDayNum(static_cast<time_t>(value))));
+        return static_cast<UInt64>(value);
+    }
+
+    chassert(which_type.isDate32());
+    if (accurate::lessOp(value, DATE_LUT_MIN_EXTEND_DAY_NUM))
+        return saturate(static_cast<Int64>(DATE_LUT_MIN_EXTEND_DAY_NUM));
+    if (accurate::greaterOp(value, MAX_DATE32_TIMESTAMP))
+        return saturate(static_cast<Int64>(static_cast<Int32>(time_zone.toDayNum(static_cast<DateLUTImpl::Time>(MAX_DATE32_TIMESTAMP)))));
+    if (accurate::greaterOp(value, DATE_LUT_MAX_EXTEND_DAY_NUM))
+        return static_cast<Int64>(static_cast<Int32>(time_zone.toDayNum(static_cast<DateLUTImpl::Time>(value))));
+    return static_cast<Int64>(value);
+}
+
+/// Whether an integer `Field` with this source type hint is a plain number for `materializeIntegerAsDateOrTime`. An
+/// `Int64` / `UInt64` is also the carrier of a typed value - the day number of a `Date32`, the timestamp of a
+/// `DateTime`, the value of an `Enum` or an `Interval` - and reading it as a raw number would store a wrong value:
+/// `toDate32('2200-01-01')` would become a unix timestamp in 1970, and `toDateTime('2026-01-02 12:34:56')` a `Time`
+/// duration of 56 years. Such a source keeps the conversion it gets under the default `ignore` mode.
+bool isPlainIntegerSourceHint(const IDataType * from_type_hint)
+{
+    if (!from_type_hint)
+        return true;
+    const IDataType * hint = from_type_hint;
+    while (true)
+    {
+        if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(hint))
+            hint = nullable_hint->getNestedType().get();
+        else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(hint))
+            hint = low_cardinality_hint->getDictionaryType().get();
+        else
+            break;
+    }
+    const WhichDataType which_hint(*hint);
+    return (which_hint.isNativeInt() || which_hint.isNativeUInt()) && hint->getName() != "Bool";
+}
+
+/// The type of a composite source - an `Array`, a `Tuple` or a `Map` - whose elements a materialization caller
+/// (`convert_inexact_floats`, not `strict`) converts one by one. The elements get the matching part of it as their own
+/// hint, so that a typed `Date32` / `DateTime` element takes the same branches as such a scalar constant instead of
+/// being read as a raw integer: `values('a Array(Date)', [toDate32('2200-01-01')])` follows
+/// `date_time_overflow_behavior` like `CAST`. An exact caller keeps converting the elements without a hint.
+template <typename CompositeType>
+const CompositeType * compositeSourceHint(const IDataType * from_type_hint, bool strict, bool convert_inexact_floats)
+{
+    if (strict || !convert_inexact_floats || !from_type_hint)
+        return nullptr;
+    return typeid_cast<const CompositeType *>(from_type_hint);
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -701,6 +802,31 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         return static_cast<UInt64>(seconds);
     };
 
+    /// A materialization caller (`convert_inexact_floats`, not `strict`) under `date_time_overflow_behavior = 'throw'`
+    /// or `'saturate'` consumes the converted value as the one to store, also as an element of an `Array`, a `Tuple`
+    /// or a `Map`, where nothing checks it against the `UInt32` storage of `DateTime` afterwards.
+    const bool materialize_with_overflow_behavior = !strict && convert_inexact_floats
+        && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore;
+
+    /// Mirror `ToDateTimeImpl` - `CAST` of a `Date` (`execute(UInt16)`) or a `Date32` (`execute(Int32)`) to `DateTime` -
+    /// for such a caller: `throw` raises for a day outside the `DateTime` range and `saturate` clamps it to that range.
+    const auto day_num_to_datetime = [&](Int64 day_num, bool from_date32) -> Field
+    {
+        if (day_num < 0 || day_num > MAX_DATETIME_DAY_NUM)
+        {
+            if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
+                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type DateTime", day_num);
+            if (day_num < 0)
+                return UInt64(0);
+            day_num = MAX_DATETIME_DAY_NUM;
+        }
+        const auto & time_zone = static_cast<const DataTypeDateTime &>(type).getTimeZone();
+        if (!from_date32)
+            return static_cast<UInt64>(static_cast<UInt32>(time_zone.fromDayNum(DayNum(static_cast<UInt16>(day_num)))));
+        /// The start of 1970-01-01 is negative ahead of UTC, and `ToDateTimeImpl` clamps it to the epoch.
+        return static_cast<UInt64>(std::max<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))), 0));
+    };
+
     /// `ToDate32Impl` is not parameterized by the overflow behavior - `Date32` covers the whole
     /// representable day-number range - so the column path applies no range handling either.
     const auto seconds_to_date32 = [&](Int64 seconds) -> Field
@@ -720,7 +846,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     }
     if (which_type.isDateTime() && which_from_type.isDate())
     {
-        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<UInt16>(src.safeGet<UInt64>())));
+        const Int64 day_num = static_cast<UInt16>(src.safeGet<UInt64>());
+        if (materialize_with_overflow_behavior)
+            return day_num_to_datetime(day_num, /*from_date32=*/false);
+        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<UInt16>(day_num)));
     }
     if (which_type.isDateTime() && which_from_type.isDate32())
     {
@@ -728,8 +857,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// (day `-719528`) would become day `1368` and the resulting bound would spuriously match rows in
         /// 1973. The exact timestamp is kept even when it falls outside the range of `DateTime` - it is then
         /// simply outside the range of every stored value, which is what the exact-bound users
-        /// (`SetUtils`, `KeyCondition`) need. This mirrors the `Date` -> `DateTime` branch above.
-        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
+        /// (`SetUtils`, `KeyCondition`) need. This mirrors the `Date` -> `DateTime` branch above. A materialization
+        /// caller under `throw` or `saturate` stores the value, so it gets what `CAST` gives instead.
+        const Int32 day_num = static_cast<Int32>(src.safeGet<Int32>());
+        if (materialize_with_overflow_behavior)
+            return day_num_to_datetime(day_num, /*from_date32=*/true);
+        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(day_num));
     }
     if (which_type.isDateTime64() && which_from_type.isDate())
     {
@@ -815,6 +948,15 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         const Int64 day_num = static_cast<const DataTypeDateTime64 &>(*from_type_hint).getTimeZone().toDayNum(decimal64_to_seconds()).toUnderType();
         if (strict && (day_num < 0 || day_num > DATE_LUT_MAX_DAY_NUM))
             return {};
+        /// A materialization caller gets what `ToDateImpl` gives for a `DateTime64` in `CAST`: `throw` raises and
+        /// `saturate` clamps a day that `Date` cannot hold. The default `ignore` wraps it, as before.
+        if (materialize_with_overflow_behavior && (day_num < 0 || day_num > DATE_LUT_MAX_DAY_NUM))
+        {
+            if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
+                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type Date", decimal64_to_seconds());
+            if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
+                return static_cast<UInt16>(day_num < 0 ? 0 : DATE_LUT_MAX_DAY_NUM);
+        }
         return static_cast<UInt16>(day_num);
     }
     if (which_type.isDate32() && which_from_type.isDateTime64())
@@ -916,6 +1058,38 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
         return DecimalField<Time64>(Time64(local_seconds * to_scale_multiplier + fraction_to), time64_type.getScale());
     }
+    if (!strict && which_type.isTime() && which_from_type.isDateTime()
+        && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
+    {
+        /// Same as the `DateTime` -> `Time64` branch above: a materialized `Time` is the local seconds-of-day of
+        /// the source timezone, as `CAST` gives, not the unix timestamp read as a duration -
+        /// `toDateTime('2026-01-02 12:34:56', 'UTC')` is `12:34:56`, not the greatest `Time`.
+        const Int64 utc_seconds = src.getType() == Field::Types::UInt64
+            ? static_cast<Int64>(src.safeGet<UInt64>())
+            : src.safeGet<Int64>();
+        const Int64 offset = static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone().timezoneOffset(utc_seconds);
+        Int64 local_seconds = (utc_seconds % 86400 + offset) % 86400;
+        if (local_seconds < 0)
+            local_seconds += 86400;
+        return local_seconds;
+    }
+    if (!strict && convert_inexact_floats
+        && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore
+        && which_type.isDate() && which_from_type.isDate32()
+        && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
+    {
+        /// A materialization caller that asked for `throw` or `saturate` gets what `CAST` of a `Date32` to `Date`
+        /// gives: an exception, or the nearest end of the `Date` range. The default `ignore` mode keeps rejecting
+        /// a day number that `Date` cannot hold, see the numeric branches below.
+        const Int64 day_num = src.getType() == Field::Types::UInt64
+            ? static_cast<Int64>(src.safeGet<UInt64>())
+            : src.safeGet<Int64>();
+        if (day_num >= 0 && day_num <= DATE_LUT_MAX_DAY_NUM)
+            return static_cast<UInt64>(day_num);
+        if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
+            throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type Date", day_num);
+        return static_cast<UInt64>(day_num < 0 ? 0 : DATE_LUT_MAX_DAY_NUM);
+    }
     if (which_type.isTime() && which_from_type.isDate())
     {
         return static_cast<const DataTypeTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<DayNum::UnderlyingType>(src.safeGet<UInt64>())));
@@ -1009,6 +1183,18 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         {
             /// Convert UInt64 or Int64 to Enum's value
             return dynamic_cast<const IDataTypeEnum &>(type).castToValue(src);
+        }
+
+        if (!strict && convert_inexact_floats
+            && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore
+            && (which_type.isDate() || which_type.isDate32() || which_type.isDateTime() || which_type.isTime())
+            && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64)
+            && isPlainIntegerSourceHint(from_type_hint))
+        {
+            /// A materialization caller that asked for `throw` or `saturate`, see `materializeIntegerAsDateOrTime`.
+            if (src.getType() == Field::Types::UInt64)
+                return materializeIntegerAsDateOrTime(src.safeGet<UInt64>(), which_type, type, format_settings.date_time_overflow_behavior);
+            return materializeIntegerAsDateOrTime(src.safeGet<Int64>(), which_type, type, format_settings.date_time_overflow_behavior);
         }
 
         if (which_type.isDate() && src.getType() == Field::Types::UInt64)
@@ -1170,11 +1356,13 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             size_t src_arr_size = src_arr.size();
 
             const auto & element_type = *(type_array->getNestedType());
+            const auto * array_hint = compositeSourceHint<DataTypeArray>(from_type_hint, strict, convert_inexact_floats);
+            const IDataType * element_hint = array_hint ? array_hint->getNestedType().get() : nullptr;
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                res[i] = convertFieldToType(src_arr[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 /// Strict: a value that is not representable is not a NULL element.
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
                 {
@@ -1202,12 +1390,17 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     dst_tuple_size,
                     src_tuple_size);
 
+            const auto * tuple_hint = compositeSourceHint<DataTypeTuple>(from_type_hint, strict, convert_inexact_floats);
+            if (tuple_hint && tuple_hint->getElements().size() != src_tuple_size)
+                tuple_hint = nullptr;
+
             Tuple res(dst_tuple_size);
             bool have_unconvertible_element = false;
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                const IDataType * element_hint = tuple_hint ? tuple_hint->getElements()[i].get() : nullptr;
+                res[i] = convertFieldToType(src_tuple[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
@@ -1386,6 +1579,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const auto & map = src.safeGet<Map>();
             size_t map_size = map.size();
 
+            const auto * map_hint = compositeSourceHint<DataTypeMap>(from_type_hint, strict, convert_inexact_floats);
+            const IDataType * key_hint = map_hint ? map_hint->getKeyType().get() : nullptr;
+            const IDataType * value_hint = map_hint ? map_hint->getValueType().get() : nullptr;
+
             Map res(map_size);
 
             bool have_unconvertible_element = false;
@@ -1399,12 +1596,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
                 Tuple updated_entry(2);
 
-                updated_entry[0] = convertFieldToType(key, key_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[0] = convertFieldToType(key, key_type, key_hint, format_settings, strict, convert_inexact_floats);
 
                 if (updated_entry[0].isNull() && (!canContainNull(key_type) || (strict && !key.isNull())))
                     have_unconvertible_element = true;
 
-                updated_entry[1] = convertFieldToType(value, value_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[1] = convertFieldToType(value, value_type, value_hint, format_settings, strict, convert_inexact_floats);
                 if (updated_entry[1].isNull() && (!canContainNull(value_type) || (strict && !value.isNull())))
                     have_unconvertible_element = true;
 
