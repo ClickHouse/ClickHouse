@@ -2647,9 +2647,11 @@ void NO_INLINE Aggregator::executeImplBatch(
         /// fits in the cache (checked for each block below), without prefetching or top-K, and for a state
         /// that uses `HashMethodBase::emplaceKey`, which `findKnownKey` repeats. The states with an
         /// `emplaceKey` of their own are the `LowCardinality` one, which `low_cardinality_optimization`
-        /// excludes, and the serialized and hashed ones, which `has_cheap_key_holder` excludes.
+        /// excludes, and the serialized and hashed ones, which `has_cheap_key_holder` excludes. The typed state
+        /// of the dictionary index method is not a `HashMethodBase` and has no `findKnownKey`.
         static constexpr bool may_look_up_known_keys = !prefetch && !top_k && State::has_cheap_key_holder
-            && !Method::low_cardinality_optimization && !requires { Method::Data::NUM_BUCKETS; };
+            && !Method::low_cardinality_optimization && !requires { Method::Data::NUM_BUCKETS; }
+            && requires(State & s, typename Method::Data & d, Arena & a) { s.findKnownKey(d, size_t{}, a); };
         [[maybe_unused]] size_t known_keys_from = key_end;
         [[maybe_unused]] size_t known_keys_gap = 0;
         if constexpr (may_look_up_known_keys)
