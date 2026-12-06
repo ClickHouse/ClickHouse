@@ -5111,19 +5111,24 @@ void StorageReplicatedMergeTree::removePartAndEnqueueFetch(const String & part_n
             continue;
 
         const auto storage_metadata = getInMemoryMetadataPtr(getContext(), false);
+        DataPartStoragePtr cloned_part_storage;
         if (broken_part_info == part->info)
         {
             chassert(!broken_part);
             chassert(!storage_init);
             part->was_removed_as_broken = true;
-            part->makeCloneInDetached("broken", storage_metadata, /*disk_transaction*/ {});
+            cloned_part_storage = part->makeCloneInDetached("broken", storage_metadata, /*disk_transaction*/ {});
             broken_part = part;
         }
         else
         {
-            part->makeCloneInDetached("covered-by-broken", storage_metadata, /*disk_transaction*/ {});
+            cloned_part_storage = part->makeCloneInDetached("covered-by-broken", storage_metadata, /*disk_transaction*/ {});
         }
-        detached_parts.push_back(part->name);
+
+        /// Nothing is cloned if the directory of the part does not exist (for example, the disk was lost)
+        /// or if the same broken part is already in the detached directory.
+        if (cloned_part_storage)
+            detached_parts.push_back(part->name);
     }
     LOG_WARNING(log, "Detached {} parts covered by broken part {}: {}", detached_parts.size(), part_name, fmt::join(detached_parts, ", "));
 

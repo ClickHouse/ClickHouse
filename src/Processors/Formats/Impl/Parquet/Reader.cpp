@@ -3919,7 +3919,7 @@ namespace
 {
 
 /// May read `verdicts[verdicts.size()]`, which is in the padding.
-void narrowFilterByVerdicts(IColumnFilter & filter, const IColumnFilter & verdicts)
+void narrowFilterByVerdicts(IColumnFilter & filter, IColumnFilterView verdicts)
 {
     size_t verdict_idx = 0;
     for (auto & row : filter)
