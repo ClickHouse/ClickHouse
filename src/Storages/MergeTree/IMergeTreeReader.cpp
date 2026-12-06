@@ -97,7 +97,8 @@ IMergeTreeReader::IMergeTreeReader(
     auto original_column = original_requested_columns.begin();
     for (const auto & column : getColumns())
     {
-        const auto & source = sources_of_subcolumns.emplace_back(getSourceOfRequiredSubcolumn(*original_column++));
+        const auto & requested_column = *original_column++;
+        const auto & source = sources_of_subcolumns.emplace_back(getSourceOfRequiredSubcolumn(requested_column));
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column, source.has_value());
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
@@ -114,7 +115,16 @@ IMergeTreeReader::IMergeTreeReader(
             auto default_value = frozen_type->createColumn();
             default_value->insert(frozen_type->getDefault());
             ColumnPtr default_row = std::move(default_value);
-            if (source)
+            if (const auto * cast_path = tryGetCastPathOfSubcolumn(columns_to_read.size() - 1, requested_column))
+            {
+                /// Only the path is cast, as when it is read: the cast of the whole default can fail on the other paths.
+                auto path = cast_path->substr(requested_column.getNameInStorage().size() + 1);
+                default_row = extractSubcolumnFromSource(
+                    columns_to_read.size() - 1,
+                    requested_column,
+                    {frozen_type->getSubcolumn(path, default_row), frozen_type->getSubcolumnType(path), *cast_path});
+            }
+            else if (source)
             {
                 default_row = castColumn({default_row, frozen_type, column.getNameInStorage()}, column.getTypeInStorage());
                 default_row = column.getTypeInStorage()->getSubcolumn(column.getSubcolumnName(), default_row);

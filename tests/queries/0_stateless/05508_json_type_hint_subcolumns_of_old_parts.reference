@@ -256,6 +256,9 @@ a path the changed skip rules skip is read from the converted column
 a skipped path skips the paths under it, not the paths that start with its name
 42
 \N	42	{"ab":42,"b":1}
+a subcolumn of a cast path of an omitted column does not cast the other paths of its default
+0	1	1
+0	1	1
 05508_read_cast_path_added	1
 05508_read_cast_path_array	1
 05508_read_cast_path_changed	1

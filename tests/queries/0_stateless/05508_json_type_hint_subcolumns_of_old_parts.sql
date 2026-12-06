@@ -71,6 +71,8 @@ DROP TABLE IF EXISTS t_other_skip_compact;
 DROP TABLE IF EXISTS t_own_skip;
 DROP TABLE IF EXISTS t_skip_name_prefix;
 DROP TABLE IF EXISTS t_skip_path_under;
+DROP TABLE IF EXISTS t_omitted_other_path_wide;
+DROP TABLE IF EXISTS t_omitted_other_path_compact;
 
 SELECT 'issue 123339';
 CREATE TABLE t_issue (id UInt32, j JSON) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = '1G';
@@ -652,6 +654,20 @@ SYSTEM STOP MERGES t_skip_path_under;
 ALTER TABLE t_skip_path_under MODIFY COLUMN j JSON(b UInt64, SKIP a) SETTINGS mutations_sync = 0, alter_sync = 0;
 SELECT j.a.x, j.ab, j FROM t_skip_path_under;
 
+SELECT 'a subcolumn of a cast path of an omitted column does not cast the other paths of its default';
+CREATE TABLE t_omitted_other_path_wide (id UInt64, j JSON(a UInt32, b String)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+SYSTEM STOP MERGES t_omitted_other_path_wide;
+INSERT INTO t_omitted_other_path_wide VALUES (1, '{}');
+ALTER TABLE t_omitted_other_path_wide MODIFY COLUMN j JSON(a String, b UInt64) SETTINGS enable_json_lazy_type_hints = 1;
+SELECT j.a, j.a.size, length(j.a) FROM t_omitted_other_path_wide;
+CREATE TABLE t_omitted_other_path_compact (id UInt64, j JSON(a UInt32, b String)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = '1G', skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+SYSTEM STOP MERGES t_omitted_other_path_compact;
+INSERT INTO t_omitted_other_path_compact VALUES (1, '{}');
+ALTER TABLE t_omitted_other_path_compact MODIFY COLUMN j JSON(a String, b UInt64) SETTINGS enable_json_lazy_type_hints = 1;
+SELECT j.a, j.a.size, length(j.a) FROM t_omitted_other_path_compact;
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, read_bytes < 50000 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment LIKE '05508_read_%' AND type = 'QueryFinish'
@@ -720,3 +736,5 @@ DROP TABLE t_other_skip_compact;
 DROP TABLE t_own_skip;
 DROP TABLE t_skip_name_prefix;
 DROP TABLE t_skip_path_under;
+DROP TABLE t_omitted_other_path_wide;
+DROP TABLE t_omitted_other_path_compact;
