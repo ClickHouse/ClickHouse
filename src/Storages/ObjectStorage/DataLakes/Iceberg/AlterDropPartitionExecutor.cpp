@@ -100,6 +100,23 @@ bool partitionEquals(const Row & lhs, const Row & rhs)
     return true;
 }
 
+/// For W <= 2^30, an integer `truncate[W]` key in `int` range that is not a multiple of W is the 32-bit wrap Iceberg records
+/// for an `int` column (2147483646) of the `long` key that `icebergTruncate` and older ClickHouse versions give (-2147483650).
+/// Wider keys are compared as recorded: Java's 32-bit overflow also gives such keys for other partitions.
+Row canonicalPartitionKey(Row key, const std::vector<UInt64> & truncate_widths)
+{
+    for (size_t i = 0; i < std::min(key.size(), truncate_widths.size()); ++i)
+    {
+        if (truncate_widths[i] == 0 || key[i].getType() != Field::Types::Int64)
+            continue;
+        Int64 value = key[i].safeGet<Int64>();
+        if (value >= std::numeric_limits<Int32>::min() && value <= std::numeric_limits<Int32>::max()
+            && value % static_cast<Int64>(truncate_widths[i]) != 0)
+            key[i] = value - (Int64{1} << 32);
+    }
+    return key;
+}
+
 void validateDropPartitionAST(const ASTPartition & ast, const PartitionCommand & command)
 {
     if (ast.all)
@@ -184,7 +201,7 @@ Row parsePartitionTuple(const IAST & value_ast, const DataTypes & partition_type
     return out;
 }
 
-DataTypes resolvePartitionTypes(
+std::pair<DataTypes, std::vector<UInt64>> resolvePartitionTypes(
     const Poco::JSON::Object & partition_spec,
     const Poco::JSON::Object & current_schema,
     const IcebergSchemaProcessor & schema_processor,
@@ -194,11 +211,15 @@ DataTypes resolvePartitionTypes(
     auto partition_fields = partition_spec.getArray(f_fields);
 
     std::vector<Int32> source_ids;
+    std::vector<UInt64> truncate_widths;
     for (size_t i = 0; i < partition_fields->size(); ++i)
     {
         auto field_object = partition_fields->getObject(static_cast<UInt32>(i));
         auto field_source_id = field_object->getValue<Int32>(f_source_id);
         source_ids.emplace_back(field_source_id);
+        auto transform = parseTransformAndArgument(field_object->getValue<String>("transform"));
+        UInt64 width = transform && transform->transform_name == "icebergTruncate" ? transform->argument.value_or(0) : 0;
+        truncate_widths.push_back(width <= (1ULL << 30) ? width : 0);
     }
 
     auto names_and_types = schema_processor.tryGetFieldsCharacteristics(schema_id, source_ids);
@@ -221,7 +242,7 @@ DataTypes resolvePartitionTypes(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not find key '{}' in schema {} or fields is empty", f_fields, schema_id);
 
     ChunkPartitioner partitioner(partition_fields, schema_fields, context, sample_block);
-    return partitioner.getResultTypes();
+    return {partitioner.getTransformResultTypes(), std::move(truncate_widths)};
 }
 
 }
@@ -375,7 +396,7 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
             state.schema_id,
             state.table_state.metadata_file_path);
 
-    state.partition_types
+    std::tie(state.partition_types, state.truncate_widths)
         = resolvePartitionTypes(*state.partition_spec, *current_schema, *components.schema_processor, state.schema_id, context);
 
     if (state.partition_types.size() != state.partition_columns.size())
@@ -387,6 +408,16 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
 AlterDropPartitionExecutor::TargetFilePaths
 AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state, const Row & target_partition) const
 {
+    /// A 32-bit `truncate` key names the partition of its `long` key only where a file records it.
+    const Row canonical_target = canonicalPartitionKey(target_partition, state.truncate_widths);
+    bool target_recorded = partitionEquals(canonical_target, target_partition);
+    bool has_equality_deletes = false;
+    auto matches = [&](const ProcessedManifestFileEntryPtr & entry)
+    {
+        target_recorded = target_recorded || partitionEquals(entry->normalized_partition_key_value, target_partition);
+        return partitionEquals(canonicalPartitionKey(entry->normalized_partition_key_value, state.truncate_widths), canonical_target);
+    };
+
     TargetFilePaths targets;
     auto collect = [&](const std::vector<ProcessedManifestFileEntryPtr> & entries)
     {
@@ -397,7 +428,7 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
             if (!parsed)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
-            if (partitionEquals(entry->normalized_partition_key_value, target_partition))
+            if (matches(entry))
                 targets.emplace(components.path_resolver.resolve(parsed->file_path_key));
         }
     };
@@ -414,12 +445,14 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
             if (!entry->parsed_entry)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
-            if (partitionEquals(entry->normalized_partition_key_value, target_partition))
-                throw Exception(
-                    ErrorCodes::NOT_IMPLEMENTED, "DROP PARTITION is not supported when the selected partition has equality deletes");
+            has_equality_deletes = matches(entry) || has_equality_deletes;
         }
     }
 
+    if (!target_recorded)
+        return {};
+    if (has_equality_deletes)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DROP PARTITION is not supported when the selected partition has equality deletes");
     return targets;
 }
 
@@ -474,7 +507,7 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
                 continue;
             }
 
-            assert_on_ambigious_partition_key(entry->normalized_partition_key_value);
+            assert_on_ambigious_partition_key(canonicalPartitionKey(entry->normalized_partition_key_value, state.truncate_widths));
 
             ++entries_to_remove;
             unprocessed_target_file_paths.erase(storage_path);
@@ -762,7 +795,7 @@ void AlterDropPartitionExecutor::run()
             FailPointInjection::pauseFailPoint(FailPoints::iceberg_drop_partition_pause_after_discovery);
         }
 
-        auto plan = buildDropPlan(state, targets, target_partition);
+        auto plan = buildDropPlan(state, targets, canonicalPartitionKey(target_partition, state.truncate_widths));
         if (!plan.target_manifests.partially_matched.empty())
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,

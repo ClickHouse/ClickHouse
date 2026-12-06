@@ -19,6 +19,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Storages/AlterCommands.h>
@@ -248,7 +249,7 @@ StorageObjectStorage::StorageObjectStorage(
         && !configuration->isDataLakeConfiguration();
     const bool catalog_manages_created_location
         = catalog_ && catalog_->managesTableLocation() && mode == LoadingStrictnessLevel::CREATE;
-    const bool is_attach = mode >= LoadingStrictnessLevel::ATTACH;
+    const bool is_attach = expectsExistingState(mode);
     const bool do_lazy_init = (lazy_init || catalog_manages_created_location || is_attach)
         && !need_resolve_columns_or_format && !need_resolve_sample_path;
     LOG_DEBUG(
@@ -288,7 +289,7 @@ StorageObjectStorage::StorageObjectStorage(
     {
         // If we don't have format or schema yet, we can't ignore failed configuration update,
         // because relevant configuration is crucial for format and schema inference
-        if (mode <= LoadingStrictnessLevel::CREATE || need_resolve_columns_or_format)
+        if (mode == LoadingStrictnessLevel::CREATE || need_resolve_columns_or_format)
         {
             throw;
         }
@@ -528,6 +529,14 @@ bool StorageObjectStorage::supportsDelete() const
     if (configuration->isDataLakeConfiguration())
         configuration->lazyInitializeIfNeeded(object_storage, CurrentThread::tryGetQueryContext());
     return configuration->supportsDelete();
+}
+
+bool StorageObjectStorage::supportsTruncate() const
+{
+    if (!configuration->isDataLakeConfiguration())
+        return true;
+
+    return configuration->supportsTruncate();
 }
 
 bool StorageObjectStorage::supportsParallelInsert() const
@@ -1382,8 +1391,11 @@ void StorageObjectStorage::truncate(
 
     if (configuration->isDataLakeConfiguration())
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                        "Truncate is not supported for data lake engine");
+        if (!configuration->supportsTruncate())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Truncate is not supported for this data lake engine");
+
+        getExternalMetadata(local_context)->truncate(local_context, catalog, getStorageID());
+        return;
     }
 
     if (path.hasGlobsIgnorePlaceholders())
@@ -1722,6 +1734,9 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
     params.apply(new_metadata, context);
 
     /// The stored definition of a data lake table gets its `PARTITION BY` and `ORDER BY` with the renamed columns.
+    /// As `AlterCommand::apply` does, a rename that changes what a name inside a lambda refers to is refused, but not by
+    /// a query that runs again a DDL that its initiator has committed.
+    const bool is_secondary_replay = isSecondaryDDLReplay(context);
     auto rename_columns = [&](const ASTPtr & ast) -> ASTPtr
     {
         if (!ast)
@@ -1732,7 +1747,10 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
             if (command.type != AlterCommand::RENAME_COLUMN)
                 continue;
             RenameColumnData rename_data{command.column_name, command.rename_to, /*rename_subcolumns=*/true, &new_metadata.columns};
-            RenameColumnVisitor(rename_data).visit(renamed);
+            if (is_secondary_replay)
+                RenameColumnVisitor(rename_data).visit(renamed);
+            else
+                renameColumnInStoredExpression(renamed, rename_data);
         }
         return renamed;
     };

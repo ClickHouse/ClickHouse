@@ -24,6 +24,8 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Poco/UUIDGenerator.h>
 #include <base/scope_guard.h>
+#include <Common/ObjectStorageKey.h>
+#include <base/pathToString.h>
 
 #include "config.h"
 #include <Databases/IDatabase.h>
@@ -345,18 +347,31 @@ std::string joinPathUnderPrefix(const std::string & prefix, const std::string & 
     if (prefix.empty())
         return path;
 
-    std::string_view key = path;
+    std::string key = path;
     if (key.starts_with("/"))
-        key.remove_prefix(1);
-    return fs::path(prefix) / key;
+        key.erase(0, 1);
+    /// The values are object storage keys, not filesystem paths: join them in string space, so
+    /// the separator stays a forward slash and the bytes stay UTF-8 on every host.
+    return appendObjectStorageKeySegment(prefix, key);
 }
 
-std::string relativizePathUnderPrefix(const std::string & prefix, const std::string & path)
+std::optional<std::string> relativizePathUnderPrefix(const std::string & prefix, const std::string & path)
 {
     if (prefix.empty())
         return path;
 
-    return fs::relative(path, prefix).string();
+    /// The inverse of `appendObjectStorageKeySegment`, in string space for the same reason as
+    /// `joinPathUnderPrefix`: `std::filesystem` would treat `\` in a key as a separator on Windows.
+    if (!path.starts_with(prefix))
+        return std::nullopt;
+
+    if (prefix.ends_with('/'))
+        return path.substr(prefix.size());
+
+    if (path.size() > prefix.size() && path[prefix.size()] == '/')
+        return path.substr(prefix.size() + 1);
+
+    return std::nullopt;
 }
 
 std::string formatObjectPath(
@@ -379,7 +394,11 @@ std::string formatObjectPath(
 
 Strings candidateKeysUnderPrefix(const std::string & prefix, const std::string & path)
 {
-    auto relative_path = relativizePathUnderPrefix(prefix, path);
+    auto maybe_relative_path = relativizePathUnderPrefix(prefix, path);
+    if (!maybe_relative_path)
+        return {};
+
+    auto relative_path = std::move(*maybe_relative_path);
     if (prefix.empty() || relative_path.empty() || relative_path.starts_with("/"))
         return {std::move(relative_path)};
 
@@ -561,7 +580,7 @@ void expandPaimonKeeperMacrosIfNeeded(
     /// unique keeper paths — especially after DROP + re-CREATE of the same table name.
     const auto allow_uuid_macro = args.table_id.hasUUID();
 
-    if (args.mode < LoadingStrictnessLevel::ATTACH)
+    if (!expectsExistingState(args.mode))
     {
         Macros::MacroExpansionInfo info;
         info.expand_special_macros_only = true;
