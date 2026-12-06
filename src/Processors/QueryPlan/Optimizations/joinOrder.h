@@ -173,6 +173,7 @@ struct QueryGraph
 
     /// DPsub chooses between hash and sort-merge joins by the sort order of their inputs; set from the graph's join settings.
     bool use_interesting_orders = false;
+    bool any_take_last_row = false;
     /// The order of a sort-merge join result is used by the sort of a later join (`optimize_sorting_by_input_stream_properties`).
     bool reuse_join_output_order = false;
     /// A hash join's runtime filter prunes the granules of the probe side by its primary key (`enable_join_runtime_filters_index_analysis`).
