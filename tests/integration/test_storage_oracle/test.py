@@ -69,6 +69,8 @@ CREATE TABLE insert_table (id NUMBER(10), i64 NUMBER(19), dec NUMBER(20, 5), f B
 
 CREATE TABLE privilege_table (id NUMBER(10), s VARCHAR2(200));
 
+CREATE TABLE low_cardinality_table (id NUMBER(10), s VARCHAR2(30));
+
 CREATE TABLE vector_table (id NUMBER(10) NOT NULL, v VECTOR(2, FLOAT32), w VECTOR);
 INSERT INTO vector_table VALUES (1, TO_VECTOR('[1.5, 2]', 2, FLOAT32), TO_VECTOR('[1, 2, 3]', 3, INT8));
 INSERT INTO vector_table VALUES (2, TO_VECTOR('[-0.25, 1e10]', 2, FLOAT32), TO_VECTOR('[0.5]', 1, FLOAT64));
@@ -513,6 +515,44 @@ def test_insert_needs_select_privilege(started_cluster):
         assert cluster.run_oracle_sql("SELECT id || ' ' || s FROM privilege_table;").strip() == "2 inserted"
     finally:
         cluster.run_oracle_sql(f"{in_pluggable_database}\nDROP USER IF EXISTS writer CASCADE;", as_sysdba=True)
+
+
+def test_low_cardinality(started_cluster):
+    # A column that is declared as LowCardinality is read and written as the type inside it.
+    address = f"'{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}'"
+    credentials = f"'{cluster.oracle_user}', '{cluster.oracle_password}'"
+
+    # Many rows in several blocks: Oracle does not send a value that is the same as in the previous row.
+    node.query(
+        "CREATE TABLE oracle_low_cardinality (ID Int64, GRP LowCardinality(Nullable(Int16)), NAME LowCardinality(String)) "
+        f"ENGINE = Oracle({address}, 'numbers_table', {credentials})",
+        settings={"allow_suspicious_low_cardinality_types": 1},
+    )
+    assert node.query(
+        "SELECT any(toTypeName(GRP)), any(toTypeName(NAME)), count(), uniqExact(NAME), sum(GRP), "
+        "countIf(NAME = concat('name', toString(ID % 100))) FROM oracle_low_cardinality FORMAT TSVRaw",
+        settings={"max_block_size": 1000},
+    ) == (
+        "LowCardinality(Nullable(Int16))\tLowCardinality(String)\t30000\t100\t"
+        f"{sum(level % 7 for level in range(1, 30001))}\t30000\n"
+    )
+    # The conditions on such columns are sent to Oracle and are applied to what is read.
+    assert node.query("SELECT count() FROM oracle_low_cardinality WHERE NAME = 'name7' AND GRP = 3") == (
+        f"{sum(1 for level in range(1, 30001) if level % 100 == 7 and level % 7 == 3)}\n"
+    )
+    node.query("DROP TABLE oracle_low_cardinality")
+
+    node.query(
+        "CREATE TABLE oracle_low_cardinality (ID Int64, S LowCardinality(Nullable(String))) "
+        f"ENGINE = Oracle({address}, 'low_cardinality_table', {credentials})"
+    )
+    node.query("INSERT INTO oracle_low_cardinality VALUES (1, 'a'), (2, 'a'), (3, NULL), (4, 'b')")
+    assert node.query("SELECT ID, S FROM oracle_low_cardinality ORDER BY ID FORMAT TSVRaw") == "1\ta\n2\ta\n3\t\\N\n4\tb\n"
+    assert (
+        cluster.run_oracle_sql("SELECT COUNT(*) || ' ' || COUNT(s) || ' ' || COUNT(DISTINCT s) FROM low_cardinality_table;").strip()
+        == "4 3 2"
+    )
+    node.query("DROP TABLE oracle_low_cardinality")
 
 
 def test_redirect(started_cluster):

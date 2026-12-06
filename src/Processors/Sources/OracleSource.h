@@ -48,6 +48,10 @@ private:
     VectorWithMemoryTracking<Oracle::ValueReader> readers;
     VectorWithMemoryTracking<UInt8> nullable;
 
+    /// The types of the columns that the values are read into: the types of the header without `LowCardinality`.
+    /// The values are appended to full columns, and a `LowCardinality` column is made of them when a block is complete.
+    VectorWithMemoryTracking<DataTypePtr> read_types;
+
     bool started = false;
     bool all_rows_read = false;
 

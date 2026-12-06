@@ -4,6 +4,7 @@
 #include <Columns/ColumnString.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 
 namespace DB
@@ -119,11 +120,13 @@ void OracleSource::start()
 
     readers.reserve(infos.size());
     nullable.reserve(infos.size());
+    read_types.reserve(infos.size());
     for (size_t i = 0; i < infos.size(); ++i)
     {
-        const auto & type = header.getByPosition(i).type;
+        auto type = recursiveRemoveLowCardinality(header.getByPosition(i).type);
         nullable.push_back(type->isNullable());
         readers.push_back(Oracle::createValueReader(infos[i], removeNullable(type), (*connection)->getNationalCharset()));
+        read_types.push_back(std::move(type));
     }
 }
 
@@ -140,7 +143,10 @@ Chunk OracleSource::generate()
             return {};
     }
 
-    columns = getPort().getHeader().cloneEmptyColumns();
+    columns.clear();
+    columns.reserve(read_types.size());
+    for (const auto & type : read_types)
+        columns.push_back(type->createColumn());
     num_rows = 0;
 
     while (num_rows < max_block_size)
@@ -178,7 +184,15 @@ Chunk OracleSource::generate()
     if (num_rows == 0)
         return {};
 
-    return Chunk(std::move(columns), num_rows);
+    /// A column that is declared as `LowCardinality` is made of the full column of its values.
+    const Block & header = getPort().getHeader();
+    Columns result;
+    result.reserve(columns.size());
+    for (size_t i = 0; i < columns.size(); ++i)
+        result.push_back(recursiveLowCardinalityTypeConversion(std::move(columns[i]), read_types[i], header.getByPosition(i).type));
+    columns.clear();
+
+    return Chunk(std::move(result), num_rows);
 }
 
 void OracleSource::onValue(size_t column, std::string_view value)
