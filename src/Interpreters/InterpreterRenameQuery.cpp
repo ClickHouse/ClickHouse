@@ -229,7 +229,6 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
         std::vector<StorageID> to_mv_dependencies;
         std::vector<StorageID> to_plain_view_dependencies;
         std::vector<StorageID> to_plain_view_dependents;
-        std::vector<StorageID> to_dependent_views;
 
         std::optional<DatabaseCatalog::RecomputedDependencies> from_recomputed_dependencies;
         std::optional<DatabaseCatalog::RecomputedDependencies> to_recomputed_dependencies;
@@ -262,8 +261,6 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             std::tie(to_ref_dependencies, to_loading_dependencies, to_mv_dependencies, to_plain_view_dependencies) = database_catalog.removeDependencies(to_table_id, false, false, false, /*is_view=*/ true);
             from_plain_view_dependents = database_catalog.takePlainViewDependents(from_table_id);
             to_plain_view_dependents = database_catalog.takePlainViewDependents(to_table_id);
-            from_dependent_views = database_catalog.takeSourceViewDependencies(from_table_id);
-            to_dependent_views = database_catalog.takeSourceViewDependencies(to_table_id);
         }
         else
         {
@@ -297,9 +294,8 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
 
             if (exchange_tables)
             {
-                /// See #105021: source-side edges (MV and plain-view dependents) follow the name, not the storage.
-                DatabaseCatalog::instance().addSourceViewDependencies(from_table_id, from_dependent_views);
-                DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, to_dependent_views);
+                /// An exchange leaves source-view edges on the names: an `MV`'s `select_table_id` is not rewritten by a rename.
+                /// Plain-view dependents also follow the name, not the storage (see #105021).
                 if (!from_plain_view_dependents.empty())
                     DatabaseCatalog::instance().addDependencies(from_table_id, {}, {}, {}, {}, from_plain_view_dependents);
                 if (!to_plain_view_dependents.empty())
@@ -307,6 +303,7 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             }
             else
             {
+                /// A plain `RENAME` re-keys source-view edges (needed for a move across databases, see `01155_rename_move_materialized_view`).
                 DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, from_dependent_views);
             }
 
@@ -335,7 +332,6 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             DatabaseCatalog::instance().addSourceViewDependencies(from_table_id, from_dependent_views);
             if (!to_ref_dependencies.empty() || !to_loading_dependencies.empty() || !to_mv_dependencies.empty() || !to_plain_view_dependencies.empty() || !to_plain_view_dependents.empty())
                 DatabaseCatalog::instance().addDependencies(to_table_id, to_ref_dependencies, to_loading_dependencies, to_mv_dependencies, to_plain_view_dependencies, to_plain_view_dependents);
-            DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, to_dependent_views);
             throw;
         }
     }

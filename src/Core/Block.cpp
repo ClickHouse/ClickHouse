@@ -91,7 +91,7 @@ static bool haveCompatibleColumnStructure(const IColumn & actual, const IColumn 
     if (actual_agg && expected_agg)
         return actual_agg->getAggregateFunction()->haveSameStateRepresentation(*expected_agg->getAggregateFunction());
 
-    if (typeid(actual) != typeid(expected))
+    if (!typeidEquals(typeid(actual), typeid(expected)))
         return false;
 
     /// `Variant` is compositional too: its type equality (checked before this point) already
@@ -1012,6 +1012,27 @@ Names Block::getDataTypeNames() const
 bool blocksHaveEqualStructure(const Block & lhs, const Block & rhs)
 {
     return checkBlockStructure<bool>(lhs, rhs, "", false);
+}
+
+
+bool blocksHaveIdenticalStructure(const Block & lhs, const Block & rhs)
+{
+    size_t columns = lhs.columns();
+    if (rhs.columns() != columns)
+        return false;
+
+    for (size_t i = 0; i < columns; ++i)
+    {
+        const auto & left = lhs.getByPosition(i);
+        const auto & right = rhs.getByPosition(i);
+
+        if (left.name != right.name
+            || !left.type || !right.type || !left.type->equals(*right.type)
+            || !left.column || !right.column || !left.column->structureEquals(*right.column))
+            return false;
+    }
+
+    return true;
 }
 
 
