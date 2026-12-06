@@ -634,7 +634,13 @@ private:
         // return a reference to this value as Float32.
         using StorageType = NearestFieldType<std::decay_t<T>>;
         if constexpr (is_stored_out_of_line<StorageType>)
-            return **reinterpret_cast<StorageType **>(&storage);
+        {
+            /// A Field of such a type always owns a value: it is allocated when the Field is created,
+            /// and a move turns the source into a `Null`.
+            StorageType * value = *reinterpret_cast<StorageType **>(&storage);
+            chassert(value);
+            return *value;
+        }
         else
             return *reinterpret_cast<StorageType *>(&storage);
     }
