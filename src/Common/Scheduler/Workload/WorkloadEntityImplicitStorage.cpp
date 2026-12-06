@@ -65,7 +65,11 @@ WorkloadEntities makeImplicitEntities(const ImplicitWorkloadEntitiesConfig & con
     if (config.respect_cpu_limit && config.cpu_slots != ImplicitWorkloadEntitiesConfig::unlimited)
         root_changes.emplace_back("max_concurrent_threads", Field(static_cast<UInt64>(config.cpu_slots)), "");
     if (config.respect_memory_limit && config.memory_bytes != ImplicitWorkloadEntitiesConfig::unlimited)
+    {
         root_changes.emplace_back("max_memory", Field(static_cast<UInt64>(config.memory_bytes)), "");
+        if (config.memory_to_spill_ratio > 0)
+            root_changes.emplace_back("max_memory_to_spill_ratio", Field(config.memory_to_spill_ratio), "");
+    }
 
     WorkloadEntities entities;
     entities.emplace(WorkloadEntityKey{WorkloadEntityType::Workload, ""}, makeWorkload("", std::move(root_changes)));
@@ -112,6 +116,9 @@ void WorkloadEntityImplicitStorage::stopWatching()
 
 void WorkloadEntityImplicitStorage::updateImplicitEntities(const ImplicitWorkloadEntitiesConfig & new_config)
 {
+    if (!(new_config.memory_to_spill_ratio >= 0 && new_config.memory_to_spill_ratio <= 1))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Server setting 'workloads_server_memory_to_spill_ratio' must be in the range [0, 1], got {}", new_config.memory_to_spill_ratio);
     auto lock = getLock();
     config = new_config;
     replaceOwnEntities(lock, makeImplicitEntities(config));
