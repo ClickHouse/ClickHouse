@@ -476,16 +476,18 @@ public:
         replaced = {};
     }
 
-    /// Appends misses of a fixed-width key as `add` would, or `addCount` with multiplicities, through array
-    /// ends that the caller's loop keeps in registers. `add` and `addCount` store every end back after each
-    /// miss, and the key's bytes, stored as `char`, may alias the ends, so the next miss loads them all
-    /// again. The appender reserves room for `max_records` records, so its appends check nothing. The caller
-    /// guarantees that nothing else touches the batch until `commit` sets the sizes of the arrays.
+    /// Appends misses of a fixed-width key as the batch's `add` would, or its `addCount` with multiplicities,
+    /// through array ends that the caller's loop keeps in registers. The batch's `add` and `addCount` store
+    /// every end back after each miss, and the key's bytes, stored as `char`, may alias the ends, so the next
+    /// miss loads them all again. The appender reserves room for `max_records` records, so its appends check
+    /// nothing. The caller guarantees that nothing else touches the batch until `commit` sets the sizes of
+    /// the arrays. Every member is inlined: a call that took the appender's address would keep its ends in
+    /// memory, where the stores of the keys' bytes may alias them.
     template <typename RecordKey, bool with_multiplicities>
     class FixedKeyAppender
     {
     public:
-        FixedKeyAppender(AdaptiveMissBatch & batch_, size_t max_records)
+        ALWAYS_INLINE FixedKeyAppender(AdaptiveMissBatch & batch_, size_t max_records)
             : batch(batch_)
         {
             static_assert(!adaptive_key_stages_bytes<RecordKey>);
@@ -505,24 +507,26 @@ public:
         }
 
         void ALWAYS_INLINE add(UInt32 row, UInt64 hash, const RecordKey & key)
+            requires(!with_multiplicities)
         {
-            *rows_end++ = row;
-            *hashes_end++ = hash;
-            unalignedStore<RecordKey>(keys_end, key);
-            keys_end += sizeof(RecordKey);
-            if constexpr (with_multiplicities)
-                *multiplicities_end++ = 1;
+            addDescriptor(row, hash, key);
         }
 
-        /// The multiplicity of the batch's last record, which an earlier appender may have added. The caller
-        /// guarantees that the batch has a record.
+        void ALWAYS_INLINE addCount(UInt32 row, UInt64 hash, const RecordKey & key, UInt32 multiplicity)
+            requires with_multiplicities
+        {
+            addDescriptor(row, hash, key);
+            *multiplicities_end++ = multiplicity;
+        }
+
+        /// The multiplicity of the batch's last record. The caller guarantees that the batch has a record.
         UInt32 & ALWAYS_INLINE lastMultiplicity()
             requires with_multiplicities
         {
             return multiplicities_end[-1];
         }
 
-        void commit()
+        void ALWAYS_INLINE commit()
         {
             const size_t records = rows_end - batch.source_rows.data();
             batch.source_rows.resize_assume_reserved(records);
@@ -533,6 +537,14 @@ public:
         }
 
     private:
+        void ALWAYS_INLINE addDescriptor(UInt32 row, UInt64 hash, const RecordKey & key)
+        {
+            *rows_end++ = row;
+            *hashes_end++ = hash;
+            unalignedStore<RecordKey>(keys_end, key);
+            keys_end += sizeof(RecordKey);
+        }
+
         AdaptiveMissBatch & batch;
         UInt32 * rows_end;
         UInt64 * hashes_end;

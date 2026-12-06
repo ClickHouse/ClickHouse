@@ -69,13 +69,14 @@ public:
 
     [[nodiscard]] bool isOpen() const { return open; }
 
+    /// Whether the misses of the next block look the tails up: what `startBlock` will return.
+    [[nodiscard]] bool isOpenForNextBlock() const { return open || reopens(); }
+
     /// Starts a block, and returns whether its misses look the tails up. Closed tails reopen when the watch
-    /// has taken the credit back, or for a try. A second call for the same block returns the same answer and
-    /// changes nothing, so a caller may ask before it decides which code stages the block (see
-    /// `Aggregator::executeFrozenBypassed`).
+    /// has taken the credit back, or for a try.
     bool startBlock()
     {
-        if (!open && (credit >= credit_floor || closed_misses >= retry_misses))
+        if (!open && reopens())
         {
             open = true;
             filling = true;
@@ -123,6 +124,10 @@ private:
     /// The credit of windows with exactly the hit rate that keeps the tails open: each takes a quarter away
     /// and adds `window / min_hit_rate_inverse` hits.
     static constexpr size_t credit_floor = 4 * window / min_hit_rate_inverse;
+
+    /// Whether closed tails reopen at the next block: the watch has taken the credit back, or they are due
+    /// for a try.
+    [[nodiscard]] bool reopens() const { return credit >= credit_floor || closed_misses >= retry_misses; }
 
     /// Ends a window. It may have more or fewer lookups than `window`, so its hits count in proportion.
     void endWindow()

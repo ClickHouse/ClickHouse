@@ -15,7 +15,8 @@
 /// one of two combiners, as the gate of the tails decides (see `AdaptiveTailsGate`): one folds the misses of
 /// a key into the tail of its partition, and the other only the repeats of the previous miss. A driver,
 /// `combineRowMisses`, runs the kernel's probe loop through them. Otherwise a stager stages every miss as a
-/// record of its own.
+/// record of its own. Some blocks whose rows all miss while the tails are closed skip the kernel, and a third
+/// combiner stages them with the records of the second (see `AdaptiveBypassedRunCombiner`).
 
 namespace ProfileEvents
 {
@@ -495,6 +496,65 @@ private:
     bool has_previous = false;
 };
 
+/// Stages the rows of a block that miss while the tails are closed, outside the frozen kernels (see
+/// `Aggregator::tryStageFrozenBlockDirectly`), with the records that an `AdaptiveRunCombiner` stages for
+/// them: a run of the previous run's key combines into its record, which counts the run's rows for a count
+/// record, and any other run starts a record. Only for key-only and count records of a fixed-width key,
+/// which it appends through array ends in registers (see `AdaptiveMissBatch::FixedKeyAppender`). It hashes,
+/// with `data`, only the keys of the records that it starts. Every member is inlined, so that the caller's
+/// loop keeps the combiner's fields in registers.
+template <typename RecordKey, AdaptiveMissCombine kind, typename Data>
+class AdaptiveBypassedRunCombiner
+{
+    static_assert(kind != AdaptiveMissCombine::selection);
+    static constexpr bool with_count = kind == AdaptiveMissCombine::counts;
+
+public:
+    /// The runs start at most `max_records` records.
+    ALWAYS_INLINE AdaptiveBypassedRunCombiner(const Data & data_, AdaptiveMissBatch & misses, size_t max_records)
+        : data(data_)
+        , appender(misses, max_records)
+    {
+    }
+
+    /// Takes the `rows` rows from `row` on, all of `key`. The caller guarantees that they follow every row
+    /// that the combiner took.
+    void ALWAYS_INLINE add(size_t row, const RecordKey & key, [[maybe_unused]] UInt32 rows = 1)
+    {
+        if (has_previous && key == previous_key)
+        {
+            if constexpr (with_count)
+                appender.lastMultiplicity() += rows;
+            return;
+        }
+        if constexpr (with_count)
+            appender.addCount(static_cast<UInt32>(row), data.hash(key), key, rows);
+        else
+            appender.add(static_cast<UInt32>(row), data.hash(key), key);
+        previous_key = key;
+        has_previous = true;
+        ++started_rows;
+    }
+
+    /// Ends the pass over `missed_rows` rows: sets the sizes of the batch's arrays, and reports the rows
+    /// that combined into earlier records, as `AdaptiveCombinerBase::finish` does. The first row of a run
+    /// starts its record and the others combine into it, as when a kernel takes them one by one.
+    void ALWAYS_INLINE finish(size_t missed_rows)
+    {
+        appender.commit();
+        ProfileEvents::increment(ProfileEvents::AdaptiveAggregationCombinedRows, missed_rows - started_rows);
+    }
+
+private:
+    const Data & data;
+    AdaptiveMissBatch::FixedKeyAppender<RecordKey, with_count> appender;
+    /// The key of the previous run, and whether there is one.
+    RecordKey previous_key{};
+    bool has_previous = false;
+    /// The rows that started records.
+    size_t started_rows = 0;
+};
+
 /// The tails of the producer's partitions, which the first frozen block of a phase creates.
 template <typename RecordKey>
 AdaptivePartitionTails<RecordKey> & adaptivePartitionTailsOf(AdaptiveAggregationProducer & adaptive)
@@ -554,8 +614,9 @@ AdaptiveLocalProbes ALWAYS_INLINE combineRowMisses(
         if (!open)
             emptyClosedTails(tails);
     }
-    /// `Aggregator::executeFrozenBypassed` stages some blocks of closed tails outside the kernels, with the
-    /// records and the counters of this pass, so a change of this pass applies there too.
+    /// `Aggregator::tryStageFrozenBlockDirectly` stages some blocks of closed tails outside the kernels, with
+    /// the records and the counters of this pass (see `AdaptiveBypassedRunCombiner`), so a change of this
+    /// pass applies there too.
     if (row != row_end)
     {
         AdaptiveRunCombiner<RecordKey, kind, KeepKeyBytes> combiner(adaptive, keep_key_bytes, selection);
