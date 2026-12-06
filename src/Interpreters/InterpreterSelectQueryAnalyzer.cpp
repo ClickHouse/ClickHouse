@@ -645,7 +645,7 @@ QueryPlan && InterpreterSelectQueryAnalyzer::extractQueryPlan() &&
     return std::move(planner).extractQueryPlan();
 }
 
-void InterpreterSelectQueryAnalyzer::applyDistributedPlanFallbackIfNeeded(bool check_worker_versions)
+void InterpreterSelectQueryAnalyzer::applyDistributedPlanFallbackIfNeeded()
 {
     if (!context->getSettingsRef()[Setting::make_distributed_plan])
         return;
@@ -659,7 +659,6 @@ void InterpreterSelectQueryAnalyzer::applyDistributedPlanFallbackIfNeeded(bool c
     query_plan.addDistributedPlanDecisionContext(context);
 
     QueryPlanOptimizationSettings probe_settings(context);
-    probe_settings.distributed_plan_check_worker_versions = probe_settings.distributed_plan_check_worker_versions && check_worker_versions;
     query_plan.applyDistributedPlanFallbackToLocal(probe_settings);
 }
 

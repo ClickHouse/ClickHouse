@@ -17,9 +17,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <string_view>
-
-#include <fmt/format.h>
 
 namespace ProfileEvents
 {
@@ -301,71 +298,6 @@ TEST(StaticStatelessWorkersProvider, ClusterFormRetiredWhenRemoteServersChange)
     auto p2 = registry.getProvider("dyn");
     EXPECT_NE(p1.get(), p2.get());
     EXPECT_EQ(p2->allocate(0, PROVISIONING_TIMEOUT_MS)->getAddresses()[0].host, "host-b");
-}
-
-/// `<query_plan_serialization_version>` is the version of every worker of a static cluster; without it the workers have none.
-TEST(StaticStatelessWorkersProvider, ConfiguredPlanVersionIsTheVersionOfEveryWorker)
-{
-    applyStatelessWorkerConfig(R"(
-    <remote_servers>
-        <sw_versioned>
-            <shard>
-                <replica><host>host-a</host><port>9000</port></replica>
-                <replica><host>host-b</host><port>9000</port></replica>
-            </shard>
-        </sw_versioned>
-    </remote_servers>
-    <stateless_worker_client>
-        <enabled>1</enabled>
-        <clusters>
-            <versioned><cluster>sw_versioned</cluster><query_plan_serialization_version>22</query_plan_serialization_version></versioned>
-            <unversioned><host>host-c</host></unversioned>
-        </clusters>
-    </stateless_worker_client>
-)");
-    StaticStatelessWorkersProvider versioned(getContext().context->getConfigRef(), "stateless_worker_client.clusters.versioned");
-    const auto addresses = versioned.allocate(0, PROVISIONING_TIMEOUT_MS)->getAddresses();
-    ASSERT_EQ(addresses.size(), 2u);
-    for (const auto & address : addresses)
-        EXPECT_EQ(address.query_plan_serialization_version, 22u) << address.host;
-    for (const auto & state : versioned.getWorkersState())
-        EXPECT_EQ(state.query_plan_serialization_version, 22u) << state.hostname;
-
-    StaticStatelessWorkersProvider unversioned(getContext().context->getConfigRef(), "stateless_worker_client.clusters.unversioned");
-    const auto unversioned_addresses = unversioned.allocate(0, PROVISIONING_TIMEOUT_MS)->getAddresses();
-    ASSERT_EQ(unversioned_addresses.size(), 1u);
-    EXPECT_FALSE(unversioned_addresses[0].query_plan_serialization_version.has_value());
-}
-
-/// A new version of the workers of a static cluster retires the provider, so new queries take the new version.
-TEST(StaticStatelessWorkersProvider, ClusterFormRetiredWhenPlanVersionChanges)
-{
-    const auto config_with_version = [](std::string_view version)
-    {
-        return fmt::format(R"(
-    <remote_servers>
-        <sw_dyn><shard><replica><host>host-a</host><port>9000</port></replica></shard></sw_dyn>
-    </remote_servers>
-    <stateless_worker_client>
-        <enabled>1</enabled>
-        <clusters><dyn><cluster>sw_dyn</cluster><query_plan_serialization_version>{}</query_plan_serialization_version></dyn></clusters>
-    </stateless_worker_client>
-)", version);
-    };
-
-    applyStatelessWorkerConfig(config_with_version("21"));
-    StatelessWorkersProviderRegistry registry;
-    auto p1 = registry.getProvider("dyn");
-    ASSERT_TRUE(p1);
-    EXPECT_EQ(p1->allocate(0, PROVISIONING_TIMEOUT_MS)->getAddresses()[0].query_plan_serialization_version, 21u);
-
-    applyStatelessWorkerConfig(config_with_version("22"));
-    registry.reloadConfig(getContext().context->getConfigRef());
-    EXPECT_FALSE(registry.tryGetProvider("dyn"));
-
-    auto p2 = registry.getProvider("dyn");
-    EXPECT_NE(p1.get(), p2.get());
-    EXPECT_EQ(p2->allocate(0, PROVISIONING_TIMEOUT_MS)->getAddresses()[0].query_plan_serialization_version, 22u);
 }
 
 /// The provider reads the liveness of the cluster that `<cluster>` names. A change of that name must

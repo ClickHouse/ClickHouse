@@ -80,9 +80,8 @@ public:
     /// `make_distributed_plan = false` into every registered context: this one and the query tree node
     /// contexts the planners registered. Second-pass index analysis reads the setting live from the
     /// contexts the plan steps captured when it builds `IN`-subquery sets. Must run before
-    /// `QueryPlanOptimizationSettings` is constructed from the context. Idempotent. Without `check_worker_versions` (`EXPLAIN`)
-    /// the decision leases no workers.
-    void applyDistributedPlanFallbackIfNeeded(bool check_worker_versions = true);
+    /// `QueryPlanOptimizationSettings` is constructed from the context. Idempotent.
+    void applyDistributedPlanFallbackIfNeeded();
 
     void addStorageLimits(const StorageLimitsList & storage_limits);
 

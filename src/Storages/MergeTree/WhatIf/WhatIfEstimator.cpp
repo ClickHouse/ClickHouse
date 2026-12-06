@@ -364,7 +364,7 @@ WhatIfResult estimateHypotheticalObjects(
     {
         InterpreterSelectQueryAnalyzer interpreter(select_query_copy, local_context, query_options);
         analyzed_query = interpreter.getQueryTree()->clone();
-        interpreter.applyDistributedPlanFallbackIfNeeded(/*check_worker_versions=*/ false);
+        interpreter.applyDistributedPlanFallbackIfNeeded();
         plan_context = interpreter.getContext();
         plan = std::move(interpreter).extractQueryPlan();
     }
@@ -592,7 +592,7 @@ WhatIfResult estimateHypotheticalObjects(
     auto weigh = [&](const HypotheticalProjectionPtr & hypothetical)
     {
         InterpreterSelectQueryAnalyzer interpreter(analyzed_query->clone(), plan_context, query_options);
-        interpreter.applyDistributedPlanFallbackIfNeeded(/*check_worker_versions=*/ false);
+        interpreter.applyDistributedPlanFallbackIfNeeded();
         auto weigh_context = interpreter.getContext();
         auto weigh_plan = std::move(interpreter).extractQueryPlan();
         for (auto * weigh_read : collectReadSteps(weigh_plan.getRootNode()))

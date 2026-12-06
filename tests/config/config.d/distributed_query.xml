@@ -10,8 +10,6 @@
         <enabled>1</enabled>
         <!-- Distributed reads require a single-shard worker cluster (replicas hold the same data). -->
         <cluster>test_cluster_one_shard_two_replicas</cluster>
-        <!-- The workers are this server, so its `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`. -->
-        <query_plan_serialization_version>22</query_plan_serialization_version>
     </stateless_worker_client>
 
     <distributed_query>

@@ -47,8 +47,6 @@ public:
         const std::string & name,
         IQueryPlanStep::Deserialization & ctx) const;
 
-    [[nodiscard]] bool hasStep(const std::string & name) const { return steps.contains(name); }
-
     /// The version to write for a stream serialized at `plan_version`: the newest one the peer's
     /// release knows.
     [[nodiscard]] UInt64 versionToWrite(const std::string & name, UInt64 plan_version) const;

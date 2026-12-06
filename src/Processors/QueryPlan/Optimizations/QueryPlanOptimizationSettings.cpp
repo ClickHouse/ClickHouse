@@ -53,7 +53,6 @@ namespace Setting
     extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsBool group_by_top_k_optimization_shared_boundary;
     extern const SettingsBool distributed_plan_fallback_to_local_execution;
-    extern const SettingsBool distributed_plan_check_worker_versions;
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool optimize_aggregation_in_order;
     extern const SettingsBool optimize_distinct_in_order;
@@ -394,7 +393,6 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     /// NOTE: projection rewrites are disabled for a distributed plan in `QueryPlan::optimize`, after
     /// the decision on whether the plan is distributed at all.
     distributed_plan_fallback_to_local_execution = from[Setting::distributed_plan_fallback_to_local_execution];
-    distributed_plan_check_worker_versions = from[Setting::distributed_plan_check_worker_versions];
     distributed_plan_execute_locally = from[Setting::distributed_plan_execute_locally];
     distributed_plan_default_shuffle_join_bucket_count = from[Setting::distributed_plan_default_shuffle_join_bucket_count];
     distributed_plan_default_reader_bucket_count = from[Setting::distributed_plan_default_reader_bucket_count];

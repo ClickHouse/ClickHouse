@@ -31,8 +31,6 @@ struct StatelessWorkerState
     uint16_t port = 0;
     bool secure = false;
     uint64_t worker_version = 0;
-    /// `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` of the worker; unset when it reported none.
-    std::optional<uint64_t> query_plan_serialization_version;
     uint64_t memory_bytes = 0;
     uint64_t cpu_cores = 0;
     std::string status;

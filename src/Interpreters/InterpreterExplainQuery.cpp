@@ -1056,7 +1056,7 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
         InterpreterSelectQueryAnalyzer interpreter(ast.getExplainedQuery(), planning_context, inner_options);
         /// A query that falls back to local execution is analyzable, and the
         /// decision must land on the interpreter context
-        interpreter.applyDistributedPlanFallbackIfNeeded(/*check_worker_versions=*/ false);
+        interpreter.applyDistributedPlanFallbackIfNeeded();
         result->context = interpreter.getContext();
         result->parallel_replicas_builder = interpreter.getQueryPlanWithParallelReplicasBuilder();
         /// Force planning so the effective ignore flags settle before we read them.
@@ -1260,7 +1260,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 /// explained plan and the interpreter context match a real run. Skipped without
                 /// `optimize`: the raw plan is shown and no distributed decision is ever made.
                 if (settings.optimize)
-                    interpreter.applyDistributedPlanFallbackIfNeeded(/*check_worker_versions=*/ false);
+                    interpreter.applyDistributedPlanFallbackIfNeeded();
                 context = interpreter.getContext();
                 plan = std::move(interpreter).extractQueryPlan();
             }
@@ -1332,7 +1332,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                     InterpreterSelectQueryAnalyzer interpreter(ast.getExplainedQuery(), query_context, options);
                     /// Match execution: `buildQueryPipeline` below optimizes the plan, so the
                     /// distributed-to-local fallback must be decided on the contexts first.
-                    interpreter.applyDistributedPlanFallbackIfNeeded(/*check_worker_versions=*/ false);
+                    interpreter.applyDistributedPlanFallbackIfNeeded();
                     context = interpreter.getContext();
                     plan = std::move(interpreter).extractQueryPlan();
                 }
@@ -1401,7 +1401,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 InterpreterSelectQueryAnalyzer interpreter(ast.getExplainedQuery(), query_context, SelectQueryOptions());
                 /// Match execution: `buildQueryPipeline` below optimizes the plan, so the
                 /// distributed-to-local fallback must be decided on the contexts first.
-                interpreter.applyDistributedPlanFallbackIfNeeded(/*check_worker_versions=*/ false);
+                interpreter.applyDistributedPlanFallbackIfNeeded();
                 context = interpreter.getContext();
                 plan = std::move(interpreter).extractQueryPlan();
             }

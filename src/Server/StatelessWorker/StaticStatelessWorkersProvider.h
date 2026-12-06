@@ -8,7 +8,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
-#include <optional>
 #include <vector>
 
 namespace Poco
@@ -26,7 +25,6 @@ namespace DB
 /// `remote_servers` cluster whose replicas are the workers, with their `stateless_worker_port` and
 /// `streaming_exchange_port`) or `<host>` (one host with default ports). The workers are resolved once,
 /// when the provider is built; a config change rebuilds the provider rather than updating it.
-/// `<query_plan_serialization_version>` is the version of all its workers; without it they report none.
 /// A query does not use the replicas of `<cluster>` that are known to be inactive.
 class StaticStatelessWorkersProvider final : public IStatelessWorkersProvider
 {
@@ -76,8 +74,6 @@ private:
 
     /// The configured `<cluster>`; empty for `<host>` and for a query snapshot.
     String cluster_name;
-    /// The configured version of the workers, for the replicas of `cluster_name`.
-    std::optional<UInt64> query_plan_serialization_version;
     /// The worker addresses resolved from the configuration when the provider was built.
     std::vector<StatelessWorkerAddress> addresses;
 

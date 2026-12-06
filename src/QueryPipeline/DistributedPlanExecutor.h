@@ -176,9 +176,6 @@ protected:
 
     [[nodiscard]] virtual bool waitsForFilterOnlyStages() const { return false; }
 
-    /// Called by `start` before any stage starts.
-    virtual void prepareStages() {}
-
     void checkCancelled() const;
 
     const UUID unique_query_id;
@@ -204,10 +201,6 @@ std::unique_ptr<DistributedQueryPlanExecutor> createDistributedQueryExecutor(
 /// Idempotent and lock-free with respect to the executor lifecycle, so cancellation paths can call
 /// it without waiting for the executor mutex.
 void cancelDistributedQueryInMemoryExchanges(const UUID & unique_query_id, std::exception_ptr failure);
-
-/// What the stateless workers of the query's allocation can run: the reason they cannot, or the query plan serialization version
-/// to write at. Checked once per allocation.
-StatelessWorkersCompatibility getStatelessWorkersCompatibility(const ContextPtr & context);
 
 /// Contains info about hosts assigned to exchange buckets
 struct ExchangeStreamSources

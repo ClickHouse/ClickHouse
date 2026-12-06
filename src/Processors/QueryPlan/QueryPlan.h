@@ -357,8 +357,6 @@ private:
     /// (`enable_cascades_optimizer`, the `distributed_plan_default_*_bucket_count` values, the
     /// projection force flags). It holds today because they all come from the same query context.
     DistributedPlanDecision distributed_plan_decision = DistributedPlanDecision::Undecided;
-    /// The `Distributed` decision checked the workers' versions. Next to the decision, so it takes no extra space.
-    bool distributed_plan_checked_worker_versions = false;
     /// The reason of a `FellBack` decision, for `EXPLAIN`.
     String distributed_plan_fallback_reason;
 };

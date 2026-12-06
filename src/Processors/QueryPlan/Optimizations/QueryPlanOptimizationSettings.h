@@ -211,8 +211,6 @@ struct QueryPlanOptimizationSettings
     bool distributed_plan_single_stage = false;  /// For debugging purposes: force distributed plan to be single-stage
     bool distributed_plan_fallback_to_local_execution
         = true; /// Fall back to local execution instead of throwing when the plan cannot be distributed
-    /// TODO AI made this decision: off by default until the workers report their versions; turn it on for the beta.
-    bool distributed_plan_check_worker_versions = false; /// Fall back when the leased workers cannot read this server's formats
     UInt64 distributed_plan_default_shuffle_join_bucket_count = 8;
     UInt64 distributed_plan_default_reader_bucket_count = 0; /// Bucket count for read steps in distributed query plan, 0 - automatic
     UInt64 distributed_plan_min_rows_per_reader = 1000000; /// Minimum rows per read task for the automatic bucket count

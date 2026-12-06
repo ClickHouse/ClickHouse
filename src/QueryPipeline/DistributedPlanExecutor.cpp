@@ -125,8 +125,6 @@ namespace FailPoints
     extern const char distributed_plan_status_check_reenqueue_fault[];
     extern const char distributed_plan_record_failure_while_starting_tasks[];
     extern const char distributed_plan_runtime_filter_receive_branch_fails_before_connect[];
-    extern const char stateless_worker_report_no_plan_version[];
-    extern const char stateless_worker_report_previous_plan_version[];
 }
 
 class TaskParameters : public IParameterLookup
@@ -799,8 +797,7 @@ ExchangeLookupPtr createExchangeLookup(
 }
 
 
-static String serializeQueryPlan(
-    const QueryPlan & query_plan, const ContextPtr & context, UInt64 plan_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION)
+static String serializeQueryPlan(const QueryPlan & query_plan, const ContextPtr & context)
 {
     /// A shipped set must be complete, so the overflow mode is always throw;
     /// `transfer_overflow_mode = 'break'` does not apply to it.
@@ -809,7 +806,7 @@ static String serializeQueryPlan(
         settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::THROW);
 
     WriteBufferFromOwnString out;
-    query_plan.serializeForDistributedTask(out, plan_version, sets_transfer_limits);
+    query_plan.serializeForDistributedTask(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, sets_transfer_limits);
     return out.str();
 }
 
@@ -1403,34 +1400,6 @@ static WorkerAddress resolveWorkerAddress(
     address.stateless_worker_port = static_cast<UInt16>(dispatch_port);
 
     return address;
-}
-
-/// The query plan serialization version to write at: the lowest of this server's and the workers'.
-static StatelessWorkersCompatibility checkWorkerProtocolVersions(const StatelessWorkerAllocation & allocation)
-{
-    UInt64 plan_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-    for (const auto & address : allocation.getAddresses())
-    {
-        std::optional<UInt64> reported = address.query_plan_serialization_version;
-        /// As a worker that reports no version.
-        fiu_do_on(FailPoints::stateless_worker_report_no_plan_version, { reported.reset(); });
-        /// As a worker of the previous release.
-        fiu_do_on(FailPoints::stateless_worker_report_previous_plan_version, { reported = DBMS_QUERY_PLAN_SERIALIZATION_VERSION - 1; });
-
-        if (!reported)
-            return {fmt::format("worker {} reported no query plan serialization version", address.host), 0};
-        if (*reported < DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION)
-            return {fmt::format("worker {} has query plan serialization version {}, below the oldest that this server writes, {}",
-                address.host, *reported, DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION), 0};
-        plan_version = std::min(plan_version, *reported);
-    }
-    return {{}, plan_version};
-}
-
-StatelessWorkersCompatibility getStatelessWorkersCompatibility(const ContextPtr & context)
-{
-    auto allocation = context->getOrCreateStatelessWorkerAllocation();
-    return allocation->getCompatibility([&] { return checkWorkerProtocolVersions(*allocation); });
 }
 
 TaskToHostMap::TaskToHostMap(const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_)
@@ -2089,25 +2058,11 @@ protected:
         return {stateless_worker_endpoint_uri, unique_task_id};
     }
 
-    /// Serializes every fragment before the first task is sent, so a step that cannot be written at the workers' version fails
-    /// the query before any worker runs a part of it.
-    void prepareStages() override
-    {
-        std::optional<StatelessWorkersCompatibility> compatibility;
-        if (const auto allocation = context->getOrCreateStatelessWorkerAllocation())
-            compatibility = allocation->tryGetCompatibility();
-        const UInt64 plan_version = compatibility ? compatibility->plan_version : DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-
-        LOG_DEBUG(logger, "Writing the plan fragments at query plan serialization version {}", plan_version);
-        for (const auto & [stage_name, stage] : distributed_query_plan.stages)
-            serialized_fragments.emplace(stage_name, serializeQueryPlan(stage.query_plan_fragment, context, plan_version));
-    }
-
     void startStage(const String & stage_name, const DistributedQueryStage & stage) override
     {
         DistributedQueryTaskDescription task_description;
         task_description.initial_query_id = logicalQueryId(context->getClientInfo());
-        task_description.serialized_query_plan = std::move(serialized_fragments.at(stage_name));
+        task_description.serialized_query_plan = serializeQueryPlan(stage.query_plan_fragment, context);
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
         task_description.settings_changes = getTaskSettingsChanges(context);
 
@@ -2174,8 +2129,6 @@ protected:
 
     TaskToHostMapPtr task_to_host_map;
     TaskTracker running_tasks;
-    /// Filled by `prepareStages`; each stage takes its own when it starts.
-    UnorderedMapWithMemoryTracking<String, String> serialized_fragments;
 };
 
 
@@ -2357,7 +2310,6 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
 void DistributedQueryPlanExecutor::start()
 {
     LOG_DEBUG(logger, "Starting distributed query, unique id: {}", toString(unique_query_id));
-    prepareStages();
 
     /// Start from the root stages (those no other stage depends on) so the recursion can start each
     /// consumer before its streaming producers. Entering at an arbitrary stage could start a producer
