@@ -690,7 +690,7 @@ private:
         if constexpr (for_sub_range)
         {
             if (null_map_of_kept_strings && null_map_of_kept_strings[row])
-                return {str.data(), 0};
+                return str.substr(0, 0);
         }
         return str;
     }
