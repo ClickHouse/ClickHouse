@@ -234,9 +234,10 @@ size_t ReplicatedMergeTreeSink::checkQuorumPrecondition(const ZooKeeperWithFault
             if (storage.is_readonly && storage.shutdown_prepared_called)
                 throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode due to shutdown: replica_path={}", storage.replica_path);
 
-            quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "status";
-
             Strings replicas = zookeeper->getChildren(fs::path(storage.zookeeper_path) / "replicas");
+            replicas_number = replicas.size();
+
+            quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "status";
 
             Strings exists_paths;
             exists_paths.reserve(replicas.size());
@@ -258,7 +259,6 @@ size_t ReplicatedMergeTreeSink::checkQuorumPrecondition(const ZooKeeperWithFault
                     keeper_error = error;
             }
 
-            replicas_number = replicas.size();
             size_t quorum_size = getQuorumSize(replicas_number);
 
             if (active_replicas < quorum_size)
@@ -282,12 +282,25 @@ size_t ReplicatedMergeTreeSink::checkQuorumPrecondition(const ZooKeeperWithFault
                 * If the quorum is reached, then the node is deleted.
                 */
 
+            /// A parallel auto-quorum insert on a single replica can follow an interrupted sequential insert.
+            /// Help finish its already-satisfied quorum without serializing parallel writes behind pending quorums.
+            const bool recover_shared_quorum = !quorum_parallel || (!required_quorum_size && replicas_number == 1);
             String quorum_status;
-            if (!quorum_parallel && zookeeper->tryGet(quorum_info.status_path, quorum_status))
-                throw Exception(
-                    ErrorCodes::UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE,
-                    "Quorum for previous write has not been satisfied yet. Status: {}",
-                    quorum_status);
+            if (recover_shared_quorum && zookeeper->tryGet(quorum_info.status_path, quorum_status))
+            {
+                ReplicatedMergeTreeQuorumEntry quorum_entry(quorum_status);
+                /// An interrupted single-replica insert may have committed its part but not finalized
+                /// its already-satisfied quorum. Complete it before admitting another insert.
+                if (quorum_entry.replicas.size() >= quorum_entry.required_number_of_replicas)
+                    storage.updateQuorum(quorum_entry.part_name, /* is_parallel */ false, /* only_if_satisfied */ true);
+
+                /// Re-read after finalization: another sequential insert may have created a new pending quorum.
+                if (!quorum_parallel && zookeeper->tryGet(quorum_info.status_path, quorum_status))
+                    throw Exception(
+                        ErrorCodes::UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE,
+                        "Quorum for previous write has not been satisfied yet. Status: {}",
+                        quorum_status);
+            }
 
             /// Both checks are implicitly made also later (otherwise there would be a race condition).
 
@@ -1317,6 +1330,8 @@ void ReplicatedMergeTreeSink::onStart()
     * And also check that during the insertion, the replica was not reinitialized or disabled (by the value of `is_active` node).
     * TODO Too complex logic, you can do better.
     */
+    /// Keep the registered-replica snapshot for this sink, including across multiple blocks.
+    /// A replica added later does not increase the quorum recorded for those parts.
     total_replicas_count = checkQuorumPrecondition(zookeeper);
 }
 
@@ -1362,6 +1377,17 @@ void ReplicatedMergeTreeSink::waitForQuorum(
         /// If the node has time to disappear, and then appear again for the next insert.
         if (quorum_entry.part_name != part_name)
             break;
+
+        /// `commitPart` already records the writer's acknowledgement. For single-replica `auto`
+        /// quorum that is sufficient, but no other replica will call `updateQuorum` to finalize it.
+        /// Keep quorum bookkeeping enabled: non-parallel inserts must advance `/quorum/last_part`.
+        /// Inspect the stored confirmations rather than adding an acknowledgement unconditionally:
+        /// a deduplicated insert can wait for a part that this replica has not fetched yet.
+        if (quorum_entry.replicas.size() >= quorum_entry.required_number_of_replicas)
+        {
+            storage.updateQuorum(part_name, quorum_parallel, /* only_if_satisfied */ true);
+            continue;
+        }
 
         /// Wait for the quorum watch to fire, but in bounded steps so that a cancelled query stops waiting
         /// promptly instead of blocking for the whole quorum_timeout_ms. The watch is only signalled when the

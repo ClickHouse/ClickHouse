@@ -2902,11 +2902,20 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                     String quorum_path;
                     ReplicatedMergeTreeQuorumEntry quorum_entry;
 
+                    Coordination::Stat last_part_stat;
+                    String last_part;
+                    const String quorum_last_part_path = fs::path(zookeeper_path) / "quorum" / "last_part";
+
                     /// /quorum/status may belong to another (sequential) insert while this part has a parallel quorum.
                     if (zookeeper->tryGet(quorum_parallel_path, quorum_str, &quorum_stat))
                         quorum_path = quorum_parallel_path;
-                    else if (zookeeper->tryGet(quorum_unparallel_path, quorum_str, &quorum_stat))
-                        quorum_path = quorum_unparallel_path;
+                    else
+                    {
+                        /// Read `last_part` before `status`, whose version can be reused after recreation.
+                        last_part = zookeeper->get(quorum_last_part_path, &last_part_stat);
+                        if (zookeeper->tryGet(quorum_unparallel_path, quorum_str, &quorum_stat))
+                            quorum_path = quorum_unparallel_path;
+                    }
 
                     if (!quorum_path.empty())
                         quorum_entry.fromString(quorum_str);
@@ -2914,6 +2923,11 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                     if (!quorum_path.empty() && quorum_entry.part_name == entry.new_part_name)
                     {
                         ops.emplace_back(zkutil::makeRemoveRequest(quorum_path, quorum_stat.version));
+                        if (quorum_path == quorum_unparallel_path)
+                        {
+                            /// Preserve the watermark, but advance its version to fence stale quorum updates.
+                            ops.emplace_back(zkutil::makeSetRequest(quorum_last_part_path, last_part, last_part_stat.version));
+                        }
                         auto part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
 
                         if (part_info.min_block != part_info.max_block)
@@ -3185,28 +3199,30 @@ void StorageReplicatedMergeTree::executeDropRange(const LogEntry & entry)
             LOG_DEBUG(log, "Removing parts.");
 
         parts_to_remove = removePartsInRangeFromWorkingSetAndGetPartsToRemoveFromZooKeeper(NO_TRANSACTION_RAW, drop_range_info, data_parts_lock, /*create_empty_part=*/ true, clone_to_detached);
-
-        if (parts_to_remove.empty())
-        {
-            if (!drop_range_info.isFakeDropRangePart())
-                LOG_INFO(log, "Log entry {} tried to drop single part {}, but part does not exist", entry.znode_name, entry.new_part_name);
-            return;
-        }
     }
 
-    /// Forcibly remove parts from ZooKeeper
-    removePartsFromZooKeeperWithRetries(parts_to_remove);
-    paranoidCheckForCoveredPartsInZooKeeper(getZooKeeper(), replica_path, format_version, entry.new_part_name, *this);
+    if (!parts_to_remove.empty())
+    {
+        /// Forcibly remove parts from ZooKeeper.
+        removePartsFromZooKeeperWithRetries(parts_to_remove);
+        paranoidCheckForCoveredPartsInZooKeeper(getZooKeeper(), replica_path, format_version, entry.new_part_name, *this);
 
-    if (entry.detach)
-        LOG_DEBUG(log, "Detached {} parts inside {}.", parts_to_remove.size(), entry.new_part_name);
-    else
-        LOG_DEBUG(log, "Removed {} parts inside {}.", parts_to_remove.size(), entry.new_part_name);
+        if (entry.detach)
+            LOG_DEBUG(log, "Detached {} parts inside {}.", parts_to_remove.size(), entry.new_part_name);
+        else
+            LOG_DEBUG(log, "Removed {} parts inside {}.", parts_to_remove.size(), entry.new_part_name);
 
-    /// We want to remove dropped parts from disk as soon as possible
-    /// To be removed a partition should have zero refcount, therefore call the cleanup thread at exit
-    parts_to_remove.clear();
-    cleanup_thread.wakeup();
+        /// We want to remove dropped parts from disk as soon as possible.
+        /// To be removed a partition should have zero refcount, therefore call the cleanup thread at exit.
+        parts_to_remove.clear();
+        cleanup_thread.wakeup();
+    }
+    else if (!drop_range_info.isFakeDropRangePart())
+        LOG_INFO(log, "Log entry {} tried to drop single part {}, but part does not exist", entry.znode_name, entry.new_part_name);
+
+    /// Clear quorum metadata even if a previous attempt already removed the local parts.
+    if (drop_range_info.isFakeDropRangePart())
+        clearQuorumForDropRange(drop_range_info);
 }
 
 
@@ -5532,7 +5548,7 @@ bool StorageReplicatedMergeTree::findReplicaHavingCoveringPart(
 
 /** If a quorum is tracked for a part, update information about it in ZK.
   */
-void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_parallel)
+void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_parallel, bool only_if_satisfied)
 {
     if (is_parallel && format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Parallel quorum inserts are not compatible with the deprecated syntax of *MergeTree engines");
@@ -5549,9 +5565,21 @@ void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_
     String value;
     Coordination::Stat stat;
 
-    /// If there is no node, then all quorum INSERTs have already reached the quorum, and nothing is needed.
-    while (zookeeper->tryGet(quorum_status_path, value, &stat))
+    while (true)
     {
+        Coordination::Stat added_parts_stat;
+        String old_added_parts;
+        if (!is_parallel)
+        {
+            /// Read `last_part` before `status`: the latter can be removed and recreated with the same version.
+            /// Every successful non-parallel quorum advances the former, fencing updates to an obsolete status.
+            old_added_parts = zookeeper->get(quorum_last_part_path, &added_parts_stat);
+        }
+
+        /// If there is no node, then the quorum has already been reached, and nothing is needed.
+        if (!zookeeper->tryGet(quorum_status_path, value, &stat))
+            break;
+
         ReplicatedMergeTreeQuorumEntry quorum_entry(value);
         if (quorum_entry.part_name != part_name)
         {
@@ -5561,7 +5589,14 @@ void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_
             break;
         }
 
-        quorum_entry.replicas.insert(replica_name);
+        if (only_if_satisfied)
+        {
+            /// Check the current entry, not the earlier snapshot seen by the caller.
+            if (quorum_entry.replicas.size() < quorum_entry.required_number_of_replicas)
+                break;
+        }
+        else
+            quorum_entry.replicas.insert(replica_name);
 
         if (quorum_entry.replicas.size() >= quorum_entry.required_number_of_replicas)
         {
@@ -5574,9 +5609,6 @@ void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_
 
             if (!is_parallel)
             {
-                Coordination::Stat added_parts_stat;
-                String old_added_parts = zookeeper->get(quorum_last_part_path, &added_parts_stat);
-
                 ReplicatedMergeTreeQuorumAddedParts parts_with_quorum(format_version);
 
                 if (!old_added_parts.empty())
@@ -5620,7 +5652,18 @@ void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_
             quorum_entry.replicas.size(),
             quorum_entry.required_number_of_replicas);
         /// We update the node, registering there one more replica.
-        auto code = zookeeper->trySet(quorum_status_path, quorum_entry.toString(), stat.version);
+        Coordination::Error code{};
+        if (is_parallel)
+            code = zookeeper->trySet(quorum_status_path, quorum_entry.toString(), stat.version);
+        else
+        {
+            /// Fence replica acknowledgments as well as finalization against a recreated `status` node.
+            Coordination::Requests ops;
+            Coordination::Responses responses;
+            ops.emplace_back(zkutil::makeCheckRequest(quorum_last_part_path, added_parts_stat.version));
+            ops.emplace_back(zkutil::makeSetRequest(quorum_status_path, quorum_entry.toString(), stat.version));
+            code = zookeeper->tryMulti(ops, responses);
+        }
 
         if (code == Coordination::Error::ZOK)
         {
@@ -5641,69 +5684,67 @@ void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_
 }
 
 
-void StorageReplicatedMergeTree::cleanLastPartNode(const MergeTreePartInfo & drop_range)
+void StorageReplicatedMergeTree::clearQuorumForDropRange(const MergeTreePartInfo & drop_range)
 {
     auto zookeeper = getZooKeeper();
-    const String & partition_id = drop_range.getPartitionId();
-
-    LOG_DEBUG(log, "Cleaning up last part node for partition {}", partition_id);
-
-    /// The name of the previous part for which the quorum was reached.
-    const String quorum_last_part_path = fs::path(zookeeper_path) / "quorum" / "last_part";
-
-    /// Delete information from "last_part" node.
+    const String last_part_path = zookeeper_path + "/quorum/last_part";
+    const String status_path = zookeeper_path + "/quorum/status";
 
     while (true)
     {
         if (shutdown_called || partial_shutdown_called)
-            throw Exception(ErrorCodes::ABORTED, "Cannot clean last part node because shutdown called");
+            throw Exception(ErrorCodes::ABORTED, "Cannot clear quorum metadata because shutdown called");
 
-        Coordination::Stat added_parts_stat;
-        String old_added_parts = zookeeper->get(quorum_last_part_path, &added_parts_stat);
-
+        /// Read `last_part` before `status` to fence a removed and recreated status with the same version.
+        Coordination::Stat last_part_stat;
+        String last_part = zookeeper->get(last_part_path, &last_part_stat);
         ReplicatedMergeTreeQuorumAddedParts parts_with_quorum(format_version);
+        if (!last_part.empty())
+            parts_with_quorum.fromString(last_part);
 
-        if (!old_added_parts.empty())
-            parts_with_quorum.fromString(old_added_parts);
+        auto it = parts_with_quorum.added_parts.find(drop_range.getPartitionId());
+        const bool remove_last_part = it != parts_with_quorum.added_parts.end()
+            && drop_range.contains(MergeTreePartInfo::fromPartName(it->second, format_version));
 
-        /// Delete information about particular partition.
-        if (!parts_with_quorum.added_parts.contains(partition_id))
+        Coordination::Requests ops;
+        Coordination::Stat status_stat;
+        String status;
+        if (zookeeper->tryGet(status_path, status, &status_stat))
         {
-            /// There is no information about interested part.
-            LOG_TEST(log, "There is no information about the partition");
-            break;
+            ReplicatedMergeTreeQuorumEntry quorum_entry(status);
+            /// Removing an unsatisfied status would let its waiting insert report success.
+            if (quorum_entry.replicas.size() >= quorum_entry.required_number_of_replicas
+                && drop_range.contains(MergeTreePartInfo::fromPartName(quorum_entry.part_name, format_version)))
+                ops.emplace_back(zkutil::makeRemoveRequest(status_path, status_stat.version));
         }
 
-        /// A part inserted with quorum after the drop range was allocated is not dropped.
-        if (!drop_range.contains(MergeTreePartInfo::fromPartName(parts_with_quorum.added_parts.at(partition_id), format_version)))
+        if (!remove_last_part && ops.empty())
         {
-            LOG_TEST(log, "The last part of the partition is not in the drop range");
-            break;
-        }
-
-        parts_with_quorum.added_parts.erase(partition_id);
-
-        String new_added_parts = parts_with_quorum.toString();
-
-        auto code = zookeeper->trySet(quorum_last_part_path, new_added_parts, added_parts_stat.version);
-
-        if (code == Coordination::Error::ZOK)
-        {
-            LOG_DEBUG(log, "Last parent node for partition {} is cleaned up", partition_id);
-            break;
-        }
-        if (code == Coordination::Error::ZNONODE)
-        {
-            /// Node is deleted. It is impossible, but it is Ok.
-            LOG_WARNING(log, "The last part node {} was deleted", quorum_last_part_path);
-            break;
-        }
-        if (code == Coordination::Error::ZBADVERSION)
-        {
-            /// Node was updated meanwhile. We must re-read it and repeat all the actions.
+            /// Finalization may have moved the covered part from `status` to `last_part` between our reads.
+            Coordination::Stat current_last_part_stat;
+            zookeeper->get(last_part_path, &current_last_part_stat);
+            if (last_part_stat.version == current_last_part_stat.version)
+                return;
             continue;
         }
-        throw Coordination::Exception::fromPath(code, quorum_last_part_path);
+
+        if (remove_last_part)
+        {
+            parts_with_quorum.added_parts.erase(it);
+            last_part = parts_with_quorum.toString();
+        }
+
+        /// Advance the fence even if there was no watermark to erase. If finalization wins the race,
+        /// retry against the watermark it published instead of removing a newer insert's status.
+        ops.emplace_back(zkutil::makeSetRequest(last_part_path, last_part, last_part_stat.version));
+        Coordination::Responses responses;
+        auto code = zookeeper->tryMulti(ops, responses);
+        if (code == Coordination::Error::ZOK)
+            return;
+        if (code == Coordination::Error::ZBADVERSION || code == Coordination::Error::ZNONODE)
+            continue;
+
+        zkutil::KeeperMultiException::check(code, ops, responses);
     }
 }
 
@@ -8012,14 +8053,13 @@ void StorageReplicatedMergeTree::dropPartitions(const zkutil::ZooKeeperPtr & zoo
 
     /// A wait below can throw after the drop; the cleanup after each wait covers a quorum reached during the wait.
     for (const auto & entry : entries)
-        cleanLastPartNode(MergeTreePartInfo::fromPartName(entry->new_part_name, format_version));
+        clearQuorumForDropRange(MergeTreePartInfo::fromPartName(entry->new_part_name, format_version));
 
     WatchEventByPath watch_events;
     for (const auto & entry : entries)
     {
         waitForLogEntryToBeProcessedIfNecessary(*entry, query_context, watch_events);
-        auto drop_range_info = MergeTreePartInfo::fromPartName(entry->new_part_name, format_version);
-        cleanLastPartNode(drop_range_info);
+        clearQuorumForDropRange(MergeTreePartInfo::fromPartName(entry->new_part_name, format_version));
     }
 }
 
@@ -10849,13 +10889,13 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
         background_operations_assignee.trigger();
 
         /// The partition is already dropped and the wait below can throw.
-        cleanLastPartNode(drop_range);
+        clearQuorumForDropRange(drop_range);
 
         WatchEventByPath watch_events;
         waitForLogEntryToBeProcessedIfNecessary(entry_delete, query_context, watch_events);
 
-        /// Cleaning possibly stored information about parts from /quorum/last_part node in ZooKeeper.
-        cleanLastPartNode(drop_range);
+        /// Recheck for a quorum reached during the wait.
+        clearQuorumForDropRange(drop_range);
 
         return;
     }
