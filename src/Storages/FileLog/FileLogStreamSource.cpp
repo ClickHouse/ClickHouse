@@ -468,21 +468,25 @@ void FileLogStreamSource::resetPosition(FileState & state)
 
 bool FileLogStreamSource::consumedContentsChanged(const FileState & state)
 {
-    const int fd = state.file->fd;
-    if (!state.head.empty() && readRange(fd, state.name, 0, state.head.size()) != state.head)
+    return contentsChanged(state.file->fd, state.name, state.head, state.last_offset, state.position, state.last_record_hash);
+}
+
+bool FileLogStreamSource::contentsChanged(
+    int fd, const String & file_name, const String & head, Int64 record_offset, UInt64 record_end, std::optional<UInt64> record_hash)
+{
+    if (!head.empty() && readRange(fd, file_name, 0, head.size()) != head)
         return true;
 
-    if (state.last_record_hash)
+    if (record_hash)
     {
         /// The last record read is right before the read position, which is right after its newline. The newline is
         /// checked too: otherwise a rewrite that only extends the last record (e.g. `a` to `ab`) keeps its hash, while the
         /// read position falls inside the new record.
-        chassert(state.last_offset >= 0 && state.position > static_cast<UInt64>(state.last_offset));
-        const UInt64 record_offset = static_cast<UInt64>(state.last_offset);
-        const size_t record_size = state.position - record_offset;
-        const String record = readRange(fd, state.name, record_offset, record_size);
+        chassert(record_offset >= 0 && record_end > static_cast<UInt64>(record_offset));
+        const size_t record_size = record_end - static_cast<UInt64>(record_offset);
+        const String record = readRange(fd, file_name, static_cast<UInt64>(record_offset), record_size);
         if (record.size() != record_size || record.back() != '\n'
-            || sipHash64(record.data(), record_size - 1) != *state.last_record_hash)
+            || sipHash64(record.data(), record_size - 1) != *record_hash)
             return true;
     }
 
@@ -588,6 +592,9 @@ Chunk FileLogStreamSource::generate()
 
     const Field table_name = storage.getStorageID().getTableName();
     size_t total_rows = 0;
+    /// The rows of the files read in this pass. The rows of a file are taken from the executor after the contents
+    /// read from it are verified.
+    MutableColumns result_columns = non_virtual_header.cloneEmptyColumns();
     String line;
     /// The last record of the file that was read in this pass, for `FileState::last_record_hash`.
     String last_record;
@@ -640,6 +647,12 @@ Chunk FileLogStreamSource::generate()
             LOG_DEBUG(log, "File {} was truncated and written again, reading it from the beginning", file_name);
             resetPosition(state);
         }
+
+        /// The evidence of the contents read before this pass, to verify the contents read in it.
+        const Int64 previous_last_offset = state.last_offset;
+        const UInt64 previous_position = state.position;
+        const std::optional<UInt64> previous_last_record_hash = state.last_record_hash;
+        const size_t previous_total_rows = total_rows;
 
         /// Reads at the given position of the file, regardless of the position of the descriptor.
         ReadBufferFromFileDescriptorPRead reader(state.file->fd);
@@ -737,6 +750,29 @@ Chunk FileLogStreamSource::generate()
         if (has_last_record)
             state.last_record_hash = sipHash64(last_record);
 
+        /// The file may have been truncated and written again after the check above, before or while it was read: then
+        /// the records were read at the old position inside the new contents, and they may be parts of records. Verify
+        /// that the file still has the contents that were read before this pass and the first bytes that were read in it:
+        /// a rewrite changes them (it is the same check as above, done after the read), and then the records read
+        /// in this pass are discarded and the file is read again from the beginning.
+        auto file_columns = executor.getResultColumns();
+        if (state.position != previous_position
+            && contentsChanged(state.file->fd, file_name, state.head, previous_last_offset, previous_position, previous_last_record_hash))
+        {
+            LOG_DEBUG(log, "File {} was truncated and written again while it was read, reading it from the beginning", file_name);
+            for (auto & column : virtual_columns)
+                column->popBack(total_rows - previous_total_rows);
+            total_rows = previous_total_rows;
+            resetPosition(state);
+            continue;
+        }
+
+        if (result_columns.empty() || result_columns.front()->empty())
+            result_columns = std::move(file_columns);
+        else
+            for (size_t i = 0; i < result_columns.size(); ++i)
+                result_columns[i]->insertRangeFrom(*file_columns[i], 0, file_columns[i]->size());
+
         if (reached_end && state.removed)
             drained_removed_files.push_back(inode);
 
@@ -773,7 +809,7 @@ Chunk FileLogStreamSource::generate()
     if (!total_rows)
         return {};
 
-    auto result_block = non_virtual_header.cloneWithColumns(executor.getResultColumns());
+    auto result_block = non_virtual_header.cloneWithColumns(std::move(result_columns));
     auto virtual_block = virtual_header.cloneWithColumns(std::move(virtual_columns));
     for (const auto & column : virtual_block.getColumnsWithTypeAndName())
         result_block.insert(column);

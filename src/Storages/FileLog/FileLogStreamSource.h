@@ -104,6 +104,10 @@ private:
     static void resetPosition(FileState & state);
     /// The file does not have the contents that were read from it any more.
     static bool consumedContentsChanged(const FileState & state);
+    /// The file does not have the given first bytes or the record with the given hash at `[record_offset, record_end)`.
+    static bool contentsChanged(
+        int fd, const String & file_name, const String & head,
+        Int64 record_offset, UInt64 record_end, std::optional<UInt64> record_hash);
     static Int64 fingerprint(const FileState & state);
 
     StorageFileLog & storage;
