@@ -97,8 +97,8 @@ def test_types(started_cluster):
         ("C", "Nullable(String)"),
         ("NV", "Nullable(String)"),
         ("R", "Nullable(String)"),
-        ("D", "Nullable(DateTime64(0))"),
-        ("TS", "Nullable(DateTime64(6))"),
+        ("D", "Nullable(DateTime64(0, 'UTC'))"),
+        ("TS", "Nullable(DateTime64(6, 'UTC'))"),
         ("TSTZ", "Nullable(DateTime64(3, 'UTC'))"),
         ("IYM", "Nullable(Int32)"),
         ("IDS", "Nullable(Int64)"),
@@ -190,6 +190,27 @@ def test_types(started_cluster):
     cluster.run_oracle_sql("DELETE FROM types_table WHERE id = 6;\nCOMMIT;\n")
     node.query("DROP TABLE oracle_tokyo")
 
+    # A date and time without a time zone is read in UTC as it is written in Oracle: the time zone of the session
+    # that creates a table with an inferred structure, attaches it or reads from it does not change the values,
+    # and a string is compared with them as it is written, also by Oracle (the strict mode refuses a query otherwise).
+    tokyo = {"session_timezone": "Asia/Tokyo"}
+    node.query("DROP TABLE IF EXISTS oracle_inferred")
+    node.query(
+        f"CREATE TABLE oracle_inferred ENGINE = Oracle"
+        f"('{cluster.oracle_host}:{cluster.oracle_port}', '{cluster.oracle_service_name}', 'types_table', '{cluster.oracle_user}', '{cluster.oracle_password}')",
+        settings=tokyo,
+    )
+    select_inferred = (
+        "SELECT toUnixTimestamp64Second(TS), TS, toTypeName(TS) FROM oracle_inferred WHERE TS = '2024-02-29 13:14:15.123456' FORMAT TSVRaw"
+    )
+    expected_inferred = "1709212455\t2024-02-29 13:14:15.123456\tNullable(DateTime64(6, 'UTC'))\n"
+    assert node.query(select_inferred, settings=tokyo | {"external_table_strict_query": 1}) == expected_inferred
+    assert node.query(select_inferred, settings={"session_timezone": "UTC"}) == expected_inferred
+    node.query("DETACH TABLE oracle_inferred", settings={"session_timezone": "UTC"})
+    node.query("ATTACH TABLE oracle_inferred", settings={"session_timezone": "UTC"})
+    assert node.query(select_inferred, settings=tokyo) == expected_inferred
+    node.query("DROP TABLE oracle_inferred")
+
     # Row identifiers, alone and next to a large object, which makes the columns be defined before the fetch:
     # the physical ROWID of a heap table and the universal one (UROWID) of an index-organized table.
     # The column after the identifier shows that the row is read to its end.
@@ -280,7 +301,7 @@ def test_pushdown(started_cluster):
         # A date is compared with a number of seconds by ClickHouse, and Oracle does not compare a date with a number.
         (
             "CREATED = 1704070800 OR ID = 5",
-            "(toDateTime64('2024-01-01 00:00:00', 0) + INTERVAL number HOUR) = 1704070800 OR number = 5",
+            "(toDateTime64('2024-01-01 00:00:00', 0, 'UTC') + INTERVAL number HOUR) = 1704070800 OR number = 5",
         ),
         # The same for a date column compared with a number column, and for a number column compared with a date.
         ("CREATED = ID OR ID = 7", "number = 7"),
@@ -368,7 +389,7 @@ def test_insert_and_named_collection(started_cluster):
         """
         INSERT INTO oracle_insert
         SELECT number, 9000000000000000000 + number, toDecimal128(number, 5) / 8, number / 4, if(number % 10 = 0, NULL, 'строка ' || toString(number)),
-               toDateTime64('2024-01-01 00:00:00', 0) + number, toDateTime64('2024-01-01 00:00:00.123456', 6) + number,
+               toDateTime64('2024-01-01 00:00:00', 0, 'UTC') + number, toDateTime64('2024-01-01 00:00:00.123456', 6, 'UTC') + number,
                if(number = 7, repeat('long ', 20000), 'short')
         FROM numbers(2500)
         """
@@ -378,7 +399,7 @@ def test_insert_and_named_collection(started_cluster):
     ) == node.query(
         """
         SELECT count(), sum(number), max(9000000000000000000 + number), sum(toDecimal128(number, 5) / 8), countIf(number % 10 = 0),
-               min(toDateTime64('2024-01-01 00:00:00', 0) + number), max(toDateTime64('2024-01-01 00:00:00.123456', 6) + number),
+               min(toDateTime64('2024-01-01 00:00:00', 0, 'UTC') + number), max(toDateTime64('2024-01-01 00:00:00.123456', 6, 'UTC') + number),
                100000, 'строка 1', sum(number / 4)
         FROM numbers(2500)
         """

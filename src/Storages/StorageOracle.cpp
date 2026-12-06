@@ -117,6 +117,25 @@ String buildQueryOverUserQuery(const String & user_query, const Names & columns)
     return out.str();
 }
 
+/// The time zone of a date and time type, or nullptr for another type.
+const DateLUTImpl * tryGetTimeZone(const DataTypePtr & type)
+{
+    const DataTypePtr nested = removeNullable(removeLowCardinality(type));
+    const WhichDataType which(nested);
+    if (which.isDateTime64())
+        return &assert_cast<const DataTypeDateTime64 &>(*nested).getTimeZone();
+    if (which.isDateTime())
+        return &assert_cast<const DataTypeDateTime &>(*nested).getTimeZone();
+    return nullptr;
+}
+
+/// Whether a local time is the same moment of time in both time zones, such as in `UTC` and in `Etc/UTC`.
+bool haveSameLocalTime(const DateLUTImpl & lhs, const DateLUTImpl & rhs)
+{
+    return &lhs == &rhs
+        || (lhs.hasFixedOffset() && rhs.hasFixedOffset() && lhs.getOffsetAtStartOfEpoch() == rhs.getOffsetAtStartOfEpoch());
+}
+
 /// The properties of the constants that a column is compared with in the filter of a query. For some of them
 /// the comparison gives different results in Oracle and in ClickHouse, depending on the type of the column.
 struct ComparedConstants
@@ -124,8 +143,8 @@ struct ComparedConstants
     /// A fixed point number is compared with a floating point constant as a floating point number in ClickHouse.
     bool has_float = false;
 
-    /// The text of a date and time constant is its local time in its own time zone,
-    /// and Oracle compares it with the local times of a column without a time zone.
+    /// The text of a date and time constant is its local time in its own time zone, and Oracle compares it with
+    /// the local times of a column without a time zone, which ClickHouse reads in the time zone of the column.
     bool has_time_in_other_time_zone = false;
 
     /// The number of the digits of the fraction of a second in the texts of the date and time constants.
@@ -156,7 +175,9 @@ struct ComparedConstants
     /// or that ClickHouse and Oracle read as different dates when they compare it with the column.
     bool has_other_text = false;
 
-    void addType(const DataTypePtr & type, const DateLUTImpl & session_time_zone)
+    /// `column_time_zone` is the time zone of the column that the constant is compared with,
+    /// or nullptr if it is not a column of dates and times.
+    void addType(const DataTypePtr & type, const DateLUTImpl * column_time_zone)
     {
         const DataTypePtr nested = removeNullable(removeLowCardinality(type));
         const WhichDataType which(nested);
@@ -179,24 +200,24 @@ struct ComparedConstants
         }
         else if (which.isDateTime())
         {
-            if (&assert_cast<const DataTypeDateTime &>(*nested).getTimeZone() != &session_time_zone)
+            if (!column_time_zone || !haveSameLocalTime(assert_cast<const DataTypeDateTime &>(*nested).getTimeZone(), *column_time_zone))
                 has_time_in_other_time_zone = true;
         }
         else if (which.isDateTime64())
         {
             const auto & datetime_type = assert_cast<const DataTypeDateTime64 &>(*nested);
-            if (&datetime_type.getTimeZone() != &session_time_zone)
+            if (!column_time_zone || !haveSameLocalTime(datetime_type.getTimeZone(), *column_time_zone))
                 has_time_in_other_time_zone = true;
             max_time_scale = std::max(max_time_scale, datetime_type.getScale());
         }
         else if (which.isTuple())
         {
             for (const auto & element : assert_cast<const DataTypeTuple &>(*nested).getElements())
-                addType(element, session_time_zone);
+                addType(element, column_time_zone);
         }
         else if (which.isArray())
         {
-            addType(assert_cast<const DataTypeArray &>(*nested).getNestedType(), session_time_zone);
+            addType(assert_cast<const DataTypeArray &>(*nested).getNestedType(), column_time_zone);
         }
     }
 
@@ -205,7 +226,7 @@ struct ComparedConstants
     /// of the next day, and replaces a date out of the range of `DateTime` with the nearest one of the range.
     /// Oracle compares the column with the date and time as it is written, or refuses it. So a string is a date and
     /// time for Oracle only if ClickHouse reads it as exactly what is written in it.
-    void addText(std::string_view text, const DataTypePtr & column_type, const DateLUTImpl & session_time_zone)
+    void addText(std::string_view text, const DataTypePtr & column_type)
     {
         has_text = true;
 
@@ -243,6 +264,15 @@ struct ComparedConstants
         const DataTypePtr nested_column_type = removeNullable(removeLowCardinality(column_type));
         const WhichDataType which(nested_column_type);
 
+        /// ClickHouse reads the string in the time zone of the column. (If the type of the column has no time zone,
+        /// it is the time zone of the session, and a condition on the column is sent only if they are the same.)
+        const DateLUTImpl * time_zone = tryGetTimeZone(column_type);
+        if (!time_zone)
+        {
+            /// A condition on a column of another type with a string is not sent to Oracle.
+            return;
+        }
+
         /// The years in which ClickHouse reads every date and time exactly as a value of the type.
         UInt32 min_year = 1;
         UInt32 max_year = 9998;
@@ -253,7 +283,7 @@ struct ComparedConstants
             min_year = 1971;
             max_year = 2105;
         }
-        else if (which.isDateTime64())
+        else
         {
             column_scale = assert_cast<const DataTypeDateTime64 &>(*nested_column_type).getScale();
             if (column_scale >= 8)
@@ -262,17 +292,12 @@ struct ComparedConstants
                 min_year = 1678;
                 max_year = 2261;
             }
-            else if (session_time_zone.getOffsetAtStartOfEpoch() >= 0)
+            else if (time_zone->getOffsetAtStartOfEpoch() >= 0)
             {
                 /// In a time zone behind UTC the last hours of the year 9999 are in the year 10000 in UTC,
                 /// and ClickHouse does not find such a value equal to the string that it is read from.
                 max_year = 9999;
             }
-        }
-        else
-        {
-            /// A condition on a column of another type with a string is not sent to Oracle.
-            return;
         }
 
         const auto number = [&](size_t offset, size_t size)
@@ -287,7 +312,7 @@ struct ComparedConstants
         const UInt32 month = number(5, 2);
         const UInt32 day = number(8, 2);
         const bool is_valid_date = year >= min_year && year <= max_year && month >= 1 && month <= 12 && day >= 1
-            && day <= session_time_zone.daysInMonth(static_cast<Int16>(year), static_cast<UInt8>(month));
+            && day <= time_zone->daysInMonth(static_cast<Int16>(year), static_cast<UInt8>(month));
         const bool is_valid_time_of_day = !has_time_of_day || (number(11, 2) <= 23 && number(14, 2) <= 59 && number(17, 2) <= 59);
 
         if (!is_valid_date || !is_valid_time_of_day || text_scale > column_scale)
@@ -319,12 +344,12 @@ struct ComparedConstants
             has_inexact_number = true;
     }
 
-    void addValue(const Field & value, const DataTypePtr & column_type, const DateLUTImpl & session_time_zone)
+    void addValue(const Field & value, const DataTypePtr & column_type)
     {
         switch (value.getType())
         {
             case Field::Types::String:
-                addText(value.safeGet<String>(), column_type, session_time_zone);
+                addText(value.safeGet<String>(), column_type);
                 break;
             case Field::Types::Float64:
                 has_float = true;
@@ -341,11 +366,11 @@ struct ComparedConstants
                 break;
             case Field::Types::Tuple:
                 for (const auto & element : value.safeGet<Tuple>())
-                    addValue(element, column_type, session_time_zone);
+                    addValue(element, column_type);
                 break;
             case Field::Types::Array:
                 for (const auto & element : value.safeGet<Array>())
-                    addValue(element, column_type, session_time_zone);
+                    addValue(element, column_type);
                 break;
             default:
                 break;
@@ -472,7 +497,6 @@ FilterAnalysis analyzeFilter(const SelectQueryInfo & query_info)
 {
     static const NameSet comparison_functions = {"equals", "notEquals", "less", "greater", "lessOrEquals", "greaterOrEquals", "in", "notIn"};
 
-    const DateLUTImpl & session_time_zone = DateLUT::instance();
     FilterAnalysis res;
 
     const auto * query_node = query_info.query_tree ? query_info.query_tree->as<QueryNode>() : nullptr;
@@ -513,9 +537,13 @@ FilterAnalysis analyzeFilter(const SelectQueryInfo & query_info)
             const auto & arguments = function_node->getArguments().getNodes();
 
             /// A comparison of columns with each other: Oracle does not compare a date with a number,
-            /// and ClickHouse compares it with the number of seconds or days.
+            /// and ClickHouse compares it with the number of seconds or days. And Oracle compares the local times
+            /// of two columns of dates, while ClickHouse compares the moments of time, which is the same
+            /// only if a local time is the same moment of time in the time zones of both columns.
             bool has_time_column = false;
             bool has_number_column = false;
+            bool has_time_columns_with_different_local_time = false;
+            const DateLUTImpl * time_zone_of_columns = nullptr;
             for (const auto & argument : arguments)
             {
                 if (!argument->as<ColumnNode>())
@@ -523,8 +551,16 @@ FilterAnalysis analyzeFilter(const SelectQueryInfo & query_info)
                 const WhichDataType which(removeNullable(removeLowCardinality(argument->getResultType())));
                 has_time_column |= which.isDate() || which.isDate32() || which.isDateTime() || which.isDateTime64();
                 has_number_column |= which.isInteger() || which.isFloat() || which.isDecimal();
+
+                if (const DateLUTImpl * time_zone = tryGetTimeZone(argument->getResultType()))
+                {
+                    if (!time_zone_of_columns)
+                        time_zone_of_columns = time_zone;
+                    else if (!haveSameLocalTime(*time_zone_of_columns, *time_zone))
+                        has_time_columns_with_different_local_time = true;
+                }
             }
-            if (has_time_column && has_number_column)
+            if ((has_time_column && has_number_column) || has_time_columns_with_different_local_time)
                 collectColumnNames(node, res.columns_of_invalid_conditions);
             for (const auto & column_argument : arguments)
             {
@@ -536,8 +572,8 @@ FilterAnalysis analyzeFilter(const SelectQueryInfo & query_info)
                     if (const auto * compared_constant = constant_argument->as<ConstantNode>())
                     {
                         auto & constants = res.constants[column_node->getColumnName()];
-                        constants.addType(compared_constant->getResultType(), session_time_zone);
-                        constants.addValue(compared_constant->getValue(), column_node->getResultType(), session_time_zone);
+                        constants.addType(compared_constant->getResultType(), tryGetTimeZone(column_node->getResultType()));
+                        constants.addValue(compared_constant->getValue(), column_node->getResultType());
                     }
                 }
             }
@@ -1307,8 +1343,8 @@ SETTINGS secure = 1, read_write_timeout = 3600;
 | `BINARY_DOUBLE` | `Float64` | `Float32` |
 | `VARCHAR2`, `NVARCHAR2`, `CHAR`, `NCHAR`, `LONG`, `CLOB`, `NCLOB` | `String` | |
 | `RAW`, `LONG RAW`, `BLOB` | `String` | |
-| `DATE` | `DateTime64(0)` | `DateTime`, `Date32`, `Date`, `String` |
-| `TIMESTAMP(n)` | `DateTime64(n)` | `DateTime`, `Date32`, `Date`, `String` |
+| `DATE` | `DateTime64(0, 'UTC')` | `DateTime`, `Date32`, `Date`, `String` |
+| `TIMESTAMP(n)` | `DateTime64(n, 'UTC')` | `DateTime`, `Date32`, `Date`, `String` |
 | `TIMESTAMP(n) WITH [LOCAL] TIME ZONE` | `DateTime64(n, 'UTC')` | `DateTime`, `Date32`, `Date`, `String` |
 | `INTERVAL YEAR TO MONTH` | `Int32` (months) | `Int64` |
 | `INTERVAL DAY TO SECOND` | `Int64` (nanoseconds) | |
@@ -1322,7 +1358,7 @@ Values are converted exactly. A value that cannot be represented in the type of 
 
 A `NUMBER` column without a precision can hold any number, including one with 38 fractional digits, so the default type `Decimal(38, 10)` rounds the fractional part to 10 digits and cannot hold a number with more than 28 digits in the integer part. If such a column contains integers, such as identifiers, declare it as an integer in the structure of the table: it is exact, and conditions on it are executed by Oracle.
 
-`DATE` and `TIMESTAMP` values have no time zone in Oracle. They are read as local times in the time zone of the column in ClickHouse, which is the time zone of the server unless it is specified in the type. Oracle uses the Julian calendar before October 15, 1582; the dates are read by their year, month and day as they are.
+`DATE` and `TIMESTAMP` values have no time zone in Oracle. They are read as local times in the time zone of the column in ClickHouse. By default it is `UTC`: a value is shown as it is in Oracle, and a string is compared with it as it is written, with any time zone of the session and of the server. An inserted value is written as its local time in the time zone of the column. If the values are local times of another time zone, declare the column with it in a table with the `Oracle` engine, for example `DateTime64(6, 'Europe/Amsterdam')`. Write the time zone in such a type: a type without a time zone takes the time zone of the session that creates or attaches the table (the time zone of the server when it starts), so the same row would become another moment of time, and a string would be compared with it in the time zone of the session of the query. Oracle uses the Julian calendar before October 15, 1582; the dates are read by their year, month and day as they are.
 
 An empty string is `NULL` in Oracle. An empty `String` is inserted as `NULL`, and is read back as `NULL`, or as an empty string if the column is not `Nullable`. The same holds for bytes: Oracle has no `RAW` value of zero length, and an empty value for a `BLOB` or a `CLOB` column is inserted as `NULL`, not as an empty large object (`EMPTY_BLOB()`, `EMPTY_CLOB()`), which is read as `NULL` as well.
 
@@ -1344,11 +1380,11 @@ Simple conditions of the `WHERE` clause (`=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, 
 
 - `NUMBER` in Oracle and an integer in ClickHouse;
 - `NUMBER(p, s)` in Oracle and `Decimal` with a scale of at least `s` in ClickHouse, if there are no floating point constants in the `WHERE` clause;
-- `DATE` or `TIMESTAMP(n)` in Oracle and `DateTime64` with a scale of at least `n` in ClickHouse (or `DateTime` for `DATE`), if the time zone of the column is the time zone of the session, it has no clock changes (for example, `UTC`), and all the date and time constants of the `WHERE` clause are in the same time zone.
+- `DATE` or `TIMESTAMP(n)` in Oracle and `DateTime64` with a scale of at least `n` in ClickHouse (or `DateTime` for `DATE`), if the time zone of the column has no clock changes (for example, `UTC`), and a local time is the same moment of time in it and in the time zones of all the date and time constants that the column is compared with and of the date and time columns that it is compared with. A constant such as `now()` or `toDateTime64('2024-01-01 00:00:00', 6)` is in the time zone of the session, so with a column in `UTC` it is sent to Oracle in a session in `UTC` or `Etc/UTC`, and compared by ClickHouse in another one. A string and a `Date` are compared in the time zone of the column, so they do not depend on the session. If the type of the column has no time zone, it must also be the time zone of the session.
 
 A condition is not sent to Oracle either if the column is compared with a number of more than 38 significant digits, such as a `Decimal256` or an `Int256` constant, because Oracle rounds it to the precision of `NUMBER`.
 
-A date and time column can be compared with a string. ClickHouse converts the string to the type of the column, and Oracle reads it as it is written, so the condition is sent to Oracle only if both give the same date and time: the string has the format `YYYY-MM-DD[ hh:mm:ss[.fraction]]`, it is a valid date and time, it has no more digits of the fraction of a second than the type of the column in ClickHouse (ClickHouse drops the other digits: a `DateTime64(3)` column is equal to `'2024-01-01 00:00:00.0001'` if it is equal to `'2024-01-01 00:00:00.000'`), and its year is one of those in which ClickHouse reads every date and time exactly: from 1971 to 2105 for `DateTime`, from 1678 to 2261 for `DateTime64` with 8 or 9 digits of the fraction, from 1 to 9998 for `DateTime64` with fewer digits (and 9999 if the time zone of the session is not behind UTC).
+A date and time column can be compared with a string. ClickHouse converts the string to the type of the column, and Oracle reads it as it is written, so the condition is sent to Oracle only if both give the same date and time: the string has the format `YYYY-MM-DD[ hh:mm:ss[.fraction]]`, it is a valid date and time, it has no more digits of the fraction of a second than the type of the column in ClickHouse (ClickHouse drops the other digits: a `DateTime64(3)` column is equal to `'2024-01-01 00:00:00.0001'` if it is equal to `'2024-01-01 00:00:00.000'`), and its year is one of those in which ClickHouse reads every date and time exactly: from 1971 to 2105 for `DateTime`, from 1678 to 2261 for `DateTime64` with 8 or 9 digits of the fraction, from 1 to 9998 for `DateTime64` with fewer digits (and 9999 if the time zone of the column is not behind UTC).
 
 The column must be either `Nullable` in ClickHouse or `NOT NULL` in Oracle. `IN` with more than 1000 elements, and `IN` with the `transform_null_in` setting are not sent to Oracle.
 

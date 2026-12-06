@@ -622,7 +622,12 @@ DataTypePtr getDefaultDataType(const ColumnInfo & column, bool use_nulls)
             break;
         case TypeNum::DATE:
         case TypeNum::TIMESTAMP:
-            res = std::make_shared<DataTypeDateTime64>(getTimestampScale(column));
+            /// A value without a time zone is the date and time that is written in it, whoever reads it. It is this
+            /// local time in UTC: the value is shown as it is in Oracle and a string is compared with it as it is
+            /// written, with any time zone of the session and of the server. A type without a time zone would take
+            /// the time zone of the session that creates it, which is not in the definition of a table: the same
+            /// row would be another moment of time after the table is attached again.
+            res = std::make_shared<DataTypeDateTime64>(getTimestampScale(column), "UTC");
             break;
         case TypeNum::TIMESTAMP_TZ:
         case TypeNum::TIMESTAMP_LTZ:
@@ -845,27 +850,34 @@ bool isPushdownSafe(const ColumnInfo & column, const DataTypePtr & type, const D
         case TypeNum::DATE:
         case TypeNum::TIMESTAMP:
         {
-            /// The values are local times without a time zone. They are compared with the text of a constant, which
-            /// ClickHouse writes in the time zone of the constant. The order of the local times is the order of
-            /// the moments of time only in a time zone without clock changes, and the texts match only if it is
-            /// the time zone of the session, in which the constants are by default.
+            /// The values are local times without a time zone, and a value in ClickHouse is this local time in the time
+            /// zone of the type. The order of the local times is the order of the moments of time only in a time zone
+            /// without clock changes. The constants that the column is compared with are checked by the caller.
+            ///
+            /// A string is converted by ClickHouse to the type of the column in the time zone that is written in
+            /// the type. If the type has none, it is the time zone of the session of the query, while the values
+            /// are read in the time zone of the session that has created the type, so they must be the same.
             const DateLUTImpl * time_zone = nullptr;
+            bool has_explicit_time_zone = false;
             if (which.isDateTime64())
             {
                 const auto & datetime_type = assert_cast<const DataTypeDateTime64 &>(*nested);
                 if (datetime_type.getScale() < getTimestampScale(column))
                     return false;
                 time_zone = &datetime_type.getTimeZone();
+                has_explicit_time_zone = datetime_type.hasExplicitTimeZone();
             }
             else if (which.isDateTime() && column.type == TypeNum::DATE)
             {
-                time_zone = &assert_cast<const DataTypeDateTime &>(*nested).getTimeZone();
+                const auto & datetime_type = assert_cast<const DataTypeDateTime &>(*nested);
+                time_zone = &datetime_type.getTimeZone();
+                has_explicit_time_zone = datetime_type.hasExplicitTimeZone();
             }
             else
             {
                 return false;
             }
-            return time_zone == &session_time_zone && time_zone->hasFixedOffset();
+            return time_zone->hasFixedOffset() && (has_explicit_time_zone || time_zone == &session_time_zone);
         }
         default:
             return false;
