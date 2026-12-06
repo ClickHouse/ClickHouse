@@ -495,14 +495,14 @@ O assistente precisa de um backend de modelo, que é escolhido na seguinte ordem
 
 1. Um provedor de IA configurado no arquivo de configuração do cliente (veja abaixo).
 2. O provedor que você escolheu com `? login` (consulte [Escolhendo um provedor interativamente](#ai-sql-generation-login)).
-3. Uma variável de ambiente `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY` ou `GEMINI_API_KEY`.
+3. Uma variável de ambiente `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY`, `GEMINI_API_KEY` ou `AWS_BEARER_TOKEN_BEDROCK`.
 4. A função [`aiGenerate`](/pt-BR/sql-reference/functions/ai-functions) do servidor ao qual você está conectado (ou do `clickhouse-local`), usada quando não há nenhum provedor client-side disponível, o servidor tem credenciais padrão configuradas para funções de IA (a configuração `ai_function_text_default_credentials`) e não as desativou (a configuração `allow_ai_functions`, habilitada por padrão). Assim, o assistente funciona sem nenhuma configuração client-side quando o administrador do servidor já configurou as funções de IA.
 
 Se nenhuma dessas opções estiver disponível, a primeira pergunta da sessão oferece a configuração de um provedor, assim como faz o `? login`.
 
 Na primeira vez que você alternar para o assistente com a tecla `?` em uma sessão, o prompt sugere o comando `login` como indicação, a menos que um provedor esteja definido no arquivo de configuração do cliente ou tenha sido salvo anteriormente por `? login`. Pressione `Tab` ou `Right` para aceitar a indicação ou digite sua pergunta, e a indicação desaparecerá.
 
-Quando a credencial vem de uma variável de ambiente, o cliente pede confirmação uma vez por sessão antes de se comunicar com o provedor. A pergunta informa o nome da variável e, quando uma URL base está definida, para onde as requisições serão enviadas.
+Quando a credencial vem de uma variável de ambiente, o cliente pede confirmação uma vez por sessão antes de se comunicar com o provedor. A pergunta informa o nome da variável e, quando uma URL base está definida, para onde as requisições serão enviadas. No caso do Amazon Bedrock, ela informa também a Região da AWS.
 
 ### Escolhendo um provedor de forma interativa {#ai-sql-generation-login}
 
@@ -519,17 +519,19 @@ looks up in the schema to the provider you choose.
   Anthropic: an API key
   OpenAI: an API key
   Google: an API key
+  Amazon Bedrock: the credentials of AWS
 
 A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
 ↑/↓ to move, Enter to choose, Esc to cancel
 ```
 
-Trata-se de um menu: as teclas `Up` e `Down` movem a seleção, `Enter` confirma a opção selecionada e `Esc` ou `Ctrl+C` cancela. A linha abaixo do menu traz mais detalhes sobre a opção selecionada. O menu exibe o que o cliente encontrou na sua máquina, seguido das opções que exigem apenas uma chave. Nada é usado antes que você escolha:
+Trata-se de um menu: as teclas `Up` e `Down` movem a seleção, `Enter` confirma a opção selecionada e `Esc` ou `Ctrl+C` cancela. A linha abaixo do menu traz mais detalhes sobre a opção selecionada. O menu exibe o que o cliente encontrou na sua máquina, seguido das opções que exigem apenas uma chave e do Amazon Bedrock. Nada é usado antes que você escolha:
 
 * **A ferramenta de linha de comando `ant` da Anthropic**, quando estiver instalada. Ela faz login em uma conta do Claude Console pelo navegador, e o uso é cobrado nessa conta da mesma forma que o uso com uma chave de API. Se ninguém estiver conectado, o cliente se oferece para executar `ant auth login` para você. O cliente armazena o comando que imprime um token de acesso de curta duração (`ant auth print-credentials --access-token`), nunca o token em si: ele executa o comando sempre que precisa de um.
 * **Um servidor de modelos próprio**: [Ollama](https://ollama.com) (no endereço da variável de ambiente `OLLAMA_HOST`, `127.0.0.1:11434` por padrão) ou [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). Um servidor na sua máquina é oferecido quando responde. Se `OLLAMA_HOST` indicar outra máquina, o Ollama dessa máquina é oferecido sem que nenhuma requisição seja enviada a ele, e o cliente só o consulta quando você o escolhe. O cliente lista os modelos do servidor para que você escolha um. O assistente precisa de um modelo com suporte a chamada de ferramentas.
 * **Uma chave de API** da Anthropic, da OpenAI ou da Gemini API do Google, que você digita ou cola. A chave não é exibida: um marcador é mostrado para cada caractere digitado.
+* **Amazon Bedrock**, com as credenciais da AWS presentes na sua máquina (consulte [Amazon Bedrock](#ai-sql-generation-bedrock)). O cliente solicita a Região da AWS, lista os modelos e os perfis de inferência que o Bedrock oferece nela, e você escolhe um. Ele armazena a Região e o modelo, nunca uma credencial.
 
 Em seguida, o cliente pergunta se deve manter a escolha para sessões futuras. Se você concordar, ela é gravada em `ai.xml` no diretório de configuração do cliente (`~/.config/clickhouse/` ou `$XDG_CONFIG_HOME/clickhouse/`), um arquivo que somente você pode ler. Ele contém uma seção `ai` com as mesmas configurações do arquivo de configuração do cliente. O arquivo vazio `ai.xml.lock`, ao lado dele, funciona como bloqueio: vários clientes podem ser executados ao mesmo tempo, e cada um o mantém enquanto altera `ai.xml`. Se você recusar, a escolha será usada até o cliente ser encerrado.
 
@@ -538,7 +540,7 @@ Digite `? logout` para esquecer a escolha: isso remove o arquivo, junto com qual
 O mesmo menu é exibido na primeira pergunta de uma sessão quando nenhum provedor está configurado. Um provedor definido no arquivo de configuração do cliente tem precedência e, nesse caso, `? login` não oferece opções.
 
 <Note>
-  O cliente não lê as credenciais armazenadas por outras ferramentas, como o login da assinatura do Claude ou do ChatGPT no Claude Code ou no Codex. Uma conta do Claude Console (por meio da ferramenta `ant`) e as chaves de API são cobradas como uso de API.
+  O cliente não lê as credenciais armazenadas por outras ferramentas, como o login da assinatura do Claude ou do ChatGPT no Claude Code ou no Codex. Uma conta do Claude Console (por meio da ferramenta `ant`) e as chaves de API são cobradas como uso de API, e o Amazon Bedrock é cobrado na conta da AWS.
 </Note>
 
 ### Como escolher um modelo {#ai-sql-generation-model}
@@ -567,7 +569,7 @@ Quando o provedor responde que o modelo não está disponível para a sua creden
 O local onde o modelo é armazenado depende da origem do provedor:
 
 * Para um provedor escolhido com `? login` e salvo, o modelo é gravado no mesmo arquivo `ai.xml`.
-* Para uma credencial vinda de uma variável de ambiente, o cliente pergunta se deve memorizar o modelo. Se você concordar, o `ai.xml` recebe o nome do provedor e do modelo, mas nunca a credencial, que permanece no ambiente.
+* Para uma credencial vinda de uma variável de ambiente, o cliente pergunta se deve memorizar o modelo. Se você concordar, o `ai.xml` recebe o nome do provedor e do modelo (e a Região da AWS, no caso do Amazon Bedrock), mas nunca a credencial, que permanece no ambiente.
 * Para um provedor definido no arquivo de configuração do cliente e para a função `aiGenerate` do lado do servidor, o modelo é usado até o cliente ser encerrado. Para mantê-lo, defina `model` na seção `ai` do arquivo de configuração.
 
 Se o provedor não listar seus modelos, `? model <name>` define o modelo exatamente pelo nome que você digitou. A função `aiGenerate` do lado do servidor também não tem lista: o nome é passado para a função no parâmetro `model`.
@@ -590,7 +592,8 @@ Se nenhum provedor de IA for especificado no arquivo de configuração e nenhum 
 2. Se ela não for encontrada, verifica a variável de ambiente `ANTHROPIC_API_KEY`.
 3. Se ela não for encontrada, verifica a variável de ambiente `ANTHROPIC_AUTH_TOKEN`: um token bearer para a API da Anthropic ou para um gateway posicionado à frente dela, enviado como `Authorization: Bearer` em vez do cabeçalho `x-api-key` usado por uma chave de API.
 4. Se ela não for encontrada, verifica a variável de ambiente `GOOGLE_API_KEY` e, em seguida, a `GEMINI_API_KEY`: uma chave da Gemini API do Google. Se ambas estiverem definidas, será usada a `GOOGLE_API_KEY`, como nos SDKs do Google.
-5. Se nenhuma delas for encontrada, tenta usar a função `aiGenerate` do lado do servidor (disponível quando o servidor tem `ai_function_text_default_credentials` definido e `allow_ai_functions` habilitado, o que é o padrão).
+5. Se ela não for encontrada, verifica a variável de ambiente `AWS_BEARER_TOKEN_BEDROCK`: uma chave de API do Amazon Bedrock. A Região da AWS é obtida da variável de ambiente `AWS_REGION` ou `AWS_DEFAULT_REGION`, ou de `region` no perfil do arquivo de configuração compartilhado da AWS; se nenhuma for definida, ocorre um erro, pois o Bedrock não tem uma Região padrão. As demais credenciais da AWS (chaves de acesso, um perfil, uma função) não selecionam o Amazon Bedrock por si sós: defina `provider` como `bedrock` ou escolha-o com `? login`.
+6. Se nenhuma delas for encontrada, tenta usar a função `aiGenerate` do lado do servidor (disponível quando o servidor tem `ai_function_text_default_credentials` definido e `allow_ai_functions` habilitado, o que é o padrão).
 
 Isso permite uma configuração rápida, sem arquivo de configuração:
 
@@ -619,7 +622,7 @@ export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
 
-O provedor `google` não tem uma variável equivalente: o endereço de um gateway posicionado à frente da Gemini API é definido com `base_url` no arquivo de configuração.
+O provedor `google` não tem uma variável equivalente: o endereço de um gateway posicionado à frente da Gemini API é definido com `base_url` no arquivo de configuração. O provedor `bedrock` usa as variáveis de endpoint da AWS (consulte [Amazon Bedrock](#ai-sql-generation-bedrock)).
 
 #### Arquivo de configuração {#ai-sql-generation-configuration-file}
 
@@ -634,7 +637,7 @@ O provedor `google` não tem uma variável equivalente: o endereço de um gatewa
             <!-- Ou um comando que imprime a chave, para mantê-la em um gerenciador de senhas -->
             <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
 
-            <!-- Tipo de provedor (openai, anthropic, google) -->
+            <!-- Tipo de provedor (openai, anthropic, google, bedrock) -->
             <provider>anthropic</provider>
 
             <!-- Modelo a ser usado (os valores padrão variam conforme o provedor) -->
@@ -671,7 +674,7 @@ O provedor `google` não tem uma variável equivalente: o endereço de um gatewa
       # Ou um comando que imprime a chave, para mantê-la em um gerenciador de senhas
       # api_key_command: op read "op://Private/Anthropic/credential"
 
-      # Tipo de provedor (openai, anthropic, google)
+      # Tipo de provedor (openai, anthropic, google, bedrock)
       provider: anthropic
 
       # Modelo a ser usado
@@ -737,8 +740,8 @@ ai:
 
 # No config at all - automatic fallback
 # (Empty or no ai section: uses the provider chosen with `? login`, then tries
-#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY and
-#  GEMINI_API_KEY, then the server-side aiGenerate function)
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY,
+#  GEMINI_API_KEY and AWS_BEARER_TOKEN_BEDROCK, then the server-side aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
@@ -746,19 +749,39 @@ ai:
   model: gpt-6-luna
 ```
 
+### Amazon Bedrock {#ai-sql-generation-bedrock}
+
+Com o provedor `bedrock`, o assistente consulta um modelo do [Amazon Bedrock](https://aws.amazon.com/bedrock/) por meio da Converse API:
+
+```yaml
+ai:
+  provider: bedrock
+  aws_region: us-east-1
+  # A model ID, or the ID of an inference profile
+  model: global.anthropic.claude-sonnet-5-5
+```
+
+O cliente não tem nenhuma configuração para a credencial. As requisições são assinadas com as credenciais da AWS encontradas na máquina, da mesma forma que o ClickHouse as encontra para os demais serviços da AWS. Elas são procuradas nesta ordem: um token de identidade web (`AWS_WEB_IDENTITY_TOKEN_FILE`), as variáveis de ambiente `AWS_ACCESS_KEY_ID` e `AWS_SECRET_ACCESS_KEY`, um login do IAM Identity Center, a função do contêiner ou da instância e as chaves do perfil no arquivo de credenciais compartilhado da AWS (`~/.aws/credentials`, com `AWS_PROFILE` indicando o perfil). Se nenhuma for encontrada, o cliente informa isso e não envia nada. Se a variável de ambiente `AWS_BEARER_TOKEN_BEDROCK` estiver definida, a chave de API do Amazon Bedrock contida nela é enviada no lugar de uma assinatura, e somente para um endpoint `https`. A identidade precisa de permissão para invocar o modelo (`bedrock:InvokeModel`) e, para obter a lista de modelos, para listar os modelos de base e os perfis de inferência (`bedrock:ListFoundationModels`, `bedrock:ListInferenceProfiles`).
+
+A Região é definida pela configuração `aws_region`. Quando ela não está definida, é usada a variável de ambiente `AWS_REGION` ou `AWS_DEFAULT_REGION` ou, na ausência delas, `region` no perfil do arquivo de configuração compartilhado da AWS (`~/.aws/config`). Os modelos disponíveis dependem da Região e da conta; por isso, `? login` e `? model` mostram o que o Bedrock lista ali: primeiro os perfis de inferência, depois os modelos que podem ser chamados pelos próprios IDs. O que não estiver na lista, como um perfil de inferência de aplicação, é definido em `model` pelo seu ARN.
+
+`base_url` define o endpoint do tempo de execução do Bedrock, para onde as perguntas são enviadas: um endpoint de VPC ou um gateway à frente dele. A lista de modelos é obtida de outro endpoint, o do Amazon Bedrock na Região, que `base_url` não altera. A variável de ambiente `AWS_ENDPOINT_URL_BEDROCK` ou `AWS_ENDPOINT_URL`, ou `endpoint_url` no perfil, substitui ambos os endpoints, e `base_url` tem precedência sobre elas para o tempo de execução. O cliente não segue redirecionamentos de nenhum dos endpoints, de modo que uma requisição, com sua credencial, não é enviada a nenhum outro lugar: um redirecionamento é reportado como erro.
+
 ### Parâmetros {#ai-sql-generation-parameters}
 
 <Accordion title="Provedor e modelo">
-  * `provider` - O provedor de IA: `openai`, `anthropic` ou `google` (a Gemini API do Google). Se omitido, é usado o provedor escolhido com `? login`; em seguida, o fallback automático com base nas variáveis de ambiente disponíveis e, por fim, a função `aiGenerate` do lado do servidor.
-  * `api_key` - Sua chave de API para o serviço de IA. Pode ser omitida se estiver definida em uma variável de ambiente (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` ou, para o provedor `google`, `GOOGLE_API_KEY` e `GEMINI_API_KEY`); o arquivo de configuração tem precedência sobre a variável de ambiente.
-  * `auth_token` - Um token bearer para o provedor `anthropic`, usado no lugar de uma chave de API e enviado como `Authorization: Bearer`: um token de acesso OAuth da API da Anthropic ou o token de um gateway de LLM. Pode ser omitido se estiver definido na variável de ambiente `ANTHROPIC_AUTH_TOKEN`; nesse caso, uma chave de API tem precedência sobre um token. O provedor `openai` não tem essa configuração, porque sua chave de API já é enviada como token bearer; o provedor `google` também não, pois usa uma chave de API.
+  * `provider` - O provedor de IA: `openai`, `anthropic`, `google` (a Gemini API do Google) ou `bedrock` ([Amazon Bedrock](#ai-sql-generation-bedrock)). Se omitido, é usado o provedor escolhido com `? login`; em seguida, o fallback automático com base nas variáveis de ambiente disponíveis e, por fim, a função `aiGenerate` do lado do servidor.
+  * `api_key` - Sua chave de API para o serviço de IA. Pode ser omitida se estiver definida em uma variável de ambiente (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` ou, para o provedor `google`, `GOOGLE_API_KEY` e `GEMINI_API_KEY`); o arquivo de configuração tem precedência sobre a variável de ambiente. O provedor `bedrock` não usa nenhuma chave da configuração: ele usa as credenciais da AWS.
+  * `auth_token` - Um token bearer para o provedor `anthropic`, usado no lugar de uma chave de API e enviado como `Authorization: Bearer`: um token de acesso OAuth da API da Anthropic ou o token de um gateway de LLM. Pode ser omitido se estiver definido na variável de ambiente `ANTHROPIC_AUTH_TOKEN`; nesse caso, uma chave de API tem precedência sobre um token. O provedor `openai` não tem essa configuração, porque sua chave de API já é enviada como token bearer; o provedor `google` também não, pois usa uma chave de API, e o provedor `bedrock` tampouco.
   * `api_key_command`, `auth_token_command` - Um comando de shell que imprime a chave de API ou o token bearer, para uma credencial armazenada em um gerenciador de senhas (`op read ...`, `pass show ...`) ou de curta duração (`ant auth print-credentials --access-token`). O cliente executa o comando quando o assistente precisa da credencial pela primeira vez e novamente quando o provedor a rejeita, para que um token expirado seja renovado. Apenas um entre `api_key`, `auth_token`, `api_key_command` e `auth_token_command` pode ser definido, e os comandos exigem `provider`.
+  * `aws_region` - A Região da AWS do provedor `bedrock`, como `us-east-1`. Se omitido, é usada a variável de ambiente `AWS_REGION` ou `AWS_DEFAULT_REGION` ou, caso contrário, `region` no perfil do arquivo de configuração compartilhado da AWS. Somente para o provedor `bedrock`.
   * `model` - O modelo a ser usado. `? model` lista os modelos do provedor e define um deles sem editar o arquivo (consulte [Escolhendo um modelo](#ai-sql-generation-model)). Se omitido, é usado o modelo padrão do provedor:
     * OpenAI: `gpt-6.2-sol`. Outros modelos: `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna` etc.
     * Anthropic: `claude-sonnet-5-5`. Outros modelos: `claude-opus-5-5`, `claude-haiku-5-5` etc.
     * Google: `gemini-4-hydrogen`. `? model` lista os demais modelos que a chave pode usar.
+    * Amazon Bedrock: `global.anthropic.claude-sonnet-5-5`, um perfil de inferência. `? model` lista os perfis de inferência e os modelos da Região.
     * Um serviço compatível com OpenAI tem seus próprios modelos, portanto defina o modelo: `anthropic/claude-3.5-sonnet` na nomenclatura do OpenRouter, `qwen3` em um servidor de modelos próprio.
-  * `base_url` - Endpoint de API personalizado (opcional): um serviço compatível com OpenAI com o provedor `openai` ou um gateway à frente da API da Anthropic com o provedor `anthropic` ou da Gemini API com o provedor `google`. Exige `provider`. O `/v1` no final é opcional: `https://openrouter.ai/api` e `https://openrouter.ai/api/v1` são o mesmo endpoint. O mesmo vale para `/v1beta` no final com o provedor `google`, cuja API fica sob esse caminho. Quando a credencial vem do ambiente e `base_url` não está definido, é usada a variável de ambiente `OPENAI_BASE_URL` ou `ANTHROPIC_BASE_URL`.
+  * `base_url` - Endpoint de API personalizado (opcional): um serviço compatível com OpenAI com o provedor `openai`, um gateway à frente da API da Anthropic com o provedor `anthropic` ou da Gemini API com o provedor `google`, ou o endpoint do tempo de execução do Bedrock com o provedor `bedrock`. Exige `provider`. O `/v1` no final é opcional: `https://openrouter.ai/api` e `https://openrouter.ai/api/v1` são o mesmo endpoint. O mesmo vale para `/v1beta` no final com o provedor `google`, cuja API fica sob esse caminho. Quando a credencial vem do ambiente e `base_url` não está definido, é usada a variável de ambiente `OPENAI_BASE_URL` ou `ANTHROPIC_BASE_URL`.
   * `api` - Qual API do provedor `openai` usar: `responses` (a Responses API, `/v1/responses`) ou `chat_completions` (a Chat Completions API, `/v1/chat/completions`). Por padrão, a própria OpenAI é consultada pela Responses API, na qual seus modelos atuais oferecem suporte a chamada de ferramentas, e um `base_url` personalizado é consultado pela Chat Completions, que é a API implementada pelos serviços compatíveis com OpenAI. Defina-o para um gateway à frente da OpenAI que ofereça a Responses API ou para continuar usando a Chat Completions com a OpenAI. Exige `provider` definido como `openai`. Com qualquer uma das APIs, cada requisição carrega a conversa inteira, de modo que o assistente não mantém nenhuma conversa no provedor. Ele também pede à OpenAI que não armazene a requisição nem a resposta (`store: false`). Um serviço em um `base_url` personalizado recebe o mesmo pedido pela Responses API. Pela Chat Completions, nada é informado sobre armazenamento, porque um serviço compatível pode não aceitar o parâmetro: cabe a esse serviço decidir se as requisições são mantidas.
 </Accordion>
 

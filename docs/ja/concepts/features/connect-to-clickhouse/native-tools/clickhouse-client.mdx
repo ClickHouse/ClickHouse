@@ -491,18 +491,18 @@ Electronics led last month with $184,320.50 in revenue, about twice the Home cat
 
 ### プロバイダー {#ai-sql-generation-providers}
 
-アシスタントの動作にはモデルのバックエンドが必要です。バックエンドは次の優先順位で選択されます。
+Assistantの動作にはモデルのバックエンドが必要です。バックエンドは次の優先順位で選択されます。
 
 1. クライアントの設定ファイルで設定済みのAIプロバイダー (後述) 。
 2. `? login` で選択したプロバイダー ([対話的にプロバイダーを選択する](#ai-sql-generation-login) を参照) 。
-3. `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`GOOGLE_API_KEY` または `GEMINI_API_KEY` 環境変数。
-4. 接続先のサーバー (または `clickhouse-local`) の [`aiGenerate`](/ja/sql-reference/functions/ai-functions) 関数。これは、クライアント側で利用可能なプロバイダーがなく、かつサーバー側でAI関数用のデフォルト認証情報 (`ai_function_text_default_credentials` 設定) が設定済みで、AI関数が無効化されていない (`allow_ai_functions` 設定。デフォルトで有効) 場合に使用されます。これにより、サーバー管理者がすでにAI関数をセットアップしていれば、クライアント側で何も設定しなくてもアシスタントを利用できます。
+3. `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`GOOGLE_API_KEY`、`GEMINI_API_KEY` または `AWS_BEARER_TOKEN_BEDROCK` 環境変数。
+4. 接続先のサーバー (または `clickhouse-local`) の [`aiGenerate`](/ja/sql-reference/functions/ai-functions) 関数。これは、クライアント側で利用可能なプロバイダーがなく、かつサーバー側でAI関数用のデフォルト認証情報 (`ai_function_text_default_credentials` 設定) が設定済みで、AI関数が無効化されていない (`allow_ai_functions` 設定。デフォルトで有効) 場合に使用されます。これにより、サーバー管理者がすでにAI関数をセットアップしていれば、クライアント側で何も設定しなくてもAssistantを利用できます。
 
 いずれも利用できない場合は、session の最初の質問時に、`? login` と同様にプロバイダーのセットアップが提案されます。
 
-session 内で初めて `?` キーを押してアシスタントに切り替えると、プロンプトに `login` コマンドがヒントとして表示されます。ただし、クライアントの設定ファイルでプロバイダーが設定されている場合や、以前に `? login` で保存済みの場合は表示されません。`Tab` または `Right` を押すとヒントを受け入れます。質問を入力した場合、ヒントは消えます。
+session 内で初めて `?` キーを押してAssistantに切り替えると、プロンプトに `login` コマンドがヒントとして表示されます。ただし、クライアントの設定ファイルでプロバイダーが設定されている場合や、以前に `? login` で保存済みの場合は表示されません。`Tab` または `Right` を押すとヒントを受け入れます。質問を入力した場合、ヒントは消えます。
 
-認証情報を環境変数から取得する場合、クライアントはプロバイダーに接続する前に、session ごとに一度だけ確認を求めます。この確認では変数名が示され、ベースURLが設定されている場合はリクエストの送信先も表示されます。
+認証情報を環境変数から取得する場合、クライアントはプロバイダーに接続する前に、session ごとに一度だけ確認を求めます。この確認では変数名が示され、ベースURLが設定されている場合はリクエストの送信先も表示されます。Amazon Bedrock の場合は、AWSリージョンも表示されます。
 
 ### 対話型でプロバイダーを選択する {#ai-sql-generation-login}
 
@@ -519,17 +519,19 @@ looks up in the schema to the provider you choose.
   Anthropic: an API key
   OpenAI: an API key
   Google: an API key
+  Amazon Bedrock: the credentials of AWS
 
 A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
 ↑/↓ to move, Enter to choose, Esc to cancel
 ```
 
-これはメニューです。`Up` キーと `Down` キーで選択を移動し、`Enter` で選択した項目を確定し、`Esc` または `Ctrl+C` でキャンセルします。メニューの下の行には、選択中の項目の詳細が表示されます。メニューには、まずクライアントがお使いのマシン上で検出したものが表示され、その後にキーだけで利用できる方法が続きます。選択するまでは、いずれも使用されません。
+これはメニューです。`Up` キーと `Down` キーで選択を移動し、`Enter` で選択した項目を確定し、`Esc` または `Ctrl+C` でキャンセルします。メニューの下の行には、選択中の項目の詳細が表示されます。メニューには、まずクライアントがお使いのマシン上で検出したものが表示され、その後にキーだけで利用できる方法と Amazon Bedrock が続きます。選択するまでは、いずれも使用されません。
 
 * **Anthropic の `ant` コマンドラインツール** (インストールされている場合) 。ブラウザで Claude Console アカウントにサインインし、使用量は APIキーでの使用と同様にそのアカウントに課金されます。サインインしているアカウントがない場合、クライアントは `ant auth login` の実行を提案します。クライアントが保持するのは有効期間の短いアクセストークンを出力するコマンド (`ant auth print-credentials --access-token`) であり、トークン自体は保持しません。トークンが必要になるたびにこのコマンドを実行します。
 * **独自のモデルサーバー**: [Ollama](https://ollama.com) (`OLLAMA_HOST` 環境変数のアドレス、デフォルトは `127.0.0.1:11434`) または [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`) 。お使いのマシン上のサーバーは、応答があった場合に表示されます。`OLLAMA_HOST` が別のマシンを指している場合、そのマシン上の Ollama にはリクエストを送らずに選択肢として表示され、選択した時点で初めてクライアントが問い合わせます。クライアントはサーバー上のモデルを一覧表示するので、その中から 1 つを選択します。アシスタントには、ツール呼び出しに対応したモデルが必要です。
 * **Anthropic、OpenAI、または Google の Gemini API の APIキー** (入力または貼り付け) 。キーは表示されず、1 文字ごとに黒丸が表示されます。
+* **Amazon Bedrock** (お使いのマシン上の AWS 認証情報を使用。[Amazon Bedrock](#ai-sql-generation-bedrock) を参照) 。クライアントは AWS リージョンを尋ね、そのリージョンで Bedrock が提供するモデルと推論プロファイルを一覧表示するので、その中から 1 つを選択します。クライアントが保持するのはリージョンとモデルのみで、認証情報は保持しません。
 
 続いてクライアントは、選択内容を今後のセッションでも保持するかどうかを尋ねます。同意すると、選択内容はクライアントの設定ディレクトリ (`~/.config/clickhouse/` または `$XDG_CONFIG_HOME/clickhouse/`) にある `ai.xml` に書き込まれます。このファイルはご自身のみが読み取れます。ファイルには、クライアントの設定ファイルと同じ設定項目を持つ `ai` セクションが含まれます。同じ場所にある空の `ai.xml.lock` ファイルはロック用です。複数のクライアントが同時に実行されることがあるため、各クライアントは `ai.xml` を変更する間このロックを保持します。拒否した場合、選択内容はクライアントが終了するまでのみ使用されます。
 
@@ -538,7 +540,7 @@ A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 どこにもプロバイダーが設定されていない場合は、セッションで最初に質問したときにも同じメニューが表示されます。クライアントの設定ファイルで指定されたプロバイダーが優先されるため、その場合 `? login` では選択肢は表示されません。
 
 <Note>
-  クライアントは、Claude Code や Codex における Claude または ChatGPT のサブスクリプションでのサインインなど、他のツールが保持する認証情報は読み取りません。Claude Console アカウント (`ant` ツール経由) と APIキーは、API 使用量として課金されます。
+  クライアントは、Claude Code や Codex における Claude または ChatGPT のサブスクリプションでのサインインなど、他のツールが保持する認証情報は読み取りません。Claude Console アカウント (`ant` ツール経由) と APIキーは API 使用量として課金され、Amazon Bedrock は AWS アカウントに課金されます。
 </Note>
 
 ### モデルの選択 {#ai-sql-generation-model}
@@ -567,7 +569,7 @@ The AI agent uses openai (gpt-6.2-sol). The models to choose from:
 モデルの保存先は、プロバイダーの設定元によって異なります。
 
 * `? login` で選択して保存したプロバイダーの場合、モデルは同じ `ai.xml` ファイルに書き込まれます。
-* 環境変数から取得した認証情報の場合、クライアントはモデルを記憶するかどうかを確認します。同意すると、`ai.xml` にはプロバイダー名とモデル名が保存されます。認証情報は保存されず、環境変数に残ります。
+* 環境変数から取得した認証情報の場合、クライアントはモデルを記憶するかどうかを確認します。同意すると、`ai.xml` にはプロバイダー名とモデル名 (Amazon Bedrock の場合は AWS リージョンも) が保存されます。認証情報は保存されず、環境変数に残ります。
 * クライアント設定ファイルで指定したプロバイダー、およびサーバー側の `aiGenerate` 関数の場合、モデルはクライアントが終了するまでの間だけ使用されます。永続的に保持するには、設定ファイルの `ai` セクションで `model` を設定してください。
 
 プロバイダーがモデルの一覧を提供しない場合、`? model <name>` は入力された名前そのままでモデルを設定します。サーバー側の `aiGenerate` 関数にも一覧はなく、名前は関数の `model` パラメータとして渡されます。
@@ -590,7 +592,8 @@ The AI agent uses openai (gpt-6.2-sol). The models to choose from:
 2. 見つからない場合は、`ANTHROPIC_API_KEY` 環境変数を確認します。
 3. 見つからない場合は、`ANTHROPIC_AUTH_TOKEN` 環境変数を確認します。これは Anthropic API、またはその前段に置かれたゲートウェイ向けの Bearerトークンで、APIキーで使用する `x-api-key` ヘッダーの代わりに `Authorization: Bearer` として送信されます。
 4. 見つからない場合は、`GOOGLE_API_KEY` 環境変数、次に `GEMINI_API_KEY` 環境変数を確認します。いずれも Google の Gemini API のキーです。両方が設定されている場合は、Google の SDK と同様に `GOOGLE_API_KEY` が使用されます。
-5. いずれも見つからない場合は、サーバー側の `aiGenerate` 関数を試します (サーバーで `ai_function_text_default_credentials` が設定され、かつ `allow_ai_functions` が有効になっている場合に利用できます。`allow_ai_functions` はデフォルトで有効です) 。
+5. 見つからない場合は、`AWS_BEARER_TOKEN_BEDROCK` 環境変数を確認します。これは Amazon Bedrock の APIキーです。AWSリージョンは `AWS_REGION` または `AWS_DEFAULT_REGION` 環境変数、あるいは AWS の共有設定ファイルのプロファイル内の `region` から取得されます。Bedrock にはデフォルトのリージョンがないため、リージョンが指定されていない場合はエラーになります。AWS のその他の認証情報 (アクセスキー、プロファイル、ロール) だけでは Amazon Bedrock は選択されません。`provider` を `bedrock` に設定するか、`? login` で選択してください。
+6. いずれも見つからない場合は、サーバー側の `aiGenerate` 関数を試します (サーバーで `ai_function_text_default_credentials` が設定され、かつ `allow_ai_functions` が有効になっている場合に利用できます。`allow_ai_functions` はデフォルトで有効です) 。
 
 これにより、設定ファイルを用意しなくてもすばやくセットアップできます。
 
@@ -619,7 +622,7 @@ export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
 
-`google` プロバイダーにはこのような環境変数はありません。Gemini API の前段に置かれたゲートウェイのアドレスは、設定ファイルの `base_url` で指定します。
+`google` プロバイダーにはこのような環境変数はありません。Gemini API の前段に置かれたゲートウェイのアドレスは、設定ファイルの `base_url` で指定します。`bedrock` プロバイダーでは、AWS のエンドポイント用環境変数を使用します ([Amazon Bedrock](#ai-sql-generation-bedrock) を参照) 。
 
 #### 設定ファイル {#ai-sql-generation-configuration-file}
 
@@ -634,7 +637,7 @@ clickhouse-client
             <!-- または、キーを出力するコマンド(パスワードマネージャーでキーを管理する場合) -->
             <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
 
-            <!-- プロバイダーの種類 (openai, anthropic, google) -->
+            <!-- プロバイダーの種類 (openai, anthropic, google, bedrock) -->
             <provider>anthropic</provider>
 
             <!-- 使用するモデル(デフォルトはプロバイダーによって異なります) -->
@@ -671,7 +674,7 @@ clickhouse-client
       # または、キーを出力するコマンド(パスワードマネージャーでキーを管理する場合)
       # api_key_command: op read "op://Private/Anthropic/credential"
 
-      # プロバイダーの種類 (openai, anthropic, google)
+      # プロバイダーの種類 (openai, anthropic, google, bedrock)
       provider: anthropic
 
       # 使用するモデル
@@ -737,8 +740,8 @@ ai:
 
 # No config at all - automatic fallback
 # (Empty or no ai section: uses the provider chosen with `? login`, then tries
-#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY and
-#  GEMINI_API_KEY, then the server-side aiGenerate function)
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY,
+#  GEMINI_API_KEY and AWS_BEARER_TOKEN_BEDROCK, then the server-side aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
@@ -746,19 +749,39 @@ ai:
   model: gpt-6-luna
 ```
 
+### Amazon Bedrock {#ai-sql-generation-bedrock}
+
+`bedrock` プロバイダーを使用すると、アシスタントは Converse API 経由で [Amazon Bedrock](https://aws.amazon.com/bedrock/) のモデルに問い合わせます。
+
+```yaml
+ai:
+  provider: bedrock
+  aws_region: us-east-1
+  # A model ID, or the ID of an inference profile
+  model: global.anthropic.claude-sonnet-5-5
+```
+
+クライアントには認証情報を指定する設定はありません。リクエストは、ClickHouse が他の AWS サービス向けに認証情報を検出するのと同じ方法で、マシン上で見つかった AWS の認証情報を使って署名されます。認証情報は次の順序で検索されます: Web アイデンティティトークン (`AWS_WEB_IDENTITY_TOKEN_FILE`)、`AWS_ACCESS_KEY_ID` および `AWS_SECRET_ACCESS_KEY` 環境変数、IAM Identity Center へのサインイン、コンテナまたはインスタンスのロール、AWS の共有認証情報ファイル (`~/.aws/credentials`、プロファイル名は `AWS_PROFILE` で指定) 内のプロファイルのキー。いずれも見つからない場合、クライアントはその旨を表示し、何も送信しません。`AWS_BEARER_TOKEN_BEDROCK` 環境変数が設定されている場合は、署名の代わりに、そこに格納された Amazon Bedrock の APIキーが送信されます。ただし、送信先は `https` エンドポイントに限られます。アイデンティティには、モデルを呼び出すアクセス許可 (`bedrock:InvokeModel`) が必要です。また、モデルの一覧を取得するには、基盤モデルと推論プロファイルを一覧表示するアクセス許可 (`bedrock:ListFoundationModels`、`bedrock:ListInferenceProfiles`) も必要です。
+
+リージョンは `aws_region` 設定で指定します。設定されていない場合は、`AWS_REGION` または `AWS_DEFAULT_REGION` 環境変数が使用され、それもなければ AWS の共有設定ファイル (`~/.aws/config`) のプロファイル内の `region` が使用されます。利用可能なモデルはリージョンとアカウントによって異なるため、`? login` と `? model` には、そのリージョンで Bedrock が返す一覧が表示されます。先に推論プロファイル、続いてモデル ID で直接指定できるモデルが表示されます。アプリケーション推論プロファイルなど一覧に含まれないものは、`model` にその ARN を指定してください。
+
+`base_url` は、質問の送信先となる Bedrock ランタイムのエンドポイントを設定します。VPC エンドポイント、またはその前段に置いたゲートウェイを指定できます。モデルの一覧は別のエンドポイント、つまりそのリージョンの Amazon Bedrock エンドポイントから取得され、こちらは `base_url` では変更されません。`AWS_ENDPOINT_URL_BEDROCK` または `AWS_ENDPOINT_URL` 環境変数、あるいはプロファイル内の `endpoint_url` を指定すると、両方のエンドポイントが置き換えられます。ランタイムについては `base_url` がこれらより優先されます。クライアントはどちらのエンドポイントからのリダイレクトにも従わないため、リクエストが認証情報ごと別の場所へ送られることはありません。リダイレクトはエラーとして報告されます。
+
 ### パラメータ {#ai-sql-generation-parameters}
 
 <Accordion title="プロバイダーとモデル">
-  * `provider` - AIプロバイダー: `openai`、`anthropic`、または `google` (Google の Gemini API)。省略した場合は、`? login` で選択したプロバイダーが使用されます。それもない場合は、利用可能な環境変数に基づいて自動的にフォールバックし、最終的にはサーバー側の `aiGenerate` 関数が使用されます。
-  * `api_key` - AI サービスのAPIキー。環境変数 (`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、または `google` プロバイダーの場合は `GOOGLE_API_KEY` と `GEMINI_API_KEY`) で設定されている場合は省略できます。設定ファイルの値は環境変数よりも優先されます。
-  * `auth_token` - `anthropic` プロバイダー用のBearerトークン。APIキーの代わりに使用され、`Authorization: Bearer` として送信されます。Anthropic API の OAuth アクセストークン、または LLM ゲートウェイのトークンを指定します。`ANTHROPIC_AUTH_TOKEN` 環境変数で設定されている場合は省略できます。環境変数で両方が設定されている場合は、APIキーがトークンよりも優先されます。`openai` プロバイダーのAPIキーはもともとBearerトークンとして送信されるため、同プロバイダーにはこの設定はありません。また、APIキーを使用する `google` プロバイダーにもこの設定はありません。
+  * `provider` - AIプロバイダー: `openai`、`anthropic`、`google` (Google の Gemini API)、または `bedrock` ([Amazon Bedrock](#ai-sql-generation-bedrock))。省略した場合は、`? login` で選択したプロバイダーが使用されます。それもない場合は、利用可能な環境変数に基づいて自動的にフォールバックし、最終的にはサーバー側の `aiGenerate` 関数が使用されます。
+  * `api_key` - AI サービスのAPIキー。環境変数 (`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、または `google` プロバイダーの場合は `GOOGLE_API_KEY` と `GEMINI_API_KEY`) で設定されている場合は省略できます。設定ファイルの値は環境変数よりも優先されます。`bedrock` プロバイダーは設定からキーを受け取らず、AWS の認証情報を使用します。
+  * `auth_token` - `anthropic` プロバイダー用のBearerトークン。APIキーの代わりに使用され、`Authorization: Bearer` として送信されます。Anthropic API の OAuth アクセストークン、または LLM ゲートウェイのトークンを指定します。`ANTHROPIC_AUTH_TOKEN` 環境変数で設定されている場合は省略できます。環境変数で両方が設定されている場合は、APIキーがトークンよりも優先されます。`openai` プロバイダーのAPIキーはもともとBearerトークンとして送信されるため、同プロバイダーにはこの設定はありません。また、APIキーを使用する `google` プロバイダーや、`bedrock` プロバイダーにもこの設定はありません。
   * `api_key_command`, `auth_token_command` - APIキーまたはBearerトークンを出力するシェルコマンド。パスワードマネージャーに保管されている認証情報 (`op read ...`、`pass show ...`) や、有効期間の短い認証情報 (`ant auth print-credentials --access-token`) に使用します。クライアントは、アシスタントが初めて認証情報を必要としたときと、プロバイダーに認証情報を拒否されたときにコマンドを実行するため、期限切れのトークンも自動的に更新されます。`api_key`、`auth_token`、`api_key_command`、`auth_token_command` のうち設定できるのは 1 つだけです。また、コマンドを使用する場合は `provider` の指定が必要です。
+  * `aws_region` - `bedrock` プロバイダーの AWSリージョン (例: `us-east-1`)。省略した場合は、`AWS_REGION` または `AWS_DEFAULT_REGION` 環境変数が使用され、それもない場合は AWS の共有設定ファイルのプロファイル内にある `region` が使用されます。`bedrock` プロバイダー専用です。
   * `model` - 使用するモデル。`? model` を使うと、ファイルを編集せずにプロバイダーのモデルを一覧表示して設定できます ([モデルの選択](#ai-sql-generation-model) を参照)。省略した場合は、プロバイダーのデフォルトモデルが使用されます:
     * OpenAI: `gpt-6.2-sol`。その他のモデル: `gpt-6.2-astra`、`gpt-6.1-terra`、`gpt-6-luna` など。
     * Anthropic: `claude-sonnet-5-5`。その他のモデル: `claude-opus-5-5`、`claude-haiku-5-5` など。
     * Google: `gemini-4-hydrogen`。そのキーで使用できるその他のモデルは `? model` で一覧表示できます。
+    * Amazon Bedrock: `global.anthropic.claude-sonnet-5-5` (推論プロファイル) 。そのリージョンで利用可能な推論プロファイルとモデルは `? model` で一覧表示できます。
     * OpenAI-compatible なサービスは独自のモデルを提供しているため、モデルを明示的に設定してください。例: OpenRouter の命名規則では `anthropic/claude-3.5-sonnet`、独自のモデルサーバーでは `qwen3`。
-  * `base_url` - カスタム API エンドポイント (任意)。`openai` プロバイダーでは OpenAI-compatible なサービス、`anthropic` プロバイダーでは Anthropic API の前段にあるゲートウェイ、`google` プロバイダーでは Gemini API の前段にあるゲートウェイを指定します。`provider` の指定が必要です。末尾の `/v1` は省略可能で、`https://openrouter.ai/api` と `https://openrouter.ai/api/v1` は同じエンドポイントとして扱われます。`google` プロバイダーでは API が `/v1beta` パス配下にあるため、末尾の `/v1beta` も同様に省略可能です。認証情報を環境から取得し、かつ `base_url` が設定されていない場合は、`OPENAI_BASE_URL` または `ANTHROPIC_BASE_URL` 環境変数が使用されます。
+  * `base_url` - カスタム API エンドポイント (任意)。`openai` プロバイダーでは OpenAI-compatible なサービス、`anthropic` プロバイダーでは Anthropic API の前段にあるゲートウェイ、`google` プロバイダーでは Gemini API の前段にあるゲートウェイ、`bedrock` プロバイダーでは Bedrock ランタイムのエンドポイントを指定します。`provider` の指定が必要です。末尾の `/v1` は省略可能で、`https://openrouter.ai/api` と `https://openrouter.ai/api/v1` は同じエンドポイントとして扱われます。`google` プロバイダーでは API が `/v1beta` パス配下にあるため、末尾の `/v1beta` も同様に省略可能です。認証情報を環境から取得し、かつ `base_url` が設定されていない場合は、`OPENAI_BASE_URL` または `ANTHROPIC_BASE_URL` 環境変数が使用されます。
   * `api` - `openai` プロバイダーで使用する API: `responses` (Responses API、`/v1/responses`) または `chat_completions` (Chat Completions API、`/v1/chat/completions`)。デフォルトでは、OpenAI 本体に対しては Responses API (現行モデルがツール呼び出しに対応している API) を使用し、カスタムの `base_url` に対しては OpenAI-compatible なサービスが実装している Chat Completions を使用します。OpenAI の前段に Responses API を提供するゲートウェイを置く場合や、OpenAI で引き続き Chat Completions を使用したい場合に設定してください。`provider` を `openai` に設定する必要があります。どちらの API でも各リクエストに会話全体が含まれるため、アシスタントがプロバイダー側に会話を保持させることはありません。また、リクエストと回答を保存しないよう OpenAI に要求します (`store: false`)。カスタムの `base_url` のサービスに対しても、Responses API 経由の場合は同様に要求します。Chat Completions 経由の場合は、互換サービスがこのパラメータを受け付けない可能性があるため、保存について何も指定しません。リクエストが保持されるかどうかは、そのサービス次第です。
 </Accordion>
 

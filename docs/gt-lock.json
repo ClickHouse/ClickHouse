@@ -7,44 +7,44 @@
       "versionId": "5004a9c3088732ca9bb9ecadf901e6add340eb24799fbb13cde2b1c3d9005c1f",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-06T18:50:11.572Z",
+          "updatedAt": "2026-12-06T18:59:57.906Z",
           "fileName": "docs.json",
-          "postProcessHash": "72f7d77514bed0ca2596f66ef4deebd8f56e0233acb98cb514f5028b3c66d691"
+          "postProcessHash": "8a191bfb19c0946b0226fa235bf64f997107b49d187d1089d1d0f4c304bb31c4"
         },
         "zh": {
-          "updatedAt": "2026-12-06T18:50:12.309Z",
+          "updatedAt": "2026-12-06T18:59:58.320Z",
           "fileName": "docs.json",
-          "postProcessHash": "72f7d77514bed0ca2596f66ef4deebd8f56e0233acb98cb514f5028b3c66d691"
+          "postProcessHash": "8a191bfb19c0946b0226fa235bf64f997107b49d187d1089d1d0f4c304bb31c4"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-06T18:50:12.046Z",
+          "updatedAt": "2026-12-06T18:59:58.172Z",
           "fileName": "docs.json",
-          "postProcessHash": "72f7d77514bed0ca2596f66ef4deebd8f56e0233acb98cb514f5028b3c66d691"
+          "postProcessHash": "8a191bfb19c0946b0226fa235bf64f997107b49d187d1089d1d0f4c304bb31c4"
         },
         "fr": {
-          "updatedAt": "2026-12-06T18:50:12.568Z",
+          "updatedAt": "2026-12-06T18:59:58.465Z",
           "fileName": "docs.json",
-          "postProcessHash": "72f7d77514bed0ca2596f66ef4deebd8f56e0233acb98cb514f5028b3c66d691"
+          "postProcessHash": "8a191bfb19c0946b0226fa235bf64f997107b49d187d1089d1d0f4c304bb31c4"
         },
         "ja": {
-          "updatedAt": "2026-12-06T18:50:11.765Z",
+          "updatedAt": "2026-12-06T18:59:58.011Z",
           "fileName": "docs.json",
-          "postProcessHash": "72f7d77514bed0ca2596f66ef4deebd8f56e0233acb98cb514f5028b3c66d691"
+          "postProcessHash": "8a191bfb19c0946b0226fa235bf64f997107b49d187d1089d1d0f4c304bb31c4"
         },
         "ru": {
-          "updatedAt": "2026-12-06T18:50:12.180Z",
+          "updatedAt": "2026-12-06T18:59:58.246Z",
           "fileName": "docs.json",
-          "postProcessHash": "72f7d77514bed0ca2596f66ef4deebd8f56e0233acb98cb514f5028b3c66d691"
+          "postProcessHash": "8a191bfb19c0946b0226fa235bf64f997107b49d187d1089d1d0f4c304bb31c4"
         },
         "ar": {
-          "updatedAt": "2026-12-06T18:50:12.440Z",
+          "updatedAt": "2026-12-06T18:59:58.392Z",
           "fileName": "docs.json",
-          "postProcessHash": "72f7d77514bed0ca2596f66ef4deebd8f56e0233acb98cb514f5028b3c66d691"
+          "postProcessHash": "8a191bfb19c0946b0226fa235bf64f997107b49d187d1089d1d0f4c304bb31c4"
         },
         "ko": {
-          "updatedAt": "2026-12-06T18:50:11.901Z",
+          "updatedAt": "2026-12-06T18:59:58.095Z",
           "fileName": "docs.json",
-          "postProcessHash": "72f7d77514bed0ca2596f66ef4deebd8f56e0233acb98cb514f5028b3c66d691"
+          "postProcessHash": "8a191bfb19c0946b0226fa235bf64f997107b49d187d1089d1d0f4c304bb31c4"
         }
       },
       "fileName": "docs.json"
@@ -152920,47 +152920,47 @@
     },
     {
       "fileId": "ddf59dbb7fdb1bb08140deddfe035990e3467890e425818c29f186f608208f81",
-      "versionId": "5eb5adb60a680e859ea83776648ee75c9c615a56acc765398c16936877091796",
+      "versionId": "386acfdafddeec9d7614c8463aa38b5ad7a2230974388d16e47aba3f826102d7",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-12-06T01:32:48.126Z",
-          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "483a6dc85f6a7b228de208808265ca1f23e04137296381d6203dac72f97044c1"
-        },
-        "ru": {
-          "updatedAt": "2026-12-06T01:32:48.127Z",
-          "fileName": "ru/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "721f1a055f873f5bff95e5141ca9b1232d0934669176fa8f690766f8955240bb"
-        },
         "fr": {
-          "updatedAt": "2026-12-06T01:32:48.128Z",
+          "updatedAt": "2026-12-06T19:00:01.473Z",
           "fileName": "fr/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "13d80322c0a97f269accc402a87353a97fe82c36e04e2110f0a2f4acff8378ef"
-        },
-        "zh": {
-          "updatedAt": "2026-12-06T01:32:48.128Z",
-          "fileName": "zh/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "7d8eff146df900bb9a39592ae2cf4296b9301f821ab740984d01986d7f2f943a"
-        },
-        "ko": {
-          "updatedAt": "2026-12-06T01:32:48.129Z",
-          "fileName": "ko/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "1ea784144b2b5e0b6d5b61928450983475114f45918f99d198fc5a9aed79ae1b"
-        },
-        "ja": {
-          "updatedAt": "2026-12-06T01:32:48.129Z",
-          "fileName": "ja/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "3f39200500e14de547f43cb128f3bdc63cb45e28aa6e70de765b77bc62bc1ff9"
-        },
-        "es": {
-          "updatedAt": "2026-12-06T01:32:48.130Z",
-          "fileName": "es/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "17f9d8238efe861113a1fcf8cbe26b3780ceff50a94b8e08a188824fd0d9530c"
+          "postProcessHash": "d65ddd3304db2d66c59cfde911f1da75db5859a34064c91cf4dee9d579dce4f8"
         },
         "ar": {
-          "updatedAt": "2026-12-06T01:32:48.131Z",
+          "updatedAt": "2026-12-06T19:00:01.474Z",
           "fileName": "ar/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
-          "postProcessHash": "41eed82a13859eb438821a02368c4562b09fbbcd459bb784b963bdb32241d5ef"
+          "postProcessHash": "ef8f73346af0e92eb37c9bf4effc23966c589af3619e19fab274239ef116f26f"
+        },
+        "ru": {
+          "updatedAt": "2026-12-06T19:00:01.475Z",
+          "fileName": "ru/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "6463350a5ae6922be822d16f59d333de8524cd224fcd471d77e3bfdd0b998b6e"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-06T19:00:01.475Z",
+          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "3919b279043e1e7a0628933d122cf9f2e0709be1f58e58ee3ddb88a08771d35d"
+        },
+        "ja": {
+          "updatedAt": "2026-12-06T19:00:01.476Z",
+          "fileName": "ja/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "a9428710a8220145e72a097eab1ae688f354ab70938742bb29189e1f4318e367"
+        },
+        "zh": {
+          "updatedAt": "2026-12-06T19:00:01.477Z",
+          "fileName": "zh/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "788e321a2221a74e3f49cc754cb762f681aab65ef57f0e25cce901dc71fa40b6"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T19:00:01.477Z",
+          "fileName": "es/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "6dc4b002b438f7810874dc06dfb2c28e10a80e67c2a6dbe206e8f9185bfd6f0f"
+        },
+        "ko": {
+          "updatedAt": "2026-12-06T19:00:01.478Z",
+          "fileName": "ko/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx",
+          "postProcessHash": "24c639a5da3fa3eb7db440891d5221ddb51d6f8f7dd26c0e3036569e4cb179e6"
         }
       },
       "fileName": "concepts/features/connect-to-clickhouse/native-tools/clickhouse-client.mdx"
@@ -158557,6 +158557,100 @@
         }
       },
       "fileName": "reference/settings/session-settings/bigquery.mdx"
+    },
+    {
+      "fileId": "30c38f337641c75af23f0e575d0e461d7c8495fbf76d399149a4e136eef5fffb",
+      "versionId": "b33f441bd3ca64b426db761df870b55f4f9917ec3a962d9f56cd1795a2d26b78",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-06T19:00:01.466Z",
+          "fileName": "ja/reference/engines/table-engines/integrations/mssql.mdx",
+          "postProcessHash": "8eb47d348b2a662e4c7129a45280923ffcdde3d92b80bb634741dbb32fbc91e0"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T19:00:01.467Z",
+          "fileName": "es/reference/engines/table-engines/integrations/mssql.mdx",
+          "postProcessHash": "d0194e6cb2b8c93cf411fb41347bcde0a82f512a6be0036cf104dff5cc37e2f0"
+        },
+        "ko": {
+          "updatedAt": "2026-12-06T19:00:01.467Z",
+          "fileName": "ko/reference/engines/table-engines/integrations/mssql.mdx",
+          "postProcessHash": "4d1798f07994eb0f37a8bb3467311146079060ac3956f49e04f50f4c2a5894c7"
+        },
+        "ru": {
+          "updatedAt": "2026-12-06T19:00:01.469Z",
+          "fileName": "ru/reference/engines/table-engines/integrations/mssql.mdx",
+          "postProcessHash": "d7657a9391d680212ab0478664aaa038bcda0e1b603270286a0670ae16e1295a"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T19:00:01.470Z",
+          "fileName": "fr/reference/engines/table-engines/integrations/mssql.mdx",
+          "postProcessHash": "0e0fdfaf205668d584127eefb7df4f2cb473be0651a6dfaf790e3cf9c76d8fc2"
+        },
+        "zh": {
+          "updatedAt": "2026-12-06T19:00:01.471Z",
+          "fileName": "zh/reference/engines/table-engines/integrations/mssql.mdx",
+          "postProcessHash": "af1786d437bb2392ba1feacc072f53f5ac127817b2f17e07d6c56d19bbc2e059"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-06T19:00:01.471Z",
+          "fileName": "pt-BR/reference/engines/table-engines/integrations/mssql.mdx",
+          "postProcessHash": "2f4c4cfe1e96669efe44570f0682f9d84f36e9a5cf7721b472e63faeaa52db86"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T19:00:01.471Z",
+          "fileName": "ar/reference/engines/table-engines/integrations/mssql.mdx",
+          "postProcessHash": "02314540875be37b6aebdbf8bcef2703109fdc916ee1e2df0fe8ff35de365e7c"
+        }
+      },
+      "fileName": "reference/engines/table-engines/integrations/mssql.mdx"
+    },
+    {
+      "fileId": "9ff670409ffabb9f07dcc8174d6f3322d7d2e25a108668e176af59b816553f0e",
+      "versionId": "4b8389a40cb778cd1814f345e198d004b7d50c9c095609d9260b988c8fdbf630",
+      "translations": {
+        "ko": {
+          "updatedAt": "2026-12-06T19:00:01.468Z",
+          "fileName": "ko/reference/functions/table-functions/mssql.mdx",
+          "postProcessHash": "4735722f5ecf1111c2a38d45f2854c3cdc474c419d712e408e0bb37ac45e4e53"
+        },
+        "fr": {
+          "updatedAt": "2026-12-06T19:00:01.468Z",
+          "fileName": "fr/reference/functions/table-functions/mssql.mdx",
+          "postProcessHash": "81dd59c42dcaf3ebd338a675f977cbb0a50a6a3ac1b310cf2aab24d1da6454d0"
+        },
+        "zh": {
+          "updatedAt": "2026-12-06T19:00:01.469Z",
+          "fileName": "zh/reference/functions/table-functions/mssql.mdx",
+          "postProcessHash": "d902a2881e86e6e8d762bdccf403d98628d72c2d9d3335d0849ab4081919a720"
+        },
+        "ja": {
+          "updatedAt": "2026-12-06T19:00:01.470Z",
+          "fileName": "ja/reference/functions/table-functions/mssql.mdx",
+          "postProcessHash": "28099f0644677ea6652acd6b2b577065def115a8b5062f37ec2ea40c805a745b"
+        },
+        "ru": {
+          "updatedAt": "2026-12-06T19:00:01.470Z",
+          "fileName": "ru/reference/functions/table-functions/mssql.mdx",
+          "postProcessHash": "00f86203710d9f7da058ad74012fcc2e9549f4c95839b9efff41c1485cb2bb55"
+        },
+        "es": {
+          "updatedAt": "2026-12-06T19:00:01.472Z",
+          "fileName": "es/reference/functions/table-functions/mssql.mdx",
+          "postProcessHash": "147763e4c1a8e0ef92df28e902df8b8effc0cdf2b4b64c20dfbf0335dfa4c7d4"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-06T19:00:01.472Z",
+          "fileName": "pt-BR/reference/functions/table-functions/mssql.mdx",
+          "postProcessHash": "f9ca37334d77611977966a2694bcc0ac49157a9669f504376073deb84741bc46"
+        },
+        "ar": {
+          "updatedAt": "2026-12-06T19:00:01.472Z",
+          "fileName": "ar/reference/functions/table-functions/mssql.mdx",
+          "postProcessHash": "89b5bdd519556333724716655357690b30fabe73bc173d5fce4cce3d9c673183"
+        }
+      },
+      "fileName": "reference/functions/table-functions/mssql.mdx"
     }
   ]
 }
