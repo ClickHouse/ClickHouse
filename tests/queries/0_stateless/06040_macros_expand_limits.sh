@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Tags: no-shared-merge-tree
+# Tag no-shared-merge-tree: the accepted cases assert `NO_ZOOKEEPER`, the error of a `ReplicatedMergeTree` path that
+# passed all the macro guards in `clickhouse-local`. The private jobs replace the engine with `SharedMergeTree`,
+# which reports another error there, so the reference cannot hold for both engines.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
