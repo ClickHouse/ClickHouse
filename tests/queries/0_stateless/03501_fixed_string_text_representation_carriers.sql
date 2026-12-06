@@ -264,3 +264,13 @@ CREATE DICTIONARY d_fs_repr_default (id UInt64, a Array(FixedString(2, 'Base58')
 SELECT dictGet('d_fs_repr_default', 'a', number) IN ([CAST('AKb' AS FixedString(2, 'Base58'))]) FROM numbers(1) SETTINGS optimize_inverse_dictionary_lookup = 0;
 SELECT dictGet('d_fs_repr_default', 'a', number) IN ([CAST('AKb' AS FixedString(2, 'Base58'))]) FROM numbers(1) SETTINGS optimize_inverse_dictionary_lookup = 1;
 DROP DICTIONARY d_fs_repr_default;
+
+SELECT '-- A Variant in a Tuple of the probe: the subquery tuple is read by element, in every alternative';
+SELECT k = tuple('6162'), k IN (SELECT tuple('6162')), k IN (tuple('6162')) FROM (SELECT tuple(CAST(CAST(arrayJoin(['6162', '6364']) AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64))) AS k) ORDER BY 1 DESC, 2 DESC, 3 DESC;
+
+SELECT '-- A simple CASE does not parse the placeholder of the unused rows of a lazy ELSE';
+SELECT CASE s WHEN '6162' THEN CAST('6162' AS FixedString(2, 'Hex')) ELSE lower(s) END FROM (SELECT arrayJoin(['6162', '6364']) AS s) ORDER BY 1;
+
+SELECT '-- A parameter that holds a represented FixedString keeps the instants of a DST overlap';
+SELECT arrayMap(x -> toUnixTimestamp(x.2), groupArrayInsertAt(tuple(CAST('6162' AS FixedString(2, 'Hex')), toDateTime(1636266600, 'America/New_York')), 2)(tuple(CAST('6364' AS FixedString(2, 'Hex')), toDateTime(1636266600, 'America/New_York')), 1));
+SELECT arrayMap(x -> toUnixTimestamp64Milli(x.2), groupArrayInsertAt(tuple(CAST('6162' AS FixedString(2, 'Hex')), toDateTime64(1636266600.123, 3, 'America/New_York')), 2)(tuple(CAST('6364' AS FixedString(2, 'Hex')), toDateTime64(1636266600.123, 3, 'America/New_York')), 1));

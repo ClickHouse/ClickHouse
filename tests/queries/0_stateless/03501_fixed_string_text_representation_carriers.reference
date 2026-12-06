@@ -199,3 +199,12 @@ AKb	7A7A
 -- The default of a dictionary attribute holds bytes: the inverse lookup keeps its value
 1
 1
+-- A Variant in a Tuple of the probe: the subquery tuple is read by element, in every alternative
+1	1	1
+0	0	0
+-- A simple CASE does not parse the placeholder of the unused rows of a lazy ELSE
+6162
+6364
+-- A parameter that holds a represented FixedString keeps the instants of a DST overlap
+[1636266600,1636266600]
+[1636266600123,1636266600123]

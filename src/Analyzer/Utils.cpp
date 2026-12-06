@@ -1619,7 +1619,8 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             /// already spells out.
             if (datetime64_as_numbers)
             {
-                if (data_type->getTypeId() == TypeIndex::Time64)
+                /// A function parameter (`maps_as_map`) keeps the `Field` of a constant, which the function reads through the type of its arguments.
+                if (data_type->getTypeId() == TypeIndex::Time64 && !maps_as_map)
                     return Field(static_cast<Int64>((*column)[row].safeGet<DecimalField<Decimal64>>().getValue()));
                 return (*column)[row];
             }
@@ -1810,7 +1811,8 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
 
 Field getFieldFromColumnForFunctionParameter(const ColumnPtr & column, size_t row, const DataTypePtr & data_type)
 {
-    return getFieldFromColumnForASTLiteralImpl(column, row, data_type, false, false, false, true);
+    /// A `DateTime` and a `DateTime64` keep their number: the local text of an instant in a DST overlap is shared with another instant.
+    return getFieldFromColumnForASTLiteralImpl(column, row, data_type, false, true, true, true);
 }
 
 void adaptFunctionParametersToArgumentTypes(

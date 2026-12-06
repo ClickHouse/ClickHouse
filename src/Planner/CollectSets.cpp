@@ -94,6 +94,93 @@ bool storedStringFacesRepresentedFixedString(const DataTypePtr & probe_type, con
     return false;
 }
 
+/// The value `node` of the subquery, of type `stored_type`, read as `target`. A `Variant` is expanded to the value read as each of its alternatives,
+/// also as an element of a `Tuple`. `expansion_count` counts the expansions of the subquery, to give each of them its own expression.
+QueryTreeNodePtr convertSubqueryValueToTarget(
+    const QueryTreeNodePtr & node, const DataTypePtr & stored_type, const DataTypePtr & target, const ContextPtr & query_context, size_t & expansion_count)
+{
+    if (target->equals(*removeLowCardinality(stored_type)))
+        return node;
+
+    if (const auto * variant = typeid_cast<const DataTypeVariant *>(target.get()))
+    {
+        /// A text that is valid for several alternatives of a `Variant` is read as one of them by the cast to the `Variant`, but the probe
+        /// can hold another one: the text of a number is also the text of an identifier, and of any other number. So the set holds the text
+        /// read as each alternative that it is valid for, and as the `Variant`, which throws if it is valid for none. A text that is not valid for
+        /// an alternative gives the value of the `Variant`: a NULL would match the NULL of the probe if `transform_null_in` is set.
+        const auto make_variant_node = [&](QueryTreeNodePtr value)
+        {
+            auto name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
+            return createResolvedFunction(query_context, "accurateCast", {std::move(value), std::move(name_node)});
+        };
+        /// The type of a `Tuple`, an `Array` or a `Map` that holds a `String` cannot be cast to the `Variant` as a whole: it is cast to the
+        /// alternatives that hold a represented `FixedString` in the same place, and these are the only ones that it can be cast to.
+        const bool is_text = isString(removeNullable(removeLowCardinality(stored_type)));
+        QueryTreeNodePtr as_variant;
+        if (is_text)
+            as_variant = make_variant_node(node->clone());
+
+        QueryTreeNodes values;
+        for (const auto & alternative : variant->getVariants())
+        {
+            if (!is_text && !storedStringFacesRepresentedFixedString(alternative, stored_type))
+                continue;
+            if (!alternative->canBeInsideNullable())
+            {
+                /// An `Array` or a `Map` cannot be read as a NULL if its text is not valid: it is cast to the alternative, which throws.
+                if (!is_text)
+                    values.push_back(make_variant_node(createResolvedFunction(
+                        query_context, "accurateCast",
+                        {node->clone(), std::make_shared<ConstantNode>(alternative->getName(), std::make_shared<DataTypeString>())})));
+                continue;
+            }
+            auto alternative_name_node
+                = std::make_shared<ConstantNode>(makeNullable(alternative)->getName(), std::make_shared<DataTypeString>());
+            QueryTreeNodePtr as_alternative = make_variant_node(
+                createResolvedFunction(query_context, "accurateCastOrNull", {node->clone(), std::move(alternative_name_node)}));
+            QueryTreeNodePtr is_null = createResolvedFunction(query_context, "isNull", {as_alternative->clone()});
+            QueryTreeNodePtr strict = as_variant
+                ? as_variant->clone()
+                : make_variant_node(createResolvedFunction(
+                    query_context, "accurateCast",
+                    {node->clone(), std::make_shared<ConstantNode>(alternative->getName(), std::make_shared<DataTypeString>())}));
+            values.push_back(createResolvedFunction(query_context, "if", {std::move(is_null), std::move(strict), std::move(as_alternative)}));
+        }
+        if (as_variant)
+            values.push_back(std::move(as_variant));
+        const size_t values_count = values.size();
+        QueryTreeNodePtr all_values = createResolvedFunction(query_context, "array", std::move(values));
+        /// Two expansions with the same expression would share one `arrayJoin`, and the set would miss the pairs of different alternatives.
+        /// A slice of the length `values_count + expansion_count` is the whole array, and gives each expansion its own expression.
+        auto slice_start_node = std::make_shared<ConstantNode>(static_cast<UInt64>(1), std::make_shared<DataTypeUInt64>());
+        auto slice_length_node = std::make_shared<ConstantNode>(static_cast<UInt64>(values_count + expansion_count), std::make_shared<DataTypeUInt64>());
+        ++expansion_count;
+        all_values = createResolvedFunction(query_context, "arraySlice", {std::move(all_values), std::move(slice_start_node), std::move(slice_length_node)});
+        return createResolvedFunction(query_context, "arrayJoin", {std::move(all_values)});
+    }
+
+    /// A `Tuple` with a `Variant` in an element: each element is read in its own way, and the tuple is rebuilt.
+    const auto * target_tuple = typeid_cast<const DataTypeTuple *>(target.get());
+    const DataTypePtr stored_nested = removeLowCardinality(stored_type);
+    const auto * stored_tuple = typeid_cast<const DataTypeTuple *>(stored_nested.get());
+    if (target_tuple && stored_tuple && hasDynamicOrVariant(*target) && target_tuple->getElements().size() == stored_tuple->getElements().size())
+    {
+        QueryTreeNodes elements;
+        for (size_t j = 0; j < stored_tuple->getElements().size(); ++j)
+        {
+            auto index_node = std::make_shared<ConstantNode>(static_cast<UInt64>(j + 1), std::make_shared<DataTypeUInt64>());
+            QueryTreeNodePtr element = createResolvedFunction(query_context, "tupleElement", {node->clone(), std::move(index_node)});
+            elements.push_back(convertSubqueryValueToTarget(element, stored_tuple->getElements()[j], target_tuple->getElements()[j], query_context, expansion_count));
+        }
+        QueryTreeNodePtr rebuilt = createResolvedFunction(query_context, "tuple", std::move(elements));
+        auto rebuilt_type_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
+        return createResolvedFunction(query_context, "accurateCast", {std::move(rebuilt), std::move(rebuilt_type_node)});
+    }
+
+    auto type_name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
+    return createResolvedFunction(query_context, "accurateCast", {node, std::move(type_name_node)});
+}
+
 /// A `String` of a subquery that faces a `FixedString(N, 'representation')` on the left of `IN`, also nested in an `Array`, a `Tuple` or a
 /// `Map`, is parsed as the text representation, like a literal is. Otherwise the set would hold the texts, and the left side would be
 /// converted to its canonical text, which does not match the other spellings of the same bytes (`'ABCD'` and `'abcd'` in Hex).
@@ -123,6 +210,7 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
         return subquery;
 
     bool changed = false;
+    size_t expansion_count = 0;
     QueryTreeNodes projection_nodes;
     NamesAndTypes projection_columns;
     for (size_t i = 0; i < columns.size(); ++i)
@@ -137,66 +225,7 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
             target = removeLowCardinality(lhs_types[i]);
         if (!target->equals(*removeLowCardinality(columns[i].type)))
         {
-            if (const auto * variant = typeid_cast<const DataTypeVariant *>(target.get()))
-            {
-                /// A text that is valid for several alternatives of a `Variant` is read as one of them by the cast to the `Variant`, but the probe
-                /// can hold another one: the text of a number is also the text of an identifier, and of any other number. So the set holds the text
-                /// read as each alternative that it is valid for, and as the `Variant`, which throws if it is valid for none. A text that is not valid for
-                /// an alternative gives the value of the `Variant`: a NULL would match the NULL of the probe if `transform_null_in` is set.
-                const auto make_variant_node = [&](QueryTreeNodePtr value)
-                {
-                    auto name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
-                    return createResolvedFunction(query_context, "accurateCast", {std::move(value), std::move(name_node)});
-                };
-                /// The type of a `Tuple`, an `Array` or a `Map` that holds a `String` cannot be cast to the `Variant` as a whole: it is cast to the
-                /// alternatives that hold a represented `FixedString` in the same place, and these are the only ones that it can be cast to.
-                const bool is_text = isString(removeNullable(removeLowCardinality(columns[i].type)));
-                QueryTreeNodePtr as_variant;
-                if (is_text)
-                    as_variant = make_variant_node(node->clone());
-
-                QueryTreeNodes values;
-                for (const auto & alternative : variant->getVariants())
-                {
-                    if (!is_text && !storedStringFacesRepresentedFixedString(alternative, columns[i].type))
-                        continue;
-                    if (!alternative->canBeInsideNullable())
-                    {
-                        /// An `Array` or a `Map` cannot be read as a NULL if its text is not valid: it is cast to the alternative, which throws.
-                        if (!is_text)
-                            values.push_back(make_variant_node(createResolvedFunction(
-                                query_context, "accurateCast",
-                                {node->clone(), std::make_shared<ConstantNode>(alternative->getName(), std::make_shared<DataTypeString>())})));
-                        continue;
-                    }
-                    auto alternative_name_node
-                        = std::make_shared<ConstantNode>(makeNullable(alternative)->getName(), std::make_shared<DataTypeString>());
-                    QueryTreeNodePtr as_alternative = make_variant_node(
-                        createResolvedFunction(query_context, "accurateCastOrNull", {node->clone(), std::move(alternative_name_node)}));
-                    QueryTreeNodePtr is_null = createResolvedFunction(query_context, "isNull", {as_alternative->clone()});
-                    QueryTreeNodePtr strict = as_variant
-                        ? as_variant->clone()
-                        : make_variant_node(createResolvedFunction(
-                            query_context, "accurateCast",
-                            {node->clone(), std::make_shared<ConstantNode>(alternative->getName(), std::make_shared<DataTypeString>())}));
-                    values.push_back(createResolvedFunction(query_context, "if", {std::move(is_null), std::move(strict), std::move(as_alternative)}));
-                }
-                if (as_variant)
-                    values.push_back(std::move(as_variant));
-                const size_t values_count = values.size();
-                QueryTreeNodePtr all_values = createResolvedFunction(query_context, "array", std::move(values));
-                /// Two columns with the same expression would share one `arrayJoin`, and the set would miss the pairs of different alternatives.
-                /// A slice of the length `values_count + i` is the whole array, and gives each column its own expression.
-                auto slice_start_node = std::make_shared<ConstantNode>(static_cast<UInt64>(1), std::make_shared<DataTypeUInt64>());
-                auto slice_length_node = std::make_shared<ConstantNode>(static_cast<UInt64>(values_count + i), std::make_shared<DataTypeUInt64>());
-                all_values = createResolvedFunction(query_context, "arraySlice", {std::move(all_values), std::move(slice_start_node), std::move(slice_length_node)});
-                node = createResolvedFunction(query_context, "arrayJoin", {std::move(all_values)});
-            }
-            else
-            {
-                auto type_name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());
-                node = createResolvedFunction(query_context, "accurateCast", {std::move(node), std::move(type_name_node)});
-            }
+            node = convertSubqueryValueToTarget(node, columns[i].type, target, query_context, expansion_count);
             projection_column.type = target;
             changed = true;
         }
