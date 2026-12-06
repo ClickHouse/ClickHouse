@@ -46,6 +46,12 @@
 {}	-inf
 -- quantile(0.5, neg_inf)
 {}	-inf
+-- quantile(0.5, only_inf)
+{}	inf
+-- quantile(1, only_inf)
+{}	inf
+-- quantile(1, two_inf)
+{}	inf
 -- quantile(0.5, series), range
 {}	[('1970-01-01 00:01:40.000',1.5),('1970-01-01 00:01:50.000',2),('1970-01-01 00:02:00.000',2)]
 -- quantile by (point) (0.5, series), range

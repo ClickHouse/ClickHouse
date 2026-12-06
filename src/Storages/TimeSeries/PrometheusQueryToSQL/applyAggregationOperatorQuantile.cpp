@@ -120,10 +120,15 @@ namespace
             return makeASTFunction("arrayElement", id("t"), makeASTFunction("least", std::move(index), makeASTFunction("length", id("t"))));
         };
 
-        /// arrayMap(t -> if(empty(t), NULL, t[lower + 1] * (1 - weight) + t[least(lower + 2, length(t))] * weight), sorted_values)
-        ASTPtr value = makeASTFunction("plus",
+        /// At an exact rank (weight = 0) the interpolation multiplies the selected sample by zero,
+        /// turning an infinite sample into NaN, so return the sample directly like Prometheus does.
+        ASTPtr interpolated = makeASTFunction("plus",
             makeASTFunction("multiply", element(1), makeASTFunction("minus", make_intrusive<ASTLiteral>(1.), weight())),
             makeASTFunction("multiply", element(2), weight()));
+        ASTPtr value = makeASTFunction("if",
+            makeASTFunction("equals", weight(), make_intrusive<ASTLiteral>(0.)),
+            element(1),
+            std::move(interpolated));
 
         return makeASTFunction("arrayMap",
             makeASTLambda({"t"},

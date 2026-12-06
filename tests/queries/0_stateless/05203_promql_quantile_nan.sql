@@ -33,7 +33,10 @@ INSERT INTO prometheus (metric_name, tags, samples) VALUES
     ('nan_inf', map('point', 'c'), [(toDateTime64(60, 3), 0)]),
     ('nan_inf', map('point', 'd'), [(toDateTime64(60, 3), 1)]),
     ('neg_inf', map('point', 'a'), [(toDateTime64(60, 3), -inf)]),
-    ('neg_inf', map('point', 'b'), [(toDateTime64(60, 3), 0)]);
+    ('neg_inf', map('point', 'b'), [(toDateTime64(60, 3), 0)]),
+    ('only_inf', map('point', 'a'), [(toDateTime64(60, 3), inf)]),
+    ('two_inf', map('point', 'a'), [(toDateTime64(60, 3), 1)]),
+    ('two_inf', map('point', 'b'), [(toDateTime64(60, 3), inf)]);
 
 SELECT '-- quantile without(point)(0, data)';
 SELECT tags, value FROM prometheusQuery('prometheus', 'quantile without(point)(0, data)', 60) ORDER BY tags;
@@ -60,6 +63,15 @@ SELECT '-- quantile(0.6, nan_inf)';
 SELECT tags, value FROM prometheusQuery('prometheus', 'quantile(0.6, nan_inf)', 60) ORDER BY tags;
 SELECT '-- quantile(0.5, neg_inf)';
 SELECT tags, value FROM prometheusQuery('prometheus', 'quantile(0.5, neg_inf)', 60) ORDER BY tags;
+
+-- An exact rank returns the selected sample directly: interpolating would multiply an infinite
+-- sample by zero and turn the result into NaN.
+SELECT '-- quantile(0.5, only_inf)';
+SELECT tags, value FROM prometheusQuery('prometheus', 'quantile(0.5, only_inf)', 60) ORDER BY tags;
+SELECT '-- quantile(1, only_inf)';
+SELECT tags, value FROM prometheusQuery('prometheus', 'quantile(1, only_inf)', 60) ORDER BY tags;
+SELECT '-- quantile(1, two_inf)';
+SELECT tags, value FROM prometheusQuery('prometheus', 'quantile(1, two_inf)', 60) ORDER BY tags;
 
 SELECT '-- quantile(0.5, series), range';
 SELECT tags, samples FROM prometheusQueryRange('prometheus', 'quantile(0.5, series)', 100, 120, 10) ORDER BY tags;
