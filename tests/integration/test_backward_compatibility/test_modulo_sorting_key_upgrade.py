@@ -25,16 +25,27 @@ def started_cluster():
         cluster.shutdown()
 
 
-legacy_config = "modulo_sorting_keys.xml"
+LEGACY_CONFIG = "modulo_sorting_keys.xml"
+LEGACY_SETTING = "use_pre_26_9_modulo_for_sorting_key"
 
 
 def enable_legacy_sorting_keys(instance):
-    # Install the setting while the old server is stopped.
-    Path(instance.config_d_dir, legacy_config).write_text(
-        "<clickhouse><merge_tree>"
-        "<use_pre_26_9_modulo_for_sorting_key>1</use_pre_26_9_modulo_for_sorting_key>"
-        "</merge_tree></clickhouse>\n"
+    # Bugfix Validation runs this test against master too. Let the old server
+    # upgrade without the unknown setting so the read exposes the regression.
+    support = instance.exec_in_container(
+        [
+            "/usr/share/clickhouse_fresh",
+            "local",
+            "--tmp",
+            "--query",
+            f"SELECT count() FROM system.merge_tree_settings WHERE name = '{LEGACY_SETTING}'",
+        ]
     )
+    if support.strip() == "1":
+        Path(instance.config_d_dir, LEGACY_CONFIG).write_text(
+            f"<clickhouse><merge_tree><{LEGACY_SETTING}>1</{LEGACY_SETTING}>"
+            "</merge_tree></clickhouse>\n"
+        )
 
 
 def test_mixed_sign_modulo_sorting_key_after_upgrade(started_cluster):
@@ -59,10 +70,8 @@ def test_mixed_sign_modulo_sorting_key_after_upgrade(started_cluster):
         == "1\n"
     )
 
-    node.query(
-        "ALTER TABLE old_parts MODIFY SETTING use_pre_26_9_modulo_for_sorting_key = 1"
-    )
-    Path(node.config_d_dir, legacy_config).unlink()
+    node.query(f"ALTER TABLE old_parts MODIFY SETTING {LEGACY_SETTING} = 1")
+    Path(node.config_d_dir, LEGACY_CONFIG).unlink()
     node.restart_clickhouse()
     assert node.query(point_read) == "1\n"
 
@@ -77,7 +86,8 @@ def test_mixed_sign_modulo_sorting_key_after_upgrade(started_cluster):
         int(mark)
         for mark in node.query(
             "SELECT `moduloPre2609(value, 4000000000)` "
-            "FROM mergeTreeIndex('default', 'old_parts') ORDER BY part_name, mark_number"
+            "FROM mergeTreeIndex('default', 'old_parts') "
+            "ORDER BY part_name, mark_number"
         ).splitlines()
     ]
     assert marks == sorted(marks)
