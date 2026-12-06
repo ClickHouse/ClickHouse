@@ -115,6 +115,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsLightweightMutationProjectionMode lightweight_mutation_projection_mode;
     extern const MergeTreeSettingsUInt64 packed_skip_index_max_bytes;
     extern const MergeTreeSettingsBool materialize_ttl_recalculate_only;
+    extern const MergeTreeSettingsBool persist_ttl_merge_times;
     extern const MergeTreeSettingsBool compute_exact_num_defaults_for_sparse_columns;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
     extern const MergeTreeSettingsBool ttl_only_drop_parts;
@@ -1695,6 +1696,16 @@ getColumnsForNewDataPart(
             MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS);
     }
 
+    const bool rechoose_kinds = commands_for_interpreter.hasRewritePartsCommand()
+        && std::ranges::all_of(commands_for_interpreter, [](const MutationCommand & command)
+        {
+            /// Column reads alone keep the values of the source part, so its counts still describe them.
+            return command.type == MutationCommand::REWRITE_PARTS
+                || (command.type == MutationCommand::READ_COLUMN && !command.read_for_patch);
+        });
+    SerializationInfo::Settings rechoose_settings = settings;
+    rechoose_settings.choose_kind = true;
+
     SerializationInfoByName new_serialization_infos(settings);
     for (const auto & [name, old_info] : serialization_infos)
     {
@@ -1751,6 +1762,14 @@ getColumnsForNewDataPart(
         auto new_info = new_type->createSerializationInfo(settings);
         if (!old_info->structureEquals(*new_info))
         {
+            new_serialization_infos.emplace(new_name, std::move(new_info));
+            continue;
+        }
+
+        if (rechoose_kinds && old_type->equals(*new_type))
+        {
+            new_info = new_type->createSerializationInfo(rechoose_settings);
+            new_info->add(*old_info);
             new_serialization_infos.emplace(new_name, std::move(new_info));
             continue;
         }
@@ -5773,6 +5792,14 @@ bool MutateTask::prepare()
 
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
+
+    /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.
+    /// A hardlinked `ttl.txt` keeps them, so the part in memory must keep them too.
+    if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times] && (rewrites_all_columns || ctx->execute_ttl_type != ExecuteTTLType::NONE))
+    {
+        ctx->new_data_part->ttl_infos.delete_ttl_applied_at = 0;
+        ctx->new_data_part->ttl_infos.recompression_ttl_applied_at = 0;
+    }
 
     if ((*ctx->data->getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge] && lightweight_delete_mode)
     {

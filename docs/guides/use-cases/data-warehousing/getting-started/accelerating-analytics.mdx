@@ -22,11 +22,9 @@ This guide shows how to load data from a catalog into a MergeTree table using `I
 
 ## Connect to the catalog {#connect-catalog}
 
-We'll use the same Unity Catalog connection from the [previous guide](/guides/use-cases/data-warehousing/getting-started/connecting-catalogs), connecting via the Iceberg REST endpoint:
+We'll use the same Unity Catalog connection from the [previous guide](/guides/use-cases/data-warehousing/getting-started/connecting-catalogs), connecting via the Iceberg REST endpoint. On versions before 26.12, enable the catalog first as described there.
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE unity
 ENGINE = DataLakeCatalog('https://<workspace-id>.cloud.databricks.com/api/2.1/unity-catalog/iceberg-rest')
 SETTINGS catalog_type = 'rest', catalog_credential = '<client-id>:<client-secret>', warehouse = 'workspace',
@@ -135,8 +133,6 @@ We create a MergeTree table with some effort to optimize the schema. Notice a fe
 - **An `ORDER BY` key** of `(instance_type, thread_name, toStartOfMinute(event_time))` - aligns data on disk with common filter patterns so the [sparse primary index](/guides/clickhouse/data-modelling/sparse-primary-indexes) can skip irrelevant granules.
 
 ```sql
-SET enable_full_text_index = 1;
-
 CREATE TABLE single_day_log
 (
     `pull_request_number` Int64,
@@ -163,6 +159,10 @@ CREATE TABLE single_day_log
 ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
+
+<Note>
+In versions 25.12 to 26.1, enable the text index with `SET enable_full_text_index = 1;` before creating the table.
+</Note>
 
 ### Insert data from the catalog {#insert-data}
 

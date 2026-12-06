@@ -296,10 +296,10 @@ void DatabaseOnDisk::createTable(
         return;
     }
 
-    if (!create.attach)
+    if (!create.attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
         checkMetadataFilenameAvailability(table_name);
 
-    const bool metadata_exists = create.attach && db_disk->existsFileOrDirectory(table_metadata_path);
+    const bool metadata_exists = create.attach && db_disk->existsFileOrDirectory(table_metadata_path); // STYLE_CHECK_ALLOW_ATTACH_FLAG
     if (metadata_exists)
     {
         ASTPtr ast_detached = parseQueryFromMetadata(log, local_context, db_disk, table_metadata_path);
@@ -530,7 +530,7 @@ void DatabaseOnDisk::renameTable(
     auto component_guard = Coordination::setCurrentComponent("DatabaseOnDisk::renameTable");
     bool from_ordinary_to_atomic = false;
     bool from_atomic_to_ordinary = false;
-    if (typeid(*this) != typeid(to_database))
+    if (!typeidEquals(typeid(*this), typeid(to_database)))
     {
         if (typeid_cast<DatabaseOrdinary *>(this) && typeid_cast<DatabaseAtomic *>(&to_database))
             from_ordinary_to_atomic = true;
@@ -899,6 +899,7 @@ void DatabaseOnDisk::iterateMetadataFiles(const IteratingFunction & process_meta
     {
         std::span batch{it, std::min(std::next(it, batch_size), metadata_files.end())};
         pool.scheduleOrThrow(
+            NamedJob{ThreadName::DATABASE_ON_DISK,
             [batch, &process_metadata_file, &process_tmp_drop_metadata_file]() mutable
             {
                 DB::setThreadName(ThreadName::DATABASE_ON_DISK);
@@ -907,7 +908,7 @@ void DatabaseOnDisk::iterateMetadataFiles(const IteratingFunction & process_meta
                         process_metadata_file(file.first);
                     else
                         process_tmp_drop_metadata_file(file.first);
-            },
+            }},
             Priority{},
             getContext()->getSettingsRef()[Setting::lock_acquire_timeout].totalMicroseconds());
     }
