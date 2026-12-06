@@ -1301,9 +1301,10 @@ public:
     /// table was created with. Called right after the table is constructed.
     void setCustomDiskRegistration(CustomDiskRegistrationPtr registration) { custom_disk_registration = std::move(registration); }
 
-    /// Releases the disk kept by `checkAlterEligibility` for an `ALTER` that failed before `changeSettings`
-    /// took the disk over.
-    void discardPendingAlterDiskRegistration() const;
+    /// Releases the registrations kept for the duration of an `ALTER`: the disk kept by `checkAlterEligibility`
+    /// if `changeSettings` did not take it over, and the registration of the settings replaced by `changeSettings`.
+    /// Called when the `ALTER` is finished, whether it succeeded or failed.
+    void releaseAlterDiskRegistrations() const;
 
     std::pair<String, bool> getNewImplicitStatisticsTypes(const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const;
     static void verifySortingKey(const KeyDescription & sorting_key);
@@ -1995,9 +1996,15 @@ protected:
 
     /// The registration of the new disk of an `ALTER TABLE ... MODIFY SETTING disk = ...` that passed
     /// `checkAlterEligibility`, kept until `changeSettings` takes the disk over. If the `ALTER` fails
-    /// after the check, it is released by `discardPendingAlterDiskRegistration`.
+    /// after the check, it is released by `releaseAlterDiskRegistrations`. Also kept for a changed `storage_policy`
+    /// that names the implicit storage policy of a custom disk.
     mutable std::mutex pending_alter_disk_registration_mutex;
     mutable CustomDiskRegistrationPtr pending_alter_disk_registration TSA_GUARDED_BY(pending_alter_disk_registration_mutex);
+
+    /// The registration that `custom_disk_registration` held before the last `changeSettings`. Kept until the
+    /// `ALTER` is finished (`releaseAlterDiskRegistrations`), so that the rollback of an `ALTER` that failed to
+    /// commit its metadata still finds the old disk and its implicit storage policy.
+    mutable CustomDiskRegistrationPtr previous_custom_disk_registration TSA_GUARDED_BY(pending_alter_disk_registration_mutex);
 
     /// Used to determine which UUIDs to send to root query executor for deduplication.
     mutable SharedMutex pinned_part_uuids_mutex;

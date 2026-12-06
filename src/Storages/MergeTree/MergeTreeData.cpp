@@ -7967,23 +7967,43 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     /// `changeSettings` resolves the new `disk` again, as an existing definition. Keep the disk checked
     /// here registered until then, so that another query cannot define a disk with the same name and
-    /// other settings in between, which `changeSettings` would accept with only a warning.
-    if (disk_setting_changed && new_disk_registration)
+    /// other settings in between, which `changeSettings` would accept with only a warning. The same holds for
+    /// a changed `storage_policy` that names the implicit storage policy of a custom disk (`__<disk>`): without
+    /// the registration, that disk could be released, or released and defined again with other settings,
+    /// before `changeSettings` resolves the policy. Only an `ALTER` that changes one of these settings keeps a
+    /// registration, so the check of an `ALTER` that does not touch them never replaces the one kept here.
+    bool storage_policy_setting_changed = false;
+    if (new_metadata.hasSettingsChanges())
+    {
+        const auto & new_changes = new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes;
+        if (const Field * new_policy = new_changes.tryGet("storage_policy"))
+        {
+            const Field * old_policy = old_metadata.hasSettingsChanges()
+                ? old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes.tryGet("storage_policy")
+                : nullptr;
+            storage_policy_setting_changed = !old_policy || *old_policy != *new_policy;
+        }
+    }
+
+    if ((disk_setting_changed || storage_policy_setting_changed) && new_disk_registration)
     {
         std::lock_guard lock(pending_alter_disk_registration_mutex);
         pending_alter_disk_registration = std::move(new_disk_registration);
     }
 }
 
-void MergeTreeData::discardPendingAlterDiskRegistration() const
+void MergeTreeData::releaseAlterDiskRegistrations() const
 {
-    CustomDiskRegistrationPtr registration;
+    CustomDiskRegistrationPtr pending_registration;
+    CustomDiskRegistrationPtr previous_registration;
     {
         std::lock_guard lock(pending_alter_disk_registration_mutex);
-        registration = std::move(pending_alter_disk_registration);
+        pending_registration = std::move(pending_alter_disk_registration);
+        previous_registration = std::move(previous_custom_disk_registration);
     }
-    /// The disk may be released here, outside of the mutex.
-    registration.reset();
+    /// The disks may be released here, outside of the mutex.
+    pending_registration.reset();
+    previous_registration.reset();
 }
 
 static bool hasTextIndexMaterialization(const MutationCommands & commands, StorageMetadataPtr metadata_snapshot)
@@ -8350,11 +8370,18 @@ void MergeTreeData::changeSettings(
 
         storage_settings.set(std::move(copy));
         setFilenameRegexpForCachePrewarming(getSettings());
-        custom_disk_registration = std::move(disk_registration);
+        /// The registration of the old settings is not dropped here: it may be the last owner of a custom disk,
+        /// and the `ALTER` may still fail to commit the metadata and call `changeSettings` with the old settings
+        /// to roll back, which needs that disk. It is kept until `releaseAlterDiskRegistrations`, or until the
+        /// next call. The registrations replaced here are destroyed outside of the mutex.
+        CustomDiskRegistrationPtr replaced_pending_registration;
+        CustomDiskRegistrationPtr replaced_previous_registration;
         {
             std::lock_guard lock(pending_alter_disk_registration_mutex);
-            pending_alter_disk_registration.reset();
+            replaced_pending_registration = std::move(pending_alter_disk_registration);
+            replaced_previous_registration = std::exchange(previous_custom_disk_registration, std::move(custom_disk_registration));
         }
+        custom_disk_registration = std::move(disk_registration);
 
         /// Route the new `StorageInMemoryMetadata` clone (and the deeper clone produced by
         /// `setInMemoryMetadata`) into the dedicated MergeTree arena.

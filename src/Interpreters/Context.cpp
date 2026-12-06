@@ -8859,6 +8859,12 @@ std::pair<DiskPtr, CustomDiskRegistrationPtr> Context::getOrCreateCustomDisk(
     bool need_wrapped_disk_registration = !wrapped_disk_name.empty() && !std::ranges::any_of(nested,
         [&](const auto & nested_registration) { return nested_registration->getDiskName() == wrapped_disk_name; });
 
+    /// The registration of the wrapped disk is appended to `nested` under `storage_policies_mutex`. It may be
+    /// the last reference to that disk, and destroying it re-enters `storage_policies_mutex`, so the append must
+    /// not throw: the memory is reserved beforehand.
+    if (need_wrapped_disk_registration)
+        nested.reserve(nested.size() + 1);
+
     /// The released disks with other names, not shut down yet, that the new disk would overlap with, see below.
     /// They are waited for without any lock held.
     std::vector<String> overlapping_retiring_disk_names;
