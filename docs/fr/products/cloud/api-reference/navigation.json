@@ -1,9 +1,9 @@
 [
   {
-    "group": "Organisation",
+    "group": "Organization",
     "pages": [
       {
-        "group": "Organisation",
+        "group": "Organization",
         "pages": [
           "GET /v1/organizations",
           "GET /v1/organizations/{organizationId}",
@@ -38,7 +38,7 @@
         ]
       },
       {
-        "group": "Facturation",
+        "group": "Billing",
         "pages": [
           "GET /v1/organizations/{organizationId}/usageCost",
           "products/cloud/api-reference/billing/observability-usage-cost-get",
@@ -48,7 +48,7 @@
         ]
       },
       {
-        "group": "Gestion des utilisateurs",
+        "group": "User management",
         "pages": [
           "products/cloud/api-reference/user-management/whoami-get",
           "GET /v1/organizations/{organizationId}/members",
@@ -62,7 +62,7 @@
         ]
       },
       {
-        "group": "Gestion des rôles",
+        "group": "Role Management",
         "pages": [
           "GET /v1/organizations/{organizationId}/roles",
           "POST /v1/organizations/{organizationId}/roles",
@@ -145,7 +145,7 @@
         ]
       },
       {
-        "group": "Instantané",
+        "group": "Snapshot",
         "pages": [
           "products/cloud/api-reference/snapshot/snapshot-get-list",
           "products/cloud/api-reference/snapshot/snapshot-get",
@@ -154,7 +154,7 @@
         ]
       },
       {
-        "group": "Endpoints de Query API",
+        "group": "Query API endpoints",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/query-api-endpoints",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/query-api-endpoints",
@@ -164,7 +164,7 @@
         ]
       },
       {
-        "group": "Requêtes enregistrées",
+        "group": "Saved queries",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/saved-queries",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/saved-queries",
@@ -176,7 +176,7 @@
     ]
   },
   {
-    "group": "Clés API",
+    "group": "API keys",
     "pages": [
       "GET /v1/organizations/{organizationId}/keys",
       "POST /v1/organizations/{organizationId}/keys",
