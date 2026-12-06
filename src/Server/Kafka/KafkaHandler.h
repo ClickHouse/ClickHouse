@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <memory>
+#include <unordered_set>
 
 
 namespace CurrentMetrics
@@ -69,6 +70,10 @@ private:
 
     /// Whether the user may see the consumer groups, or, with `write`, be a member of a group and change it.
     [[nodiscard]] bool isGroupAccessGranted(bool write) const;
+
+    /// The groups of `group_ids` whose state the user may see. If a row policy restricts the user on the table
+    /// of committed offsets, these are only the groups with committed offsets visible to the user.
+    [[nodiscard]] std::unordered_set<String> visibleGroups(const std::vector<String> & group_ids);
 
     String advertisedHost();
     Int32 advertisedPort();

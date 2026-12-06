@@ -172,7 +172,11 @@ private:
         Members members;
         Clock::time_point rebalance_deadline;
         Clock::time_point initial_delay_deadline;
+        /// The number of requests that refer to the group while they wait without the lock, so it cannot be removed.
+        size_t waiters = 0;
     };
+
+    using Groups = std::map<String, Group>;
 
     static const char * stateName(State state);
 
@@ -188,9 +192,14 @@ private:
     /// with the group instance id, if it is set.
     static ErrorCode checkMember(Group & group, const String & member_id, const std::optional<String> & group_instance_id);
 
+    /// A group without members is removed, so that the groups that are not used do not accumulate.
+    void removeGroupIfUnused(Groups::iterator it);
+    /// Removes the members whose sessions have timed out of all groups, and the groups that are not used.
+    void removeExpired(Clock::time_point now);
+
     std::mutex mutex;
     std::condition_variable cv;
-    std::map<String, Group> groups;
+    Groups groups;
 
     std::atomic<Int64> next_producer_id;
 };

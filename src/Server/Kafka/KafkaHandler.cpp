@@ -4,6 +4,10 @@
 
 #include <Access/Common/AccessType.h>
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
+#include <Columns/IColumn.h>
+#include <Common/quoteString.h>
+#include <Core/Block.h>
 #include <Core/ServerSettings.h>
 #include <Core/UUID.h>
 #include <IO/ReadBufferFromPocoSocket.h>
@@ -251,6 +255,44 @@ bool KafkaHandler::isGroupAccessGranted(bool write) const
     /// as the offsets themselves: `SELECT` to see the groups, `INSERT` to be a member of a group or to change it.
     return session->sessionContext()->getAccess()->isGranted(
         write ? AccessType::INSERT : AccessType::SELECT, settings.database, settings.offsets_table);
+}
+
+std::unordered_set<String> KafkaHandler::visibleGroups(const std::vector<String> & group_ids)
+{
+    std::unordered_set<String> res;
+    auto context = makeQueryContext();
+    auto filter = context->getRowPolicyFilter(settings.database, settings.offsets_table, RowPolicyFilterType::SELECT_FILTER);
+    if (!filter || filter->isAlwaysTrue())
+    {
+        res.insert(group_ids.begin(), group_ids.end());
+        return res;
+    }
+
+    if (group_ids.empty() || filter->isAlwaysFalse()
+        || !DatabaseCatalog::instance().isTableExist(StorageID(settings.database, settings.offsets_table), context))
+        return res;
+
+    String list;
+    for (const auto & group_id : group_ids)
+    {
+        if (!list.empty())
+            list += ", ";
+        list += quoteString(group_id);
+    }
+
+    /// The row policy is applied by the query.
+    runSelect(
+        fmt::format("SELECT DISTINCT group_id FROM {}.{} WHERE group_id IN ({})",
+            backQuoteIfNeed(settings.database), backQuoteIfNeed(settings.offsets_table), list),
+        context,
+        [&](const Block & block)
+        {
+            for (size_t row = 0; row < block.rows(); ++row)
+                res.emplace(block.getByPosition(0).column->getDataAt(row));
+            return true;
+        });
+
+    return res;
 }
 
 bool KafkaHandler::processRequest(const String & request)
@@ -1329,17 +1371,25 @@ void KafkaHandler::offsetFetch(const RequestHeader & header, Reader & request, W
 
     ErrorCode error = ErrorCode::NONE;
     std::map<std::pair<String, Int32>, CommittedOffset> committed;
-    try
+    /// The grants are checked even if the table of committed offsets does not exist yet.
+    if (!isGroupAccessGranted(/* write = */ false))
     {
-        for (auto & offset : fetchCommittedOffsets(group_id, settings, [this] { return makeQueryContext(); }))
-            committed[{offset.topic, offset.partition}] = std::move(offset);
+        error = ErrorCode::GROUP_AUTHORIZATION_FAILED;
     }
-    catch (...)
+    else
     {
-        tryLogCurrentException(log, fmt::format("Cannot fetch the committed offsets of the group {}", group_id));
-        error = getCurrentExceptionKafkaErrorCode();
-        if (error == ErrorCode::TOPIC_AUTHORIZATION_FAILED)
-            error = ErrorCode::GROUP_AUTHORIZATION_FAILED;
+        try
+        {
+            for (auto & offset : fetchCommittedOffsets(group_id, settings, [this] { return makeQueryContext(); }))
+                committed[{offset.topic, offset.partition}] = std::move(offset);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot fetch the committed offsets of the group {}", group_id));
+            error = getCurrentExceptionKafkaErrorCode();
+            if (error == ErrorCode::TOPIC_AUTHORIZATION_FAILED)
+                error = ErrorCode::GROUP_AUTHORIZATION_FAILED;
+        }
     }
 
     if (!requested)
@@ -1387,11 +1437,30 @@ void KafkaHandler::listGroups(const RequestHeader & header, Reader & request, Wr
 
     /// Only the groups that the user is allowed to see are listed, as in Kafka.
     std::vector<GroupCoordinator::GroupListing> groups;
+    ErrorCode error = ErrorCode::NONE;
     if (isGroupAccessGranted(/* write = */ false))
-        groups = GroupCoordinator::instance().listGroups();
+    {
+        try
+        {
+            groups = GroupCoordinator::instance().listGroups();
+            std::vector<String> group_ids;
+            for (const auto & group : groups)
+                group_ids.push_back(group.group_id);
+            auto visible = visibleGroups(group_ids);
+            std::erase_if(groups, [&](const auto & group) { return !visible.contains(group.group_id); });
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Cannot list the consumer groups");
+            groups.clear();
+            error = getCurrentExceptionKafkaErrorCode();
+            if (error == ErrorCode::TOPIC_AUTHORIZATION_FAILED)
+                error = ErrorCode::GROUP_AUTHORIZATION_FAILED;
+        }
+    }
     if (header.api_version >= 1)
         response.int32(0); /// throttle time
-    response.errorCode(ErrorCode::NONE);
+    response.errorCode(error);
     response.arrayLength(groups.size());
     for (const auto & group : groups)
     {
@@ -1417,15 +1486,39 @@ void KafkaHandler::describeGroups(const RequestHeader & header, Reader & request
     if (version >= 1)
         response.int32(0); /// throttle time
     response.arrayLength(group_ids.size());
-    const bool access_granted = isGroupAccessGranted(/* write = */ false);
+    /// A group hidden by a row policy on the table of committed offsets is reported as not authorized.
+    ErrorCode error = ErrorCode::NONE;
+    std::unordered_set<String> visible;
+    if (!isGroupAccessGranted(/* write = */ false))
+    {
+        error = ErrorCode::GROUP_AUTHORIZATION_FAILED;
+    }
+    else
+    {
+        try
+        {
+            visible = visibleGroups(group_ids);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Cannot describe the consumer groups");
+            error = getCurrentExceptionKafkaErrorCode();
+            if (error == ErrorCode::TOPIC_AUTHORIZATION_FAILED)
+                error = ErrorCode::GROUP_AUTHORIZATION_FAILED;
+        }
+    }
+
     for (const auto & group_id : group_ids)
     {
         GroupCoordinator::GroupDescription description;
-        if (access_granted)
+        ErrorCode group_error = error;
+        if (group_error == ErrorCode::NONE && !visible.contains(group_id))
+            group_error = ErrorCode::GROUP_AUTHORIZATION_FAILED;
+        if (group_error == ErrorCode::NONE)
             description = GroupCoordinator::instance().describeGroup(group_id);
         else
             description.group_id = group_id;
-        response.errorCode(access_granted ? ErrorCode::NONE : ErrorCode::GROUP_AUTHORIZATION_FAILED);
+        response.errorCode(group_error);
         response.string(description.group_id);
         response.string(description.state);
         response.string(description.protocol_type);

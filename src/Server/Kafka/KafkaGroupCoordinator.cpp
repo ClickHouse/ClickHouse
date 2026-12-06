@@ -7,6 +7,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <IO/WriteHelpers.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
 
@@ -69,6 +70,23 @@ ErrorCode GroupCoordinator::checkMember(Group & group, const String & member_id,
     if (!group.members.contains(member_id))
         return ErrorCode::UNKNOWN_MEMBER_ID;
     return ErrorCode::NONE;
+}
+
+void GroupCoordinator::removeGroupIfUnused(Groups::iterator it)
+{
+    if (it->second.members.empty() && it->second.waiters == 0)
+        groups.erase(it);
+}
+
+void GroupCoordinator::removeExpired(Clock::time_point now)
+{
+    for (auto it = groups.begin(); it != groups.end();)
+    {
+        auto next = std::next(it);
+        expireMembers(it->second, now);
+        removeGroupIfUnused(it);
+        it = next;
+    }
 }
 
 void GroupCoordinator::prepareRebalance(Group & group, Clock::time_point now, std::chrono::milliseconds initial_delay)
@@ -177,7 +195,22 @@ GroupCoordinator::JoinResult GroupCoordinator::joinGroup(const JoinRequest & req
 
     std::unique_lock lock(mutex);
     auto now = Clock::now();
-    Group & group = groups[request.group_id];
+
+    auto group_it = groups.find(request.group_id);
+    if (group_it == groups.end())
+    {
+        /// The groups that are not used anymore are removed when a new group is created, so their number is bounded.
+        removeExpired(now);
+        group_it = groups.emplace(request.group_id, Group{}).first;
+    }
+
+    Group & group = group_it->second;
+    ++group.waiters;
+    SCOPE_EXIT({
+        --group.waiters;
+        removeGroupIfUnused(group_it);
+    });
+
     expireMembers(group, now);
 
     /// A static member (with `group.instance.id`) that joins without a member id has restarted:
@@ -346,6 +379,12 @@ GroupCoordinator::SyncResult GroupCoordinator::syncGroup(
     }
 
     Group & group = group_it->second;
+    ++group.waiters;
+    SCOPE_EXIT({
+        --group.waiters;
+        removeGroupIfUnused(group_it);
+    });
+
     auto now = Clock::now();
     expireMembers(group, now);
 
@@ -426,7 +465,10 @@ ErrorCode GroupCoordinator::heartbeat(const String & group_id, Int32 generation_
     expireMembers(group, now);
 
     if (ErrorCode error = checkMember(group, member_id, group_instance_id); error != ErrorCode::NONE)
+    {
+        removeGroupIfUnused(group_it);
         return error;
+    }
 
     group.members.at(member_id).last_heartbeat = now;
     if (generation_id != group.generation)
@@ -478,6 +520,7 @@ ErrorCode GroupCoordinator::leaveGroup(const String & group_id, const String & m
         tryCompleteJoin(group, now);
     }
 
+    removeGroupIfUnused(group_it);
     return ErrorCode::NONE;
 }
 
@@ -492,7 +535,11 @@ ErrorCode GroupCoordinator::validateOffsetCommit(const String & group_id, Int32 
     /// The members whose sessions have timed out are removed first: nothing else removes the last member
     /// of a group that died without leaving it, and it must not block the commits below forever.
     if (group_it != groups.end())
+    {
         expireMembers(group_it->second, Clock::now());
+        removeGroupIfUnused(group_it);
+        group_it = groups.find(group_id);
+    }
 
     /// A commit outside of group membership, e.g. by a consumer with manually assigned partitions.
     if (generation_id < 0 && member_id.empty())
@@ -525,10 +572,9 @@ std::vector<GroupCoordinator::GroupListing> GroupCoordinator::listGroups()
 {
     std::lock_guard lock(mutex);
     std::vector<GroupListing> res;
-    auto now = Clock::now();
-    for (auto & [group_id, group] : groups)
+    removeExpired(Clock::now());
+    for (const auto & [group_id, group] : groups)
     {
-        expireMembers(group, now);
         if (group.members.empty() && group.state == State::Empty)
             continue;
         res.push_back({group_id, group.protocol_type, stateName(group.state)});
@@ -543,6 +589,13 @@ GroupCoordinator::GroupDescription GroupCoordinator::describeGroup(const String 
     res.group_id = group_id;
 
     auto it = groups.find(group_id);
+    if (it != groups.end())
+    {
+        expireMembers(it->second, Clock::now());
+        removeGroupIfUnused(it);
+        it = groups.find(group_id);
+    }
+
     if (it == groups.end())
     {
         res.state = "Dead";
@@ -550,7 +603,6 @@ GroupCoordinator::GroupDescription GroupCoordinator::describeGroup(const String 
     }
 
     Group & group = it->second;
-    expireMembers(group, Clock::now());
     res.state = stateName(group.state);
     res.protocol_type = group.protocol_type;
     if (group.state == State::Stable || group.state == State::CompletingRebalance)

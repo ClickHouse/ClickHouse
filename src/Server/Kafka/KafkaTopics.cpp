@@ -36,16 +36,21 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ParserCreateQuery.h>
+#include <Parsers/parseQuery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
+#include <Processors/Formats/IRowOutputFormat.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/StorageProxy.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -125,7 +130,12 @@ namespace
 {
 
 TopicResolution makeTopic(
-    const String & name, const StorageID & table_id, StoragePtr storage, const BrokerSettings & settings, DeferredTable deferred_table)
+    const String & name,
+    const StorageID & table_id,
+    StoragePtr storage,
+    const BrokerSettings & settings,
+    DeferredTable deferred_table,
+    const ContextPtr & context)
 {
     TopicResolution res;
     auto fail = [&](String message)
@@ -255,6 +265,31 @@ TopicResolution makeTopic(
 
         if (topic->value_columns.empty())
             return fail(fmt::format("Table {} has no columns for the messages", table_id.getNameForLogs()));
+
+        /// The messages are serialized with `formatRow`, which supports only the row output formats.
+        /// The format is created with the settings of the user (e.g. `format_schema`), as for the messages.
+        Block sample;
+        for (const auto & column : topic->value_columns)
+            sample.insert({column.type->createColumn(), column.type, column.name});
+        NullWriteBuffer null_out;
+        OutputFormatPtr output_format;
+        try
+        {
+            output_format = format_factory.getOutputFormat(format, null_out, sample, context);
+        }
+        catch (...)
+        {
+            null_out.cancel();
+            return fail(fmt::format("Format {} of the table {} cannot be used for the messages: {}",
+                format, table_id.getNameForLogs(), getCurrentExceptionMessage(false)));
+        }
+        const bool is_row_format = dynamic_cast<const IRowOutputFormat *>(output_format.get()) != nullptr;
+        output_format->cancel();
+        output_format.reset();
+        null_out.cancel();
+        if (!is_row_format)
+            return fail(fmt::format("Format {} of the table {} is not a row output format, so it cannot be used for the messages",
+                format, table_id.getNameForLogs()));
     }
 
     res.topic = std::move(topic);
@@ -385,7 +420,7 @@ TopicResolution resolveTopic(const String & name, const BrokerSettings & setting
         return res;
     }
 
-    return makeTopic(name, storage->getStorageID(), storage, settings, DeferredTable::Load);
+    return makeTopic(name, storage->getStorageID(), storage, settings, DeferredTable::Load, context);
 }
 
 std::vector<String> listTopics(const BrokerSettings & settings, ContextPtr context)
@@ -405,7 +440,7 @@ std::vector<String> listTopics(const BrokerSettings & settings, ContextPtr conte
         if (!storage)
             continue;
 
-        if (makeTopic(it->name(), storage->getStorageID(), storage, settings, DeferredTable::Skip).topic)
+        if (makeTopic(it->name(), storage->getStorageID(), storage, settings, DeferredTable::Skip, context).topic)
             res.push_back(it->name());
     }
 
@@ -1093,10 +1128,23 @@ void createTopic(
         "part_minmax_index_columns = 'with_block_number_offset'",
         table_id.getFullTableName(), num_partitions, settings.topic_engine, ttl);
 
-    if (validate_only)
-        return;
+    auto context = make_context();
 
-    runQuery(query, make_context());
+    if (validate_only)
+    {
+        /// The checks of the real creation that do not create anything: the grants, the database, the query and the engine.
+        context->checkAccess(AccessType::CREATE_TABLE, table_id.database_name, table_id.table_name);
+        DatabaseCatalog::instance().assertDatabaseExists(table_id.database_name);
+        ParserCreateQuery parser;
+        auto ast = parseQuery(parser, query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        const auto & create = ast->as<const ASTCreateQuery &>();
+        const String & engine = create.storage->engine->name;
+        if (!StorageFactory::instance().getAllStorages().contains(engine))
+            throw Error(ErrorCode::INVALID_CONFIG, ErrorCodes::BAD_ARGUMENTS, "Unknown table engine {} for topics", engine);
+        return;
+    }
+
+    runQuery(query, context);
 }
 
 void deleteTopic(const StorageID & table_id, const QueryContextFactory & make_context)
