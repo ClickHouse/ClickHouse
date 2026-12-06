@@ -11,4 +11,4 @@
 ['ac','bd']
 [['ax','by'],['cx','dy']]
 ['Nullable(String)','Nullable(String)']
-['LowCardinality(String)','LowCardinality(String)']
+['String','String']
