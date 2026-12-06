@@ -5,6 +5,7 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/StreamingHandleErrorMode.h>
+#include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
 #include <base/types.h>
@@ -24,6 +25,9 @@ namespace DB
 
 class VirtualColumnsDescription;
 struct KafkaSettings;
+class AlterCommands;
+class ASTSQLSecurity;
+struct StorageInMemoryMetadata;
 
 namespace StorageKafkaUtils
 {
@@ -84,6 +88,20 @@ struct PayloadSplit
     std::vector<size_t> format_column_indices;
 };
 PayloadSplit splitPayloadColumns(const Block & header, bool map_virtual_columns_on_write);
+
+/// `SQL SECURITY NONE` is not supported. A definer runs the schema query, which `ALTER NAMED COLLECTION` must not
+/// change: when the schema in use comes from the table's named collection, a definer is refused.
+void checkSQLSecurity(const ASTSQLSecurity & sql_security, bool schema_from_named_collection, const String & collection_name);
+
+void checkAlterIsPossible(
+    const AlterCommands & commands, const String & storage_name, bool schema_from_named_collection, const String & collection_name);
+
+void updateDefinerDependency(const StorageInMemoryMetadata & metadata, const StorageID & table_id);
+
+/// The format settings of the background consumer: with `SQL SECURITY DEFINER` the schema query of
+/// `format_schema_source = 'query'` runs as the definer. `nullopt` means the defaults of `consumer_context`.
+std::optional<FormatSettings> getBackgroundConsumerFormatSettings(
+    const StorageInMemoryMetadata & metadata, const ContextPtr & consumer_context, bool schema_from_named_collection);
 
 /// Deadline for every offset commit of both engines. Far above
 /// `offsets.commit.timeout.ms` (5000ms default), which bounds a broker's response to an OffsetCommit
