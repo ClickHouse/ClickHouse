@@ -44,6 +44,10 @@ struct RuntimeDataflowStatistics
     size_t duplicated_bytes = 0;
     size_t output_bytes = 0;
     size_t total_rows_to_read = 0;
+    /// The rows an aggregation at the boundary consumed and the groups it made of them, 0 if not known. They tell how
+    /// many of the groups every replica would send, see `considerEnablingParallelReplicas`.
+    size_t aggregation_input_rows = 0;
+    size_t aggregation_output_rows = 0;
 };
 
 inline RuntimeDataflowStatistics operator+(const RuntimeDataflowStatistics & lhs, const RuntimeDataflowStatistics & rhs)
@@ -53,6 +57,8 @@ inline RuntimeDataflowStatistics operator+(const RuntimeDataflowStatistics & lhs
         .duplicated_bytes = lhs.duplicated_bytes + rhs.duplicated_bytes,
         .output_bytes = lhs.output_bytes + rhs.output_bytes,
         .total_rows_to_read = lhs.total_rows_to_read + rhs.total_rows_to_read,
+        .aggregation_input_rows = lhs.aggregation_input_rows + rhs.aggregation_input_rows,
+        .aggregation_output_rows = lhs.aggregation_output_rows + rhs.aggregation_output_rows,
     };
 }
 
@@ -176,6 +182,11 @@ struct RuntimeDataflowStatisticsBlock
     std::atomic_size_t input_bytes_read{0};
     std::atomic_size_t duplicated_bytes_read{0};
     std::array<Statistics, MaxOutputType> output_bytes_statistics;
+
+    std::atomic_size_t aggregation_input_rows{0};
+    std::atomic_size_t aggregation_output_rows{0};
+    /// Some of the groups were not counted, so their number is not known.
+    std::atomic_bool aggregation_output_rows_unknown{false};
 };
 
 class RuntimeDataflowStatisticsCacheUpdater
@@ -201,6 +212,8 @@ public:
     void recordOutputChunk(const Chunk & chunk, const Block & header);
 
     void recordAggregationStateSizes(AggregatedDataVariants & variant, ssize_t bucket);
+
+    void recordAggregationInputRows(size_t rows) { block->aggregation_input_rows.fetch_add(rows, std::memory_order_relaxed); }
 
     void recordAggregationKeySizes(const Chunk & chunk, const ColumnNumbers & keys_positions, const DataTypes & key_types);
 

@@ -105,6 +105,11 @@ RuntimeDataflowStatisticsBlock::~RuntimeDataflowStatisticsBlock()
         .input_bytes = input_bytes_read.load(std::memory_order_relaxed),
         .duplicated_bytes = duplicated_bytes_read.load(std::memory_order_relaxed),
         .total_rows_to_read = total_rows_to_read};
+    if (!aggregation_output_rows_unknown.load(std::memory_order_relaxed))
+    {
+        res.aggregation_input_rows = aggregation_input_rows.load(std::memory_order_relaxed);
+        res.aggregation_output_rows = aggregation_output_rows.load(std::memory_order_relaxed);
+    }
     for (size_t i = 0; i < OutputStatisticsType::MaxOutputType; ++i)
     {
         const auto & stats = output_bytes_statistics[i];
@@ -310,6 +315,7 @@ void RuntimeDataflowStatisticsCacheUpdater::recordAggregationKeySizes(
     cols.reserve(keys_positions.size());
     for (size_t i = 0; i < keys_positions.size(); ++i)
         cols.emplace_back(columns[keys_positions[i]], key_types[i], "");
+    block->aggregation_output_rows.fetch_add(chunk.getNumRows(), std::memory_order_relaxed);
     recordColumns(
         block->output_bytes_statistics[OutputStatisticsType::AggregationKeys],
         chunk.getNumRows(),
@@ -357,6 +363,8 @@ void RuntimeDataflowStatisticsCacheUpdater::recordAggregationKeySizes(
         key_order = keyOrderProviderFor(columns, keys_positions, key_types);
     }
 
+    /// The chunk holds only the groups that were kept.
+    block->aggregation_output_rows_unknown.store(true, std::memory_order_relaxed);
     recordColumns(
         block->output_bytes_statistics[OutputStatisticsType::AggregationKeys], num_rows, cols, full_key_bytes, key_order);
 }

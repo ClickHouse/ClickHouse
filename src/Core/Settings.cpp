@@ -10408,6 +10408,10 @@ It does not change read task sizing, or suppress the recollection of statistics 
 If enabled, automatic parallel replicas distribute a read only if it has at least one read task for every thread of every replica (`max_threads` times the number of replicas; a task is the fewest marks a stream reads at a time, see `merge_tree_min_read_task_size` and `merge_tree_min_rows_for_concurrent_read`). A read with fewer tasks cannot keep all of them busy, however many bytes it has. `automatic_parallel_replicas_ignore_thresholds` disables this requirement as well.
 )", 0, \
         {"26.12", false, true, "New setting"}) \
+    DECLARE(Bool, automatic_parallel_replicas_estimate_groups_per_replica, true, R"(
+If enabled, the cost model of automatic parallel replicas estimates how many of the groups of an aggregation every replica sends to the initiator from the number of rows in a group: a group with rows on several replicas is sent by each of them. If disabled, it takes it that the replicas divide the groups between them, which holds only when the rows of a group are read together.
+)", 0, \
+        {"26.12", false, true, "New setting"}) \
     DECLARE(NonZeroUInt64, max_parallel_replicas, 1000, R"(
 The maximum number of replicas for each shard when executing a query.
 

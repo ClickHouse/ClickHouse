@@ -39,6 +39,7 @@
 #include <Common/typeid_cast.h>
 
 #include <limits>
+#include <cmath>
 #include <map>
 #include <optional>
 #include <set>
@@ -1483,10 +1484,24 @@ static bool decideAtBoundary(
                 || typeid_cast<const NegativeLimitStep *>(boundary_step)
                 || (boundary_sorting_step && boundary_sorting_step->getLimit() != 0)
                 || (boundary_aggregating_step && boundary_aggregating_step->getParams().top_k.has_value());
-            const size_t output_replicas_divisor = output_is_replicated ? 1 : num_replicas;
+            double output_replicas_divisor = output_is_replicated ? 1.0 : static_cast<double>(num_replicas);
+            /// The replicas of an `Aggregating` divide the output only if no group has rows on two of them: a replica
+            /// sends every group it has a row of. With the rows of a group spread over the replicas at random, a
+            /// replica has no row of a group of `n` rows with probability `(1 - 1 / num_replicas)^n`. Taking every
+            /// group for the average one gives the most groups for the same rows, and rows of a group that are read
+            /// together only take groups away, so this does not underestimate what a replica sends.
+            const bool estimate_groups_per_replica = optimization_settings.automatic_parallel_replicas_estimate_groups_per_replica
+                && boundary_aggregating_step && !output_is_replicated && stats->aggregation_output_rows
+                && stats->aggregation_input_rows >= stats->aggregation_output_rows;
+            if (estimate_groups_per_replica)
+            {
+                const double rows_in_group
+                    = static_cast<double>(stats->aggregation_input_rows) / static_cast<double>(stats->aggregation_output_rows);
+                output_replicas_divisor = 1.0 / (1.0 - std::pow(1.0 - 1.0 / static_cast<double>(num_replicas), rows_in_group));
+            }
             const auto local_plan_cost_estimation = stats->input_bytes / max_threads;
-            const auto replicas_plan_cost_estimation
-                = stats->input_bytes / (max_threads * num_replicas) + stats->output_bytes / output_replicas_divisor;
+            const auto replicas_plan_cost_estimation = stats->input_bytes / (max_threads * num_replicas)
+                + static_cast<size_t>(static_cast<double>(stats->output_bytes) / output_replicas_divisor);
             /// Winning on time is necessary but not sufficient. Only the coordinated read is split; every
             /// other read of the subtree runs on each replica in full, so the cluster does
             /// `num_replicas` times that work for no change in wall-clock time - the comparison above
@@ -1540,6 +1555,13 @@ static bool decideAtBoundary(
                 output_replicas_divisor,
                 local_plan_cost_estimation,
                 replicas_plan_cost_estimation);
+            if (estimate_groups_per_replica)
+                LOG_TRACE(
+                    getLogger("AutoParallelReplicas"),
+                    "The aggregation makes {} groups of {} rows: a replica is taken to send 1 / {} of them",
+                    stats->aggregation_output_rows,
+                    stats->aggregation_input_rows,
+                    output_replicas_divisor);
             if (rejected_by_duplicated_reads)
             {
                 ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRejectedByDuplicatedReads);

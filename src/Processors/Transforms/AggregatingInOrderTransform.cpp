@@ -121,6 +121,8 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
         is_consume_started = true;
     }
 
+    if (dataflow_cache_updater)
+        dataflow_cache_updater->recordAggregationInputRows(rows);
     src_rows += rows;
     src_bytes += chunk.bytes();
 

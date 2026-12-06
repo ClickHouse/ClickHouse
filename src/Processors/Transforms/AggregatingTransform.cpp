@@ -1782,6 +1782,8 @@ void AggregatingTransform::consume(Chunk chunk)
     }
     if (rows_before_aggregation)
         rows_before_aggregation->add(num_rows);
+    if (updater)
+        updater->recordAggregationInputRows(num_rows);
     src_rows += num_rows;
     src_bytes += chunk.bytes();
 
