@@ -161,6 +161,9 @@ public:
     bool replace_table : 1 = false;
     bool create_or_replace : 1 = false;
     bool has_attach_from_path : 1 = false; /// Whether attach_from_path is set
+    /// `CREATE VIEW v (n UInt64) ENFORCED AS SELECT ...`: the typed column list of a parameterized view is its
+    /// declared schema, exposed and enforced. A list without the marker (metadata written before the feature) is ignored.
+    bool is_schema_enforced : 1 = false;
 
     /** Get the text that identifies this element. */
     String getID(char delim) const override;

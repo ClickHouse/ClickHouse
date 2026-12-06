@@ -648,9 +648,9 @@ StorageView::StorageView(
         /// A parameterized view normally has no columns of its own, because they are only known
         /// after parameter substitution. The exception is a view whose stored definition declares
         /// an explicit column list: that declared schema is exposed and enforced. Whether the
-        /// declared list is part of the stored definition is decided once, at CREATE time, by
-        /// `use_declared_schema_for_parameterized_views`, so nothing here depends on the current
-        /// value of that setting.
+        /// declared list is part of an enforced definition (the `ENFORCED` marker) is decided once, at CREATE
+        /// time, by `use_declared_schema_for_parameterized_views`, so nothing here depends on the current
+        /// value of that setting. Columns are passed only for a marked view.
         if (!query.isParameterizedView() || !columns_.empty())
             storage_metadata.setColumns(columns_);
     }

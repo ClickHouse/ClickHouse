@@ -519,6 +519,7 @@ void ASTCreateQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliase
         hash_state.update(*attach_as_replicated);
     hash_state.update(if_not_exists);
     hash_state.update(is_ordinary_view);
+    hash_state.update(is_schema_enforced);
     hash_state.update(is_materialized_view);
     hash_state.update(is_time_series_table);
     hash_state.update(is_populate);
@@ -563,6 +564,7 @@ void ASTCreateQuery::writeJSON(WriteBuffer & out) const
     w.writeBool("attach", attach);
     w.writeBool("if_not_exists", if_not_exists);
     w.writeBool("is_ordinary_view", is_ordinary_view);
+    w.writeBool("is_schema_enforced", is_schema_enforced);
     w.writeBool("is_materialized_view", is_materialized_view);
     w.writeBool("is_time_series_table", is_time_series_table);
     w.writeBool("is_populate", is_populate);
@@ -640,6 +642,7 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     attach = r.getBool("attach");
     if_not_exists = r.getBool("if_not_exists");
     is_ordinary_view = r.getBool("is_ordinary_view");
+    is_schema_enforced = r.getBool("is_schema_enforced");
     is_materialized_view = r.getBool("is_materialized_view");
     is_time_series_table = r.getBool("is_time_series_table");
     is_populate = r.getBool("is_populate");
@@ -908,6 +911,10 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
         static_cast<size_t>(is_ordinary_view)
         + static_cast<size_t>(is_materialized_view)
         + static_cast<size_t>(is_dictionary);
+    if (is_schema_enforced && !(is_ordinary_view && columns_list && !columns_list->empty()))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`CreateQuery` sets 'is_schema_enforced' without a view column list during AST JSON deserialization");
+
     if (create_kinds > 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`CreateQuery` sets more than one of 'is_ordinary_view'/'is_materialized_view'/"
@@ -1184,6 +1191,8 @@ void ASTCreateQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
         ostr << (settings.one_line ? " (" : "\n(");
         columns_list->format(ostr, settings, state, frame);
         ostr << (settings.one_line ? ")" : "\n)");
+        if (is_ordinary_view && is_schema_enforced)
+            ostr << " ENFORCED";
     }
 
     frame.expression_list_always_start_on_new_line = true;

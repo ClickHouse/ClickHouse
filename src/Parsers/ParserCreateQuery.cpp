@@ -1490,6 +1490,7 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     bool attach = false;
     bool if_not_exists = false;
     bool is_ordinary_view = false;
+    bool is_schema_enforced = false;
     bool is_materialized_view = false;
     bool is_populate = false;
     bool is_create_empty = false;
@@ -1576,6 +1577,13 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         {
             if (!s_rparen.ignore(pos, expected))
                 return false;
+            /// `ENFORCED` marks the column list of a parameterized view as its declared schema.
+            if (ParserKeyword{Keyword::ENFORCED}.ignore(pos, expected))
+            {
+                if (!is_ordinary_view)
+                    return false;
+                is_schema_enforced = true;
+            }
             if (s_lparen.ignore(pos, expected))
             {
                 has_aliases = true;
@@ -1688,6 +1696,7 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     query->attach = attach;
     query->if_not_exists = if_not_exists;
     query->is_ordinary_view = is_ordinary_view;
+    query->is_schema_enforced = is_schema_enforced;
     query->is_materialized_view = is_materialized_view;
     query->is_populate = is_populate;
     query->is_create_empty = is_create_empty;

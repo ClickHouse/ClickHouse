@@ -1237,23 +1237,43 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         if (create.columns_list->columns)
         {
             /// A parameterized view usually infers its schema only after parameter substitution, so
-            /// its declared column list is honoured only when
-            /// `use_declared_schema_for_parameterized_views` is enabled.
+            /// its declared column list is honoured only when the stored definition carries the
+            /// `ENFORCED` marker (`CREATE VIEW v (n UInt64) ENFORCED AS SELECT ...`).
             ///
-            /// The setting is consulted exactly once, here, and the outcome is *persisted* in the
-            /// stored definition: when it is enabled the declared list is kept and drives both
-            /// exposure (`SHOW COLUMNS`/`system.columns`) and validation after substitution; when it
-            /// is disabled the list is dropped from the stored definition, because it is ignored
-            /// anyway. Reloading the stored definition (ATTACH, server startup, `Replicated`
-            /// database replay) therefore never consults the setting again, so one `CREATE VIEW`
-            /// definition always materializes the same way on every replica and across restarts.
-            const bool latches_parameterized_view_schema = create.isParameterizedView()
-                && (mode == LoadingStrictnessLevel::CREATE
-                    || (mode == LoadingStrictnessLevel::ATTACH && create.select && !create.attach_short_syntax));
-            if (latches_parameterized_view_schema
-                && !getContext()->getSettingsRef()[Setting::use_declared_schema_for_parameterized_views])
+            /// `use_declared_schema_for_parameterized_views` is consulted exactly once, at the initial
+            /// `CREATE` (neither a restore nor a replay), and the outcome is *persisted* in the stored
+            /// definition: when it is enabled the list is kept and the marker is added, when it is
+            /// disabled the list is dropped, because it is ignored anyway. Reloading a stored
+            /// definition (`ATTACH`, server startup, `Replicated` database replay, `RESTORE`) trusts the
+            /// text and never consults the setting, so one definition always materializes the same way
+            /// on every replica and across restarts. A list without the marker is metadata written
+            /// before the feature: it stays as written and is neither exposed nor enforced.
+            if (create.is_schema_enforced && !create.isParameterizedView())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The ENFORCED clause is allowed only for a parameterized view");
+
+            if (create.isParameterizedView() && mode == LoadingStrictnessLevel::CREATE && !is_restore_from_backup)
             {
-                create.columns_list->reset(create.columns_list->columns);
+                const bool declared_schema_enabled = getContext()->getSettingsRef()[Setting::use_declared_schema_for_parameterized_views];
+                if (create.is_schema_enforced && !declared_schema_enabled)
+                    throw Exception(
+                        ErrorCodes::SUPPORT_IS_DISABLED,
+                        "The ENFORCED clause requires the setting 'use_declared_schema_for_parameterized_views' to be enabled");
+                if (!create.is_schema_enforced)
+                {
+                    if (declared_schema_enabled)
+                        create.is_schema_enforced = true;
+                    else
+                        create.columns_list->reset(create.columns_list->columns);
+                }
+            }
+
+            if (!create.columns_list->columns)
+            {
+                /// The declared list was dropped above.
+            }
+            else if (create.isParameterizedView() && !create.is_schema_enforced)
+            {
+                /// A pre-feature definition: the list is ignored.
             }
             else
             {
@@ -1268,7 +1288,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 /// A latched schema is validated against the output of the substituted `SELECT` and the
                 /// view is executed with that output, so only ordinary columns can be declared: an `ALIAS`,
                 /// `MATERIALIZED` or `EPHEMERAL` column would be exposed but could never be produced.
-                if (latches_parameterized_view_schema)
+                if (create.isParameterizedView())
                 {
                     for (const auto & column : properties.columns)
                     {

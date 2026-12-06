@@ -5,8 +5,8 @@
 1
 2
 -- marker, setting off: the declared schema is exposed...
-n	UInt64	NO		\N
-n	UInt64
+n	UInt64	NO		\N	
+n	UInt64					
 -- ...and enforced, regardless of the setting value at query time
 0
 1
