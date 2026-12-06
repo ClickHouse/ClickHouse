@@ -1447,16 +1447,11 @@ std::optional<StoredObjects> MetadataStorageFromPlainRewritableObjectStorage::ge
 {
     const auto tree = fs.takeReadOnlySnapshot();
 
-    const auto normalized_path = normalizePath(path);
-    const auto directory_remote_info = tree->getDirectoryRemoteInfo(normalized_path.parent_path());
-    if (!directory_remote_info)
+    const auto file = tree->getFileBlobKeyAndRemoteInfo(path);
+    if (!file)
         return std::nullopt;
 
-    const auto file_it = directory_remote_info->files.find(normalized_path.filename());
-    if (file_it == directory_remote_info->files.end())
-        return std::nullopt;
-
-    auto object_key = layout->constructBlobObjectKey(getBlobKey(*directory_remote_info, normalized_path.filename(), file_it->second));
+    auto object_key = layout->constructBlobObjectKey(file->first);
     if (isReadOnlyDisk())
     {
         /// Taken from the same snapshot as the file, so that the size and the key of the blob come from the same load.
@@ -1465,7 +1460,7 @@ std::optional<StoredObjects> MetadataStorageFromPlainRewritableObjectStorage::ge
                 object_key = it->second;
     }
 
-    return StoredObjects{StoredObject(object_key, path, file_it->second.bytes_size)};
+    return StoredObjects{StoredObject(object_key, path, file->second.bytes_size)};
 }
 
 uint32_t MetadataStorageFromPlainRewritableObjectStorage::getHardlinkCount(const std::string & path) const

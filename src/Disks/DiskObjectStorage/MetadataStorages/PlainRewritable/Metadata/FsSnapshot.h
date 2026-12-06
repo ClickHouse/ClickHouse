@@ -156,6 +156,8 @@ public:
     /// File Read Methods
 
     std::optional<FileRemoteInfo> getFileRemoteInfo(const std::string & path) const;
+    /// The blob key of the file (see `getBlobKey`) and its info, without copying the files of the directory.
+    std::optional<std::pair<std::string, FileRemoteInfo>> getFileBlobKeyAndRemoteInfo(const std::string & path) const;
     bool existsFile(const std::string & path) const;
 
     /// Snapshot Methods
