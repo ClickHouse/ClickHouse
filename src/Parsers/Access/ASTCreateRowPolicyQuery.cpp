@@ -5,8 +5,6 @@
 #include <IO/Operators.h>
 #include <boost/container/flat_set.hpp>
 
-#include <algorithm>
-
 
 namespace DB
 {
@@ -65,14 +63,12 @@ namespace
         }
 
         boost::container::flat_set<std::string_view> commands;
-        boost::container::flat_set<RowPolicyFilterType> seen_types;
         String filter;
         String check;
 
         do
         {
             commands.clear();
-            seen_types.clear();
             filter.clear();
             check.clear();
 
@@ -80,11 +76,6 @@ namespace
             for (auto & [filter_type, str] : filters_as_strings)
             {
                 if (str.empty())
-                    continue;
-                /// A query can set the filter of one type more than once (`USING a, USING b`), and the last one
-                /// is in effect. Every one of them is a child of the query, so every one is written, in the order
-                /// of the query: only the first filter of a type that is not written yet can be a part of this clause.
-                if (!seen_types.insert(filter_type).second)
                     continue;
                 const auto & type_info = RowPolicyFilterTypeInfo::get(filter_type);
                 if (type_info.is_check)
@@ -129,8 +120,6 @@ String ASTCreateRowPolicyQuery::getID(char) const
 ASTPtr ASTCreateRowPolicyQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateRowPolicyQuery>(*this);
-    res->children.clear();
-    res->filters.clear();
 
     if (names)
         res->names = boost::static_pointer_cast<ASTRowPolicyNames>(names->clone());
@@ -138,23 +127,17 @@ ASTPtr ASTCreateRowPolicyQuery::clone() const
     if (roles)
         res->roles = boost::static_pointer_cast<ASTRolesOrUsersSet>(roles->clone());
 
-    for (const auto & [filter_type, filter] : filters)
-        res->addFilter(filter_type, filter ? filter->clone() : nullptr);
+    /// `res->filters` is already initialized by the copy constructor of ASTCreateRowPolicyQuery (see the first line of this function).
+    /// But the copy constructor just copied the pointers inside `filters` instead of cloning.
+    /// We need to make a deep copy and not a shallow copy, so we have to manually clone each pointer in `res->filters`.
+    chassert(res->filters.size() == filters.size());
+    for (auto & [_, res_filter] : res->filters)
+    {
+        if (res_filter)
+            res_filter = res_filter->clone();
+    }
 
     return res;
-}
-
-
-void ASTCreateRowPolicyQuery::addFilter(RowPolicyFilterType filter_type, ASTPtr expression)
-{
-    if (expression)
-    {
-        /// One clause can define the filters of several commands, and every filter is a child of its own.
-        if (std::find(children.begin(), children.end(), expression) != children.end())
-            expression = expression->clone();
-        children.push_back(expression);
-    }
-    filters.emplace_back(filter_type, std::move(expression));
 }
 
 

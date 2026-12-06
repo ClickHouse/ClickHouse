@@ -19,9 +19,6 @@ public:
     String destination_name;
     bool if_exists = false;
 
-    /// The keys and the assignments of `GROUP BY ... SET ...` and the codec of `RECOMPRESS`.
-    /// These are separate pointers to nodes that `children` holds too: change them with `setGroupBy`
-    /// and `setRecompressionCodec`.
     ASTs group_by_key;
     ASTs group_by_assignments;
 
@@ -49,7 +46,6 @@ public:
     String getID(char) const override { return "TTLElement"; }
 
     ASTPtr clone() const override;
-    void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
@@ -59,16 +55,8 @@ public:
     void setTTL(ASTPtr && ast) { setExpression(ttl_expr_pos, std::forward<ASTPtr>(ast)); }
     void setWhere(ASTPtr && ast) { setExpression(where_expr_pos, std::forward<ASTPtr>(ast)); }
 
-    /// Replace the keys and the assignments of `GROUP BY ... SET ...`, keeping `children` in sync.
-    void setGroupBy(ASTs keys, ASTs assignments);
-    /// Replace the codec of `RECOMPRESS` (or remove it, with `nullptr`), keeping `children` in sync.
-    void setRecompressionCodec(ASTPtr codec);
-
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
-
-    /// A visitor that replaces a child has to be able to repair the members that point to it.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
 
 private:
     int ttl_expr_pos;
@@ -76,8 +64,6 @@ private:
 
     void setExpression(int & pos, ASTPtr && ast);
     ASTPtr getExpression(int pos, bool clone = false) const;
-    /// Remove a child and correct the positions of the expressions that follow it.
-    void removeChild(const ASTPtr & child);
 };
 
 }

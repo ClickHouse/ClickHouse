@@ -1,9 +1,7 @@
-#include <algorithm>
-#include <array>
-#include <ranges>
-#include <utility>
+#include <Common/CurrentThread.h>
 #include <Common/ErrorCodes.h>
-#include <Common/ErrorCodesList.h>
+#include <Common/Exception.h>
+#include <chrono>
 
 /** Previously, these constants were located in one enum.
   * But in this case there is a problem: when you add a new constant, you need to recompile
@@ -14,17 +12,7 @@
   * Later it was converted to the lookup table, to provide:
   * - errorCodeToName()
   * - system.errors table
-  *
-  * The list below is flat: every error code is written out explicitly, and the codes are not required to be
-  * contiguous - the registry keeps a counter only for the codes that are actually declared. The gaps are an
-  * artifact of the history of the list, they are NOT a feature to build upon: do not introduce "blocks" of
-  * error codes reserved per component (`FOO_BASE + 1`, `FOO_BASE + 2`, ...). Such a design makes errors that
-  * belong to several components duplicated under different names, and makes one block overflow into another.
-  * A new error code should simply take the next free value.
   */
-
-/// Compiled without LTO in ThinLTO builds (see src/CMakeLists.txt): keep this file to the list of error codes and its
-/// data; the code is in ErrorCodesRegistry.cpp.
 
 #define APPLY_FOR_BUILTIN_ERROR_CODES(M) \
     M(0, OK) \
@@ -541,6 +529,7 @@
     M(630, HAVE_DEPENDENT_OBJECTS) \
     M(631, UNKNOWN_FILE_SIZE) \
     M(632, UNEXPECTED_DATA_AFTER_PARSED_VALUE) \
+    M(633, QUERY_IS_NOT_SUPPORTED_IN_WINDOW_VIEW) \
     M(634, MONGODB_ERROR) \
     M(635, CANNOT_POLL) \
     M(636, CANNOT_EXTRACT_TABLE_STRUCTURE) \
@@ -673,12 +662,6 @@
     M(780, SW_SERVER_NO_WORKERS_AVAILABLE) \
     M(781, AI_PROVIDER_RESPONSE_TRUNCATED) \
     M(782, AI_PROVIDER_RESPONSE_INCOMPLETE) \
-    M(783, SSH_AGENT_ERROR) \
-    M(784, OBJECT_STORAGE_QUEUE_POST_PROCESSING_FAILED) \
-    M(785, NOTHING_TO_KILL) \
-    M(786, BAD_FUNCTION_SIGNATURE) \
-    M(787, UNKNOWN_DISTRIBUTED_ASYNC_INSERT_FORMAT_VERSION) \
-    M(788, CANNOT_CONNECT_PULSAR) \
 \
     M(900, DISTRIBUTED_CACHE_ERROR) \
     M(901, CANNOT_USE_DISTRIBUTED_CACHE) \
@@ -686,9 +669,6 @@
     M(903, DISTRIBUTED_CACHE_REGISTRY_SHUTDOWN) \
     M(904, TOO_MANY_UNAVAILABLE_SHARDS) \
     M(905, DISTRIBUTED_CACHE_SERVER_IN_BACKOFF) \
-    M(906, AST_FUZZER_ORACLE_MISMATCH) \
-    M(907, DISTRIBUTED_CACHE_UNEXPECTED_SERVER_CERTIFICATE) \
-    M(908, DISTRIBUTED_CACHE_SERVER_SLOW_DOWN) \
 \
     M(999, KEEPER_EXCEPTION) \
     M(1000, POCO_EXCEPTION) \
@@ -707,102 +687,140 @@
     M(1013, AMBIGUOUS_HANDLER) \
     M(1014, TRANSACTION_ROLLBACK_PARTIAL_FAILURE) \
     M(1015, FILE_CHANGED_DURING_READ) \
-    M(1016, TABLE_SIZE_LIMIT_EXCEEDED) \
-    M(1017, ASYNC_INSERT_FLUSH_TIMEOUT) \
-    M(1018, EXCHANGE_PEER_DISCONNECTED) \
-    M(1019, QUERY_SLOT_ACQUISITION_TIMEOUT) \
-    M(1020, MEMORY_RESERVATION_ACQUISITION_TIMEOUT) \
     M(1021, AZURE_OBJECT_CHANGED_DURING_READ) \
-    M(1022, SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED) \
-    M(1023, XGBOOST_ERROR) \
-    M(1024, BUZZHOUSE_ORACLE) \
-    M(1025, GPU_ERROR) \
-    M(1026, ICEBERG_CATALOG_CONCURRENT_UPDATE) \
-    M(1027, AMBER_ERROR) \
-    M(1028, ICEBERG_COMMIT_REJECTED) \
-    M(1029, ICEBERG_COMMIT_STATE_UNKNOWN) \
-    M(1030, PROMETHEUS_REMOTE_WRITE_TIMEOUT) \
-    /* Error codes do not have to be contiguous, they only have to be unique - this is checked by a `static_assert` below. */
+    /* See END */
 
 #ifdef APPLY_FOR_EXTERNAL_ERROR_CODES
-#define APPLY_FOR_ERROR_CODES(M) APPLY_FOR_BUILTIN_ERROR_CODES(M) APPLY_FOR_EXTERNAL_ERROR_CODES(M)
+    #define APPLY_FOR_ERROR_CODES(M) APPLY_FOR_BUILTIN_ERROR_CODES(M) APPLY_FOR_EXTERNAL_ERROR_CODES(M)
 #else
-#define APPLY_FOR_ERROR_CODES(M) APPLY_FOR_BUILTIN_ERROR_CODES(M)
+    #define APPLY_FOR_ERROR_CODES(M) APPLY_FOR_BUILTIN_ERROR_CODES(M)
 #endif
 
 namespace DB
 {
 namespace ErrorCodes
 {
-
 #define M(VALUE, NAME) extern const ErrorCode NAME = VALUE;
-APPLY_FOR_ERROR_CODES(M)
-#undef M
-
-namespace
-{
-
-constexpr size_t COUNT = []
-{
-    size_t result = 0;
-#define M(VALUE, NAME) ++result;
     APPLY_FOR_ERROR_CODES(M)
 #undef M
-    return result;
-}();
 
-/// Error codes in the order of their declaration.
-constexpr std::array<ErrorCode, COUNT> declared_codes{
-#define M(VALUE, NAME) VALUE,
-    APPLY_FOR_ERROR_CODES(M)
+    constexpr ErrorCode END = 1021;
+
+#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+    /** One `ErrorPairHolder` per error code, each holding two `Error` structs - the last message,
+      * format string, query id and captured stack trace, local and remote - plus a mutex. That is
+      * around 150 KB of data for the whole table, which the server wants for `system.errors` but a
+      * standalone build of the parser has nothing to do with: the names above are all it needs.
+      */
+    ErrorPairHolder values[END + 1]{};
+#endif
+
+    struct ErrorCodesNames
+    {
+        std::string_view names[END + 1];
+        ErrorCodesNames()
+        {
+#define M(VALUE, NAME) names[VALUE] = std::string_view(#NAME);
+            APPLY_FOR_ERROR_CODES(M)
 #undef M
-};
+        }
+    } static error_codes_names;
 
-/** The name of every declared error code, `declared_names[i]` being the name of `declared_codes[i]`.
-  * Unlike the error counters, the names are also needed by a standalone build of the parser.
-  */
-constexpr std::array<std::string_view, COUNT> declared_names{
-#define M(VALUE, NAME) std::string_view{#NAME},
-    APPLY_FOR_ERROR_CODES(M)
-#undef M
-};
+    std::string_view getName(ErrorCode error_code)
+    {
+        if (error_code < 0 || error_code > END)
+            return std::string_view();
+        return error_codes_names.names[error_code];
+    }
 
-/// Pairs of (error code, its position in `declared_codes` and `declared_names`), sorted by the error code, to look codes up.
-constexpr auto sorted_codes = []
-{
-    std::array<std::pair<ErrorCode, size_t>, COUNT> result{};
-    for (size_t i = 0; i < COUNT; ++i)
-        result[i] = {declared_codes[i], i};
-    std::ranges::sort(result);
-    return result;
-}();
+    ErrorCode getErrorCodeByName(std::string_view error_name)
+    {
+        for (int i = 0, end = ErrorCodes::end(); i < end; ++i)
+        {
+            std::string_view name = ErrorCodes::getName(i);
 
-static_assert(
-    std::ranges::adjacent_find(sorted_codes, {}, &std::pair<ErrorCode, size_t>::first) == sorted_codes.end(), "Error codes must be unique");
-static_assert(sorted_codes.front().first >= 0, "Error codes must be non-negative");
+            if (name.empty())
+                continue;
 
-}
+            if (name == error_name)
+                return i;
+        }
+        throw Exception(NO_SUCH_ERROR_CODE, "No error code with name: '{}'", error_name);
+    }
 
-namespace List
-{
+    ErrorCode end() { return END + 1; }
 
-std::span<const ErrorCode> codes()
-{
-    return declared_codes;
-}
+#if defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
 
-std::span<const std::string_view> names()
-{
-    return declared_names;
-}
+    size_t increment(ErrorCode, bool, const std::string &, const std::string &, const FramePointers &)
+    {
+        return 0;
+    }
 
-std::span<const std::pair<ErrorCode, size_t>> sortedCodes()
-{
-    return sorted_codes;
-}
+    void extendedMessage(ErrorCode, bool, size_t, const std::string &)
+    {
+    }
 
-}
+#else
 
+    size_t increment(ErrorCode error_code, bool remote, const std::string & message, const std::string & format_string, const FramePointers & trace)
+    {
+        if (error_code < 0 || error_code >= end())
+        {
+            /// For everything outside the range, use END.
+            /// (end() is the pointer pass the end, while END is the last value that has an element in values array).
+            error_code = end() - 1;
+        }
+
+        return values[error_code].increment(remote, message, format_string, trace);
+    }
+
+    void extendedMessage(ErrorCode error_code, bool remote, size_t error_index, const std::string & message)
+    {
+        if (error_code < 0 || error_code >= end())
+        {
+            /// For everything outside the range, use END.
+            /// (end() is the pointer pass the end, while END is the last value that has an element in values array).
+            error_code = end() - 1;
+        }
+
+        values[error_code].extendedMessage(remote, error_index, message);
+    }
+
+#endif
+
+    size_t ErrorPairHolder::increment(bool remote, const std::string & message, const std::string & format_string, const FramePointers & trace)
+    {
+        const auto now = std::chrono::system_clock::now();
+
+        std::lock_guard lock(mutex);
+        auto & error = remote ? value.remote : value.local;
+
+        size_t error_index = error.count++;
+        error.message = message;
+        error.format_string = format_string;
+        error.trace = trace;
+        error.error_time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        error.query_id = CurrentThread::getQueryId();
+
+        return error_index;
+    }
+
+    void ErrorPairHolder::extendedMessage(bool remote, size_t error_index, const std::string & new_message)
+    {
+        std::lock_guard lock(mutex);
+        auto & error = remote ? value.remote : value.local;
+
+        /// This function is supposed to extend the current message.
+        if ((error.count == error_index + 1) && new_message.starts_with(error.message))
+            error.message = new_message;
+    }
+
+    ErrorPair ErrorPairHolder::get()
+    {
+        std::lock_guard lock(mutex);
+        return value;
+    }
 }
 
 }
