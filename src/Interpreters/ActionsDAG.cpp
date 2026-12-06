@@ -1900,6 +1900,12 @@ void ActionsDAG::substitute(const std::unordered_map<const Node *, ColumnWithTyp
     }
 }
 
+void ActionsDAG::replaceWithAlias(const Node * node, const Node & source)
+{
+    auto & replaced = const_cast<Node &>(*node);
+    replaced = createAlias(source, std::move(replaced.result_name));
+}
+
 void ActionsDAG::substituteInputForConsumersOnly(const std::string & input_name, const ColumnWithTypeAndName & replacement)
 {
     auto it = std::ranges::find_if(inputs, [&](const Node * node) { return node->result_name == input_name; });
