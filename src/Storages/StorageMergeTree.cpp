@@ -2972,6 +2972,12 @@ void StorageMergeTree::loadDeduplicationLog()
                     new_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
         }
 
+        /// An INSERT whose transaction was unresolved at shutdown keeps its entries, and the part loads rolled back
+        /// if the transaction never committed.
+        for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
+            if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
+                dropDeduplicationOfRolledBackPartFromLog(*new_deduplication_log, *part);
+
         if (!leader_election_state)
         {
             /// The only load of the log: the constructor, before the table is visible to another thread.
@@ -5280,6 +5286,19 @@ size_t StorageMergeTree::dropPartsSelectedByCleanup(DataPartsVector && parts, UI
         clearOldPartsFromFilesystem();
 
     return dropped;
+}
+
+void StorageMergeTree::dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part)
+{
+    /// Keep the log object captured: under `leader_election` a leadership reacquisition can replace `deduplication_log`.
+    if (auto current_deduplication_log = getDeduplicationLog())
+        dropDeduplicationOfRolledBackPartFromLog(*current_deduplication_log, part);
+}
+
+void StorageMergeTree::dropDeduplicationOfRolledBackPartFromLog(MergeTreeDeduplicationLog & log, const IMergeTreeDataPart & part)
+{
+    /// Only the part's own entries: a rolled back merge or mutation must keep the entries of its committed sources.
+    log.dropPart(part.info, /*sync_to_disk=*/ false, /*include_covered_parts=*/ false);
 }
 
 struct FutureNewEmptyPart

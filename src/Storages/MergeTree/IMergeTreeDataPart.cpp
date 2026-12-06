@@ -1081,7 +1081,8 @@ void IMergeTreeDataPart::loadIndexMarksToCache(MarkCache * index_mark_cache) con
                 read_settings,
                 /*load_marks_threadpool=*/ nullptr,
                 /*num_columns_in_mark=*/ 1,
-                storage.getContext()->getSettingsRef()[Setting::use_streaming_marks_compression]));
+                storage.getContext()->getSettingsRef()[Setting::use_streaming_marks_compression],
+                /*decode_all_marks=*/ true));
 
             loaders.back()->startAsyncLoad();
         }
@@ -2384,8 +2385,9 @@ SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader(size_t rows_to_probe, co
         return openSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, block_cache);
     };
 
-    /// A shared reader opens a buffer per read batch, which costs a large probe more than the cache saves.
-    if (rows_to_probe > query_settings[Setting::unique_key_sst_reader_cache_max_probe_rows])
+    const bool has_block_cache = block_cache && block_cache->GetCapacity() > 0;
+    /// Without the block cache, a shared reader opens a buffer per read batch, which costs a large probe more than the cache saves.
+    if (!has_block_cache && rows_to_probe > query_settings[Setting::unique_key_sst_reader_cache_max_probe_rows])
         return direct_open();
 
     auto cache = storage.getContext()->getUniqueKeySSTReaderCache();
@@ -3593,8 +3595,27 @@ String IMergeTreeDataPart::getRelativePathOfActivePart() const
     return fs::path(getDataPartStorage().getFullRootPath()) / name / "";
 }
 
+/// The directory of a part can be gone: the disk was lost, or the directory was removed manually.
+/// Then there is nothing to keep in the `detached` directory, and it is pointless to attempt to move or to clone
+/// the part there. Such an attempt either fails (if the disk is lost, the `detached` directory cannot be created),
+/// and the part can be neither forgotten nor fetched again from another replica, or leaves an empty directory behind.
+/// A part storage with an uncommitted transaction is not checked: its directory may exist only inside that transaction.
+static bool isPartDirectoryMissing(const IDataPartStorage & part_storage)
+{
+    return !part_storage.hasActiveTransaction() && !part_storage.exists();
+}
+
 void IMergeTreeDataPart::renameToDetached(const String & prefix, bool ignore_error)
 {
+    /// Only if the caller tolerates a part that was not moved (see below). Otherwise, let the move fail.
+    if (ignore_error && isPartDirectoryMissing(getDataPartStorage()))
+    {
+        LOG_WARNING(storage.log, "Directory {} of the part {} does not exist, there is nothing to move to the detached directory",
+            getDataPartStorage().getFullPath(), name);
+        part_is_probably_removed_from_disk = true;
+        return;
+    }
+
     auto path_to_detach = getRelativePathForDetachedPart(prefix, /* broken */ false);
     chassert(path_to_detach);
     try
@@ -3635,6 +3656,13 @@ void IMergeTreeDataPart::renameToDetached(const String & prefix, bool ignore_err
 DataPartStoragePtr IMergeTreeDataPart::makeCloneInDetached(const String & prefix, const StorageMetadataPtr & /*metadata_snapshot*/,
                                                            const DiskTransactionPtr & disk_transaction) const
 {
+    if (!disk_transaction && isPartDirectoryMissing(getDataPartStorage()))
+    {
+        LOG_WARNING(storage.log, "Directory {} of the part {} does not exist, there is nothing to clone to the detached directory",
+            getDataPartStorage().getFullPath(), name);
+        return nullptr;
+    }
+
     /// Avoid unneeded duplicates of broken parts if we try to detach the same broken part multiple times.
     /// Otherwise it may pollute detached/ with dirs with _tryN suffix and we will fail to remove broken part after 10 attempts.
     bool broken = !prefix.empty();

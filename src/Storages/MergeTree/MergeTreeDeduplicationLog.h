@@ -172,6 +172,7 @@ public:
     bool containsAny(const std::vector<std::string> & block_ids);
 
     /// Remove all covered parts from in memory table and add DROP records to the disk.
+    /// Without `include_covered_parts`, only the entries of exactly this part are removed.
     /// Under `leader_election` this is also the reconciliation primitive: right after `load`,
     /// the new leader calls it with the range of every active *empty* covering part — such a
     /// part means all data in its range was dropped, so any surviving block id in it belongs
@@ -182,7 +183,7 @@ public:
     /// the covered records may have been evicted from the window by newer records, and the eviction is durable only if they are.
     /// A failure to sync is propagated. After such a failure, every later call with `sync_to_disk` throws,
     /// because the removal may not be durable.
-    void dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk = false);
+    void dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk = false, bool include_covered_parts = true);
 
     /// Load history from disk. Ignores broken logs, unless `throw_on_broken_log` is set: then an error
     /// reading any log propagates, because a partial history can silently drop a retried insert (a missing

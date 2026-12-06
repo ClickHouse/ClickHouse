@@ -177,6 +177,8 @@ public:
     /// shared ownership keeps the previous object alive for foreground operations still using it.
     std::shared_ptr<MergeTreeDeduplicationLog> getDeduplicationLog() const;
 
+    void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part) override;
+
     void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
 
     /// Called when the deferred fsync of an inserted part failed, see `DeferredPartsSync`. Its data may not be durable,
@@ -399,6 +401,9 @@ private:
     /// leadership the part names can be reused by new data, so retiring them in a newer log would drop the
     /// block ids of that data; the newer log was already reconciled with the committed covering parts on load.
     void dropDeduplicationLogParts(const DataPartsVector & parts, UInt64 admission_epoch);
+
+    /// Forgets the entries of exactly this rolled back part in `log`, which can be a log that is not published yet.
+    static void dropDeduplicationOfRolledBackPartFromLog(MergeTreeDeduplicationLog & log, const IMergeTreeDataPart & part);
 
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
