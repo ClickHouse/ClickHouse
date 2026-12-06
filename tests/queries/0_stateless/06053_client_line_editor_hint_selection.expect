@@ -32,14 +32,15 @@ exec bash -c "rm -f $history_file"
 spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --progress-table off --progress no --history_file=$history_file"
 expect ":) "
 
-# The words for the hints are loaded in the background, so the line is typed again until its hints are shown:
-# the whole word at the end of the line, and a list with the functions that it begins.
+# The words for the hints are loaded in the background, and they come in parts, so the line is typed again
+# until its hints are shown: the whole word at the end of the line, and a list with at least two of the functions
+# that it begins (the second `Down` needs a second hint to select).
 set attempts 0
 while {1} {
     send -- "SELECT 1 AS toStartOfM"
     expect {
         -timeout 1
-        -re {toStartOfM\e\[0m.*toStartOfM[io]} { break }
+        -re {toStartOfM\e\[0m.*toStartOfM[io].*toStartOfM[io]} { break }
         timeout {
             incr attempts
             if {$attempts > 120} { exit 1 }
@@ -51,8 +52,10 @@ while {1} {
 
 # Two hints down, one character left, Tab. The cursor is inside the word now, and `toStartOf` begins many functions:
 # nothing is added to the text, and the functions are listed. The second of them is not put into the text.
+# The list is recognized by a function that was among the hints: the other ones may be not loaded yet.
+# What the words have in common has a color of its own in the list, and it has not in the hints.
 send -- "$DOWN$DOWN$LEFT\t"
-expect "Quarter"
+expect -re {toStartOf\e\[0mM[io]}
 
 # The name of the column is the word as it was typed.
 send -- "\r"
