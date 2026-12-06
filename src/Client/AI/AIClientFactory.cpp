@@ -237,6 +237,14 @@ std::string AIClientFactory::runCredentialCommand(const std::string & command)
     return std::string(credential);
 }
 
+bool AIClientFactory::hasCredentialInEnvironment()
+{
+    /// The variables that the environment-based fallbacks of `createClient` look at.
+    return std::ranges::any_of(
+        ENVIRONMENT_CREDENTIALS,
+        [](const EnvironmentCredential & credential) { return getFromEnvironment(credential.variable) != nullptr; });
+}
+
 AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
 {
     auto logger = getLogger("AIClientFactory");
