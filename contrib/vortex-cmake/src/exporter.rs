@@ -24,9 +24,9 @@ use vortex::array::builtins::ArrayBuiltins;
 use vortex::array::{ArrayRef, ExecutionCtx, IntoArray};
 use vortex::buffer::{BitBuffer, Buffer, ByteBuffer};
 use vortex::dtype::{DType, Nullability, PType};
+use vortex::encodings::uuid::Uuid;
 use vortex::error::{vortex_ensure, vortex_err, VortexResult};
 use vortex::extension::datetime::{AnyTemporal, TemporalMetadata, TimeUnit};
-use vortex::extension::uuid::Uuid;
 use vortex::mask::{AllOr, Mask};
 
 /// A decoded column owned by the split.
@@ -118,35 +118,31 @@ impl FFI_VortexColumn {
             }
             DType::Extension(ext) => match ext.metadata_opt::<AnyTemporal>() {
                 Some(TemporalMetadata::Date(TimeUnit::Days)) => (
-                    Self::fixed(
-                        array.cast(DType::Primitive(PType::I32, dtype.nullability()))?,
-                        ctx,
-                    )?,
+                    Self::fixed(extension_storage(array, PType::I32, ctx)?, ctx)?,
                     Some("Date32".to_string()),
                 ),
                 Some(TemporalMetadata::Date(TimeUnit::Milliseconds)) => {
-                    let millis = array
-                        .cast(DType::Primitive(PType::I64, dtype.nullability()))?
+                    let millis = extension_storage(array, PType::I64, ctx)?
                         .execute::<PrimitiveArray>(ctx)?;
                     (
                         Values::DateMillis(millis.into_buffer::<i64>()),
                         Some("DateTime".to_string()),
                     )
                 }
-                Some(TemporalMetadata::Timestamp(unit, _)) => (
-                    Self::fixed(
-                        array.cast(DType::Primitive(PType::I64, dtype.nullability()))?,
-                        ctx,
-                    )?,
-                    Some(format!("DateTime64({})", time_scale(*unit)?)),
-                ),
-                Some(TemporalMetadata::Time(unit)) => (
-                    Self::fixed(
-                        array.cast(DType::Primitive(PType::I64, dtype.nullability()))?,
-                        ctx,
-                    )?,
-                    Some(format!("Time64({})", time_scale(*unit)?)),
-                ),
+                Some(TemporalMetadata::Timestamp(unit, _)) => {
+                    let name = format!("DateTime64({})", time_scale(*unit)?);
+                    (
+                        Self::fixed(extension_storage(array, PType::I64, ctx)?, ctx)?,
+                        Some(name),
+                    )
+                }
+                Some(TemporalMetadata::Time(unit)) => {
+                    let name = format!("Time64({})", time_scale(*unit)?);
+                    (
+                        Self::fixed(extension_storage(array, PType::I64, ctx)?, ctx)?,
+                        Some(name),
+                    )
+                }
                 _ => return Err(vortex_err!("Unsupported ClickHouse export type {dtype}")),
             },
             DType::Decimal(decimal, _) => {
@@ -263,7 +259,7 @@ impl FFI_VortexColumn {
                 let begin = starts[0];
                 let last = view.len() - 1;
                 let end = starts[last]
-                    .checked_add(view.size_at(last) as u64)
+                    .checked_add(view.size_at(last, ctx) as u64)
                     .ok_or_else(|| vortex_err!("Vortex list end offset overflow"))?;
                 vortex_ensure!(starts.is_sorted(), "Invalid Vortex list view offsets");
                 let child = view
@@ -658,6 +654,21 @@ fn primitive_type(ptype: PType) -> VortexResult<&'static str> {
         PType::F64 => "Float64",
         PType::F16 => return Err(vortex_err!("ClickHouse has no 16-bit float")),
     })
+}
+
+/// The storage values of an extension array as `ptype`. Vortex does not cast an extension array to its storage type,
+/// the storage is read explicitly.
+fn extension_storage(
+    array: ArrayRef,
+    ptype: PType,
+    ctx: &mut ExecutionCtx,
+) -> VortexResult<ArrayRef> {
+    let nullability = array.dtype().nullability();
+    array
+        .execute::<ExtensionArray>(ctx)?
+        .storage_array()
+        .clone()
+        .cast(DType::Primitive(ptype, nullability))
 }
 
 /// The number of decimal digits of a time unit below one second.

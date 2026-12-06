@@ -1,5 +1,7 @@
 #include "config.h"
 
+#include <base/pathToString.h>
+
 #include <algorithm>
 #include <memory>
 #include <optional>

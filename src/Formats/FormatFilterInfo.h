@@ -167,6 +167,10 @@ public:
     /// reached from `root`, the top level or a struct under a list or map, through structs only), empty if none.
     [[nodiscard]] String getIcebergFieldPath(const String & path, const String & root = {}) const;
 
+    /// Built from an Iceberg schema: a writer stores values in the physical types the Iceberg spec gives them.
+    void setIcebergSchema() { is_iceberg_schema = true; }
+    [[nodiscard]] bool isIcebergSchema() const { return is_iceberg_schema; }
+
     /// clickhouse_column_name -> format_column_name (just join the maps above by field_id).
     [[nodiscard]] std::pair<ColumnNameMap, ColumnNameMap> makeMapping(const FieldIdToColumnName & format_encoding) const;
 
@@ -179,6 +183,7 @@ private:
     bool has_iceberg_required_info = false;
     Paths local_timestamp_paths;
     FieldIds iceberg_time_field_ids;
+    bool is_iceberg_schema = false;
     IcebergInitialDefaults iceberg_initial_defaults;
     StructPaths iceberg_struct_paths;
 };
@@ -265,6 +270,10 @@ private:
     bool join_runtime_filter_key_condition_built TSA_GUARDED_BY(join_runtime_filter_mutex) = false;
     std::shared_ptr<const KeyCondition> join_runtime_filter_key_condition TSA_GUARDED_BY(join_runtime_filter_mutex);
 
+    std::mutex prewhere_pass_condition_mutex;
+    bool prewhere_pass_condition_built TSA_GUARDED_BY(prewhere_pass_condition_mutex) = false;
+    std::shared_ptr<const KeyCondition> prewhere_pass_condition TSA_GUARDED_BY(prewhere_pass_condition_mutex);
+
 public:
     using SetHashes = std::shared_ptr<const VectorWithMemoryTracking<UInt64>>;
 
@@ -295,6 +304,13 @@ public:
     /// `additional_columns` (the columns of `key_condition`). nullopt while a filter is not built,
     /// nullptr if none gives an `IN` set or a range. Call after `initKeyConditionOnce`.
     std::optional<std::shared_ptr<const KeyCondition>> tryGetJoinRuntimeFilterKeyCondition(const Block & keys);
+
+    /// The condition of PREWHERE, on `keys` followed by `additional_columns` (the columns of `key_condition`).
+    /// It is built one time for all the formats that share this struct. A format does not have to run PREWHERE
+    /// on the rows where the statistics show that this condition cannot be false. nullptr if PREWHERE does not
+    /// filter rows, or if the condition cannot show that every row passes (see `KeyCondition::isRelaxed`).
+    /// Call after `initKeyConditionOnce`.
+    std::shared_ptr<const KeyCondition> getPrewherePassCondition(const Block & keys);
 
     /// The query condition cache key of the rows `filter_actions_dag` and `prewhere_info` keep, if
     /// the condition is deterministic and covers `prewhere_info`.
