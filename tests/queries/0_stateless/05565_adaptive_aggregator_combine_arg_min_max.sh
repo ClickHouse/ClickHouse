@@ -4,7 +4,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# With `adaptive_aggregator_combine_arg_min_max`, a frozen producer of the adaptive aggregator combines the
+# With `adaptive_aggregator_combine_rows`, a frozen producer of the adaptive aggregator combines the
 # missed rows of a key into one record, of their best row, when every aggregate function selects one row by
 # one ordering column. Each shape runs with the setting off and then on, and prints whether the results match
 # and whether the setting staged fewer records. The shapes cover every ordering type with the largest value
@@ -29,7 +29,7 @@ function add_shape()
     for value in 0 1; do
         queries+="
         SELECT 'result', '${label}', count(), sum(cityHash64(*)) FROM (
-            SELECT k, ${aggregates} FROM (${rows}) GROUP BY k SETTINGS adaptive_aggregator_combine_arg_min_max = ${value});
+            SELECT k, ${aggregates} FROM (${rows}) GROUP BY k SETTINGS adaptive_aggregator_combine_rows = ${value});
         SELECT 'staged', '${label}', sum(value) FROM system.events WHERE event = 'AdaptiveAggregationStagedRecords';"
     done
 }
