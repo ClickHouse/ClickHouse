@@ -140,6 +140,9 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
     /// wrapper-only settings must not refuse it.
     if (distributed_target && prometheusQueryReadsTimeSeries(promql_query))
     {
+        /// The read is rewritten to the shards, so the wrapper's SELECT is asked here, before the probe
+        /// reports on them; a shard-local table's configuration needs no more than the SHOW COLUMNS above.
+        context->checkAccess(AccessType::SELECT, time_series_storage_id);
         /// Grant before existence: this table function's own CREATE TEMPORARY TABLE is enforced when it
         /// executes, which is after the check below would have reported on the shard-local targets.
         context->checkAccess(AccessType::CREATE_TEMPORARY_TABLE);
