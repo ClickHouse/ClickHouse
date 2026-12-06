@@ -1,4 +1,5 @@
 #include <Interpreters/Context.h>
+#include <Core/AccurateComparison.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeString.h>
@@ -25,6 +26,19 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_PARSE_NUMBER;
+}
+
+/// ZooKeeper 3.6+ prints a `mntr` metric that is not a Java `long` or `int` (with `PrometheusMetricsProvider`, every metric)
+/// with `Double.toString`, which always has a `.`: `5.7692`, `5.0`, `1.2345678E7`. The fractional part is dropped.
+static UInt64 parseMntrValue(std::string_view value)
+{
+    if (!value.contains('.'))
+        return parse<UInt64>(value);
+
+    UInt64 result = 0;
+    if (!accurate::convertNumeric<Float64, UInt64, /*strict=*/ false>(parse<Float64>(value), result))
+        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse '{}' from the mntr response: expected a non-negative number", value);
+    return result;
 }
 
 ColumnsDescription StorageSystemZooKeeperInfo::getColumnsDescription()
@@ -177,37 +191,37 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
 
                 // /* 7 */ {"avg_latency", std::make_shared<DataTypeUInt64>(), "The average latency."},
                 if (const auto it = mntr_responses_map.find("zk_avg_latency"); it != mntr_responses_map.end())
-                    res_columns[7]->insert(parse<UInt64>(it->second));
+                    res_columns[7]->insert(parseMntrValue(it->second));
                 else
                     res_columns[7]->insertDefault();
 
                 // /* 8 */ {"max_latency", std::make_shared<DataTypeUInt64>(), "The max latency."},
                 if (const auto it = mntr_responses_map.find("zk_max_latency"); it != mntr_responses_map.end())
-                    res_columns[8]->insert(parse<UInt64>(it->second));
+                    res_columns[8]->insert(parseMntrValue(it->second));
                 else
                     res_columns[8]->insertDefault();
 
                 //  /* 9 */ {"min_latency", std::make_shared<DataTypeUInt64>(), "The min latency."},
                 if (const auto it = mntr_responses_map.find("zk_min_latency"); it != mntr_responses_map.end())
-                    res_columns[9]->insert(parse<UInt64>(it->second));
+                    res_columns[9]->insert(parseMntrValue(it->second));
                 else
                     res_columns[9]->insertDefault();
 
                 // /* 10 */ {"packets_received", std::make_shared<DataTypeUInt64>(), "The number of packets received."},
                 if (const auto it = mntr_responses_map.find("zk_packets_received"); it != mntr_responses_map.end())
-                    res_columns[10]->insert(parse<UInt64>(it->second));
+                    res_columns[10]->insert(parseMntrValue(it->second));
                 else
                     res_columns[10]->insertDefault();
 
                 // /* 11 */ {"packets_sent", std::make_shared<DataTypeUInt64>(), "The number of packets sent."},
                 if (const auto it = mntr_responses_map.find("zk_packets_sent"); it != mntr_responses_map.end())
-                    res_columns[11]->insert(parse<UInt64>(it->second));
+                    res_columns[11]->insert(parseMntrValue(it->second));
                 else
                     res_columns[11]->insertDefault();
 
                 // /* 12 */ {"outstanding_requests", std::make_shared<DataTypeUInt64>(), "The number of outstanding requests."},
                 if (const auto it = mntr_responses_map.find("zk_outstanding_requests"); it != mntr_responses_map.end())
-                    res_columns[12]->insert(parse<UInt64>(it->second));
+                    res_columns[12]->insert(parseMntrValue(it->second));
                 else
                     res_columns[12]->insertDefault();
 
@@ -227,55 +241,55 @@ void StorageSystemZooKeeperInfo::fillData(MutableColumns & res_columns, ContextP
 
                 ///* 15 */ {"znode_count", std::make_shared<DataTypeUInt64>(), "The znode count."},
                 if (const auto it = mntr_responses_map.find("zk_znode_count"); it != mntr_responses_map.end())
-                    res_columns[15]->insert(parse<UInt64>(it->second));
+                    res_columns[15]->insert(parseMntrValue(it->second));
                 else
                     res_columns[15]->insertDefault();
 
                 // /* 16 */ {"watch_count", std::make_shared<DataTypeUInt64>(), "The watch count."},
                 if (const auto it = mntr_responses_map.find("zk_watch_count"); it != mntr_responses_map.end())
-                    res_columns[16]->insert(parse<UInt64>(it->second));
+                    res_columns[16]->insert(parseMntrValue(it->second));
                 else
                     res_columns[16]->insertDefault();
 
                 // /* 17 */ {"ephemerals_count", std::make_shared<DataTypeUInt64>(), "The ephemerals count."},
                 if (const auto it = mntr_responses_map.find("zk_ephemerals_count"); it != mntr_responses_map.end())
-                    res_columns[17]->insert(parse<UInt64>(it->second));
+                    res_columns[17]->insert(parseMntrValue(it->second));
                 else
                     res_columns[17]->insertDefault();
 
                 // /* 18 */ {"approximate_data_size", std::make_shared<DataTypeUInt64>(), "The approximate data size."},
                 if (const auto it = mntr_responses_map.find("zk_approximate_data_size"); it != mntr_responses_map.end())
-                    res_columns[18]->insert(parse<UInt64>(it->second));
+                    res_columns[18]->insert(parseMntrValue(it->second));
                 else
                     res_columns[18]->insertDefault();
 
                 // /* 19 */ {"followers", std::make_shared<DataTypeUInt64>(), "The followers of the leader. This field is only exposed by the leader."},
                 if (const auto it = mntr_responses_map.find("zk_followers"); it != mntr_responses_map.end())
-                    res_columns[19]->insert(parse<UInt64>(it->second));
+                    res_columns[19]->insert(parseMntrValue(it->second));
                 else
                     res_columns[19]->insertDefault();
 
                 // /* 20 */ {"synced_followers", std::make_shared<DataTypeUInt64>(), "The synced followers of the leader. This field is only exposed by the leader."},
                 if (const auto it = mntr_responses_map.find("zk_synced_followers"); it != mntr_responses_map.end())
-                    res_columns[20]->insert(parse<UInt64>(it->second));
+                    res_columns[20]->insert(parseMntrValue(it->second));
                 else
                     res_columns[20]->insertDefault();
 
                 // /* 21 */ {"pending_syncs", std::make_shared<DataTypeUInt64>(), "The pending syncs of the leader. This field is only exposed by the leader."},
                 if (const auto it = mntr_responses_map.find("zk_pending_syncs"); it != mntr_responses_map.end())
-                    res_columns[21]->insert(parse<UInt64>(it->second));
+                    res_columns[21]->insert(parseMntrValue(it->second));
                 else
                     res_columns[21]->insertDefault();
 
-                /// Keeper reports -1 for the file descriptor counts it could not determine.
+                /// Keeper and ZooKeeper report -1 (`-1.0` with the Prometheus metrics provider) for an unknown file descriptor count.
                 /// Otherwise the values are unsigned: `max_file_descriptor_count` is printed as a `size_t`
                 /// and equals 2^64 - 1 (`RLIM_INFINITY`) when the limit is unlimited, so it must not be parsed as `Int64`.
                 auto insert_if_non_negative = [](IColumn & column, std::string_view value)
                 {
-                    if (value == "-1")
+                    if (value == "-1" || value == "-1.0")
                         column.insertDefault();
                     else
-                        column.insert(parse<UInt64>(value));
+                        column.insert(parseMntrValue(value));
                 };
 
                 // /* 22 */ {"open_file_descriptor_count", std::make_shared<DataTypeUInt64>(), "The open file descriptor count. Only available on Unix platforms."},
