@@ -734,6 +734,10 @@ String getInsertDataSchemaMismatchDescriptionImpl(
             /// is bounded by the schema-inference row limit, so there is nothing to parallelize.
             parse_context->setSetting("input_format_parallel_parsing", false);
             parse_context->setSetting("max_parsing_threads", 1);
+            /// The replay is diagnostic only, so it must not have side effects: with
+            /// `input_format_record_errors_file_path` set, `FormatFactory::getInput` would install an
+            /// `InputFormatErrorsLogger`, which opens a new errors file next to the one of the insert.
+            parse_context->setSetting("input_format_record_errors_file_path", String{});
 
             auto buffer = std::make_unique<ReadBufferFromMemory>(data.data(), data.size());
             /// Make the input format return no more than the schema-inference sample in its
@@ -1539,7 +1543,21 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                 {
                     if (!evidence.column_index)
                         return true;
-                    return sampled_string_values_are_valid_text_for(*evidence.column_index, evidence.path, expected_unwrapped)
+                    /// An empty sampled value is no evidence of a mismatch: the flat-text parsers fill an
+                    /// empty field with the default (`input_format_csv_empty_as_default`, ...), while the
+                    /// replay under the inferred `String` type cannot tell it from an empty string.
+                    const auto serialization = expected_unwrapped->getDefaultSerialization();
+                    return sampled_string_values_satisfy(
+                               *evidence.column_index,
+                               evidence.path,
+                               [&](const String & text)
+                               {
+                                   if (text.empty())
+                                       return true;
+                                   auto column = expected_unwrapped->createColumn();
+                                   ReadBufferFromString buffer(text);
+                                   return serialization->tryDeserializeWholeText(*column, buffer, format_settings);
+                               })
                         .value_or(true);
                 }
                 return false;
@@ -1572,7 +1590,17 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                     return sampled_string_values_are_valid_text_for(
                                *evidence.column_index, evidence.path, removeLowCardinality(expected_type))
                         .value_or(true);
-                return format_casts_string_source_columns;
+                if (format_casts_string_source_columns)
+                    return true;
+                /// As for `Bool` above, an empty field of a flat-text format is filled with the default
+                /// of the nested destination (e.g. `[]` with `input_format_csv_empty_as_default`), and
+                /// the replay under the inferred `String` type cannot tell it from an empty string. So
+                /// only a non-empty sampled value is a genuine mismatch there.
+                if (!format_reads_typed_json_value_tokens && !format_stores_typed_numeric_values && evidence.column_index)
+                    return sampled_string_values_satisfy(
+                               *evidence.column_index, evidence.path, [](const String & text) { return text.empty(); })
+                        .value_or(true);
+                return false;
             }
 
             const bool expected_is_numeric = which_expected.isInt() || which_expected.isUInt() || which_expected.isFloat();
@@ -1714,8 +1742,9 @@ String getInsertDataSchemaMismatchDescriptionImpl(
             /// parsers read the members of a stored document into a `Map` (and a named `Tuple` by the
             /// member names), and the elements of a stored array into an `Array`. Follow the same
             /// mapping: compare every element against the destination's element type, and the elements
-            /// of a named `Tuple` by name; a destination element without a same-named source element
-            /// leaves the comparison inconclusive.
+            /// of a `Tuple` by name (the implicit names `1`, `2`, ... of an unnamed one included); a
+            /// destination element without a same-named source element leaves the comparison
+            /// inconclusive.
             if (format_stores_typed_numeric_values)
             {
                 DataTypePtr expected_element_type;
@@ -1736,7 +1765,10 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                     return true;
                 }
 
-                if (expected_tuple && inferred_tuple->hasExplicitNames() && expected_tuple->hasExplicitNames())
+                /// A stored document (an inferred `Tuple` with explicit names) is read into a `Tuple` by
+                /// its member names, including an unnamed `Tuple`, whose elements have the implicit names
+                /// `1`, `2`, ... (`BSONEachRowRowInputFormat::readTuple` uses `tryGetPositionByName`).
+                if (expected_tuple && inferred_tuple->hasExplicitNames())
                 {
                     const auto & expected_elements = expected_tuple->getElements();
                     const auto & expected_element_names = expected_tuple->getElementNames();
@@ -1801,6 +1833,45 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                            inferred_map->getValueType(),
                            expected_map->getValueType(),
                            nested_evidence(evidence, {SampledValueStep::Kind::MapValues}));
+        }
+
+        /// `castColumn` also converts between an `Array` of key / value pairs and a `Map`, in both
+        /// directions (`FunctionCast::createArrayToMapWrapper`, `createMapToArrayWrapper`), so the cast-on-
+        /// read formats accept e.g. a decoded `Array(Tuple(String, UInt8))` into a `Map(String, UInt8)`
+        /// column (with `input_format_native_allow_types_conversion`). Compare the keys and the values.
+        if (format_casts_string_source_columns)
+        {
+            const auto * inferred_array = typeid_cast<const DataTypeArray *>(inferred_unwrapped.get());
+            const auto * expected_map = typeid_cast<const DataTypeMap *>(expected_unwrapped.get());
+            const auto * inferred_map = typeid_cast<const DataTypeMap *>(inferred_unwrapped.get());
+            const auto * expected_array = typeid_cast<const DataTypeArray *>(expected_unwrapped.get());
+            if (inferred_array && expected_map)
+            {
+                if (const auto * pair = typeid_cast<const DataTypeTuple *>(removeNullable(inferred_array->getNestedType()).get());
+                    pair && pair->getElements().size() == 2)
+                {
+                    const auto elements = nested_evidence(evidence, {SampledValueStep::Kind::ArrayElements});
+                    return types_are_compatible(
+                               pair->getElement(0),
+                               expected_map->getKeyType(),
+                               nested_evidence(elements, {SampledValueStep::Kind::TupleElement, 0}))
+                        && types_are_compatible(
+                               pair->getElement(1),
+                               expected_map->getValueType(),
+                               nested_evidence(elements, {SampledValueStep::Kind::TupleElement, 1}));
+                }
+            }
+            else if (inferred_map && expected_array)
+            {
+                if (const auto * pair = typeid_cast<const DataTypeTuple *>(removeNullable(expected_array->getNestedType()).get());
+                    pair && pair->getElements().size() == 2)
+                    /// The sampled keys cannot be located, so they are compared without value-level evidence.
+                    return types_are_compatible(inferred_map->getKeyType(), pair->getElement(0), SampledValueEvidence{})
+                        && types_are_compatible(
+                               inferred_map->getValueType(),
+                               pair->getElement(1),
+                               nested_evidence(evidence, {SampledValueStep::Kind::MapValues}));
+            }
         }
 
         /// The binary formats that store typed values read a `Tuple` destination from both a stored

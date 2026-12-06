@@ -28,7 +28,7 @@ bool isInsertDataErrorWorthExplaining(int code)
     return isParseError(code) || code == ErrorCodes::CANNOT_PARSE_TEXT;
 }
 
-void tryAddInsertDataSchemaMismatchDescription(Exception & e, const std::function<String()> & make_description) noexcept
+void tryAddInsertDataSchemaMismatchDescription(Exception & e, absl::FunctionRef<String()> make_description) noexcept
 {
     if (!isInsertDataErrorWorthExplaining(e.code()))
         return;

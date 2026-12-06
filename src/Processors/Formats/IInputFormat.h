@@ -12,6 +12,8 @@
 #include <Processors/ISource.h>
 #include <Interpreters/Context_fwd.h>
 
+#include <absl/functional/function_ref.h>
+
 #include <functional>
 #include <optional>
 
@@ -273,6 +275,8 @@ class Exception;
 /// explanation with `make_description` and attach it to `e`. The explanation is best-effort: a
 /// failure while it is computed or attached (e.g. exceeding the memory limit) is ignored, so the
 /// original exception is preserved. Shared by every place that explains `INSERT` parse errors.
-void tryAddInsertDataSchemaMismatchDescription(Exception & e, const std::function<String()> & make_description) noexcept;
+/// `make_description` is a non-owning `absl::FunctionRef`, so passing a lambda does not allocate
+/// (unlike converting it to `std::function`), and nothing can throw before the guard is entered.
+void tryAddInsertDataSchemaMismatchDescription(Exception & e, absl::FunctionRef<String()> make_description) noexcept;
 
 }

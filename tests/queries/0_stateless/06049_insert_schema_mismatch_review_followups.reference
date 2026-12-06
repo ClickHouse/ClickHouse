@@ -1,0 +1,19 @@
+-- CSV: an empty field is filled with the default of Bool and Array
+explanation missing
+false	1
+explanation missing
+[]	1
+-- CSV: a non-empty invalid Bool text is still explained
+explanation present
+-- BSONEachRow: a document is read into an unnamed Tuple by the implicit names
+explanation missing
+(1,'text')
+-- Native: an array of pairs is cast into a Map and back
+explanation missing
+explanation missing
+{'k':1}
+-- the diagnostic replay does not create another errors file
+explanation present
+errors.csv
+-- the schema inference of JSON does not read past the metadata
+bounded

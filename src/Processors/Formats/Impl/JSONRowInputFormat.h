@@ -2,6 +2,7 @@
 
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Formats/Impl/JSONEachRowRowInputFormat.h>
+#include <optional>
 
 
 namespace DB
@@ -56,11 +57,11 @@ public:
     /// therefore known only after `readSchema` has inspected the data.
     [[nodiscard]] bool hasExactTypesFromData() const override
     {
-        return read_metadata_from_input && !metadata_ignored_by_parser && format_settings.json.validate_types_from_metadata;
+        return read_metadata_from_input && format_settings.json.validate_types_from_metadata && !isMetadataIgnoredByParser();
     }
     [[nodiscard]] bool schemaDescribesParsedData() const override
     {
-        return !read_metadata_from_input || (!metadata_ignored_by_parser && format_settings.json.validate_types_from_metadata);
+        return !read_metadata_from_input || (format_settings.json.validate_types_from_metadata && !isMetadataIgnoredByParser());
     }
     /// `JSONRowInputFormat::readPrefix` checks the declared types with `JSONUtils::validateMetadataByHeader`.
     [[nodiscard]] bool validatesSchemaAsMetadataByExactName() const override { return hasExactTypesFromData(); }
@@ -73,9 +74,15 @@ private:
     /// Set by `readSchema` when the input actually contained a `meta` section (rather than falling
     /// back to `JSONEachRow`), so the two properties above can mirror the real parser.
     bool read_metadata_from_input = false;
-    /// Set together with `read_metadata_from_input` when the `meta` section is not followed by a `data`
-    /// array, so the parser rewinds and reads the whole object as `JSONEachRow`, ignoring the metadata.
-    bool metadata_ignored_by_parser = false;
+    /// Set together with `read_metadata_from_input` when the metadata was read in the mode that falls
+    /// back to `JSONEachRow`: then the parser ignores the metadata unless it is followed by a `data` array.
+    bool metadata_may_be_ignored_by_parser = false;
+    /// Whether the `meta` section is not followed by a `data` array, so the parser rewinds and reads the
+    /// whole object as `JSONEachRow`, ignoring the metadata. Computed lazily by `isMetadataIgnoredByParser`,
+    /// so that the plain schema inference does not read the data past the metadata.
+    mutable std::optional<bool> metadata_ignored_by_parser;
+
+    bool isMetadataIgnoredByParser() const;
 };
 
 }
