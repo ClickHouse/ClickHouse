@@ -36,12 +36,10 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int ILLEGAL_STREAM;
+    extern const int LOGICAL_ERROR;
 }
 
-namespace
-{
-
-void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree, const PlannerQueryProcessingInfo & query_processing_info)
+void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree)
 {
     const auto & query_node = query_tree->as<QueryNode &>();
     const auto & join_tree = query_node.getJoinTreeNode();
@@ -79,10 +77,12 @@ void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree, const Plann
     reject_if(query_node.hasLimit() && settings[Setting::exact_rows_before_limit], "LIMIT with the setting exact_rows_before_limit");
     reject_if(settings[Setting::extremes], "The setting extremes");
     reject_if(settings[Setting::use_query_cache], "The setting use_query_cache");
-    reject_if(query_processing_info.getFromStage() != QueryProcessingStage::FetchColumns, "A read up to a stage other than FetchColumns");
-    reject_if(query_processing_info.getToStage() != QueryProcessingStage::Complete, "A processing stage other than Complete");
 }
 
+bool isStreamingPlanStage(const PlannerQueryProcessingInfo & query_processing_info)
+{
+    return query_processing_info.getFromStage() == QueryProcessingStage::FetchColumns
+        && query_processing_info.getToStage() == QueryProcessingStage::Complete;
 }
 
 void buildStreamingPlan(
@@ -96,7 +96,11 @@ void buildStreamingPlan(
     const QueryAnalysisResult & query_analysis_result,
     const OrderedMaterializedCTEs & materialized_ctes)
 {
-    validateStreamingQueryNode(query_tree, query_processing_info);
+    validateStreamingQueryNode(query_tree);
+    if (!isStreamingPlanStage(query_processing_info))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A streaming plan is built only from FetchColumns to Complete, got from {} to {}",
+            QueryProcessingStage::toString(query_processing_info.getFromStage()),
+            QueryProcessingStage::toString(query_processing_info.getToStage()));
 
     const auto & query_node = query_tree->as<QueryNode &>();
     auto & projection = expression_analysis_result.getProjection();

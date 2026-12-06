@@ -878,6 +878,9 @@ void executeQuery(
             not_optimized_cluster->getShardScopeIdentity(),
             std::move(unavailable_shard_tracker));
 
+        if (query_info.isStream() && query_info.table_expression_modifiers->getStreamSettings()->subscribe_for_updates)
+            read_from_remote->setUnboundedStream();
+
         read_from_remote->setStepDescription("Read from remote replica");
         plan->addStep(std::move(read_from_remote));
         plan->addInterpreterContext(new_context);

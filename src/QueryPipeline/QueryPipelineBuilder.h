@@ -260,6 +260,9 @@ public:
     /// below it can return fewer rows than the limit while it keeps reading. Pipelines that only feed a
     /// dependency of the stream, such as the build side of a hash join or a set for `IN`, do not count.
     bool isUnbounded() const { return unbounded; }
+    /// For a source whose processors do not know that the stream may never end, such as the read of an unbounded
+    /// STREAM from the shards of a `Distributed` table.
+    void setUnbounded() { unbounded = true; }
 
     void setProcessListElement(QueryStatusPtr elem);
     void setProgressCallback(ProgressCallback callback);

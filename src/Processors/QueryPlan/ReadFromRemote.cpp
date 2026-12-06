@@ -1095,6 +1095,11 @@ void ReadFromRemote::initializePipeline(QueryPipelineBuilder & pipeline, const B
             pipe.addSimpleTransform([&](const SharedHeader & header) { return std::make_shared<ReadToEndTransform>(header, streaming_cursor); });
 
     pipeline.init(std::move(pipe));
+
+    /// Neither `RemoteSource` nor the `DelayedSource` of a local replica knows that the shards read an unbounded STREAM,
+    /// so the steps above (`DISTINCT`, `LIMIT BY`) would wait for the end of a stream that never ends.
+    if (unbounded_stream)
+        pipeline.setUnbounded();
 }
 
 static ASTPtr makeExplain(const ExplainPlanOptions & options, ASTPtr query)
