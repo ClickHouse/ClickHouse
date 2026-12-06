@@ -1877,23 +1877,20 @@ void checkParallelReplicasImplementationOfSubqueries(const QueryTreeNodePtr & no
     /// Query-based and plan-based parallel replicas cannot be mixed in one query: the subtree planned for
     /// the other one reads without parallel replicas. Any subquery (table expression, `IN` set, CTE,
     /// correlated subquery) has its own context, so it can set a different `parallel_replicas_plan_based`.
-    /// A (sub)query with parallel replicas disabled is skipped: the setting has no effect there.
-    auto parallel_replicas_enabled = [](const Settings & settings)
-    {
-        return settings[Setting::allow_experimental_parallel_reading_from_replicas] || settings[Setting::automatic_parallel_replicas_mode];
-    };
-
-    const auto & settings = query_context->getSettingsRef();
-    if (!parallel_replicas_enabled(settings))
+    /// A (sub)query that cannot read with parallel replicas is skipped: the setting has no effect there. That is parallel
+    /// replicas disabled, `max_parallel_replicas = 1` with `parallel_replicas_prefer_local_replica`, or no
+    /// `cluster_for_parallel_replicas` (see `Context::mayUseTaskBasedParallelReplicas`).
+    if (!query_context->mayUseTaskBasedParallelReplicas())
         return;
     if (query_context->getClientInfo().collaborate_with_initiator)
         return;
 
+    const auto & settings = query_context->getSettingsRef();
     const bool plan_based = settings[Setting::parallel_replicas_plan_based];
-    auto check = [plan_based, &parallel_replicas_enabled](const ContextPtr & context)
+    auto check = [plan_based](const ContextPtr & context)
     {
         const auto & context_settings = context->getSettingsRef();
-        if (parallel_replicas_enabled(context_settings) && context_settings[Setting::parallel_replicas_plan_based] != plan_based)
+        if (context->mayUseTaskBasedParallelReplicas() && context_settings[Setting::parallel_replicas_plan_based] != plan_based)
             throw Exception(ErrorCodes::INCORRECT_QUERY,
                 "A subquery sets `parallel_replicas_plan_based` = {}, while the query reads with parallel replicas with "
                 "`parallel_replicas_plan_based` = {}. One query uses one implementation of parallel replicas: set it for the whole query",
