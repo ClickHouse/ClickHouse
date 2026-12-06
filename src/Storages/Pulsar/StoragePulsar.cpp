@@ -1270,6 +1270,7 @@ void registerStoragePulsar(StorageFactory & factory)
         SecretArgumentsSpec{},
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::PULSAR,
             .has_builtin_setting_fn = PulsarSettings::hasBuiltin,
         },
