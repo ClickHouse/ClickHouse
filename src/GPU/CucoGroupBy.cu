@@ -33,9 +33,9 @@
 #include <type_traits>
 #include <vector>
 
-/** The keys of a row are packed into one integer, the key of a slot of a cuco set. Beside the set is a row of words per slot:
-  * the count of the rows of its key, then a state per aggregate. The key whose bits are those of an empty slot has its row
-  * after all of them.
+/** The keys of a row are packed into one integer, the key of a slot of a cuco set. Beside the set are the states of each slot,
+  * 8 bytes each: the count of the rows of its key, which is also the state of `count`, then one per aggregate. The key whose
+  * bits are those of an empty slot has its states after those of all the slots.
   *
   * One table for all the lanes of a step: each lane adds its batches by kernels of its own, by atomics, and the mutex is held
   * only to launch them, to grow the table and to gather the groups.
@@ -82,8 +82,8 @@ void checkLaunch(const char * what)
     checkCuda(cudaGetLastError(), what);
 }
 
-/// The state of an aggregate of values of `T`, one word of a slot: of a sum, of the type of its result, and of `min` and `max`,
-/// the value widened to it. Not `cudf::detail::target_type_t`, which sums a `Float32` in a `float` and unsigned integers in
+/// The type of the state of an aggregate of values of `T`, in its 8 bytes: of a sum, the type of its result, and of `min` and
+/// `max`, the value widened to it. Not `cudf::detail::target_type_t`, which sums a `Float32` in a `float` and unsigned integers in
 /// an `int64_t`. A `count` has none: it is the count of the group.
 template <typename T>
 using StateOf = std::conditional_t<std::is_floating_point_v<T>, double, std::conditional_t<std::is_signed_v<T>, int64_t, uint64_t>>;
@@ -185,10 +185,10 @@ struct Output
     cuda::std::inplace_vector<GPUElementType, max_aggregates> value_types;
 };
 
-/// The words of a slot before any key: the count, and the identity of each state.
-using InitialWords = cuda::std::inplace_vector<unsigned long long, 1 + max_aggregates>;
+/// The states of a slot before any key: a count of 0, and the identity of each aggregate.
+using InitialStates = cuda::std::inplace_vector<unsigned long long, 1 + max_aggregates>;
 
-static_assert(std::is_trivially_copyable_v<Batch> && std::is_trivially_copyable_v<Output> && std::is_trivially_copyable_v<InitialWords>);
+static_assert(std::is_trivially_copyable_v<Batch> && std::is_trivially_copyable_v<Output> && std::is_trivially_copyable_v<InitialStates>);
 
 /// The low bytes of a value.
 __device__ void store(const OutputColumn & column, size_t row, unsigned long long value)
@@ -214,10 +214,10 @@ __device__ Key keyOf(const Batch & batch, size_t row)
     return key;
 }
 
-/// Word `i` of the words of the slots before any key, for `thrust::tabulate`.
-struct InitialWordAt
+/// State `i` of the states of all the slots before any key, for `thrust::tabulate`.
+struct InitialStateAt
 {
-    InitialWords initial;
+    InitialStates initial;
     __device__ unsigned long long operator()(size_t i) const { return initial[i % initial.size()]; }
 };
 
@@ -251,12 +251,12 @@ __device__ void keepAside(const cg::coalesced_group & same_key, size_t row, uint
     kept_aside[same_key.shfl(first, 0) + same_key.thread_rank()] = static_cast<uint32_t>(row);
 }
 
-/// The rows of the lanes of `same_key`, one per lane, into the words of their slot: by one atomic of the first lane per word.
-__device__ void addToSlot(const cg::coalesced_group & same_key, const Batch & batch, size_t row, unsigned long long * slot_words)
+/// The rows of the lanes of `same_key`, one per lane, into the states of their slot: by one atomic of the first lane per state.
+__device__ void addToSlot(const cg::coalesced_group & same_key, const Batch & batch, size_t row, unsigned long long * slot_states)
 {
     const bool leads = same_key.thread_rank() == 0;
     if (leads)
-        atomicAdd(slot_words, static_cast<unsigned long long>(same_key.size()));
+        atomicAdd(slot_states, static_cast<unsigned long long>(same_key.size()));
     for (uint32_t a = 0; a < batch.aggregates.size(); ++a)
     {
         const Aggregate & aggregate = batch.aggregates[a];
@@ -268,7 +268,7 @@ __device__ void addToSlot(const cg::coalesced_group & same_key, const Batch & ba
             using State = StateOf<T>;
             const State combined = cg::reduce(same_key, State(reinterpret_cast<const T *>(aggregate.column.data)[row]), op);
             if (leads)
-                cudf::detail::genericAtomicOperation(reinterpret_cast<State *>(slot_words + 1 + a), combined, op);
+                cudf::detail::genericAtomicOperation(reinterpret_cast<State *>(slot_states + 1 + a), combined, op);
         });
     }
 }
@@ -278,7 +278,7 @@ template <typename Ref>
 __global__ void addRowsKernel(
     Ref set,
     const Key * slots,
-    unsigned long long * words,
+    unsigned long long * states,
     size_t capacity,
     unsigned long long limit,
     unsigned long long * size,
@@ -288,7 +288,7 @@ __global__ void addRowsKernel(
     uint32_t * kept_aside,
     unsigned long long * num_kept_aside)
 {
-    const uint32_t words_per_slot = 1 + batch.aggregates.size();
+    const uint32_t states_per_slot = 1 + batch.aggregates.size();
     for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < rows; i += size_t(gridDim.x) * blockDim.x)
     {
         const size_t row = indices ? indices[i] : i;
@@ -306,7 +306,7 @@ __global__ void addRowsKernel(
         if (slot < 0)
             keepAside(same_key, row, kept_aside, num_kept_aside);
         else
-            addToSlot(same_key, batch, row, words + static_cast<size_t>(slot) * words_per_slot);
+            addToSlot(same_key, batch, row, states + static_cast<size_t>(slot) * states_per_slot);
     }
 }
 
@@ -316,11 +316,11 @@ __global__ void rehashKernel(
     Ref set,
     const Key * slots,
     size_t capacity,
-    unsigned long long * words,
+    unsigned long long * states,
     const Key * old_slots,
     size_t old_capacity,
-    const unsigned long long * old_words,
-    uint32_t words_per_slot)
+    const unsigned long long * old_states,
+    uint32_t states_per_slot)
 {
     for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i <= old_capacity; i += size_t(gridDim.x) * blockDim.x)
     {
@@ -331,21 +331,21 @@ __global__ void rehashKernel(
                 continue;
             slot = &*set.insert_and_find(old_slots[i]).first - slots;
         }
-        for (uint32_t w = 0; w < words_per_slot; ++w)
-            words[slot * words_per_slot + w] = old_words[i * words_per_slot + w];
+        for (uint32_t s = 0; s < states_per_slot; ++s)
+            states[slot * states_per_slot + s] = old_states[i * states_per_slot + s];
     }
 }
 
 /// A row per occupied slot, and for the empty key where it has rows, in any order.
 __global__ void gatherKernel(
-    const Key * slots, size_t capacity, const unsigned long long * words, uint32_t words_per_slot, Output output,
+    const Key * slots, size_t capacity, const unsigned long long * states, uint32_t states_per_slot, Output output,
     unsigned long long * num_gathered)
 {
     for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i <= capacity; i += size_t(gridDim.x) * blockDim.x)
     {
         const Key key = i < capacity ? slots[i] : empty_slot;
-        const unsigned long long * slot_words = words + i * words_per_slot;
-        const unsigned long long count = slot_words[0];
+        const unsigned long long * slot_states = states + i * states_per_slot;
+        const unsigned long long count = slot_states[0];
         if (i < capacity ? key == empty_slot : count == 0)
             continue;
         const size_t row = atomicAdd(num_gathered, 1ULL);
@@ -358,7 +358,7 @@ __global__ void gatherKernel(
         }
         for (uint32_t r = 0; r < output.results.size(); ++r)
         {
-            const unsigned long long state = slot_words[1 + r];
+            const unsigned long long state = slot_states[1 + r];
             unsigned long long result = state;
             if (output.kinds[r] == GPUAggregationKind::Count)
                 result = count;
@@ -400,13 +400,13 @@ struct CucoGroupBy::Impl
         , grown(stream)
         , last_passes(num_lanes)
     {
-        initial_words.push_back(0);
+        initial_states.push_back(0);
         for (const GPUGroupByAggregate & aggregate : aggregates)
-            initial_words.push_back(identityOf(aggregate, value_types));
+            initial_states.push_back(identityOf(aggregate, value_types));
         size.set_value_to_zero_async(stream);
         /// So that the table does not grow at the last of the expected groups.
         const auto expected_capacity = static_cast<size_t>(static_cast<double>(expected_groups) / max_load * 1.1);
-        table = std::make_unique<Table>(std::max(initial_capacity, expected_capacity), initial_words, stream);
+        table = std::make_unique<Table>(std::max(initial_capacity, expected_capacity), initial_states, stream);
         grown.record(stream);
     }
 
@@ -456,7 +456,7 @@ struct CucoGroupBy::Impl
                 addRowsKernel<<<blocksFor(rows), block_size, 0, batch_stream.get()>>>(
                     table->set.ref(cuco::find, cuco::insert_and_find),
                     table->set.data(),
-                    table->words(),
+                    table->states(),
                     table->capacity,
                     table->limit,
                     size.data(),
@@ -528,27 +528,27 @@ private:
 
     struct Table
     {
-        Table(size_t requested, const InitialWords & initial_words, cuda::stream_ref stream)
+        Table(size_t requested, const InitialStates & initial_states, cuda::stream_ref stream)
             : set(requested, cuco::empty_key<Key>{empty_slot}, {}, {}, {}, {}, rmm::mr::polymorphic_allocator<char>{}, stream)
             , capacity(set.capacity())
             , limit(static_cast<unsigned long long>(static_cast<double>(capacity) * max_load))
-            , all_words((capacity + 1) * initial_words.size() * sizeof(unsigned long long), stream)
+            , all_states((capacity + 1) * initial_states.size() * sizeof(unsigned long long), stream)
         {
-            const size_t num_words = (capacity + 1) * initial_words.size();
-            thrust::tabulate(rmm::exec_policy_nosync(stream), words(), words() + num_words, InitialWordAt{.initial = initial_words});
+            const size_t num_states = (capacity + 1) * initial_states.size();
+            thrust::tabulate(rmm::exec_policy_nosync(stream), states(), states() + num_states, InitialStateAt{.initial = initial_states});
         }
 
-        unsigned long long * words() { return static_cast<unsigned long long *>(all_words.data()); }
+        unsigned long long * states() { return static_cast<unsigned long long *>(all_states.data()); }
 
         Set set;
         const size_t capacity;
         /// Of keys in the slots.
         const unsigned long long limit;
-        /// Of each slot, then of the empty key.
-        rmm::device_buffer all_words;
+        /// Of each slot, then of the empty key: `statesPerSlot` each.
+        rmm::device_buffer all_states;
     };
 
-    uint32_t wordsPerSlot() const { return static_cast<uint32_t>(initial_words.size()); }
+    uint32_t statesPerSlot() const { return static_cast<uint32_t>(initial_states.size()); }
 
     static Column columnOf(const DeviceColumnView & view, GPUElementType expected, size_t rows)
     {
@@ -592,16 +592,16 @@ private:
             if (last_pass)
                 stream.wait(*last_pass);
         const auto needed = static_cast<size_t>(static_cast<double>(table->limit + more_keys) / max_load) + 1;
-        auto bigger = std::make_unique<Table>(std::max(min_growth * table->capacity, needed), initial_words, stream);
+        auto bigger = std::make_unique<Table>(std::max(min_growth * table->capacity, needed), initial_states, stream);
         rehashKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
             bigger->set.ref(cuco::insert_and_find),
             bigger->set.data(),
             bigger->capacity,
-            bigger->words(),
+            bigger->states(),
             table->set.data(),
             table->capacity,
-            table->words(),
-            wordsPerSlot());
+            table->states(),
+            statesPerSlot());
         checkLaunch("Cannot launch the kernel that grows the hash table of a `GROUP BY`");
         table = std::move(bigger);
         ++generation;
@@ -620,7 +620,7 @@ private:
             "Cannot copy the count of the keys of a `GROUP BY`");
         checkCuda(
             cudaMemcpyAsync(
-                &empty_key_rows, table->words() + table->capacity * wordsPerSlot(), sizeof(empty_key_rows), cudaMemcpyDeviceToHost,
+                &empty_key_rows, table->states() + table->capacity * statesPerSlot(), sizeof(empty_key_rows), cudaMemcpyDeviceToHost,
                 stream.get()),
             "Cannot copy the count of the empty key of a `GROUP BY`");
         cuda::event(stream).sync();
@@ -645,7 +645,7 @@ private:
         rmm::device_scalar<unsigned long long> num_gathered(stream);
         num_gathered.set_value_to_zero_async(stream);
         gatherKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
-            table->set.data(), table->capacity, table->words(), wordsPerSlot(), output, num_gathered.data());
+            table->set.data(), table->capacity, table->states(), statesPerSlot(), output, num_gathered.data());
         checkLaunch("Cannot launch the kernel that gathers the groups of a `GROUP BY`");
 
         table.reset();
@@ -666,7 +666,7 @@ private:
     const std::vector<GPUElementType> key_types;
     const std::vector<GPUElementType> value_types;
     const std::vector<GPUGroupByAggregate> aggregates;
-    InitialWords initial_words;
+    InitialStates initial_states;
     const size_t num_buckets;
     const cuda::stream_ref stream;
 
