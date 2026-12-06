@@ -503,70 +503,24 @@ struct CucoGroupBy::Impl
     {
         if (lane >= last_passes.size())
             throwGPUError(("lane " + std::to_string(lane) + " of a `GROUP BY` of " + std::to_string(last_passes.size())).c_str());
-        size_t rows = keys.empty() ? 0 : keys[0].rows();
-        /// Kept until the copy is done, as `addBatch` waits for its passes.
+        const size_t rows = keys.empty() ? 0 : keys[0].rows();
+        if (rows == 0)
+            return;
+        /// Read by the copy below until it is done: the passes wait for it, and so does an exception.
         std::vector<Aggregate> host_aggregates;
         Batch batch = batchOf(keys, values, kept, rows, host_aggregates);
         const auto device_aggregates
             = cudf::detail::make_device_uvector_async(host_aggregates, batch_stream, cudf::get_current_device_resource_ref());
         batch.aggregates = device_aggregates.data();
-        rmm::device_scalar<unsigned long long> num_kept_aside(batch_stream);
-        /// The rows of a pass, or none for all of them.
-        rmm::device_buffer indices;
-        while (rows != 0)
+        try
         {
-            rmm::device_buffer kept_aside(rows * sizeof(uint32_t), batch_stream);
-            size_t generation_of_pass = 0;
-            {
-                const std::lock_guard lock(mutex);
-                if (finalized)
-                    throwGPUError("a batch after the groups of a `GROUP BY` were finalized");
-                generation_of_pass = generation;
-                /// Before the launch, so that the table grows or goes only after the kernel: it records the work so far.
-                std::optional<cuda::event> & last_pass = last_passes[lane];
-                if (!last_pass)
-                    last_pass.emplace(batch_stream);
-                num_kept_aside.set_value_to_zero_async(batch_stream);
-                batch_stream.wait(grown);
-                addRowsKernel<<<blocksFor(rows), block_size, 0, batch_stream.get()>>>(
-                    table->ref(),
-                    table->states(),
-                    table->limit,
-                    size.data(),
-                    batch,
-                    rows,
-                    static_cast<const uint32_t *>(indices.data()),
-                    static_cast<uint32_t *>(kept_aside.data()),
-                    num_kept_aside.data(),
-                    empty_key_seen.data());
-                try
-                {
-                    checkLaunch("Cannot launch the kernel that adds a batch to a `GROUP BY`");
-                    checkCuda(
-                        cudaMemcpyAsync(
-                            &host_counts[lane], num_kept_aside.data(), sizeof(unsigned long long), cudaMemcpyDeviceToHost,
-                            batch_stream.get()),
-                        "Cannot copy the count of the rows a `GROUP BY` kept aside");
-                    last_pass->record(batch_stream);
-                }
-                catch (...)
-                {
-                    /// The kernel may run, and no event has it: the table must not go before it.
-                    cudaStreamSynchronize(batch_stream.get());
-                    throw;
-                }
-            }
-
-            /// Without the mutex, so that the other lanes go on. Not for the whole stream, which other lanes and queries share.
-            last_passes[lane]->sync();
-            rows = host_counts[lane];
-            if (rows != 0)
-            {
-                const std::lock_guard lock(mutex);
-                if (generation == generation_of_pass)
-                    grow(rows);
-            }
-            indices = std::move(kept_aside);
+            addRows(lane, batch, rows, batch_stream);
+        }
+        catch (...)
+        {
+            /// The copy may be queued yet, and `host_aggregates` goes with the exception.
+            cudaStreamSynchronize(batch_stream.get());
+            throw;
         }
     }
 
@@ -669,6 +623,69 @@ private:
             host_aggregates.push_back(aggregate);
         }
         return batch;
+    }
+
+    /// Of `addBatch`, until no row of the batch is kept aside.
+    void addRows(size_t lane, const Batch & batch, size_t rows, cuda::stream_ref batch_stream)
+    {
+        rmm::device_scalar<unsigned long long> num_kept_aside(batch_stream);
+        /// The rows of a pass, or none for all of them.
+        rmm::device_buffer indices;
+        while (rows != 0)
+        {
+            rmm::device_buffer kept_aside(rows * sizeof(uint32_t), batch_stream);
+            size_t generation_of_pass = 0;
+            {
+                const std::lock_guard lock(mutex);
+                if (finalized)
+                    throwGPUError("a batch after the groups of a `GROUP BY` were finalized");
+                generation_of_pass = generation;
+                /// Before the launch, so that the table grows or goes only after the kernel: it records the work so far.
+                std::optional<cuda::event> & last_pass = last_passes[lane];
+                if (!last_pass)
+                    last_pass.emplace(batch_stream);
+                num_kept_aside.set_value_to_zero_async(batch_stream);
+                batch_stream.wait(grown);
+                addRowsKernel<<<blocksFor(rows), block_size, 0, batch_stream.get()>>>(
+                    table->ref(),
+                    table->states(),
+                    table->limit,
+                    size.data(),
+                    batch,
+                    rows,
+                    static_cast<const uint32_t *>(indices.data()),
+                    static_cast<uint32_t *>(kept_aside.data()),
+                    num_kept_aside.data(),
+                    empty_key_seen.data());
+                try
+                {
+                    checkLaunch("Cannot launch the kernel that adds a batch to a `GROUP BY`");
+                    checkCuda(
+                        cudaMemcpyAsync(
+                            &host_counts[lane], num_kept_aside.data(), sizeof(unsigned long long), cudaMemcpyDeviceToHost,
+                            batch_stream.get()),
+                        "Cannot copy the count of the rows a `GROUP BY` kept aside");
+                    last_pass->record(batch_stream);
+                }
+                catch (...)
+                {
+                    /// The kernel may run, and no event has it: the table must not go before it.
+                    cudaStreamSynchronize(batch_stream.get());
+                    throw;
+                }
+            }
+
+            /// Without the mutex, so that the other lanes go on. Not for the whole stream, which other lanes and queries share.
+            last_passes[lane]->sync();
+            rows = host_counts[lane];
+            if (rows != 0)
+            {
+                const std::lock_guard lock(mutex);
+                if (generation == generation_of_pass)
+                    grow(rows);
+            }
+            indices = std::move(kept_aside);
+        }
     }
 
     /// Once every batch so far is in, to a table with room for `more_keys` keys past the limit.
