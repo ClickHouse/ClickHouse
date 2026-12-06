@@ -35,7 +35,7 @@ $CLIENT -q "
         hex(c_varbinary), hex(c_binary), hex(c_varbinary_max), hex(c_image), hex(c_udt)
     FROM mssql($SOURCE, 'strings', $LOGIN, $OPTIONS) ORDER BY id FORMAT Vertical;"
 
-echo "--- A local time is read in the time zone of the session or of the column, a time with an offset is a point in time"
+echo "--- A local time is shown as it is written with any time zone of the session, or read in the time zone of a declared column. A time with an offset is a point in time"
 $CLIENT -q "
     SELECT c_datetime2_3, c_datetime, c_datetimeoffset_7 FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) LIMIT 1 SETTINGS session_timezone = 'Asia/Tokyo';
     CREATE TABLE mssql_time_zones (c_datetime2_3 DateTime64(3, 'America/New_York'), c_datetimeoffset_7 DateTime64(7, 'America/New_York'))
@@ -108,7 +108,7 @@ $CLIENT -q "
     WHERE c_datetime <= '2024-02-29 12:34:56.998' AND c_date <= toDateTime('2024-02-29 01:00:00') AND c_smalldatetime >= '2024-02-29 12:33:30'
         AND c_float < 0 AND c_guid > '00000000-0000-0000-0000-000000000000' AND c_datetime2_3 >= '2024-01-01 00:00:00.1234'
         AND c_time_0 > '00:00:01' AND c_bit = 2 AND c_int = '-2147483648';
-    CREATE TABLE mssql_narrow (c_bigint Int32, c_datetime2_3 DateTime64(3, 'UTC'), c_decimal_9_2 Decimal(9, 3)) ENGINE = MSSQL($SOURCE, 'types', $LOGIN) $OPTIONS;
+    CREATE TABLE mssql_narrow (c_bigint Int32, c_datetime2_3 DateTime64(6, 'UTC'), c_decimal_9_2 Decimal(9, 3)) ENGINE = MSSQL($SOURCE, 'types', $LOGIN) $OPTIONS;
     SELECT count() FROM mssql_narrow WHERE c_bigint != 5 AND c_datetime2_3 < '2030-01-01 00:00:00' AND c_decimal_9_2 < 5;
     DROP TABLE mssql_narrow;"
 mssql_new_log_lines main '^query: SELECT'
@@ -126,13 +126,22 @@ $CLIENT -q "
     SELECT count() FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_int IS NULL;"
 mssql_new_log_lines main '^query: SELECT'
 
-echo "--- Local times close to a change of the offset of the time zone: an equality is not sent, a bound is sent moved by two days"
+echo "--- Local times close to a change of the offset of the time zone of the column: an equality is not sent, a bound is sent moved by two days"
 $CLIENT -q "
-    SELECT count() FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime2_7 = '2024-03-10 01:30:00' SETTINGS session_timezone = 'America/New_York';
-    SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime2_7 < '2024-03-10 01:30:00' AND NOT (c_datetime2_7 < '2024-03-09 12:00:00') LIMIT 1 SETTINGS session_timezone = 'America/New_York';
-    SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime >= '2024-11-01 00:00:00' AND c_smalldatetime > '2024-11-04 23:59:00' LIMIT 1 SETTINGS session_timezone = 'America/New_York';
-    SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE c_datetime2_7 = '2024-06-10 01:30:00' OR c_datetime2_7 < '2024-03-07 01:30:00' LIMIT 1 SETTINGS session_timezone = 'America/New_York';
-    SELECT c_int FROM mssql($SOURCE, 'types', $LOGIN, $OPTIONS) WHERE '2024-03-10 01:30:00' < c_datetime2_7 AND NOT ('2024-03-10 03:30:00' <= c_datetime2_7) LIMIT 1 SETTINGS session_timezone = 'America/New_York';"
+    CREATE TABLE mssql_new_york
+    (
+        c_int Nullable(Int32),
+        c_datetime2_7 Nullable(DateTime64(7, 'America/New_York')),
+        c_datetime Nullable(DateTime64(3, 'America/New_York')),
+        c_smalldatetime Nullable(DateTime64(0, 'America/New_York'))
+    )
+    ENGINE = MSSQL($SOURCE, 'types', $LOGIN) $OPTIONS;
+    SELECT count() FROM mssql_new_york WHERE c_datetime2_7 = '2024-03-10 01:30:00';
+    SELECT c_int FROM mssql_new_york WHERE c_datetime2_7 < '2024-03-10 01:30:00' AND NOT (c_datetime2_7 < '2024-03-09 12:00:00') LIMIT 1;
+    SELECT c_int FROM mssql_new_york WHERE c_datetime >= '2024-11-01 00:00:00' AND c_smalldatetime > '2024-11-04 23:59:00' LIMIT 1;
+    SELECT c_int FROM mssql_new_york WHERE c_datetime2_7 = '2024-06-10 01:30:00' OR c_datetime2_7 < '2024-03-07 01:30:00' LIMIT 1;
+    SELECT c_int FROM mssql_new_york WHERE '2024-03-10 01:30:00' < c_datetime2_7 AND NOT ('2024-03-10 03:30:00' <= c_datetime2_7) LIMIT 1;
+    DROP TABLE mssql_new_york;"
 mssql_new_log_lines main '^query: SELECT'
 
 echo "--- A string that stands for other strings of the server, or that cannot be written into a query, is not compared by the server"
