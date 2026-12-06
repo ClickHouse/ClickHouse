@@ -278,7 +278,7 @@ def test_conditions(started_cluster):
     node.query("DROP TABLE IF EXISTS conditions_other_types")
     node.query(
         f"""
-        CREATE TABLE conditions_other_types (id Int32, name Int32, amount String, d String, flag String, g String)
+        CREATE TABLE conditions_other_types (id Int32, name Int32, amount String, d String, flag String, g String, created String, updated Date)
         ENGINE = MSSQL('{cluster.mssql_host}:{cluster.mssql_internal_port}', '{DATABASE}', 'conditions', '{mssql_user}', '{mssql_pass}')
         SETTINGS trust_server_certificate = 1
         """
@@ -287,6 +287,12 @@ def test_conditions(started_cluster):
         '{"name":0,"amount":"","d":"","flag":"","g":""}\n'
     )
     assert node.query("SELECT amount, d, flag FROM conditions_other_types WHERE id = 6") == "0\t2024-03-10\tfalse\n"
+    # A date and time in a column of another type is the one that is written in SQL Server, with any time zone of the session.
+    for time_zone in ("UTC", "Asia/Tokyo", "America/New_York"):
+        assert node.query(
+            "SELECT created, updated FROM conditions_other_types WHERE id IN (1, 5) ORDER BY id",
+            settings={"session_timezone": time_zone},
+        ) == "2024-01-01 00:00:00.000\t2024-01-01\n2024-01-05 23:59:59.000\t2024-01-05\n", time_zone
     node.query("DROP TABLE conditions_other_types")
 
     # A half of a surrogate pair of UTF-16 is read as U+FFFD, so a string with U+FFFD is not compared by SQL Server:
