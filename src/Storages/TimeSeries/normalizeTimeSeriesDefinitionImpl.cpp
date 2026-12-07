@@ -1,7 +1,6 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinitionImpl.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
 #include <Core/UUID.h>
@@ -10,7 +9,6 @@
 #include <Interpreters/StorageID.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeDateTime64.h>
-#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/dataTypeToAST.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -737,60 +735,42 @@ namespace
         return makeASTOperator("plus", std::move(time), makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(ttl_seconds)));
     }
 
-    /// The expression of `SET samples = ...` of a downsampling TTL rule: the samples of the group sorted and merged by
-    /// `timeSeriesGroupArray`, then only the last sample of each `[k * interval, (k + 1) * interval)` interval is kept.
-    /// The interval id is the timestamp rounded down to a multiple of the interval, toward negative infinity, in the
-    /// native ticks of the type: the raw `Int64` of a `DateTime64`, or Unix seconds of a `DateTime` or `UInt32`.
-    /// The step is at most `UInt32::max` and the interval divides it, so the modulus stays inside `Int64`.
-    /// A non-zero step from this id to the next id marks the last sample of the interval. The last element has no
-    /// next id, so the shifted difference uses the default 1.
-    ASTPtr makeDownsampledSamplesExpression(UInt64 interval_seconds, const DataTypePtr & timestamp_type)
+    /// The expression of `SET <column> = ...` of a downsampling TTL rule: the samples of the group merged by `timeSeriesGroupArray`
+    /// and reduced to the last sample of each interval.
+    ASTPtr makeDownsampledSamplesExpression(std::string_view column_name, UInt64 interval_seconds)
     {
-        const auto scale = tryGetDecimalScale(*timestamp_type).value_or(0);
-        const Int64 interval_ticks = static_cast<Int64>(interval_seconds) * DecimalUtils::scaleMultiplier<Int64>(scale);
-
-        auto samples = [] { return makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples)); };
-        /// The operators are marked as such to be formatted as `s -> ... s.1 ...` and `(s, d) -> d != 0`, the way the parser reads them back.
-        auto start_of_interval = [&](ASTPtr sample)
-        {
-            auto timestamp = [&]()
-            {
-                return makeASTOperator("tupleElement", sample->clone(), make_intrusive<ASTLiteral>(static_cast<UInt64>(1)));
-            };
-            auto ticks = [&]()
-            {
-                if (WhichDataType{timestamp_type}.isDateTime64())
-                    return makeASTFunction("reinterpret", timestamp(), make_intrusive<ASTLiteral>(String{"Int64"}));
-                return makeASTFunction("toUnixTimestamp", timestamp());
-            };
-            return makeASTOperator("minus", ticks(),
-                makeASTFunction("positiveModulo", ticks(), make_intrusive<ASTLiteral>(static_cast<UInt64>(interval_ticks))));
-        };
-
-        auto one = [] { return make_intrusive<ASTLiteral>(static_cast<Int64>(1)); };
-        auto differences = makeASTFunction("arrayShiftLeft",
-            makeASTFunction("arrayDifference",
-                makeASTOperator("lambda",
-                    makeASTOperator("tuple", make_intrusive<ASTIdentifier>("s")),
-                    start_of_interval(make_intrusive<ASTIdentifier>("s"))),
-                samples()),
-            one(), one());
-        auto keep = makeASTOperator("lambda",
-            makeASTOperator("tuple", make_intrusive<ASTIdentifier>("s"), make_intrusive<ASTIdentifier>("d")),
-            makeASTOperator("notEquals", make_intrusive<ASTIdentifier>("d"), make_intrusive<ASTLiteral>(static_cast<Int64>(0))));
-        return makeASTFunction("arrayFilter", std::move(keep), samples(), std::move(differences));
+        return makeASTFunction("timeSeriesDownsampleSortedArray",
+            makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(String{column_name})),
+            make_intrusive<ASTLiteral>(interval_seconds));
     }
 
-    /// The generated TTL of an inner samples table with the `samples_downsampling_periods` setting: one `GROUP BY` rule per level.
-    /// A row older than the offset of a level is rewritten by the rule of that level; the row keeps its key, so the rule groups
-    /// by the whole sorting key `(id, bucket)`. The TTL counts from the start of the bucket plus the step, like the TTL of
-    /// the recent samples table, through `toDateTime64` to keep the full signed 64-bit range of the buckets for any type
-    /// of the timestamps (e.g. a raw `UInt32`). Returns nullptr if the setting is empty.
-    ASTPtr getSamplesDownsamplingTTLFromSettings(const TimeSeriesSettings & settings, const DataTypePtr & timestamp_type)
+    /// The TTL expression of a downsampling rule: a row holds the samples of [bucket, bucket + bucket_step), so it expires
+    /// when all of them are older than the offset, like a row of the recent samples table.
+    /// `toDateTime64` keeps the range of the buckets for any type of the timestamps. MergeTree takes a zero TTL for no TTL
+    /// and stores the TTL bounds of a part as unsigned numbers, so the TTL of a bucket before 1970 is limited from below
+    /// by the first second after the epoch.
+    ASTPtr makeDownsamplingTTLExpression(UInt64 offset_seconds, UInt64 bucket_step_seconds)
+    {
+        auto to_datetime64 = [](ASTPtr time)
+        {
+            return makeASTFunction("toDateTime64", std::move(time),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(0)), make_intrusive<ASTLiteral>(String{"UTC"}));
+        };
+
+        auto deadline = makeASTOperator("plus",
+            to_datetime64(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket)),
+            makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(offset_seconds + bucket_step_seconds)));
+
+        return makeASTFunction("greatest", std::move(deadline), to_datetime64(make_intrusive<ASTLiteral>(static_cast<UInt64>(1))));
+    }
+
+    /// The TTL rules generated for the `samples_downsampling_periods` setting, one `GROUP BY` rule per level, or nothing
+    /// if the setting is empty. A rule groups by the whole sorting key `(id, bucket)`, so a row is rewritten in place.
+    ASTs getSamplesDownsamplingTTLRulesFromSettings(const TimeSeriesSettings & settings)
     {
         const auto periods = TimeSeriesDownsamplingPeriods::parse(settings[TimeSeriesSetting::samples_downsampling_periods].value);
         if (periods.levels.empty())
-            return nullptr;
+            return {};
 
         const UInt64 bucket_step_seconds = settings[TimeSeriesSetting::samples_bucket_step_seconds];
         auto assignment = [](std::string_view column_name, ASTPtr expression)
@@ -801,23 +781,37 @@ namespace
             return result;
         };
 
-        auto ttl_list = make_intrusive<ASTExpressionList>();
+        ASTs rules;
         for (const auto & level : periods.levels)
         {
             auto ttl_element = make_intrusive<ASTTTLElement>(TTLMode::GROUP_BY, DataDestinationType::DELETE, "", /*if_exists=*/ false);
-            ttl_element->setTTL(makeASTOperator("plus",
-                makeASTFunction("toDateTime64", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(static_cast<UInt64>(0)), make_intrusive<ASTLiteral>(String{"UTC"})),
-                makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(level.offset_seconds + bucket_step_seconds))));
-            ttl_element->group_by_key.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
-            ttl_element->group_by_key.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
-            ttl_element->group_by_assignments.push_back(assignment(TimeSeriesColumnNames::Samples, makeDownsampledSamplesExpression(level.interval_seconds, timestamp_type)));
-            ttl_element->group_by_assignments.push_back(assignment(TimeSeriesColumnNames::MinTime,
+            ttl_element->setTTL(makeDownsamplingTTLExpression(level.offset_seconds, bucket_step_seconds));
+
+            ASTs keys;
+            keys.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+            keys.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
+
+            ASTs assignments;
+            assignments.push_back(assignment(TimeSeriesColumnNames::Samples,
+                makeDownsampledSamplesExpression(TimeSeriesColumnNames::Samples, level.interval_seconds)));
+            assignments.push_back(assignment(TimeSeriesColumnNames::Histograms,
+                makeDownsampledSamplesExpression(TimeSeriesColumnNames::Histograms, level.interval_seconds)));
+            assignments.push_back(assignment(TimeSeriesColumnNames::MinTime,
                 makeASTFunction("min", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MinTime))));
-            ttl_element->group_by_assignments.push_back(assignment(TimeSeriesColumnNames::MaxTime,
+            assignments.push_back(assignment(TimeSeriesColumnNames::MaxTime,
                 makeASTFunction("max", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MaxTime))));
-            ttl_list->children.push_back(std::move(ttl_element));
+
+            ttl_element->setGroupBy(std::move(keys), std::move(assignments));
+            rules.push_back(std::move(ttl_element));
         }
-        return ttl_list;
+        return rules;
+    }
+
+    /// Whether a rule of a TTL clause is written the same as one of `rules`.
+    bool isOneOfTTLRules(const IAST & rule, const ASTs & rules)
+    {
+        const auto rule_str = rule.formatWithSecretsOneLine();
+        return std::ranges::any_of(rules, [&](const ASTPtr & other) { return other->formatWithSecretsOneLine() == rule_str; });
     }
 
     /// The codec declared by the entry `CODEC <name> (...)` of the column list of an inner table, where `name` is a column
@@ -919,14 +913,13 @@ namespace
             old_settings.removeSettings({"samples_bucket_step_seconds", "samples_partition_by", "samples_index_granularity_bytes",
                                          "recent_samples_bucket_step_seconds", "recent_samples_index_granularity_bytes"});
 
-        /// The `samples_downsampling_periods` setting exists from version MIN_WITH_SAMPLES_DOWNSAMPLING (see TimeSeriesVersion.h),
-        /// so it isn't copied into a table pinned to an earlier version.
-        if (new_version < TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING)
-            old_settings.removeSetting("samples_downsampling_periods");
-
         /// The same for the settings of the histograms, which exist from version MIN_WITH_NATIVE_HISTOGRAMS.
         if (new_version < TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
             old_settings.removeSetting("native_histogram_bucket_limit");
+
+        /// The same for the `samples_downsampling_periods` setting, which exists from version MIN_WITH_SAMPLES_DOWNSAMPLING.
+        if (new_version < TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING)
+            old_settings.removeSetting("samples_downsampling_periods");
 
         /// The default value of `recent_samples_ttl_seconds` is 345600 (4 days), so an absent setting doesn't disable the recent samples table.
         if (const auto * value = get_new_value("recent_samples_ttl_seconds"); value && (SettingFieldUInt64{*value}.value == 0))
@@ -1397,9 +1390,7 @@ namespace
     /// Strips generated inner engine clauses (partition by, TTL, settings) so they are regenerated.
     /// Custom engine kinds or engines with arguments are preserved.
     /// `settings` are the settings of the table the engine was generated for.
-    /// `timestamp_type` is the resolved type of that table: the generated downsampling TTL embeds it.
-    void removeGeneratedInnerEngine(
-        ASTStorage & inner_engine, ViewTarget::Kind inner_table_kind, const TimeSeriesSettings & settings, const DataTypePtr & timestamp_type)
+    void removeGeneratedInnerEngine(ASTStorage & inner_engine, ViewTarget::Kind inner_table_kind, const TimeSeriesSettings & settings)
     {
         const bool is_version_0 = (settings[TimeSeriesSetting::version] == 0);
 
@@ -1486,9 +1477,20 @@ namespace
                         if (partitioning_equals(expected_partition_by))
                             inner_engine.reset(inner_engine.partition_by);
 
-                        if (auto downsampling_ttl = getSamplesDownsamplingTTLFromSettings(settings, timestamp_type);
-                            downsampling_ttl && ttl_equals(downsampling_ttl->formatWithSecretsOneLine()))
-                            inner_engine.reset(inner_engine.ttl_table);
+                        /// The rules and the setting generated for `samples_downsampling_periods`; the declared rules of the TTL are kept.
+                        if (const auto downsampling_rules = getSamplesDownsamplingTTLRulesFromSettings(settings); !downsampling_rules.empty())
+                        {
+                            if (inner_engine.ttl_table)
+                            {
+                                auto & rules = inner_engine.ttl_table->children;
+                                rules.erase(
+                                    std::remove_if(rules.begin(), rules.end(), [&](const ASTPtr & rule) { return isOneOfTTLRules(*rule, downsampling_rules); }),
+                                    rules.end());
+                                if (inner_engine.ttl_table->children.empty())
+                                    inner_engine.reset(inner_engine.ttl_table);
+                            }
+                            expected_inner_settings.emplace("ttl_group_by_only_fully_expired_parts", static_cast<UInt64>(1));
+                        }
                     }
                 }
                 else
@@ -2178,21 +2180,37 @@ namespace
                         set_partition_by(getDefaultSamplesPartitionKey());
                     }
 
-                    /// The downsampling levels define the whole TTL of the table, so a declared TTL is rejected, unless it is
-                    /// the generated one: the definition is normalized again with the generated clauses in place.
-                    if (auto downsampling_ttl = getSamplesDownsamplingTTLFromSettings(settings, resolved_types.timestamp_type))
+                    /// The levels become `GROUP BY` rules added to the declared TTL (e.g. a rule deleting old rows); a declared `GROUP BY`
+                    /// rule is rejected, it would rewrite the same rows. The rules generated earlier are replaced: a definition
+                    /// is normalized again with them in place, e.g. on another replica.
+                    if (const auto downsampling_rules = getSamplesDownsamplingTTLRulesFromSettings(settings); !downsampling_rules.empty())
                     {
-                        const auto expected_ttl = downsampling_ttl->formatWithSecretsOneLine();
-                        if (inner_engine.ttl_table && (inner_engine.ttl_table->formatWithSecretsOneLine() != expected_ttl))
-                            throw Exception(ErrorCodes::INCORRECT_QUERY,
-                                "{}: The inner samples table cannot declare TTL when the `samples_downsampling_periods` setting is set, "
-                                "because the setting defines the TTL of the table",
-                                table_id.getNameForLogs());
-                        if (!inner_engine.ttl_table)
+                        auto ttl = make_intrusive<ASTExpressionList>();
+                        if (inner_engine.ttl_table)
+                            ttl->children = inner_engine.ttl_table->children;
+                        ttl->children.erase(
+                            std::remove_if(ttl->children.begin(), ttl->children.end(),
+                                [&](const ASTPtr & rule) { return isOneOfTTLRules(*rule, downsampling_rules); }),
+                            ttl->children.end());
+
+                        for (const auto & rule : ttl->children)
                         {
-                            inner_engine.set(inner_engine.ttl_table, downsampling_ttl);
-                            changed = true;
+                            const auto * ttl_element = rule->as<ASTTTLElement>();
+                            if (ttl_element && (ttl_element->mode == TTLMode::GROUP_BY))
+                                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                                    "{}: A TTL rule with GROUP BY cannot be declared for the inner samples table "
+                                    "together with the `samples_downsampling_periods` setting",
+                                    table_id.getNameForLogs());
                         }
+
+                        ttl->children.insert(ttl->children.end(), downsampling_rules.begin(), downsampling_rules.end());
+                        inner_engine.setOrReplace(inner_engine.ttl_table, ttl);
+                        changed = true;
+
+                        /// The rows of a part expire one after another: with this setting the part is rewritten once per level
+                        /// instead of every `merge_with_ttl_timeout`. A declared value is kept.
+                        if (!has_engine_setting("ttl_group_by_only_fully_expired_parts"))
+                            set_engine_setting("ttl_group_by_only_fully_expired_parts", 1);
                     }
                     break;
                 }
@@ -2745,7 +2763,7 @@ namespace
                     /// The generated clauses are recognized by the spelling of the old table first: removing the clauses of the old
                     /// layout before that could leave a generated clause unrecognized, e.g. `allow_nullable_key` without the key it was
                     /// generated for.
-                    removeGeneratedInnerEngine(*new_inner_engine, kind, old_settings, old_types.timestamp_type);
+                    removeGeneratedInnerEngine(*new_inner_engine, kind, old_settings);
                     removeInnerEngineDisabledByNewSettings(*new_inner_engine, kind, old_settings, new_settings);
                     create_query.setTargetInnerEngine(kind, new_inner_engine);
                 }

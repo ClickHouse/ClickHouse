@@ -56,8 +56,9 @@ namespace DB
 ///       The outer column `histograms` and the setting `native_histogram_bucket_limit` were introduced. Tables of earlier
 ///       versions store no histograms.
 ///  13 - The setting `samples_downsampling_periods` was introduced: levels of the form `offset:interval` become
-///       `TTL ... GROUP BY` rules of the inner "samples" table that keep the last sample of each interval. Tables of
-///       earlier versions must not have the setting: an older server wouldn't understand it.
+///       `TTL ... GROUP BY` rules of the inner "samples" table that keep the last float sample and the last histogram sample
+///       of each interval (see the function `timeSeriesDownsampleSortedArray`). Tables of earlier versions must not have
+///       the setting: an older server wouldn't understand it.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -124,6 +125,7 @@ namespace TimeSeriesVersion
 
     /// The first version with the `samples_downsampling_periods` setting (see the version history above).
     /// A table of an earlier version must not have the setting: an older server wouldn't understand it.
+    /// The rules generated for the setting reduce the `histograms` column too, so the version stores the histogram samples.
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 13;
 
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
@@ -143,9 +145,8 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_NATIVE_HISTOGRAMS <= LATEST);
     static_assert(MIN_WITHOUT_EXTERNAL_TARGETS <= LATEST);
     static_assert(MIN_WITH_BUCKETED_SAMPLES <= LATEST);
-    static_assert(MIN_WITH_SAMPLES_DOWNSAMPLING <= LATEST);
     static_assert((MIN_WITH_ID_TYPE_SETTING <= MIN_WITHOUT_ID_SETTINGS) && (MIN_WITHOUT_ID_SETTINGS <= LATEST));
-    static_assert((MIN_WITH_BUCKETED_SAMPLES <= MIN_WITH_SAMPLES_DOWNSAMPLING) && (MIN_WITH_SAMPLES_DOWNSAMPLING <= LATEST));
+    static_assert((MIN_WITH_NATIVE_HISTOGRAMS <= MIN_WITH_SAMPLES_DOWNSAMPLING) && (MIN_WITH_SAMPLES_DOWNSAMPLING <= LATEST));
 
     static_assert(MIN_SUPPORTED <= LATEST);
     static_assert((MIN_SUPPORTED <= MIN_SUPPORTED_BY_PROMQL) && (MIN_SUPPORTED_BY_PROMQL <= LATEST));
