@@ -1981,7 +1981,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
         and not args.test
     ):
         changed_files = info.get_changed_files() or []
-        # The `arm_binary` jobs replacing the LLVM coverage jobs in pull requests must run in full
+        # The `arm_release` jobs replacing the LLVM coverage jobs in pull requests must run in full
         # when a CI job script changes: `filter_job.py` lets them through for that very reason.
         is_coverage_replacement_with_ci_script_changes = False
         if info.pr_number > 0 and any(
@@ -1991,7 +1991,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
             from ci.defs.job_configs import JobConfigs
 
             is_coverage_replacement_with_ci_script_changes = info.job_name in [
-                j.name for j in JobConfigs.integration_test_arm_binary_coverage_replacement_pr_jobs
+                j.name for j in JobConfigs.integration_test_arm_release_coverage_replacement_pr_jobs
             ]
         if (
             changed_files
