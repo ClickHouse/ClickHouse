@@ -174,7 +174,6 @@ protected:
 
     const std::filesystem::path base_url;
 
-    /// The base of a request: `config.uri` if the catalog overrides it, otherwise `base_url`.
     std::filesystem::path getBaseURL(const CatalogState & catalog_state) const
     {
         return catalog_state.config.uri.empty() ? base_url : catalog_state.config.uri;

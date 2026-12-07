@@ -363,8 +363,7 @@ RestCatalog::Config RestCatalog::loadConfig(const CatalogState & catalog_state, 
     auto overrides_object = object->get("overrides").extract<Poco::JSON::Object::Ptr>();
     parseCatalogConfigurationSettings(overrides_object, result, result.override_snapshot_loading_mode);
 
-    /// Nessie selects a branch by a URL suffix and answers with its root URL here and the branch in `prefix`.
-    /// A `uri` on another host is ignored: it must not send the requests elsewhere than the database URL.
+    /// A `uri` on another host is ignored: the requests must not go elsewhere than the database URL.
     if (const auto uri = overrides_object ? overrides_object->optValue<String>("uri", "") : ""; !uri.empty())
     {
         const auto override_uri = DB::parseURI(uri);
