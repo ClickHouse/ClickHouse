@@ -313,10 +313,7 @@ bool hasAnyNonFinishedTTLInMap(const TTLInfoMap & map)
 
 bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedRowTTLs() const
 {
-    if (table_ttl.initialized() && !table_ttl.finished())
-        return true;
-
-    return hasAnyNonFinishedTTLInMap(rows_where_ttl) || hasAnyNonFinishedTTLInMap(group_by_ttl);
+    return hasAnyNonFinishedRowDeleteTTLs() || hasAnyNonFinishedGroupByTTLs();
 }
 
 bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedColumnTTLs() const
@@ -348,15 +345,15 @@ time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedRowDeleteTTL() const
 {
     time_t min_ttl = 0;
 
-    auto update = [&](const MergeTreeDataPartTTLInfo & info)
+    auto update_min = [&](const MergeTreeDataPartTTLInfo & info)
     {
         if (info.initialized() && !info.finished() && info.min && (!min_ttl || info.min < min_ttl))
             min_ttl = info.min;
     };
 
-    update(table_ttl);
+    update_min(table_ttl);
     for (const auto & [name, info] : rows_where_ttl)
-        update(info);
+        update_min(info);
 
     return min_ttl;
 }

@@ -2476,30 +2476,23 @@ still assigned when this setting is enabled. Such a merge rewrites the part
 anyway, and therefore also removes the rows that have expired in it.
 )", 0) \
     DECLARE(Bool, ttl_group_by_only_fully_expired_parts, false, R"(
-Controls when the background merges are started to apply the `GROUP BY` rules
-of the table `TTL`.
+Controls when a background merge is started to apply a `GROUP BY` rule of the
+table `TTL`.
 
-When `ttl_group_by_only_fully_expired_parts` is disabled (by default), a merge
-is started for a part as soon as some of its rows have expired for a rule,
-and again every `merge_with_ttl_timeout` while the part has both expired and
-unexpired rows. Every such merge rewrites the whole part, although it
-aggregates only the rows which have expired since the previous one.
+When disabled (by default), a part is merged as soon as some of its rows have
+expired for a rule, and again every `merge_with_ttl_timeout` while it has both
+expired and unexpired rows. Each of these merges rewrites the whole part.
+With `ttl_only_drop_parts`, a part is merged only when its rows have expired
+for every rule of the `TTL`.
 
-When `ttl_group_by_only_fully_expired_parts` is enabled, a merge is started
-for a part only when all its rows have expired for a rule, so a part is
-rewritten once per rule. This is useful when the rows of a part expire one
-after another, for example in a table partitioned by month with a `TTL`
-counted from the time of each row: the rows of a month are then aggregated
-together, when the last of them expires.
+When enabled, a part is merged only when all its rows have expired for a
+rule, so it is rewritten once per rule. Each rule is considered separately:
+the part is merged even if other rules of the `TTL` are not due for it yet.
+These merges are started with `ttl_only_drop_parts` too; such a merge rewrites
+the part anyway, and therefore also removes the rows that have expired in it.
 
-Each rule is considered on its own: a part is merged when its rows have
-expired for one `GROUP BY` rule, even if other rules of the `TTL` are not due
-for it yet, e.g. the next `GROUP BY` rule or the rule deleting the rows.
-The setting works with any value of `ttl_only_drop_parts`, which is about the
-rules deleting rows.
-
-The setting only chooses when to start a merge. A merge started for another
-reason still applies the `GROUP BY` rules to the rows which have expired.
+The setting only chooses when to start a merge: a merge started for another
+reason still applies the `GROUP BY` rules to the expired rows.
 )", 0, \
         {"26.12", false, false, "New setting to apply a `GROUP BY` rule of the table `TTL` to a part only once, when all its rows have expired for the rule."}) \
     DECLARE(Bool, materialize_ttl_recalculate_only, false, R"(
