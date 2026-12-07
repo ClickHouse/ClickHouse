@@ -21,19 +21,20 @@ ${CLICKHOUSE_CLIENT} --multiquery "
     INSERT INTO ${SECOND}.users VALUES (1, 'second-one'), (2, 'second-two');
 "
 
-# `max_threads = 1` makes the read order deterministic: a `find` has no `ORDER BY`.
+# A `find` without `.sort` has no `ORDER BY`, so the output of a query that returns several
+# rows is sorted here: the read order is not deterministic under the randomized settings of CI.
 MONGO_CLIENT="${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --max_threads 1 --force_primary_key_reverse_order 0"
 
 echo 'both collections'
-${MONGO_CLIENT} --query "${FIRST}.users.find({});"
-${MONGO_CLIENT} --query "${SECOND}.users.find({});"
+${MONGO_CLIENT} --query "${FIRST}.users.find({});" | sort
+${MONGO_CLIENT} --query "${SECOND}.users.find({});" | sort
 
 echo 'a filter applies to the named database only'
 ${MONGO_CLIENT} --query "${FIRST}.users.find({\"id\" : 1});"
 ${MONGO_CLIENT} --query "${SECOND}.users.find({\"id\" : 1});"
 
 echo 'a projection'
-${MONGO_CLIENT} --query "${FIRST}.users.find({\"\$projection\" : {\"who\" : \"\$name\"}});"
+${MONGO_CLIENT} --query "${FIRST}.users.find({\"\$projection\" : {\"who\" : \"\$name\"}});" | sort
 
 echo 'deleteMany affects the named database only'
 ${MONGO_CLIENT} --query "${FIRST}.users.deleteMany({\"id\" : 1});"
