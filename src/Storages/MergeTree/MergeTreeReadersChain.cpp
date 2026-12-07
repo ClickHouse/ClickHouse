@@ -605,7 +605,29 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     auto patch_max_version = getMaxPatchVersionForStep(range_reader);
     const auto & result_header = range_reader.getReadSampleBlock();
-    auto columns_for_patches = getColumnsForPatches(result_header, read_columns);
+
+    /// A column the part does not store and that has no `DEFAULT` of its own is filled with the default of its type by
+    /// `fillMissingColumns` above (or already in `executeSortingKeyExpressions`), but it is missing all the same: like
+    /// the columns the `DEFAULT` pass below produces, it is patched only after that pass, and the `DEFAULT` columns
+    /// reading it are evaluated again from the patched value. Patched before, it would be read by the first evaluation of
+    /// a missing sort-key column, which must keep the value its `DEFAULT` gave (see `IMergeTreeReader::getDefaultsDependingOn`).
+    /// This does not depend on whether the column is requested or only read for a `DEFAULT` expression.
+    NameSet columns_filled_with_type_defaults;
+    std::vector<size_t> positions_filled_with_type_defaults;
+    if (!patch_readers.empty())
+    {
+        for (size_t pos = 0; pos < read_columns.size(); ++pos)
+        {
+            const auto & name = result_header.getByPosition(pos).name;
+            if (read_columns[pos] && merge_tree_reader->isMissingWithoutDefault(name))
+            {
+                columns_filled_with_type_defaults.insert(name);
+                positions_filled_with_type_defaults.push_back(pos);
+            }
+        }
+    }
+
+    auto columns_for_patches = getColumnsForPatches(result_header, read_columns, columns_filled_with_type_defaults);
 
     /// A column read in this step is a new instance of its data, just read from the disk. A column with the same name
     /// may have been read and patched in an earlier step and then projected out of the block by an on-fly mutation
@@ -718,7 +740,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     apply_patches(ColumnForPatch::Order::AfterConversions);
 
     /// If some columns absent in part, then evaluate default values
-    std::vector<size_t> positions_filled_by_defaults;
+    std::vector<size_t> positions_filled_by_defaults = std::move(positions_filled_with_type_defaults);
 
     /// The columns the pass below evaluated from values of the previous steps before patches, see `ReadResult::values_before_patches`.
     NameSet columns_evaluated_before_patches;
@@ -727,7 +749,8 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     {
         for (size_t pos = 0; pos < read_columns.size(); ++pos)
         {
-            if (read_columns[pos] && result.columns_filled_by_defaults.contains(result_header.getByPosition(pos).name))
+            const auto & name = result_header.getByPosition(pos).name;
+            if (read_columns[pos] && result.columns_filled_by_defaults.contains(name) && !columns_filled_with_type_defaults.contains(name))
                 positions_filled_by_defaults.push_back(pos);
         }
     }
@@ -1796,7 +1819,8 @@ void MergeTreeReadersChain::readPatches(const Block & result_header, std::vector
     }
 }
 
-ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & header, const Columns & columns) const
+ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(
+    const Block & header, const Columns & columns, const NameSet & columns_filled_with_type_defaults) const
 {
     ColumnsForPatches res;
     if (patch_readers.empty())
@@ -1833,7 +1857,7 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
             /// Add requested column name, not the column name in patch, for correct applying patches.
             /// This column name is translated to the column name in patch in MergeTree reader.
             /// If columns is not created at this stage, it will be filled with defaults at the latest stage of reading.
-            if (!column.column)
+            if (!column.column || columns_filled_with_type_defaults.contains(column.name))
             {
                 columns_for_patch.emplace_back(column.name, AfterEvaluatingDefaults);
             }

@@ -109,7 +109,10 @@ private:
     void addPatchVirtuals(Block & to, const Block & from) const;
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
     void applyPatchesAfterReader(ReadResult & result, size_t reader_index);
-    [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns) const;
+    /// The columns of `columns_filled_with_type_defaults` are patched after the missing defaults are evaluated, as if they were
+    /// produced by that pass, see `executeActionsBeforePrewhere`.
+    [[nodiscard]] ColumnsForPatches getColumnsForPatches(
+        const Block & header, const Columns & columns, const NameSet & columns_filled_with_type_defaults = {}) const;
 
     /// Removes the columns the step's action recomputes from `result.columns_filled_by_defaults`:
     /// their value is the action's, not their `DEFAULT`'s, and must not be evaluated again.

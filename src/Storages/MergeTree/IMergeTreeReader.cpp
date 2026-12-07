@@ -431,6 +431,43 @@ String IMergeTreeReader::DefaultExpressionsGraph::getNameInStorage(const String 
     return name;
 }
 
+bool IMergeTreeReader::isStoredInPart(const String & name) const
+{
+    /// Whether the reader takes the values of the column from the part, by the same rules as reading:
+    /// a pending `RENAME COLUMN` reads it under its old name, and the data of a column a pending
+    /// `DROP COLUMN` invalidates is ignored, even if the name was added again with a new `DEFAULT`.
+    const auto & columns_in_part = data_part_info_for_read->getColumnsDescription();
+    bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+
+    String name_in_part = name;
+    if (alter_conversions && alter_conversions->isColumnRenamed(name))
+        name_in_part = alter_conversions->getColumnOldName(name);
+    else if (alter_conversions && alter_conversions->columnHasNewName(name))
+        return false;
+
+    if (!columns_in_part.has(name_in_part))
+        return false;
+
+    /// See `isColumnDroppedByPendingMutation`.
+    if (alter_conversions && !data_part_info_for_read->isProjectionPart()
+        && (alter_conversions->isColumnDropped(name_in_part, share_nested) || alter_conversions->isColumnDropped(name, share_nested)))
+        return false;
+
+    return true;
+}
+
+bool IMergeTreeReader::isMissingWithoutDefault(const String & name) const
+{
+    auto column = storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+    if (!column)
+        return false;
+
+    if (storage_snapshot->getDefault(name) || storage_snapshot->getDefault(column->getNameInStorage()))
+        return false;
+
+    return !isStoredInPart(column->getNameInStorage());
+}
+
 const IMergeTreeReader::DefaultExpressionsGraph & IMergeTreeReader::getDefaultExpressionsGraph() const
 {
     if (default_expressions_graph)
@@ -438,31 +475,6 @@ const IMergeTreeReader::DefaultExpressionsGraph & IMergeTreeReader::getDefaultEx
 
     auto graph = std::make_unique<DefaultExpressionsGraph>();
     graph->combined_columns = buildCombinedColumnsForDefaultExpressions();
-    const auto & columns_in_part = data_part_info_for_read->getColumnsDescription();
-    bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
-
-    /// Whether the reader takes the values of the column from the part, by the same rules as reading:
-    /// a pending `RENAME COLUMN` reads it under its old name, and the data of a column a pending
-    /// `DROP COLUMN` invalidates is ignored, even if the name was added again with a new `DEFAULT`.
-    auto is_stored_in_part = [&](const String & name)
-    {
-        String name_in_part = name;
-        if (alter_conversions && alter_conversions->isColumnRenamed(name))
-            name_in_part = alter_conversions->getColumnOldName(name);
-        else if (alter_conversions && alter_conversions->columnHasNewName(name))
-            return false;
-
-        if (!columns_in_part.has(name_in_part))
-            return false;
-
-        /// See `isColumnDroppedByPendingMutation`.
-        if (alter_conversions && !data_part_info_for_read->isProjectionPart()
-            && (alter_conversions->isColumnDropped(name_in_part, share_nested) || alter_conversions->isColumnDropped(name, share_nested)))
-            return false;
-
-        return true;
-    };
-
     auto add_name_in_storage = [&](const String & name) -> const String &
     {
         auto it = graph->names_in_storage.find(name);
@@ -492,7 +504,7 @@ const IMergeTreeReader::DefaultExpressionsGraph & IMergeTreeReader::getDefaultEx
         required = columns_context.requiredColumns();
 
         const auto & name_in_storage = add_name_in_storage(name);
-        if (is_stored_in_part(name))
+        if (isStoredInPart(name))
             continue;
 
         graph->missing_in_part.insert(name);

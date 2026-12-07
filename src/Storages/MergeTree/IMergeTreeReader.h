@@ -107,6 +107,10 @@ public:
     /// returns nothing for this part, whatever is patched. The expressions of the sort-key columns do not count.
     Names getColumnsReadByMissingDefaults() const;
 
+    /// Whether `name` is a column of the table, or a subcolumn of one, that the part does not store and that has no `DEFAULT`
+    /// expression of its own. Such a column is filled with the default of its type on read, by `fillMissingColumns`.
+    bool isMissingWithoutDefault(const String & name) const;
+
     /// Whether `name`, or the column `name` is a subcolumn of, is read by the sorting key. Such a column keeps
     /// the value its `DEFAULT` gave, see `getDefaultsDependingOn`.
     bool isSortingKeyColumn(const String & name) const;
@@ -456,6 +460,9 @@ private:
     };
 
     const DefaultExpressionsGraph & getDefaultExpressionsGraph() const;
+
+    /// Whether the reader takes the values of the column `name` (a name in storage) from the part.
+    bool isStoredInPart(const String & name) const;
 
     /// Returns the names in storage of the columns the `DEFAULT` of `name_in_storage` reads, directly or
     /// through another `DEFAULT` column the part does not store.
