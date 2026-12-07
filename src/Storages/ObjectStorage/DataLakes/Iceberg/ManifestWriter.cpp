@@ -463,6 +463,14 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
         set_fields(stats.nan_value_counts, Iceberg::f_nan_value_counts, [](Int32, Int64 value) { return value; });
         set_fields(stats.lower_bounds, Iceberg::f_lower_bounds, to_bytes);
         set_fields(stats.upper_bounds, Iceberg::f_upper_bounds, to_bytes);
+        if (stats.split_offsets && data_file.hasField(Iceberg::f_split_offsets))
+        {
+            auto & split_offsets_field = data_file.field(Iceberg::f_split_offsets);
+            split_offsets_field.selectBranch(1);
+            auto & split_offsets_array = split_offsets_field.value<avro::GenericArray>().value();
+            for (Int64 offset : *stats.split_offsets)
+                split_offsets_array.push_back(avro::GenericDatum(offset));
+        }
     }
     else if (effective_statistics)
     {
@@ -566,7 +574,19 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
             {
                 case Field::Types::Int64:
                 case Field::Types::UInt64:
-                    return avro::GenericDatum(partition_values[i].safeGet<Int64>());
+                {
+                    const Int64 value = partition_values[i].safeGet<Int64>();
+                    if (value_schema->type() != avro::AVRO_INT)
+                        return avro::GenericDatum(value);
+                    /// A value recorded by an older writer under a `long` field cannot be rewritten into an `int` one.
+                    if (value < std::numeric_limits<Int32>::min() || value > std::numeric_limits<Int32>::max())
+                        throw Exception(
+                            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                            "Partition value {} of partition field {} does not fit the Iceberg `int` type",
+                            value,
+                            partition_columns[i]);
+                    return avro::GenericDatum(static_cast<Int32>(value));
+                }
                 case Field::Types::String:
                 {
                     const auto & value = partition_values[i].safeGet<String>();
@@ -580,6 +600,8 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                     return avro::GenericDatum(value);
                 }
                 case Field::Types::Float64:
+                    if (value_schema->type() == avro::AVRO_FLOAT)
+                        return avro::GenericDatum(static_cast<Float32>(partition_values[i].safeGet<Float64>()));
                     return avro::GenericDatum(partition_values[i].safeGet<Float64>());
                 case Field::Types::Decimal32:
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal32>().getValue());
