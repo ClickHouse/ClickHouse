@@ -41,6 +41,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Stopwatch.h>
 #include <Common/quoteString.h>
 #include <Core/ColumnWithTypeAndName.h>
@@ -483,16 +484,27 @@ bool tryWriteVersionHintFile(
         Int32 old_version = 0;
 
         /// first, let's resolve an existing hint and the version it points to
-        if (object_storage->exists(object_info))
+        try
         {
-            auto [object_data, object_metadata] = object_storage->readSmallObjectAndGetObjectMetadata(object_info, context->getReadSettings(), MAX_HINT_FILE_SIZE);
-            version_hint_value = object_data;
-            boost::algorithm::trim(version_hint_value);
-            etag = object_metadata.etag;
-            write_if_none_match.clear();
+            if (object_storage->exists(object_info))
+            {
+                auto [object_data, object_metadata] = object_storage->readSmallObjectAndGetObjectMetadata(object_info, context->getReadSettings(), MAX_HINT_FILE_SIZE);
+                version_hint_value = object_data;
+                boost::algorithm::trim(version_hint_value);
+                etag = object_metadata.etag;
+                write_if_none_match.clear();
+            }
+            else if (!create)
+                return true;
         }
-        else if (!create)
-            return true;
+        catch (...)
+        {
+            /// A hint that cannot be read is not overwritten: without its ETag the write cannot be conditional.
+            LockMemoryExceptionInThread lock(VariableContext::Global);
+            tryLogCurrentException(
+                getLogger("IcebergWrites"), fmt::format("Cannot read version hint {}", storage_version_hint_path), LogsLevel::warning);
+            return false;
+        }
 
         /// A hint that names no version cannot be ahead of this commit, so it is overwritten.
         if (auto target = metadataPointerTargetName(version_hint_value))
@@ -756,8 +768,8 @@ bool commitMetadataFile(
     {
         LOG_WARNING(
             log,
-            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it see an older version "
-            "until the next commit",
+            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it do not see this commit "
+            "until the hint is advanced",
             metadata_file_info.path,
             metadata_file_info.version);
     }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# A commit overwrites a `version-hint.text` that names no metadata file version instead of failing after it is published.
+# A commit does not fail after it is published because of `version-hint.text`: a hint that names no metadata file
+# version is overwritten, and a hint that cannot be read is left in place.
 # https://github.com/ClickHouse/ClickHouse/issues/135471
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -34,6 +35,19 @@ check
 
 write_hint 'not-a-version'
 $CH --send_logs_level=error --query "ALTER TABLE ${TABLE} DELETE WHERE id = 1" && echo "ALTER succeeded"
+check
+
+# A hint ahead of the commit is not moved backwards.
+write_hint '9'
+$CH --send_logs_level=error --query "INSERT INTO ${TABLE} VALUES (3)" && echo "INSERT succeeded"
+echo "hint: $($CH --query "SELECT * FROM file('${HINT}', RawBLOB)")"
+
+# A hint larger than the 10 MB the commit reads cannot be read, so it is left in place.
+head -c 11000000 /dev/zero | tr '\0' '1' > "${TABLE_PATH}metadata/version-hint.text"
+$CH --send_logs_level=error --query "INSERT INTO ${TABLE} VALUES (4)" && echo "INSERT succeeded"
+$CH --send_logs_level=error --query "ALTER TABLE ${TABLE} DELETE WHERE id = 2" && echo "ALTER succeeded"
+echo "hint length: $($CH --query "SELECT length(raw_blob) FROM file('${HINT}', RawBLOB)")"
+write_hint '7'
 check
 
 $CH --query "DROP TABLE ${TABLE}"
