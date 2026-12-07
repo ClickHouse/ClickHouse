@@ -765,15 +765,14 @@ class ArtifactConfigs:
             compress_zst=True,
         )
     )
-    # The Windows build has neither the self-extracting wrapper nor a separately stripped binary
-    # (it is built without debug info). `clickhouse.exe` is uploaded as it was linked, and not
-    # compressed with zstd like the other plain binaries: it is meant to be downloaded and run on
-    # a Windows machine, which has nothing to decompress it with.
+    # The self-extracting `clickhouse.exe`, as for the other platforms: it is meant to be
+    # downloaded and run on a Windows machine, which has nothing to decompress a `.zst` file with.
+    # It replaces itself with the program on the first run. There is no stripped variant.
     clickhouse_binaries.append(
         Artifact.Config(
             name=ArtifactNames.CH_AMD_WINDOWS,
             type=Artifact.Type.S3,
-            path=f"{TEMP_DIR}/build/programs/clickhouse.exe",
+            path=f"{TEMP_DIR}/build/programs/self-extracting/clickhouse.exe",
         )
     )
     # Built by MasterCI only, hence not part of the shared `clickhouse_binaries`.

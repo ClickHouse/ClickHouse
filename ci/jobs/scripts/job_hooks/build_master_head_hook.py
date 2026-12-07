@@ -31,9 +31,9 @@ SELF_EXTRACTING_FILES = (
     ("self-extracting/clickhouse-stripped", "clickhouse"),
 )
 BUILD_TYPE_TO_FILES = {
-    # The Windows build has no self-extracting wrapper, and it is built without debug info, so
-    # there is no stripped variant either: `clickhouse.exe` is published as it was linked.
-    BuildTypes.AMD_WINDOWS: (("clickhouse.exe", "clickhouse.exe"),),
+    # The Windows build has no stripped variant, and its files have the `.exe` suffix: only the
+    # self-extracting `clickhouse.exe` is published.
+    BuildTypes.AMD_WINDOWS: (("self-extracting/clickhouse.exe", "clickhouse.exe"),),
 }
 
 
