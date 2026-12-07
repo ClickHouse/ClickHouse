@@ -5,13 +5,12 @@ AI-based automated PR code review job, backed by the OpenAI Codex CLI
 Codex shells out to `gh` with `GH_CONFIG_DIR` unset (`GH_PREFIX`), so it runs as
 the app the job requires to be authenticated up front (`enable_gh_auth=True`).
 
-The agent writes a free-form Markdown summary to `REVIEW_FILE`. The job updates the
-review summary comment with it (by the id the `review_state.py` pre-hook cached),
-so the comment is always authored by the pre-authenticated app, not the agent's
-account. The job also records a review-state marker comment (the hash of the
-reviewed change and the gate verdict) that `filter_job` and this job read from kv to
-skip the whole job, or just the model pass, when the change was already reviewed.
-When the summary's Final Verdict is `✅ Approve`, the job also
+The agent writes a free-form Markdown summary to `REVIEW_FILE`. The job posts it as
+its own standalone comment (via `post_updateable_comment`), so the comment is always
+authored by the pre-authenticated app, not the agent's account, and embeds a hidden
+review-state marker in it (the hash of the reviewed change and the gate verdict) that
+`filter_job` and this job read to skip the whole job, or just the model pass, when the
+change was already reviewed. When the summary's Final Verdict is `✅ Approve`, the job also
 submits an `APPROVE` review on the reviewed commit, so the approval is recorded
 on GitHub (needed for compliance); any other verdict dismisses the app's earlier
 approvals of the PR. A review whose sessions the provider stopped as a cybersecurity risk does not
@@ -35,13 +34,11 @@ import traceback
 import urllib.parse
 
 from ci.jobs.scripts.workflow_hooks.review_threads import (
-    KV_CHANGE_DIFF_HASH,
-    KV_REVIEW_STATE,
     REVIEW_COMMENT_TAG,
     REVIEW_STATE_BLOCKED,
     REVIEW_STATE_GREEN,
-    change_diff_hash,
     fetch_live_labels,
+    fetch_review_state,
     get_unresolved_review_threads_count,
     review_state_marker,
     review_threads_gate_bypassed,
@@ -603,7 +600,7 @@ def _review_threads_gate(info, bypass):
 
 def review(info, skip_model):
     """Review the current change, unless `skip_model` - its change was already
-    reviewed (same `change_diff_hash`), so the model pass is skipped and only the
+    reviewed (same `Info.change_diff_hash`), so the model pass is skipped and only the
     live thread gate below applies. The review comment (summary + state marker) is
     posted by the caller when the model ran; on a skip it keeps the previous one."""
     os.makedirs("./ci/tmp", exist_ok=True)
@@ -638,12 +635,12 @@ if __name__ == "__main__":
         print("Not a PR, skipping")
     else:
         try:
-            # The `review_state.py` pre-hook cached these in kv so the job makes no
-            # extra API calls; fall back to computing the hash if it did not run.
-            diff_hash = pr_info.get_kv_data(KV_CHANGE_DIFF_HASH)
-            if diff_hash is None:
-                diff_hash = change_diff_hash(pr_info)
-            state = pr_info.get_kv_data(KV_REVIEW_STATE)  # [hash, verdict] or None
+            diff_hash = pr_info.change_diff_hash()  # cached in kv, stable for the change
+            # The review state is read live, not from kv: a `rerun --failed` keeps the
+            # successful Config Workflow's kv snapshot, which predates the verdict this
+            # job recorded, so the cached state would be stale and make a re-run review
+            # the change again. The kv copy is for `filter_job` at config time only.
+            state = fetch_review_state(pr_info)  # (hash, verdict) or None
             # The exact change was already reviewed if the recorded hash matches the
             # current one: skip the model pass and only re-check the live threads.
             reviewed_this_change = (
@@ -662,10 +659,12 @@ if __name__ == "__main__":
             print(f"Review threads gate: blocked [{blocked}] ({description})")
             info_str = description
             # When the model ran, post the review comment with the summary and the
-            # state marker (the change hash and this verdict), which the next run
-            # reads to skip the model pass, or the whole job once the verdict is
-            # green. On a skip the previous comment and its marker are kept.
-            if not reviewed_this_change and diff_hash is not None:
+            # state marker (the change hash and this verdict), which the next run reads
+            # to skip the model pass, or the whole job once the verdict is green. On a
+            # skip the previous comment and its marker are kept. The summary is posted
+            # even without a change hash (the diff was not stored) - then the marker
+            # just never matches and the change is reviewed again next time.
+            if not reviewed_this_change:
                 _post_review_comment(
                     diff_hash, REVIEW_STATE_BLOCKED if blocked else REVIEW_STATE_GREEN
                 )

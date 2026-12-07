@@ -356,14 +356,6 @@ def check_labels(category, info):
     for label in pr_labels_to_remove:
         info.remove_pr_label(label)
 
-    if Labels.CI_FORCE_ALL in pr_labels_to_add:
-        # `add_pr_label` above only updates the in-memory label set; persist the
-        # environment so that the `ci-force-all` added here reaches the config
-        # workflow (filters, changed-file filtering and the cache lookup read
-        # `Info().pr_labels` in a fresh process) and bypasses them in this very
-        # run, consistently with `should_skip_job`.
-        info.dump()
-
 
 BOT_AUTHORS = {"dependabot[bot]"}
 

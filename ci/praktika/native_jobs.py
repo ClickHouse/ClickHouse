@@ -788,7 +788,13 @@ def _store_change_diff(env):
             # PR head, and a PR cannot change while it is queued (a push removes it
             # from the queue). Store the PR's own diff.
             change_diff = GH.get_change_diff(env.LINKED_PR_NUMBER)
-        Info().store_change_diff(change_diff)
+        info = Info()
+        info.store_change_diff(change_diff)
+        # Cache the change diff hash here, once, so the jobs that read it (the review
+        # gate) do not fetch the diff from S3 and re-hash it on every call.
+        info.store_kv_data(
+            Info.CHANGE_DIFF_HASH_KV_KEY, Info.hash_change_diff(change_diff)
+        )
         print(
             f"NOTE: Stored the change diff [{change_diff['merge_base_sha']}...{change_diff['head_sha']}]"
         )
@@ -926,6 +932,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
                     "report": body,
                     "param_1": "",
                     "summary": "",
+                    "review": "",
                     "coverage": "",
                 },
             )

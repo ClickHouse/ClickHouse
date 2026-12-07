@@ -342,9 +342,6 @@ workflow = Workflow.Config(
         "python3 ./ci/jobs/scripts/workflow_hooks/ci_links.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/store_data.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/pr_labels_and_category.py",
-        # Caches the review state (change hash, verdict, comment ids) in kv data so
-        # `should_skip_job` and the `Code Review` job need no extra GitHub API calls.
-        "python3 ./ci/jobs/scripts/workflow_hooks/review_state.py",
         configure_performance_shards,
         configure_toolchain_builds,
         "python3 ./ci/jobs/scripts/workflow_hooks/version_log.py",

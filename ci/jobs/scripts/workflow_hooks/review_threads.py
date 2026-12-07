@@ -13,15 +13,14 @@ with them the merge). `.github/workflows/rerun_on_review_threads.yml` re-runs th
 pipeline once the threads are resolved.
 
 The job records what it reviewed in a hidden marker in its (standalone) review
-comment: the hash of the change (`change_diff_hash`) and the gate verdict. The
-`review_state.py` pre-hook caches these in kv data, so `filter_job.should_skip_job`
-skips the whole job when the exact change was already reviewed with no blocking
-findings, and the job skips the expensive model pass and only re-evaluates the live
-threads when the change is unchanged - neither making an extra API call. This module
-provides those primitives (thread counting, the diff hash and the marker read).
+comment: the hash of the change (`Info.change_diff_hash`) and the gate verdict.
+`filter_job.should_skip_job` reads it (`fetch_review_state`) to skip the whole job
+when the exact change was already reviewed with no blocking findings, and the job
+reads it to skip the expensive model pass and only re-evaluate the live threads when
+the change is unchanged. This module provides those primitives (thread counting and
+the review state read); the change hash is `Info.change_diff_hash`.
 """
 
-import hashlib
 import json
 import re
 
@@ -36,25 +35,18 @@ AI_REVIEW_BOT_LOGIN = "clickhouse-gh"
 # suffix, so the plain `AI_REVIEW_BOT_LOGIN` is used there.
 AI_REVIEW_BOT_REST_LOGIN = f"{AI_REVIEW_BOT_LOGIN}[bot]"
 
-# The `post_updateable_comment` tag of the standalone AI review summary comment.
-# `native_jobs.py` deliberately does not reserve this tag in its combined report
-# comment, so the review is its own comment and the config run never resets it.
-REVIEW_COMMENT_TAG = "review"
+# The `post_updateable_comment` tag of the AI review comment. A tag of its own (not
+# the `review` section praktika reserves in its combined report comment) keeps the
+# review in its own comment, immune to that comment being reset each config run.
+REVIEW_COMMENT_TAG = "code_review"
 
 # Verdicts recorded in the review-state marker (see `fetch_review_state`).
 REVIEW_STATE_GREEN = "green"
 REVIEW_STATE_BLOCKED = "blocked"
-# The hidden marker the `Code Review` job embeds in its review comment: the hash of
-# the change it reviewed and the gate verdict. The `review_state.py` pre-hook reads
-# it, and `filter_job.should_skip_job` and the job read the parsed values from kv to
-# tell whether this exact change was already reviewed.
+# The hidden marker the `Code Review` job embeds in its review comment: the hash of the
+# change it reviewed and the gate verdict. `filter_job.should_skip_job` and the job read
+# it (via `fetch_review_state`) to tell whether this exact change was already reviewed.
 REVIEW_STATE_MARKER_RE = re.compile(r"code-review-state:\s*hash=(\S+)\s+verdict=(\S+)")
-
-# kv data keys the `review_state.py` pre-hook writes (config time) so that
-# `filter_job` and the `Code Review` job need no extra GitHub API calls: the hash of
-# the current change, and the recorded [hash, verdict] (or None).
-KV_CHANGE_DIFF_HASH = "change_diff_hash"
-KV_REVIEW_STATE = "review_state"
 
 
 def review_state_marker(diff_hash, verdict):
@@ -89,28 +81,6 @@ def get_unresolved_review_threads_count(pr, repo) -> int:
 def review_threads_gate_bypassed(labels) -> bool:
     """Whether a label bypasses the unresolved-review-threads gate."""
     return Labels.IGNORE_UNRESOLVED_THREADS in labels
-
-
-def change_diff_hash(info):
-    """A stable hash of the PR's code change, or None if the diff is not available.
-
-    Keyed on the merge-base..head unified diff the Config Workflow stored
-    (`Info.get_change_diff`): commit messages, dates and SHAs are not part of a
-    diff, and the content-derived `index <blob>..<blob>` lines are stripped, so the
-    hash identifies the change itself. An empty merge or a rebase that does not
-    touch the change produces the same diff and the same hash; a change to the code
-    or its context produces a different one. This is how the gate tells whether this
-    exact change was already reviewed, without depending on the commit SHA.
-    """
-    change_diff = info.get_change_diff()
-    if not change_diff or not change_diff.get("diff"):
-        return None
-    code = "\n".join(
-        line
-        for line in change_diff["diff"].splitlines()
-        if not line.startswith("index ")
-    )
-    return hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
 
 
 def fetch_review_state(info):
