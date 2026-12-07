@@ -456,8 +456,23 @@ void ExecutingGraph::removePendingGroup(PendingRemovalGroup & group, Processors 
     for (const auto & removed_proc : group.processors)
         removed_nodes.insert(getNodeToRemove(removed_proc));
 
+    /// The readers of processor profiles run after the execution and see only the processors left in the
+    /// pipeline, so the pipeline keeps the profiles of the removed ones. They are built first, so that an
+    /// allocation failure changes neither list.
+    RemovedProcessorProfiles profiles;
+    if (removed_processor_profiles)
+    {
+        profiles.reserve(group.processors.size());
+        for (const auto & removed_proc : group.processors)
+            profiles.push_back(removed_proc->getProcessorsProfileLogInfo());
+    }
+
     {
         std::lock_guard guard(processors_mutex);
+
+        if (removed_processor_profiles)
+            removed_processor_profiles->insert(
+                removed_processor_profiles->end(), std::make_move_iterator(profiles.begin()), std::make_move_iterator(profiles.end()));
 
         for (auto * node : removed_nodes)
             removeNode(*node);

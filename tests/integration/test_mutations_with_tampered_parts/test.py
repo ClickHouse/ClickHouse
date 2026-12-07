@@ -624,9 +624,10 @@ def test_mutate_corrupted_text_index_multistream(started_cluster):
         node.query("SELECT count() FROM t_txt_ok WHERE hasPhrase(s, 'needle alpha')")
         == "100\n"
     )
+    # Without the setting a bare `count()` is answered from the text index, and EXPLAIN shows no granules.
     assert (
         node.query(
-            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_ok WHERE hasPhrase(s, 'needle alpha')) WHERE explain ILIKE '%Granules: 1/20%'"
+            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_ok WHERE hasPhrase(s, 'needle alpha') SETTINGS query_plan_optimize_count_from_text_index = 0) WHERE explain ILIKE '%Granules: 1/20%'"
         )
         == "1\n"
     )
@@ -679,9 +680,10 @@ def test_mutate_corrupted_text_index_multistream(started_cluster):
         node.query("SELECT count() FROM t_txt_side_full WHERE hasToken(s, 'hello10')")
         == "38\n"
     )
+    # Without the setting a bare `count()` is answered from the text index, and EXPLAIN shows no granules.
     assert (
         node.query(
-            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_side_full WHERE hasPhrase(s, 'needle alpha')) WHERE explain ILIKE '%Granules: 1/20%'"
+            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_side_full WHERE hasPhrase(s, 'needle alpha') SETTINGS query_plan_optimize_count_from_text_index = 0) WHERE explain ILIKE '%Granules: 1/20%'"
         )
         == "1\n"
     )
