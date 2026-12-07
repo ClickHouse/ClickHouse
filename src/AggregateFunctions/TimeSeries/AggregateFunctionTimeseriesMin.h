@@ -4,7 +4,6 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
-#include <span>
 
 #include <Common/NaNUtils.h>
 
@@ -18,7 +17,7 @@ namespace DB
 
 /// Traits of timeSeriesMinToGrid (PromQL min_over_time) and timeSeriesTimestampOfMinToGrid (PromQL ts_of_min_over_time).
 ///
-/// The bucket keeps the raw samples because the duplicate-timestamp rule keeps the greatest value at a timestamp,
+/// The state keeps the raw samples because the duplicate-timestamp rule keeps the greatest value at a timestamp,
 /// which may raise the minimum, and a preaggregated minimum could not undo a smaller value it has already taken.
 template <typename TimestampType_, typename ValueType_, bool return_timestamp_>
 struct AggregateFunctionTimeseriesMinTraits
@@ -38,6 +37,10 @@ struct AggregateFunctionTimeseriesMinTraits
     }
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
 
     /// The minimum and the timestamp of the sample holding it. It only sees samples at distinct timestamps (buckets
     /// are deduplicated and cover disjoint time ranges). A real value beats a NaN, and among equal values (or NaNs)
@@ -94,11 +97,14 @@ struct AggregateFunctionTimeseriesMinTraits
         {
         }
 
-        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            for (const auto & [timestamp, value] : samples)
-                summary.add(timestamp, value);
+            bucket.forEachChunk([&summary](std::span<const Sample> samples)
+            {
+                for (const auto & [timestamp, value] : samples)
+                    summary.add(timestamp, value);
+            });
             if (!summary.empty())
                 sliding_sum.add(std::move(summary), bucket_end_timestamp);
         }
@@ -119,9 +125,6 @@ struct AggregateFunctionTimeseriesMinTraits
                 return combined.value;
         }
     };
-
-    /// Raw samples, preaggregated by the aggregator's `add`.
-    using Bucket = std::span<const typename Samples::Sample>;
 
     static constexpr UInt16 FORMAT_VERSION = 3;
 

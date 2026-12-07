@@ -1,4 +1,4 @@
--- The flat state of the timeSeries*ToGrid functions that keep raw samples: merging partial states still checks the
+-- The state of the timeSeries*ToGrid functions that keep raw samples: merging partial states still checks the
 -- quantile level of `timeSeriesQuantileToGrid`, and the two-stack queue is sized for the populated buckets, not for the samples.
 
 SET enable_time_series_aggregate_functions = 1;

@@ -8,7 +8,6 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
-#include <span>
 
 #include <DataTypes/DataTypesDecimal.h>
 #include <Columns/ColumnVector.h>
@@ -60,6 +59,10 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
     }
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
 
     /// Per-bucket regression data, kept as numerically stable centered moments (Welford's algorithm with Chan's
     /// parallel merge). `mean_x`/`mean_y` are the running means; `m2_x = sum of (x - mean_x)^2` and
@@ -155,12 +158,15 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
         }
 
         /// Called for each populated bucket in the grid loop of `doInsertResultInto` and inlined there.
-        ALWAYS_INLINE void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
+        ALWAYS_INLINE void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             /// Preaggregate the bucket's samples into centered moments; the accumulation is order-independent, so any iteration order would do.
             Summary summary;
-            for (const auto & [timestamp, value] : samples)
-                summary.add(timestamp, value, base);
+            bucket.forEachChunk([&summary, this](std::span<const Sample> samples)
+            {
+                for (const auto & [timestamp, value] : samples)
+                    summary.add(timestamp, value, base);
+            });
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -217,21 +223,18 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
         }
     };
 
-    /// The state keeps all samples in one sorted buffer, and the aggregator preaggregates each bucket's run of it into a `Summary`.
-    using Bucket = std::span<const typename Samples::Sample>;
-
     static constexpr UInt16 FORMAT_VERSION = 5;
 
-    /// `getStackSizeForTwoStacks` switches to the two-stack queue once the average number of populated buckets
+    /// `getStackSizeForTwoStacksImpl` switches to the two-stack queue once the average number of populated buckets
     /// in a window reaches this value; below it, recomputing the window each grid point is cheaper. The
     /// `timeseries_to_grid_two_stack_vs_recompute` example measures the crossover by driving the real finalize over
     /// a larger-than-cache dataset (so recompute pays the same per-point cache misses as the real query) and puts
     /// it at 4 populated buckets per window. Sparse data needs no margin here: the density factor in
-    /// `getStackSizeForTwoStacks` already converts `buckets_per_window` to the populated average.
+    /// `getStackSizeForTwoStacksImpl` already converts `buckets_per_window` to the populated average.
     static constexpr size_t AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS = 4;
 
     /// Hard cap: regardless of average density, use two-stacks once a window can hold this many buckets. The
-    /// density estimate in `getStackSizeForTwoStacks` is an average, but density is not uniform - a low average
+    /// density estimate in `getStackSizeForTwoStacksImpl` is an average, but density is not uniform - a low average
     /// can still hide a locally dense window whose recompute folds far more buckets than the average. Beyond this
     /// capacity we stop trusting the average and bound the worst case: at this size a fully dense window already
     /// makes recompute ~2x slower than two-stacks (measured by the `timeseries_to_grid_two_stack_vs_recompute` example).

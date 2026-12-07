@@ -14,7 +14,6 @@
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
 
 #include <optional>
-#include <span>
 
 namespace DB
 {
@@ -43,6 +42,10 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
     }
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
 
     /// Summary of a bucket or of the whole window: first/last sample, count and reset adjustment.
     /// The timestamps keep the type of the input columns, they are converted to the grid in `getResult`.
@@ -112,25 +115,28 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         {
         }
 
-        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            for (const auto & [timestamp, value] : samples)
+            bucket.forEachChunk([&summary](std::span<const Sample> samples)
             {
-                if (summary.count == 0)
+                for (const auto & [timestamp, value] : samples)
                 {
-                    summary.first_timestamp = timestamp;
-                    summary.first_value = value;
+                    if (summary.count == 0)
+                    {
+                        summary.first_timestamp = timestamp;
+                        summary.first_value = value;
+                    }
+                    else if constexpr (check_resets)
+                    {
+                        if (summary.last_value > value)
+                            summary.resets += static_cast<Float64>(summary.last_value);
+                    }
+                    summary.last_timestamp = timestamp;
+                    summary.last_value = value;
+                    ++summary.count;
                 }
-                else if constexpr (check_resets)
-                {
-                    if (summary.last_value > value)
-                        summary.resets += static_cast<Float64>(summary.last_value);
-                }
-                summary.last_timestamp = timestamp;
-                summary.last_value = value;
-                ++summary.count;
-            }
+            });
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -221,9 +227,6 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
             return value_difference;
         }
     };
-
-    /// The state keeps all samples in one sorted buffer, and the aggregator preaggregates each bucket's run of it into a `Summary`.
-    using Bucket = std::span<const typename Samples::Sample>;
 
     static constexpr UInt16 FORMAT_VERSION = 6;
 };

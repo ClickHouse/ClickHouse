@@ -18,14 +18,13 @@ FROM (SELECT timeSeriesGroupArrayState(toDateTime64(number, 3, 'UTC'), number::F
 SELECT length(finalizeAggregation(CAST(state AS AggregateFunction(timeSeriesChangesToGrid(10, 120, 10, 70), UInt32, Float64))))
 FROM (SELECT CAST(timeSeriesChangesToGridState(10, 120, 10, 70)(toUInt32(55), toFloat64(1)) AS String) AS state);
 
--- The same state with the number of samples (the 8 bytes after the format version and the bucket count)
--- replaced with a huge value.
+-- The same state with its number of samples (the 8 bytes after the format version and the bucket count) replaced with a huge value.
 SELECT length(finalizeAggregation(CAST(substring(state, 1, 10) || unhex('FFFFFFFFFFFFFFFF') || substring(state, 19) AS AggregateFunction(timeSeriesChangesToGrid(10, 120, 10, 70), UInt32, Float64))))
 FROM (SELECT CAST(timeSeriesChangesToGridState(10, 120, 10, 70)(toUInt32(55), toFloat64(1)) AS String) AS state); -- { serverError CANNOT_READ_ALL_DATA }
 
--- A huge window makes the bucket count derived from the function parameters enormous, and a state claiming that
--- many samples must not reserve them before they are read. The memory limit keeps it from silently allocating
--- gigabytes.
-SELECT length(finalizeAggregation(CAST(substring(state, 1, 10) || substring(state, 3, 8) AS AggregateFunction(timeSeriesChangesToGrid(2147483648, 2147483649, 1, 2147483647), UInt32, Float64))))
-FROM (SELECT CAST(timeSeriesChangesToGridState(2147483648, 2147483649, 1, 2147483647)(toUInt32(2147483648), toFloat64(1)) AS String) AS state)
+-- The functions that keep a map of buckets, such as `timeSeriesLastToGrid`, store the number of buckets. It is only checked
+-- against the bucket count derived from the function parameters, and a huge window makes that count enormous, so the buckets
+-- must not be reserved before they are read. The memory limit keeps a state claiming all of them from silently allocating gigabytes.
+SELECT length(finalizeAggregation(CAST(substring(state, 1, 10) || substring(state, 3, 8) AS AggregateFunction(timeSeriesLastToGrid(2147483648, 2147483649, 1, 2147483647), UInt32, Float64))))
+FROM (SELECT CAST(timeSeriesLastToGridState(2147483648, 2147483649, 1, 2147483647)(toUInt32(2147483648), toFloat64(1)) AS String) AS state)
 SETTINGS max_memory_usage = 1073741824; -- { serverError CANNOT_READ_ALL_DATA }

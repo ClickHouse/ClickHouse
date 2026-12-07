@@ -1,4 +1,4 @@
--- A series sent again many times into one flat timeSeries*ToGrid state: the copies are folded into the sorted samples.
+-- A series sent again many times into one timeSeries*ToGrid state: the copies are removed when the samples are sorted.
 -- With NaN, the stale marker and other values among the copies, the result must be the one of the largest real value.
 
 SET enable_time_series_aggregate_functions = 1;

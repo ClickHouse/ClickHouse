@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <optional>
 #include <utility>
-#include <span>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
@@ -22,6 +21,10 @@ struct AggregateFunctionTimeseriesCountTraits
     using TimestampType = TimestampType_;
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
 
     using ResultType = UInt64;
 
@@ -54,11 +57,14 @@ struct AggregateFunctionTimeseriesCountTraits
 
         static_assert(decltype(sliding_sum)::is_invertible);
 
-        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            for (const auto & [timestamp, value] : samples)
-                summary.add(timestamp, value);
+            bucket.forEachChunk([&summary](std::span<const Sample> samples)
+            {
+                for (const auto & [timestamp, value] : samples)
+                    summary.add(timestamp, value);
+            });
 
             if (summary.count == 0)
                 return;
@@ -81,8 +87,6 @@ struct AggregateFunctionTimeseriesCountTraits
             return combined.count;
         }
     };
-
-    using Bucket = std::span<const typename Samples::Sample>;
 
     static constexpr UInt16 FORMAT_VERSION = 3;
 };
