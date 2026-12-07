@@ -321,6 +321,7 @@ bool IcebergMetadata::update(const ContextPtr & context)
     {
         std::lock_guard lock(cached_latest_metadata_mutex);
         cached_latest_metadata.reset();
+        cached_latest_metadata_query_id.clear();
     }
 
     /// The metadata cache keys the content of a metadata.json by the table UUID and the file path, and a
@@ -364,6 +365,7 @@ bool IcebergMetadata::update(const ContextPtr & context)
 
     std::lock_guard lock(cached_latest_metadata_mutex);
     cached_latest_metadata = latest_metadata;
+    cached_latest_metadata_query_id = context->getCurrentQueryId();
     return true;
 }
 
@@ -398,10 +400,14 @@ std::pair<IcebergDataSnapshotPtr, TableStateSnapshot> IcebergMetadata::getReleva
     if (!force_fetch_latest_metadata && !ignore_metadata_pointer_overrides && !explicit_metadata_file_path.get()
         && !(*data_lake_settings)[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
     {
+        /// Only the query that stored the value may reuse it: a value stored by another query may be stale for this one.
         std::optional<Iceberg::MetadataFileWithInfo> latest_metadata;
+        const String query_id = context->getCurrentQueryId();
+        if (!query_id.empty())
         {
             std::lock_guard lock(cached_latest_metadata_mutex);
-            latest_metadata = cached_latest_metadata;
+            if (cached_latest_metadata_query_id == query_id)
+                latest_metadata = cached_latest_metadata;
         }
         if (latest_metadata)
             return getState(context, latest_metadata->path, latest_metadata->version);
@@ -431,6 +437,11 @@ IcebergMetadata::IcebergMetadata(
     , write_format(configuration_->format)
     , cached_latest_metadata(std::move(cached_latest_metadata_))
 {
+    {
+        std::lock_guard lock(cached_latest_metadata_mutex);
+        if (cached_latest_metadata)
+            cached_latest_metadata_query_id = context_->getCurrentQueryId();
+    }
     /// TODO: for now it's okay to start/stop the task via constructor/destructor. Once refactored, we'd need to plumb startup/shutdown and schedule the task from there
     if (persistent_components.metadata_cache && (*data_lake_settings)[DataLakeStorageSetting::iceberg_metadata_async_prefetch_period_ms] != 0)
     {
