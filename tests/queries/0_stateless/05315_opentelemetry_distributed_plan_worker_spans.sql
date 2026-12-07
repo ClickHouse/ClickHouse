@@ -7,7 +7,7 @@
 --
 --   query (initiator)
 --   └── DistributedPlanExecutor::execute
---       └── DistributedPlanTask::dispatch [CLIENT]
+--       └── DistributedPlanStage::execute
 --           └── StatelessWorkerClient::sendTask [CLIENT]
 --               └── InterserverIOHTTPHandler [SERVER]
 --                   └── (worker thread pool span)
@@ -34,7 +34,7 @@ SET log_comment = 'otel worker spans: stateless workers', distributed_plan_execu
 SELECT x, count() FROM t_dp_otel GROUP BY x FORMAT Null;
 
 -- Nothing is sent when the tasks run in-process: they run on the initiator's threads and their spans
--- are children of the `INTERNAL` dispatch spans, with no request span in between.
+-- are children of their stage spans, with no request span in between.
 SET log_comment = 'otel worker spans: local execution', distributed_plan_execute_locally = 1;
 SELECT x, count() FROM t_dp_otel GROUP BY x FORMAT Null;
 
@@ -111,7 +111,7 @@ FROM spans
 WHERE operation_name = 'StatelessWorkerClient::sendTask'
 ORDER BY ALL;
 
--- The parent of a dispatch request is the dispatch span; the failed request is a child of some span
+-- The parent of a dispatch request is `StatelessWorkerClient::sendTask`; the failed request is a child of some span
 -- of the initiator query (the thread that reads the URL), which does not matter here.
 SELECT 'request spans:';
 SELECT DISTINCT
@@ -145,7 +145,7 @@ WHERE operation_name = 'DistributedPlanTask::execute'
 ORDER BY ALL;
 
 -- Every task span must reach the initiator's `query` span through its parents. Printed are the
--- distributed-plan spans met on the way: the execution and dispatch spans of the initiator, and the
+-- distributed-plan spans met on the way: the execution and stage spans of the initiator, and the
 -- dispatch request for a worker. The depth of the chain depends on the thread pools in between.
 SELECT 'ancestors of the task spans:';
 WITH RECURSIVE chain AS

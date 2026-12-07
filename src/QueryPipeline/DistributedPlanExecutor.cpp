@@ -1242,14 +1242,17 @@ protected:
         return new_context;
     }
 
-    std::future<void> startTask(const DistributedQueryTaskDescription & task_description, VectorWithMemoryTracking<std::thread> & threads)
+    /// The latest end of a task of one stage, in microseconds since the epoch; 0 while none ended.
+    using StageFinishTime = std::shared_ptr<std::atomic<Int64>>;
+
+    std::future<void> startTask(const DistributedQueryTaskDescription & task_description, VectorWithMemoryTracking<std::thread> & threads, const StageFinishTime & stage_finish_time)
     {
         std::promise<void> task_promise;
         std::future<void> future = task_promise.get_future();
 
         /// A raw thread inherits no tracing context (unlike a `ThreadPool` job), so hand the initiator's context over explicitly.
         threads.emplace_back([promise = std::move(task_promise), query_id = unique_query_id, task_description, ctx = context, cancellation = this->cancellation, stage_wakeup = this->stage_wakeup,
-            parent_trace_context = OpenTelemetry::CurrentContext()]() mutable
+            parent_trace_context = OpenTelemetry::CurrentContext(), stage_finish_time]() mutable
         {
             ThreadStatus thread_status;
             /// A guard, not a `TracingContextHolder`: the holder would log a span of its own for this
@@ -1259,13 +1262,25 @@ protected:
             /// The task attaches its own query context and thread group inside executeTask (matching
             /// the worker path), so this thread is intentionally not attached to the initiator group.
 
+            /// Recorded before the promise is fulfilled, so it is set once `waitForStage` sees the stage done.
+            auto record_finish_time = [&stage_finish_time]
+            {
+                const Int64 now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                Int64 latest_us = stage_finish_time->load();
+                while (latest_us < now_us && !stage_finish_time->compare_exchange_weak(latest_us, now_us))
+                {
+                }
+            };
+
             try
             {
                 executeTask(query_id, task_description, ctx, cancellation);
+                record_finish_time();
                 promise.set_value();
             }
             catch (...)
             {
+                record_finish_time();
                 promise.set_exception(std::current_exception());
             }
 
@@ -1288,19 +1303,25 @@ protected:
         auto & started_threads = stage_threads[stage_name];
         started_tasks.reserve(stage.tasks.size());
         started_threads.reserve(stage.tasks.size());
+        auto stage_finish_time = std::make_shared<std::atomic<Int64>>(0);
+        stage_finish_times[stage_name] = stage_finish_time;
 
         for (const auto & task : stage.tasks)
         {
-            /// The start of the task on the initiator: no request is sent, the task runs on a thread
-            /// of this server, so the span is internal. Its identity in the DAG is in the attributes.
-            OpenTelemetry::SpanHolder dispatch_span("DistributedPlanTask::dispatch");
-            if (dispatch_span.isTraceEnabled())
-                addDispatchSpanAttributes(dispatch_span, stage_name, task);
-
             task_description.task = task;
-            started_tasks.emplace_back(startTask(task_description, started_threads).share());
-            dispatch_span.status_code = OpenTelemetry::SpanStatus::OK;
+            started_tasks.emplace_back(startTask(task_description, started_threads, stage_finish_time).share());
         }
+    }
+
+    std::optional<std::chrono::system_clock::time_point> getStageFinishTime(const String & stage_name) override
+    {
+        const auto it = stage_finish_times.find(stage_name);
+        if (it == stage_finish_times.end())
+            return {};
+        const Int64 finish_time_us = it->second->load();
+        if (finish_time_us == 0)
+            return {};
+        return std::chrono::system_clock::time_point(std::chrono::microseconds(finish_time_us));
     }
 
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) override
@@ -1378,6 +1399,7 @@ private:
 
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::shared_future<void>>> stage_tasks;
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::thread>> stage_threads;
+    UnorderedMapWithMemoryTracking<String, StageFinishTime> stage_finish_times;
 };
 
 
@@ -1627,6 +1649,16 @@ protected:
             }
             checkCancelled();
             return stage_finished;
+        }
+
+        std::optional<std::chrono::system_clock::time_point> getStageFinishTime(const String & stage_name)
+        {
+            std::lock_guard g(lock);
+            const auto it = all_stages.find(stage_name);
+            /// Also asked about a stage nobody waited for (see `execute`), which may still be running.
+            if (it == all_stages.end() || it->second->finished_tasks != it->second->started_tasks)
+                return {};
+            return it->second->finish_time;
         }
 
         /// Cancel all unfinished tasks. Collects task info under lock, then
@@ -1913,6 +1945,10 @@ protected:
             std::lock_guard g(lock);
             auto & stage = all_stages[stage_name];
             stage->finished_tasks++;
+            /// Overwritten while tasks are still being started (the counts can match in between), but
+            /// not by a status-poll race once the stage was signaled done.
+            if (stage->finished_tasks == stage->started_tasks && !stage->promise_signaled)
+                stage->finish_time = std::chrono::system_clock::now();
 
             /// Signal completion at most once: a status-poll race can make the counts match again
             /// after the stage finished, and setting the promise twice throws.
@@ -2018,6 +2054,9 @@ protected:
             Int64 finished_tasks = 0;
             std::promise<void> promise;
             bool promise_signaled = false;
+            /// When the counts last matched in `setTaskFinished`: the end of the last task once the stage is done,
+            /// to the precision of the status polling.
+            std::optional<std::chrono::system_clock::time_point> finish_time;
         };
 
         using StageInfoPtr = std::shared_ptr<StageInfo>;
@@ -2112,17 +2151,6 @@ protected:
 
             task_description.task = task;
 
-            /// The dispatch of the task to its worker, as the initiator sees it: the request that
-            /// starts the task. The task itself runs asynchronously on the worker and is polled for,
-            /// so the span ends when the worker has accepted the task, not when the task is done.
-            OpenTelemetry::SpanHolder dispatch_span("DistributedPlanTask::dispatch", OpenTelemetry::SpanKind::CLIENT);
-            if (dispatch_span.isTraceEnabled())
-            {
-                addDispatchSpanAttributes(dispatch_span, stage_name, task);
-                const WorkerAddress & worker = task_to_host_map->getTaskHosts().at(task.task_id);
-                dispatch_span.addAttribute("clickhouse.target_host", fmt::format("{}:{}", worker.host, worker.stateless_worker_port));
-            }
-
             /// Add exchange destinations for output streams
             task_description.exchange_stream_sources = {};
             for (const auto & input_stream : task.input_exchange_streams)
@@ -2142,12 +2170,9 @@ protected:
             }
             catch (...)
             {
-                dispatch_span.status_code = OpenTelemetry::SpanStatus::ERROR;
-                dispatch_span.status_message = getCurrentExceptionMessage(false);
                 running_tasks.cancelAndForgetUntracked(task_info);
                 throw;
             }
-            dispatch_span.status_code = OpenTelemetry::SpanStatus::OK;
             running_tasks.addTask(stage_name, task_info);
             ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasks);
         }
@@ -2156,6 +2181,11 @@ protected:
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) override
     {
         return running_tasks.waitForStage(stage_name, timeout_ms);
+    }
+
+    std::optional<std::chrono::system_clock::time_point> getStageFinishTime(const String & stage_name) override
+    {
+        return running_tasks.getStageFinishTime(stage_name);
     }
 
     TaskToHostMapPtr task_to_host_map;
@@ -2315,6 +2345,12 @@ DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_q
 
 DistributedQueryPlanExecutor::~DistributedQueryPlanExecutor()
 {
+    /// A stage span still open here belongs to a stage that did not finish: the query failed or was
+    /// cancelled. Not `ERROR`: the failure is recorded on `execution_span`, and the stage being
+    /// waited on when it surfaced is not necessarily the one that failed.
+    for (auto & [_, stage_span] : stage_spans)
+        stage_span->finish();
+
     /// `execute` finished the span with `OK` when the last stage ended; here the span is still open
     /// only when the execution did not get that far. The first `finish` wins, so an outcome recorded
     /// there is not overwritten. A cancellation by the pipeline (the client stopped reading) is not
@@ -2347,22 +2383,49 @@ String DistributedQueryPlanExecutor::dependsOnAttribute(const String & stage_nam
     return fmt::format("[{}]", fmt::join(producers, ", "));
 }
 
-void DistributedQueryPlanExecutor::addDispatchSpanAttributes(OpenTelemetry::Span & span, const String & stage_name, const DistributedQueryTask & task) const
+UInt64 DistributedQueryPlanExecutor::startStageSpan(const String & stage_name, const DistributedQueryStage & stage)
 {
-    span.addAttribute("clickhouse.distributed.task_id", task.task_id);
-    span.addAttribute("clickhouse.distributed.stage", stage_name);
-    span.addAttribute("clickhouse.distributed.depends_on", dependsOnAttribute(stage_name));
-    span.addAttribute("clickhouse.initial_query_id", context->getClientInfo().initial_query_id);
+    if (!execution_span.isTraceEnabled())
+        return 0;
 
-    /// The kinds of the exchanges the task writes to, distinct and sorted; normally one.
+    /// Opened while `execution_span` is the parent on this thread (see `start`).
+    auto span = std::make_unique<OpenTelemetry::ManualSpan>("DistributedPlanStage::execute");
+    if (!span->isTraceEnabled())
+        return 0;
+
+    /// The kinds of the exchanges the stage writes to, distinct and sorted; normally one.
     std::set<std::string_view> kinds; // STYLE_CHECK_ALLOW_STD_CONTAINERS: at most two entries
-    for (const auto & output_stream : task.output_exchange_streams)
+    for (const auto & task : stage.tasks)
     {
-        const auto exchange = distributed_query_plan.exchange_descriptions.find(output_stream.exchange_id);
-        if (exchange != distributed_query_plan.exchange_descriptions.end())
-            kinds.insert(exchangeKindName(exchange->second.kind));
+        for (const auto & output_stream : task.output_exchange_streams)
+        {
+            const auto exchange = distributed_query_plan.exchange_descriptions.find(output_stream.exchange_id);
+            if (exchange != distributed_query_plan.exchange_descriptions.end())
+                kinds.insert(exchangeKindName(exchange->second.kind));
+        }
     }
-    span.addAttribute("clickhouse.exchange.kind", fmt::format("{}", fmt::join(kinds, ", ")));
+
+    span->addAttribute("clickhouse.distributed.stage", stage_name);
+    span->addAttribute("clickhouse.distributed.depends_on", dependsOnAttribute(stage_name));
+    span->addAttribute("clickhouse.distributed.tasks", stage.tasks.size());
+    span->addAttribute("clickhouse.distributed.filter_only", stage.filter_only ? 1 : 0);
+    span->addAttribute("clickhouse.exchange.kind", fmt::format("{}", fmt::join(kinds, ", ")));
+    span->addAttribute("clickhouse.initial_query_id", context->getClientInfo().initial_query_id);
+
+    const UInt64 span_id = span->getSpanId();
+    stage_spans[stage_name] = std::move(span);
+    return span_id;
+}
+
+void DistributedQueryPlanExecutor::finishStageSpan(const String & stage_name)
+{
+    const auto it = stage_spans.find(stage_name);
+    if (it == stage_spans.end())
+        return;
+
+    /// A stage with no tasks has no end of its own: it ended when it was seen done.
+    const auto finish_time = getStageFinishTime(stage_name).value_or(std::chrono::system_clock::now());
+    it->second->finish(OpenTelemetry::SpanStatus::OK, finish_time);
 }
 
 void DistributedQueryPlanExecutor::checkCancelled() const
@@ -2410,6 +2473,7 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
         {
             while (!waitForStage(dependency, /*timeout_ms=*/ 100))
                 checkCancelled();
+            finishStageSpan(dependency);
         }
     }
 
@@ -2419,7 +2483,12 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
         "PLAN:\n{}\nTASKS: {}\n"
         "==========================================================================",
         stage_name, dumpQueryPlan(stage.query_plan_fragment), stage.tasks.size());
-    startStage(stage_name, stage);
+    {
+        /// Only the tasks of this stage go under its span: the recursion below for its streaming
+        /// producers is outside the guard, so their stage spans stay siblings under `execution_span`.
+        OpenTelemetry::ParentSpanGuard stage_span_guard(startStageSpan(stage_name, stage));
+        startStage(stage_name, stage);
+    }
     executed_stages.insert(stage_name);
 
     /// The consumer is running now and can accept connections, so start its streaming producers.
@@ -2431,8 +2500,9 @@ void DistributedQueryPlanExecutor::start()
 {
     LOG_DEBUG(logger, "Starting distributed query, unique id: {}", toString(unique_query_id));
 
-    /// Everything started from here, the task dispatch spans and the contexts the local task threads
-    /// inherit, hangs under the execution span rather than under the pipeline thread's span.
+    /// Everything started from here, the stage spans and, under them, the task requests and the
+    /// contexts the local task threads inherit, hangs under the execution span rather than under
+    /// the pipeline thread's span.
     OpenTelemetry::ParentSpanGuard parent_span_guard(execution_span.getSpanId());
 
     /// Start from the root stages (those no other stage depends on) so the recursion can start each
@@ -2473,9 +2543,17 @@ bool DistributedQueryPlanExecutor::execute(UInt64 poll_timeout_ms)
             return false;
 
         LOG_DEBUG(logger, "Stage '{}' finished", stage_name);
+        finishStageSpan(stage_name);
         running_stages.pop_front();
         poll_timeout_ms = 0;
     }
+
+    /// The stages nobody waits for (filter-only stages, see `waitsForFilterOnlyStages`): close the
+    /// spans of those that already ended. The others are closed `UNSET` by the destructor.
+    for (const auto & [stage_name, stage_span] : stage_spans)
+        if (stage_span->isTraceEnabled())
+            if (const auto finish_time = getStageFinishTime(stage_name))
+                stage_span->finish(OpenTelemetry::SpanStatus::OK, *finish_time);
 
     /// Every stage ended without a failure (`waitForStage` throws on one): the distributed
     /// execution is complete, whatever happens to the result afterwards.
