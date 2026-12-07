@@ -7,6 +7,9 @@ SET log_processors_profiles = 1;
 SET query_plan_join_swap_table = 0;
 SET enable_join_runtime_filters = 0;
 SET query_plan_join_shard_by_pk_ranges = 0;
+-- With parallel replicas every replica logs the join for the part of the probe side it read, and the replica
+-- that reads the only granule of a small table is the first to ask for it. The test checks the rows of one query.
+SET enable_parallel_replicas = 0;
 
 DROP TABLE IF EXISTS joins_log_probe;
 DROP TABLE IF EXISTS joins_log_build;
