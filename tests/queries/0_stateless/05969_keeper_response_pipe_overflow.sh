@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Tags: zookeeper, no-parallel
-# Tag no-parallel: every copy keeps ~8 MB queued for a blocked connection, and concurrent copies exceed Keeper's server-wide response budget (`max_response_queue_bytes_size`) and stall each other
+# Tag no-parallel: every copy keeps ~17 MB queued for a blocked connection, and concurrent copies exceed Keeper's server-wide response budget (`max_response_queue_bytes_size`) and stall each other
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
 # A Keeper session is sent more responses than its signal pipe can hold while its handler is busy
-# (here: blocked reading an incomplete request). Every response must still be delivered.
+# (here: blocked reading an incomplete request). Every response must still be delivered, and the handler
+# must keep reading requests while it sends a long queue.
 
 python3 - <<'EOF'
 import os
@@ -49,8 +50,10 @@ def recv_frame(s):
     return xid, error
 
 
-def connect():
+def connect(rcvbuf=0):
     s = socket.create_connection((HOST, PORT), timeout=120)
+    if rcvbuf:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
     # handshake length 45, protocol version 0, last zxid, timeout ms, session id, password, read only
     s.sendall(struct.pack("!iiqiqi", 45, 0, 0, 100000, 0, 16) + b"\x00" * 17)
     recv_exact(s, 40)
@@ -67,10 +70,14 @@ def call(s, xid, op, body):
 
 # Keeper never resizes its pipe, and a pipe that was not resized holds at most 16 pages, so this many responses overflow it.
 pipe_capacity = 16 * os.sysconf("SC_PAGE_SIZE")
-multis = (pipe_capacity + 10000 + SETS_PER_MULTI - 1) // SETS_PER_MULTI
+# The handler reads the next request after at most this many responses. The queue is longer than what the watcher reads
+# plus what the socket buffers hold, so a handler that sends the whole queue first cannot read the request in time.
+RESPONSES_PER_BATCH = 10000
+backlog = max(pipe_capacity + 10000, 150000)
+multis = (backlog + SETS_PER_MULTI - 1) // SETS_PER_MULTI
 
 # Watcher: a persistent watch on ROOT (AddWatch = 106, mode PERSISTENT = 0), allowed on a missing node.
-w = connect()
+w = connect(rcvbuf=65536)
 assert call(w, 1, 106, string(ROOT) + struct.pack("!i", 0)) == 0
 
 # Send only the length of an Exists request (Exists = 3, no watch), so the handler blocks reading the rest.
@@ -88,17 +95,31 @@ for i in range(multis):
     assert call(c, 2 + i, 14, multi) == 0
 
 # The watch notifications of a request are queued before its reply, so all of them are queued now.
-w.sendall(exists[4:])
+# Complete the Exists and send a Create of an ephemeral node (flags EPHEMERAL = 1) behind it.
+marker = ROOT + b"_marker"
+w.sendall(exists[4:] + request(3, 1, string(marker) + string(b"") + acl + struct.pack("!i", 1)))
 w.settimeout(10)
 notifications = 0
 received = False
+created = False
 try:
+    # The watcher stops reading after two batches; the handler must have read the Create by then.
+    while notifications < 2 * RESPONSES_PER_BATCH:
+        xid, _ = recv_frame(w)
+        if xid == WATCH_XID:
+            notifications += 1
+    for _ in range(100):
+        if call(c, 2 + multis, 3, string(marker) + b"\x00") == 0:
+            created = True
+            break
+        time.sleep(0.1)
     while True:
         xid, _ = recv_frame(w)
         if xid == WATCH_XID:
             notifications += 1
         elif xid == 2:
             received = True
+        elif xid == 3:
             break
 except (socket.timeout, EOFError):
     pass
@@ -107,8 +128,9 @@ w.close()
 expected = 1 + multis * SETS_PER_MULTI
 print("notifications:", "all" if notifications == expected else notifications)
 print("response:", "received" if received else "missing")
+print("request while sending:", "read" if created else "not read")
 
 # Remove = 2, any version.
-call(c, 2 + multis, 2, string(ROOT) + struct.pack("!i", -1))
+call(c, 3 + multis, 2, string(ROOT) + struct.pack("!i", -1))
 c.close()
 EOF

@@ -602,7 +602,8 @@ void KeeperTCPHandler::runImpl()
         {
             using namespace std::chrono_literals;
 
-            PollResult result = poll_wrapper->poll(session_timeout, getReadBuffer());
+            /// Do not wait while responses are left in the queue.
+            PollResult result = poll_wrapper->poll(responses->empty() ? session_timeout : Poco::Timespan(), getReadBuffer());
 
             if (keeper_dispatcher->isTCPConnectionDrainStarted() || keeper_dispatcher->isShuttingDown())
             {
@@ -644,7 +645,8 @@ void KeeperTCPHandler::runImpl()
             }
 
             /// A response pushed after this point signals the pipe or finds it full, so the next poll returns for it.
-            size_t responses_count = responses->size();
+            /// The batch is bounded, so requests and heartbeats are read while a long queue is being sent.
+            size_t responses_count = std::min<size_t>(responses->size(), 10000);
             while (responses_count != 0)
             {
                 RequestWithResponse request_with_response;
