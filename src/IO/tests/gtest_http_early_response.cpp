@@ -207,6 +207,22 @@ TYPED_TEST(HTTPEarlyResponseTest, ErrorStopsTheBody)
     EXPECT_FALSE(this->peer.poll(Poco::Timespan(0, 100'000), Poco::Net::Socket::SELECT_READ));
 }
 
+/// An interim `103` before the error does not stop the body: the error after it does.
+TYPED_TEST(HTTPEarlyResponseTest, ErrorAfterAnInterimResponseStopsTheBody)
+{
+    auto body = this->sendAndAnswer(
+        "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
+        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+    DB::writeString(std::string(this->body_size, 'x'), *body);
+    body->finalize();
+
+    Poco::Net::HTTPResponse response;
+    auto response_body = DB::receiveHTTPResponse(*this->session, response);
+    EXPECT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_FORBIDDEN);
+    EXPECT_TRUE(body->stoppedByResponse());
+    EXPECT_FALSE(this->peer.poll(Poco::Timespan(0, 100'000), Poco::Net::Socket::SELECT_READ));
+}
+
 
 /// A field longer than the read buffer of the session, but within its limit, is accepted also when
 /// it arrives while the body is sent.
