@@ -14,7 +14,7 @@ SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
 SET max_threads = 4, max_streams_to_max_threads_ratio = 1;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
-SET automatic_parallel_replicas_min_bytes_per_replica = 1, automatic_parallel_replicas_ignore_thresholds = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 0;
 -- 4 streams on each of 3 replicas need 12 tasks. A task is 16 marks on a local disk and at most 32 on a remote one.
 -- Every stream reads 2 parts, so the 4 pools have 4 * 128 marks in tasks, at least 16 of them. One part has at most 8.
 SET merge_tree_min_read_task_size = 8;

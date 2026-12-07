@@ -16,7 +16,7 @@ SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
 SET max_threads = 4, max_streams_for_merge_tree_reading = 0;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
-SET automatic_parallel_replicas_min_bytes_per_replica = 1, automatic_parallel_replicas_ignore_thresholds = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 0;
 -- The table has 96 marks, 12 tasks of 8 marks. 4 streams on each of 3 replicas need 12 of them, 12 streams need 36.
 SET merge_tree_min_read_task_size = 8;
 SET merge_tree_min_rows_for_concurrent_read = 0, merge_tree_min_bytes_for_concurrent_read = 0;

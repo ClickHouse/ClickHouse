@@ -1,7 +1,8 @@
--- `automatic_parallel_replicas_min_bytes_per_replica` = 0 chooses the threshold automatically:
+-- `automatic_parallel_replicas_min_bytes_per_replica` = `auto` chooses the threshold automatically:
 -- `automatic_parallel_replicas_min_bytes_per_replica_thread` (16 MiB) for each of `max_threads` threads. The same read
 -- is distributed with one thread and kept on one replica with two, unless an explicit value overrides the automatic
--- one, `automatic_parallel_replicas_ignore_thresholds` ignores it, or less is required for a thread.
+-- one (0 is no threshold), `automatic_parallel_replicas_ignore_thresholds` ignores it, or less is required for a
+-- thread.
 
 DROP TABLE IF EXISTS t_auto_threshold;
 
@@ -25,15 +26,15 @@ SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injectio
 
 -- One thread: the threshold is 16 MiB per replica, and the read gives 22.9 MiB.
 SELECT count() FROM t_auto_threshold GROUP BY key % 10 FORMAT Null
-SETTINGS max_threads = 1, automatic_parallel_replicas_min_bytes_per_replica = 0, log_comment = '06036_threshold_auto_one_thread_0';
+SETTINGS max_threads = 1, automatic_parallel_replicas_min_bytes_per_replica = 'auto', log_comment = '06036_threshold_auto_one_thread_0';
 SELECT count() FROM t_auto_threshold GROUP BY key % 10 FORMAT Null
-SETTINGS max_threads = 1, automatic_parallel_replicas_min_bytes_per_replica = 0, log_comment = '06036_threshold_auto_one_thread_1';
+SETTINGS max_threads = 1, automatic_parallel_replicas_min_bytes_per_replica = 'auto', log_comment = '06036_threshold_auto_one_thread_1';
 
 -- Two threads: the threshold is 32 MiB per replica, so the plan with parallel replicas is not even built.
 SELECT count() FROM t_auto_threshold GROUP BY key % 11 FORMAT Null
-SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, log_comment = '06036_threshold_auto_two_threads_0';
+SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 'auto', log_comment = '06036_threshold_auto_two_threads_0';
 SELECT count() FROM t_auto_threshold GROUP BY key % 11 FORMAT Null
-SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, log_comment = '06036_threshold_auto_two_threads_1';
+SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 'auto', log_comment = '06036_threshold_auto_two_threads_1';
 
 -- Two threads and an explicit threshold below the read.
 SELECT count() FROM t_auto_threshold GROUP BY key % 12 FORMAT Null
@@ -41,17 +42,23 @@ SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = '1
 SELECT count() FROM t_auto_threshold GROUP BY key % 12 FORMAT Null
 SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = '1Mi', log_comment = '06036_threshold_explicit_two_threads_1';
 
+-- Two threads and no threshold.
+SELECT count() FROM t_auto_threshold GROUP BY key % 15 FORMAT Null
+SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, log_comment = '06036_threshold_none_two_threads_0';
+SELECT count() FROM t_auto_threshold GROUP BY key % 15 FORMAT Null
+SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, log_comment = '06036_threshold_none_two_threads_1';
+
 -- Two threads and the thresholds ignored.
 SELECT count() FROM t_auto_threshold GROUP BY key % 13 FORMAT Null
-SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 1, log_comment = '06036_threshold_ignored_two_threads_0';
+SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 'auto', automatic_parallel_replicas_ignore_thresholds = 1, log_comment = '06036_threshold_ignored_two_threads_0';
 SELECT count() FROM t_auto_threshold GROUP BY key % 13 FORMAT Null
-SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 1, log_comment = '06036_threshold_ignored_two_threads_1';
+SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 'auto', automatic_parallel_replicas_ignore_thresholds = 1, log_comment = '06036_threshold_ignored_two_threads_1';
 
 -- Two threads and 8 MiB for each: the threshold is 16 MiB per replica again.
 SELECT count() FROM t_auto_threshold GROUP BY key % 14 FORMAT Null
-SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_min_bytes_per_replica_thread = '8Mi', log_comment = '06036_threshold_per_thread_two_threads_0';
+SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 'auto', automatic_parallel_replicas_min_bytes_per_replica_thread = '8Mi', log_comment = '06036_threshold_per_thread_two_threads_0';
 SELECT count() FROM t_auto_threshold GROUP BY key % 14 FORMAT Null
-SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_min_bytes_per_replica_thread = '8Mi', log_comment = '06036_threshold_per_thread_two_threads_1';
+SETTINGS max_threads = 2, automatic_parallel_replicas_min_bytes_per_replica = 'auto', automatic_parallel_replicas_min_bytes_per_replica_thread = '8Mi', log_comment = '06036_threshold_per_thread_two_threads_1';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
