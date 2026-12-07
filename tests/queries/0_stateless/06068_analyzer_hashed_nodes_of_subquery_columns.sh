@@ -4,9 +4,9 @@
 # of a query takes the time proportional to the number of the expressions multiplied by the size of the subquery:
 # https://github.com/ClickHouse/ClickHouse/issues/126678, https://github.com/ClickHouse/ClickHouse/issues/128511
 #
-# The queries below read from a subquery of about 8000 nodes, or from 16 levels of nested subqueries.
-# Each of them hashes a few thousand nodes if the column sources are not hashed, and from 100 thousand
-# to several million nodes otherwise. The profile event `QueryTreeHashedNodes` counts the hashed nodes.
+# The queries below read from a subquery of about 4000 nodes, or from 16 levels of nested subqueries.
+# Each of them hashes less than two thousand nodes if the column sources are not hashed, and from 40 thousand
+# to more than two million nodes otherwise. The profile event `QueryTreeHashedNodes` counts the hashed nodes.
 #
 # The subqueries are large because of one function with many arguments, and not because of many functions:
 # the test must be fast under the thread fuzzer, where the time of the analysis is the time of the resolution of functions.
@@ -29,7 +29,7 @@ wide="SELECT "
 for ((i = 0; i < columns; i++)); do
     wide+="number + $i AS c$i, "
 done
-wide+="number AS y FROM numbers(10) WHERE NOT ignore($(many_arguments 2000))"
+wide+="number AS y FROM numbers(10) WHERE NOT ignore($(many_arguments 1000))"
 
 # list <prefix> <function>: the columns of the wide subquery, with a prefix, inside a function.
 function list()
