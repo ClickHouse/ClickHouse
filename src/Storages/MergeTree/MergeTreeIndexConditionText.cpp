@@ -22,6 +22,7 @@
 #include <Functions/MultiSearchImpl.h>
 #include <Functions/checkHyperscanRegexp.h>
 #include <Functions/hasAnyAllTokens.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <Functions/Regexps.h>
 #include <Interpreters/Context.h>
@@ -44,8 +45,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnObject.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnSet.h>
@@ -1327,16 +1327,59 @@ static bool hasFixedString(const DataTypePtr & type)
     return false;
 }
 
+/// Values of the types a format setting takes part in rendering, parsed by their types; empty if they did not parse.
+static const std::vector<std::pair<DataTypePtr, MutableColumnPtr>> & renderingProbes()
+{
+    static const std::vector<std::pair<DataTypePtr, MutableColumnPtr>> probes = []
+    {
+        try
+        {
+            const auto settings = getDefaultFormatSettings();
+            std::vector<std::pair<DataTypePtr, MutableColumnPtr>> result;
+            const auto add = [&](std::string_view type_name, std::initializer_list<std::string_view> texts)
+            {
+                const auto type = DataTypeFactory::instance().get(String(type_name));
+                auto column = type->createColumn();
+                for (const auto text : texts)
+                {
+                    ReadBufferFromString in(text);
+                    type->getDefaultSerialization()->deserializeWholeText(*column, in, settings);
+                }
+                if (auto * object = typeid_cast<ColumnObject *>(column.get()); object && !object->isFinalized())
+                    object->finalize();
+                result.emplace_back(type, std::move(column));
+            };
+            add("Bool", {"true", "false"});
+            /// Changed by the float precision up to 16 and from 7 on.
+            add("Float64", {"0.30000000000000004", "1e-7"});
+            /// Changed by the decimal point flag.
+            add("Array(Float64)", {"[1]"});
+            /// Changed by the flag that doubles a quote in a string instead of escaping it.
+            add("Array(String)", {R"(['a\'b\\c'])"});
+            /// Changed by the cut of the trailing zeros.
+            add("DateTime64(6, 'UTC')", {"2024-01-02 03:04:05.100000"});
+            /// One value per setting of the JSON output and of the JSON type.
+            add("JSON(x Nullable(UInt8), i Int64, f Float64, de Decimal(18, 6), t Tuple(a Nullable(UInt8), b UInt8), m Map(String, UInt8), dt DateTime, b Bool, s String)",
+                {R"({"x":null,"i":9223372036854775807,"f":0.30000000000000004,"de":1500000.100000,"t":{"a":null,"b":2},"m":{"k":1},"dt":"2024-01-02 03:04:05","b":true,"s":"a/b\"c"})"});
+            return result;
+        }
+        catch (const Exception & e)
+        {
+            LOG_ERROR(&Poco::Logger::get("MergeTreeIndexConditionText"), "Cannot parse a value the rendering of which a text index checks: {}", e.displayText());
+            return std::vector<std::pair<DataTypePtr, MutableColumnPtr>>();
+        }
+    }();
+    return probes;
+}
+
 /// Whether the session's format settings change a rendering: the index text keeps the declared defaults.
+/// Without the values to check, a rendering is assumed to change.
 static bool formatSettingsChangeRendering(const ContextPtr & context)
 {
-    static const std::pair<DataTypePtr, MutableColumnPtr> probes[] = {
-        {DataTypeFactory::instance().get("Bool"), [] { auto c = ColumnUInt8::create(); c->insertValue(1); c->insertValue(0); return c; }()},
-        {DataTypeFactory::instance().get("Float64"), [] { auto c = ColumnFloat64::create(); c->insertValue(0.25); c->insertValue(1e-7); return c; }()},
-        {DataTypeFactory::instance().get("Array(Float64)"), [] { auto n = ColumnFloat64::create(); n->insertValue(0.25); n->insertValue(1.5); n->insertValue(1e-7); auto o = ColumnArray::ColumnOffsets::create(); o->insertValue(2); o->insertValue(3); return ColumnArray::create(std::move(n), std::move(o)); }()},
-        {DataTypeFactory::instance().get("DateTime64(6, 'UTC')"), [] { auto c = ColumnDecimal<DateTime64>::create(6, 0); c->insertValue(123000); return c; }()},
-        {DataTypeFactory::instance().get("Decimal(18, 6)"), [] { auto c = ColumnDecimal<Decimal128>::create(6, 0); c->insertValue(Decimal128(1500000)); return c; }()},
-    };
+    const auto & probes = renderingProbes();
+    if (probes.empty())
+        return true;
+
     const auto session_settings = getFormatSettings(context);
     const auto & default_settings = getDefaultFormatSettings();
     const auto render = [](const DataTypePtr & type, const IColumn & column, size_t row, const FormatSettings & settings)

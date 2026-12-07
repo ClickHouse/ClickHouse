@@ -564,3 +564,131 @@ SELECT groupArray(line) FROM (
 ) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
 
 DROP TABLE test_tostring_json_text_index_json_read;
+
+SELECT 'more format settings change a rendering: of a nested JSON, of a float in an array, of a false Bool';
+DROP TABLE IF EXISTS test_tostring_json_text_index_rendering;
+CREATE TABLE test_tostring_json_text_index_rendering
+(
+    id UInt32,
+    data JSON(b Bool, fa Array(Float64), as Array(String), j JSON(i Int64, f Float64, de Decimal(18, 6), t Tuple(a Nullable(UInt8), b UInt8), m Map(String, UInt8), dt DateTime('UTC'), x Nullable(UInt8), s String)),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_rendering (id, data) VALUES (1, '{"b": false, "fa": [1, 1.2345], "as": ["a\'b"], "j": {"i": 1, "f": 0.567, "de": 1.100000, "t": {"a": null, "b": 2}, "m": {"k": 1}, "dt": "2024-01-01 00:00:00", "x": null, "s": "a/b"}}'), (2, '{"b": true, "fa": [2.5], "as": ["c"], "j": {"i": 2, "f": 0.567, "de": 1.100000, "t": {"a": null, "b": 2}, "m": {"k": 1}, "dt": "2024-01-01 00:00:00", "x": null, "s": "a/b"}}');
+
+SELECT 'output_format_float_precision = 2, Array(Float64) path';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.fa) = '[1,1.23]' SETTINGS output_format_float_precision = 2;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.fa) = '[1,1.23]' SETTINGS output_format_float_precision = 2, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.fa) = '[1,1.23]' SETTINGS output_format_float_precision = 2)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'output_format_float_precision = 2';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.57,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_float_precision = 2;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.57,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_float_precision = 2, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.57,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_float_precision = 2)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'output_format_decimal_trailing_zeros = 1';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.100000,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_decimal_trailing_zeros = 1;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.100000,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_decimal_trailing_zeros = 1, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.100000,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_decimal_trailing_zeros = 1)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'output_format_json_quote_64bit_integers = 1';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":"1","m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_quote_64bit_integers = 1;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":"1","m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_quote_64bit_integers = 1, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":"1","m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_quote_64bit_integers = 1)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'output_format_json_quote_decimals = 1';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":"1.1","dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_quote_decimals = 1;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":"1.1","dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_quote_decimals = 1, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":"1.1","dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_quote_decimals = 1)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'output_format_json_quote_64bit_floats = 1';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":"0.567","i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_quote_64bit_floats = 1;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":"0.567","i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_quote_64bit_floats = 1, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":"0.567","i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_quote_64bit_floats = 1)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'output_format_json_escape_forward_slashes = 0';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_escape_forward_slashes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_escape_forward_slashes = 0, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_escape_forward_slashes = 0)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'output_format_json_map_as_array_of_tuples = 1';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":[{"keys":"k","values":1}],"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_map_as_array_of_tuples = 1;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":[{"keys":"k","values":1}],"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_map_as_array_of_tuples = 1, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":[{"keys":"k","values":1}],"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS output_format_json_map_as_array_of_tuples = 1)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'output_format_json_named_tuples_as_objects = 0';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":[null,2],"x":null}' SETTINGS output_format_json_named_tuples_as_objects = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":[null,2],"x":null}' SETTINGS output_format_json_named_tuples_as_objects = 0, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":[null,2],"x":null}' SETTINGS output_format_json_named_tuples_as_objects = 0)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'output_format_json_skip_null_value_in_named_tuples = 1';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"b":2},"x":null}' SETTINGS output_format_json_skip_null_value_in_named_tuples = 1;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"b":2},"x":null}' SETTINGS output_format_json_skip_null_value_in_named_tuples = 1, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"b":2},"x":null}' SETTINGS output_format_json_skip_null_value_in_named_tuples = 1)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'type_json_skip_null_typed_paths = 1';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2}}' SETTINGS type_json_skip_null_typed_paths = 1;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2}}' SETTINGS type_json_skip_null_typed_paths = 1, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01 00:00:00","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2}}' SETTINGS type_json_skip_null_typed_paths = 1)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'date_time_output_format = iso';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01T00:00:00Z","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS date_time_output_format = 'iso';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01T00:00:00Z","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS date_time_output_format = 'iso', use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"2024-01-01T00:00:00Z","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS date_time_output_format = 'iso')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'date_time_output_format = unix_timestamp';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"1704067200","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS date_time_output_format = 'unix_timestamp';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"1704067200","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS date_time_output_format = 'unix_timestamp', use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.j) = '{"de":1.1,"dt":"1704067200","f":0.567,"i":1,"m":{"k":1},"s":"a\\/b","t":{"a":null,"b":2},"x":null}' SETTINGS date_time_output_format = 'unix_timestamp')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'output_format_always_write_decimal_point_in_float_and_decimal = 1';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.fa) = '[1.,1.2345]' SETTINGS output_format_always_write_decimal_point_in_float_and_decimal = 1;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.fa) = '[1.,1.2345]' SETTINGS output_format_always_write_decimal_point_in_float_and_decimal = 1, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.fa) = '[1.,1.2345]' SETTINGS output_format_always_write_decimal_point_in_float_and_decimal = 1)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'bool_false_representation = \'NO\'';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.b) = 'NO' SETTINGS bool_false_representation = 'NO';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.b) = 'NO' SETTINGS bool_false_representation = 'NO', use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.b) = 'NO' SETTINGS bool_false_representation = 'NO')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'output_format_values_escape_quote_with_quote = 1';
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.as) = '[\'a\'\'b\']' SETTINGS output_format_values_escape_quote_with_quote = 1;
+SELECT groupArray(id) FROM test_tostring_json_text_index_rendering WHERE toString(data.as) = '[\'a\'\'b\']' SETTINGS output_format_values_escape_quote_with_quote = 1, use_skip_indexes = 0;
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_rendering WHERE toString(data.as) = '[\'a\'\'b\']' SETTINGS output_format_values_escape_quote_with_quote = 1)
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_rendering;
