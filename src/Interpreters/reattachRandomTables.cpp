@@ -52,6 +52,9 @@ namespace Setting
     extern const SettingsFloat reattach_tables_before_query_execution_probability;
     extern const SettingsBool implicit_transaction;
     extern const SettingsBool database_atomic_wait_for_drop_and_detach_synchronously;
+    extern const SettingsSeconds max_execution_time;
+    extern const SettingsSeconds max_execution_time_leaf;
+    extern const SettingsSeconds max_estimated_execution_time;
 }
 
 namespace
@@ -232,6 +235,12 @@ ContextMutablePtr createInternalContext(const ContextPtr & context, const Contex
     /// and `ATTACH` without waiting would fail with `TABLE_ALREADY_EXISTS`, leaving the table detached.
     /// The internal `ATTACH` has its own process list entry, so killing the outer query does not cancel this wait.
     settings[Setting::database_atomic_wait_for_drop_and_detach_synchronously] = wait_for_detached_table;
+    /// The deadline of the outer query must not cancel the internal queries: otherwise, when the outer query times out
+    /// while waiting for the detached table, the `ATTACH` that brings the table back would time out as well,
+    /// leaving the table detached. The outer query still enforces its own deadline while waiting after `DETACH`.
+    settings[Setting::max_execution_time] = 0;
+    settings[Setting::max_execution_time_leaf] = 0;
+    settings[Setting::max_estimated_execution_time] = 0;
     internal_context->setSettings(settings);
     internal_context->setCurrentQueryId({});
     return internal_context;
