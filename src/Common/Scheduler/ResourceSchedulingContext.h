@@ -35,6 +35,7 @@ struct ResourceQueryState
     struct
     {
         double vruntime = 0.0;
+        UInt64 scheduler_epoch = 0;
         double effective_weight = 0.0;
         bool weight_lowered = false;
         std::atomic<Int64> vruntime_correction{0};
