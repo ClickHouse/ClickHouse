@@ -243,6 +243,16 @@ ClusterKeyView makeClusterKeyView(const IColumn & column, const DataTypePtr & ty
     return view;
 }
 
+/// `to - from` for `from <= to`, computed without signed or unsigned overflow:
+/// the distance between two `Int64` values always fits `UInt64`.
+UInt64 int64Distance(Int64 from, Int64 to)
+{
+    if (from >= 0 || to < 0)
+        return static_cast<UInt64>(to - from);
+    /// `from < 0 <= to`: add the magnitude of `from`, which is at most 2^63.
+    return static_cast<UInt64>(to) + (~static_cast<UInt64>(from) + 1);
+}
+
 void readClusterValues(
     const IColumn & col,
     const DataTypePtr & type,
@@ -295,14 +305,11 @@ void readClusterValues(
             min_val = std::min(min_val, data[i]);
             max_val = std::max(max_val, data[i]);
         }
-        /// Unsigned subtraction wraps consistently in two's complement; the result
-        /// fits UInt64 whenever the actual range fits 2^64.
-        UInt64 range = static_cast<UInt64>(max_val) - static_cast<UInt64>(min_val);
+        UInt64 range = int64Distance(min_val, max_val);
         if (range >= FLOAT64_EXACT_INT_LIMIT)
             throw_range(range);
         for (size_t i = 0; i < total_rows; ++i)
-            out[i] = static_cast<Float64>(
-                static_cast<UInt64>(data[i]) - static_cast<UInt64>(min_val));
+            out[i] = static_cast<Float64>(int64Distance(min_val, data[i]));
         return;
     }
 
@@ -318,12 +325,11 @@ void readClusterValues(
             min_val = std::min(min_val, data[i].value);
             max_val = std::max(max_val, data[i].value);
         }
-        UInt64 range = static_cast<UInt64>(max_val) - static_cast<UInt64>(min_val);
+        UInt64 range = int64Distance(min_val, max_val);
         if (range >= FLOAT64_EXACT_INT_LIMIT)
             throw_range(range);
         for (size_t i = 0; i < total_rows; ++i)
-            out[i] = static_cast<Float64>(
-                static_cast<UInt64>(data[i].value) - static_cast<UInt64>(min_val));
+            out[i] = static_cast<Float64>(int64Distance(min_val, data[i].value));
     };
 
     if (which.isDateTime64())
