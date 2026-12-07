@@ -72,8 +72,8 @@ run_through_relay raw "${CLICKHOUSE_PORT_TCP}" raw 127.0.0.2
 # The protocol-level cases use a minimal native-protocol peer over the plaintext port.
 # The version inside the signed message is the protocol revision the client announces in `Hello`.
 # A client of `REVISION_WITH_HOST` or newer must sign the message with the host name, an older one signs the legacy message.
-REVISION_WITH_HOST=54498
-REVISION_BEFORE_HOST=54497
+REVISION_WITH_HOST=54500
+REVISION_BEFORE_HOST=54499
 
 function run_peer()
 {

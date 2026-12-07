@@ -12,6 +12,8 @@
 #include <Parsers/CommonParsers.h>
 #include <Access/IAccessStorage.h>
 
+#include <limits>
+
 
 namespace DB
 {
@@ -78,7 +80,12 @@ namespace
             if (!literal || literal->value.getType() != Field::Types::UInt64)
                 return false;
 
-            priority = literal->value.safeGet<UInt64>();
+            /// The priority is stored as `Int64`, larger values would wrap to negative ones.
+            UInt64 value = literal->value.safeGet<UInt64>();
+            if (value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+                return false;
+
+            priority = static_cast<Int64>(value);
             return true;
         });
     }
@@ -115,8 +122,12 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
 {
     bool alter = false;
 
-    if (ParserKeyword{Keyword::ATTACH_MASKING_POLICY}.ignore(pos, expected))
-        attach_mode = true;
+    /// `ATTACH` is the form in which the policies are stored, only the loader of the access entities parses it.
+    if (attach_mode)
+    {
+        if (!ParserKeyword{Keyword::ATTACH_MASKING_POLICY}.ignore(pos, expected))
+            return false;
+    }
     else if (ParserKeyword{Keyword::ALTER_MASKING_POLICY}.ignore(pos, expected))
         alter = true;
     else if (!ParserKeyword{Keyword::CREATE_MASKING_POLICY}.ignore(pos, expected))
@@ -156,8 +167,7 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     ASTPtr update_assignments;
     ASTPtr where_condition;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
-    Int64 priority = 0;
-    bool has_priority = false;
+    std::optional<Int64> priority;
     String storage_name;
 
     while (true)
@@ -174,13 +184,12 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         if (!roles && parseToRoles(pos, expected, attach_mode, roles))
             continue;
 
-        if (!has_priority)
+        if (!priority)
         {
             Int64 new_priority = 0;
             if (parsePriority(pos, expected, new_priority))
             {
                 priority = new_priority;
-                has_priority = true;
                 continue;
             }
         }
@@ -219,8 +228,8 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     query->database = std::move(database);
     query->table_name = std::move(table_name);
     query->new_name = std::move(new_name);
-    query->update_assignments = std::move(update_assignments);
-    query->where_condition = std::move(where_condition);
+    query->set(query->update_assignments, std::move(update_assignments));
+    query->set(query->where_condition, std::move(where_condition));
     query->roles = std::move(roles);
     query->priority = priority;
     query->storage_name = std::move(storage_name);

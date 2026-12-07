@@ -11,6 +11,14 @@
 # Previously succeeded jobs are restored from the CI cache, so such a re-run
 # only executes the jobs that were skipped (or newly need to be skipped).
 #
+# When the full pipeline has already run, there is nothing to replay. If its
+# "Finish Workflow" job is what found the threads unresolved, only that job is
+# re-run once they are resolved: it failed on them, and with it the `PR` status
+# and the Praktika report, so all of these have to turn green again, and
+# resolving a thread is valid without a new commit (a finding can be answered
+# and dismissed). A block recorded by this workflow itself, for a thread added
+# after the run had finished, only needs the two gate statuses refreshed.
+#
 # GitHub Actions has no supported trigger for review-thread resolution. `PR`
 # workflow completions catch threads resolved while CI is in flight. Threads
 # resolved after the run has finished are caught by the `poll` job: on a
@@ -53,6 +61,32 @@ permissions:
 concurrency:
   group: rerun-on-review-threads-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.head_sha || github.run_id }}
   cancel-in-progress: false
+
+env:
+  # The unresolved blocking review thread count of a PR, shared by both jobs.
+  # Only threads started by the AI review count, and not those whose first
+  # comment starts with a non-blocking severity tag. Keep the login and the
+  # pattern in sync with AI_REVIEW_BOT_LOGIN and NON_BLOCKING_THREAD_PATTERN in
+  # ci/jobs/scripts/workflow_hooks/review_threads.py. The jq filter runs once
+  # per page, so its outputs are summed.
+  BLOCKING_THREADS_QUERY: |
+    query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $pr) {
+          reviewThreads(first: 100, after: $endCursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { isResolved comments(first: 1) { nodes { body author { login } } } }
+          }
+        }
+      }
+    }
+  BLOCKING_THREADS_JQ: |
+    [.data.repository.pullRequest.reviewThreads.nodes[]
+     | select(.isResolved | not)
+     | .comments.nodes[0]
+     | select(.author.login == "clickhouse-gh")
+     | select((.body // "") | test("^\\s*(\\[(P2|P3|Major|Minor|Nit)\\]|Nit:)"; "i") | not)
+    ] | length
 
 jobs:
   poll:
@@ -105,25 +139,11 @@ jobs:
           dispatched=0
           while read -r pr head_sha; do
             [ -n "$pr" ] || continue
-            # The live unresolved blocking review thread count. Keep the
-            # pattern in sync with NON_BLOCKING_THREAD_PATTERN in
-            # ci/jobs/scripts/workflow_hooks/review_threads.py.
+            # The live unresolved blocking review thread count (see `env`).
             unresolved=$(gh api graphql --paginate \
-              -f query='query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
-                repository(owner: $owner, name: $name) {
-                  pullRequest(number: $pr) {
-                    reviewThreads(first: 100, after: $endCursor) {
-                      pageInfo { hasNextPage endCursor }
-                      nodes { isResolved comments(first: 1) { nodes { body } } }
-                    }
-                  }
-                }
-              }' \
+              -f query="$BLOCKING_THREADS_QUERY" \
               -f owner="$owner" -f name="$name" -F pr="$pr" \
-              --jq '[.data.repository.pullRequest.reviewThreads.nodes[]
-                     | select(.isResolved | not)
-                     | select((.comments.nodes[0].body // "") | test("^\\s*(\\[(P2|P3|Major|Minor|Nit)\\]|Nit:)"; "i") | not)
-                    ] | length' \
+              --jq "$BLOCKING_THREADS_JQ" \
               | awk '{s+=$1} END {print s+0}')
             if [ "$unresolved" -gt 0 ]; then
               continue
@@ -167,10 +187,16 @@ jobs:
           # Keep in sync with READY_FOR_MERGE_CUSTOM_STATUS_NAME in
           # ci/settings/settings.py.
           MERGEABLE_CHECK_STATUS_NAME: Mergeable Check
+          # Keep in sync with FINISH_WORKFLOW_JOB_NAME in
+          # ci/praktika/settings.py.
+          FINISH_JOB_NAME: Finish Workflow
           OVERRIDE_LABEL: ignore-unresolved-threads
           # Safety valve: never grow a single run past this many attempts, so
           # a reconciliation bug cannot re-run one workflow forever.
           MAX_ATTEMPTS: 5
+          # GitHub re-runs a workflow run, or a job of it, only up to 30 days
+          # after its initial run; the spare day covers clock skew.
+          RERUN_WINDOW_DAYS: 29
         run: |
           set -euo pipefail
 
@@ -265,28 +291,13 @@ jobs:
             exit 0
           fi
 
-          # --- Live unresolved blocking review thread count ---
-          # A thread whose first comment starts with a non-blocking severity tag
-          # does not count. Keep the pattern in sync with
-          # NON_BLOCKING_THREAD_PATTERN in ci/jobs/scripts/workflow_hooks/review_threads.py.
+          # --- Live unresolved blocking review thread count (see `env`) ---
           owner="${GH_REPO%%/*}"
           name="${GH_REPO##*/}"
           unresolved=$(api_with_retries graphql --paginate \
-            -f query='query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
-              repository(owner: $owner, name: $name) {
-                pullRequest(number: $pr) {
-                  reviewThreads(first: 100, after: $endCursor) {
-                    pageInfo { hasNextPage endCursor }
-                    nodes { isResolved comments(first: 1) { nodes { body } } }
-                  }
-                }
-              }
-            }' \
+            -f query="$BLOCKING_THREADS_QUERY" \
             -f owner="$owner" -f name="$name" -F pr="$pr" \
-            --jq '[.data.repository.pullRequest.reviewThreads.nodes[]
-                   | select(.isResolved | not)
-                   | select((.comments.nodes[0].body // "") | test("^\\s*(\\[(P2|P3|Major|Minor|Nit)\\]|Nit:)"; "i") | not)
-                  ] | length' \
+            --jq "$BLOCKING_THREADS_JQ" \
             | awk '{s+=$1} END {print s+0}')
 
           desired_blocked=false
@@ -405,10 +416,82 @@ jobs:
             exit 0
           fi
 
+          # The last `PR` workflow run for this head: the one whose finish step
+          # recorded the verdict. Every run is completed at this point.
+          last_pr_run=$(echo "$runs" | jq 'sort_by(.created_at) | last // {}')
+          run_id=$(echo "$last_pr_run" | jq -r '.id // empty')
+          run_attempt=$(echo "$last_pr_run" | jq -r '.run_attempt // 0')
+          last_pr_conclusion=$(echo "$last_pr_run" | jq -r '.conclusion // ""')
+          # `created_at` stays pinned to the first attempt of the run, and
+          # ISO-8601 timestamps compare chronologically as strings.
+          run_created_at=$(echo "$last_pr_run" | jq -r '.created_at // ""')
+          run_expired=false
+          if [ -n "$run_created_at" ] \
+             && [[ "$run_created_at" < "$(date -u -d "$RERUN_WINDOW_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)" ]]; then
+            run_expired=true
+          fi
+
+          verify_rerun_started() {
+            local refreshed_runs rerun_started
+            refreshed_runs=$(api_with_retries "repos/$GH_REPO/actions/runs?head_sha=$head_sha&event=pull_request&per_page=100" \
+              --jq '[.workflow_runs[] | select(.name == "PR")]')
+            rerun_started=$(echo "$refreshed_runs" | jq --argjson run_id "$run_id" --argjson run_attempt "$run_attempt" \
+              '[.[] | select(.id == $run_id and (.status != "completed" or .run_attempt > $run_attempt))] | length')
+            if [ "$rerun_started" -eq 0 ]; then
+              echo "Failed to verify re-run of $run_id" >&2
+              return 1
+            fi
+          }
+
           if [ "$pipeline_limited" != "true" ]; then
-            # A full pipeline already ran. Refresh only its gate status;
-            # rerunning would be wasteful (and `ci-force-all` skips cache
-            # lookup, so it would execute the full suite again).
+            # A full pipeline already ran, so no test job has to run again:
+            # rerunning the whole workflow would be wasteful (and
+            # `ci-force-all` skips cache lookup, so it would execute the full
+            # suite again).
+
+            # --- Re-run "Finish Workflow" if it recorded the block itself ---
+            # The gate posts its verdict with the Praktika report URL of the
+            # PR, and this workflow with the URL of the PR, so the URL of the
+            # marker tells who recorded the block. When it was the finish step
+            # of the run, its review-threads post-hook failed, and with it the
+            # "Finish Workflow" job, the `PR` status and the Praktika report.
+            # Refreshing the two gate statuses from here would leave all of
+            # those red although nothing is wrong any more, e.g. after the
+            # threads were answered and resolved without a new commit.
+            #
+            # So re-run that one job. It re-evaluates every post-hook against
+            # the live state and rewrites `Review Threads`, `Mergeable Check`,
+            # the `PR` status and the report; a job-level re-run keeps the
+            # results of all the other jobs, and "Finish Workflow" has no
+            # dependents. Nothing is posted from here then: the job is the
+            # only writer, so a re-run that does not get to its verdict leaves
+            # the failing marker in place for the next `poll` to retry.
+            marker_url=$(echo "$marker" | jq -r '.target_url // ""')
+            if [ "$desired_blocked" != "true" ] && [ -n "$run_id" ] \
+               && [[ "$marker_url" == *"$own_report_url_part"* ]]; then
+              # The job ids of the latest attempt: an earlier re-run stales
+              # the ids of the attempts before it.
+              finish_job_id=$(api_with_retries "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" --paginate \
+                | jq -s -r --arg name "$FINISH_JOB_NAME" \
+                  '[.[].jobs[] | select(.name == $name and .conclusion != "success")] | first // {} | .id // empty')
+              if [ -z "$finish_job_id" ]; then
+                echo "No unsuccessful '$FINISH_JOB_NAME' job in PR workflow run $run_id - refreshing the statuses only."
+              elif [ "$run_attempt" -ge "$MAX_ATTEMPTS" ]; then
+                echo "Run $run_id already has $run_attempt attempts - not re-running '$FINISH_JOB_NAME'" \
+                     "(safety cap), refreshing the statuses only."
+              elif [ "$run_expired" = "true" ]; then
+                echo "Run $run_id was created at $run_created_at, too long ago for GitHub to re-run" \
+                     "'$FINISH_JOB_NAME' - refreshing the statuses only."
+              else
+                echo "Re-running '$FINISH_JOB_NAME' (job $finish_job_id) of PR workflow run $run_id" \
+                     "(attempt $run_attempt) to re-evaluate the gate..."
+                api_with_retries --method POST "repos/$GH_REPO/actions/jobs/$finish_job_id/rerun" >/dev/null
+                verify_rerun_started
+                exit 0
+              fi
+            fi
+
+            # --- Otherwise refresh only the gate statuses ---
             if [ "$desired_blocked" = "true" ]; then
               state=failure
               description="$unresolved unresolved review thread(s)"
@@ -479,9 +562,6 @@ jobs:
                     [.[] | select((.target_url // "") as $url | ($url | contains($report)) or $url == $pr_url)]
                     | first // {}')"
               fi
-              last_pr_run=$(echo "$runs" \
-                | jq '[.[] | select(.status == "completed")] | sort_by(.created_at) | last // {}')
-              last_pr_conclusion=$(echo "$last_pr_run" | jq -r '.conclusion // ""')
               if [ "$mergeable_state" = "failure" ] && [ "$gate_owned_mergeable" = "true" ] \
                  && { [[ "$mergeable_description" =~ ^review\ threads:\ [0-9]+\ unresolved\ review\ thread\(s\)$ ]] \
                       && [ "$last_pr_conclusion" = "success" ] \
@@ -495,8 +575,6 @@ jobs:
           fi
 
           # --- Re-run the last completed PR workflow run for this head ---
-          run_id=$(echo "$runs" | jq -r 'sort_by(.created_at) | last | .id // empty')
-          run_attempt=$(echo "$runs" | jq -r 'sort_by(.created_at) | last | .run_attempt // 0')
           if [ -z "$run_id" ]; then
             echo "No completed PR workflow run for $head_sha - nothing to re-run."
             exit 0
@@ -505,14 +583,12 @@ jobs:
             echo "Run $run_id already has $run_attempt attempts - not re-running (safety cap)."
             exit 0
           fi
+          if [ "$run_expired" = "true" ]; then
+            echo "Run $run_id was created at $run_created_at, too long ago for GitHub to re-run it -" \
+                 "a new commit is needed to run the full CI suite."
+            exit 0
+          fi
 
           echo "Re-running PR workflow run $run_id (attempt $run_attempt) to re-evaluate the gate..."
           api_with_retries --method POST "repos/$GH_REPO/actions/runs/$run_id/rerun" >/dev/null
-          refreshed_runs=$(api_with_retries "repos/$GH_REPO/actions/runs?head_sha=$head_sha&event=pull_request&per_page=100" \
-            --jq '[.workflow_runs[] | select(.name == "PR")]')
-          rerun_started=$(echo "$refreshed_runs" | jq --argjson run_id "$run_id" --argjson run_attempt "$run_attempt" \
-            '[.[] | select(.id == $run_id and (.status != "completed" or .run_attempt > $run_attempt))] | length')
-          if [ "$rerun_started" -eq 0 ]; then
-            echo "Failed to verify re-run of $run_id" >&2
-            exit 1
-          fi
+          verify_rerun_started

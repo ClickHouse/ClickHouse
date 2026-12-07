@@ -850,7 +850,7 @@ INSTANTIATE_TEST_SUITE_P(ParserAttachUserQuery, ParserTest,
 // unlike CREATE / ALTER. See ParserCreateMaskingPolicy::parseImpl.
 INSTANTIATE_TEST_SUITE_P(ParserAttachMaskingPolicyQuery, ParserTest,
     ::testing::Combine(
-        ::testing::Values(std::make_shared<ParserCreateMaskingPolicy>()),
+        ::testing::Values([] { auto parser = std::make_shared<ParserCreateMaskingPolicy>(); parser->useAttachMode(); return parser; }()),
         ::testing::ValuesIn(std::initializer_list<ParserTestCase>{
         {
             "ATTACH MASKING POLICY p ON db.t TO ALL",
@@ -870,6 +870,31 @@ INSTANTIATE_TEST_SUITE_P(ParserCreateMaskingPolicyQuery, ParserTest,
         {
             "CREATE MASKING POLICY p ON db.t TO ALL",
             nullptr  // missing UPDATE clause
+        },
+        {
+            "ATTACH MASKING POLICY p ON db.t UPDATE email = '***' TO ALL",
+            nullptr  // only the loader of the access entities parses ATTACH
+        },
+        {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5",
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5"
+        },
+        {
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 0",
+            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 0"
+        },
+        {
+            /// An explicit `PRIORITY 0` must be kept, so it can be told apart from omitting the clause.
+            "ALTER MASKING POLICY p ON db.t PRIORITY 0",
+            "ALTER MASKING POLICY p ON db.t PRIORITY 0"
+        },
+        {
+            "ALTER MASKING POLICY p ON db.t PRIORITY 5",
+            "ALTER MASKING POLICY p ON db.t PRIORITY 5"
+        },
+        {
+            "ALTER MASKING POLICY p ON db.t",
+            "ALTER MASKING POLICY p ON db.t"
         }
 })));
 
@@ -1214,7 +1239,7 @@ TEST(RemoveSettingsFromQuery, StripsRepeatedOverrides)
 /// Not every SETTINGS carrier the fuzzer can use lives where a plain `children` walk reaches it, and
 /// some carriers were stripped but never pruned. Two carriers that InterpreterSetQuery::
 /// applySettingsFromQuery reads back onto the query context were missed:
-///   - `ASTBackupQuery::settings` is held outside `children` (and outside `settings_ast`), so a
+///   - `ASTBackupQuery::settings` was held outside `children` (and it is not `settings_ast`), so a
 ///     `BACKUP ... SETTINGS max_execution_time = 0` survived the strip and re-applied the override
 ///     (a strip miss, only reachable with `ast_fuzzer_any_query = 1`).
 ///   - `ASTStorage::settings` is in `children` and was stripped, but had no prune branch, so a
@@ -1234,7 +1259,7 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         "max_result_bytes",
     };
 
-    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, outside `children`.
+    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, not in `settings_ast`.
     {
         const String query = "BACKUP TABLE t TO Null SETTINGS max_execution_time = 0";
         ParserQuery parser(query.data() + query.size());
