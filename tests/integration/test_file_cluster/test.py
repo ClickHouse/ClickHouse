@@ -1,4 +1,7 @@
 import logging
+import os
+import tempfile
+import zipfile
 
 import pytest
 
@@ -209,3 +212,56 @@ def test_format_detection(started_cluster):
         "select * from fileCluster('my_cluster', 'file_for_format_detection*', auto, 's String, i UInt32', auto) ORDER BY (i, s)"
     )
     assert result == expected_result
+
+
+def test_archive_syntax_disabled_for_cluster_user(started_cluster):
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = os.path.join(tmp, "archive_syntax.zip")
+        with zipfile.ZipFile(archive, "w") as zip_file:
+            zip_file.writestr("member.csv", "a,1\nb,2\n")
+        for node in started_cluster.instances.values():
+            node.copy_file_to_container(
+                archive, "/var/lib/clickhouse/user_files/archive_syntax.zip"
+            )
+
+    node = started_cluster.instances["s0_0_0"]
+    query = "SELECT * FROM {} 'CSV', 's String, i UInt32') ORDER BY i"
+    expected = "a\t1\nb\t2\n"
+    assert (
+        node.query(query.format("file('archive_syntax.zip :: member.csv',")) == expected
+    )
+    assert (
+        node.query(
+            query.format(
+                "fileCluster('my_cluster', 'archive_syntax.zip :: member.csv',"
+            )
+        )
+        == expected
+    )
+    # The user of this cluster cannot enable the archive syntax: a plain path still reads, an archive path fails.
+    assert TSV(
+        node.query(
+            query.format("fileCluster('no_archive_syntax_cluster', 'file{1,2}.csv',")
+        )
+    ) == TSV(node.query(query.format("file('file{1,2}.csv',")))
+    for path in (
+        "archive_syntax.zip :: member.csv",
+        "archive_syntax*.zip :: member.csv",
+    ):
+        error = node.query_and_get_error(
+            query.format(f"fileCluster('no_archive_syntax_cluster', '{path}',")
+        )
+        assert (
+            "SETTING_CONSTRAINT_VIOLATION" in error
+            and "allow_archive_path_syntax" in error
+        )
+    # Under compatibility 24.4 the node's default is 0, so a reset of the setting must not reach it.
+    assert (
+        node.query(
+            query.format(
+                "fileCluster('old_compatibility_cluster', 'archive_syntax.zip :: member.csv',"
+            )
+            + " SETTINGS allow_archive_path_syntax = DEFAULT"
+        )
+        == expected
+    )
