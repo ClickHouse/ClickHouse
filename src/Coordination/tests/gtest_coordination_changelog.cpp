@@ -396,7 +396,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFai
     DB::KeeperLogStore changelog_reader(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
     changelog_reader.init(0, 0);
     EXPECT_EQ(changelog_reader.start_index(), 1);
-    EXPECT_EQ(changelog_reader.next_slot(), 3);
+    ASSERT_EQ(changelog_reader.next_slot(), 3);
     EXPECT_EQ(changelog_reader.entry_at(1)->get_term(), 78);
     EXPECT_EQ(changelog_reader.entry_at(2)->get_term(), 77);
 }
@@ -515,8 +515,51 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionAroundFailedAppen
     DB::KeeperLogStore changelog_reader(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
     changelog_reader.init(7, 3);
     EXPECT_EQ(changelog_reader.start_index(), 8);
-    EXPECT_EQ(changelog_reader.next_slot(), 9);
+    ASSERT_EQ(changelog_reader.next_slot(), 9);
     EXPECT_EQ(changelog_reader.entry_at(8)->get_term(), 78);
+}
+
+/// The failed entry is the first one of a file started by rotation, so a compaction up to the entry before it keeps that file.
+TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionBeforeFailedAppendInRotatedFile)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    const DB::LogFileSettings log_file_settings{
+        .force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5, .max_size = 1024 * 1024};
+
+    auto entry = getLogEntry("hello world", 77);
+    {
+        DB::KeeperLogStore changelog(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        for (size_t i = 0; i < 5; ++i)
+            changelog.append(entry);
+        EXPECT_TRUE(changelog.flush());
+
+        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_preallocate_no_space);
+        EXPECT_EQ(changelog.append(entry), 6);
+        EXPECT_FALSE(changelog.flush());
+
+        /// Hold the background removals until `compact` has returned.
+        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+        changelog.compact(5);
+        DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+        DB::FailPointInjection::notifyFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+
+        auto rewritten_entry = getLogEntry("hello world", 78);
+        changelog.write_at(6, rewritten_entry);
+        EXPECT_TRUE(changelog.flush());
+        EXPECT_EQ(changelog.last_durable_index(), 6);
+    }
+
+    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
+
+    DB::KeeperLogStore changelog_reader(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog_reader.init(5, 0);
+    ASSERT_EQ(changelog_reader.next_slot(), 7);
+    EXPECT_EQ(changelog_reader.start_index(), 6);
+    EXPECT_EQ(changelog_reader.entry_at(6)->get_term(), 78);
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestFile)
