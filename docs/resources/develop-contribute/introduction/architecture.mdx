@@ -110,7 +110,7 @@ A hand-written recursive descent parser parses a query. For example, `ParserSele
 
 ## Interpreters {#interpreters}
 
-Interpreters are responsible for creating the query execution pipeline from an AST. There are simple interpreters, such as `InterpreterExistsQuery` and `InterpreterDropQuery`, as well as the more sophisticated `InterpreterSelectQuery`.
+Interpreters are responsible for creating the query execution pipeline from an AST. There are simple interpreters, such as `InterpreterExistsQuery` and `InterpreterDropQuery`, as well as the more sophisticated `InterpreterSelectQueryAnalyzer`.
 
 The query execution pipeline is a combination of processors that can consume and produce chunks (sets of columns with specific types).
 A processor communicates via ports and can have multiple input ports and multiple output ports.
@@ -122,7 +122,7 @@ And the result of interpreting the `INSERT SELECT` query is a "completed" `Query
 
 `InterpreterSelectQueryAnalyzer` interprets a `SELECT` query. It introduces an additional layer of abstraction between `AST` and `QueryPipeline`, called `QueryTree`. It has been the default since version `24.3`, the only analysis a query can ask for since `26.9`, when the `enable_analyzer` setting became obsolete and frozen at `1`, and the only query analysis there is since `26.10`, when the other one was removed. Until then, `InterpreterSelectQuery` did the same job with the `ExpressionAnalyzer` and `ExpressionActions` machinery, and `enable_analyzer` chose between the two.
 
-`ExpressionAnalyzer` and `ExpressionActions` remain in use for standalone expressions - a `TTL` expression, a sharding key, a column default, a projection - which are compiled without a surrounding query.
+Standalone expressions - a `TTL` expression, a sharding key, a column default, a key of a table - are compiled without a surrounding query. They go through the same analysis (see `src/Planner/AnalyzeExpression.h`), which gives an `ActionsDAG`. `ExpressionActions` executes an `ActionsDAG`, both for these expressions and for the steps of a query plan.
 
 ## Functions {#functions}
 
