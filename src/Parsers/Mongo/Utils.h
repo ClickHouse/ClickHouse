@@ -117,11 +117,20 @@ findField(const rapidjson::Value & value, const std::string & key, rapidjson::Do
   */
 ASTPtr makeMongoSortKey(ASTPtr key);
 
-/** An element of the `ORDER BY` of a Mongo sort, see `makeMongoSortKey`. Mongo orders `null`
-  * below every other value, so it comes first in an ascending sort and last in a descending one.
-  * The placement is marked as given explicitly, so that it survives formatting the query as text.
+/** What a Mongo sort compares before `makeMongoSortKey` of a `Dynamic` key: a tuple of the place
+  * of the type of its value in the BSON order and of its number, if it holds one. A `Dynamic`
+  * compares values of different types by the names of the types, so `Float64` `100` would come
+  * before `Int64` `1`, while Mongo compares numbers by value and orders the types of the other
+  * values in a fixed way. For a key of any other type the prefix is a constant.
   */
-ASTPtr makeMongoOrderByElement(ASTPtr key, int direction);
+ASTPtr makeMongoSortPrefix(const ASTPtr & key);
+
+/** The elements of the `ORDER BY` of a Mongo sort on `key`: `makeMongoSortPrefix` and
+  * `makeMongoSortKey`. Mongo orders `null` below every other value, so it comes first in an
+  * ascending sort and last in a descending one. The placement is marked as given explicitly, so
+  * that it survives formatting the query as text.
+  */
+ASTs makeMongoOrderByElements(ASTPtr key, int direction);
 
 /** Whether `value` is an array in each row: by the type of its value for a `Dynamic` - a document
   * whose first value of a field is `null` stores the field as `Dynamic`, which holds an array in

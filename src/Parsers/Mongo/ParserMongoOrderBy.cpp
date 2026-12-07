@@ -36,7 +36,8 @@ bool ParserMongoOrderBy::parseImpl(ASTPtr & node)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The direction of the sort on '{}' must be 1 or -1", it->name.GetString());
 
         const int direction = static_cast<int>(it->value.GetInt64());
-        result->children.push_back(makeMongoOrderByElement(make_intrusive<ASTIdentifier>(it->name.GetString()), direction));
+        for (auto & element : makeMongoOrderByElements(make_intrusive<ASTIdentifier>(it->name.GetString()), direction))
+            result->children.push_back(std::move(element));
     }
     node = result;
     return true;

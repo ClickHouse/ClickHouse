@@ -357,6 +357,86 @@ ASTPtr makeRuntimeTypeName(const ASTPtr & value)
         makeASTFunction("toTypeName", value->clone()));
 }
 
+/** `value` as a `Dynamic` whose number, if it holds one, is of a single type for each value: an
+  * `Int64` for an integer that fits it, also for a float without a fractional part, and a `Float64`
+  * for any other number. Mongo compares numbers by value whatever their types, while a `Dynamic`
+  * compares values of different types by the names of the types, so `has` and `arrayDistinct` do
+  * not find the `Int64` `7` a wire insert stores in a field that starts with `null` equal to the
+  * `UInt8` `7` of a literal. A value of any other type - a string, a boolean, a date, a decimal -
+  * is kept as it is.
+  */
+ASTPtr makeCanonicalDynamicNumber(const ASTPtr & value)
+{
+    auto dynamic = makeASTFunction("CAST", value->clone(), makeLiteral(Field(String("Dynamic"))));
+    auto is_number = makeASTFunction(
+        "match",
+        makeASTFunction("dynamicType", dynamic->clone()),
+        makeLiteral(Field(String(R"(^(U?Int(8|16|32|64)|B?Float(16|32|64))$)"))));
+    auto as_integer = makeASTFunction("accurateCastOrNull", dynamic->clone(), makeLiteral(Field(String("Int64"))));
+    auto as_float = makeASTFunction("accurateCastOrNull", dynamic->clone(), makeLiteral(Field(String("Float64"))));
+    auto number = makeASTFunction(
+        "if",
+        makeASTFunction("isNotNull", as_integer->clone()),
+        makeASTFunction("CAST", std::move(as_integer), makeLiteral(Field(String("Dynamic")))),
+        makeASTFunction("CAST", std::move(as_float), makeLiteral(Field(String("Dynamic")))));
+    return makeASTFunction("if", std::move(is_number), std::move(number), std::move(dynamic));
+}
+
+/// Whether `value` is an array of `Dynamic` elements, which a wire insert infers for an array that
+/// starts with a `null`. A constant.
+ASTPtr makeIsArrayOfDynamic(const ASTPtr & value)
+{
+    return makeASTFunction(
+        "match", makeASTFunction("toTypeName", value->clone()), makeLiteral(Field(String(R"(^Array\(Dynamic(\(.*\))?\)$)"))));
+}
+
+/** `array` with its numbers in the form of `makeCanonicalDynamicNumber` when it is an array of
+  * `Dynamic` elements, and as it is otherwise. The type stays the same.
+  */
+ASTPtr makeArrayWithCanonicalNumbers(const ASTPtr & array)
+{
+    return withValue(array, [](const ASTPtr & value)
+    {
+        auto element = make_intrusive<ASTIdentifier>("__mongo_canonical_element");
+        auto canonical = makeASTFunction(
+            "CAST",
+            makeASTFunction("arrayMap", makeLambda("__mongo_canonical_element", makeCanonicalDynamicNumber(element)), value->clone()),
+            makeASTFunction("toTypeName", value->clone()));
+        return makeASTFunction("if", makeIsArrayOfDynamic(value), std::move(canonical), value->clone());
+    });
+}
+
+/** Whether `array` has `element`, comparing numbers by value as Mongo does when either holds a
+  * `Dynamic`, see `makeCanonicalDynamicNumber`: then both are converted to `Dynamic` with their
+  * numbers in one form. Otherwise it is `has`, which converts its arguments to a common type.
+  */
+ASTPtr makeMongoHas(const ASTPtr & array, const ASTPtr & element)
+{
+    return withValue(array, [&](const ASTPtr & haystack)
+    {
+        return withValue(element, [&](const ASTPtr & needle)
+        {
+            auto any_dynamic = makeASTFunction(
+                "or",
+                makeASTFunction(
+                    "match",
+                    makeASTFunction("toTypeName", haystack->clone()),
+                    makeLiteral(Field(String(R"(^Array\(Dynamic)")))),
+                makeIsDynamic(needle));
+            auto canonical_element = make_intrusive<ASTIdentifier>("__mongo_canonical_element");
+            auto canonical_haystack = makeASTFunction(
+                "arrayMap",
+                makeLambda("__mongo_canonical_element", makeCanonicalDynamicNumber(canonical_element)),
+                haystack->clone());
+            return makeASTFunction(
+                "if",
+                std::move(any_dynamic),
+                makeASTFunction("has", std::move(canonical_haystack), makeCanonicalDynamicNumber(needle)),
+                makeASTFunction("has", haystack->clone(), needle->clone()));
+        });
+    });
+}
+
 /** Whether `value` is a date in each row: by the type of its value for a `Dynamic`, see
   * `makeRuntimeTypeName`, and the same constant as `makeIsDate` for any other type.
   */
@@ -1666,7 +1746,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     {
         auto arguments = parseArguments(argument);
         requireArgumentCount(name, arguments, 2);
-        return makeASTFunction("has", arguments[1], arguments[0]);
+        return makeMongoHas(arguments[1], arguments[0]);
     }
 
     if (name == "$split")
@@ -1680,6 +1760,9 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     {
         auto arguments = parseArguments(argument);
         requireArgumentCount(name, arguments, 3);
+        /// A `null` or missing string is an empty string to Mongo, while `substring` and
+        /// `substringUTF8` return `NULL` for it.
+        arguments[0] = makeASTFunction("ifNull", std::move(arguments[0]), makeLiteral(Field(String())));
         const auto is_negative_constant = [](const ASTPtr & value)
         {
             const auto * literal = value->as<ASTLiteral>();
@@ -1969,27 +2052,43 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'$slice' takes two or three arguments, got {}", arguments.size());
     }
 
+    /// The set operators compare numbers by value, also in an array of `Dynamic` elements, see
+    /// `makeCanonicalDynamicNumber`.
     if (name == "$setUnion")
-        return makeASTFunction("arrayDistinct", makeFunction("arrayConcat", parseArguments(argument)));
+        return makeASTFunction("arrayDistinct", makeArrayWithCanonicalNumbers(makeFunction("arrayConcat", parseArguments(argument))));
 
     if (name == "$setDifference")
     {
         auto arguments = parseArguments(argument);
         requireArgumentCount(name, arguments, 2);
         auto element = make_intrusive<ASTIdentifier>("__mongo_element");
-        auto body = makeASTFunction("not", makeASTFunction("has", arguments[1], element));
+        auto body = makeASTFunction("not", makeMongoHas(arguments[1], element));
         /// The result is a set, which holds a value of the first array once however many times
         /// the array does.
         return makeASTFunction(
-            "arrayDistinct", makeASTFunction("arrayFilter", makeLambda("__mongo_element", std::move(body)), arguments[0]));
+            "arrayDistinct",
+            makeASTFunction(
+                "arrayFilter", makeLambda("__mongo_element", std::move(body)), makeArrayWithCanonicalNumbers(arguments[0])));
     }
 
     if (name == "$setEquals")
     {
+        /// Two sets are equal when each has every element of the other.
         auto arguments = parseArguments(argument);
         requireArgumentCount(name, arguments, 2);
-        auto sorted = [](ASTPtr array) { return makeASTFunction("arraySort", makeASTFunction("arrayDistinct", std::move(array))); };
-        return makeASTFunction("equals", sorted(arguments[0]), sorted(arguments[1]));
+        return withValue(arguments[0], [&](const ASTPtr & left)
+        {
+            return withValue(arguments[1], [&](const ASTPtr & right)
+            {
+                const auto contains_all = [](const ASTPtr & container, const ASTPtr & contained)
+                {
+                    auto element = make_intrusive<ASTIdentifier>("__mongo_element");
+                    return makeASTFunction(
+                        "arrayAll", makeLambda("__mongo_element", makeMongoHas(container, element)), contained->clone());
+                };
+                return makeASTFunction("and", contains_all(right, left), contains_all(left, right));
+            });
+        });
     }
 
     if (name == "$anyElementTrue" || name == "$allElementsTrue")
@@ -2242,6 +2341,7 @@ std::pair<ASTPtr, int> makeGroupOrderKey(const MongoGroupOrder & order, std::str
     for (const auto & key : order.keys)
     {
         auto sort_key = makeMongoSortKey(key.first->clone());
+        keys->arguments->children.push_back(makeMongoSortPrefix(key.first));
         keys->arguments->children.push_back(makeASTFunction("isNotNull", sort_key->clone()));
         keys->arguments->children.push_back(std::move(sort_key));
     }
@@ -2254,7 +2354,23 @@ ASTPtr makeOrderedGroupValues(ASTPtr value, const MongoGroupOrder & order, std::
 {
     auto [key, direction] = makeGroupOrderKey(order, accumulator);
     auto pairs = makeASTFunction("groupArray", makeASTFunction("tuple", std::move(key), std::move(value)));
-    auto sorted = makeASTFunction(direction == 1 ? "arraySort" : "arrayReverseSort", std::move(pairs));
+    /** The values of documents with equal keys - such as the elements a `$unwind` made of one
+      * document, which all keep its key - stay in the order the query collected them in, which is
+      * the order of the stream for them: their position breaks the tie, and the value itself does
+      * not. A descending sort reverses the order of the keys, but not that of their positions.
+      */
+    auto position = make_intrusive<ASTIdentifier>("__mongo_position");
+    auto sort_order = makeASTFunction(
+        "tuple",
+        makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("x"), makeLiteral(Field(UInt64(1)))),
+        direction == 1 ? ASTPtr(position) : makeASTFunction("negate", position));
+    auto order_lambda = makeASTFunction(
+        "lambda",
+        makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTIdentifier>("__mongo_position")),
+        std::move(sort_order));
+    auto positions = makeASTFunction("arrayEnumerate", pairs->clone());
+    auto sorted = makeASTFunction(
+        direction == 1 ? "arraySort" : "arrayReverseSort", std::move(order_lambda), std::move(pairs), std::move(positions));
     auto element = makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("x"), makeLiteral(Field(UInt64(2))));
     return makeASTFunction("arrayMap", makeLambda("x", std::move(element)), std::move(sorted));
 }

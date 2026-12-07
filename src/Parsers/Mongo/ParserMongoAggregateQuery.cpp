@@ -699,7 +699,8 @@ void translateSort(SelectChain & chain, const rapidjson::Value & stage)
 
         const int direction = static_cast<int>(it->value.GetInt64());
         auto key = make_intrusive<ASTIdentifier>(String(stringView(it->name)));
-        order_by->children.push_back(makeMongoOrderByElement(key, direction));
+        for (auto & element : makeMongoOrderByElements(key, direction))
+            order_by->children.push_back(std::move(element));
         order.keys.emplace_back(std::move(key), direction);
     }
 

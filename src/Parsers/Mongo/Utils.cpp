@@ -493,15 +493,61 @@ ASTPtr makeRuntimeArraySize(ASTPtr value)
         makeASTFunction("length", value->clone()));
 }
 
-ASTPtr makeMongoOrderByElement(ASTPtr key, int direction)
+ASTPtr makeMongoSortPrefix(const ASTPtr & key)
 {
-    auto element = make_intrusive<ASTOrderByElement>();
-    element->children.push_back(makeMongoSortKey(std::move(key)));
-    element->direction = direction;
-    /// `nulls_direction` equal to `direction` means `NULLS LAST`, the opposite one `NULLS FIRST`.
-    element->nulls_direction = -1;
-    element->nulls_direction_was_explicitly_specified = true;
-    return element;
+    auto dynamic = makeASTFunction("CAST", key->clone(), make_intrusive<ASTLiteral>(Field(String("Dynamic"))));
+    auto type = makeASTFunction("dynamicType", dynamic->clone());
+    const auto type_matches = [&](const char * pattern)
+    { return makeASTFunction("match", type->clone(), make_intrusive<ASTLiteral>(Field(String(pattern)))); };
+    /// The place of the type in the BSON order: `null`, the numbers, the strings, the documents,
+    /// the arrays (rejected by `makeMongoSortKey`), `ObjectId`, the booleans, the dates.
+    auto rank = makeASTFunction(
+        "multiIf",
+        makeASTFunction("equals", type->clone(), make_intrusive<ASTLiteral>(Field(String("None")))),
+        make_intrusive<ASTLiteral>(Field(UInt64(1))),
+        type_matches(R"(^(U?Int\d+|B?Float\d+|Decimal\d*\(.*\))$)"),
+        make_intrusive<ASTLiteral>(Field(UInt64(2))),
+        type_matches(R"(^(String|FixedString\(\d+\))$)"),
+        make_intrusive<ASTLiteral>(Field(UInt64(3))),
+        type_matches(R"(^UUID$)"),
+        make_intrusive<ASTLiteral>(Field(UInt64(7))),
+        type_matches(R"(^Bool$)"),
+        make_intrusive<ASTLiteral>(Field(UInt64(8))),
+        type_matches(R"(^(Date|DateTime))"),
+        make_intrusive<ASTLiteral>(Field(UInt64(9))),
+        make_intrusive<ASTLiteral>(Field(UInt64(4))));
+    /// The number, by value whatever its type; zero for a value of another type, which the key
+    /// itself orders.
+    auto number = makeASTFunction(
+        "if",
+        type_matches(R"(^(U?Int\d+|B?Float\d+|Decimal\d*\(.*\))$)"),
+        makeASTFunction(
+            "ifNull",
+            makeASTFunction("accurateCastOrNull", dynamic->clone(), make_intrusive<ASTLiteral>(Field(String("Float64")))),
+            make_intrusive<ASTLiteral>(Field(Float64(0)))),
+        make_intrusive<ASTLiteral>(Field(Float64(0))));
+    /// The condition is a constant, so the prefix folds to a constant for any other type.
+    return makeASTFunction(
+        "if",
+        makeIsDynamicType(key),
+        makeASTFunction("tuple", std::move(rank), std::move(number)),
+        makeASTFunction("tuple", make_intrusive<ASTLiteral>(Field(UInt64(0))), make_intrusive<ASTLiteral>(Field(Float64(0)))));
+}
+
+ASTs makeMongoOrderByElements(ASTPtr key, int direction)
+{
+    ASTs result;
+    for (auto expression : {makeMongoSortPrefix(key), makeMongoSortKey(key)})
+    {
+        auto element = make_intrusive<ASTOrderByElement>();
+        element->children.push_back(std::move(expression));
+        element->direction = direction;
+        /// `nulls_direction` equal to `direction` means `NULLS LAST`, the opposite one `NULLS FIRST`.
+        element->nulls_direction = -1;
+        element->nulls_direction_was_explicitly_specified = true;
+        result.push_back(std::move(element));
+    }
+    return result;
 }
 
 std::optional<size_t> MongoQueryKeyNameExtractor::findPosition(const char * begin, const char * end)
