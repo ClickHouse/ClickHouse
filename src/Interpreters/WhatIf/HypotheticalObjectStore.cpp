@@ -7,6 +7,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Interpreters/applyColumnsTransformer.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTColumnsTransformers.h>
@@ -15,6 +16,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
+#include <Common/re2.h>
 
 #include <Poco/String.h>
 
@@ -82,6 +84,48 @@ void collectReads(const IAST & ast, const ColumnsDescription & columns, NameSet 
         collectReads(*child, columns, names);
 }
 
+/// the transformers of a `*` or `COLUMNS('regexp')` that `expand` lists over the columns of the table, otherwise null
+ASTPtr tableMatcherTransformers(const IAST & ast)
+{
+    if (const auto * asterisk = ast.as<ASTAsterisk>(); asterisk && !asterisk->expression)
+        return asterisk->transformers;
+    if (const auto * regexp = ast.as<ASTColumnsRegexpMatcher>(); regexp && !regexp->expression)
+        return regexp->transformers;
+    return nullptr;
+}
+
+/// as `is_column_discarded_by_transformers` in `QueryAnalyzer`: the analysis does not read a column that `EXCEPT` removes
+/// or `REPLACE` substitutes before an `APPLY` uses it
+bool isDiscarded(const String & name, const ASTPtr & transformers)
+{
+    if (!transformers)
+        return false;
+    for (const auto & transformer : transformers->children)
+    {
+        if (transformer->as<ASTColumnsApplyTransformer>())
+            return false;
+        if (const auto * except = transformer->as<ASTColumnsExceptTransformer>())
+        {
+            if (const auto regexp = getColumnsExceptMatcher(*except))
+            {
+                if (RE2::PartialMatch(name, *regexp))
+                    return true;
+            }
+            else if (std::ranges::any_of(
+                         except->children, [&](const ASTPtr & child) { return child->as<ASTIdentifier &>().name() == name; }))
+                return true;
+        }
+        else if (const auto * replace = transformer->as<ASTColumnsReplaceTransformer>())
+        {
+            if (std::ranges::any_of(
+                    replace->children,
+                    [&](const ASTPtr & child) { return child->as<ASTColumnsReplaceTransformer::Replacement &>().name == name; }))
+                return true;
+        }
+    }
+    return false;
+}
+
 /// the columns that the definition names, also inside `ALIAS` columns: constant folding can remove a column
 /// from the analysis, such as `b` in `isNull(b)`, while its type decides the result;
 /// as `ReplaceAliasByExpressionMatcher`, a lambda parameter masks a column of the same name
@@ -102,8 +146,19 @@ void bindNames(const IAST & ast, const ColumnsDescription & columns, const NameS
         if (!masked.contains(name) && bindColumn(name, columns, binding) && columns.hasAlias(name))
             bindNames(*columns.getDefault(name)->expression, columns, {}, binding);
     }
+    const auto transformers = tableMatcherTransformers(ast);
     for (const auto & child : ast.children)
+    {
+        /// the names in `EXCEPT` are not read, the expansion of the matcher records them
+        if (transformers && child == transformers)
+        {
+            for (const auto & transformer : child->children)
+                if (!transformer->as<ASTColumnsExceptTransformer>())
+                    bindNames(*transformer, columns, masked, binding);
+            continue;
+        }
         bindNames(*child, columns, masked, binding);
+    }
 }
 
 /// the analyzer reads a projection with every column as ordinary, so a matcher expands over all of them
@@ -137,9 +192,11 @@ void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, Hypo
 {
     if (ast->as<ASTAsterisk>() || ast->as<ASTColumnsRegexpMatcher>())
     {
+        const auto transformers = tableMatcherTransformers(*ast);
         auto names = expand(*ast, columns);
         for (const auto & name : names)
-            bindColumn(name, columns, binding);
+            if (!isDiscarded(name, transformers))
+                bindColumn(name, columns, binding);
         binding.expansions.emplace_back(ast, std::move(names));
     }
     const auto * function = ast->as<ASTFunction>();
