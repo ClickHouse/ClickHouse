@@ -8,12 +8,14 @@
 #include <Core/ServerUUID.h>
 #include <Core/UUID.h>
 #include <Core/Settings.h>
+#include <Core/SettingsFields.h>
 #include <Databases/DatabaseReplicated.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/NetException.h>
+#include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DDLWorker.h>
@@ -24,6 +26,7 @@
 #include <Parsers/ASTRenameQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
+#include <Processors/QueryPlan/UncompressedCacheUtils.h>
 #include <base/sort.h>
 #include <Poco/Net/NetException.h>
 #include <Common/DNSResolver.h>
@@ -146,14 +149,16 @@ void DDLLogEntry::setSettingsIfRequired(ContextPtr context)
     /// executing host `USE` the initiator's database, which may not exist there and aborts the task,
     /// leaving `ON CLUSTER` queries hanging until `distributed_ddl_task_timeout`; and a new setting
     /// name reaches an older worker during a rolling upgrade as `UNKNOWN_SETTING`. Strip them here,
-    /// mirroring `ClusterProxy::stripInitiatorOnlySettings`.
-    static constexpr std::array initiator_only_settings = {
-        "database", "select", "order", "sort", "filter", "additional_result_filter",
-        "limit", "offset", "page", "format", "input_format", "output_format", "default_format", "compression",
-        "http_allow_database_as_path", "http_allow_table_as_file", "http_allow_filters_as_path",
-        "http_allow_filters_as_unrecognized_url_parameters", "implicit_table_at_top_level"};
-    for (const auto * name : initiator_only_settings)
+    /// using the same list as `ClusterProxy::stripInitiatorOnlySettings` (which also covers
+    /// `async_insert_select_as_async_insert`, meaningful only for the initiator's local `INSERT ... SELECT`).
+    for (std::string_view name : ClusterProxy::getInitiatorOnlySettingNames())
         settings->removeSetting(name);
+
+    /// An explicit `use_uncompressed_cache = 0` is not resolved into these settings (unlike
+    /// `ClusterProxy::resolveAutomaticUncompressedCacheOptOut` does for the settings packet of a secondary
+    /// query): they are reapplied on the worker without the fallback for unknown settings, so writing
+    /// `enable_automatic_use_uncompressed_cache` here would make an older worker reject the task with
+    /// `UNKNOWN_SETTING` during a rolling upgrade. The worker restores the opt-out itself in `makeQueryContext`.
 }
 
 String DDLLogEntry::toString() const
@@ -442,6 +447,14 @@ ContextMutablePtr DDLTaskBase::makeQueryContext(ContextPtr from_context, const Z
         auto settings_changes = *entry.settings;
         query_context->clampToSettingsConstraints(settings_changes, SettingSource::QUERY);
         query_context->applySettingsChanges(settings_changes);
+
+        /// The clamp above drops the initiator's default-valued `use_uncompressed_cache = 0`, so the automatic
+        /// mode, enabled by the settings of the entry, by the profile of this worker or by the `SETTINGS` clause
+        /// of the queued query text, would override the opt-out. Mark it as explicit again; the value stays the
+        /// same, so this does not get around the constraints of this worker.
+        const auto * passed_use_uncompressed_cache = entry.settings->tryGet("use_uncompressed_cache");
+        preserveUncompressedCacheOptOut(
+            *query_context, passed_use_uncompressed_cache && !SettingFieldBool(*passed_use_uncompressed_cache).value);
 
         /// `BACKUP`/`RESTORE ON CLUSTER` runs a per-host continuation on every replica through this DDL
         /// queue, and those hosts derive their S3 credentials from `s3_allow_server_credentials_in_user_queries`.
