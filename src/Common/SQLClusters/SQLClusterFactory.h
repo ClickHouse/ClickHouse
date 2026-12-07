@@ -26,6 +26,11 @@ public:
 
     bool usesReplicatedStorage();
 
+    /// Whether replicated (Keeper) metadata stores a cluster with this name. The local cluster map lags behind it
+    /// until the background watcher reloads, so name-ownership checks read the authoritative metadata.
+    /// Always false for local metadata storage and before loading or after shutdown.
+    bool existsInReplicatedStorage(const String & cluster_name);
+
     void createFromSQL(const ASTCreateSQLClusterQuery & query);
     void alterFromSQL(const ASTAlterSQLClusterQuery & query);
     void dropFromSQL(const ASTDropSQLClusterQuery & query);

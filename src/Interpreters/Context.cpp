@@ -8685,19 +8685,37 @@ void Context::checkReplicatedDatabaseNameIsNotSQLCluster(const String & database
     /// Look the names up in the map directly: `Clusters::getCluster` would expand macros in the database name.
     const std::array<String, 2> names{database_name, DatabaseReplicated::ALL_GROUPS_CLUSTER_PREFIX + database_name};
 
-    std::lock_guard lock(shared->clusters_mutex);
-    if (!shared->clusters)
-        return;
+    auto throw_name_taken = [&](const String & name)
+    {
+        throw Exception(
+            ErrorCodes::CLUSTER_ALREADY_EXISTS,
+            "Cannot use name `{}` for a `Replicated` database: it would replace the topology of SQL cluster `{}`",
+            database_name, name);
+    };
 
-    const auto clusters = shared->clusters->getContainer();
+    {
+        std::lock_guard lock(shared->clusters_mutex);
+        if (shared->clusters)
+        {
+            const auto clusters = shared->clusters->getContainer();
+            for (const auto & name : names)
+            {
+                auto it = clusters.find(name);
+                if (it != clusters.end() && it->second->getSourceId() == Cluster::SourceId::SQL)
+                    throw_name_taken(name);
+            }
+        }
+    }
+
+    /// With Keeper-backed metadata, a cluster created on another replica reaches the local map only when
+    /// the background watcher reloads. Check the shared metadata too, so a lagging replica does not let a
+    /// `Replicated` database take the name. Called without `clusters_mutex`: the factory takes its own mutex
+    /// first and then `clusters_mutex` when it publishes clusters.
+    auto & factory = SQLClusterFactory::instance();
     for (const auto & name : names)
     {
-        auto it = clusters.find(name);
-        if (it != clusters.end() && it->second->getSourceId() == Cluster::SourceId::SQL)
-            throw Exception(
-                ErrorCodes::CLUSTER_ALREADY_EXISTS,
-                "Cannot use name `{}` for a `Replicated` database: it would replace the topology of SQL cluster `{}`",
-                database_name, name);
+        if (factory.existsInReplicatedStorage(name))
+            throw_name_taken(name);
     }
 }
 

@@ -592,6 +592,14 @@ bool SQLClusterFactory::usesReplicatedStorage()
     return metadata_storage->isReplicated();
 }
 
+bool SQLClusterFactory::existsInReplicatedStorage(const String & cluster_name)
+{
+    std::lock_guard lock(mutex);
+    if (!loaded || !metadata_storage || !metadata_storage->isReplicated())
+        return false;
+    return metadata_storage->exists(cluster_name);
+}
+
 void SQLClusterFactory::loadIfNotImpl(std::lock_guard<std::mutex> &)
 {
     if (loaded)
