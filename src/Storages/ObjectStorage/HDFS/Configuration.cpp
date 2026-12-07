@@ -42,9 +42,8 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
-static const std::unordered_set<std::string_view> required_configuration_keys = {"url"};
-static const std::unordered_set<std::string_view> optional_configuration_keys
-    = {"filename", "format", "compression_method", "compression", "structure"};
+static constexpr std::array<std::string_view, 6> named_collection_keys
+    = {"url", "filename", "format", "compression_method", "compression", "structure"};
 
 void StorageHDFSConfiguration::check(ContextPtr context)
 {
@@ -234,7 +233,7 @@ void StorageHDFSConfiguration::fromNamedCollection(const NamedCollection & colle
 {
     /// A stored definition keeps loading with the keys it was created with.
     if (!is_replayed_definition)
-        validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, {}, /* only_query_overrides= */ true);
+        validateNamedCollectionOverrides(collection, named_collection_keys, context);
 
     HDFSStorageParsedArguments parsed_arguments;
     parsed_arguments.fromNamedCollection(collection, context);

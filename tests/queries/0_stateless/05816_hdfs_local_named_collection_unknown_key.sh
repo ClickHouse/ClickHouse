@@ -2,7 +2,8 @@
 # Tags: no-fasttest
 # Tag no-fasttest: HDFS and Iceberg are not in the fast test build
 
-# A key-value argument that the HDFS or Local configuration does not read is rejected in the named collection form.
+# A key-value argument that the HDFS or Local configuration does not read is rejected in the named collection form,
+# unless `throw_on_unknown_storage_setting` is disabled.
 # Keys stored in the collection itself are not checked.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -55,3 +56,11 @@ ${CLICKHOUSE_CLIENT} -q "DESCRIBE TABLE hdfs(${NC}_hdfs)"
 ${CLICKHOUSE_CLIENT} -q "DESCRIBE TABLE hdfs(${NC}_hdfs, url = 'hdfs://localhost:12222/b.tsv', filename = 'c.tsv', format = 'CSV', compression_method = 'none', structure = 'y UInt8')"
 ${CLICKHOUSE_CLIENT} -q "DESCRIBE TABLE hdfs(${NC}_hdfs, compression = 'gzip')"
 ${CLICKHOUSE_CLIENT} -q "DESCRIBE TABLE icebergLocal(${NC}_local, path = '${P}other', format = 'Parquet', structure = 'y Int32')"
+
+echo "-- throw_on_unknown_storage_setting = 0 ignores an unknown key, also through compatibility"
+${CLICKHOUSE_CLIENT} -q "DESCRIBE TABLE hdfs(${NC}_hdfs, foo_bar = 'x')" 2>&1 | grep -o "Set \`throw_on_unknown_storage_setting = 0\` to ignore it. (BAD_ARGUMENTS)" | head -1
+${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 0 -q "DESCRIBE TABLE hdfs(${NC}_hdfs, foo_bar = 'x')"
+${CLICKHOUSE_CLIENT} --send_logs_level=warning --throw_on_unknown_storage_setting 0 -q "DESCRIBE TABLE hdfs(${NC}_hdfs, foo_bar = 'x') FORMAT Null" 2>&1 \
+    | grep -o "Ignoring unknown key \`foo_bar\` passed over named collection" | head -1
+${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 0 -q "CREATE TABLE t_hdfs (x UInt32) ENGINE = HDFS(${NC}_hdfs, formt = 'CSV'); DROP TABLE t_hdfs"
+${CLICKHOUSE_CLIENT} --send_logs_level=error --compatibility 26.9 -q "DESCRIBE TABLE icebergLocal(${NC}_local, foo_bar = 'x')"

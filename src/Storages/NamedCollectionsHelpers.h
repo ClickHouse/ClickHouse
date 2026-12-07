@@ -9,6 +9,7 @@
 #include <Common/quoteString.h>
 #include <Common/re2.h>
 
+#include <span>
 #include <string_view>
 
 #include <fmt/format.h>
@@ -49,6 +50,11 @@ void checkNamedCollectionOverride(
 /// Does nothing if the source does not refer to an existing named collection. Does not register dependencies.
 void checkNamedCollectionOverridesInDictionarySource(
     const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context);
+
+/// Throws `BAD_ARGUMENTS` for a key that the query passed over the collection (see `isQueryOverridden`) and that is not in
+/// `allowed_keys`. With `throw_on_unknown_storage_setting` disabled in `context`, such a key is ignored with a warning instead.
+void validateNamedCollectionOverrides(
+    const NamedCollection & collection, std::span<const std::string_view> allowed_keys, const ContextPtr & context);
 
 /// Helper function to get named collection for table engine.
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
@@ -156,14 +162,12 @@ std::ostream & operator << (std::ostream & ostr, const NamedCollectionValidateKe
 template <class keys_cmp> using ValidateKeysMultiset = std::multiset<NamedCollectionValidateKey<keys_cmp>, std::less<NamedCollectionValidateKey<keys_cmp>>>;
 using ValidateKeysSet = std::multiset<std::string_view>;
 
-/// With `only_query_overrides`, an unexpected key is an error only if the query passed it (see `isQueryOverridden`).
 template <typename Keys = ValidateKeysSet>
 void validateNamedCollection(
     const NamedCollection & collection,
     const Keys & required_keys,
     const Keys & optional_keys,
-    const std::vector<std::shared_ptr<re2::RE2>> & optional_regex_keys = {},
-    bool only_query_overrides = false)
+    const std::vector<std::shared_ptr<re2::RE2>> & optional_regex_keys = {})
 {
     NamedCollection::Keys keys = collection.getKeys();
     auto required_keys_copy = required_keys;
@@ -189,7 +193,7 @@ void validateNamedCollection(
             [&](const std::shared_ptr<re2::RE2> & regex) { return re2::RE2::PartialMatch(key, *regex); })
             != optional_regex_keys.end();
 
-        if (!match && (!only_query_overrides || collection.isQueryOverridden(key)))
+        if (!match)
         {
              throw Exception(
                  ErrorCodes::BAD_ARGUMENTS,

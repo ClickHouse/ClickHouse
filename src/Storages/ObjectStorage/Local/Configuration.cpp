@@ -24,9 +24,8 @@ extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 extern const int BAD_ARGUMENTS;
 }
 
-static const std::unordered_set<std::string_view> required_configuration_keys = {"path"};
-static const std::unordered_set<std::string_view> optional_configuration_keys
-    = {"format", "compression_method", "compression", "structure"};
+static constexpr std::array<std::string_view, 5> named_collection_keys
+    = {"path", "format", "compression_method", "compression", "structure"};
 
 void LocalStorageParsedArguments::fromNamedCollection(const NamedCollection & collection, ContextPtr)
 {
@@ -151,7 +150,7 @@ void StorageLocalConfiguration::fromNamedCollection(const NamedCollection & coll
 {
     /// A stored definition keeps loading with the keys it was created with.
     if (!is_replayed_definition)
-        validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, {}, /* only_query_overrides= */ true);
+        validateNamedCollectionOverrides(collection, named_collection_keys, context);
 
     LocalStorageParsedArguments parsed_arguments;
     parsed_arguments.fromNamedCollection(collection, context);
