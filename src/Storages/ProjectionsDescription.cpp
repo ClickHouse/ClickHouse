@@ -18,6 +18,7 @@
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IdentifierSemantic.h>
+#include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/addTypeConversionToAST.h>
@@ -328,6 +329,12 @@ ProjectionQueryAnalysis analyzeProjectionQuery(
     ASTPtr & query_ast, const StoragePtr & source, QueryProcessingStage::Enum to_stage, const ContextPtr & query_context)
 {
     auto context = Context::createCopy(query_context);
+
+    /// The query has `SETTINGS` (see `ASTProjectionSelectQuery::cloneToASTSelect`): they keep the names of its expressions
+    /// the same, whatever the settings of the session that creates the projection or loads the table are.
+    if (ASTPtr query_settings = query_ast->as<ASTSelectQuery &>().settings())
+        InterpreterSetQuery(query_settings, context).executeForCurrentContext(/*ignore_setting_constraints=*/ true);
+
     const Settings & settings = context->getSettingsRef();
 
     if (settings[Setting::enable_global_with_statement])
