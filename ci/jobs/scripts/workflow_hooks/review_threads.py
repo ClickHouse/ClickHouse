@@ -35,10 +35,10 @@ AI_REVIEW_BOT_LOGIN = "clickhouse-gh"
 # suffix, so the plain `AI_REVIEW_BOT_LOGIN` is used there.
 AI_REVIEW_BOT_REST_LOGIN = f"{AI_REVIEW_BOT_LOGIN}[bot]"
 
-# The `post_updateable_comment` tag of the AI review comment. A tag of its own (not
-# the `review` section praktika reserves in its combined report comment) keeps the
-# review in its own comment, immune to that comment being reset each config run.
-REVIEW_COMMENT_TAG = "code_review"
+# The `post_updateable_comment` tag of the AI review section. It lives in praktika's
+# combined report comment; `native_jobs.py` reserves it with `None` (preserve) so the
+# review the `Code Review` job writes there survives each config re-run.
+REVIEW_COMMENT_TAG = "review"
 
 # Verdicts recorded in the review-state marker (see `fetch_review_state`).
 REVIEW_STATE_GREEN = "green"
@@ -101,6 +101,30 @@ def fetch_review_state(info):
     if not match:
         return None
     return match.group(1), match.group(2)
+
+
+# The body of the `:review:` section inside praktika's combined report comment, so the
+# `review_state.py` pre-hook can mark it pending while keeping its content.
+_REVIEW_SECTION_RE = re.compile(
+    r"<!-- CI automatic comment start :review: -->\n?(.*?)\n?<!-- CI automatic comment end :review: -->",
+    re.DOTALL,
+)
+
+
+def fetch_review_section(info):
+    """The current body of the review section (between its tags) in the app's comment,
+    or None if there is no review yet. Raises on API failure."""
+    out = GH.get_output_with_retries(
+        f"gh api repos/{info.repo_name}/issues/{info.pr_number}/comments --paginate "
+        f'--jq \'.[] | select(.user.type == "Bot" and .user.login == "{AI_REVIEW_BOT_REST_LOGIN}") | .body\'',
+        verbose=True,
+        strict=True,
+    )
+    match = _REVIEW_SECTION_RE.search(out)
+    if not match:
+        return None
+    section = match.group(1).strip()
+    return section or None
 
 
 def fetch_live_labels(info):

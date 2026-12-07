@@ -932,7 +932,9 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
                     "report": body,
                     "param_1": "",
                     "summary": "",
-                    "review": "",
+                    # None: reserve the section but keep it, so the `Code Review` job's
+                    # review survives a config re-run instead of being wiped each time.
+                    "review": None,
                     "coverage": "",
                 },
             )

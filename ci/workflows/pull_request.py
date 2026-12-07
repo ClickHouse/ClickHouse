@@ -342,6 +342,9 @@ workflow = Workflow.Config(
         "python3 ./ci/jobs/scripts/workflow_hooks/ci_links.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/store_data.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/pr_labels_and_category.py",
+        # Marks the AI review comment as pending (for the previous change) when the
+        # change has moved on, keeping the previous review visible until it re-runs.
+        "python3 ./ci/jobs/scripts/workflow_hooks/review_state.py",
         configure_performance_shards,
         configure_toolchain_builds,
         "python3 ./ci/jobs/scripts/workflow_hooks/version_log.py",

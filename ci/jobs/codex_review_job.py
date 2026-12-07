@@ -5,12 +5,13 @@ AI-based automated PR code review job, backed by the OpenAI Codex CLI
 Codex shells out to `gh` with `GH_CONFIG_DIR` unset (`GH_PREFIX`), so it runs as
 the app the job requires to be authenticated up front (`enable_gh_auth=True`).
 
-The agent writes a free-form Markdown summary to `REVIEW_FILE`. The job posts it as
-its own standalone comment (via `post_updateable_comment`), so the comment is always
-authored by the pre-authenticated app, not the agent's account, and embeds a hidden
-review-state marker in it (the hash of the reviewed change and the gate verdict) that
-`filter_job` and this job read to skip the whole job, or just the model pass, when the
-change was already reviewed. When the summary's Final Verdict is `✅ Approve`, the job also
+The agent writes a free-form Markdown summary to `REVIEW_FILE`. The job posts it into
+the `review` section of praktika's combined report comment (via
+`post_updateable_comment`), so it is always authored by the pre-authenticated app, not
+the agent's account, and embeds a hidden review-state marker in it (the hash of the
+reviewed change and the gate verdict) that `filter_job` and this job read to skip the
+whole job, or just the model pass, when the change was already reviewed. When the
+summary's Final Verdict is `✅ Approve`, the job also
 submits an `APPROVE` review on the reviewed commit, so the approval is recorded
 on GitHub (needed for compliance); any other verdict dismisses the app's earlier
 approvals of the PR. A review whose sessions the provider stopped as a cybersecurity risk does not
@@ -278,13 +279,13 @@ def _pre_review_prompt(info):
 
 
 def _post_review_comment(diff_hash, verdict):
-    """Post (or update in place) the standalone review comment: the agent's summary
-    from REVIEW_FILE followed by the hidden review-state marker (the change hash and
-    the gate `verdict`), which `filter_job` and this job read on the next run.
+    """Write the review into the `review` section of praktika's combined report comment:
+    the agent's summary from REVIEW_FILE followed by the hidden review-state marker (the
+    change hash and the gate `verdict`), which `filter_job` and this job read on the next
+    run. This replaces any pending note the `review_state.py` pre-hook had added.
 
-    The review is its own comment because `native_jobs.py` does not reserve the
-    `review` tag in its combined report comment, so `post_updateable_comment` creates
-    a separate one and the config run never resets it. Raises on failure."""
+    `native_jobs.py` reserves the `review` section with `None` (preserve), so it exists
+    for this update and is not wiped on a config re-run. Raises on failure."""
     with open(REVIEW_FILE, encoding="utf-8") as f:
         body = f"{f.read()}\n\n{review_state_marker(diff_hash, verdict)}\n"
     if not GH.post_updateable_comment(comment_tags_and_bodies={REVIEW_COMMENT_TAG: body}):
