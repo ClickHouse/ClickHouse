@@ -41,15 +41,20 @@ String getOptionalString(const Poco::JSON::Object & json, const String & key)
 
 }
 
+/// Splits `s3://<bucket>/<key>` as written.
+/// Cannot use `S3::URI` because it percent-decodes key, but Iceberg clients do not.
+/// For `s3://bucket/a%2Fb`, clients use key `a%2Fb`, but `S3::URI` gives `a/b`.
 IcebergRESTCatalogS3Location IcebergRESTCatalogS3Location::parse(const String & location)
 {
     /// TODO: support s3a:// and s3n://
     if (!location.starts_with(S3_SCHEME))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Location {} is not an s3:// URI", location);
-    const auto slash = location.find('/', S3_SCHEME.size());
-    if (slash == String::npos)
-        return {.bucket = location.substr(S3_SCHEME.size()), .key = ""};
-    return {.bucket = location.substr(S3_SCHEME.size(), slash - S3_SCHEME.size()), .key = location.substr(slash + 1)};
+
+    const auto bucket_and_key = std::string_view(location).substr(S3_SCHEME.size());
+    const auto slash = bucket_and_key.find('/');
+    if (slash == std::string_view::npos)
+        return {.bucket = String(bucket_and_key), .key = ""};
+    return {.bucket = String(bucket_and_key.substr(0, slash)), .key = String(bucket_and_key.substr(slash + 1))};
 }
 
 String IcebergRESTCatalogWarehouseCredential::getSessionName() const
