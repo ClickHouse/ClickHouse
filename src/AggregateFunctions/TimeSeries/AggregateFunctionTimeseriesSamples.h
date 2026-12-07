@@ -592,9 +592,17 @@ private:
             return;
 
         mergeOverlappingChunks();
-        /// The array has only as much room as the chunks left, so the number of samples is checked again
-        /// when the number of chunks doubles.
-        chunks.shrink_to_fit();
+        if (chunks.size() > chunks.capacity() / 2)
+        {
+            /// Merging has freed little room, so the array grows now.
+            chunks.reserve(2 * chunks.capacity());
+        }
+        else
+        {
+            /// The array has only as much room as the chunks left, so the number of samples is checked again
+            /// when the number of chunks doubles.
+            chunks.shrink_to_fit();
+        }
     }
 
     /// Returns the first position in the sorted samples `[begin, end)` with a timestamp not less than `timestamp`.

@@ -1,22 +1,11 @@
-samples (125856):
-125856
-cases (96):
-96
-scalar add, one thread (96 96):
-96	96
-scalar add, parallel, small blocks (96 96):
-96	96
-addMany, one array per run (96 96):
-96	96
-addMany, one array per run, the last run first (96 96):
-96	96
-addMany, one array per case (96 96):
-96	96
-merge of partial states, ascending (96 96):
-96	96
-merge of partial states, descending (96 96):
-96	96
-serialization roundtrip (192 192):
-192	192
-remote() (96 96):
-96	96
+samples	78264
+cases	48
+scalar add, one thread	48	48
+scalar add, parallel, small blocks	48	48
+addMany, one array per run	48	48
+addMany, arrays of 7 samples	48	48
+addMany, one array per case	48	48
+merge of partial states, ascending	48	48
+merge of partial states, descending	48	48
+serialization of a whole state	48	48
+merge of deserialized states	48	48
