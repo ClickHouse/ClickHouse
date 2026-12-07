@@ -123,4 +123,16 @@ EOF
 # The destination has `arr` but not `arr.size0`, which takes the default of its type, so the default of `arr` is not read.
 ${CLICKHOUSE_CLIENT} --user $user --send_logs_level=error --query "SELECT k, ignore(arr.size0) FROM $db.test_buffer_9"
 
+${CLICKHOUSE_CLIENT} <<EOF
+CREATE TABLE $db.test_table_10 (k UInt32, t Tuple(a String)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO $db.test_table_10 VALUES (1, tuple('secret'));
+CREATE TABLE $db.test_buffer_10 (k UInt32, t Tuple(a String),
+    x UInt64 DEFAULT arraySum(arrayMap(t -> t.a + 1, CAST([tuple(1), tuple(2)], 'Array(Tuple(a UInt8))'))))
+    ENGINE = Buffer($db, test_table_10, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+GRANT SELECT ON $db.test_buffer_10 TO $user;
+GRANT SELECT(k, x) ON $db.test_table_10 TO $user;
+EOF
+# `t.a` in the default is the field of the lambda argument `t`, not the column the user may not read.
+${CLICKHOUSE_CLIENT} --user $user --send_logs_level=error --query "SELECT k, x FROM $db.test_buffer_10"
+
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS $user"

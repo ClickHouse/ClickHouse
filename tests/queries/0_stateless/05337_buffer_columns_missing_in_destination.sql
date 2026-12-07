@@ -134,13 +134,21 @@ SELECT x FROM buf_a;
 SELECT k, x FROM buf_a;
 -- { echoOff }
 
--- The lambda parameter `arr` is not a column the default reads. Without the plan optimizations,
--- which would prune it, reading and converting the column `arr` fails.
-CREATE TABLE dst_l (k UInt32, arr String) ENGINE = MergeTree ORDER BY k;
-INSERT INTO dst_l VALUES (1, 'not an array');
-CREATE TABLE buf_l (k UInt32, arr Array(UInt8), l UInt64 DEFAULT arraySum(arrayMap(arr -> arr + 1, [1, 2])))
+-- The lambda parameters `arr` and `t` and the field `t.a` of `t` are not columns the defaults read. Without the plan
+-- optimizations, which would prune them, reading and converting the columns `arr` and `t.a` fails.
+CREATE TABLE dst_l (k UInt32, arr String, t Tuple(a String)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO dst_l VALUES (1, 'not an array', tuple('not an array'));
+CREATE TABLE buf_l
+(
+    k UInt32,
+    arr Array(UInt8),
+    l UInt64 DEFAULT arraySum(arrayMap(arr -> arr + 1, [1, 2])),
+    t Tuple(a Array(UInt8)),
+    f UInt64 DEFAULT arraySum(arrayMap(t -> t.a + 1, CAST([tuple(1), tuple(2)], 'Array(Tuple(a UInt8))')))
+)
 ENGINE = Buffer(currentDatabase(), dst_l, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 SELECT k, l FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
+SELECT k, f FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
 
 DROP TABLE buf_s;
 DROP TABLE dst_s;

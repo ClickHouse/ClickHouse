@@ -343,6 +343,7 @@ void collectDefaultInputs(
         return;
 
     RequiredSourceColumnsVisitor::Data required;
+    required.mask_lambda_argument_fields = true;
     RequiredSourceColumnsVisitor(required).visit(column_default->expression);
 
     /// A dotted name can be a subcolumn in one table and a column in the other, so both must read the same column.

@@ -127,3 +127,4 @@ SELECT x FROM buf_a;
 SELECT k, x FROM buf_a;
 row	9
 1	5
+1	5
