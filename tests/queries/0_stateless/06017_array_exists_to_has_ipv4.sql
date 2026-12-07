@@ -32,3 +32,20 @@ CREATE TABLE t_06017_dst (v UInt8) ENGINE = Memory;
 INSERT INTO t_06017_dst SELECT arrayExists(x -> x = toUInt32(16909060), [toIPv4('1.2.3.4')]);
 SELECT * FROM t_06017_dst;
 DROP TABLE t_06017_dst;
+
+-- The same values carried by Dynamic or Variant.
+DROP TABLE IF EXISTS t_06017_dynamic;
+CREATE TABLE t_06017_dynamic (arr Array(Dynamic)) ENGINE = Memory;
+INSERT INTO t_06017_dynamic SELECT CAST([toIPv4('0.0.0.1')] AS Array(Dynamic));
+SELECT arrayExists(x -> x = toUInt32(1), arr) FROM t_06017_dynamic;
+DROP TABLE t_06017_dynamic;
+
+SELECT arrayExists(x -> x = toUInt32(1), CAST([toIPv4('0.0.0.1')] AS Array(Dynamic)));
+SELECT arrayExists(x -> x = (1, toUInt32(1)), CAST([(1, toIPv4('0.0.0.1'))] AS Array(Tuple(UInt8, Dynamic))));
+
+SET allow_suspicious_variant_types = 1;
+DROP TABLE IF EXISTS t_06017_variant;
+CREATE TABLE t_06017_variant (arr Array(Variant(IPv4, UInt32))) ENGINE = Memory;
+INSERT INTO t_06017_variant SELECT [CAST(toIPv4('0.0.0.1') AS Variant(IPv4, UInt32))];
+SELECT arrayExists(x -> x = CAST(toUInt32(1) AS Variant(IPv4, UInt32)), arr) FROM t_06017_variant;
+DROP TABLE t_06017_variant;

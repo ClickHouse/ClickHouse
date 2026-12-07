@@ -31,6 +31,7 @@ namespace
 /// trailing NULs, or raw Fields, which are not padded. The two therefore agree only when the
 /// element and needle types are identical, and a container agrees only when its members do.
 /// `has` over a constant array also compares raw Fields, which cannot compare `IPv4` with a number.
+/// For `Dynamic` and `Variant`, `has` also compares the stored type, while `equals` compares the values.
 bool pairIsNotEqualityEquivalent(const DataTypePtr & element_type, const DataTypePtr & needle_type)
 {
     auto element = removeNullable(removeLowCardinality(element_type));
@@ -64,6 +65,9 @@ bool pairIsNotEqualityEquivalent(const DataTypePtr & element_type, const DataTyp
             || pairIsNotEqualityEquivalent(element_map->getValueType(), needle_map->getValueType());
 
     if (isIPv4(element) != isIPv4(needle))
+        return true;
+
+    if (isDynamic(element) || isDynamic(needle) || isVariant(element) || isVariant(needle))
         return true;
 
     return isStringOrFixedString(element) && isStringOrFixedString(needle) && !element->equals(*needle);
