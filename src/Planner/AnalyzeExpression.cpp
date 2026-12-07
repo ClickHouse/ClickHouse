@@ -30,11 +30,14 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
+#include <Parsers/ASTSubquery.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
@@ -262,6 +265,32 @@ public:
     }
 };
 
+/// Whether the expression has something that `rewrite_in_to_join` can rewrite: a subquery,
+/// or `IN` whose right side is not a set of constants and so can name a table.
+static bool hasSubqueryOrInOverTable(const IAST & ast)
+{
+    checkStackSize();
+
+    if (ast.as<ASTSubquery>())
+        return true;
+
+    if (const auto * function = ast.as<ASTFunction>();
+        function && functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
+    {
+        const auto & set = function->arguments->children[1];
+        const auto * set_function = set->as<ASTFunction>();
+        bool is_set_of_constants = set->as<ASTLiteral>() || (set_function && (set_function->name == "tuple" || set_function->name == "array"));
+        if (!is_set_of_constants)
+            return true;
+    }
+
+    for (const auto & child : ast.children)
+        if (child && hasSubqueryOrInOverTable(*child))
+            return true;
+
+    return false;
+}
+
 static CoreAnalysisResult buildExpressionCoreDAG(
     const ASTPtr & expression_ast,
     const NamesAndTypesList & available_columns,
@@ -305,11 +334,6 @@ static CoreAnalysisResult buildExpressionCoreDAG(
 
     auto execution_context = Context::createCopy(context);
 
-    /// `rewrite_in_to_join` turns `x IN (SELECT ...)` into a correlated `EXISTS`, whose subquery
-    /// only the planner of a whole query can execute. Standalone actions are executed on a block
-    /// alone (e.g. by `CheckConstraintsTransform`), so keep the plain `IN` with its set.
-    execution_context->setSetting("rewrite_in_to_join", false);
-
     /// The Analyzer keeps scalar subqueries in the query tree, while the legacy
     /// `TreeRewriter` executes them before compiling a standalone expression.
     /// Do the same on a private AST copy: standalone actions have no surrounding
@@ -329,6 +353,14 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     /// idempotent, and callers that receive the expression outside DDL have no other chance.
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(expression_ast_for_analysis, execution_context);
+
+    /// `rewrite_in_to_join` turns `x IN (SELECT ...)` into a correlated `EXISTS`, whose subquery
+    /// only the planner of a whole query can execute. Standalone actions are executed on a block
+    /// alone (e.g. by `CheckConstraintsTransform`), so keep the plain `IN` with its set.
+    /// The setting is changed only for an expression that it can rewrite: the functions of the
+    /// expression read the settings of this context as well (`getSetting`).
+    if (hasSubqueryOrInOverTable(*expression_ast_for_analysis))
+        execution_context->setSetting("rewrite_in_to_join", false);
 
     Scalars scalars;
     Scalars local_scalars;
