@@ -678,7 +678,7 @@ private:
     }
 
     static void executeArraysOfStrings(
-        const PaddedPODArray<UInt8> & cond,
+        PaddedSpan<const UInt8> cond,
         const ColumnArray & then_array,
         bool then_is_const,
         const ColumnArray & else_array,
@@ -878,7 +878,7 @@ private:
     }
 
     static void insertFromThenOrElse(
-        IColumn & result, const PaddedPODArray<UInt8> & cond, const IColumn & then_col, const IColumn & else_col)
+        IColumn & result, PaddedSpan<const UInt8> cond, const IColumn & then_col, const IColumn & else_col)
     {
         const bool then_is_const = isColumnConst(then_col);
         const bool else_is_const = isColumnConst(else_col);

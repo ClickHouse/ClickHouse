@@ -32,6 +32,7 @@ void registerTableFunctionYTsaurus(TableFunctionFactory & factory);
 void registerTableFunctionRedis(TableFunctionFactory & factory);
 void registerTableFunctionBigQuery(TableFunctionFactory & factory);
 void registerTableFunctionElasticsearch(TableFunctionFactory & factory);
+void registerTableFunctionMSSQL(TableFunctionFactory & factory);
 
 #if USE_ARROWFLIGHT
 void registerTableFunctionArrowFlight(TableFunctionFactory & factory);
