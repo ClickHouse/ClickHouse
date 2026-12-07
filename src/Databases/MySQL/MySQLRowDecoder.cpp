@@ -428,10 +428,13 @@ Float64 ValueConverter::roundFloat(Float64 value) const
     if (!definition.type.precision || !std::isfinite(value))
         return value;
 
-    /// As MySQL does it: the fraction is rounded to the nearest number, to the even one of the two nearest.
+    /// As MySQL does it (`my_double_round`): the value multiplied by 10^D is rounded to the nearest whole number,
+    /// to the even one of the two nearest, so `-2.5` becomes `-2` for `D` = 0, as `2.5` becomes `2`.
     const Float64 power = std::pow(10.0, static_cast<Float64>(definition.type.scale));
-    const Float64 whole = std::floor(value);
-    return whole + std::rint((value - whole) * power) / power;
+    const Float64 scaled = value * power;
+    if (!std::isfinite(scaled))
+        return value;
+    return std::rint(scaled) / power;
 }
 
 void ValueConverter::checkKeyValueIsExact(Int64 year, UInt32 month, UInt32 day) const

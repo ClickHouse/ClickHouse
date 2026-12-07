@@ -143,3 +143,29 @@ TEST(MySQLRowDecoder, SizeOfVector)
     EXPECT_THROW(converter.insertFromText(*column, std::string_view("\0\0\x80", 3)), Exception);
     EXPECT_EQ(column->size(), 2);
 }
+
+TEST(MySQLRowDecoder, RoundingOfFloatWithScale)
+{
+    auto round = [](const char * type, std::string_view text)
+    {
+        ColumnDefinition definition;
+        definition.name = "f";
+        definition.type = parseColumnDataType(type);
+
+        ValueConverter converter(definition);
+        auto column = converter.getType()->createColumn();
+        converter.insertFromText(*column, text);
+        return (*column)[0].safeGet<Float64>();
+    };
+
+    /// As MySQL rounds the values of `DOUBLE(M, D)`: to the nearest, to the even one of the two nearest,
+    /// in the same way for the negative values.
+    EXPECT_EQ(round("double(10,0)", "2.5"), 2.0);
+    EXPECT_EQ(round("double(10,0)", "3.5"), 4.0);
+    EXPECT_EQ(round("double(10,0)", "-2.5"), -2.0);
+    EXPECT_EQ(round("double(10,0)", "-3.5"), -4.0);
+    EXPECT_EQ(round("double(10,0)", "-4.5"), -4.0);
+    EXPECT_EQ(round("double(10,0)", "-4.6"), -5.0);
+    EXPECT_EQ(round("double(10,2)", "-1.125"), -1.12);
+    EXPECT_EQ(round("double(10,2)", "1.375"), 1.38);
+}
