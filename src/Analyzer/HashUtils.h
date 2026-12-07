@@ -85,7 +85,9 @@ using QueryTreeNodePtrWithLocalHashIgnoreAliasesMap = std::unordered_map<QueryTr
 
 class ColumnNode;
 using ColumnNodePtr = std::shared_ptr<ColumnNode>;
-using ColumnNodePtrWithHash = QueryTreeNodeWithHash<ColumnNodePtr>;
+/// The correlated columns of a query: the columns of the table expressions of the outer queries.
+/// They are compared by the identity of the column source, the same as the columns of the query they are searched among.
+using ColumnNodePtrWithHash = QueryTreeNodeWithHash<ColumnNodePtr, /*compare_aliases*/ true, /*local*/ true>;
 using ColumnNodePtrWithHashSet = std::unordered_set<ColumnNodePtrWithHash>;
 
 }
