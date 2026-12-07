@@ -1,4 +1,4 @@
--- arraySort and arrayReverseSort by a lambda keep the order of the elements for which the lambda returns equal values.
+-- arraySort and arrayReverseSort by a lambda keep the order of unequal elements for which the lambda returns equal values.
 -- Most arrays are long, so that they are not sorted by an insertion sort, which keeps that order anyway.
 
 SELECT arraySort(x -> x % 2, [5, 2, 3, 4, 1]), arrayReverseSort(x -> x % 2, [5, 2, 3, 4, 1]);
