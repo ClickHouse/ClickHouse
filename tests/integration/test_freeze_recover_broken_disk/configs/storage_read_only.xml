@@ -13,8 +13,8 @@
             </web_unreachable>
             <!-- A local disk used to exercise the state `DiskLocal` enters when write
                  access is lost: read-only but still readable and not broken. The test
-                 removes write permission on its root and the periodic disk checker
-                 picks the state up. -->
+                 remounts its root read-only and the periodic disk checker picks the
+                 state up. -->
             <ro_local>
                 <type>local</type>
                 <path>/var/lib/clickhouse/ro_local/</path>
