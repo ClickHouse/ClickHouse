@@ -116,18 +116,21 @@ void ReadManager::init(
         stages[i].schedulable_row_groups.resize(num_row_groups);
         stages[i].row_group_tasks_to_schedule.resize(num_row_groups);
     }
-    /// Read-ahead starts nothing for row groups that are not processed, have an offset-index column or have all columns in
-    /// the columns cache, so it is off if every row group is such or no column is read. It is also off for page cache
-    /// reads: the cells they read are not counted by the read-ahead bound.
+    /// Read-ahead starts nothing for row groups that are not processed, have an offset-index column or read the data of
+    /// no column (all columns are in the columns cache or skipped with PREWHERE), so it is off if every row group is such
+    /// or no column is read. It is also off for page cache reads: the cells they read are not counted by the read-ahead bound.
     column_data_read_ahead = reader.options.is_remote_fs && reader.prefetcher.readsInBackground()
         && !reader.prefetcher.readsThroughPageCache() && !reader.primitive_columns.empty()
-        && std::any_of(reader.row_groups.begin(), reader.row_groups.end(), [](const RowGroup & row_group)
+        && std::any_of(reader.row_groups.begin(), reader.row_groups.end(), [&](const RowGroup & row_group)
             {
-                return row_group.need_to_process
-                    && std::none_of(row_group.columns.begin(), row_group.columns.end(),
-                        [](const ColumnChunk & column) { return static_cast<bool>(column.offset_index_prefetch); })
-                    && std::any_of(row_group.columns.begin(), row_group.columns.end(),
-                        [](const ColumnChunk & column) { return !column.served_from_cache; });
+                if (!row_group.need_to_process
+                    || std::any_of(row_group.columns.begin(), row_group.columns.end(),
+                        [](const ColumnChunk & column) { return column.offset_index_prefetch || !column.offset_index.page_locations.empty(); }))
+                    return false;
+                for (size_t i = 0; i < row_group.columns.size(); ++i)
+                    if (!row_group.columns[i].served_from_cache && !reader.isSkippedWithFilter(row_group, i))
+                        return true;
+                return false;
             });
     column_data_read_ahead_row_groups.resize(num_row_groups);
     column_data_read_ahead_run_slots.assign(num_row_groups, 0);
@@ -515,9 +518,12 @@ void ReadManager::addTasksToReadColumns(size_t row_group_idx, size_t row_subgrou
             /// Formed from the columns cache instead, see `Reader::getOrFormOutputColumn`.
             if (c.served_from_cache)
                 continue;
+            /// Its step is not run in this row group, see `RowGroup::filter_passes_all_rows`.
+            if (reader.isSkippedWithFilter(row_group, i))
+                continue;
             if (is_offset_index)
             {
-                if (c.offset_index_prefetch && c.offset_index.page_locations.empty())
+                if ((c.offset_index_prefetch || c.locate_pages_from_headers) && c.offset_index.page_locations.empty())
                 {
                     LOG_TEST(getLog(), "addTasksToReadColumns: added OffsetIndex: i={} step_idx={} row_group_idx={} row_subgroup_idx={}", i, step_idx, row_group_idx, row_subgroup_idx);
 
@@ -843,6 +849,11 @@ void ReadManager::scheduleTasksIfNeeded(ReadStage stage_idx)
         size_t i = first_incomplete_row_group.load();
         if (row_group_idx != i)
             return false;
+        /// Stages before `ColumnData` handle the whole row group at once. The first incomplete row group
+        /// must be able to pass them even when a later row group holds the stage's memory, otherwise
+        /// it waits for that memory while the later row group waits for it to be delivered.
+        if (stage_idx < ReadStage::ColumnData)
+            return true;
         const RowGroup & row_group = reader.row_groups[row_group_idx];
         /// Must check stage first so that read_ptr is meaningful (we start advancing it in finishRowSubgroupStage).
         /// Using acquire ordering to synchronize with the release (seq_cst) store in `finishRowGroupStage`.
@@ -969,7 +980,9 @@ void ReadManager::readAheadColumnData()
     size_t depth = parser_shared_resources->getIOThreadsPerReader();
     Stage & stage = stages[size_t(ReadStage::ColumnData)];
     auto limits = SharedResourcesExt::getLimitsPerReader(*parser_shared_resources, stage.memory_target_fraction);
-    if (depth <= limits.parsing_threads)
+    /// When decoding uses up the share, keep one more row group ahead if its read is small and admission would not merge it with others.
+    bool only_small_reads = depth <= limits.parsing_threads;
+    if (only_small_reads && parser_shared_resources->max_io_threads <= 1)
         return;
 
     size_t budget = limits.memory_high_watermark;
@@ -986,6 +999,8 @@ void ReadManager::readAheadColumnData()
     auto depth_is_full = [&]
     {
         size_t read_ahead_slots = column_data_read_ahead_count.load(std::memory_order_acquire);
+        if (only_small_reads)
+            return read_ahead_slots >= 1;
         return stage.batches_in_progress.load(std::memory_order_relaxed) + read_ahead_slots >= depth;
     };
 
@@ -1007,8 +1022,13 @@ void ReadManager::readAheadColumnData()
         size_t memory_usage = used_memory();
         if (memory_usage >= budget)
             return false;
+        if (only_small_reads && !reader.prefetcher.readsSeparately(run_prefetches))
+            return false;
 
-        auto charged = reader.prefetcher.startPrefetchWithinLimit(run_prefetches, &diff, budget - memory_usage, &created_tasks);
+        size_t limit = budget - memory_usage;
+        if (only_small_reads)
+            limit = std::min(limit, reader.options.min_bytes_for_seek);
+        auto charged = reader.prefetcher.startPrefetchWithinLimit(run_prefetches, &diff, limit, &created_tasks);
         if (!charged)
             return false;
         if (*charged == 0)
@@ -1077,7 +1097,7 @@ void ReadManager::readAheadColumnData()
         }
 
         auto ranges = reader.prefetcher.getAdjacentRanges(prefetches);
-        if (ranges && ranges->end - ranges->begin >= small_row_group_bytes)
+        if (ranges && (only_small_reads || ranges->end - ranges->begin >= small_row_group_bytes))
             ranges.reset();
         if (!run.empty() && !(ranges && run_ranges && reader.prefetcher.extendsAdjacentRanges(*run_ranges, *ranges) && ranges->end - run_begin <= run_limit)
             && !start_run())
@@ -1361,14 +1381,19 @@ void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
                 }
                 break;
             case ReadStage::ColumnIndexAndOffsetIndex:
-                reader.decodeOffsetIndex(column, row_group);
+                if (column.offset_index_prefetch)
+                    reader.decodeOffsetIndex(column, column_info, row_group);
                 column.offset_index_prefetch.reset(&diff);
                 if (column.use_column_index)
                     reader.applyColumnIndex(column, column_info, row_group);
                 column.column_index_prefetch.reset(&diff);
                 break;
             case ReadStage::OffsetIndex:
-                reader.decodeOffsetIndex(column, row_group);
+                if (column.offset_index_prefetch)
+                    reader.decodeOffsetIndex(column, column_info, row_group);
+                /// Not for a row subgroup whose rows were all filtered out: a later one may need the pages.
+                else if (row_group.subgroups.at(task.row_subgroup_idx).filter.rows_pass > 0)
+                    reader.locatePagesFromHeaders(column, row_group, column_info);
                 column.offset_index_prefetch.reset(&diff);
                 break;
             case ReadStage::ColumnData:
