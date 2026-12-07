@@ -1566,7 +1566,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         /// TODO:
         /// We can merge HAVING expression with current filter.
         /// Also, we can push down part of HAVING which depend only on aggregation keys.
-        if (totals_having->getActions())
+        if (totals_having->getActions() || dependsOnItsBlock(filter->getExpression()))
             return 0;
 
         Names keys;

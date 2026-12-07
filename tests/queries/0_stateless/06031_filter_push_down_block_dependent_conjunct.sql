@@ -14,6 +14,8 @@ SELECT k, count() FROM (SELECT number % 10 AS k FROM numbers(100)) GROUP BY k HA
 SELECT k, count() FROM (SELECT number % 10 AS k FROM numbers(100)) GROUP BY k HAVING blockSerializedSize(k) > 8 AND k = 0;
 -- a WHERE over the aggregation, with the block-dependent function next to an aggregate
 SELECT * FROM (SELECT k, count() AS c FROM (SELECT number % 10 AS k FROM numbers(100)) GROUP BY k) WHERE blockSize() + c > 11 AND k = 0;
+-- the same through WITH TOTALS, the totals row is not filtered
+SELECT * FROM (SELECT k, count() AS c FROM (SELECT number % 10 AS k FROM numbers(100)) GROUP BY k WITH TOTALS) WHERE blockSize() + c > 11 AND k = 0;
 
 SELECT 'DISTINCT';
 SELECT * FROM (SELECT DISTINCT k FROM (SELECT number % 10 AS k FROM numbers(100))) WHERE blockSize() > 1 AND k = 0;
