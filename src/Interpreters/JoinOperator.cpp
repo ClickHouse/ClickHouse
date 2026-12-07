@@ -75,6 +75,7 @@ namespace Setting
     extern const SettingsMaxThreads max_threads;
 
     extern const SettingsUInt64 default_max_bytes_in_join;
+    extern const SettingsUInt64 max_memory_usage;
 
     extern const SettingsBool allow_dynamic_type_in_join_keys;
     extern const SettingsBool use_join_disjunctions_push_down;
@@ -176,6 +177,7 @@ JoinSettings::JoinSettings(const Settings & query_settings, JoinAnalyzeMode join
     max_rows_in_join = query_settings[Setting::max_rows_in_join];
     max_bytes_in_join = query_settings[Setting::max_bytes_in_join];
     default_max_bytes_in_join = query_settings[Setting::default_max_bytes_in_join];
+    max_memory_usage = query_settings[Setting::max_memory_usage];
 
     joined_block_split_single_row = query_settings[Setting::joined_block_split_single_row];
     parallel_non_joined_rows_processing = query_settings[Setting::parallel_non_joined_rows_processing];

@@ -104,6 +104,11 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
 }
 
+namespace Setting
+{
+    extern const SettingsUInt64 max_memory_usage;
+}
+
 static std::optional<ASOFJoinInequality> operatorToAsofInequality(JoinConditionOperator op)
 {
     switch (op)
@@ -3283,6 +3288,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
 
     SortingStep::Settings sort_settings(ctx.settings);
     JoinSettings join_settings(ctx.settings, ctx.version);
+    join_settings.max_memory_usage = ctx.context->getSettingsRef()[Setting::max_memory_usage];
 
     auto step = std::make_unique<JoinStepLogical>(
         std::move(left_header),
