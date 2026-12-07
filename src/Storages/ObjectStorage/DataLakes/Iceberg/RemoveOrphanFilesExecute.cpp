@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <Common/Exception.h>
@@ -32,16 +33,55 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
+extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace Setting
 {
 extern const SettingsUInt64 iceberg_orphan_files_older_than_seconds;
 extern const SettingsUInt64 iceberg_orphan_files_min_retention_seconds;
+extern const SettingsSeconds lock_acquire_timeout;
 }
 
 namespace Iceberg
 {
+
+OrphanCleanupLock acquireOrphanCleanupLock(const String & table_path, bool exclusive, const ContextPtr & context)
+{
+    static std::mutex registry_mutex;
+    static std::unordered_map<String, std::weak_ptr<std::shared_timed_mutex>> registry;
+
+    OrphanCleanupLock result;
+    {
+        std::lock_guard lock(registry_mutex);
+        std::erase_if(registry, [](const auto & entry) { return entry.second.expired(); });
+        auto & weak = registry[table_path];
+        result.mutex = weak.lock();
+        if (!result.mutex)
+        {
+            result.mutex = std::make_shared<std::shared_timed_mutex>();
+            weak = result.mutex;
+        }
+    }
+
+    const auto timeout = std::chrono::milliseconds(context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
+    bool locked = false;
+    if (exclusive)
+    {
+        result.exclusive_lock = std::unique_lock(*result.mutex, std::defer_lock);
+        locked = result.exclusive_lock.try_lock_for(timeout);
+    }
+    else
+    {
+        result.shared_lock = std::shared_lock(*result.mutex, std::defer_lock);
+        locked = result.shared_lock.try_lock_for(timeout);
+    }
+    if (!locked)
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+            "Timed out after {} ms waiting for a concurrent {} on the Iceberg table at '{}' to finish (setting lock_acquire_timeout)",
+            timeout.count(), exclusive ? "`add_files` or `remove_orphan_files`" : "`remove_orphan_files`", table_path);
+    return result;
+}
 
 struct RemoveOrphanFilesParams
 {
@@ -288,6 +328,11 @@ RemoveOrphanFilesResult removeOrphanFiles(
     const String & table_name)
 {
     auto log = getLogger("IcebergRemoveOrphanFiles");
+
+    /// Held from the scan to the last deletion, so that `add_files` cannot commit a file that the scan found orphaned.
+    OrphanCleanupLock cleanup_lock;
+    if (!params.dry_run)
+        cleanup_lock = acquireOrphanCleanupLock(persistent_table_components.table_path, /* exclusive */ true, context);
 
     auto [reachable, metadata_version, metadata_path] = collectReachableFiles(
         object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name);

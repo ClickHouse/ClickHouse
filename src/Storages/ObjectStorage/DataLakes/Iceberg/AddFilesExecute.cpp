@@ -33,6 +33,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/RemoveOrphanFilesExecute.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
@@ -501,48 +502,107 @@ struct AnalyzedFile
     bool lacks_field_ids = false;
 };
 
+/// A node of the parquet schema tree.
+struct ParquetSchemaNode
+{
+    String name;
+    bool repeated = false;
+    bool optional = false;
+    bool annotated_list = false;
+    bool annotated_map = false;
+    std::optional<Int32> field_id;
+    std::vector<ParquetSchemaNode> children;
+    /// For a leaf, its index in `FooterMetadata::columns`.
+    size_t leaf_index = 0;
+
+    bool isGroup() const { return !children.empty(); }
+
+    const ParquetSchemaNode * findChild(const String & child_name) const
+    {
+        for (const auto & child : children)
+            if (child.name == child_name)
+                return &child;
+        return nullptr;
+    }
+};
+
 /// The parts of the parquet schema that `Parquet::FooterMetadata` does not expose.
 struct ParquetSchemaInfo
 {
     /// The field id of every leaf column, in the order of `FooterMetadata::columns`.
     std::vector<std::optional<Int32>> leaf_field_ids;
     std::unordered_map<String, bool> top_level_is_group;
+    /// The top-level columns of the file.
+    ParquetSchemaNode root;
 };
 
 ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metadata, const String & registration_path)
 {
+    using Parquet::parq::ConvertedType;
+    using Parquet::parq::FieldRepetitionType;
+
     ParquetSchemaInfo info;
     const auto & schema = metadata.schema;
     if (schema.empty())
         return info;
 
     size_t pos = 1;
-    /// Returns whether the node is a group.
-    std::function<bool()> walk = [&]() -> bool
+    std::function<ParquetSchemaNode()> walk = [&]() -> ParquetSchemaNode
     {
         if (pos >= schema.size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is malformed", registration_path);
         const auto & element = schema[pos++];
+        ParquetSchemaNode node;
+        node.name = element.name;
+        if (element.__isset.repetition_type)
+        {
+            node.repeated = element.repetition_type == FieldRepetitionType::REPEATED;
+            node.optional = element.repetition_type == FieldRepetitionType::OPTIONAL;
+        }
+        if (element.__isset.field_id)
+            node.field_id = element.field_id;
+        node.annotated_list = (element.__isset.converted_type && element.converted_type == ConvertedType::LIST)
+            || (element.__isset.logicalType && element.logicalType.__isset.LIST);
+        node.annotated_map = (element.__isset.converted_type
+                && (element.converted_type == ConvertedType::MAP || element.converted_type == ConvertedType::MAP_KEY_VALUE))
+            || (element.__isset.logicalType && element.logicalType.__isset.MAP);
         const Int32 children = element.__isset.num_children ? element.num_children : 0;
         if (children > 0)
         {
+            node.children.reserve(children);
             for (Int32 i = 0; i < children; ++i)
-                walk();
-            return true;
+                node.children.push_back(walk());
+            return node;
         }
-        info.leaf_field_ids.push_back(element.__isset.field_id ? std::optional<Int32>(element.field_id) : std::nullopt);
-        return false;
+        node.leaf_index = info.leaf_field_ids.size();
+        info.leaf_field_ids.push_back(node.field_id);
+        return node;
     };
 
     const Int32 top_level_count = schema[0].__isset.num_children ? schema[0].num_children : 0;
     for (Int32 i = 0; i < top_level_count; ++i)
     {
-        if (pos >= schema.size())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is malformed", registration_path);
-        const String name = schema[pos].name;
-        info.top_level_is_group[name] = walk();
+        info.root.children.push_back(walk());
+        info.top_level_is_group[info.root.children.back().name] = info.root.children.back().isGroup();
     }
     return info;
+}
+
+bool icebergTypeHasCollection(const Poco::Dynamic::Var & type_var)
+{
+    if (type_var.isString())
+        return false;
+    const auto & type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
+    const String kind = type_obj->getValue<String>(Iceberg::f_type);
+    if (kind == "list" || kind == "map")
+        return true;
+    if (kind == "struct")
+    {
+        for (const auto & nested : *type_obj->getArray(Iceberg::f_fields))
+            if (icebergTypeHasCollection(nested.extract<Poco::JSON::Object::Ptr>()->get(Iceberg::f_type)))
+                return true;
+    }
+    return false;
 }
 
 /// Adds a count read from a parquet footer, which is untrusted, so it must be non-negative and must not overflow.
@@ -604,6 +664,133 @@ void checkParquetColumnType(
             column.path, registration_path,
             physical_type ? Parquet::parq::_Type_VALUES_TO_NAMES.at(*physical_type) : "UNKNOWN",
             logical_type, iceberg_type);
+}
+
+struct NestedTypeCheckContext
+{
+    const VectorWithMemoryTracking<Parquet::FooterMetadata::Column> & leaf_columns;
+    const String & registration_path;
+    bool allow_missing_columns;
+    bool lacks_field_ids = false;
+};
+
+/// Check that the parquet node has the shape and the leaf types of the Iceberg type, including the descendants of lists
+/// and maps, which the checks by column path do not see: their parquet paths have the extra repeated level. The
+/// statistics of such descendants are not used, but a reader would misread or fail on a wrong type.
+void checkNestedParquetType(
+    const Poco::Dynamic::Var & type_var,
+    Int64 field_id,
+    bool required,
+    const ParquetSchemaNode & node,
+    const String & path,
+    bool inside_collection,
+    NestedTypeCheckContext & check)
+{
+    if (node.field_id && static_cast<Int64>(*node.field_id) != field_id)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "add_files: column '{}' of file {} has the parquet field id {}, but the table column of that path has the Iceberg "
+            "field id {}",
+            path, check.registration_path, *node.field_id, field_id);
+    if (!node.field_id)
+        check.lacks_field_ids = true;
+    /// Inside a list or a map, the null counts of the leaves do not tell a null element from a null ancestor, so a required
+    /// field there must be required in the file.
+    if (inside_collection && required && node.optional)
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "add_files: column '{}' of file {} is optional in the file, but required in the table schema",
+            path, check.registration_path);
+
+    if (type_var.isString())
+    {
+        if (node.isGroup() || node.repeated)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "add_files: column '{}' of file {} is a group or repeated in the file, but the primitive '{}' in the table schema",
+                path, check.registration_path, type_var.extract<String>());
+        checkParquetColumnType(check.leaf_columns[node.leaf_index], type_var.extract<String>(), check.registration_path);
+        return;
+    }
+
+    const auto & type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
+    const String kind = type_obj->getValue<String>(Iceberg::f_type);
+    if (!node.isGroup() || node.repeated)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "add_files: column '{}' of file {} is a scalar or repeated in the file, but a {} in the table schema",
+            path, check.registration_path, kind);
+
+    if (kind == "struct")
+    {
+        if (node.annotated_list || node.annotated_map)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "add_files: column '{}' of file {} is a list or a map in the file, but a struct in the table schema",
+                path, check.registration_path);
+        for (const auto & nested_var : *type_obj->getArray(Iceberg::f_fields))
+        {
+            const auto & nested = nested_var.extract<Poco::JSON::Object::Ptr>();
+            const String nested_name = nested->getValue<String>(Iceberg::f_name);
+            const String nested_path = path + "." + nested_name;
+            const auto nested_type = nested->get(Iceberg::f_type);
+            const bool nested_required = nested->has(Iceberg::f_required) && nested->getValue<bool>(Iceberg::f_required);
+            const auto * child = node.findChild(nested_name);
+            if (!child)
+            {
+                /// Outside of lists and maps, a missing struct field that is not a list or a map has a column path
+                /// and is checked with the other columns.
+                if (!inside_collection && !icebergTypeHasCollection(nested_type))
+                    continue;
+                if (nested_required)
+                    throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                        "add_files: file {} lacks column '{}', which is required in the table schema",
+                        check.registration_path, nested_path);
+                if (!check.allow_missing_columns)
+                    throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                        "add_files: file {} lacks column '{}' present in the table schema; "
+                        "pass allow_missing_columns = 1 to register it anyway (its values will read as NULL)",
+                        check.registration_path, nested_path);
+                continue;
+            }
+            /// Outside of lists and maps, a struct without lists or maps is checked by column path.
+            if (!inside_collection && !icebergTypeHasCollection(nested_type))
+                continue;
+            checkNestedParquetType(
+                nested_type, nested->getValue<Int64>(Iceberg::f_id), nested_required, *child, nested_path, inside_collection, check);
+        }
+        return;
+    }
+
+    /// Only the standard three-level encoding: `<list> (LIST) { repeated group list { <element> } }` and
+    /// `<map> (MAP) { repeated group key_value { <key>; <value> } }`, as the Iceberg spec requires of writers.
+    const bool is_list = kind == "list";
+    if (!is_list && kind != "map")
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "add_files: column '{}' of file {} has the Iceberg type '{}', which add_files does not support yet",
+            path, check.registration_path, kind);
+    if (is_list ? !node.annotated_list : !node.annotated_map)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "add_files: column '{}' of file {} is not annotated as a {} in the file, but is a {} in the table schema",
+            path, check.registration_path, kind, kind);
+    const size_t expected_children = is_list ? 1 : 2;
+    if (node.children.size() != 1 || !node.children[0].repeated || node.children[0].children.size() != expected_children)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "add_files: the {} column '{}' of file {} does not use the standard three-level parquet encoding, "
+            "which add_files requires",
+            kind, path, check.registration_path);
+    const auto & repeated = node.children[0];
+
+    if (is_list)
+    {
+        checkNestedParquetType(
+            type_obj->get(Iceberg::f_element), type_obj->getValue<Int64>(Iceberg::f_element_id),
+            type_obj->has(Iceberg::f_element_required) && type_obj->getValue<bool>(Iceberg::f_element_required),
+            repeated.children[0], path + ".element", /* inside_collection */ true, check);
+        return;
+    }
+    checkNestedParquetType(
+        type_obj->get(Iceberg::f_key), type_obj->getValue<Int64>(Iceberg::f_key_id), /* required */ true,
+        repeated.children[0], path + ".key", /* inside_collection */ true, check);
+    checkNestedParquetType(
+        type_obj->get(Iceberg::f_value), type_obj->getValue<Int64>(Iceberg::f_value_id),
+        type_obj->has(Iceberg::f_value_required) && type_obj->getValue<bool>(Iceberg::f_value_required),
+        repeated.children[1], path + ".value", /* inside_collection */ true, check);
 }
 
 ColumnBounds aggregateColumnBounds(
@@ -676,6 +863,8 @@ AnalyzedFile analyzeFile(
     const ObjectStoragePtr & object_storage,
     const ColumnNameToFieldId & column_path_to_field_id,
     const std::unordered_map<Int64, String> & iceberg_type_by_field_id,
+    const Poco::JSON::Array::Ptr & schema_fields,
+    bool allow_missing_columns,
     const ContextPtr & context,
     const FormatSettings & format_settings)
 {
@@ -707,8 +896,8 @@ AnalyzedFile analyzeFile(
 
     addFooterCount(result.stats.record_count, footer->metadata().num_rows, "row count", registration_path);
 
-    /// Validate the type of every table column present in the file. Columns whose Iceberg type is not
-    /// known here (leaves of lists and maps) are registered without bounds.
+    /// Validate the type of every table column present in the file. The leaves of lists and maps are checked as a
+    /// tree below, and are registered without bounds.
     std::unordered_set<Int32> columns_with_bounds;
     const auto & leaf_columns = footer->columns();
     const auto schema_info = inspectParquetSchema(footer->metadata(), registration_path);
@@ -745,6 +934,27 @@ AnalyzedFile analyzeFile(
         if (descriptor.max_definition_level == 0)
             result.non_nullable_field_ids.insert(static_cast<Int32>(field_it->second));
     }
+
+    /// The leaves of lists and maps are not found by column path above, so check every column that contains one as a tree.
+    /// A missing top-level column is checked with the others.
+    NestedTypeCheckContext nested_check{leaf_columns, registration_path, allow_missing_columns};
+    for (const auto & field_var : *schema_fields)
+    {
+        const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
+        const auto type_var = field->get(Iceberg::f_type);
+        if (!icebergTypeHasCollection(type_var))
+            continue;
+        const String name = field->getValue<String>(Iceberg::f_name);
+        const auto * node = schema_info.root.findChild(name);
+        if (!node)
+            continue;
+        checkNestedParquetType(
+            type_var, field->getValue<Int64>(Iceberg::f_id),
+            field->has(Iceberg::f_required) && field->getValue<bool>(Iceberg::f_required),
+            *node, name, /* inside_collection */ false, nested_check);
+    }
+    if (nested_check.lacks_field_ids)
+        result.lacks_field_ids = true;
 
     std::unordered_map<Int32, Int64> column_sizes;
     std::unordered_map<Int32, Int64> value_counts;
@@ -1286,7 +1496,9 @@ AddFilesResult addFiles(
     std::vector<AnalyzedFile> analyzed_files;
     analyzed_files.reserve(paths.size());
     for (const auto & path : paths)
-        analyzed_files.push_back(analyzeFile(path, resolver, object_storage, column_path_to_field_id, iceberg_type_by_field_id, context, format_settings));
+        analyzed_files.push_back(analyzeFile(
+            path, resolver, object_storage, column_path_to_field_id, iceberg_type_by_field_id, schema_fields,
+            allow_missing_columns, context, format_settings));
 
     /// Validate the file's columns against the table schema. A missing column reads as NULL, which a
     /// required field must never return, so `allow_missing_columns` applies to optional fields only.
@@ -1364,31 +1576,34 @@ AddFilesResult addFiles(
         }
     }
 
-    /// A column that is absent from a file reads as its `initial-default`, but an identity partition value written for the
-    /// file wins over it and would read as NULL, so such a file cannot be registered without the column.
-    std::unordered_set<Int64> identity_sources_with_default;
+    /// A column that is absent from a file reads as its `initial-default`, but the partition value derived for such a file
+    /// is NULL. An identity partition value would win over the default on read, and any other transform would advertise a
+    /// NULL partition in the manifest and its summary, so partition pruning would skip rows that match the default. Such a
+    /// file cannot be registered without the column. Only `void` is exempt, because its partition value is always NULL.
+    std::unordered_map<Int64, String> defaulted_partition_sources;
     for (const auto & spec_field_var : *spec_fields)
     {
         const auto & spec_field = spec_field_var.extract<Poco::JSON::Object::Ptr>();
-        if (spec_field->getValue<String>(Iceberg::f_transform) != "identity")
+        const String transform = spec_field->getValue<String>(Iceberg::f_transform);
+        if (transform == "void")
             continue;
         const Int64 source_id = spec_field->getValue<Int64>(Iceberg::f_source_id);
         for (const auto & field_var : *schema_fields)
         {
             const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
             if (field->getValue<Int64>(Iceberg::f_id) == source_id && field->has("initial-default") && !field->isNull("initial-default"))
-                identity_sources_with_default.insert(source_id);
+                defaulted_partition_sources.emplace(source_id, transform);
         }
     }
     for (const auto & file : analyzed_files)
     {
-        for (const auto source_id : identity_sources_with_default)
+        for (const auto & [source_id, transform] : defaulted_partition_sources)
         {
             if (!file.bounds_by_field_id.contains(static_cast<Int32>(source_id)))
                 throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                    "add_files: file {} lacks the identity partition column '{}', which has an `initial-default`: the partition "
-                    "value of the file would read as NULL instead of the default",
-                    file.registration_path, field_id_to_column_path.at(source_id));
+                    "add_files: file {} lacks the column '{}', which is the source of a {} partition field and has an "
+                    "`initial-default`: the partition value of the file would be NULL instead of derived from the default",
+                    file.registration_path, field_id_to_column_path.at(source_id), transform);
         }
     }
 
@@ -1676,6 +1891,8 @@ Pipe executeAddFiles(
     bool check_duplicates = parsed.getAs<UInt64>("check_duplicate_files") != 0;
     bool allow_missing = parsed.getAs<UInt64>("allow_missing_columns") != 0;
 
+    /// Held from reading the files to the commit, so that `remove_orphan_files` cannot delete them in between.
+    auto cleanup_lock = acquireOrphanCleanupLock(persistent_components.table_path, /* exclusive */ false, context);
     auto result = addFiles(
         paths, check_duplicates, allow_missing,
         context, object_storage, data_lake_settings, persistent_components,

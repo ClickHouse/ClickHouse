@@ -690,6 +690,21 @@ def test_add_files_missing_collection_column(started_cluster_iceberg_with_spark,
 
 
 @pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_checks_collection_element_types(started_cluster_iceberg_with_spark, storage_type):
+    """The elements of a list are checked against the table schema like top-level columns."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_list_types",
+        schema="(id Int32, items Array(Int32))",
+    )
+    env.write_parquet("data/import", "good.parquet", "SELECT toInt32(1) AS id, [toInt32(2), toInt32(3)] AS items")
+    assert env.add_files(env.table_path("data/import", "good.parquet"))["files_registered"] == 1
+    env.write_parquet("data/import", "strings.parquet", "SELECT toInt32(4) AS id, ['a', 'b'] AS items")
+    error = env.add_files_error(env.table_path("data/import", "strings.parquet"))
+    assert "does not match the Iceberg type 'int'" in error, f"got {error}"
+    assert env.query(f"SELECT id, items FROM {env.table_name}") == "1\t[2,3]\n"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
 def test_add_files_rejects_conflicting_field_ids(started_cluster_iceberg_with_spark, storage_type):
     """A reader resolves the columns of a file with field ids by id, so ids that disagree with the table are rejected."""
     env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_field_ids", schema="(a Int32, b Int32)")
