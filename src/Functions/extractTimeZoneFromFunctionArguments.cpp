@@ -191,19 +191,36 @@ FunctionStability getStabilityOfTimeZonesInTypeTree(const IDataType & type)
     return res;
 }
 
-/// Whether `toString` and `CAST` to `String` write a value of the type with the session `FormatSettings`: the types
-/// without a dedicated conversion, such as `Array`, `Tuple` or `Map`, and the types with a custom text representation,
-/// such as `Bool`, are written by their serialization, so `date_time_output_format`, `bool_true_representation`
-/// and similar settings change the text.
+/// Whether the text of a value of the type, written by its serialization, depends on the session `FormatSettings`:
+/// `date_time_output_format` for a point in time, the precision and the decimal point of a floating point number
+/// or a `Decimal`, the representation of a `Bool` or of another type with a custom serialization, and the
+/// `output_format_json_*` settings for a `JSON`.
+/// A `Dynamic` is not counted: a cast of a path of a `JSON` to `String`, such as `json.a::String`, is the documented
+/// way to build a skip index on it, and the nested conversion normalizes the presentation settings
+/// (see `FunctionConvertSettings::normalizeNestedConversionFormatSettings`).
+bool isTextOfTypeDependentOnFormatSettings(const IDataType & type)
+{
+    const WhichDataType which(type);
+    return type.getCustomSerialization() || which.isDateTime() || which.isDateTime64() || which.isFloat() || which.isDecimal()
+        || which.isObject();
+}
+
+/// Whether `toString` and `CAST` to `String` write a value of the type with the session `FormatSettings`. The types
+/// without a dedicated conversion, such as `Array`, `Tuple` or `Map`, and the types with a custom serialization,
+/// such as `Bool`, are written by their serialization: a value depends on the settings if any of its parts does.
+/// A scalar type with a dedicated conversion, such as a `DateTime` or a `Float64`, is written without them.
 bool isWrittenWithFormatSettings(const IDataType & type)
 {
     if (type.getCustomSerialization())
         return true;
 
     const WhichDataType which(type);
-    return !(which.isNumber() || which.isDateOrDate32() || which.isDateTime() || which.isDateTime64() || which.isTime()
-        || which.isTime64() || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6()
-        || which.isInterval());
+    if (which.isNumber() || which.isDateOrDate32() || which.isDateTime()
+        || which.isDateTime64() || which.isTime() || which.isTime64() || which.isStringOrFixedString() || which.isEnum()
+        || which.isUUID() || which.isIPv4() || which.isIPv6() || which.isInterval())
+        return false;
+
+    return anyInTypeTree(type, isTextOfTypeDependentOnFormatSettings);
 }
 
 /// The dependency of a conversion on the settings that `FunctionConvertSettings` takes from the session and that change
@@ -292,14 +309,13 @@ FunctionStability getStabilityOfConversionImpl(
         return res;
     }
 
-    /// A `Dynamic` can hold a value of any type: a point in time without a time zone, a text,
-    /// or a value that is written with the `FormatSettings` are the least stable cases.
+    /// A `Dynamic` can hold a value of any type: a point in time without a time zone or a text are the least stable cases.
+    /// A text parsed into a point in time depends on `cast_string_to_date_time_mode`. The text of a `Dynamic` is not
+    /// counted as dependent on the `FormatSettings`, see `isTextOfTypeDependentOnFormatSettings`.
     if (isDynamic(from))
-        return std::max({
+        return std::max(
             getStabilityOfConversionImpl(std::make_shared<DataTypeDateTime>(), target, target_time_zone, uses_cast_settings),
-            getStabilityOfConversionImpl(std::make_shared<DataTypeString>(), target, target_time_zone, uses_cast_settings),
-            getStabilityOfConversionImpl(
-                std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), target, target_time_zone, uses_cast_settings)});
+            getStabilityOfConversionImpl(std::make_shared<DataTypeString>(), target, target_time_zone, uses_cast_settings));
 
     const FunctionStability settings_dependency
         = uses_cast_settings ? getSettingsDependencyOfConversion(*from, target) : FunctionStability::Stable;
@@ -383,7 +399,8 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
     if (isStringOrFixedString(to))
         return getStabilityOfConversionImpl(from, ConversionTarget::Text, {}, /* uses_cast_settings */ true);
 
-    /// A text is parsed into an `Array`, a `Tuple`, a `Map`, a `Dynamic` or a `Bool` with the session `FormatSettings`.
+    /// A text is parsed into an `Array`, a `Tuple`, a `Map`, a `Dynamic` or a `Bool` by the serialization of the type,
+    /// with the session `FormatSettings`, such as `date_time_input_format`.
     if (isStringOrFixedString(from) && isWrittenWithFormatSettings(*to))
         return FunctionStability::DependsOnConfiguration;
 

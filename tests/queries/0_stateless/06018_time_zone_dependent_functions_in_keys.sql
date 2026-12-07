@@ -100,8 +100,9 @@ CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY CAST(toStartOfDay(d) A
 CREATE TABLE t_tz (v Variant(DateTime('UTC'), DateTime64(3, 'UTC')), w Variant(DateTime('UTC'), String))
 ENGINE = MergeTree ORDER BY (CAST(v AS Nullable(Date)), CAST(toStartOfDay(v) AS Nullable(DateTime('UTC'))), CAST(w AS Nullable(Date))) SETTINGS allow_nullable_key = 1;
 DROP TABLE t_tz;
--- An explicit time zone is taken into account for a `Dynamic` argument as well.
-CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY (CAST(toStartOfDay(d, 'UTC') AS Nullable(DateTime('UTC'))), CAST(toYYYYMM(d, 'UTC') AS Nullable(UInt32))) SETTINGS allow_nullable_key = 1;
+-- An explicit time zone is taken into account for a `Dynamic` argument as well. The result is cast to a number:
+-- a `CAST` of a `Dynamic` to `DateTime` depends on `cast_string_to_date_time_mode`, because the value can be a `String`.
+CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY (CAST(toStartOfDay(d, 'UTC') AS Nullable(Int64)), CAST(toYYYYMM(d, 'UTC') AS Nullable(UInt32))) SETTINGS allow_nullable_key = 1;
 DROP TABLE t_tz;
 CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY CAST(toStartOfDay(d, 'Europe/Amsterdam') AS Nullable(DateTime('UTC'))) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
 SET allow_suspicious_variant_types = 0;

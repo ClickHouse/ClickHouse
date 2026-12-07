@@ -1,3 +1,6 @@
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 -- https://github.com/ClickHouse/ClickHouse/issues/116955
 -- `enable_automatic_decision_for_merging_across_partitions_for_final` skips the cross-partition FINAL
 -- merge when the partition expression only reads primary-key columns, on the assumption that equal

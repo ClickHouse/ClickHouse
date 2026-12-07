@@ -1,3 +1,6 @@
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 -- A container key such as `arr::String` cannot be probed by `castColumnAccurateOrNull`, so the constant
 -- used to be rendered from its own type instead of the key column's: a `DateTime64(6)` element gives six
 -- fractional digits where the key space of `Array(DateTime64(3))` holds three, and the part is pruned.

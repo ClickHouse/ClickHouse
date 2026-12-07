@@ -1,3 +1,6 @@
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 SET explain_query_plan_default = 'legacy';
 SET session_timezone = 'UTC';
 -- For explain with indexes and key condition values verification
