@@ -4,7 +4,6 @@
 #include <Core/Block_fwd.h>
 #include <Core/StreamingHandleErrorMode.h>
 #include <Core/Types.h>
-#include <Formats/FormatSettings.h>
 #include <Storages/IStorage.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 #include <Storages/Kafka/KafkaConsumer2.h>
@@ -85,10 +84,8 @@ public:
         ContextPtr context_,
         const ColumnsDescription & columns_,
         const String & comment,
-        const ASTPtr & sql_security_,
         std::unique_ptr<KafkaSettings> kafka_settings_,
-        const String & collection_name_,
-        bool schema_from_named_collection_);
+        const String & collection_name_);
 
     ~StorageKafka2() override;
 
@@ -102,9 +99,6 @@ public:
     void shutdown(bool is_drop) override;
 
     void drop() override;
-
-    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
-    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & alter_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     void read(
         QueryPlan & query_plan,
@@ -201,8 +195,6 @@ private:
     std::list<std::shared_ptr<ThreadStatus>> thread_statuses;
     /// If named_collection is specified.
     String collection_name;
-    /// The schema in use comes from the named collection, so the consumer does not use the definer.
-    const bool schema_from_named_collection;
 
     void scheduleStreamingTasksImpl() override;
 
@@ -269,12 +261,7 @@ private:
     void dropReplica();
 
     std::optional<BlocksAndGuard>
-    pollConsumer(
-        KeeperHandlingConsumer & consumer,
-        const Stopwatch & watch,
-        const ContextPtr & modified_context,
-        size_t poll_max_block_size = 0,
-        const std::optional<FormatSettings> & format_settings = {});
+    pollConsumer(KeeperHandlingConsumer & consumer, const Stopwatch & watch, const ContextPtr & modified_context, size_t poll_max_block_size = 0);
 
     void setZooKeeper();
     zkutil::ZooKeeperPtr tryGetZooKeeper() const;

@@ -27,10 +27,6 @@
 #include <limits>
 #include <type_traits>
 
-#if USE_EMBEDDED_COMPILER
-#    include <llvm/IR/IRBuilder.h>
-#endif
-
 namespace DB
 {
 
@@ -369,13 +365,6 @@ private:
     }
 };
 
-#if USE_EMBEDDED_COMPILER
-/// The code of the JIT of `MidpointImpl`, in `midpoint.cpp`. It is not in the method of the struct, which is a function
-/// for every pair of types of the arguments: the code does not depend on them, and the linker does not fold
-/// the copies of such a function.
-llvm::Value * compileMidpoint(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed);
-#endif
-
 /// Two-arg midpoint used by FunctionBinaryArithmetic fast-path.
 /// Integer rounding is trunc-toward-zero.
 template <typename A, typename B>
@@ -432,7 +421,43 @@ struct MidpointImpl
 
     static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        return compileMidpoint(b, left, right, is_signed);
+        auto * ty = left->getType();
+
+        /// Floating point
+        if (!ty->isIntegerTy())
+        {
+            auto * sum = b.CreateFAdd(left, right);
+            auto * two = llvm::ConstantFP::get(ty, 2.0);
+            return b.CreateFDiv(sum, two);
+        }
+
+        /// Integer: overflow-safe midpoint at the operand width, mirroring `apply`.
+        /// `(x & y) + ((x ^ y) >> 1)` is floor((x + y) / 2) and cannot overflow.
+        auto * and_xy = b.CreateAnd(left, right);
+        auto * xor_xy = b.CreateXor(left, right);
+        auto * half = is_signed ? b.CreateAShr(xor_xy, 1) : b.CreateLShr(xor_xy, 1);
+        auto * floor_avg = b.CreateAdd(and_xy, half);
+
+        /// Unsigned: trunc-toward-zero and floor coincide.
+        if (!is_signed)
+            return floor_avg;
+
+        /// Signed: `midpoint` rounds toward zero, which exceeds floor by one exactly when the
+        /// sum is odd and negative. The low bit of `x ^ y` is the low bit of the sum.
+        auto * zero = llvm::ConstantInt::get(ty, 0);
+        auto * one = llvm::ConstantInt::get(ty, 1);
+        auto * sum_odd = b.CreateICmpNE(b.CreateAnd(xor_xy, one), zero);
+        auto * left_negative = b.CreateICmpSLT(left, zero);
+        auto * right_negative = b.CreateICmpSLT(right, zero);
+        /// Equal signs: the sum has that sign. Opposite signs: `left + right` cannot overflow, so
+        /// its sign bit is the sign of the sum. IR is not lazy, so this add is evaluated even when
+        /// the signs are equal and must be allowed to wrap: no `nsw`/`nuw`.
+        auto * sum_negative = b.CreateSelect(
+            b.CreateICmpEQ(left_negative, right_negative),
+            left_negative,
+            b.CreateICmpSLT(b.CreateAdd(left, right), zero));
+
+        return b.CreateAdd(floor_avg, b.CreateZExt(b.CreateAnd(sum_odd, sum_negative), ty));
     }
 #endif
 };

@@ -2,12 +2,9 @@
 
 #include <base/types.h>
 
-#include <optional>
-
 namespace DB
 {
 
-enum class CostUnit;
 class ISchedulerQueue;
 class IAllocationQueue;
 class ResourceSchedulingContext;
@@ -35,9 +32,6 @@ struct ResourceLink
     ResourceSchedulingContext * scheduling_context = nullptr;
     ResourceQueryState * scheduling_state = &default_scheduling_state;
 
-    /// Cost unit of the resource, set by the classifier. A consumer uses only a link of the unit it consumes.
-    std::optional<CostUnit> unit = std::nullopt;
-
     /// Enqueue `request` into this link's time-shared `queue`, first stamping the query's scheduling
     /// pointers onto it (so the query-aware schedulers reach this query's state with one dereference).
     /// Returns false and does nothing when the link has no `queue` (unclassified/unlimited access) —
@@ -63,7 +57,6 @@ struct ResourceLink
         allocation_queue = nullptr;
         scheduling_context = nullptr;
         scheduling_state = &default_scheduling_state;
-        unit.reset();
     }
 };
 

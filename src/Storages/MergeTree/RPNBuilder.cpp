@@ -10,7 +10,6 @@
 #include <Columns/ColumnSet.h>
 
 #include <Functions/indexHint.h>
-#include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -396,41 +395,9 @@ bool isLosslessConversion(const DataTypePtr & from, const DataTypePtr & to, bool
     return from_array && to_array && isLosslessConversion(from_array->getNestedType(), to_array->getNestedType(), allow_drop_nullable);
 }
 
-bool isCast(const ActionsDAG::Node & node)
-{
-    if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.children.size() != 2)
-        return false;
-
-    const auto function_name = node.function_base->getName();
-    return function_name == "CAST" || function_name == "_CAST";
 }
 
-/// The `x` of `CAST(CAST(x, 'Dynamic'), T)` if the pair never changes a value of `x`. `Dynamic` stores
-/// the value as its own type and casts it to `T` with an ordinary `CAST`, except that it parses a
-/// top-level `String` under `cast_string_to_dynamic_use_inference` and turns a NULL into the default
-/// of a non-`Nullable` `T` instead of throwing.
-const ActionsDAG::Node * getDynamicRoundTripSource(const ActionsDAG::Node & node)
-{
-    if (!isCast(node))
-        return nullptr;
-
-    const auto * dynamic_node = node.children.front()->getWithoutAlias();
-    if (!isCast(*dynamic_node) || !isDynamic(dynamic_node->result_type))
-        return nullptr;
-
-    const auto * source = dynamic_node->children.front();
-    if (isStringOrFixedString(removeNullable(removeLowCardinality(source->result_type))))
-        return nullptr;
-
-    if (!isLosslessConversion(source->result_type, node.result_type, /*allow_drop_nullable=*/ false))
-        return nullptr;
-
-    return source;
-}
-
-}
-
-bool isLosslessConversionFunction(const ActionsDAG::Node & node, bool allow_drop_nullable, bool allow_conversion_functions)
+bool isLosslessConversionFunction(const ActionsDAG::Node & node, bool allow_drop_nullable)
 {
     if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base)
         return false;
@@ -440,42 +407,28 @@ bool isLosslessConversionFunction(const ActionsDAG::Node & node, bool allow_drop
 
     const bool is_cast = (function_name == "CAST" || function_name == "_CAST") && arguments_size == 2;
     const bool is_wrapper = (function_name == "toNullable" || function_name == "toLowCardinality") && arguments_size == 1;
-    bool is_conversion_to_type = false;
-    if (allow_conversion_functions && arguments_size == 1)
-    {
-        /// A built-in conversion function named after its result type, e.g. `toFloat64` or `toDateTime` to `DateTime('UTC')`.
-        const auto result_type = removeLowCardinalityAndNullable(node.result_type);
-        is_conversion_to_type = (function_name == "to" + result_type->getName() || function_name == "to" + String(result_type->getFamilyName()))
-            && FunctionFactory::instance().has(function_name);
-    }
 
-    if (!is_cast && !is_wrapper && !is_conversion_to_type)
+    if (!is_cast && !is_wrapper)
         return false;
 
     return isLosslessConversion(node.children.front()->result_type, node.result_type, allow_drop_nullable);
 }
 
-RPNBuilderTreeNode unwrapLosslessConversion(const RPNBuilderTreeNode & node, bool allow_drop_nullable, bool allow_conversion_functions)
+RPNBuilderTreeNode unwrapLosslessConversion(const RPNBuilderTreeNode & node, bool allow_drop_nullable)
 {
     if (!node.isFunction())
         return node;
 
     const auto function = node.toFunctionNode();
-    if (const auto * source = getDynamicRoundTripSource(*function.getDAGNode()))
-        return unwrapLosslessConversion(RPNBuilderTreeNode(source, node.getContext()), allow_drop_nullable, allow_conversion_functions);
-
-    if (!isLosslessConversionFunction(*function.getDAGNode(), allow_drop_nullable, allow_conversion_functions))
+    if (!isLosslessConversionFunction(*function.getDAGNode(), allow_drop_nullable))
         return node;
 
-    return unwrapLosslessConversion(function.getArgumentAt(0), allow_drop_nullable, allow_conversion_functions);
+    return unwrapLosslessConversion(function.getArgumentAt(0), allow_drop_nullable);
 }
 
 const ActionsDAG::Node * unwrapLosslessConversion(const ActionsDAG::Node * node, bool allow_drop_nullable)
 {
     const auto * node_without_alias = node->getWithoutAlias();
-
-    if (const auto * source = getDynamicRoundTripSource(*node_without_alias))
-        return unwrapLosslessConversion(source, allow_drop_nullable);
 
     if (!isLosslessConversionFunction(*node_without_alias, allow_drop_nullable))
         return node;

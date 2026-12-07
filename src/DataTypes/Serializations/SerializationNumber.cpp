@@ -161,6 +161,7 @@ bool SerializationNumber<T>::tryDeserializeText(IColumn & column, ReadBuffer & i
 {
     T x{};
 
+    /// `tryReadIntText`'s own overflow check is skipped for the big-int widths.
     bool parsed = false;
     if constexpr (is_integer<T> && is_arithmetic_v<T> && is_big_int_v<T>)
         parsed = settings.check_integer_text_overflow
@@ -353,7 +354,7 @@ void SerializationNumber<T>::deserializeBinary(IColumn & column, ReadBuffer & is
 }
 
 template <typename T>
-void SerializationNumber<T>::serializeBinaryBulk(PaddedSpan<const T> x, WriteBuffer & ostr, size_t offset, size_t limit)
+void SerializationNumber<T>::serializeBinaryBulk(const PaddedPODArray<T> & x, WriteBuffer & ostr, size_t offset, size_t limit)
 {
     if (const size_t size = x.size(); limit == 0 || offset + limit > size)
         limit = size - offset;

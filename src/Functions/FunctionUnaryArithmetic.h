@@ -75,7 +75,7 @@ template <typename Op>
 struct FixedStringUnaryOperationImpl
 {
     MULTITARGET_FUNCTION_X86_V4(
-    MULTITARGET_FUNCTION_HEADER(static void NO_INLINE), vectorImpl, MULTITARGET_FUNCTION_BODY((ColumnFixedString::CharsView a, /// NOLINT
+    MULTITARGET_FUNCTION_HEADER(static void NO_INLINE), vectorImpl, MULTITARGET_FUNCTION_BODY((const ColumnFixedString::Chars & a, /// NOLINT
         ColumnFixedString::Chars & c)
     {
         size_t size = a.size();
@@ -84,7 +84,7 @@ struct FixedStringUnaryOperationImpl
             c[i] = Op::apply(a[i]);
     }))
 
-    static void NO_INLINE vector(ColumnFixedString::CharsView a, ColumnFixedString::Chars & c)
+    static void NO_INLINE vector(const ColumnFixedString::Chars & a, ColumnFixedString::Chars & c)
     {
 #if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))
@@ -384,7 +384,7 @@ public:
                             for (size_t i = 0; i < size; ++i)
                             {
                                 vec_res[i] = StringUnaryOperationReduceImpl<Op<UInt8>>::vector(
-                                    chars.data() + offsets[static_cast<ssize_t>(i) - 1], chars.data() + offsets[i]);
+                                    chars.data() + offsets[i - 1], chars.data() + offsets[i]);
                             }
                             result_column = std::move(col_res);
                             return true;

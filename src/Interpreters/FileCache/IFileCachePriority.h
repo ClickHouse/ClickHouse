@@ -5,8 +5,6 @@
 #include <Core/Types.h>
 #include <Interpreters/FileCache/Guards.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
-#include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
-#include <Interpreters/FileCache/FileCachePrioritySettings.h>
 
 #include <atomic>
 #include <chrono>
@@ -18,8 +16,6 @@
 
 namespace DB
 {
-
-struct FileCacheSettings;
 struct FileCacheReserveStat;
 class EvictionCandidates;
 class FileSegment;
@@ -407,12 +403,18 @@ public:
 
     virtual void resetEvictionPos(EvictionCursor cursor) = 0;
 
-    /// Adds the jobs of this priority to `task`, which must outlive this priority. Called once, by `FileCache` on its
-    /// top-level priority, before `task.start`.
-    void registerMaintenanceJobs(FileCacheMaintenanceTask & task, const FileCacheSettings & settings);
+    /// Hook fired from invalidate() once pending invalidated entries reach
+    /// `threshold` (FileCache wakes its cleanup task). Wrappers propagate it down.
+    virtual void setInvalidateNotifier(size_t threshold, std::function<void()> on_invalidate)
+    {
+        invalidated_threshold.store(threshold, std::memory_order_relaxed);
+        invalidate_notifier = on_invalidate;
+    }
 
-    /// Applies the settings of this priority which can be changed at runtime. Called on the top-level priority.
-    void reloadSettings(const FileCacheSettings & settings);
+    /// Remove up to `max_batch` invalidated entries (driven by `FileCache`'s cleanup task), each
+    /// under its owning queue's write lock so cleanup serializes with foreground operations.
+    /// Returns the number removed.
+    virtual size_t removeInvalidatedEntries(size_t max_batch) = 0;
 
     struct UsageStat
     {
@@ -521,24 +523,6 @@ protected:
     /// return a redirected guard, and by the Overcommit/Split wrappers to throw.
     virtual CachePriorityGuard & getPriorityGuard() const { return priority_guard; }
 
-    /// What the queues of a cache need for its background jobs. Owned by the top-level priority.
-    struct Maintenance
-    {
-        explicit Maintenance(const FileCacheSettings & settings_) : settings(settings_) {}
-
-        FileCachePrioritySettings settings;
-        /// Woken by a queue in which the number of invalidated entries reaches the threshold.
-        FileCacheMaintenanceTask::JobHandle invalidated_entries_cleanup_job;
-    };
-
-    /// Gives this priority the `Maintenance` of its top-level priority. A wrapper must pass the call on to its
-    /// inner priorities.
-    virtual void setMaintenance(const Maintenance & maintenance_) { maintenance = &maintenance_; }
-
-    /// Removes up to `max_batch` invalidated entries and returns the number removed. Each entry is removed under the
-    /// write lock of its queue. A wrapper removes from all its inner priorities.
-    virtual size_t removeInvalidatedEntries(size_t max_batch) = 0;
-
     const QueueType queue_type;
     std::atomic<size_t> max_size = 0;
     std::atomic<size_t> max_elements = 0;
@@ -547,12 +531,9 @@ protected:
 
     OnEvictCallback on_evict_callback;
 
-    /// Null in a priority without a cache, as in a query priority or in a test.
-    const Maintenance * maintenance = nullptr;
-
-private:
-    /// Set only in the top-level priority of a cache.
-    std::unique_ptr<Maintenance> maintenance_holder;
+    /// Fire `invalidate_notifier` once a queue accumulates this many pending invalidated entries.
+    std::atomic<size_t> invalidated_threshold = 0;
+    std::function<void()> invalidate_notifier;
 };
 
 using IFileCachePriorityPtr = std::unique_ptr<IFileCachePriority>;

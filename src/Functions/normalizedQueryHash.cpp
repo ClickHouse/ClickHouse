@@ -28,8 +28,8 @@ private:
     bool unordered;
 
     void process(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         PaddedPODArray<UInt64> & res_data,
         size_t input_rows_count) const
     {

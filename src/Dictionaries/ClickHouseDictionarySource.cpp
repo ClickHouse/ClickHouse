@@ -193,12 +193,10 @@ BlockIO ClickHouseDictionarySource::createStreamForQuery(const String & query)
     {
         context_copy->setCurrentQueryId({});
 
-        QueryScope query_scope;
         if (!CurrentThread::getGroup())
-            query_scope = QueryScope::create(context_copy);
+            io.query_scope = QueryScope::create(context_copy);
 
         io = executeQuery(query, context_copy, QueryFlags{ .internal = true }).second;
-        io.query_scope = std::move(query_scope);
 
         io.pipeline.convertStructureTo(empty_sample_block->getColumnsWithTypeAndName(), context_copy);
     }
@@ -235,9 +233,9 @@ std::string ClickHouseDictionarySource::doInvalidateQuery(const std::string & re
         return result;
     }
 
-    /// The structure of the result is not known in advance, so the executor gets no header
+    /// The structure of the result is not known in advance, so the executor gets an empty header
     /// and is read directly, not through a `RemoteSource`.
-    RemoteQueryExecutor executor(pool, request, SharedHeader{}, context_copy);
+    RemoteQueryExecutor executor(pool, request, std::make_shared<const Block>(Block{}), context_copy);
     return readInvalidateQuery(executor);
 }
 
@@ -334,8 +332,6 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
         }
 
         context->applySettingsChanges(readSettingsFromDictionaryConfig(config, config_prefix));
-        /// The source query is stored in the dictionary definition: its table names are read as written.
-        context->setAllowCompoundTableIdentifierQualification(false);
 
         String dictionary_name = config.getString(".dictionary.name", "");
         String dictionary_database = config.getString(".dictionary.database", "");
