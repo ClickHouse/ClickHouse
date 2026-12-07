@@ -48,6 +48,7 @@
 #include <Storages/ExecuteCommands.h>
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -106,7 +107,30 @@ namespace ErrorCodes
 namespace
 {
 
-/// A `Replicated`-database or `ON CLUSTER` host applies the statement without the submitting user.
+/// A `Replicated`-database host, or an `ON CLUSTER` host that does not run as the initiating user, applies
+/// the statement without the submitting user, so the checks that
+/// `AlterCommands::validate` makes of a `CHECK` constraint there do not see the user's access rights:
+/// `x IN table` would be accepted or rejected depending on whether `table` exists and is a `Set` table,
+/// even when the user may not see it. Run them here as the submitting user, before the statement is enqueued.
+void checkAddedConstraintPermissions(const ASTAlterQuery & alter, const String & database_name, const ContextPtr & context)
+{
+    for (const auto & child : alter.command_list->children)
+    {
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if ((command.type != ASTAlterCommand::ADD_CONSTRAINT && command.type != ASTAlterCommand::MODIFY_CONSTRAINT)
+            || !command.constraint_decl)
+            continue;
+
+        /// On a copy with the default database added to the table identifiers, as the hosts do it.
+        ASTPtr constraint = command.constraint_decl->clone();
+        AddDefaultDatabaseVisitor visitor(context, database_name);
+        visitor.visit(constraint);
+        ConstraintsDescription::validateNoSubqueries({constraint}, context);
+    }
+}
+
+/// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
+/// not reach this: it is refused unless its hosts run as the initiating user.
 /// Returns false when an added transform or index condition could not be checked on this host.
 bool checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
 {
@@ -708,6 +732,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 for (const auto & child : captured_alter.command_list->children)
                     if (const auto & command = child->as<const ASTAlterCommand &>(); command.type == ASTAlterCommand::ADD_INDEX)
                         rejectPartialIndexConditionWithoutInitiatorUser(command.index_decl);
+
+                /// The hosts would validate an added `CHECK` constraint with full access, revealing whether
+                /// a table the user cannot see exists and is a `Set` table, so it is validated here as the user.
+                checkAddedConstraintPermissions(captured_alter, default_database, context);
             }
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
@@ -747,6 +775,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
+        checkAddedConstraintPermissions(alter, table_id.database_name, getContext());
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(
