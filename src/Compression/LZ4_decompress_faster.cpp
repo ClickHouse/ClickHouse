@@ -22,8 +22,8 @@ namespace
   * - if the length in the token is 15: more bytes of it, in the same way.
   * The last sequence ends after its literals.
   *
-  * What the decoder is built around (measured on Graviton 4, the numbers are cycles;
-  * the choices are not measured on x86-64 yet):
+  * What the decoder is built around (the choices were made by measurements on Graviton 4, the numbers are cycles there;
+  * for a Xeon 8488C see the end of this comment):
   *
   * 1. The time of a short sequence is the time from one token to the next one: the load of the token (4),
   *    the shift for the number of literals (1), the address of the next token (1 or more).
@@ -45,6 +45,10 @@ namespace
   *
   * There is one implementation for all data: it was faster than every one of the three variants
   * that were here before (and that were chosen by measurements at run time) on every data set it was compared on.
+  * On the blocks made by the lz4 library from five tables (hits, amazon_reviews, ontime, noaa, bluesky) it takes
+  * 1.24 to 2.2 times less cycles than they did on Graviton 4, and 1.4 to 1.9 times less on a Xeon 8488C.
+  * Two of the choices were measured on the Xeon as well: with a branch instead of the byte shuffle (2) the decoder
+  * takes 9% more time on these blocks, and without the base that is ready in advance (1), 1% more.
   */
 
 /// The target has an instruction for a shuffle of 16 bytes by a mask from a register (`tbl` of NEON, `pshufb` of SSSE3).

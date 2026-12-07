@@ -66,10 +66,13 @@ constexpr size_t MAIN_LOOP_MARGIN = LAST_LITERALS + 8 + MIN_MATCH + (MAX_STEP_PO
 constexpr size_t MAX_LITERALS_IN_TOKEN = 14;
 
 /** The parameters. They were chosen by measurements on one machine (Graviton 4: 64 KiB of L1D).
+  * On a Xeon 8488C (48 KiB of L1D) the result was measured, and the size of the table.
   */
 
 /// The table has at most `2^TABLE_BITS` values of two bytes: 16 KiB on the stack.
 /// 12 is faster and compresses worse; 14 compresses better and does not fit into L1D together with the data.
+/// On the Xeon, with 12, 13 and 14: the size is 0.957, 0.924 and 0.904 of what the lz4 library makes,
+/// and the speed is 1.22, 1.19 and 1.14 of the speed of the library (geometric means over five tables).
 constexpr UInt32 TABLE_BITS = 13;
 
 /// For the data that needs less than the whole table: the table has `2^TABLE_EXTRA_BITS` times more
