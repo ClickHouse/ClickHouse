@@ -15,6 +15,14 @@ namespace DB
     namespace ErrorCodes
     {
         extern const int BAD_ARGUMENTS;
+        extern const int UNKNOWN_IDENTIFIER;
+    }
+
+    static bool isWildcardOrColumnMatcher(const IAST & ast)
+    {
+        return ast.as<ASTAsterisk>() || ast.as<ASTQualifiedAsterisk>()
+            || ast.as<ASTColumnsRegexpMatcher>() || ast.as<ASTColumnsListMatcher>()
+            || ast.as<ASTQualifiedColumnsRegexpMatcher>() || ast.as<ASTQualifiedColumnsListMatcher>();
     }
 
     void checkExpressionDoesntContainSubqueries(
@@ -56,13 +64,28 @@ namespace DB
     {
         checkStackSize();
 
-        if (ast.as<ASTAsterisk>() || ast.as<ASTQualifiedAsterisk>()
-            || ast.as<ASTColumnsRegexpMatcher>() || ast.as<ASTColumnsListMatcher>()
-            || ast.as<ASTQualifiedColumnsRegexpMatcher>() || ast.as<ASTQualifiedColumnsListMatcher>())
+        if (isWildcardOrColumnMatcher(ast))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Key expressions cannot contain wildcards or column matchers");
 
         for (const auto & child : ast.children)
             checkExpressionDoesntContainMatchers(*child);
+    }
+
+    void checkExpressionDoesntContainMatchersOutsideSubqueries(const IAST & ast, std::string_view expression_kind)
+    {
+        checkStackSize();
+
+        if (ast.as<ASTSubquery>())
+            return;
+
+        if (isWildcardOrColumnMatcher(ast))
+            throw Exception(
+                ErrorCodes::UNKNOWN_IDENTIFIER,
+                "Unknown identifier: {}. Wildcards and column matchers are not supported in {}",
+                ast.formatForErrorMessage(), expression_kind);
+
+        for (const auto & child : ast.children)
+            checkExpressionDoesntContainMatchersOutsideSubqueries(*child, expression_kind);
     }
 
     ASTPtr extractKeyExpressionList(const ASTPtr & node)

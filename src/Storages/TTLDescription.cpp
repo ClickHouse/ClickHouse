@@ -1601,6 +1601,11 @@ TTLDescription TTLDescription::getTTLFromAST(
 {
     const auto expression_context = getTTLExpressionContext(context);
 
+    /// A wildcard or a column matcher would be expanded into the columns that the table has now, so the
+    /// stored `TTL` would mean another expression after `ALTER TABLE ... ADD COLUMN`. This covers every
+    /// part of the definition: the expression itself, `WHERE`, the keys of `GROUP BY` and the `SET` list.
+    checkExpressionDoesntContainMatchersOutsideSubqueries(*definition_ast, "a TTL expression");
+
     TTLDescription result;
     const auto * ttl_element = definition_ast->as<ASTTTLElement>();
 

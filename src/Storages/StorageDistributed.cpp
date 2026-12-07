@@ -108,6 +108,7 @@
 #include <Storages/Distributed/parseRemoteFunctionArguments.h>
 
 #include <Storages/buildQueryTreeForShard.h>
+#include <Storages/extractKeyExpressionList.h>
 #include <Storages/extractTableFunctionFromSelectQuery.h>
 #include <Storages/IStorageCluster.h>
 
@@ -412,6 +413,10 @@ std::string makeFormattedListOfShards(const ClusterPtr & cluster)
 
 ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, ContextPtr context, const NamesAndTypesList & columns, bool project)
 {
+    /// A wildcard or a column matcher would be expanded into the columns that the table has now, so the
+    /// stored key would mean another expression after `ALTER TABLE ... ADD COLUMN`.
+    checkExpressionDoesntContainMatchersOutsideSubqueries(*sharding_key, "a sharding key");
+
     /// A scalar subquery is replaced with its value in the AST of the sharding key itself. This AST is an
     /// engine argument of the `CREATE` query that is being stored, so the value is calculated once, when
     /// the table is created: rows are not placed differently after the table is loaded again, and loading

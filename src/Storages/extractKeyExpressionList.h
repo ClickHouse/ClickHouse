@@ -3,6 +3,7 @@
 #include <Parsers/IAST_fwd.h>
 
 #include <functional>
+#include <string_view>
 
 namespace DB
 {
@@ -19,4 +20,9 @@ namespace DB
     /// Throws BAD_ARGUMENTS if the AST contains wildcards or column matchers
     /// (`*`, `t.*`, `COLUMNS(...)`).
     void checkExpressionDoesntContainMatchers(const IAST & ast);
+
+    /// The same check for a stored expression that may have subqueries, such as a `TTL` or the sharding key
+    /// of `Distributed`. A subquery is a query of its own, with its own tables, so its wildcards are left
+    /// alone. Throws UNKNOWN_IDENTIFIER, and the message names the expression as `expression_kind`.
+    void checkExpressionDoesntContainMatchersOutsideSubqueries(const IAST & ast, std::string_view expression_kind);
 }
