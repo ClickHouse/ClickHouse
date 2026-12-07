@@ -127,7 +127,7 @@ Int64 RecordBatchEncoder::appendValidity(const IColumn * null_map_column, size_t
     return countBytesInFilter(null_map.data(), begin, end);
 }
 
-void RecordBatchEncoder::appendOffsets(const IColumn::Offsets & ch_offsets, size_t begin, size_t end)
+void RecordBatchEncoder::appendOffsets(IColumn::OffsetsView ch_offsets, size_t begin, size_t end)
 {
     const size_t num_rows = end - begin;
     const UInt64 base = ch_offsets[static_cast<ssize_t>(begin) - 1];

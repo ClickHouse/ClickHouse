@@ -49,7 +49,6 @@
 #include <boost/range/adaptor/map.hpp>
 #include <Poco/String.h>
 
-#include <filesystem>
 #include <future>
 #include <ranges>
 
@@ -1371,7 +1370,7 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
         if (!restore_settings.allow_different_table_def && !is_predefined_table && !is_definition_changed_by_setting)
         {
             ASTPtr existing_table_def = database->getCreateTableQuery(resolved_id.table_name, context);
-            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext()))
+            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext(), context->getUserName()))
             {
                 throw Exception(
                     ErrorCodes::CANNOT_RESTORE_TABLE,
