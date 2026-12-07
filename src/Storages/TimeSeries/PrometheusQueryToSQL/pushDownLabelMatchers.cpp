@@ -7,6 +7,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorOr.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorUnless.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyComparisonOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionDoubleExponentialSmoothing.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionIntegral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionPredictLinear.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionQuantileOverTime.h>
@@ -78,6 +80,14 @@ namespace
             && node->children.at(1)->result_type == ResultType::INSTANT_VECTOR;
     }
 
+    /// Whether the function gives one result series, with the same labels, for each series of its range vector.
+    /// Every new function over a range vector that keeps the labels belongs here.
+    bool isLabelPreservingRangeFunction(std::string_view function_name)
+    {
+        return isFunctionOverRange(function_name) || isFunctionQuantileOverTime(function_name) || isFunctionPredictLinear(function_name)
+            || isFunctionDoubleExponentialSmoothing(function_name) || isFunctionIntegral(function_name);
+    }
+
     /// Returns the argument whose series become the node's result series with the same labels, or nullptr.
     const Node * getLabelPreservingArgument(const Node * node)
     {
@@ -91,9 +101,7 @@ namespace
             case NodeType::Function:
             {
                 const auto & function_name = static_cast<const PrometheusQueryTree::Function *>(node)->function_name;
-                bool is_function_over_range = isFunctionOverRange(function_name) || isFunctionQuantileOverTime(function_name)
-                    || isFunctionPredictLinear(function_name);
-                if (!is_function_over_range)
+                if (!isLabelPreservingRangeFunction(function_name))
                     return nullptr;
                 for (const auto * argument : node->children)
                 {
