@@ -117,6 +117,9 @@ def sftp(tmp_path_factory):
         put(f"{data}/2026-02/other.csv", "id,name\n32,x\n")
         put(f"{data}/2026-02/nested/part-1.csv", "id,name\n40,x\n")
         client.symlink(f"{data}/a.csv", f"{data}/link.csv")
+        # Symbolic links to directories: to the directory next to it, and to the directory above itself.
+        client.symlink("2026-02", f"{data}/latest")
+        client.symlink("..", f"{data}/2026-02/nested/up")
 
         # Several megabytes in many row groups, so that the file is read in parallel and with many requests.
         table = pa.table(
@@ -373,10 +376,49 @@ def test_globs(sftp):
     )
     assert "BAD_ARGUMENTS" in error
 
+    # A symbolic link to a directory is followed where the path names it or a wildcard other than `**` matches it,
+    # and the files have the link in their paths. Such a path has as many levels as it has components, so the link
+    # to the directory above itself does not make the listing endless. A path with `**` lists the whole tree and
+    # does not go through the links to directories: see the count for `**/part-{1,2}.csv` above.
+    assert node.query(
+        f"SELECT DISTINCT _path FROM sftp('{sftp.endpoint}{sftp.data}/*/part-2.csv', {auth}) ORDER BY _path"
+    ) == (
+        f"{sftp.data}/2026-02/part-2.csv\n"
+        f"{sftp.data}/latest/part-2.csv\n"
+    )
+    assert (
+        node.query(
+            f"SELECT DISTINCT _path FROM sftp('{sftp.endpoint}{sftp.data}/2026-02/*/*/*/part-1.csv', {auth})"
+        )
+        == f"{sftp.data}/2026-02/nested/up/nested/part-1.csv\n"
+    )
+
     # The files of the paths in a filter by `_path` are read without a listing, but only the paths that
-    # a listing can give: `**` matches `..` and `.` as text, while the server resolves them, and `..` leads
-    # out of the directory of the glob.
+    # a listing can give. A wildcard matches `..` as text, while the server resolves it, and it leads out
+    # of the directory of the glob.
+    two_levels = f"sftp('{sftp.endpoint}{sftp.data}/2026-02/*/*.csv', 'CSVWithNames', 'id UInt32, name String', {auth})"
+    assert (
+        node.query(
+            f"SELECT id FROM {two_levels} WHERE _path = '{sftp.data}/2026-02/nested/part-1.csv'"
+        )
+        == "40\n"
+    )
+    assert (
+        node.query(
+            f"SELECT count() FROM {two_levels} WHERE _path = '{sftp.data}/2026-02/../a.csv'"
+        )
+        == "0\n"
+    )
+
+    # With `**` the listing is always done, and the filter is applied to it: a path through a link to a directory
+    # names a file, but the listing does not give it.
     recursive = f"sftp('{sftp.endpoint}{sftp.data}/2026-02/**', 'CSVWithNames', 'id UInt32, name String', {auth})"
+    assert (
+        node.query(
+            f"SELECT count() FROM {recursive} WHERE _path = '{sftp.data}/2026-02/nested/up/part-2.csv'"
+        )
+        == "0\n"
+    )
     assert (
         node.query(
             f"SELECT id FROM {recursive} WHERE _path = '{sftp.data}/2026-02/nested/part-1.csv'"

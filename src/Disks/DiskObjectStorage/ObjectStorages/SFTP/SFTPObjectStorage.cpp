@@ -177,7 +177,15 @@ private:
 
             for (auto & entry : entries)
             {
-                if (entry.type == SFTPFileAttributes::Type::Directory)
+                /// A symbolic link to a directory is a directory to list only where the filter bounds the depth of
+                /// the walk: there the path asks for it by a name or by a wildcard, and the files under it are
+                /// found with the link in their paths, as a shell does. In a walk of the whole tree it is passed
+                /// over: a link to a directory above itself would make the tree endless, and a link to a directory
+                /// of the same tree would give every file under it twice.
+                const bool is_directory_to_list = entry.type == SFTPFileAttributes::Type::Directory
+                    || (entry.type == SFTPFileAttributes::Type::LinkToDirectory && should_descend);
+
+                if (is_directory_to_list)
                 {
                     String subdirectory = directory + entry.name + '/';
                     if (!should_descend || should_descend(subdirectory))

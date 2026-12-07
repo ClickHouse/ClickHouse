@@ -342,6 +342,8 @@ public:
     /// The same as `iterate`, but the directories for which `should_descend` returns false are not listed
     /// (the argument is the path of a directory with a trailing slash).
     /// The listing of a glob uses it to skip the directories where nothing can match the glob.
+    /// `should_descend` must refuse every directory below some depth, as the filter of a glob without `**` does:
+    /// unlike `iterate`, this listing goes through the symbolic links to directories, which can form a loop.
     [[nodiscard]] virtual ObjectStorageIteratorPtr iterateWithDirectoryFilter(
         const std::string & path_prefix,
         std::function<bool(const std::string & directory)> should_descend) const;

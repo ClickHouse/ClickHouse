@@ -1256,8 +1256,16 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
         /// outer glob happens to match the full entry string). Archives keep `GlobIterator`, and the
         /// entry-level predicate is applied after `ArchiveIterator` has created entry object infos.
         std::optional<Strings> paths;
+
+        /// Not for a storage with real directories under a path that makes it walk the whole tree (see `GlobIterator`):
+        /// that walk does not go through the symbolic links to directories, while a key can name a file behind
+        /// such a link. The filter must not find a file that the listing does not give, so the listing decides.
+        const bool listing_passes_over_directory_links = object_storage->supportsIterationWithDirectoryFilter()
+            && (globPathHasRecursiveWildcard(reading_path.path) || globSelectorSpansPathComponents(reading_path.path));
+
         /// Not when a data column named `_path` shadows the virtual one.
-        if (!match_web_paths_only && !is_archive && filter_actions_dag && virtual_columns.contains("_path")
+        if (!match_web_paths_only && !is_archive && !listing_passes_over_directory_links
+            && filter_actions_dag && virtual_columns.contains("_path")
             && local_context->getSettingsRef()[Setting::s3_path_filter_limit])
             paths = VirtualColumnUtils::extractPathValuesFromFilter(
                 filter_actions_dag, local_context, local_context->getSettingsRef()[Setting::s3_path_filter_limit]);

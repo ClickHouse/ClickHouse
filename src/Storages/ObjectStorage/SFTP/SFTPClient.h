@@ -76,6 +76,8 @@ struct SFTPFileAttributes
     {
         File,
         Directory,
+        /// A symbolic link that leads to a directory. Only in the entries of a listing: `stat` follows links.
+        LinkToDirectory,
         Other,
         /// The server has not told what it is.
         Unknown,
@@ -128,8 +130,8 @@ public:
 
     /// The entries of a directory, without `.` and `..`, in no particular order.
     /// A symbolic link to a file is returned as a file with the attributes of its target.
-    /// A symbolic link to a directory is returned with the type `Other`, so that a recursive walk
-    /// neither loops nor leaves the directory tree it was asked for.
+    /// A symbolic link to a directory is returned with the type `LinkToDirectory`, not `Directory`: a walk
+    /// of the whole tree must not go through it, or it would loop, or leave the tree it was asked for.
     SFTPDirectoryEntries listDirectory(const String & path);
 
     /// The file is opened on the first read. If `size` is not known, it is requested from the server.

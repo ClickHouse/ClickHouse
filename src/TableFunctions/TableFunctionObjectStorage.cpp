@@ -1626,9 +1626,9 @@ clickhouse-local --query "SELECT count() FROM 'sftp://sftp.example.com/~/events.
 
 ## Globs in path {#globs-in-path}
 
-Files are listed by directories. Only the directories that can have matching files are listed: `sftp://host/data/2026-*/part-*.parquet` lists the directory `/data/` and its subdirectories whose names start with `2026-`. A path with `**` lists all directories below the one where `**` is.
+Files are listed by directories. Only the directories that can have matching files are listed: `sftp://host/data/2026-*/part-*.parquet` lists the directory `/data/` and its subdirectories whose names start with `2026-`. A path with `**`, or with alternatives in braces that have `/` inside, lists the whole tree below the directory where the first wildcard is.
 
-A symbolic link to a file is read as the file it points to. A symbolic link to a directory is skipped when directories are listed, but it can be a part of the path in the URL.
+A symbolic link to a file is read as the file it points to. A symbolic link to a directory is followed where the path names it or a wildcard matches it, and the files under it have the link in their paths: with a file `/data/real/a.csv` and a link `/data/link` to `real`, the path `/data/*/*.csv` gives `/data/real/a.csv` and `/data/link/a.csv`. Where the whole tree is listed (see above), symbolic links to directories are not followed: a link to a directory above itself would make the tree endless, and a link to a directory of the same tree would give its files twice. A link can always be a part of the path before the first wildcard.
 
 The directories are listed one after another, not at one moment. A directory that has been removed since its parent directory was listed has no files: it is passed over, and the query goes on with the other directories.
 

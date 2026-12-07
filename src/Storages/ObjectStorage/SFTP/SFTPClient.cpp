@@ -352,6 +352,10 @@ public:
                         entry.size = target_attributes.size;
                         entry.modification_time = target_attributes.modification_time;
                     }
+                    else if (target_attributes.type == SFTPFileAttributes::Type::Directory)
+                    {
+                        entry.type = SFTPFileAttributes::Type::LinkToDirectory;
+                    }
                 }
                 else if (!hasServerStatus())
                 {
