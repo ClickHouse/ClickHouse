@@ -1,0 +1,159 @@
+-- The `product` method of the `Quantized(...)` codec trains one codebook per part. On a table sorted by a column that
+-- groups similar vectors (here a cluster id `c`), the first granule of a part holds one cluster only. An INSERT trains
+-- on rows spread over the whole inserted block. A merge reuses the codebook of its largest source part if that part has
+-- at least 100000 rows (the maximum number of training vectors here), otherwise it trains on granules spread over all
+-- source parts. A mutation reuses the codebook of its source part.
+
+SET enable_quantized_codec = 1;
+SET mutations_sync = 2;
+-- One part per INSERT.
+SET max_insert_threads = 1, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0, max_insert_block_size = 1000000, max_block_size = 1000000;
+
+-- The coordinates of a vector of cluster 0 are in [-101, -100), of cluster 1 in [0, 1), of cluster 2 in [100, 101).
+-- A codebook covers a cluster if a centroid of its first subspace (16 bytes each, 16 centroids) starts in that range.
+
+DROP TABLE IF EXISTS pq_insert;
+CREATE TABLE pq_insert (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
+ENGINE = MergeTree ORDER BY (c, id) SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+-- One part of 1024 rows of cluster 1 and 1024 rows of cluster 2; its first granule holds only cluster 1.
+INSERT INTO pq_insert
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 1 + intDiv(number, 1024) AS c, number AS id FROM numbers(2048));
+
+WITH (SELECT any(vec.product_quantization_codebook) FROM pq_insert) AS cb
+SELECT 'insert',
+    arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
+    arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
+
+-- A part of 120000 rows, more than the training sample (4096 = 256 vectors per centroid) and than 100000: the INSERT
+-- trains on a strided sample, and a merge with a smaller part reuses its codebook.
+DROP TABLE IF EXISTS pq_inherit;
+CREATE TABLE pq_inherit (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
+ENGINE = MergeTree ORDER BY (c, id)
+SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+    enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1;
+
+INSERT INTO pq_inherit
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 1 + intDiv(number, 60000) AS c, number AS id FROM numbers(120000));
+
+WITH (SELECT any(vec.product_quantization_codebook) FROM pq_inherit) AS cb
+SELECT 'insert_strided',
+    arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
+    arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
+
+DROP TABLE IF EXISTS pq_inherit_codebook;
+CREATE TABLE pq_inherit_codebook ENGINE = Memory AS SELECT hex(any(vec.product_quantization_codebook)) AS cb FROM pq_inherit;
+
+-- 256 rows of cluster 0 and 256 rows of a cluster 3 in [200, 201): the merged part starts with one of them in either
+-- sorting direction.
+INSERT INTO pq_inherit
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100., 200.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 3 * intDiv(number, 256) AS c, 1000000 + number AS id FROM numbers(512));
+
+OPTIMIZE TABLE pq_inherit FINAL;
+
+SELECT 'merge_inherit', count(), uniqExact(_part), hex(any(vec.product_quantization_codebook)) = (SELECT cb FROM pq_inherit_codebook)
+FROM pq_inherit;
+
+-- Two parts of fewer rows than 100000, merged horizontally: the codebook is trained on both, not on the first granule of
+-- the merged part (cluster 1 only).
+DROP TABLE IF EXISTS pq_merge_horizontal;
+CREATE TABLE pq_merge_horizontal (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
+ENGINE = MergeTree ORDER BY (c, id)
+SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_vertical_merge_algorithm = 0;
+
+INSERT INTO pq_merge_horizontal
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 2 AS c, number AS id FROM numbers(1024));
+INSERT INTO pq_merge_horizontal
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 1 AS c, 10000 + number AS id FROM numbers(1024));
+
+OPTIMIZE TABLE pq_merge_horizontal FINAL;
+
+WITH (SELECT any(vec.product_quantization_codebook) FROM pq_merge_horizontal) AS cb
+SELECT 'merge_sample_horizontal',
+    (SELECT uniqExact(_part) FROM pq_merge_horizontal),
+    arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
+    arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
+
+-- Three parts of 40000 rows (120000 in total, more than 100000), one cluster each, merged vertically: the codebook is
+-- trained on granules spread over all of them.
+DROP TABLE IF EXISTS pq_merge_vertical;
+CREATE TABLE pq_merge_vertical (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
+ENGINE = MergeTree ORDER BY (c, id)
+SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+    enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1;
+
+INSERT INTO pq_merge_vertical
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 0 AS c, number AS id FROM numbers(40000));
+INSERT INTO pq_merge_vertical
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 1 AS c, 100000 + number AS id FROM numbers(40000));
+INSERT INTO pq_merge_vertical
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 2 AS c, 200000 + number AS id FROM numbers(40000));
+
+OPTIMIZE TABLE pq_merge_vertical FINAL;
+
+WITH (SELECT any(vec.product_quantization_codebook) FROM pq_merge_vertical) AS cb
+SELECT 'merge_sample_vertical',
+    (SELECT uniqExact(_part) FROM pq_merge_vertical),
+    arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) < -50, range(16)),
+    arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
+    arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
+
+SYSTEM FLUSH LOGS part_log;
+SELECT 'merge_algorithm', table, argMax(merge_algorithm, event_time_microseconds) FROM system.part_log
+WHERE database = currentDatabase() AND table IN ('pq_inherit', 'pq_merge_horizontal', 'pq_merge_vertical') AND event_type = 'MergeParts'
+GROUP BY table ORDER BY table;
+
+-- A mutation that rewrites the vectors (some columns of the part) keeps the codebook of its source part.
+DROP TABLE IF EXISTS pq_mutate;
+CREATE TABLE pq_mutate (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
+ENGINE = MergeTree ORDER BY (c, id) SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO pq_mutate
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 1 + intDiv(number, 1024) AS c, number AS id FROM numbers(2048));
+
+DROP TABLE IF EXISTS pq_mutate_codebook;
+CREATE TABLE pq_mutate_codebook ENGINE = Memory AS SELECT hex(any(vec.product_quantization_codebook)) AS cb FROM pq_mutate;
+
+ALTER TABLE pq_mutate UPDATE vec = arrayMap(x -> x + 0.5, vec) WHERE id % 2 = 0;
+
+WITH (SELECT any(vec.product_quantization_codebook) FROM pq_mutate) AS cb
+SELECT 'mutate',
+    hex(cb) = (SELECT cb FROM pq_mutate_codebook),
+    arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
+    arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
+
+-- A mutation that rewrites all columns of the part and renames the vectors keeps the codebook too.
+DROP TABLE IF EXISTS pq_mutate_rename;
+CREATE TABLE pq_mutate_rename (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
+ENGINE = MergeTree ORDER BY (c, id) SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO pq_mutate_rename
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 1 + intDiv(number, 1024) AS c, number AS id FROM numbers(2048));
+
+DROP TABLE IF EXISTS pq_mutate_rename_codebook;
+CREATE TABLE pq_mutate_rename_codebook ENGINE = Memory AS SELECT hex(any(vec.product_quantization_codebook)) AS cb FROM pq_mutate_rename;
+
+ALTER TABLE pq_mutate_rename DELETE WHERE id % 7 = 0, RENAME COLUMN vec TO vec2;
+
+SELECT 'mutate_rename', count(), hex(any(vec2.product_quantization_codebook)) = (SELECT cb FROM pq_mutate_rename_codebook)
+FROM pq_mutate_rename;
+
+DROP TABLE pq_insert;
+DROP TABLE pq_inherit;
+DROP TABLE pq_inherit_codebook;
+DROP TABLE pq_merge_horizontal;
+DROP TABLE pq_merge_vertical;
+DROP TABLE pq_mutate;
+DROP TABLE pq_mutate_codebook;
+DROP TABLE pq_mutate_rename;
+DROP TABLE pq_mutate_rename_codebook;

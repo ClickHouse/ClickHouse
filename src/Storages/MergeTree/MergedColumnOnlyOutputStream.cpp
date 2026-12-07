@@ -19,7 +19,8 @@ MergedColumnOnlyOutputStream::MergedColumnOnlyOutputStream(
     WrittenOffsetSubstreams * written_offset_substreams,
     bool try_adaptive_codec,
     PackedFilesWriter * external_packed_skip_indices_writer,
-    StreamBaseManifestPtr stream_base_manifest)
+    StreamBaseManifestPtr stream_base_manifest,
+    ProductQuantizationCodebooksPtr product_quantization_codebooks)
     : IMergedBlockOutputStream(
           std::move(data_settings),
           data_part->getDataPartStoragePtr(),
@@ -49,6 +50,7 @@ MergedColumnOnlyOutputStream::MergedColumnOnlyOutputStream(
 
     writer_settings.external_packed_skip_indices_writer = external_packed_skip_indices_writer;
     writer_settings.stream_base_manifest = std::move(stream_base_manifest);
+    writer_settings.product_quantization_codebooks = std::move(product_quantization_codebooks);
 
     writer = createMergeTreeDataPartWriter(
         data_part->getType(),

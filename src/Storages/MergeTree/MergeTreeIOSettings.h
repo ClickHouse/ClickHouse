@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <unordered_map>
+#include <vector>
 #include <Compression/ICompressionCodec.h>
 #include <Core/MergeTreeSerializationEnums.h>
 #include <IO/ReadSettings.h>
@@ -154,6 +156,10 @@ private:
     MergeTreeReaderSettings() = default;
 };
 
+/// Codebooks of `Quantized('product', ...)` columns by column name, that a merge or a mutation passes to the part it writes.
+using ProductQuantizationCodebooks = std::unordered_map<String, std::vector<float>>;
+using ProductQuantizationCodebooksPtr = std::shared_ptr<const ProductQuantizationCodebooks>;
+
 struct MergeTreeWriterSettings
 {
     MergeTreeWriterSettings() = default;
@@ -226,6 +232,8 @@ struct MergeTreeWriterSettings
     bool compress_per_substream_in_compact_parts{};
     bool apply_adaptive_codec = false;
     UInt64 adaptive_codec_selection_period = 1;
+    /// A column not in it (or null) trains its codebook on the first block it writes.
+    ProductQuantizationCodebooksPtr product_quantization_codebooks;
 };
 
 /// Write settings for a part produced by a merge or a mutation.
