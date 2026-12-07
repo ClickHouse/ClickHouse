@@ -84,22 +84,12 @@ public:
 
     /// Rerankers are not guaranteed to return the same score for the same input across calls (model
     /// updates behind the same name, provider-side nondeterminism), so results must not be reused across
-    /// queries. Within a query, folding calls with identical args together is preferable: it keeps the
-    /// results consistent and avoids paying for duplicate API calls.
+    /// queries. Not being deterministic in scope of query also makes the default implementations execute
+    /// on materialized rows rather than on a representation that stores equal rows once (`ColumnReplicated`,
+    /// a `LowCardinality` dictionary), so every row is sent and counted, and no document absent from the
+    /// block is sent.
     [[nodiscard]] bool isDeterministic() const override { return false; }
-    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return true; }
-
-    /// Being deterministic in scope of query would otherwise enable executing on the dictionary of a
-    /// `LowCardinality` document column. That dictionary may be shared across blocks and hold values
-    /// absent from the current block, so we would send (and pay for) documents not present in the data,
-    /// and `AIRowsProcessed`/`AIRowsSkipped` would count distinct dictionary values instead of rows.
-    [[nodiscard]] bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
-
-    /// Likewise, being deterministic in scope of query would execute on the nested rows of a `ColumnReplicated`
-    /// argument (produced by `ARRAY JOIN` and joins with `enable_lazy_columns_replication`) and replicate the
-    /// scores, so each document would be sent once rather than per row, and the row counters would count nested
-    /// rows. `executeImpl` reads the replicated column row by row through its indexes instead.
-    [[nodiscard]] bool useDefaultImplementationForReplicatedColumns() const override { return false; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
 
     /// Each batch is a paid HTTP call, so PREWHERE must evaluate it after the cheap conditions.
     [[nodiscard]] bool isExpensive() const override { return true; }
