@@ -1,5 +1,5 @@
 -- The `fanout` of `system.joins_log` leaves out the rows an outer join outputs for the rows that matched nothing,
--- as `EXPLAIN ANALYZE` does.
+-- as `EXPLAIN ANALYZE` does, and no output row of an `ANTI` join pairs a probe row with a build row.
 
 SET enable_analyzer = 1;
 SET log_queries = 1;
@@ -23,6 +23,8 @@ SELECT count(), countIf(b.s != '') FROM joins_log_fanout_probe AS p INNER JOIN j
 SELECT count(), countIf(b.s != '') FROM joins_log_fanout_probe AS p LEFT JOIN joins_log_fanout_build AS b ON p.k = b.k SETTINGS log_comment = '06058_2_left';
 SELECT count(), countIf(b.s != '') FROM joins_log_fanout_probe AS p RIGHT JOIN joins_log_fanout_build AS b ON p.k = b.k SETTINGS log_comment = '06058_3_right';
 SELECT count(), countIf(b.s != '') FROM joins_log_fanout_probe AS p FULL JOIN joins_log_fanout_build AS b ON p.k = b.k SETTINGS log_comment = '06058_4_full';
+SELECT count() FROM joins_log_fanout_probe AS p LEFT ANTI JOIN joins_log_fanout_build AS b ON p.k = b.k SETTINGS log_comment = '06058_5_left_anti';
+SELECT count() FROM joins_log_fanout_probe AS p RIGHT ANTI JOIN joins_log_fanout_build AS b ON p.k = b.k SETTINGS log_comment = '06058_6_right_anti';
 
 SYSTEM FLUSH LOGS query_log, joins_log;
 

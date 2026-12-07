@@ -208,7 +208,7 @@ ColumnsDescription JoinsLogElement::getColumnsDescription()
         {"probe_rows", nullable_uint64, "Rows of the probe side that the join processed."},
         {"probe_matched_rows", nullable_uint64, "Rows of the probe side that matched a build row. NULL where it is not counted without extra bookkeeping."},
         {"output_rows", std::make_shared<DataTypeUInt64>(), "Rows the join step produced."},
-        {"matched_output_rows", nullable_uint64, "Rows of `output_rows` that pair a probe row with a build row, as `EXPLAIN ANALYZE` counts them: without the rows an outer join outputs for the rows that matched nothing. NULL where the matched rows are not counted."},
+        {"matched_output_rows", nullable_uint64, "Rows of `output_rows` that pair a probe row with a build row, without the rows an outer join outputs for the rows that matched nothing, and 0 for an `ANTI` join. NULL where the matched rows are not counted."},
         {"probe_time_us", nullable_uint64, "Time the threads of the query spent probing the join and emitting its result, in microseconds, summed over the threads. NULL when `log_processors_profiles` is disabled."},
 
         {"estimated_probe_rows", nullable_uint64, "The join order optimizer's estimate of `probe_rows`. NULL without an estimate."},
@@ -531,8 +531,12 @@ JoinsLogElements JoinsLogCollector::collect(const Processors & processors, const
         }
 
         element.output_rows = countStepOutputRows(step_processors, registration.step_index);
+        /// An `ANTI` join outputs only the rows that matched nothing. `EXPLAIN ANALYZE` counts its matched
+        /// input rows instead, to show the fanout of 1 that excluding a row means, so it is not asked here.
+        if (table_join.strictness() == JoinStrictness::Anti)
+            element.matched_output_rows = 0;
         /// The report names the physical sides, so the kind is the physical one too.
-        if (report)
+        else if (report)
             element.matched_output_rows = joinMatchedOutputRows(*report, element.output_rows, table_join.kind(), table_join.strictness());
 
         if (processors_are_timed)
