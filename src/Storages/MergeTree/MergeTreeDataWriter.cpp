@@ -1,7 +1,9 @@
+#include <base/pathToString.h>
 #include <memory>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnsNumber.h>
+#include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/assert_cast.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -149,9 +151,10 @@ void buildScatterSelector(
     size_t partitions_count = 0;
     size_t throw_on_limit = context->getSettingsRef()[Setting::throw_on_max_partitions_per_insert_block];
 
+    ColumnsHashing::Hash128InOrder hashes(columns, num_rows);
     for (size_t i = 0; i < num_rows; ++i)
     {
-        Data::key_type key = ColumnsHashing::hash128(i, columns.size(), columns);
+        Data::key_type key = hashes.get(i);
         typename Data::LookupResult it = nullptr;
         bool inserted = false;
         partitions_map.emplace(key, it, inserted);
@@ -1089,6 +1092,8 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         .withPartFormat(part_format)
         .withPartInfo(new_part_info)
         .build();
+    new_data_part->object_shared_data_serialization_version
+        = data.chooseObjectSharedDataSerializationVersion(expected_size, /*is_insert =*/true, /*projection =*/nullptr);
 
     auto data_part_storage = new_data_part->getDataPartStoragePtr();
     data_part_storage->beginTransaction();
@@ -1300,6 +1305,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
 MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
     const String & part_name,
     bool is_temp,
+    bool is_insert,
     IMergeTreeDataPart * parent_part,
     const MergeTreeData & data,
     Block block,
@@ -1322,6 +1328,8 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
     part_type = data.choosePartFormat(expected_size, block.rows(), parent_part->info.level, &projection).part_type;
 
     auto new_data_part = parent_part->getProjectionPartBuilder(part_name, &projection, PartDirIntent::CreateFresh, is_temp).withPartType(part_type).build();
+    new_data_part->object_shared_data_serialization_version
+        = data.chooseObjectSharedDataSerializationVersion(expected_size, is_insert, &projection);
     auto projection_part_storage = new_data_part->getDataPartStoragePtr();
     auto data_settings = data.getSettings(&projection.settings_changes);
 
@@ -1504,6 +1512,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPart(
     return writeProjectionPartImpl(
         projection.name,
         false /* is_temp */,
+        /*is_insert=*/ true,
         parent_part,
         data,
         std::move(block),
@@ -1540,6 +1549,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempProjectionPart(
     auto new_part = writeProjectionPartImpl(
         part_name,
         /*is_temp=*/ true,
+        /*is_insert=*/ false,
         parent_part,
         data,
         std::move(block),
