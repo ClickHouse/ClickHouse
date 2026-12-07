@@ -4,6 +4,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Core/SortCursor.h>
 #include <Columns/ColumnAggregateFunction.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
@@ -97,13 +98,12 @@ bool AggregatingInOrderTransform::isLimitPrefixBoundary(const Columns & key_colu
 
 AggregatingInOrderTransform::~AggregatingInOrderTransform() = default;
 
-/// Includes the allocations not yet reported to the tracker, which moves in steps of `max_untracked_memory`.
 static Int64 getCurrentMemoryUsage()
 {
-    Int64 current_memory_usage = 0;
-    if (auto * memory_tracker = CurrentThread::getMemoryTracker())
-        current_memory_usage = memory_tracker->get() + current_thread->untracked_memory.load();
-    return current_memory_usage;
+    if (!current_thread)
+        return 0;
+
+    return current_thread->memory_tracker.get() + current_thread->untracked_memory.load();
 }
 
 void AggregatingInOrderTransform::consume(Chunk chunk)
@@ -133,6 +133,11 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
         if (group_by_key)
             key_columns_raw[i] = materialized_columns.back().get();
     }
+
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    /// Only the hashed keys are replaced; `key_columns` keep the original values for finding the sorted ranges.
+    if (group_by_key)
+        replaceNegativeZeros(key_columns_raw, materialized_columns);
 
     Aggregator::NestedColumnsHolder nested_columns_holder;
     Aggregator::AggregateFunctionInstructions aggregate_function_instructions;

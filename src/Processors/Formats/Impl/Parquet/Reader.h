@@ -18,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <variant>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -215,7 +216,9 @@ struct Reader
         /// column) each contribute their own KeyCondition here; a page must pass all of them.
         VectorWithMemoryTracking<ColumnIndexCondition> column_index_conditions;
         size_t first_step_to_calculate = 0;
-        bool only_for_prewhere = false; // can remove this column after applying prewhere
+        /// The column is after `sample_block`, so it is read only for the row-level filter and PREWHERE,
+        /// and removed after them.
+        bool only_for_prewhere = false;
         /// Only the last prewhere step reads this column; read dictionary-encoded pages as a
         /// `ColumnReplicated` of dictionary values, so that functions applied to it run once per value.
         bool decode_dictionary_as_replicated = false;
@@ -380,6 +383,8 @@ struct Reader
         bool top_k_bound_from_dictionary = false;
         /// The `Dictionary` stage decodes the dictionary only for `top_k_bound_from_dictionary`.
         bool decode_dictionary_for_top_k = false;
+        /// The `OffsetIndex` stage builds the page locations from the page headers, see `locatePagesFromHeaders`.
+        bool locate_pages_from_headers = false;
 
         /// Prefetches.
         PrefetchHandle bloom_filter_header_prefetch;
@@ -391,6 +396,8 @@ struct Reader
         PrefetchHandle dictionary_page_prefetch;
         PrefetchHandle top_k_dictionary_page_prefetch;
         PrefetchHandle column_index_prefetch;
+        /// If not null, the column index is taken from it instead of `column_index_prefetch`.
+        KeptOffsetIndexes::ColumnIndexPtr kept_column_index;
         PrefetchHandle offset_index_prefetch;
         PrefetchHandle data_pages_prefetch;
         size_t data_pages_bytes = 0;
@@ -514,6 +521,11 @@ struct Reader
 
         bool need_to_process = false;
 
+        /// The min/max statistics of the column chunks of this row group prove that PREWHERE passes
+        /// every row of it (see `filterPassesAllRows`). Its steps are not run here, and the columns
+        /// that only they read are neither prefetched nor decoded (see `isSkippedWithFilter`).
+        bool filter_passes_all_rows = false;
+
         /// Lazy materialization: set iff FormatFilterInfo::rows_to_read is set.
         /// Half-open range of indexes in `rows_to_read` that fall into this row group.
         std::pair<size_t, size_t> requested_rows_slice {0, 0};
@@ -582,6 +594,9 @@ struct Reader
         std::optional<String> filter_column_name {};
         VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block
         VectorWithMemoryTracking<std::pair<String, size_t>> idxs_in_output_block {};
+        /// A step of PREWHERE, as opposed to the row-level filter and the TopN filter.
+        /// Not run in a row group with `filter_passes_all_rows`.
+        bool is_query_filter = false;
     };
 
     ReadOptions options;
@@ -690,7 +705,7 @@ struct Reader
 
     void init(const ReadOptions & options_, const Block & sample_block_, FormatFilterInfoPtr format_filter_info_);
 
-    /// `footer_read_size` overrides the initial footer read size; 0 reads 64 KiB of a local file and sizes the read to the file otherwise.
+    /// `footer_read_size` overrides the initial footer read size; 0 reads 64 KiB of a local file or cached tail, else sizes it to the file.
     static std::shared_ptr<const FileFooter> readFileFooter(Prefetcher & prefetcher, size_t footer_read_size);
     /// Works around writer bugs in column chunk metadata.
     static void fixUpColumnChunk(parq::ColumnChunk & column, bool written_by_old_duckdb);
@@ -740,9 +755,26 @@ struct Reader
 
     /// If non-zero before `init`, the offset indexes read are collected up to this many bytes (`KeptOffsetIndexes::entryBytes`).
     size_t max_read_offset_indexes_bytes = 0;
-    /// The offset indexes read from the file and validated so far, see `max_read_offset_indexes_bytes`.
+    /// The same for the column indexes read.
+    size_t max_read_column_indexes_bytes = 0;
+    /// The offset and column indexes read from the file and validated so far, see `max_read_offset_indexes_bytes`.
     VectorWithMemoryTracking<KeptOffsetIndexes::Entry> takeReadOffsetIndexes();
     void preparePrewhere();
+
+    /// The condition of PREWHERE. Not set unless the statistics of a row group can prove that
+    /// PREWHERE passes all its rows (see `prepareFilterPassCondition`).
+    std::shared_ptr<const KeyCondition> filter_pass_condition;
+    void prepareFilterPassCondition();
+    /// Whether no row of the row group can fail PREWHERE. `hyperrectangle` is
+    /// the one that `getHyperrectangleForRowGroup` gave for this row group.
+    bool filterPassesAllRows(const Hyperrectangle & hyperrectangle) const;
+    /// PREWHERE is not run in the row group, and only PREWHERE reads a column with `only_for_prewhere`, because there
+    /// is no row-level filter then (see `prepareFilterPassCondition`). So the data of the column is neither prefetched
+    /// nor decoded there.
+    bool isSkippedWithFilter(const RowGroup & row_group, size_t primitive_idx) const
+    {
+        return row_group.filter_passes_all_rows && primitive_columns[primitive_idx].only_for_prewhere;
+    }
 
     /// Deserialize bf header and determine which bf blocks to read.
     void processBloomFilterHeader(ColumnChunk & column, const PrimitiveColumnInfo & column_info);
@@ -815,6 +847,8 @@ struct Reader
     void intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group);
 
     void decodeOffsetIndex(ColumnChunk & column, const PrimitiveColumnInfo & column_info, const RowGroup & row_group);
+    /// Builds the page locations an offset index would hold from the page headers; leaves them empty on anything unusual.
+    void locatePagesFromHeaders(ColumnChunk & column, const RowGroup & row_group, const PrimitiveColumnInfo & column_info);
     /// Call after prewhere is done on row subgroup. Un-requests prefetch for fully filtered out pages,
     /// adds pages that need prefetch to `out`. Must be called in order.
     /// May assign dictionary_page_prefetch.
@@ -862,6 +896,7 @@ private:
 
         BloomFilterLookup(Prefetcher & prefetcher_, ColumnChunk & column_) : prefetcher(prefetcher_), column(column_) {}
 
+        NO_SANITIZE_UNSIGNED_OVERFLOW
         bool findAnyHash(const VectorWithMemoryTracking<uint64_t> & hashes) override;
 
     private:
@@ -884,6 +919,10 @@ private:
     bool spatialBboxStatsHaveNoNulls(size_t row_group_idx, size_t spatial_key_condition_idx) const;
     /// Returns false if the range is inverted (min > max): such statistics must be ignored.
     [[nodiscard]] bool adjustRangeFromIndexIfNeeded(Range & range, const PrimitiveColumnInfo & column_info, bool can_be_null) const;
+    /// `min` / `max` are nullptr when absent.
+    void setRangeFromStatistics(
+        Range & range, const PrimitiveColumnInfo & column_info, const IDataType & output_block_type,
+        const std::string * min, const std::string * max, bool always_null, bool can_be_null) const;
     void prepareBloomFilterCondition();
     /// Look up the row groups in the columns cache and decide which columns to write to it.
     void initColumnsCache();
@@ -898,6 +937,8 @@ private:
         bool build_string_value_filter_mask = true);
     /// If row_idx is provided, jump to the start of that row. Otherwise go to the start of next page.
     void skipToRowOrNextPage(std::optional<size_t> row_idx, ColumnChunk & column, const PrimitiveColumnInfo & column_info);
+    /// Returns the size of the header. `header` must be default-constructed.
+    size_t decodePageHeader(parq::PageHeader & header, const char * data, size_t size) const;
     std::tuple<parq::PageHeader, std::span<const char>> decodeAndCheckPageHeader(const char * & data_ptr, const char * data_end) const;
     bool initializeDataPage(const char * & data_ptr, const char * data_end, size_t next_row_idx, std::optional<size_t> end_row_idx, std::optional<size_t> target_row_idx, ColumnChunk & column, const PrimitiveColumnInfo & column_info);
     void decompressPageIfCompressed(PageState & page);
@@ -916,6 +957,7 @@ private:
     std::mutex read_offset_indexes_mutex;
     VectorWithMemoryTracking<KeptOffsetIndexes::Entry> read_offset_indexes TSA_GUARDED_BY(read_offset_indexes_mutex);
     size_t read_offset_indexes_bytes TSA_GUARDED_BY(read_offset_indexes_mutex) = 0;
+    size_t read_column_indexes_bytes TSA_GUARDED_BY(read_offset_indexes_mutex) = 0;
 };
 
 }
