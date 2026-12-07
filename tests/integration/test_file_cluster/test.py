@@ -238,6 +238,15 @@ def test_archive_syntax_disabled_for_cluster_user(started_cluster):
         )
         == expected
     )
+    # The user of this cluster holds the archive syntax enabled, as the initiator has it.
+    assert (
+        node.query(
+            query.format(
+                "fileCluster('archive_syntax_cluster', 'archive_syntax.zip :: member.csv',"
+            )
+        )
+        == expected
+    )
     # The user of this cluster cannot enable the archive syntax: a plain path still reads, an archive path fails.
     assert TSV(
         node.query(
@@ -329,6 +338,14 @@ def test_archive_syntax_enabled_for_cluster_user(started_cluster):
         )
         == expected
     )
+    # A plain path gets no clause, so the user of this cluster reads it whatever the initiator's value.
+    for settings in ({}, no_archive_syntax):
+        assert TSV(
+            node.query(
+                query.format("fileCluster('archive_syntax_cluster', 'file{1,2}.csv',"),
+                settings=settings,
+            )
+        ) == TSV(node.query(query.format("file('file{1,2}.csv',")))
     for path in (
         "literal_archive_syntax.zip :: member.csv",
         "literal_archive_syntax*.zip :: member.csv",
