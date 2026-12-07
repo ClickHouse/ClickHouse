@@ -6,12 +6,13 @@
 
 #include <atomic>
 #include <chrono>
-#include <functional>
 #include <limits>
 #include <mutex>
 
 namespace DB
 {
+
+class FileCacheSegmentSizes;
 
 /// Active (served from the cache), passive (not served, in file segments with a hit) and idle bytes of one
 /// `FileCache` per window of `efficiency_window_sec`, for all and for large file segments. Keeps the current
@@ -33,7 +34,8 @@ public:
         UInt64 large_idle_bytes = 0;
     };
 
-    FileCacheEfficiency(UInt64 window_sec_, std::function<size_t()> get_bytes_, std::function<size_t()> get_large_bytes_);
+    /// `segment_sizes` gives the bytes of the cache, for all and for large file segments.
+    FileCacheEfficiency(UInt64 window_sec_, const FileCacheSegmentSizes & segment_sizes_);
 
     bool isEnabled() const { return window_sec != 0; }
 
@@ -89,8 +91,7 @@ private:
     };
 
     const UInt64 window_sec;
-    const std::function<size_t()> get_bytes;
-    const std::function<size_t()> get_large_bytes;
+    const FileCacheSegmentSizes & segment_sizes;
     Stopwatch watch;
     std::atomic<Int64> time_shift_for_testing_ms = 0;
 

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Interpreters/FileCache/FileCacheEfficiency.h>
+#include <Interpreters/FileCache/FileCacheSegmentSizes.h>
 #include <Interpreters/FileCache/FileSegmentEfficiency.h>
 
 #include <atomic>
@@ -16,18 +17,23 @@ namespace
 /// window only with `advance`.
 constexpr UInt64 W = 3600;
 
-/// `FileCacheEfficiency` with manual used sizes.
+/// `FileCacheEfficiency` over `FileCacheSegmentSizes` that a test fills by hand.
 struct TestEfficiency
 {
-    explicit TestEfficiency(UInt64 window_sec)
-        : efficiency(window_sec, [this] { return used_size; }, [this] { return large_used_size; })
-    {
-    }
+    static constexpr size_t BOUNDARY_ALIGNMENT = 4096;
+
+    explicit TestEfficiency(UInt64 window_sec) : efficiency(window_sec, sizes) {}
 
     void advance(UInt64 seconds) { efficiency.shiftTimeForTesting(std::chrono::seconds(seconds)); }
 
-    size_t used_size = 0;
-    size_t large_used_size = 0;
+    /// `used` bytes in the cache, `large` of them in large file segments.
+    void setUsedBytes(size_t used, size_t large = 0)
+    {
+        sizes.add(sizes.getClass(BOUNDARY_ALIGNMENT), 1, static_cast<Int64>(used - large));
+        sizes.add(sizes.getClass(BOUNDARY_ALIGNMENT + 1), 1, static_cast<Int64>(large));
+    }
+
+    FileCacheSegmentSizes sizes{BOUNDARY_ALIGNMENT};
     FileCacheEfficiency efficiency;
 };
 
@@ -43,7 +49,7 @@ void expectSnapshot(const FileCacheEfficiency::Snapshot & snapshot, UInt64 activ
 TEST(FileCacheEfficiency, SnapshotOfLastFullWindow)
 {
     TestEfficiency t(W);
-    t.used_size = 300;
+    t.setUsedBytes(300);
 
     const auto window = t.efficiency.rotateToClock();
     EXPECT_EQ(window, 0);
@@ -60,7 +66,7 @@ TEST(FileCacheEfficiency, SnapshotOfLastFullWindow)
 TEST(FileCacheEfficiency, StaleWindowUpdatesAreIgnored)
 {
     TestEfficiency t(W);
-    t.used_size = 100;
+    t.setUsedBytes(100);
 
     t.advance(W);
     EXPECT_EQ(t.efficiency.rotateToClock(), 1);
@@ -74,7 +80,7 @@ TEST(FileCacheEfficiency, StaleWindowUpdatesAreIgnored)
 TEST(FileCacheEfficiency, WindowsWithoutRotation)
 {
     TestEfficiency t(W);
-    t.used_size = 100;
+    t.setUsedBytes(100);
     t.efficiency.addPassiveBytes(t.efficiency.rotateToClock(), 100, /*large=*/false);
 
     /// Windows 1 and 2 pass with no call; the last full window (2) had no hits.
@@ -85,7 +91,7 @@ TEST(FileCacheEfficiency, WindowsWithoutRotation)
 TEST(FileCacheEfficiency, NegativeAndInconsistentValuesAreClamped)
 {
     TestEfficiency t(W);
-    t.used_size = 50;
+    t.setUsedBytes(50);
     const auto window = t.efficiency.rotateToClock();
     t.efficiency.addPassiveBytes(window, 10, /*large=*/false);
     t.efficiency.apply(window, FileCacheEfficiency::Delta::move(30, /*large=*/false));   /// more than passive: passive < 0, clamp it to 0
@@ -100,7 +106,7 @@ TEST(FileCacheEfficiency, NegativeAndInconsistentValuesAreClamped)
 TEST(FileCacheEfficiency, Disabled)
 {
     TestEfficiency t(0);
-    t.used_size = 100;
+    t.setUsedBytes(100);
     EXPECT_FALSE(t.efficiency.isEnabled());
     t.efficiency.addPassiveBytes(t.efficiency.rotateToClock(), 100, /*large=*/false);
     t.advance(1000);
@@ -111,8 +117,7 @@ TEST(FileCacheEfficiency, Disabled)
 TEST(FileCacheEfficiency, LargeSegments)
 {
     TestEfficiency t(W);
-    t.used_size = 300;
-    t.large_used_size = 200;
+    t.setUsedBytes(300, 200);
 
     const auto window = t.efficiency.rotateToClock();
     t.efficiency.addPassiveBytes(window, 150, /*large=*/true);
@@ -149,7 +154,7 @@ constexpr size_t G = FileSegmentEfficiency::GRANULE_SIZE;
 TEST(FileSegmentEfficiency, ReadsCountAtAccount)
 {
     TestEfficiency t(W);
-    t.used_size = 4 * G;
+    t.setUsedBytes(4 * G);
     FileSegmentEfficiency segment(4 * G);
     const ByteRange range{0, 4 * G};
 
@@ -169,7 +174,7 @@ TEST(FileSegmentEfficiency, ReadsCountAtAccount)
 TEST(FileSegmentEfficiency, ReadsCountInTheWindowOfTheirAccount)
 {
     TestEfficiency t(W);
-    t.used_size = 4 * G;
+    t.setUsedBytes(4 * G);
     FileSegmentEfficiency segment(4 * G);
 
     /// A read before the end of window 0 that is counted in window 1 counts in window 1.
@@ -188,7 +193,7 @@ TEST(FileSegmentEfficiency, ConcurrentReadsAndAccounts)
     /// them: each granule counts once.
     constexpr size_t granules = 256;
     TestEfficiency t(W);
-    t.used_size = granules * G;
+    t.setUsedBytes(granules * G);
     FileSegmentEfficiency segment(granules * G);
     const ByteRange range{0, granules * G};
 

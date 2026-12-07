@@ -1,4 +1,5 @@
 #include <Interpreters/FileCache/FileCacheEfficiency.h>
+#include <Interpreters/FileCache/FileCacheSegmentSizes.h>
 
 #include <algorithm>
 
@@ -28,11 +29,9 @@ Split split(Int64 window_active, Int64 window_passive, Int64 used)
 
 }
 
-FileCacheEfficiency::FileCacheEfficiency(
-    UInt64 window_sec_, std::function<size_t()> get_bytes_, std::function<size_t()> get_large_bytes_)
+FileCacheEfficiency::FileCacheEfficiency(UInt64 window_sec_, const FileCacheSegmentSizes & segment_sizes_)
     : window_sec(window_sec_)
-    , get_bytes(std::move(get_bytes_))
-    , get_large_bytes(std::move(get_large_bytes_))
+    , segment_sizes(segment_sizes_)
 {
 }
 
@@ -85,8 +84,8 @@ void FileCacheEfficiency::rotateLocked(Window now_window)
     if (old_window + 1 != now_window)
         active = passive = large_active = large_passive = 0;
 
-    const auto all = split(active, passive, static_cast<Int64>(get_bytes()));
-    const auto large = split(large_active, large_passive, static_cast<Int64>(get_large_bytes()));
+    const auto all = split(active, passive, static_cast<Int64>(segment_sizes.getBytes()));
+    const auto large = split(large_active, large_passive, static_cast<Int64>(segment_sizes.getLargeBytes()));
     snapshot = Snapshot{
         .active_bytes = all.active,
         .passive_bytes = all.passive,
