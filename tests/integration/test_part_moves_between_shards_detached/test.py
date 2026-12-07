@@ -350,6 +350,12 @@ def test_move_refuses_conflict_on_a_disk_attach_cannot_see(
             "t_metadata_version", "k UInt64, v String", "SELECT 1, 'from_s0'",
             "metadata_version.txt", "s/^0$/1/",
         ),
+        # An unreadable default codec: with every column coded explicitly, nothing else records
+        # it, so `ATTACH_PART` cannot load the part.
+        (
+            "t_default_codec", "k UInt64 CODEC(ZSTD(1)), v String CODEC(ZSTD(1))",
+            "SELECT 1, 'from_s0'", "default_compression_codec.txt", "d",
+        ),
     ],
 )
 def test_move_refuses_occupant_with_same_checksum_and_other_metadata(

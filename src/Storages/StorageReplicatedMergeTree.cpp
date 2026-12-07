@@ -1023,6 +1023,7 @@ PartMetadataFiles readPartMetadataFiles(const IDataPartStorage & storage, const 
         "columns.txt",
         IMergeTreeDataPart::COLUMNS_SUBSTREAMS_FILE_NAME,
         IMergeTreeDataPart::METADATA_VERSION_FILE_NAME,
+        IMergeTreeDataPart::DEFAULT_COMPRESSION_CODEC_FILE_NAME,
     };
 
     PartMetadataFiles result;
