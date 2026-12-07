@@ -1273,11 +1273,13 @@ void removeResultSettingsForIvfInternalQuery(ContextMutablePtr context)
 {
     context->setSetting("max_result_rows", Field(UInt64(0)));
     context->setSetting("max_result_bytes", Field(UInt64(0)));
+    /// The settings which shape the final query or its result for the user, as in `ClusterProxy::stripInitiatorOnlySettings`.
     context->setSetting("limit", Field(UInt64(0)));
     context->setSetting("offset", Field(UInt64(0)));
-    for (const char * setting : {"select", "filter", "order", "sort"})
-        context->setSetting(setting, Field(String()));
     context->setSetting("page", Field(Float64(0)));
+    for (const char * setting : {"select", "filter", "order", "sort", "additional_result_filter", "format", "input_format", "output_format",
+             "default_format", "compression", "implicit_table_at_top_level"})
+        context->setSetting(setting, Field(String()));
     /// The filters of the HTTP interface (the `filter` parameter, URL paths) are kept apart from the `filter` setting.
     context->setHTTPCombinedFilter({});
 }

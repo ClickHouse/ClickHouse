@@ -102,10 +102,10 @@ StorageID getIvfCentroidsDictionaryID(const StorageID & table_id);
 /// without looking for the owner, which may be detached.
 bool isIvfInnerObject(const StorageID & table_id);
 
-/// Removes the settings which limit or reshape the result of the user's query (max_result_rows, max_result_bytes, limit, offset, and the
-/// query-construction settings select, filter, order, sort, page) from the context of an internal query whose rows are used by the server
-/// rather than returned to the user, e.g. the centroids written by training or the nearest clusters found for a search. They would cut
-/// such a result short or change it without an error.
+/// Removes the settings which limit or reshape the result of the user's query (max_result_rows, max_result_bytes, limit, offset, the
+/// query-construction settings select, filter, order, sort, page, additional_result_filter, and the formats) from the context of an
+/// internal query whose rows are used by the server rather than returned to the user, e.g. the centroids written by training or the
+/// nearest clusters found for a search. They would cut such a result short or change it without an error.
 void removeResultSettingsForIvfInternalQuery(ContextMutablePtr context);
 
 /// Observes the rows written by a merge of a table organized by IVF with a `target_cluster_size`, and reports the clusters of the new
