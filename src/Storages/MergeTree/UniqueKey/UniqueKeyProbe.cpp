@@ -4,6 +4,7 @@
 #include <Core/SettingsEnums.h>
 #include <Common/Exception.h>
 
+#include <algorithm>
 #include <memory>
 
 namespace DB
@@ -12,6 +13,16 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+}
+
+EncodedKeyBatch::EncodedKeyBatch(std::vector<std::string_view> keys_)
+    : keys(std::move(keys_))
+{
+    if (keys.empty())
+        return;
+    const auto [min_it, max_it] = std::minmax_element(keys.begin(), keys.end());
+    min_key = *min_it;
+    max_key = *max_it;
 }
 
 UniqueKeyProbePtr makeUniqueKeyProbe(
