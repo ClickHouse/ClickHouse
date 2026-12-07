@@ -111,11 +111,27 @@ static size_t extractMaskNumericImpl(
     size_t ones_count = 0;
     size_t mask_size = mask.size();
 
-    for (size_t i = 0; i != mask_size; ++i)
+    /// The mask changes only where it is 1.
+    ///
+    /// The compact case keeps `i` on such rows: it skips the rows with 0 before the loop and after every processed
+    /// row, in a loop of its own that branches back to the processing of a row. With the test of the mask at the top
+    /// of the loop, as in the other case, the compiler is free to end the processing of a row with an unconditional
+    /// branch to the increment, and with that order of the code this loop takes 20% more time on AArch64 when most
+    /// rows of the mask are 1.
+    size_t i = 0;
+    if constexpr (compact)
     {
-        // Change mask only where value is 1.
-        if (!mask[i])
-            continue;
+        while (i != mask_size && !mask[i])
+            ++i;
+    }
+
+    for (; i != mask_size; ++i)
+    {
+        if constexpr (!compact)
+        {
+            if (!mask[i])
+                continue;
+        }
 
         /// A compact result contains only the rows selected by the incoming mask.
         /// Keep `NULL` state in the original row positions while consuming selected values in order.
@@ -144,6 +160,15 @@ static size_t extractMaskNumericImpl(
             ++ones_count;
 
         mask[i] = value;
+
+        if constexpr (compact)
+        {
+            /// Stop right before the next row with 1, or at the last row. The attribute says nothing about the data:
+            /// it makes the next row with 1 the fall-through path, so that the branch back to the processing of a row
+            /// is a conditional one.
+            while (i + 1 != mask_size && !mask[i + 1]) [[unlikely]]
+                ++i;
+        }
     }
 
     if constexpr (compact)
