@@ -1596,7 +1596,8 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         if (!query_id.empty())
         {
             auto & process_list = server.context()->getProcessList();
-            auto cancel_result = process_list.sendCancelToQuery(query_id, auth.getUsername());
+            /// The queries of the session are registered under the user of its query contexts, which `EXECUTE AS` may have switched.
+            auto cancel_result = process_list.sendCancelToQuery(query_id, session->makeQueryContext()->getClientInfo().current_user);
             if (cancel_result == CancellationCode::CancelSent)
             {
                 result.set_status(protocol::CANCEL_STATUS_CANCELLED);

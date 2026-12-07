@@ -657,9 +657,10 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
     auto access = new_session_context->getAccess();
     UInt64 max_sessions_for_user = 0;
     /// Set user information for the new context: current profiles, roles, access rights.
+    /// A reused context keeps its own user, which `EXECUTE AS` may have switched, so a dropped one fails here.
     if (!access->tryGetUser())
     {
-        new_session_context->setUser(*user_id, external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+        new_session_context->setUser(new_session_context->getUserID().value_or(*user_id), external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
         max_sessions_for_user = new_session_context->getSettingsRef()[Setting::max_sessions_for_user];
     }
     else

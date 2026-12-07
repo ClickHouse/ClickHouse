@@ -15,6 +15,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 gw="gw_${CLICKHOUSE_DATABASE}"
 target="t_${CLICKHOUSE_DATABASE}"
+target2="t2_${CLICKHOUSE_DATABASE}"
 session="session_${CLICKHOUSE_DATABASE}"
 
 function cleanup()
@@ -22,7 +23,7 @@ function cleanup()
     $CLICKHOUSE_CLIENT -m -q "
         DROP ROW POLICY IF EXISTS p_u ON ${CLICKHOUSE_DATABASE}.u;
         DROP ROW POLICY IF EXISTS p_x_target, p_x_gw ON ${CLICKHOUSE_DATABASE}.x;
-        DROP USER IF EXISTS ${gw}, ${target};
+        DROP USER IF EXISTS ${gw}, ${target}, ${target2};
     "
 }
 
@@ -39,6 +40,8 @@ $CLICKHOUSE_CLIENT -m -q "
     CREATE USER ${gw} IDENTIFIED WITH no_password;
     CREATE USER ${target} IDENTIFIED WITH no_password;
     GRANT IMPERSONATE ON ${target} TO ${gw};
+    CREATE USER ${target2} IDENTIFIED WITH no_password;
+    GRANT IMPERSONATE ON ${target2} TO ${gw};
 
     CREATE TABLE u (owner String) ENGINE = MergeTree ORDER BY owner;
     INSERT INTO u VALUES ('${gw}'), ('${target}');
@@ -72,6 +75,13 @@ http "${dx_query}" "${target}"
 
 echo "-- another named session without EXECUTE AS"
 http "SELECT currentUser() = '${gw}'" "${gw}" "${session}_other"
+
+echo "-- a named session whose EXECUTE AS target is dropped"
+http "EXECUTE AS ${target2}" "${gw}" "${session}_dropped"
+# This request also stores the access rights of the session's user in the session.
+http "SELECT currentUser() = '${target2}'" "${gw}" "${session}_dropped"
+$CLICKHOUSE_CLIENT -q "DROP USER ${target2}"
+http "SELECT currentUser()" "${gw}" "${session}_dropped" | grep -c 'ACCESS_ENTITY_NOT_FOUND'
 
 echo "-- background queries after EXECUTE AS"
 bg_select="currentUser(), groupArray(v) FROM (SELECT v FROM x ORDER BY v)"

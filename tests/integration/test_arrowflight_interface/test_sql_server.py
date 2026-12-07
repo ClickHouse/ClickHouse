@@ -724,6 +724,11 @@ def test_session_execute_as():
             users.append(client.do_get(flight_info.endpoints[0].ticket).read_all().column(0)[0].as_py())
         # The second session has no `EXECUTE AS`.
         assert users == ["ea_t", "ea_gw"]
+        # Cancelling finds the query of the session, which runs as the target user.
+        poll_result = clients[0].poll_flight_info(
+            flight.FlightDescriptor.for_command(b"SELECT sleepEachRow(0.5) FROM numbers(100)")
+        )
+        assert clients[0].cancel_flight_info(poll_result.info_bytes).status == CancelStatus.Value("CANCEL_STATUS_CANCELLED")
     finally:
         node.query("DROP USER IF EXISTS ea_gw, ea_t")
 
