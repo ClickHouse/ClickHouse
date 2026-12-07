@@ -6,13 +6,12 @@
 #include <Common/Exception.h>
 #include <Common/Hex.h>
 #include <Common/logger_useful.h>
+#include <IO/Deflate/Checksums.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <base/unaligned.h>
-
-#include <Poco/Checksum.h>
 
 #include <array>
 
@@ -255,13 +254,12 @@ DeletedRows readDeletionVector(
     UInt32 expected_checksum = 0;
     DB::readBinaryBigEndian(expected_checksum, *buf);
 
-    Poco::Checksum checksum(Poco::Checksum::TYPE_CRC32);
-    checksum.update(data.data(), size);
-    if (checksum.checksum() != expected_checksum)
+    const UInt32 checksum = DB::Deflate::crc32(0, data.data(), size);
+    if (checksum != expected_checksum)
         throw DB::Exception(
             DB::ErrorCodes::INCORRECT_DATA,
             "Checksum mismatch of the deletion vector in the file `{}`: got {}, expected {}",
-            path, checksum.checksum(), expected_checksum);
+            path, checksum, expected_checksum);
 
     return parseBitmap(data, fmt::format("in the file `{}`", path));
 }
