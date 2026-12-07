@@ -58,6 +58,14 @@ Notes:
   Apache Iceberg (`DeleteFileIndex`) and PyIceberg use these bounds and do not apply the delete file to the data file,
   so the reference has 1000 rows, as these readers return. The test also reads a scratch copy of the table with
   these bounds rewritten to the vendored path, where the delete file is applied and 890 rows are left.
+- `iceberg-deletes/deletion-vectors`: parquetry expects 90 live rows (10 positions deleted). When the table was vendored,
+  the `referenced-data-file` in the footer of the Puffin file was not rewritten and still names the data file at its
+  generation path (`/Users/.../dv-gen/work/warehouse/events/data/data-events.parquet`), so the Puffin file assigns the
+  deletion vector to another file than its manifest entry does. ClickHouse refuses such a table with
+  `ICEBERG_SPECIFICATION_VIOLATION`. Apache Iceberg (`BaseDeleteLoader`) reads the vector at the offset of the manifest
+  entry without the footer and applies it; PyIceberg takes the data file of a vector from the footer and does not apply
+  it. The test also reads a scratch copy of the table with the footer rewritten to the vendored path, where the vector
+  is applied and 90 rows are left.
 - The sizes recorded in the metadata were not updated either when the paths were rewritten: for 16 of the 23 manifests
   the `manifest_length` in the manifest list differs from the size of the file (for example, 6856 and 7136 bytes for
   the data manifest of `iceberg-deletes/positional`), and so does `file_size_in_bytes` for 7 of the 26 data and delete
