@@ -5,6 +5,7 @@
 #include <IO/HTTP/HTTPClientIO.h>
 #include <IO/WriteHelpers.h>
 
+#include <Poco/Net/HTTPBasicStreamBuf.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
@@ -27,6 +28,7 @@
 
 #include <poll.h>
 
+#include <chrono>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -180,6 +182,42 @@ struct AnswerBeforeSend : public Poco::Net::IHTTPSessionDataHooks
     std::function<void()> answer;
 };
 
+void sendSpaces(Poco::Net::StreamSocket & socket, int count)
+{
+    const std::string spaces(static_cast<size_t>(count), ' ');
+    socket.sendBytes(spaces.data(), count);
+}
+
+/// After each read of the client, the peer sends as many spaces as the client read, until `limit`.
+/// The spaces waiting for the client stay the same, so the client always has data to read, and the
+/// response never completes, because the parser skips the spaces before a status line.
+struct SpacesAfterEachRead : public Poco::Net::IHTTPSessionDataHooks
+{
+    SpacesAfterEachRead(Poco::Net::StreamSocket & peer_, std::chrono::steady_clock::time_point limit_)
+        : peer(peer_)
+        , limit(limit_)
+    {
+    }
+
+    void atStart(int /*bytes*/) override {}
+    void atFinish(int bytes) override
+    {
+        if (bytes <= 0 || stopped_by_limit)
+            return;
+        if (std::chrono::steady_clock::now() > limit)
+        {
+            stopped_by_limit = true;
+            return;
+        }
+        sendSpaces(peer, bytes);
+    }
+    void atFail() override {}
+
+    Poco::Net::StreamSocket & peer;
+    const std::chrono::steady_clock::time_point limit;
+    bool stopped_by_limit = false;
+};
+
 #if USE_SSL
 using Policies = ::testing::Types<PlainPolicy, SecurePolicy>;
 #else
@@ -303,4 +341,30 @@ TYPED_TEST(HTTPEarlyResponseTest, ResetWithoutAnswerFailsTheSend)
             body->finalize();
         },
         Poco::IOException);
+}
+
+/// Only sent bytes are progress: a peer that reads nothing and keeps sending bytes that never
+/// complete a response does not extend the send timeout.
+TYPED_TEST(HTTPEarlyResponseTest, ResponseBytesDoNotExtendTheSendTimeout)
+{
+    /// Small buffers, so that the body does not fit in them and the send stalls.
+    this->session->socket().setSendBufferSize(4096);
+    this->peer.setReceiveBufferSize(4096);
+    this->session->setTimeout(socket_timeout, Poco::Timespan(1, 0), socket_timeout);
+
+    /// If the spaces extended the send timeout, the send would time out only after the peer stops
+    /// at the limit.
+    auto hooks = std::make_shared<SpacesAfterEachRead>(this->peer, std::chrono::steady_clock::now() + std::chrono::seconds(20));
+    this->session->setReceiveDataHooks(hooks);
+    auto body = this->send();
+    /// A read takes at most the buffer of the session, so spaces are always left for the next check.
+    sendSpaces(this->peer, static_cast<int>(2 * Poco::Net::HTTP_DEFAULT_BUFFER_SIZE));
+
+    EXPECT_THROW(
+        {
+            DB::writeString(std::string(this->body_size, 'x'), *body);
+            body->finalize();
+        },
+        Poco::TimeoutException);
+    EXPECT_FALSE(hooks->stopped_by_limit);
 }

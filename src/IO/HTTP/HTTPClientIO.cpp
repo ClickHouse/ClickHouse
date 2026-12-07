@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Hex.h>
+#include <Common/Stopwatch.h>
 
 #include <Poco/Exception.h>
 #include <Poco/Net/HTTPResponseParser.h>
@@ -146,16 +147,25 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
     constexpr int select_write = Poco::Net::SocketImpl::SELECT_WRITE;
     auto & socket = *session.socket().impl();
 
-    /// The send timeout bounds the time without progress; zero means no limit.
-    const Poco::Timespan send_timeout = session.getSendTimeout();
-    const Poco::Timespan no_limit(-1);
-    Poco::Timespan wait_left = send_timeout.totalMicroseconds() > 0 ? send_timeout : no_limit;
+    /// The send timeout bounds the time without send progress; zero means no limit. Only sent bytes
+    /// are progress: response bytes and an empty send do not extend it.
+    const Poco::Timespan::TimeDiff send_timeout = session.getSendTimeout().totalMicroseconds();
+    Stopwatch without_progress;
 
     /// The server closed the connection without a response: the next send reports how it ended.
     bool peer_closed = false;
 
     while (size > 0)
     {
+        Poco::Timespan wait_left(-1);
+        if (send_timeout > 0)
+        {
+            const auto elapsed = static_cast<Poco::Timespan::TimeDiff>(without_progress.elapsedMicroseconds());
+            if (elapsed >= send_timeout)
+                throw Poco::TimeoutException("Timeout while sending the HTTP request body");
+            wait_left = Poco::Timespan(send_timeout - elapsed);
+        }
+
         const bool watch_response = !peer_closed && !response_header_complete;
         const int ready = socket.waitForSendOrReceive(wait_left, select_write | (watch_response ? select_read : 0));
         if (ready == 0)
@@ -190,7 +200,7 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
         {
             data += sent;
             size -= static_cast<size_t>(sent);
-            wait_left = send_timeout.totalMicroseconds() > 0 ? send_timeout : no_limit;
+            without_progress.restart();
         }
     }
 }
