@@ -45,8 +45,10 @@ function check()
     "
 
     # The keys of the last query are in order and in blocks of the default size, and the keys of the others are not.
+    # The small blocks are around the distance of the prefetch, which is 16 keys. There are only a few of them:
+    # a query with hundreds of blocks takes seconds under the thread fuzzer of the flaky check.
     local rows_and_block_size
-    for rows_and_block_size in "500 1" "3000 15" "3000 16" "3000 17" "5000 33" "200000 65409" "100000 0"
+    for rows_and_block_size in "8 1" "60 15" "64 16" "68 17" "132 33" "70000 65409" "20000 0"
     do
         local rows=${rows_and_block_size% *}
         local block_size=${rows_and_block_size#* }
