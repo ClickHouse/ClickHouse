@@ -1,7 +1,5 @@
--- A read in order is handed out by pools of its own. Their tasks have the same bound as those of a read out of order
--- (`parallel_replicas_bound_read_task_size`), and automatic parallel replicas count them the same. Without the bound
--- they are of the size a single replica uses, and the model must count those: the read that has a task for every
--- thread of every replica has less than one then, and distributing it would leave it all to one replica.
+-- A read in order is handed out by pools of its own. Their tasks have the same bound as those of a read out of order,
+-- and automatic parallel replicas count them the same.
 
 DROP TABLE IF EXISTS t_ordered_read;
 
@@ -28,8 +26,6 @@ SELECT key, sum(cityHash64(value)) FROM t_ordered_read GROUP BY key FORMAT Null 
 SELECT key, sum(cityHash64(value)) FROM t_ordered_read GROUP BY key FORMAT Null SETTINGS optimize_aggregation_in_order = 1, log_comment = '06045_read_in_order_1';
 SELECT key, max(cityHash64(value)) FROM t_ordered_read GROUP BY key FORMAT Null SETTINGS optimize_aggregation_in_order = 0, log_comment = '06045_read_out_of_order_0';
 SELECT key, max(cityHash64(value)) FROM t_ordered_read GROUP BY key FORMAT Null SETTINGS optimize_aggregation_in_order = 0, log_comment = '06045_read_out_of_order_1';
-SELECT intDiv(key, 2) AS g, min(cityHash64(value)) FROM t_ordered_read GROUP BY g FORMAT Null SETTINGS optimize_aggregation_in_order = 1, parallel_replicas_bound_read_task_size = 0, log_comment = '06045_read_in_order_not_bounded_0';
-SELECT intDiv(key, 2) AS g, min(cityHash64(value)) FROM t_ordered_read GROUP BY g FORMAT Null SETTINGS optimize_aggregation_in_order = 1, parallel_replicas_bound_read_task_size = 0, log_comment = '06045_read_in_order_not_bounded_1';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 

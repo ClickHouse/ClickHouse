@@ -405,7 +405,6 @@ namespace Setting
     extern const SettingsBool use_uncompressed_cache;
     extern const SettingsBool use_columns_cache;
     extern const SettingsNonZeroUInt64 merge_tree_min_read_task_size;
-    extern const SettingsBool parallel_replicas_bound_read_task_size;
     extern const SettingsUInt64 merge_tree_read_end_tasks_per_stream;
     extern const SettingsBool read_in_order_use_virtual_row;
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
@@ -873,7 +872,7 @@ static size_t maxMinMarksPerTaskForParallelReplicas(size_t sum_marks, size_t thr
 /// Applies that bound to the settings of a pool of such a read, in order or not.
 static void boundTaskSizeForParallelReplicas(MergeTreeReadPoolBase::PoolSettings & pool_settings, const Settings & settings)
 {
-    if (pool_settings.total_query_nodes <= 1 || !settings[Setting::parallel_replicas_bound_read_task_size])
+    if (pool_settings.total_query_nodes <= 1)
         return;
 
     pool_settings.max_min_marks_per_task = maxMinMarksPerTaskForParallelReplicas(
@@ -1612,20 +1611,6 @@ size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
     const PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
     if (replicas <= 1)
         return info.min_marks_for_concurrent_read;
-
-    if (!settings[Setting::parallel_replicas_bound_read_task_size])
-    {
-        /// Without the bound a read in order is split between the streams, and each split is read through a pool of
-        /// its own with one thread and the marks of the whole read (see `spreadMarkRangesAmongStreamsWithOrder`). For a
-        /// part on a remote disk such a pool makes its tasks up to half of what a replica would read of everything (see
-        /// `calculateMinMarksPerTask`), which can be more than a split holds. How far it goes depends on the columns the
-        /// pool reads first (those of `PREWHERE`, of a row policy, of the mask of deleted rows), which are not known
-        /// here: take it that it goes all the way.
-        if (query_info.input_order_info
-            && std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
-            return std::max(info.min_marks_for_concurrent_read, info.sum_marks / replicas / 2);
-        return info.min_marks_for_concurrent_read;
-    }
 
     const size_t bound
         = maxMinMarksPerTaskForParallelReplicas(info.sum_marks, threads, replicas, settings[Setting::merge_tree_min_read_task_size]);
