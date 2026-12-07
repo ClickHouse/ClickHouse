@@ -64,20 +64,22 @@ MergeTreeReadPoolParallelReplicasInOrder::MergeTreeReadPoolParallelReplicasInOrd
     for (const auto & info : per_part_infos)
         min_marks_per_task = std::max(min_marks_per_task, info->min_marks_per_task);
 
-    /// A request takes a task from every part of the pool at once, so the parts share the bound of a task.
-    if (pool_settings.max_min_marks_per_task && !per_part_infos.empty())
-    {
-        const size_t min_read_task_size = context_->getSettingsRef()[Setting::merge_tree_min_read_task_size];
-        min_marks_per_task = std::min(
-            min_marks_per_task, std::max(pool_settings.max_min_marks_per_task / per_part_infos.size(), min_read_task_size));
-    }
-
     if (min_marks_per_task == 0)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "Chosen number of marks to read is zero (likely because of weird interference of settings)");
 
     if (common::mulOverflow(min_marks_per_task, pool_settings.threads, min_marks_per_request))
         min_marks_per_request = std::numeric_limits<size_t>::max();
+
+    /// A request takes that many marks from every part of the pool at once, so the parts share the bound of a request.
+    if (pool_settings.max_min_marks_per_task && !per_part_infos.empty())
+    {
+        const size_t min_read_task_size = context_->getSettingsRef()[Setting::merge_tree_min_read_task_size];
+        const size_t max_marks_per_part = std::max(
+            pool_settings.max_min_marks_per_task * pool_settings.threads / per_part_infos.size(), min_read_task_size);
+        min_marks_per_request = std::min(min_marks_per_request, max_marks_per_part);
+        min_marks_per_task = std::min(min_marks_per_task, max_marks_per_part);
+    }
 
     for (const auto & part : parts_ranges)
     {
