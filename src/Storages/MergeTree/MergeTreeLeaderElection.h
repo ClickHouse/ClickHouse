@@ -93,6 +93,19 @@ namespace DB
   *   mean that every copy that was removed meanwhile had been announced before the listings were started,
   *   and its part was on the new disk by then: the listings show every part that was active when they
   *   were started. Otherwise the node keeps its set of parts.
+  *
+  * Versions of mutations:
+  * - The file of a mutation is in the directory of the table itself, and its name is the version of the
+  *   mutation, which is a block number: `mutation_<version>.txt`. A node counts the block numbers from what
+  *   it finds on the storage, so once the file was removed (the mutation was killed, or it has finished and
+  *   was cleaned up) and no part has such a block number, the name would be given to another mutation. A
+  *   request of a node that has lost the lease can reach the storage late, and a late removal of the file
+  *   would then remove the mutation that the next leader has accepted under the same name.
+  * - So the lease records the highest version of a mutation (`max_mutation_version`). The leader publishes
+  *   or removes the file of a mutation only after a write of the lease has recorded its version. A node
+  *   that acquires the lease keeps the number that the lease had, and counts the block numbers from at
+  *   least that number. The name of the file of a mutation is therefore not given to another mutation,
+  *   and a late request affects only the file of its own mutation.
   */
 class MergeTreeLeaderElection
 {
@@ -240,6 +253,21 @@ public:
     /// And this one is read from the storage now. Nothing if the lease does not name the instance of its writer.
     std::optional<String> readMovedPartsMark() const;
 
+    /// ---- Versions of mutations. See the description of the class. ----
+
+    /// Says that a mutation has this version: the next write of the lease records it, if it is higher than
+    /// what the lease records.
+    void announceMutationVersion(UInt64 version);
+
+    /// For the leader: announces the version and waits until a write of the lease has recorded it, for as
+    /// long as this node is the writable leader of the leadership epoch `epoch`. Returns whether the lease
+    /// records the version.
+    bool waitForMutationVersionInLease(UInt64 version, UInt64 epoch);
+
+    /// The highest version recorded by the latest successful write of the lease of this instance. A write
+    /// that acquires the lease records at least what the lease had.
+    UInt64 getMaxMutationVersionInLease() const;
+
     using CallbackOnLeadershipChange = std::function<void(bool /* is_leader */)>;
 
     /// Set a callback to be invoked when leadership status changes.
@@ -279,7 +307,7 @@ private:
     bool tryWriteLease(const String & if_match, const String & if_none_match, bool is_acquisition);
 
     /// Build the lease file content as JSON.
-    String buildLeaseContent(UInt64 moved_parts_generation_to_record);
+    String buildLeaseContent(UInt64 moved_parts_generation_to_record, UInt64 max_mutation_version_to_record);
 
     /// Result of parsing a lease file. The `status` field disambiguates how the caller
     /// should react to non-`Ok` outcomes — in particular, an unknown payload version
@@ -304,6 +332,8 @@ private:
         UInt64 sequence = 0;
         /// See `moved_parts_generation`, 0 if the lease does not record it.
         UInt64 moved_parts_generation = 0;
+        /// See `max_mutation_version`, 0 if the lease does not record it.
+        UInt64 max_mutation_version = 0;
         LeaseParseStatus status = LeaseParseStatus::ParseError;
     };
 
@@ -384,13 +414,24 @@ private:
     /// every write that acquires the lease: what another leader has removed meanwhile is not counted here,
     /// so two reigns of this instance must not record the same number.
     std::atomic<UInt64> moved_parts_generation{0};
-    /// The number recorded by the latest successful write of the lease. Guarded by `moved_parts_mutex`.
+    /// The number recorded by the latest successful write of the lease. Guarded by `lease_records_mutex`.
     UInt64 moved_parts_generation_in_lease = 0;
-    mutable std::mutex moved_parts_mutex;
-    std::condition_variable moved_parts_generation_recorded;
+
+    /// ---- Versions of mutations. See the description of the class. ----
+
+    /// The highest version that was announced, or that the lease had when this node acquired it. It never
+    /// decreases, so neither does the number in the lease while the lease passes from one node to another.
+    std::atomic<UInt64> max_mutation_version{0};
+    /// The number recorded by the latest successful write of the lease. Guarded by `lease_records_mutex`.
+    UInt64 max_mutation_version_in_lease = 0;
+
+    /// For what the latest successful write of the lease has recorded. The condition variable is notified
+    /// after every successful write of the lease.
+    mutable std::mutex lease_records_mutex;
+    std::condition_variable lease_record_written;
     /// Called after this node has stopped being the leader, so that nothing waits for a write of the lease
     /// that is not going to happen.
-    void wakeWaitersForMovedPartsGeneration();
+    void wakeWaitersForLeaseRecords();
 
     CallbackOnLeadershipChange on_leadership_change;
 

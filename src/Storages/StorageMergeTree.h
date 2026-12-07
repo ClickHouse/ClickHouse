@@ -498,6 +498,20 @@ private:
     /// Takes `currently_processing_in_background_mutex` itself.
     void restoreKilledMutationEntry(UInt64 mutation_version, MergeTreeMutationEntry entry, UInt64 admission_epoch);
 
+    /// Under `leader_election`: waits until the lease records `version` as the version of a mutation, and throws if
+    /// this node stops being the writable leader of the leadership epoch `epoch` before that. Does nothing otherwise.
+    ///
+    /// It is called before the file of a mutation is published and before it is removed. A node that acquires the
+    /// lease counts the block numbers from at least the recorded version, so the name of the file is not given to
+    /// another mutation, and a request of this node that reaches the storage after the lease was lost affects only
+    /// the file of its own mutation (see "Versions of mutations" in `MergeTreeLeaderElection`).
+    ///
+    /// The checks that compare the leadership epoch or the contents of an entry before a file is touched by its
+    /// name (`isSameMutation`, `may_remove_unregistered_file`, the ones in `loadMutations` and `clearOldMutations`)
+    /// do not rely on it, and they stay: the lease records nothing after it was replaced because it could not be
+    /// parsed.
+    void recordMutationVersionInLease(UInt64 version, UInt64 epoch);
+
     /// Register a mutation prepared by `prepareMutationEntry` in the in-memory structures
     /// and wake up the merge-mutation task. Returns the mutation version.
     Int64 startMutation(PreparedMutationEntry prepared, ContextPtr query_context);

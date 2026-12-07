@@ -729,6 +729,9 @@ void StorageMergeTree::startup()
 
                         Int64 max_block_number = getMaxBlockNumber();
                         UInt64 next_block = std::max<UInt64>(increment.value.load(), static_cast<UInt64>(std::max<Int64>(0, max_block_number)));
+                        /// The versions of the mutations of the earlier leaders are not given again, also when their
+                        /// files are not on the storage anymore: see `recordMutationVersionInLease`.
+                        next_block = std::max(next_block, leader_election_ptr->getMaxMutationVersionInLease());
                         increment.set(next_block);
                         LOG_INFO(log, "Synced from shared storage: loaded {} new parts, renamed {} temporary directories of earlier leaders, "
                             "max block {}, advanced counter to {}",
@@ -2044,6 +2047,10 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
 
     Int64 version = block_holder->block.number;
 
+    /// The name of the file is the version. The lease records it before the file is published, so that no leader
+    /// gives the name to another mutation later, see `recordMutationVersionInLease`.
+    recordMutationVersionInLease(version, admission_epoch);
+
     /// Re-fence leadership immediately before publishing the mutation file on shared storage.
     /// The caller (`mutate`) checks `assertNotReadonly` at entry, but leadership can be lost while
     /// waiting in `delayMutationOrThrowIfNeeded` / `tryLockForAlter` before we get here. `entry.commit`
@@ -2890,6 +2897,10 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
     /// so the check is against the epoch that admitted this command.
     try
     {
+        /// The removal can reach the storage after the lease was lost, so the lease must record the version before
+        /// it, see `recordMutationVersionInLease`. It does since the file was published, unless the lease is newer
+        /// than the file.
+        recordMutationVersionInLease(mutation_version, admission_epoch);
         assertNotReadonly();
         assertWritableLeaderAtEpoch(admission_epoch);
     }
@@ -3310,7 +3321,14 @@ void StorageMergeTree::loadMutations(bool reloading)
     }
 
     if (!current_mutations_by_version.empty())
+    {
         increment.value = std::max(increment.value.load(), current_mutations_by_version.rbegin()->first);
+
+        /// For a lease that does not record the versions of these files: the next write of the lease does, see
+        /// `recordMutationVersionInLease`.
+        if (leader_election_ptr)
+            leader_election_ptr->announceMutationVersion(current_mutations_by_version.rbegin()->first);
+    }
 
     /// Mutations that were completed before the table was loaded are marked as done,
     /// but their actual completion time is unknown, so `finish_time` is left zero.
@@ -4549,7 +4567,13 @@ size_t StorageMergeTree::clearOldMutations(bool truncate, UInt64 cleanup_epoch)
     size_t removed = 0;
     for (auto & mutation : mutations_to_delete)
     {
-        bool lease_went_stale = !may_remove_mutation_files();
+        /// The removal can reach the storage after the lease was lost, so the lease must record the version before
+        /// it, see `recordMutationVersionInLease`. It does since the file was published, unless the lease is newer
+        /// than the file. The leadership is checked after the wait.
+        const bool version_is_in_lease = !leader_election_ptr
+            || leader_election_ptr->waitForMutationVersionInLease(mutation.block_number, cleanup_epoch);
+
+        bool lease_went_stale = !version_is_in_lease || !may_remove_mutation_files();
         /// The test hook fires only after the first file was removed, so that the test sees the loop stop in the middle.
         if (removed > 0)
         {
@@ -7753,6 +7777,18 @@ void StorageMergeTree::throwIfTransactionalPartitionOpUnderLeaderElection(const 
         "lost its lease could finalize the operation after failover, and what the operation "
         "changes on the shared storage at once is not taken back by ROLLBACK",
         command);
+}
+
+void StorageMergeTree::recordMutationVersionInLease(UInt64 version, UInt64 epoch)
+{
+    if (!leader_election_ptr)
+        return;
+
+    if (!leader_election_ptr->waitForMutationVersionInLease(version, epoch))
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "The lease does not record the version {} of a mutation: this node has stopped being the writable leader "
+            "of the leadership epoch {} before it could write the lease (leader_election)",
+            version, epoch);
 }
 
 void StorageMergeTree::assertWritableLeaderAtEpoch(UInt64 admission_epoch) const
