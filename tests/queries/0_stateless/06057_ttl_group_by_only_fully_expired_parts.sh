@@ -97,7 +97,18 @@ $CLICKHOUSE_CLIENT --query "
     OPTIMIZE TABLE partly_expired_enabled FINAL;
     SELECT count(), sum(v), groupArray(v) FROM (SELECT v FROM partly_expired_enabled ORDER BY d);"
 
-for name in $tables
+# A TTL before 1970 is negative: the part keeps no maximum of such TTLs, but all its rows have expired.
+echo "expired before 1970"
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE expired_before_1970 (k UInt8, d DateTime64(0, 'UTC'), v UInt64)
+    ENGINE = MergeTree ORDER BY (k, d)
+    TTL d + INTERVAL 1 DAY GROUP BY k SET v = sum(v)
+    SETTINGS merge_with_ttl_timeout = 0, max_number_of_merges_with_ttl_in_pool = 100, ttl_group_by_only_fully_expired_parts = 1;
+    INSERT INTO expired_before_1970 VALUES (1, '1960-01-01 00:00:00', 1), (1, '1960-01-02 00:00:00', 2), (1, '1960-01-03 00:00:00', 4);"
+wait_for_rows expired_before_1970 1
+$CLICKHOUSE_CLIENT --query "SELECT count(), sum(v) FROM expired_before_1970"
+
+for name in $tables expired_before_1970
 do
     $CLICKHOUSE_CLIENT --query "DROP TABLE ${name}"
 done
