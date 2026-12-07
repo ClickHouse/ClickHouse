@@ -14,10 +14,12 @@ namespace DB
 
 class FileCacheSegmentSizes;
 
-/// Active (served from the cache), passive (not served, in file segments with a hit) and idle bytes of one
-/// `FileCache` per window of `efficiency_window_sec`, for all and for large file segments. Keeps the current
-/// window and a snapshot of the last full one. The counters are atomics without a common lock: an update that
-/// races with a rotation can land in the next window. These are statistics, so that error is fine.
+/// Splits the bytes of one `FileCache` per time window of `efficiency_window_sec` into active (served from the
+/// cache in the window), passive (not served, but in a file segment with a hit in the window) and idle (in file
+/// segments with no hit), for all and for large file segments. File segments add deltas to the counters of the
+/// running window; the first call after a window ends freezes it into the snapshot that the metrics report.
+/// The counters are atomics without a common lock, so a racing update can land in the next window; that is fine
+/// for statistics.
 class FileCacheEfficiency
 {
 public:

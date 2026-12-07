@@ -10,9 +10,10 @@
 namespace DB
 {
 
-/// The reuse of one file segment for `FileCacheEfficiency`: the granules served in its window and the
-/// previous window with a hit. Readers mark the granules that they read without a lock; `account` counts them
-/// in the window counters of the cache. `account` and the other methods need the lock of the file segment.
+/// The part of `FileCacheEfficiency` that lives in one file segment: which 64 KiB granules were served in the
+/// segment's last hit window, and what the window before that looked like. Readers mark granules without a
+/// lock; every other method, including `account` that pushes the marks into the cache counters, needs the
+/// lock of the file segment.
 class FileSegmentEfficiency
 {
 public:
@@ -41,8 +42,10 @@ private:
     [[nodiscard]] size_t getActiveBytes(size_t range_size) const;
     void startWindow(FileCacheEfficiency::Window new_window, size_t range_size);
 
-    /// One bit per granule, 64 granules per word. `read_granules`: marked by readers since the last `account`.
-    /// `active_granules`: counted in `hit_window`.
+    /// Two bitsets; each bit is a granule of `GRANULE_SIZE` (64 KiB), set when at least one byte of it was served
+    /// from the cache. The bits are packed into `UInt64` elements, called words below: one word holds 64 granules,
+    /// that is 4 MiB of the range. `read_granules`: granules read since the last `account`, set by readers without
+    /// a lock. `active_granules`: granules already counted as active in `hit_window`.
     std::vector<std::atomic<UInt64>> read_granules;
     std::vector<UInt64> active_granules;
     FileCacheEfficiency::Window hit_window = FileCacheEfficiency::NEVER_READ;

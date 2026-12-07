@@ -48,8 +48,11 @@ public:
 
 private:
     const size_t boundary_alignment;
+    /// Per bucket of `BOUNDS`: how many accounted file segments fall into it by range size.
     std::array<std::atomic<Int64>, NUM_BUCKETS> segments{};
+    /// Per bucket of `BOUNDS`: the accounted `reserved_size` of the file segments that fall into it.
     std::array<std::atomic<Int64>, NUM_BUCKETS> bytes{};
+    /// The accounted `reserved_size` of file segments with a range larger than `boundary_alignment`, across buckets.
     std::atomic<Int64> large_bytes = 0;
 };
 
