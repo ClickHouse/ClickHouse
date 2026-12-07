@@ -307,7 +307,7 @@ const std::vector<Chart> & getCharts()
                 {"NoCandidates", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadNoCandidates)"},
                 {"QueuePushTimeouts", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts)"},
                 {"CollectedBatches", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadCollectedBatches)"},
-                {"FailedFileSegments", "sum(ProfileEvent_FilesystemCacheBackgroundEvictionFailedFileSegments)"},
+                {"FailedFileSegments", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments)"},
             },
         },
         {

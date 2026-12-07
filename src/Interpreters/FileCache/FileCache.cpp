@@ -62,7 +62,7 @@ namespace ProfileEvents
     extern const Event FilesystemCacheFreeSpaceKeepingThreadNoCandidates;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadCollectedBatches;
-    extern const Event FilesystemCacheBackgroundEvictionFailedFileSegments;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments;
     extern const Event FilesystemCacheFailToReserveSpaceBecauseOfCacheResize;
     extern const Event FilesystemCacheFailToReserveSpaceBecauseOfLockContention;
     extern const Event FilesystemCacheBackgroundEvictedFileSegments;
@@ -1774,7 +1774,7 @@ size_t FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
                 const auto failed = batch->candidates->getFailedCandidates();
                 evicted_size += batch->candidates->bytes() - failed.total_cache_size;
                 evicted_elements += batch->candidates->size() - failed.total_cache_elements;
-                ProfileEvents::increment(ProfileEvents::FilesystemCacheBackgroundEvictionFailedFileSegments, failed.total_cache_elements);
+                ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments, failed.total_cache_elements);
             }
             catch (...)
             {
