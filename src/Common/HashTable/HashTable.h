@@ -21,6 +21,7 @@
 #include <boost/noncopyable.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <concepts>
 #include <limits>
 #include <utility>
@@ -715,15 +716,111 @@ protected:
         }
     }
 
+    /// The number of cells that a lookup in the Robin Hood mode compares at once, see `findNonZeroCellRobinHoodInGroups`:
+    /// up to 4 cells that are in one cache line. A group must not cross a cache line, because a lookup that follows a prefetch
+    /// has only the cache line of the optimal position in the CPU cache: with cells of 12 or 24 bytes, whose groups do cross,
+    /// a lookup in groups took 8% to 54% more CPU cycles than `findCellRobinHood` in a standalone model of the hash table.
+    /// So the size of a cell has to be a power of two. With cells of 8 bytes, groups of 4 cells are faster than groups of 8.
+    static constexpr size_t robin_hood_lookup_group_size
+        = std::has_single_bit(sizeof(Cell)) && sizeof(Cell) < DB::CH_CACHE_LINE_SIZE
+            ? std::min<size_t>(4, DB::CH_CACHE_LINE_SIZE / sizeof(Cell))
+            : 1;
+
+    /// Lookups compare the cells in groups if the grower asks for it with `robin_hood_lookup_in_groups`. The code of such a lookup
+    /// is larger than the code of `findCellRobinHood`, and it is inlined into every place that looks a key up: for all the hash
+    /// tables that can work in the Robin Hood mode it is 221 KB of code (aarch64, a release build without LTO). So it is for
+    /// the hash tables that are filled once and then only read.
+    /// The key has to be a number: all the comparisons of a group are done for every lookup, so they have to be cheap.
+    /// The buffer is never smaller than its initial size, so it consists of whole groups.
+    static constexpr bool robin_hood_lookup_in_groups
+        = requires { requires Grower::robin_hood_lookup_in_groups; }
+            && std::is_arithmetic_v<Key> && robin_hood_lookup_group_size > 1 && Grower::initial_count >= robin_hood_lookup_group_size;
+
+    /** Find the cell with the key (it must not be zero) in the Robin Hood mode. Return nullptr if the key is not found.
+      *
+      * `findCellRobinHood` also tells where a missing key has to be inserted, so it has to stop exactly at the first element
+      * that is closer to its optimal position than the key would be there. It compares the distance of every element
+      * on the way, which takes the hash of that element, and it leaves the loop after a number of steps that the CPU cannot
+      * predict: more than one mispredicted branch per lookup in a hash table that is 72% full.
+      *
+      * A lookup only has to find the key, so the cells are compared in groups of `robin_hood_lookup_group_size`:
+      * - All the cells of a group are compared with the key and with zero, without branches. The cells of the group before
+      *   the optimal position of the key are compared as well: the key cannot be there, because a chain wraps around only
+      *   at the end of the buffer, and a group does not cross it.
+      * - If the key is not in the group and no cell of the group from the optimal position on is empty, the distance of the last
+      *   element of the group tells whether the search goes on in the next group. The elements of a chain are ordered by
+      *   their optimal positions, so if that element is closer to its optimal position than the key would be there,
+      *   the key is not in the hash table.
+      *
+      * It trades instructions for mispredicted branches: all the comparisons of a group are done for every lookup,
+      * and no branch depends on where in the group the key is.
+      *
+      * `dictHas` of a `SPARSE_HASHED` dictionary with 3 million keys and a prefetch of the cache line, compared with
+      * `findCellRobinHood`, mispredicted branches and CPU cycles per lookup (Neoverse V2):
+      * - cells of 16 bytes, 72% full: a key that is found 1.17 -> 0.33 and 58.7 -> 53.9, a key that is missing 1.26 -> 0.86
+      *   and 63.3 -> 65.7;
+      * - cells of 16 bytes, 89% full: 1.05 -> 1.03 and 100.7 -> 99.7, 1.16 -> 1.01 and 99.3 -> 102.0;
+      * - cells of 16 bytes, 36% full: 0.32 -> 0.08 and 44.8 -> 47.1, 0.82 -> 0.23 and 54.0 -> 52.5;
+      * - cells of 8 bytes, 72% full: 1.19 -> 0.34 and 53.7 -> 62.1, 1.23 -> 0.87 and 55.6 -> 54.3;
+      * - cells of 8 bytes, 36% full: 0.33 -> 0.08 and 38.3 -> 42.2, 0.80 -> 0.24 and 47.1 -> 48.0.
+      * A lookup takes 7 to 27 more instructions while the hash table is at most 72% full, and the same number at 89% full.
+      * So on this CPU it is 8% faster for the keys that are found in a hash table with cells of 16 bytes that is 72% full,
+      * 5% to 16% slower for the keys that are found where the hash table is less full or the cells are smaller,
+      * and within 4% otherwise. It is not measured on x86-64, where a Robin Hood lookup costs more than on AArch64
+      * (1.09 mispredicted branches and 115 CPU cycles per lookup at 72% full, instead of 0.78 and 88 with linear probing).
+      */
+    [[nodiscard]] Cell * ALWAYS_INLINE findNonZeroCellRobinHoodInGroups(const Key & x, size_t hash_value) const
+    {
+        constexpr size_t group_size = robin_hood_lookup_group_size;
+        chassert(grower.bufSize() >= group_size);
+
+        size_t place_value = grower.place(hash_value);
+        size_t distance = 0;
+        while (true)
+        {
+            const size_t group_start = place_value & ~(group_size - 1);
+            UInt32 equal = 0;
+            UInt32 empty = 0;
+            for (size_t i = 0; i < group_size; ++i)
+            {
+                const Cell & cell = buf[group_start + i];
+                equal |= static_cast<UInt32>(cell.keyEquals(x, hash_value, *this)) << i;
+                empty |= static_cast<UInt32>(cell.isZero(*this)) << i;
+            }
+
+            if (equal)
+                return &buf[group_start + std::countr_zero(equal)];
+
+            /// An empty cell at the optimal position of the key or after it ends the chain.
+            if (empty >> (place_value - group_start))
+                return nullptr;
+
+            const size_t last_place = group_start + group_size - 1;
+            distance += last_place - place_value;
+            if (distanceFromOptimalPosition(buf[last_place], last_place) < distance)
+                return nullptr;
+
+            place_value = grower.next(last_place);
+            ++distance;
+        }
+    }
+
     /// Find the cell with the key (it must not be zero). Return nullptr if the key is not found.
     [[nodiscard]] Cell * ALWAYS_INLINE findNonZeroCell(const Key & x, size_t hash_value) const
     {
         size_t place_value = grower.place(hash_value);
         if (isRobinHood())
         {
-            bool found = false;
-            place_value = findCellRobinHood(x, hash_value, place_value, found);
-            return found ? &buf[place_value] : nullptr;
+            if constexpr (robin_hood_lookup_in_groups)
+            {
+                return findNonZeroCellRobinHoodInGroups(x, hash_value);
+            }
+            else
+            {
+                bool found = false;
+                place_value = findCellRobinHood(x, hash_value, place_value, found);
+                return found ? &buf[place_value] : nullptr;
+            }
         }
 
         place_value = findCell(x, hash_value, place_value);

@@ -57,6 +57,10 @@ public:
     /// The hash tables check the mode only if the grower has this method, see `GrowerWithRobinHood`.
     [[nodiscard]] bool isRobinHood() const requires robin_hood { return true; }
 
+    /// A dictionary is filled once and then only read, so the lookups in the Robin Hood mode compare the cells of a cache line
+    /// at once, without branches, see `HashTable::findNonZeroCellRobinHoodInGroups`.
+    static constexpr bool robin_hood_lookup_in_groups = robin_hood;
+
     void increaseSizeDegree(UInt8 delta)
     {
         size_degree += delta;
