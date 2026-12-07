@@ -9,7 +9,9 @@
 #include <IO/ReadSettings.h>
 #include <IO/WriteSettings.h>
 
+#include <algorithm>
 #include <filesystem>
+#include <ranges>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <fmt/ranges.h>
@@ -598,8 +600,34 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
 
     from_tree_info = fs_tree->getSubtreeRemoteInfo(pathToGenericString(path_from));
 
-    for (const auto & [subdir, remote_info] : from_tree_info)
+    /// The directories of the subtree are renamed one by one, the deepest first and the directory itself last
+    /// (`getSubtreeRemoteInfo` gives it under the empty key). Until the last request, the directory has its old name,
+    /// so no server takes it under the new one: the renames of its subdirectories can still be reversed if a later
+    /// request fails. Only the request that renames the directory itself is the one after which the transaction
+    /// is not reversed (see `UndoFence::onDirectoryRename`). A directory that is virtual itself has no object with its
+    /// name, so there every request gives a part of it the new name.
+    VectorWithMemoryTracking<std::string> subdirs_in_order;
+    subdirs_in_order.reserve(from_tree_info.size());
+    for (const auto & [subdir, _] : from_tree_info)
+        subdirs_in_order.push_back(subdir);
+    std::ranges::sort(subdirs_in_order, [](const std::string & lhs, const std::string & rhs)
     {
+        const auto depth = [](const std::string & subdir)
+        {
+            return subdir.empty() ? 0 : std::ranges::count(subdir, '/') + 1;
+        };
+        const auto lhs_depth = depth(lhs);
+        const auto rhs_depth = depth(rhs);
+        return lhs_depth != rhs_depth ? lhs_depth > rhs_depth : lhs < rhs;
+    });
+
+    const auto root_info = from_tree_info.find("");
+    const bool root_is_virtual = root_info == from_tree_info.end() || !root_info->second.has_value();
+    attempted_subdirs.reserve(subdirs_in_order.size());
+
+    for (const auto & subdir : subdirs_in_order)
+    {
+        const auto & remote_info = from_tree_info.at(subdir);
         auto sub_path_to = path_to / pathFromString(subdir) / "";
         auto sub_path_from = path_from / pathFromString(subdir) / "";
 
@@ -622,9 +650,10 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
         });
 
         /// After the fault above, which fails before anything is sent: see `setUndoFence`.
-        if (undo_fence)
+        if (undo_fence && (subdir.empty() || root_is_virtual))
             undo_fence->onDirectoryRename();
         rename_attempted = true;
+        attempted_subdirs.push_back(subdir);
 
         const auto file_list_to_write = file_lists_to_write.find(subdir);
         try
@@ -665,15 +694,14 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::undo()
 
     LOG_TRACE(log, "Reversing directory move from '{}' to '{}'", path_from, path_to);
 
-    /// Every marker of the subtree is rewritten, not only the ones `execute` reported as written: each old logical
-    /// path is known here, so rewriting one that `execute` never reached costs a write and changes nothing.
-    for (const auto & [subdir, remote_info] : from_tree_info)
+    /// Only the markers that `execute` has started to rewrite are written back, in the reverse order. A marker that
+    /// `execute` never reached has the old logical path, and under a path shared with other servers a write of it
+    /// could reach the object storage after another server has changed it.
+    for (const auto & subdir : attempted_subdirs | std::views::reverse)
     {
         auto sub_path_to = path_to / pathFromString(subdir) / "";
         auto sub_path_from = path_from / pathFromString(subdir) / "";
-
-        if (!remote_info.has_value())
-            continue;
+        const auto & remote_info = from_tree_info.at(subdir);
 
         undoWithRetries(log, fmt::format("restore the metadata of the directory '{}'", sub_path_from), [&]
         {

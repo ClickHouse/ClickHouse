@@ -4971,6 +4971,8 @@ TEST_F(MetadataPlainRewritableDiskTest, DirectoryRenameUnderPathSharedWithOtherS
         tx->createDirectoryRecursive("table/tmp_merge_1");
         tx->createDirectoryRecursive("table/tmp_merge_2");
         tx->createDirectoryRecursive("table/tmp_merge_3");
+        tx->createDirectoryRecursive("table/tmp_merge_4");
+        tx->createDirectory("table/tmp_merge_4/p.proj");
         tx->commit(DB::NoCommitOptions{});
     }
 
@@ -5025,6 +5027,27 @@ TEST_F(MetadataPlainRewritableDiskTest, DirectoryRenameUnderPathSharedWithOtherS
     EXPECT_EQ(writer->abandoned_epoch, 1);
     EXPECT_TRUE(metadata->existsDirectory("table/tmp_merge_3"));
     EXPECT_FALSE(metadata->existsDirectory("table/part_3"));
+
+    /// The subdirectories are renamed before the directory itself, so a failure of the rename of the directory leaves
+    /// it under its old name, and the renames of the subdirectories are reversed: the storage does not have a part of
+    /// the directory under the new name.
+    writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+    const auto object_4 = createMetadataObjectPath(metadata, "table/tmp_merge_4");
+    const auto object_4_projection = createMetadataObjectPath(metadata, "table/tmp_merge_4/p.proj");
+    object_storage->after_read_of = object_4;
+    object_storage->after_read = [&]
+    {
+        EXPECT_EQ(readObject(object_storage, object_4_projection), "table/part_4/p.proj/");
+        throw Exception(ErrorCodes::NETWORK_ERROR, "Injected failure of the rename of the directory");
+    };
+    EXPECT_EQ(rename("table/tmp_merge_4", "table/part_4"), std::pair(static_cast<int>(ErrorCodes::NETWORK_ERROR), false));
+    object_storage->after_read_of.clear();
+    EXPECT_EQ(readObject(object_storage, object_4), "table/tmp_merge_4/");
+    EXPECT_EQ(readObject(object_storage, object_4_projection), "table/tmp_merge_4/p.proj/");
+    EXPECT_FALSE(writer->abandoned_epoch);
+    EXPECT_TRUE(metadata->existsDirectory("table/tmp_merge_4/p.proj"));
+    EXPECT_FALSE(metadata->existsDirectory("table/part_4"));
 }
 
 /// The `prefix.path` object of a directory with a list of files is rewritten when the list changes, and it has the name

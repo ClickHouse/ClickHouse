@@ -114,6 +114,8 @@ private:
     bool conditional_on_stored_state = false;
     /// Whether `execute` has started a request that gives a directory its new name.
     bool rename_attempted = false;
+    /// The directories of the subtree (by the keys of `from_tree_info`) that `execute` has started to rename, in order.
+    VectorWithMemoryTracking<std::string> attempted_subdirs;
 
     std::unique_ptr<WriteBufferFromFileBase> createWriteBuf(const DirectoryRemoteInfo & remote_info, std::optional<std::string> expected_logical_path);
     void rewriteSingleDirectory(const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer);
@@ -133,9 +135,9 @@ public:
     /// Used by a removal, see `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation`.
     void setFileListsToWrite(UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write_);
 
-    /// The fence of the transaction is told before the first request that gives a directory its new name
-    /// (see `UndoFence::onDirectoryRename`). Not for the move that a removal makes: it gives a reserved name, under
-    /// which no server takes a directory.
+    /// The fence of the transaction is told before the request that gives the directory itself its new name, which
+    /// `execute` sends after the ones for its subdirectories (see `UndoFence::onDirectoryRename`). Not for the move
+    /// that a removal makes: it gives a reserved name, under which no server takes a directory.
     void setUndoFence(UndoFence & undo_fence_) { undo_fence = &undo_fence_; }
 
     /// For a directory under a path that this server shares with other servers. This server checks that it may write
