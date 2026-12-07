@@ -36,6 +36,10 @@ namespace
 /// A compressed block is one misa77 stream. The library does not promise a stable stream format before its version 1.0,
 /// so an update of the library has to keep reading what this version wrote (see contrib/misa77-cmake/dispatch.cpp).
 ///
+/// Levels 1 to 5 do not write the light format of the library, but a changed one, with long matches and with distances
+/// from 16 bytes, which columns of repeated values need. Its compressors and its decoder are in the tree:
+/// contrib/misa77-cmake/light2, with the format described in light2_format.h.
+///
 /// The decoders read and write only inside the buffers they are given: no additional bytes are needed at the end
 /// of the buffers.
 class CompressionCodecMISA77 final : public ICompressionCodec

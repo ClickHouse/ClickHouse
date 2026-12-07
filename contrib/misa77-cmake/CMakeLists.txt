@@ -21,6 +21,12 @@ endif()
 # A ClickHouse binary has a fixed minimal instruction set (`X86_ARCH_LEVEL`), so exactly one copy is built here, the
 # best one that the whole binary may use, and `dispatch.cpp` replaces upstream's `src/compress.cpp` and
 # `src/decompress.cpp`, which choose at run time.
+#
+# The levels 1 to 5 do not write the light format of misa77, but a changed one, light2: long matches, distances from
+# 16 bytes, control records of a fixed size. Its compressors and its decoder are changed copies of upstream's files of
+# the light format, in the `light2` directory (see `light2/light2_format.h`), and `dispatch.cpp` calls them. They use
+# upstream's helpers (`util.h`, `isa/lib_*.h`, `suffix/sais.h`) from the submodule. Upstream's code of the light format
+# is still compiled, as a part of `target_*.cpp`, but nothing calls it.
 set (LIBRARY_DIR "${ClickHouse_SOURCE_DIR}/contrib/misa77")
 set (SRC_DIR "${LIBRARY_DIR}/src")
 
@@ -156,6 +162,8 @@ target_include_directories (_misa77 PRIVATE "${SRC_DIR}")
 target_include_directories (_misa77 SYSTEM PUBLIC "${LIBRARY_DIR}/include")
 
 target_compile_definitions (_misa77 PRIVATE "MISA77_VARIANT=${MISA77_VARIANT}")
+# For `dispatch.cpp`, which instantiates the light2 format with the helpers of the instruction set.
+target_compile_definitions (_misa77 PRIVATE "MISA77_ISA_LIB_HEADER=\"isa/lib_${MISA77_VARIANT}.h\"")
 if (MISA77_ASM_KERNELS)
     target_compile_definitions (_misa77 PRIVATE MISA77_ASM_KERNELS=1)
 endif ()
