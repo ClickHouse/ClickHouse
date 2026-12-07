@@ -1802,6 +1802,27 @@ void NO_INLINE Aggregator::executeImplBatchNoAggregates(
         distinct_key_counter, method.data, state, *aggregates_pool};
 
     static constexpr bool prefetch_cells = prefetch && HasPrefetchMemberFunc<decltype(method.data), KeyHolder>;
+
+    if constexpr (Method::low_cardinality_optimization && !top_k && !prefetch_cells)
+    {
+        if (!all_keys_are_const)
+        {
+            state.forEachRowOfNewPosition(row_begin, row_end, [&](size_t i)
+            {
+                auto emplace_result = state.emplaceKey(method.data, i, *aggregates_pool);
+                if constexpr (State::has_mapped)
+                {
+                    if (emplace_result.isInserted())
+                        emplace_result.setMapped(place);
+                }
+
+                if (distinct_key_feed.counter && emplace_result.isInserted()) [[unlikely]]
+                    distinct_key_feed.addRow(i);
+            });
+            return;
+        }
+    }
+
     ColumnsHashing::LookAheadKeysFor<prefetch_cells, KeyHolder> look_ahead_keys(key_start);
 
     for (size_t i = key_start; i < key_end; ++i)
@@ -7095,8 +7116,9 @@ bool Aggregator::mergeOnBlock(Columns columns, size_t rows, bool is_overflows, A
     if (result.isConvertibleToTwoLevel() && worth_convert_to_two_level)
         result.convertToTwoLevel();
 
-    /// Checking the constraints.
-    if (!checkLimits(result_size, no_more_keys))
+    /// Checking the constraints; a rebuild or re-seed of the kept keys is not a new overflow.
+    bool rebuild_no_more_keys = true;
+    if (!checkLimits(result_size, result.kept_keys_rebuild_in_progress ? rebuild_no_more_keys : no_more_keys))
         return false;
 
     /** Flush data to disk if too much RAM is consumed.
