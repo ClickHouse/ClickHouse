@@ -907,7 +907,7 @@ bool CachedOnDiskReadBufferFromFile::completeFileSegmentAndGetNext()
     /// Downloader ownership of this segment has already been released in `nextImplStep`, so another
     /// thread may pick up the reusable remote reader as the next downloader and start mutating it. If
     /// we keep `state->buf` pointing at that reader and something below throws — for example
-    /// `appendFilesystemCacheLog` hitting `bad_alloc` in `SystemLog::add`, or preparing the next
+    /// `appendFilesystemCacheLog` hitting `bad_alloc` in `SystemLogBase::add`, or preparing the next
     /// segment — the diagnostics in `nextImplStep`'s SCOPE_EXIT (`getInfoForLog`) would read the
     /// reader concurrently with the new downloader — a data race.
     const auto completed_read_type = state->read_type;
