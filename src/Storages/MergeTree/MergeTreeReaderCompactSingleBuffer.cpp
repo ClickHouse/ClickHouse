@@ -122,14 +122,12 @@ catch (...)
 
 void MergeTreeReaderCompactSingleBuffer::registerReadRanges()
 {
-    if (!read_ranges_registry || ranges_read.empty())
+    if (!read_ranges_registry || ranges_read.ranges.empty())
         return;
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
-    if (!read_ranges)
-        read_ranges = &read_ranges_registry->getReadRanges(
-            data_part_info_for_read->getDataPartStorage()->getFullPath() + "/" + MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
-    read_ranges_registry->registerRanges(*read_ranges, ranges_read);
+    ReadRangesRegistry::FileRanges * const files[] = {&ranges_read};
+    read_ranges_registry->registerRanges(files);
 }
 
 void MergeTreeReaderCompactSingleBuffer::fillReadOrder()
@@ -158,7 +156,11 @@ try
         marks_loader, profile_callback, clock_type);
     stream->updateReadRequestMap(read_request_map);
     if (read_ranges_registry)
-        stream->setRangesReadSink(&ranges_read);
+    {
+        ranges_read.file = ReadRangesRegistry::getFileKey(
+            getReadRangesPartHash(), MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
+        stream->setRangesReadSink(&ranges_read.ranges);
+    }
 
     initialized = true;
 }
