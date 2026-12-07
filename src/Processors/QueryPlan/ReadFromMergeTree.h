@@ -31,6 +31,8 @@ using PartitionIdToMaxBlockPtr = std::shared_ptr<const PartitionIdToMaxBlock>;
 class LazilyReadFromMergeTree;
 class RuntimeFilterReadRangesRefiner;
 struct QueryIdHolder;
+struct QueryConditionCacheReadRanges;
+using QueryConditionCacheReadRangesPtr = std::shared_ptr<const QueryConditionCacheReadRanges>;
 
 struct MergeTreeDataSelectSamplingData
 {
@@ -218,6 +220,9 @@ public:
         /// Set only on a parallel replicas follower: it kept every part, and the coordinator chooses its ranges
         /// from the analysis done on the initiator.
         bool index_analysis_was_already_done_on_initiator = false;
+        /// Set only with parallel replicas: the ranges this replica's query condition cache narrowed. The coordinator
+        /// assigns ranges from another replica's analysis, so the read pool drops the granules outside of them.
+        QueryConditionCacheReadRangesPtr query_condition_cache_read_ranges;
         std::atomic<bool> exceeded_row_limits = false;
 
         AnalysisResult() = default;
@@ -241,6 +246,7 @@ public:
             , has_exact_ranges(other.has_exact_ranges)
             , exact_ranges_excluded(other.exact_ranges_excluded)
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
+            , query_condition_cache_read_ranges(other.query_condition_cache_read_ranges)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
 
@@ -263,6 +269,7 @@ public:
             , has_exact_ranges(other.has_exact_ranges)
             , exact_ranges_excluded(other.exact_ranges_excluded)
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
+            , query_condition_cache_read_ranges(std::move(other.query_condition_cache_read_ranges))
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
 
@@ -462,6 +469,9 @@ public:
     bool isPartitionIndependentProcessingProfitable(ProcessorKind kind) const;
 
     AnalysisResultPtr getAnalyzedResult() const { return analyzed_result_ptr; }
+    /// The last result of `selectRangesToReadForEstimation`. It is never the analysis of the executed read; the probe
+    /// plan of automatic parallel replicas estimates its joins from it to choose what this plan chose.
+    AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
 
     /// Adopt from another read of the same table, for the same query, everything that
@@ -507,6 +517,9 @@ public:
     AnalysisResultPtr getOrCreateAnalyzedResult() const { return analyzed_result_ptr ? analyzed_result_ptr : selectRangesToRead(); }
 
     const RangesInDataParts & getParts() const { return analyzed_result_ptr ? analyzed_result_ptr->parts_with_ranges : *prepared_parts; }
+    /// Whether the read was built over projection parts: by the projection optimizers or `mergeTreeProjection`.
+    /// Known from construction on, since a later analysis may select no parts at all.
+    bool readsProjectionParts() const { return reads_projection_parts; }
     MergeTreeData::MutationsSnapshotPtr getMutationsSnapshot() const { return mutations_snapshot; }
 
     const MergeTreeData & getMergeTreeData() const { return data; }
@@ -554,8 +567,17 @@ public:
     void createReadTasksForTextIndex(IndexReadTasks text_index_read_tasks, const Names & removed_columns);
 
     const std::optional<Indexes> & getIndexes() const { return indexes; }
+    struct PartsForPrewhere
+    {
+        RangesInDataParts parts;
+        /// Whether the read is large enough for statistics to pay off, see `min_marks_per_part_to_load_statistics`.
+        bool use_statistics = true;
+    };
+
     /// A temporary part snapshot for PREWHERE costs; does not publish range analysis.
-    RangesInDataParts getPartsForPrewhere() const;
+    /// `selectivity_estimator_columns` are the columns whose statistics would order the conditions,
+    /// or nullptr if statistics are not used for that.
+    PartsForPrewhere getPartsForPrewhere(const Names * selectivity_estimator_columns) const;
     IStorage::ColumnSizeByName getColumnSizesForPrewhere(const Names & columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns) const;
@@ -703,6 +725,7 @@ public:
 
     /// Whether PREWHERE (present or moved from WHERE later) is applied after FINAL instead of during reading
     bool isPrewhereDeferredAfterFinal() const;
+    bool canReadColumnsAhead(const Names & column_names, const RangesInDataParts & parts) const;
     bool canReadPrewhereColumnsAhead(const RangesInDataParts & parts) const;
 
     const FilterDAGInfoPtr & getDeferredRowLevelFilter() const { return deferred_row_level_filter; }
@@ -769,6 +792,7 @@ private:
 
     RangesInDataPartsPtr prepared_parts;
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
+    bool reads_projection_parts = false;
 
     Names all_column_names;
 
@@ -933,6 +957,7 @@ private:
     bool supportsSkipIndexesOnDataRead() const;
 
     mutable AnalysisResultPtr analyzed_result_ptr;
+    mutable AnalysisResultPtr analyzed_result_for_estimation_ptr;
     VirtualFields shared_virtual_fields;
     IndexReadTasks index_read_tasks;
 
@@ -970,6 +995,9 @@ private:
     /// reading paths support gating, installed on their read pools, and fed by the
     /// SealGatedReadTransforms they build. Null means the read is not gated.
     std::shared_ptr<RuntimeFilterReadRangesRefiner> seal_gate_refiner;
+
+    /// Taken from the analysis result by initializePipeline, see `AnalysisResult::query_condition_cache_read_ranges`.
+    QueryConditionCacheReadRangesPtr query_condition_cache_read_ranges;
 
     ProjectionIndexReadDescription projection_index_read_desc;
     /// Number of tasks when this leaf read is distributed; each worker reads the lanes described by its

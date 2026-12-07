@@ -47,6 +47,9 @@ const UnionNode * findTableUnionForParallelReplicas(const QueryTreeNodePtr & que
 /// negative is sound only for those: a bare table expression is reported ineligible whatever it reads.
 bool canQueryPossiblyUseParallelReplicas(const QueryTreeNodePtr & query_tree_node, const ContextPtr & context);
 
+/// Whether the query or any of its subqueries sets `additional_table_filters`.
+bool queryTreeSetsAdditionalTableFilters(const IQueryTreeNode * query_tree_node);
+
 struct JoinTreeQueryPlan;
 
 class PlannerContext;
