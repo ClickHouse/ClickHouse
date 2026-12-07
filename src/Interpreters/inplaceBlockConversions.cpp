@@ -510,7 +510,7 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
     /// Only the sets the actions use are built, as in a query plan: a set in a branch removed by constant
     /// folding must not read its table, nor fail the statement for the lack of access to it.
     const auto used_subqueries = getSubqueriesUsedByActions(planner_context, actions);
-    const bool reads_tables = !used_subqueries.empty() || planner_context->getPreparedSets().hasSetsFromStorage();
+    const bool reads_tables = !used_subqueries.empty() || actionsUseSetsFromStorage(planner_context, actions);
     if (tables_reading == TablesReading::Forbid && reads_tables)
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot evaluate the default expression of a column without a reading query, "

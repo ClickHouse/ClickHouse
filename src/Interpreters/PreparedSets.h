@@ -330,9 +330,9 @@ public:
     using Subqueries = std::vector<FutureSetFromSubqueryPtr>;
     [[nodiscard]] Subqueries getSubqueries() const;
     [[nodiscard]] bool hasSubqueries() const { return !sets_from_subqueries.empty(); }
-    [[nodiscard]] bool hasSetsFromStorage() const { return !sets_from_storage.empty(); }
 
     [[nodiscard]] const SetsFromTuple & getSetsFromTuple() const { return sets_from_tuple; }
+    [[nodiscard]] const SetsFromStorage & getSetsFromStorage() const { return sets_from_storage; }
 
     static String toString(const Hash & key, const DataTypes & types);
 

@@ -1001,6 +1001,20 @@ PreparedSets::Subqueries getSubqueriesUsedByActions(const PlannerContextPtr & pl
     return subqueries;
 }
 
+bool actionsUseSetsFromStorage(const PlannerContextPtr & planner_context, const ActionsDAG & actions)
+{
+    const auto & sets_from_storage = planner_context->getPreparedSets().getSetsFromStorage();
+    if (sets_from_storage.empty())
+        return false;
+
+    UsefulSets useful_sets;
+    appendSetsFromActionsDAG(actions, useful_sets);
+    for (const auto & [_, set] : sets_from_storage)
+        if (useful_sets.contains(set))
+            return true;
+    return false;
+}
+
 void buildPreparedSetsInplace(const PreparedSets::Subqueries & subqueries, const ContextPtr & context)
 {
     if (subqueries.empty())

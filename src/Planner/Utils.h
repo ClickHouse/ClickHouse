@@ -168,6 +168,11 @@ void planPreparedSetSubqueries(const PreparedSets::Subqueries & subqueries, cons
 /// the sets the actions use should be built, so that an unused set does not read its table.
 PreparedSets::Subqueries getSubqueriesUsedByActions(const PlannerContextPtr & planner_context, const ActionsDAG & actions);
 
+/// Whether `actions` refer to a set registered in `planner_context` that lives in a table (`ENGINE = Set`).
+/// Such a set is ready, but evaluating the actions reads the table. A set in a branch removed by constant
+/// folding is registered too, but is not used, so it does not count.
+bool actionsUseSetsFromStorage(const PlannerContextPtr & planner_context, const ActionsDAG & actions);
+
 /// Build and fill the deferred sets `subqueries`, normally the result of `getSubqueriesUsedByActions`.
 ///
 /// Deferred sets - the right-hand side of an `IN` that is a subquery, a table or a table function -
