@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Interpreters/FileCache/FileCache.h>
 
 #include <IO/Operators.h>
@@ -464,7 +465,7 @@ const FileCache::OriginInfo & FileCache::getCommonOrigin()
 FileCache::OriginInfo FileCache::getCommonOriginWithSegmentKeyType(const fs::path & filename) const
 {
     return getCommonOriginWithSegmentKeyType(
-        system_cache_extensions.contains(filename.extension().string()) ? FileSegmentKeyType::System : FileSegmentKeyType::Data);
+        system_cache_extensions.contains(pathToGenericString(filename.extension())) ? FileSegmentKeyType::System : FileSegmentKeyType::Data);
 }
 
 FileCache::OriginInfo FileCache::getCommonOriginWithSegmentKeyType(FileSegmentKeyType segment_type) const
@@ -537,21 +538,22 @@ void FileCache::initialize()
 {
     // Prevent initialize() from running twice. This may be caused by two cache disks being created with the same path (see integration/test_filesystem_cache).
     callOnce(initialize_called, [&] {
-        bool need_to_load_metadata = fs::exists(getBasePath());
+        const fs::path base_path = pathFromString(getBasePath());
+        bool need_to_load_metadata = fs::exists(base_path);
         try
         {
             if (!need_to_load_metadata)
-                fs::create_directories(getBasePath());
+                fs::create_directories(base_path);
 
             metadata.fillStatVFS();
-            auto fs_info = std::filesystem::space(getBasePath());
+            auto fs_info = std::filesystem::space(base_path);
             const size_t size_limit = main_priority->getSizeLimit(cache_state_guard.lock());
             if (fs_info.capacity < size_limit)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                 "The total capacity of the disk containing cache path {} is less than the specified max_size {} bytes",
                                 getBasePath(), std::to_string(size_limit));
 
-            status_file = make_unique<StatusFile>(fs::path(getBasePath()) / "status", StatusFile::write_full_info);
+            status_file = make_unique<StatusFile>(pathToGenericString(base_path / "status"), StatusFile::write_full_info);
         }
         catch (const std::filesystem::filesystem_error & e)
         {
@@ -2086,7 +2088,7 @@ void FileCache::loadMetadataImpl()
 {
     auto parse_user = [&](const fs::path & path) -> std::optional<OriginInfo>
     {
-        auto filename = path.filename().string();
+        auto filename = pathToGenericString(path.filename());
 
         auto pos = filename.find_last_of('.');
         if (pos == std::string::npos)
@@ -2122,7 +2124,7 @@ void FileCache::loadMetadataImpl()
                 }
                 else
                 {
-                    user_it = fs::directory_iterator{metadata.getBaseDirectory()};
+                    user_it = fs::directory_iterator{pathFromString(metadata.getBaseDirectory())};
                     initialized = true;
                 }
 
@@ -2137,7 +2139,7 @@ void FileCache::loadMetadataImpl()
                     /// Only client directories are loaded from here. Ignore files: a server of
                     /// another version may keep files of its own next to them, and opening one
                     /// as a directory would fail the whole load.
-                    const auto entry = user_it->path().filename().string();
+                    const auto entry = pathToGenericString(user_it->path().filename());
                     if (entry != "status")
                         LOG_WARNING(log, "Ignoring file {} in {}", entry, metadata.getBaseDirectory());
                     continue;
@@ -2158,7 +2160,7 @@ void FileCache::loadMetadataImpl()
                 }
                 else
                 {
-                    LOG_WARNING(log, "Unexpected file format: {}", user_it->path().string());
+                    LOG_WARNING(log, "Unexpected file format: {}", pathToGenericString(user_it->path()));
                     continue;
                 }
             }
@@ -2195,7 +2197,7 @@ void FileCache::loadMetadataImpl()
                     return std::nullopt;
 
                 auto type = key_types_to_load[key_type_index];
-                auto dir_path = fs::path(metadata.getBaseDirectory()).append(getKeyTypePrefix(type));
+                auto dir_path = pathFromString(metadata.getBaseDirectory()).append(getKeyTypePrefix(type));
                 origin.segment_type = type;
                 key_type_index++;
 
@@ -2207,7 +2209,7 @@ void FileCache::loadMetadataImpl()
 
             auto path = key_prefix_it->path();
 
-            const std::string key_prefix_dir_name = path.filename();
+            const std::string key_prefix_dir_name = pathToGenericString(path.filename());
             if (key_prefix_it->is_directory() &&
                 key_prefix_dir_name != getKeyTypePrefix(FileSegmentKeyType::Data) &&
                 key_prefix_dir_name != getKeyTypePrefix(FileSegmentKeyType::System)
@@ -2219,7 +2221,7 @@ void FileCache::loadMetadataImpl()
 
             if (!key_prefix_it->is_directory() && key_prefix_it->path().filename() != "status")
             {
-                LOG_WARNING(log, "Unexpected file {} (not a directory), will skip it", path.string());
+                LOG_WARNING(log, "Unexpected file {} (not a directory), will skip it", pathToGenericString(path));
             }
             key_prefix_it++;
         }
@@ -2306,7 +2308,7 @@ void FileCache::loadMetadataImpl()
                         fs::directory_iterator key_it{key_prefix_dir};
                         if (key_it == fs::directory_iterator{})
                         {
-                            LOG_DEBUG(log, "Removing empty key prefix directory: {}", key_prefix_dir.string());
+                            LOG_DEBUG(log, "Removing empty key prefix directory: {}", pathToGenericString(key_prefix_dir));
                             fs::remove(key_prefix_dir);
                             ++progress.empty_key_prefix_directories;
                             continue;
@@ -2318,7 +2320,7 @@ void FileCache::loadMetadataImpl()
                                 break;
                             if (!key_it->is_directory())
                             {
-                                LOG_DEBUG(log, "Unexpected file: {} (not a directory). Expected a directory", key_it->path().string());
+                                LOG_DEBUG(log, "Unexpected file: {} (not a directory). Expected a directory", pathToGenericString(key_it->path()));
                                 continue;
                             }
                             const auto key_dir_path = key_it->path();
@@ -2389,7 +2391,7 @@ void FileCache::loadMetadataImpl()
 
 void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginInfo & origin_info, LoadMetadataProgress & progress)
 {
-    const auto key_string = key_directory.filename().string();
+    const auto key_string = pathToGenericString(key_directory.filename());
 
     /// Open the directory once and reuse the iterator for the scan below.
     /// `fs::is_empty` would open the directory just to test for emptiness,
@@ -2404,14 +2406,14 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
         if (!named_by_key)
         {
             if (fs::remove(key_directory))
-                LOG_DEBUG(log, "Removed empty key directory: {}", key_directory.string());
+                LOG_DEBUG(log, "Removed empty key directory: {}", pathToGenericString(key_directory));
             return;
         }
 
         /// Not removed here: with many such directories the removal takes most of the load time.
         try
         {
-            metadata.addEmptyKeyDirectoryFromStartup(key_directory.parent_path().string(), Key::fromKeyString(key_string));
+            metadata.addEmptyKeyDirectoryFromStartup(pathToGenericString(key_directory.parent_path()), Key::fromKeyString(key_string));
             ++progress.empty_key_directories;
         }
         catch (const Exception & e)
@@ -2422,7 +2424,7 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
                 throw;
             if (fs::remove(key_directory))
             {
-                LOG_DEBUG(log, "Removed empty key directory: {}", key_directory.string());
+                LOG_DEBUG(log, "Removed empty key directory: {}", pathToGenericString(key_directory));
                 ++progress.empty_key_directories_removed_over_memory_limit;
             }
         }
@@ -2465,11 +2467,11 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
         /// local filesystems, which always report the entry type).
         if (!offset_it->is_regular_file())
         {
-            LOG_WARNING(log, "Unexpected non-regular entry in cache directory: {}", offset_it->path().string());
+            LOG_WARNING(log, "Unexpected non-regular entry in cache directory: {}", pathToGenericString(offset_it->path()));
             continue;
         }
 
-        auto offset_with_suffix = offset_it->path().filename().string();
+        auto offset_with_suffix = pathToGenericString(offset_it->path().filename());
         bool parsed = false;
         UInt64 offset = 0;
         std::optional<UInt64> size_from_name;
@@ -2507,7 +2509,7 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
 
         if (!parsed)
         {
-            LOG_WARNING(log, "Unexpected file: {}", offset_it->path().string());
+            LOG_WARNING(log, "Unexpected file: {}", pathToGenericString(offset_it->path()));
             continue;
         }
 
@@ -2533,8 +2535,8 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
                 log,
                 "Duplicate cache files for offset {}: keeping '{}', ignoring '{}'",
                 offset,
-                replace_existing ? offset_it->path().string() : existing.path.string(),
-                replace_existing ? existing.path.string() : offset_it->path().string());
+                replace_existing ? pathToGenericString(offset_it->path()) : pathToGenericString(existing.path),
+                replace_existing ? pathToGenericString(existing.path) : pathToGenericString(offset_it->path()));
             if (replace_existing)
                 existing = {offset, size, FileSegmentKind::Regular, offset_it->path(), nullptr, /* size_in_filename */false};
             continue;
@@ -2611,7 +2613,7 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
             if (inserted)
             {
                 ++loaded_file_segments;
-                LOG_TEST(log, "Added file segment {}:{} (size: {}) with path: {}", key, segment.offset, segment.size, segment.path.string());
+                LOG_TEST(log, "Added file segment {}:{} (size: {}) with path: {}", key, segment.offset, segment.size, pathToGenericString(segment.path));
             }
             else
             {
