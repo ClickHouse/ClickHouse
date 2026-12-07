@@ -1,4 +1,4 @@
--- Tags: no-random-settings, no-random-merge-tree-settings
+-- Tags: no-fasttest, use-vectorscan, no-random-settings, no-random-merge-tree-settings
 -- The `bloom_sliced` index must not prune granules that `ilike` matches through UTF-8 case folding,
 -- nor granules that `multiMatchAny` matches with a pattern truncated by vectorscan at the first NUL.
 SET allow_experimental_bloom_sliced_index = 1;
