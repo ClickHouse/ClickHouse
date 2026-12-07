@@ -2519,6 +2519,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 parser_shared_resources,
                 nullptr,
                 /* need_only_count */ false,
+                /* count_in_one_chunk */ false,
                 /* top_k_query_condition_cache_key */ nullptr,
                 /* prefetch_input_format */ false,
                 iterator_consumed);
