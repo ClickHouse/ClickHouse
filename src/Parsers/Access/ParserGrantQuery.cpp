@@ -486,6 +486,7 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `JDBC`
     - `KAFKA`
     - `MONGO`
+    - `MSSQL`
     - `MYSQL`
     - `NATS`
     - `ODBC`
@@ -893,6 +894,7 @@ Possible parameters:
 - `JDBC`
 - `KAFKA`
 - `MONGO`
+- `MSSQL`
 - `MYSQL`
 - `NATS`
 - `ODBC`
