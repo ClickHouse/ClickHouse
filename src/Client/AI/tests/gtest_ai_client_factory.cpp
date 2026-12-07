@@ -10,6 +10,7 @@
 #include <Client/AI/AIConfiguration.h>
 #include <Client/AI/AIProviderSetup.h>
 #include <Common/Exception.h>
+#include <Common/tests/gtest_global_context.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Environment.h>
@@ -64,12 +65,16 @@ private:
 /// Test AIClientFactory with no configuration
 TEST(AIClientFactory, NoConfiguration)
 {
+    /// The key of Amazon Bedrock needs a Region to be of use, so it has a test of its own.
+    ScopedEnvironment no_bedrock_env("AWS_BEARER_TOKEN_BEDROCK", std::nullopt);
+
     AIConfiguration config;
     auto result = AIClientFactory::createClient(config);
 
     // If environment variables are set, it will create a client
     if (Poco::Environment::has("OPENAI_API_KEY") || Poco::Environment::has("ANTHROPIC_API_KEY")
-        || Poco::Environment::has("ANTHROPIC_AUTH_TOKEN"))
+        || Poco::Environment::has("ANTHROPIC_AUTH_TOKEN") || Poco::Environment::has("GOOGLE_API_KEY")
+        || Poco::Environment::has("GEMINI_API_KEY"))
     {
         EXPECT_FALSE(result.no_configuration_found);
         EXPECT_TRUE(result.client.has_value());
@@ -390,18 +395,24 @@ TEST(AIClientFactory, EmptyEnvironmentKeysAreIgnored)
     {
         ScopedEnvironment openai_env("OPENAI_API_KEY", "");
         ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", "test-anthropic-key");
+        ScopedEnvironment google_env("GOOGLE_API_KEY", "");
+        ScopedEnvironment gemini_env("GEMINI_API_KEY", "");
+        ScopedEnvironment bedrock_env("AWS_BEARER_TOKEN_BEDROCK", "");
 
         auto result = AIClientFactory::createClient(config);
         ASSERT_TRUE(result.client.has_value());
         EXPECT_EQ("anthropic", result.provider);
         EXPECT_TRUE(result.inferred_from_env);
-        EXPECT_TRUE(result.unused_environment_key.empty());
+        EXPECT_TRUE(result.unused_environment_keys.empty());
     }
 
     {
         ScopedEnvironment openai_env("OPENAI_API_KEY", "");
         ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", "");
         ScopedEnvironment anthropic_token_env("ANTHROPIC_AUTH_TOKEN", "");
+        ScopedEnvironment google_env("GOOGLE_API_KEY", "");
+        ScopedEnvironment gemini_env("GEMINI_API_KEY", "");
+        ScopedEnvironment bedrock_env("AWS_BEARER_TOKEN_BEDROCK", "");
 
         auto result = AIClientFactory::createClient(config);
         EXPECT_FALSE(result.client.has_value());
@@ -418,6 +429,9 @@ TEST(AIClientFactory, AuthTokenAndBaseURLFromEnvironment)
     ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", std::nullopt);
     ScopedEnvironment anthropic_token_env("ANTHROPIC_AUTH_TOKEN", "test-token");
     ScopedEnvironment anthropic_url_env("ANTHROPIC_BASE_URL", "https://gateway.example.com/");
+    ScopedEnvironment google_env("GOOGLE_API_KEY", std::nullopt);
+    ScopedEnvironment gemini_env("GEMINI_API_KEY", std::nullopt);
+    ScopedEnvironment bedrock_env("AWS_BEARER_TOKEN_BEDROCK", std::nullopt);
 
     {
         auto result = AIClientFactory::createClient({});
@@ -450,7 +464,7 @@ TEST(AIClientFactory, AuthTokenAndBaseURLFromEnvironment)
         ASSERT_TRUE(result.client.has_value());
         EXPECT_EQ("openai", result.provider);
         EXPECT_EQ("OPENAI_API_KEY", result.environment_variable);
-        EXPECT_EQ("ANTHROPIC_AUTH_TOKEN", result.unused_environment_key);
+        EXPECT_EQ(VectorWithMemoryTracking<std::string>{"ANTHROPIC_AUTH_TOKEN"}, result.unused_environment_keys);
         EXPECT_TRUE(result.base_url.empty());
     }
 }
@@ -466,6 +480,11 @@ TEST(AIClientFactory, NormalizeBaseURL)
     /// Only the version at the end is the one that the SDK adds itself.
     EXPECT_EQ("https://example.com/v1/proxy", AIClientFactory::normalizeBaseURL("https://example.com/v1/proxy"));
     EXPECT_EQ("https://example.com/api-v1", AIClientFactory::normalizeBaseURL("https://example.com/api-v1"));
+
+    /// The Gemini API is under `/v1beta`.
+    EXPECT_EQ("https://gemini.example.com", AIClientFactory::normalizeBaseURL("https://gemini.example.com/v1beta/", "/v1beta"));
+    EXPECT_EQ("https://gemini.example.com", AIClientFactory::normalizeBaseURL("https://gemini.example.com/", "/v1beta"));
+    EXPECT_EQ("https://gemini.example.com/v1", AIClientFactory::normalizeBaseURL("https://gemini.example.com/v1", "/v1beta"));
 }
 
 /// The settings that take a credential exclude each other, and the ones that make sense only
@@ -494,8 +513,60 @@ TEST(AIClientFactory, CredentialSettings)
     EXPECT_THROW(load({{"provider", "anthropic"}, {"auth_token", "token"}, {"auth_token_command", "print-token"}}), Exception);
     EXPECT_THROW(load({{"provider", "openai"}, {"auth_token", "token"}}), Exception);
     EXPECT_THROW(load({{"provider", "openai"}, {"auth_token_command", "print-token"}}), Exception);
+    EXPECT_THROW(load({{"provider", "google"}, {"auth_token", "token"}}), Exception);
     EXPECT_THROW(load({{"api_key_command", "print-key"}}), Exception);
     EXPECT_THROW(load({{"base_url", "https://gateway.example.com"}}), Exception);
+
+    /// The `bedrock` provider uses the credentials of AWS, so it takes none here. It takes a
+    /// Region, which no other provider has.
+    auto bedrock = load({{"provider", "bedrock"}, {"aws_region", "eu-central-1"}, {"model", "eu.anthropic.claude-sonnet-5-5"}});
+    EXPECT_EQ("bedrock", bedrock.provider);
+    EXPECT_EQ("eu-central-1", bedrock.aws_region);
+    EXPECT_EQ("eu.anthropic.claude-sonnet-5-5", bedrock.model);
+    EXPECT_TRUE(load({{"provider", "bedrock"}}).aws_region.empty());
+
+    EXPECT_THROW(load({{"provider", "bedrock"}, {"api_key", "key"}}), Exception);
+    EXPECT_THROW(load({{"provider", "bedrock"}, {"api_key_command", "print-key"}}), Exception);
+    EXPECT_THROW(load({{"provider", "bedrock"}, {"auth_token", "token"}}), Exception);
+    EXPECT_THROW(load({{"provider", "bedrock"}, {"auth_token_command", "print-token"}}), Exception);
+    EXPECT_THROW(load({{"provider", "bedrock"}, {"api", "responses"}}), Exception);
+    EXPECT_THROW(load({{"provider", "bedrock"}, {"aws_region", "us-east-1.example.com"}}), Exception);
+    EXPECT_THROW(load({{"provider", "bedrock"}, {"aws_region", "US-EAST-1"}}), Exception);
+    EXPECT_THROW(load({{"provider", "openai"}, {"api_key", "key"}, {"aws_region", "us-east-1"}}), Exception);
+    EXPECT_THROW(load({{"aws_region", "us-east-1"}}), Exception);
+}
+
+TEST(AIClientFactory, AWSRegion)
+{
+    EXPECT_TRUE(AIClientFactory::isValidAWSRegion("us-east-1"));
+    EXPECT_TRUE(AIClientFactory::isValidAWSRegion("us-gov-west-1"));
+    EXPECT_TRUE(AIClientFactory::isValidAWSRegion("ap-southeast-2"));
+
+    /// The Region becomes a part of a host name: nothing that would make it another host.
+    EXPECT_FALSE(AIClientFactory::isValidAWSRegion(""));
+    EXPECT_FALSE(AIClientFactory::isValidAWSRegion("us-east-1.example.com"));
+    EXPECT_FALSE(AIClientFactory::isValidAWSRegion("us-east-1/"));
+    EXPECT_FALSE(AIClientFactory::isValidAWSRegion("us east 1"));
+    EXPECT_FALSE(AIClientFactory::isValidAWSRegion("US-EAST-1"));
+    EXPECT_FALSE(AIClientFactory::isValidAWSRegion("us-east-1\n"));
+
+    {
+        ScopedEnvironment region_env("AWS_REGION", std::nullopt);
+        ScopedEnvironment default_region_env("AWS_DEFAULT_REGION", std::nullopt);
+        EXPECT_EQ("", AIClientFactory::getAWSRegionFromEnvironment());
+    }
+
+    {
+        ScopedEnvironment region_env("AWS_REGION", "");
+        ScopedEnvironment default_region_env("AWS_DEFAULT_REGION", "eu-west-1");
+        EXPECT_EQ("eu-west-1", AIClientFactory::getAWSRegionFromEnvironment());
+    }
+
+    {
+        ScopedEnvironment region_env("AWS_REGION", "us-west-2");
+        ScopedEnvironment default_region_env("AWS_DEFAULT_REGION", "eu-west-1");
+        EXPECT_EQ("us-west-2", AIClientFactory::getAWSRegionFromEnvironment());
+    }
 }
 
 TEST(AIClientFactory, CredentialCommand)
@@ -550,6 +621,18 @@ TEST(AIClientFactory, ApplyProvider)
     provider.model = "chosen-model";
     AIClientFactory::applyProvider(config, provider);
     EXPECT_EQ("chosen-model", config.model);
+
+    AIConfiguration bedrock;
+    bedrock.provider = "bedrock";
+    bedrock.aws_region = "eu-central-1";
+    AIClientFactory::applyProvider(config, bedrock);
+    EXPECT_EQ("bedrock", config.provider);
+    EXPECT_EQ("eu-central-1", config.aws_region);
+    EXPECT_TRUE(config.auth_token_command.empty());
+
+    /// The Region is of the provider that had it.
+    AIClientFactory::applyProvider(config, provider);
+    EXPECT_TRUE(config.aws_region.empty());
 }
 
 TEST(AIClientTransport, AuthenticationErrors)
@@ -560,15 +643,37 @@ TEST(AIClientTransport, AuthenticationErrors)
         R"(Failed after 1 attempts with non-retryable error: {"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}})"));
     EXPECT_TRUE(AIClientTransport::isAuthenticationError("Failed after 1 attempts with non-retryable error: Unauthorized"));
     EXPECT_TRUE(AIClientTransport::isAuthenticationError("Anthropic API error (401): OAuth token has expired"));
+    /// The Gemini API answers a key that it does not know with the status code 400.
+    EXPECT_TRUE(AIClientTransport::isAuthenticationError(
+        "Google API error (400): API key not valid. Please pass a valid API key. [INVALID_ARGUMENT]"));
+    EXPECT_TRUE(AIClientTransport::isAuthenticationError(
+        "Google API error (401): Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other"
+        " valid authentication credential. [UNAUTHENTICATED]"));
 
     EXPECT_FALSE(AIClientTransport::isAuthenticationError(""));
     EXPECT_FALSE(AIClientTransport::isAuthenticationError("Network error: Failed to connect to API"));
     EXPECT_FALSE(AIClientTransport::isAuthenticationError(
         R"(Failed after 1 attempts with non-retryable error: {"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 4010 > 4000"}})"));
+    EXPECT_FALSE(AIClientTransport::isAuthenticationError(
+        "Google API error (400): Invalid value at 'generation_config.max_output_tokens' [INVALID_ARGUMENT]"));
 }
 
 /// The provider says that it does not serve the model to the credential: another model is to be
 /// chosen. Any other error is not about the choice of the model.
+TEST(AIClientTransport, ErrorWithoutStackTrace)
+{
+    EXPECT_EQ(
+        "BedrockError: Code: 198. DB::NetException: Not found address of host: bedrock-runtime.nowhere-1.amazonaws.com. (DNS_ERROR)",
+        AIClientTransport::withoutStackTrace(
+            "BedrockError: Code: 198. DB::NetException: Not found address of host: bedrock-runtime.nowhere-1.amazonaws.com. (DNS_ERROR), "
+            "Stack trace (when copying this message, always include the lines below):\n\n"
+            "0. Poco::Exception::Exception(String&&, int) @ 0x000000000ec315bc\n"
+            "1. DB::Exception::Exception(DB::Exception::MessageMasked&&, int, bool) @ 0x00000000053830c4\n"));
+
+    EXPECT_EQ("ValidationException: The request is not valid", AIClientTransport::withoutStackTrace("ValidationException: The request is not valid"));
+    EXPECT_EQ("", AIClientTransport::withoutStackTrace(""));
+}
+
 TEST(AIClientTransport, ModelUnavailableErrors)
 {
     EXPECT_TRUE(AIClientTransport::isModelUnavailableError(
@@ -578,8 +683,15 @@ TEST(AIClientTransport, ModelUnavailableErrors)
     EXPECT_TRUE(AIClientTransport::isModelUnavailableError(
         R"(Failed after 1 attempts with non-retryable error: {"type":"error","error":{"type":"not_found_error","message":"model: claude-3-opus-20240229"}})"));
     EXPECT_TRUE(AIClientTransport::isModelUnavailableError(R"({"error":{"message":"model \"llama9\" not found, try pulling it first"}})"));
+    EXPECT_TRUE(AIClientTransport::isModelUnavailableError(
+        "Google API error (404): models/gemini-9 is not found for API version v1beta, or is not supported for generateContent."
+        " Call ListModels to see the list of available models and their supported methods. [NOT_FOUND]"));
+    /// The SDK puts the name of the exception of Amazon Bedrock before its message.
+    EXPECT_TRUE(AIClientTransport::isModelUnavailableError("ResourceNotFoundException: The specified resource ARN was not found."));
 
     EXPECT_FALSE(AIClientTransport::isModelUnavailableError(""));
+    EXPECT_FALSE(AIClientTransport::isModelUnavailableError("ThrottlingException: Too many requests, please wait before trying again."));
+    EXPECT_FALSE(AIClientTransport::isModelUnavailableError("AccessDeniedException: The request is denied."));
     EXPECT_FALSE(AIClientTransport::isModelUnavailableError("Network error: Failed to connect to API"));
     EXPECT_FALSE(AIClientTransport::isModelUnavailableError(
         R"(Failed after 1 attempts with non-retryable error: {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}})"));
@@ -713,6 +825,14 @@ TEST(AIProviderSetup, SortModelsByVersion)
     EXPECT_EQ(
         (AIProviderSetup::ModelList{"claude-opus-5-5", "claude-fable-5-2", "claude-opus-5", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"}),
         models);
+
+    /// The models of the Gemini API. A size in the name of a model, such as `27b`, is not a part
+    /// of its version.
+    models = {"gemini-3.6-flash", "gemini-3.8-flash", "gemma-3-27b-it", "gemini-4-hydrogen", "gemma-3-1b-it", "gemini-4-carbon"};
+    AIProviderSetup::sortModelsByVersion(models);
+    EXPECT_EQ(
+        (AIProviderSetup::ModelList{"gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemma-3-1b-it", "gemma-3-27b-it"}),
+        models);
 }
 
 TEST(AIProviderSetup, KeepModelsWithNamePart)
@@ -812,12 +932,294 @@ TEST(AIClientFactory, ReportsUnusedEnvironmentKey)
 
     ScopedEnvironment openai_env("OPENAI_API_KEY", "test-openai-key");
     ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", "test-anthropic-key");
+    ScopedEnvironment no_anthropic_token_env("ANTHROPIC_AUTH_TOKEN", std::nullopt);
+    ScopedEnvironment no_google_env("GOOGLE_API_KEY", std::nullopt);
+    ScopedEnvironment no_gemini_env("GEMINI_API_KEY", std::nullopt);
+    ScopedEnvironment no_bedrock_env("AWS_BEARER_TOKEN_BEDROCK", std::nullopt);
 
     auto result = AIClientFactory::createClient(config);
     ASSERT_TRUE(result.client.has_value());
     EXPECT_EQ("openai", result.provider);
     EXPECT_TRUE(result.inferred_from_env);
-    EXPECT_EQ("ANTHROPIC_API_KEY", result.unused_environment_key);
+    EXPECT_EQ(VectorWithMemoryTracking<std::string>{"ANTHROPIC_API_KEY"}, result.unused_environment_keys);
+
+    /// For each of the other providers, the variable that would be used.
+    {
+        ScopedEnvironment anthropic_token_env("ANTHROPIC_AUTH_TOKEN", "test-anthropic-token");
+        ScopedEnvironment gemini_key_env("GEMINI_API_KEY", "test-gemini-key");
+
+        result = AIClientFactory::createClient(config);
+        EXPECT_EQ("openai", result.provider);
+        EXPECT_EQ((VectorWithMemoryTracking<std::string>{"ANTHROPIC_API_KEY", "GEMINI_API_KEY"}), result.unused_environment_keys);
+
+        ScopedEnvironment google_key_env("GOOGLE_API_KEY", "test-google-key");
+        result = AIClientFactory::createClient(config);
+        EXPECT_EQ((VectorWithMemoryTracking<std::string>{"ANTHROPIC_API_KEY", "GOOGLE_API_KEY"}), result.unused_environment_keys);
+
+        /// The key of Amazon Bedrock is the last one that is looked for.
+        ScopedEnvironment bedrock_key_env("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-key");
+        result = AIClientFactory::createClient(config);
+        EXPECT_EQ("openai", result.provider);
+        EXPECT_EQ(
+            (VectorWithMemoryTracking<std::string>{"ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"}),
+            result.unused_environment_keys);
+    }
+
+    {
+        ScopedEnvironment no_openai_env("OPENAI_API_KEY", std::nullopt);
+        ScopedEnvironment gemini_key_env("GEMINI_API_KEY", "test-gemini-key");
+
+        result = AIClientFactory::createClient(config);
+        EXPECT_EQ("anthropic", result.provider);
+        EXPECT_EQ(VectorWithMemoryTracking<std::string>{"GEMINI_API_KEY"}, result.unused_environment_keys);
+    }
+}
+
+/// The `google` provider is the Gemini API. Its key is in `GOOGLE_API_KEY` or `GEMINI_API_KEY`,
+/// and the first one takes precedence, as in the SDKs of Google.
+TEST(AIClientFactory, GoogleProvider)
+{
+    ScopedEnvironment openai_env("OPENAI_API_KEY", std::nullopt);
+    ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", std::nullopt);
+    ScopedEnvironment anthropic_token_env("ANTHROPIC_AUTH_TOKEN", std::nullopt);
+    ScopedEnvironment google_env("GOOGLE_API_KEY", std::nullopt);
+    ScopedEnvironment gemini_env("GEMINI_API_KEY", std::nullopt);
+    ScopedEnvironment bedrock_env("AWS_BEARER_TOKEN_BEDROCK", std::nullopt);
+
+    /// A key of the configuration.
+    {
+        AIConfiguration config;
+        config.provider = "google";
+        config.api_key = "configured-key";
+        config.base_url = "https://gemini-gateway.example.com/v1beta/";
+
+        auto result = AIClientFactory::createClient(config);
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_EQ("google", result.provider);
+        EXPECT_EQ("google", result.client->provider_name());
+        EXPECT_FALSE(result.client->default_model().empty());
+        EXPECT_FALSE(result.inferred_from_env);
+        EXPECT_TRUE(result.environment_variable.empty());
+        EXPECT_EQ("https://gemini-gateway.example.com", result.base_url);
+
+        config.base_url.clear();
+        result = AIClientFactory::createClient(config);
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_TRUE(result.base_url.empty());
+    }
+
+    /// The provider without a key, and no key in the environment.
+    {
+        AIConfiguration config;
+        config.provider = "google";
+        EXPECT_ANY_THROW(AIClientFactory::createClient(config));
+    }
+
+    /// Nothing is configured: the key of the environment selects the provider.
+    {
+        ScopedEnvironment gemini_key_env("GEMINI_API_KEY", "test-gemini-key");
+
+        auto result = AIClientFactory::createClient({});
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_EQ("google", result.provider);
+        EXPECT_TRUE(result.inferred_from_env);
+        EXPECT_EQ("GEMINI_API_KEY", result.environment_variable);
+        EXPECT_TRUE(result.unused_environment_keys.empty());
+        EXPECT_TRUE(result.base_url.empty());
+
+        /// An empty variable is not a key.
+        {
+            ScopedEnvironment empty_google_key_env("GOOGLE_API_KEY", "");
+            EXPECT_EQ("GEMINI_API_KEY", AIClientFactory::createClient({}).environment_variable);
+        }
+
+        ScopedEnvironment google_key_env("GOOGLE_API_KEY", "test-google-key");
+        EXPECT_EQ("GOOGLE_API_KEY", AIClientFactory::createClient({}).environment_variable);
+
+        /// The key of Amazon Bedrock is looked for after the ones of Google.
+        {
+            ScopedEnvironment bedrock_key_env("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-key");
+            result = AIClientFactory::createClient({});
+            EXPECT_EQ("google", result.provider);
+            EXPECT_EQ(VectorWithMemoryTracking<std::string>{"AWS_BEARER_TOKEN_BEDROCK"}, result.unused_environment_keys);
+        }
+
+        /// The provider is configured, and its key is not: it comes from the environment.
+        AIConfiguration config;
+        config.provider = "google";
+        result = AIClientFactory::createClient(config);
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_TRUE(result.inferred_from_env);
+        EXPECT_EQ("GOOGLE_API_KEY", result.environment_variable);
+
+        /// The keys of OpenAI and of Anthropic are looked for first.
+        ScopedEnvironment anthropic_key_env("ANTHROPIC_API_KEY", "test-anthropic-key");
+        result = AIClientFactory::createClient({});
+        EXPECT_EQ("anthropic", result.provider);
+        EXPECT_EQ(VectorWithMemoryTracking<std::string>{"GOOGLE_API_KEY"}, result.unused_environment_keys);
+    }
+
+    /// The settings that are of another provider.
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration();
+        config->setString("ai.provider", "google");
+        config->setString("ai.api_key", "configured-key");
+        EXPECT_EQ("google", AIClientFactory::loadConfiguration(*config).provider);
+
+        config->setString("ai.api", "responses");
+        EXPECT_THROW(AIClientFactory::loadConfiguration(*config), Exception);
+    }
+}
+
+/// The `bedrock` provider is Amazon Bedrock. It has no credential of its own in the configuration:
+/// the credentials of AWS are found on the machine, and what the client knows is the Region.
+TEST(AIClientFactory, BedrockProvider)
+{
+    ScopedEnvironment openai_env("OPENAI_API_KEY", std::nullopt);
+    ScopedEnvironment anthropic_env("ANTHROPIC_API_KEY", std::nullopt);
+    ScopedEnvironment anthropic_token_env("ANTHROPIC_AUTH_TOKEN", std::nullopt);
+    ScopedEnvironment google_env("GOOGLE_API_KEY", std::nullopt);
+    ScopedEnvironment gemini_env("GEMINI_API_KEY", std::nullopt);
+    ScopedEnvironment bedrock_env("AWS_BEARER_TOKEN_BEDROCK", std::nullopt);
+    ScopedEnvironment region_env("AWS_REGION", std::nullopt);
+    ScopedEnvironment default_region_env("AWS_DEFAULT_REGION", std::nullopt);
+    ScopedEnvironment endpoint_env("AWS_ENDPOINT_URL", std::nullopt);
+    ScopedEnvironment bedrock_endpoint_env("AWS_ENDPOINT_URL_BEDROCK", std::nullopt);
+    /// As little of the machine that runs the test as possible: neither the instance metadata
+    /// service nor, unless another test has made the AWS SDK read them already, the configuration
+    /// files of AWS in the home directory. The clients are only created, and nothing is sent.
+    ScopedEnvironment no_metadata_env("AWS_EC2_METADATA_DISABLED", "true");
+    ScopedEnvironment config_file_env("AWS_CONFIG_FILE", "/nonexistent/aws/config");
+    ScopedEnvironment credentials_file_env("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent/aws/credentials");
+    ScopedEnvironment profile_env("AWS_PROFILE", std::nullopt);
+    ScopedEnvironment web_identity_env("AWS_WEB_IDENTITY_TOKEN_FILE", std::nullopt);
+    ScopedEnvironment role_env("AWS_ROLE_ARN", std::nullopt);
+    ScopedEnvironment container_env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", std::nullopt);
+    ScopedEnvironment container_full_env("AWS_CONTAINER_CREDENTIALS_FULL_URI", std::nullopt);
+    /// The provider is not set up without credentials to sign the requests with, so there are
+    /// some, and they are the first that are looked at. What is said without any is checked by
+    /// `06038_client_ai_bedrock_provider`, for the same reason as the Region below.
+    ScopedEnvironment access_key_env("AWS_ACCESS_KEY_ID", "test-access-key");
+    ScopedEnvironment secret_key_env("AWS_SECRET_ACCESS_KEY", "test-secret-key");
+    ScopedEnvironment session_token_env("AWS_SESSION_TOKEN", std::nullopt);
+
+    AIConfiguration config;
+    config.provider = "bedrock";
+
+    if (!AIClientFactory::hasBedrock())
+    {
+        /// A build without the AWS SDK says so, instead of calling the provider unknown.
+        config.aws_region = "us-east-1";
+        try
+        {
+            AIClientFactory::createClient(config);
+            FAIL() << "The provider is not built in";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_NE(e.message().find("AWS SDK"), std::string::npos);
+        }
+        return;
+    }
+
+    /// The HTTP client that ClickHouse gives to the AWS SDK takes the filter of remote hosts from
+    /// the global context.
+    getContext();
+
+    /// What happens without a Region is not checked here: the Region may also be of the shared
+    /// configuration file of AWS, which the AWS SDK reads once in a process, so another test may
+    /// have made it read the one of the machine. `06038_client_ai_bedrock_provider` checks it.
+    {
+        config.aws_region = "eu-central-1";
+        auto result = AIClientFactory::createClient(config);
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_EQ("bedrock", result.provider);
+        EXPECT_EQ("bedrock", result.client->provider_name());
+        EXPECT_FALSE(result.client->default_model().empty());
+        EXPECT_EQ("eu-central-1", result.aws_region);
+        /// The provider was chosen, and the credential is whatever AWS has: nothing is inferred.
+        EXPECT_FALSE(result.inferred_from_env);
+        EXPECT_TRUE(result.environment_variable.empty());
+        EXPECT_TRUE(result.base_url.empty());
+    }
+
+    /// A name that cannot be a Region does not become a part of a host name.
+    {
+        AIConfiguration wrong = config;
+        wrong.aws_region = "eu-central-1.example.com";
+        EXPECT_THROW(AIClientFactory::createClient(wrong), Exception);
+    }
+
+    /// The endpoint of the Bedrock runtime, of the configuration.
+    {
+        AIConfiguration with_endpoint = config;
+        with_endpoint.base_url = "https://vpce-1.bedrock-runtime.eu-central-1.vpce.amazonaws.com/";
+        auto result = AIClientFactory::createClient(with_endpoint);
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_EQ("https://vpce-1.bedrock-runtime.eu-central-1.vpce.amazonaws.com", result.base_url);
+    }
+
+    /// The endpoint that the environment has for the AWS SDK is where the requests go, so it is
+    /// reported. The one of the configuration takes precedence.
+    {
+        ScopedEnvironment endpoint("AWS_ENDPOINT_URL", "http://127.0.0.1:1");
+        auto result = AIClientFactory::createClient(config);
+        EXPECT_EQ("http://127.0.0.1:1", result.base_url);
+
+        ScopedEnvironment bedrock_endpoint("AWS_ENDPOINT_URL_BEDROCK", "http://127.0.0.1:2");
+        result = AIClientFactory::createClient(config);
+        EXPECT_EQ("http://127.0.0.1:2", result.base_url);
+
+        AIConfiguration with_endpoint = config;
+        with_endpoint.base_url = "http://127.0.0.1:3";
+        result = AIClientFactory::createClient(with_endpoint);
+        EXPECT_EQ("http://127.0.0.1:3", result.base_url);
+    }
+
+    /// The Region of the environment, when the configuration has none.
+    {
+        AIConfiguration without_region;
+        without_region.provider = "bedrock";
+
+        ScopedEnvironment default_region("AWS_DEFAULT_REGION", "us-west-2");
+        EXPECT_EQ("us-west-2", AIClientFactory::createClient(without_region).aws_region);
+
+        ScopedEnvironment region("AWS_REGION", "us-east-1");
+        EXPECT_EQ("us-east-1", AIClientFactory::createClient(without_region).aws_region);
+        EXPECT_EQ("eu-central-1", AIClientFactory::createClient(config).aws_region);
+    }
+
+    /// Nothing is configured. The credentials of AWS do not select the provider: they are there
+    /// for every service of AWS.
+    {
+        ScopedEnvironment region("AWS_REGION", "us-east-1");
+
+        auto result = AIClientFactory::createClient({});
+        EXPECT_FALSE(result.client.has_value());
+        EXPECT_TRUE(result.no_configuration_found);
+    }
+
+    /// The API key of Amazon Bedrock does, together with a Region. The requests are not signed
+    /// then, and the credentials of AWS are not needed.
+    {
+        ScopedEnvironment no_access_key_env("AWS_ACCESS_KEY_ID", std::nullopt);
+        ScopedEnvironment no_secret_key_env("AWS_SECRET_ACCESS_KEY", std::nullopt);
+        ScopedEnvironment key_env("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-key");
+        ScopedEnvironment region("AWS_REGION", "us-east-1");
+        auto result = AIClientFactory::createClient({});
+        ASSERT_TRUE(result.client.has_value());
+        EXPECT_EQ("bedrock", result.provider);
+        EXPECT_TRUE(result.inferred_from_env);
+        EXPECT_EQ("AWS_BEARER_TOKEN_BEDROCK", result.environment_variable);
+        EXPECT_EQ("us-east-1", result.aws_region);
+        EXPECT_TRUE(result.unused_environment_keys.empty());
+
+        /// The keys of the other providers are looked for first.
+        ScopedEnvironment gemini_key_env("GEMINI_API_KEY", "test-gemini-key");
+        result = AIClientFactory::createClient({});
+        EXPECT_EQ("google", result.provider);
+        EXPECT_EQ(VectorWithMemoryTracking<std::string>{"AWS_BEARER_TOKEN_BEDROCK"}, result.unused_environment_keys);
+    }
 }
 
 /// Test configuration loading with missing required fields

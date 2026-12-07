@@ -7,7 +7,10 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsCommon.h>
+#include <Columns/ColumnsDateTime.h>
+#include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -15,6 +18,9 @@
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCMessages.h>
 #include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
 #include <Storages/BigQuery/BigQueryConversions.h>
+#include <base/arithmeticOverflow.h>
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
@@ -83,6 +89,34 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
             }
             return result;
         }
+        case BigQueryField::Type::DateTime:
+        {
+            /// The value is the civil time read as if it were in UTC; it becomes the point in time the column's zone shows it.
+            const auto & type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(declared_type));
+            const auto & time_zone = type.hasExplicitTimeZone() ? type.getTimeZone() : DateLUT::instance();
+            const Int64 multiplier = DecimalUtils::scaleMultiplier<Int64>(type.getScale());
+            const auto & civil = assert_cast<const ColumnDateTime64 &>(*values).getData();
+            auto result = ColumnDateTime64::create(rows, type.getScale());
+            auto & data = result->getData();
+            for (size_t i = 0; i < rows; ++i)
+            {
+                if (nulls && (*nulls)[i])
+                {
+                    data[i] = 0;
+                    continue;
+                }
+                const Int64 value = civil[i].value;
+                const Int64 seconds = value / multiplier - (value % multiplier < 0 ? 1 : 0);
+                Int64 point = 0;
+                if (common::subOverflow(value, time_zone.timezoneOffsetAtLocalTime(seconds) * multiplier, point))
+                    throw Exception(
+                        ErrorCodes::INCORRECT_DATA, "The value of the BigQuery DATETIME field '{}' is out of range", field.name);
+                data[i] = DateTime64(point);
+            }
+            if (!nullable)
+                return result;
+            return ColumnNullable::create(std::move(result), nullable->getNullMapColumnPtr());
+        }
         case BigQueryField::Type::Record:
         {
             const auto & tuple = assert_cast<const ColumnTuple &>(*values);
@@ -119,7 +153,7 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
 
 ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, const NullMap * ancestor_nulls)
 {
-    if (!bigQueryFieldNeedsArrowConversion(field))
+    if (!bigQueryFieldNeedsArrowConversion(field, declared_type))
         return column;
 
     if (field.repeated)
@@ -199,6 +233,13 @@ DataTypePtr valueTypeOfField(const BigQueryField & field)
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
         type = array->getNestedType();
     return removeNullable(type);
+}
+
+DataTypePtr declaredValueTypeOfField(const BigQueryField & field, const DataTypePtr & declared_type)
+{
+    if (field.repeated)
+        return removeNullable(assert_cast<const DataTypeArray &>(*declared_type).getNestedType());
+    return removeNullable(declared_type);
 }
 
 /// https://cloud.google.com/bigquery/docs/reference/storage#arrow_schema_details
@@ -328,16 +369,34 @@ void checkBigQueryFieldIsReadableAsArrow(const BigQueryField & field)
         checkBigQueryFieldIsReadableAsArrow(child);
 }
 
-bool bigQueryFieldNeedsArrowConversion(const BigQueryField & field)
+bool bigQueryFieldNeedsArrowConversion(const BigQueryField & field, const DataTypePtr & declared_type)
 {
-    if (field.type == BigQueryField::Type::Geography)
-        return true;
-    return std::ranges::any_of(field.children, bigQueryFieldNeedsArrowConversion);
+    switch (field.type)
+    {
+        case BigQueryField::Type::Geography:
+            return true;
+        case BigQueryField::Type::DateTime:
+        {
+            /// A type without a time zone takes the time zone of the query, which may be another one than UTC.
+            const auto & type = assert_cast<const DataTypeDateTime64 &>(*declaredValueTypeOfField(field, declared_type));
+            return !type.hasExplicitTimeZone() || type.getTimeZone().getTimeZone() != "UTC";
+        }
+        case BigQueryField::Type::Record:
+        {
+            const auto & declared_tuple = assert_cast<const DataTypeTuple &>(*declaredValueTypeOfField(field, declared_type));
+            for (size_t i = 0; i < field.children.size(); ++i)
+                if (bigQueryFieldNeedsArrowConversion(field.children[i], declared_tuple.getElement(i)))
+                    return true;
+            return false;
+        }
+        default:
+            return false;
+    }
 }
 
 DataTypePtr bigQueryArrowReadType(const BigQueryField & field, const DataTypePtr & declared_type)
 {
-    if (!bigQueryFieldNeedsArrowConversion(field))
+    if (!bigQueryFieldNeedsArrowConversion(field, declared_type))
         return declared_type;
 
     DataTypePtr base;
@@ -345,10 +404,13 @@ DataTypePtr bigQueryArrowReadType(const BigQueryField & field, const DataTypePtr
     {
         base = std::make_shared<DataTypeString>();
     }
+    else if (field.type == BigQueryField::Type::DateTime)
+    {
+        base = valueTypeOfField(field);
+    }
     else
     {
-        const auto & declared_value_type = field.repeated ? assert_cast<const DataTypeArray &>(*declared_type).getNestedType() : declared_type;
-        const auto & declared_tuple = assert_cast<const DataTypeTuple &>(*removeNullable(declared_value_type));
+        const auto & declared_tuple = assert_cast<const DataTypeTuple &>(*declaredValueTypeOfField(field, declared_type));
 
         DataTypes elements;
         Names names;

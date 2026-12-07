@@ -11,6 +11,7 @@
 #include <sparsehash/sparse_hash_set>
 
 #include <type_traits>
+#include <variant>
 
 
 namespace DB::HashedDictionaryImpl
@@ -174,17 +175,19 @@ HashTableGrowerWithPrecalculationAndMaxLoadFactor() -> HashTableGrowerWithPrecal
 ///
 
 /// Type of the hash table for the dictionary.
-template <DictionaryKeyType dictionary_key_type, bool sparse, typename Key, typename Value>
+/// `Value` is the type of the values of the attribute, and the kind of the hash table is chosen by it.
+/// `Stored` is the type by which the hash table keeps the values, see `HashedDictionary::StoredType`.
+template <DictionaryKeyType dictionary_key_type, bool sparse, typename Key, typename Value, typename Stored = Value>
 struct HashedDictionaryMapType;
 
 /// Default implementation using builtin HashMap (for HASHED layout).
-template <DictionaryKeyType dictionary_key_type, typename Key, typename Value>
-struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ false, Key, Value>
+template <DictionaryKeyType dictionary_key_type, typename Key, typename Value, typename Stored>
+struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ false, Key, Value, Stored>
 {
     using Type = std::conditional_t<
         dictionary_key_type == DictionaryKeyType::Simple,
-        HashMap<UInt64, Value, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>,
-        HashMapWithSavedHash<std::string_view, Value, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
+        HashMap<UInt64, Stored, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>,
+        HashMapWithSavedHash<std::string_view, Stored, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
 };
 
 /// Implementations for SPARSE_HASHED layout.
@@ -221,12 +224,44 @@ struct HashedDictionarySparseMapType<dictionary_key_type, Key, Value, /* use_spa
         PackedHashMap<UInt64, Value, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>,
         PackedHashMap<std::string_view, Value, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
 };
-template <DictionaryKeyType dictionary_key_type, typename Key, typename Value>
-struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ true, Key, Value>
+template <DictionaryKeyType dictionary_key_type, typename Key, typename Value, typename Stored>
+struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ true, Key, Value, Stored>
     : public HashedDictionarySparseMapType<
-        dictionary_key_type, Key, Value,
+        dictionary_key_type, Key, Stored,
         /* use_sparse_hash= */ useSparseHashForHashedDictionary<Key, Value>()>
 {};
+
+/// Unsigned integer of the given size in bytes.
+template <size_t size>
+struct UnsignedIntegerOfSize;
+
+template <> struct UnsignedIntegerOfSize<1> { using Type = UInt8; };
+template <> struct UnsignedIntegerOfSize<2> { using Type = UInt16; };
+template <> struct UnsignedIntegerOfSize<4> { using Type = UInt32; };
+template <> struct UnsignedIntegerOfSize<8> { using Type = UInt64; };
+template <> struct UnsignedIntegerOfSize<16> { using Type = UInt128; };
+template <> struct UnsignedIntegerOfSize<32> { using Type = UInt256; };
+
+/// `std::variant` of the types, each of them once.
+template <typename Variant, typename... Types>
+struct UniqueVariantImpl;
+
+template <typename... Unique>
+struct UniqueVariantImpl<std::variant<Unique...>>
+{
+    using Type = std::variant<Unique...>;
+};
+
+template <typename... Unique, typename T, typename... Rest>
+struct UniqueVariantImpl<std::variant<Unique...>, T, Rest...>
+    : std::conditional_t<
+        (std::is_same_v<Unique, T> || ...),
+        UniqueVariantImpl<std::variant<Unique...>, Rest...>,
+        UniqueVariantImpl<std::variant<Unique..., T>, Rest...>>
+{};
+
+template <typename... Types>
+using UniqueVariant = typename UniqueVariantImpl<std::variant<>, Types...>::Type;
 
 ///
 /// Set (dictionary with attributes)

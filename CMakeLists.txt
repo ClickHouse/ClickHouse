@@ -261,6 +261,12 @@ option(OMIT_HEAVY_DEBUG_SYMBOLS
     "Do not generate debugger info for heavy modules (ClickHouse functions and dictionaries, some contrib)"
     ${OMIT_HEAVY_DEBUG_SYMBOLS_DEFAULT})
 
+# The option works by putting `-g1` on those modules, which is a *reduction* only when the build
+# has fuller debug info to begin with. Where there is none it is an increase, so it is off there.
+if (DISABLE_ALL_DEBUG_SYMBOLS OR OS_WINDOWS)
+    set (OMIT_HEAVY_DEBUG_SYMBOLS OFF)
+endif ()
+
 option(BUILD_STANDALONE_KEEPER "Deprecated: build keeper as a separate binary instead of a symlink to clickhouse" OFF)
 if (BUILD_STANDALONE_KEEPER)
     message (WARNING "BUILD_STANDALONE_KEEPER is deprecated and will be removed: `clickhouse-keeper` is a symlink to the `clickhouse` binary, "
@@ -376,7 +382,9 @@ option (ENABLE_BUILD_PROFILING "Enable profiling of build time" OFF)
 if (ENABLE_BUILD_PROFILING)
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -ftime-trace")
 
-    if (LINKER_IS_LLD)
+    # lld's MinGW driver does not implement `--time-trace` (only the ELF driver does),
+    # so the Windows link would fail with "unknown argument".
+    if (LINKER_IS_LLD AND NOT OS_WINDOWS)
         set (LINK_TIME_TRACE_GRANULARITY 50000 CACHE STRING "Minimum duration in microseconds of an event recorded in the linker time trace (lld --time-trace-granularity)")
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--time-trace -Wl,--time-trace-granularity=${LINK_TIME_TRACE_GRANULARITY}")
         set (CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,--time-trace -Wl,--time-trace-granularity=${LINK_TIME_TRACE_GRANULARITY}")
@@ -481,9 +489,11 @@ list (APPEND RUSTFLAGS_ADD "-C" "overflow-checks=yes")
 
 # Probe every page of a large stack allocation (big frames, `alloca`, VLAs) so that it cannot jump over
 # the guard page into another mapping. Only functions with frames larger than a page pay for it.
-# Clang ignores it (and `-Werror` turns the warning into an error) on Darwin, SunOS, WebAssembly and LoongArch.
+# Clang ignores it (and `-Werror` turns the warning into an error) on Darwin, SunOS, Windows, WebAssembly and
+# LoongArch. Windows does not need it: there the compiler already calls `__chkstk` to probe every page
+# of a frame larger than one.
 # Note: it's not enabled on RISC-V64 due to bugs in LLVM.
-if (NOT OS_DARWIN AND NOT OS_SUNOS AND (ARCH_AMD64 OR ARCH_AARCH64 OR ARCH_PPC64LE OR ARCH_S390X))
+if (NOT OS_DARWIN AND NOT OS_SUNOS AND NOT OS_WINDOWS AND (ARCH_AMD64 OR ARCH_AARCH64 OR ARCH_PPC64LE OR ARCH_S390X))
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -fstack-clash-protection")
 endif ()
 
@@ -549,6 +559,12 @@ endif ()
 set (DEBUG_INFO_FLAGS "-g")
 if (DISABLE_ALL_DEBUG_SYMBOLS)
     set (DEBUG_INFO_FLAGS "-g0")
+elseif (OS_WINDOWS)
+    # No debug info in the PE image. A PE image cannot exceed 4 GiB - the field that holds its size
+    # is 32 bits - and DWARF for a binary this large runs to several times that on its own; PE also
+    # has no equivalent of the `.gnu_debuglink` arrangement the Linux packages use to carry it in a
+    # separate file. A crash therefore symbolizes to module and offset rather than to file and line.
+    set (DEBUG_INFO_FLAGS "-g0")
 endif()
 
 # OMIT_HEAVY_DEBUG_SYMBOLS gives the heavy targets -g1, which comes after the build type's flags. In a build
@@ -564,7 +580,9 @@ if (OS_DARWIN)
 endif()
 
 # generate ranges for fast "addr2line" search
-if (NOT CMAKE_BUILD_TYPE_UC STREQUAL "RELEASE")
+# Not when there is no debug info to index: `-gdwarf-aranges` is in the `-g` family and puts the
+# debug level back to its default, undoing an earlier `-g0`.
+if (NOT CMAKE_BUILD_TYPE_UC STREQUAL "RELEASE" AND NOT DEBUG_INFO_FLAGS STREQUAL "-g0")
     # NOTE: that clang has a bug because of it does not emit .debug_aranges
     # with ThinLTO, so custom ld.lld wrapper is shipped in docker images.
     set(DEBUG_INFO_FLAGS "${DEBUG_INFO_FLAGS} -gdwarf-aranges")
@@ -704,6 +722,39 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         set(THINLTO_TRAP_UNREACHABLE_FLAGS "-Wl,-mllvm,-trap-unreachable -Wl,-mllvm,-no-trap-after-noreturn")
         set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} ${THINLTO_TRAP_UNREACHABLE_FLAGS}")
         set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO} ${THINLTO_TRAP_UNREACHABLE_FLAGS}")
+        # Merge the functions that are identical after the optimization: the `MergeFunctions` pass of LLVM at the end
+        # of the ThinLTO backend of every module. These are mostly the instances of a template for types of the same
+        # representation. The linker folds identical code as well (`--icf=all` above), but lld never folds a function
+        # that has an exception table (it does not compare the tables), and about half of the functions have one.
+        # The pass compares the functions together with their landing pads, so it merges these too.
+        # What remains of a merged function depends on its linkage in the backend, where ThinLTO has made internal
+        # every function that no other module refers to:
+        # - an internal function is replaced by the remaining copy in its direct callers, and everywhere if it is a
+        #   virtual method, a constructor or a destructor (clang marks their addresses as not significant). If the
+        #   address of another function is taken, the function remains as a jump to the copy;
+        # - a function that other modules refer to has to remain as a symbol, so it becomes a jump to the copy.
+        #   Of two equal functions the pass keeps the one with the smaller mangled name;
+        # - when both functions are instances of templates or inline functions, which other modules can define too,
+        #   both become jumps to the common code, which has no name in the symbol table.
+        # So a call of a merged function from another module can cost a jump. `AllocationInterceptors.cpp` is written
+        # so that `operator new` and `operator delete` do not get one.
+        # The cost in diagnostics is the one of `--icf=all`: a stack trace or a profile attributes a merged function
+        # to the remaining copy, or to no function in the last case.
+        option (ENABLE_MERGE_FUNCTIONS "Merge identical functions in the ThinLTO backend of lld" ON)
+        # With `-mergefunc-use-aliases` the pass makes a merged function an alias of the remaining copy instead
+        # of a jump to it, when the address of the function is not significant: constructors, destructors and
+        # virtual methods. That removes most of the jumps (124 thousand functions -> 17 thousand), and the jumps
+        # are not free: each one is one more line of the instruction cache in the code that runs once per block.
+        # On aarch64 (Neoverse V2), in the queries with cheap blocks that the performance tests flagged, the binary
+        # with the jumps needed 16-24% more cycles than the one without the merging for the same number of
+        # instructions, and the binary with aliases 0-9%.
+        # But lld 23 crashes in the pass with this option (https://github.com/ClickHouse/ClickHouse/issues/137457):
+        # in the x86-64 build, and in the aarch64 build as well, where it failed every `Build (arm_release)` of
+        # master and a third of the builds of pull requests. So the option is not used: x86-64 merges with the
+        # jumps, and aarch64, where the jumps cost that much, does not merge until the crash is solved.
+        if (ENABLE_MERGE_FUNCTIONS AND NOT ARCH_AARCH64)
+            set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-enable-merge-functions")
+        endif ()
         # lld caches the native object of each ThinLTO backend job, so a later link optimizes only the modules whose inputs changed.
         option (ENABLE_THINLTO_CACHE "Cache the ThinLTO backend results of lld between links" ON)
         set (THINLTO_CACHE_DIR "${CMAKE_BINARY_DIR}/thinlto-cache" CACHE PATH "Directory of the ThinLTO cache")
@@ -871,6 +922,8 @@ elseif (OS_FREEBSD)
     include(cmake/freebsd/default_libs.cmake)
 elseif (OS_SUNOS)
     include(cmake/sunos/default_libs.cmake)
+elseif (OS_WINDOWS)
+    include(cmake/windows/default_libs.cmake)
 elseif (OS_WASM)
     include(cmake/wasm/default_libs.cmake)
 endif ()
@@ -917,7 +970,8 @@ endif ()
 # only against libc, and we forbid dlopen (see programs/main.cpp).
 # Not on Darwin: ld64 does not accept '-z' options.
 # The native SunOS linker supports '-z now' but not '-z relro'; LLD supports both.
-if (NOT OS_DARWIN)
+# Not on Windows either: '-z' is an ELF concept, and the PE/COFF driver of lld rejects it outright.
+if (NOT OS_DARWIN AND NOT OS_WINDOWS)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,now")
     if (NOT LINKER_IS_SOLARIS)
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,relro")
@@ -925,15 +979,16 @@ if (NOT OS_DARWIN)
 endif ()
 
 # Keep read-only data out of executable pages, so its bytes cannot serve as ROP gadgets.
-# Not on Darwin (no '-z' options in ld64) and not on WebAssembly (no ELF segments).
+# Not on Darwin (no '-z' options in ld64), not on WebAssembly (no ELF segments), and not on Windows
+# (the PE/COFF driver of lld rejects '-z').
 # The native SunOS linker does not support '-z separate-code'.
-if (NOT OS_DARWIN AND NOT OS_WASM AND NOT LINKER_IS_SOLARIS)
+if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS AND NOT LINKER_IS_SOLARIS)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,separate-code")
 endif ()
 
 # Keep the stack non-executable even if an input object asks for an executable one (for GNU ld, an assembly source
 # without a `.note.GNU-stack` section does), and forbid loading the executable with `dlopen`. Same exclusions as above.
-if (NOT OS_DARWIN AND NOT OS_WASM AND NOT LINKER_IS_SOLARIS)
+if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS AND NOT LINKER_IS_SOLARIS)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,noexecstack -Wl,-z,nodlopen")
 endif ()
 
@@ -941,7 +996,7 @@ endif ()
 # their own groups instead of next to their translation units all over `.text`. Startup then reads a few
 # hundred contiguous pages instead of thousands scattered over the binary, which matters most when the
 # binary is not in the page cache. Supported by lld and mold; same exclusions as above.
-if (NOT OS_DARWIN AND NOT OS_WASM)
+if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,keep-text-section-prefix")
 endif ()
 
@@ -1217,4 +1272,11 @@ if (NATIVE_BUILD_TARGETS
         COMMAND_ECHO STDOUT
         COMMAND_ERROR_IS_FATAL ANY
     )
+endif ()
+
+if (OS_WINDOWS)
+    # Defines the `clickhouse-windows-ported` aggregate target that CI builds while the
+    # Windows port is in progress. Must come after every `add_subdirectory` so that it can
+    # see the targets.
+    include (cmake/windows/ported_targets.cmake)
 endif ()

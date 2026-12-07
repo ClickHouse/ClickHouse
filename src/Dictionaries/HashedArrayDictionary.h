@@ -213,55 +213,77 @@ private:
         return StringViewHash()(key) % configuration.shards;
     }
 
-    template <typename KeysProvider>
+    /// For every key, the index of its element in the containers of the attributes, or -1 if the dictionary does not
+    /// have the key, and the shard of the element if the dictionary has shards.
+    struct KeyIndexToElementIndex
+    {
+        PaddedPODArray<ssize_t> element_indexes;
+        PaddedPODArray<UInt32> shards;
+    };
+
+    /// How the values of an attribute are stored, without the type of the attribute: the code of the lookups
+    /// depends on the size of the values only.
+    struct AttributeValues
+    {
+        /// The values of a fixed size, and the strings as `std::string_view` to the arena of the dictionary:
+        /// the arrays of the shards.
+        PODArrayWithStackMemory<const char *, 64> data_of_shards;
+        size_t value_size = 0;
+        bool is_string = false;
+
+        /// `Array`, `Map` and `Object`: the columns of the shards, an element is a row.
+        PODArrayWithStackMemory<const IColumn *, 64> columns_of_shards;
+
+        [[nodiscard]] bool inColumns() const { return !columns_of_shards.empty(); }
+    };
+
+    static void getAttributeValues(const Attribute & attribute, AttributeValues & res);
+
+    /// The lookup of one attribute whose values are in arrays, `getColumn`: one loop over the keys finds the element
+    /// of a key in the hash table of the keys and copies its value to `values`. It writes zero bytes for the keys that
+    /// have no value, and for them it also writes the states, see `DictionaryLookupState`; the states of the keys
+    /// with values stay as they are, zeros. Returns the number of the keys with values, and adds the number of the keys
+    /// with NULL to `null_keys`.
+    ///
+    /// The loop depends on the size of the values and on nothing else, like the loop of `HashedDictionary`.
+    size_t findValues(
+        DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
+        const AttributeValues & attribute_values,
+        const typename Attribute::RowsMask * is_null_of_shards,
+        char * values,
+        UInt8 * states,
+        size_t & null_keys) const;
+
+    template <size_t value_size>
+    NO_INLINE size_t findValuesImpl(
+        DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
+        const char * const * __restrict data_of_shards,
+        const typename Attribute::RowsMask * is_null_of_shards,
+        char * __restrict values,
+        UInt8 * __restrict states,
+        size_t & null_keys) const;
+
+    /// The lookup of several attributes, `getColumns`, and of an attribute whose values are in columns, has two steps.
+    /// The first one finds the elements of the keys in the hash table of the keys: it does not depend on
+    /// the attributes, so it is done once for all of them. It also writes the states of the keys, `found` or
+    /// `not_found` of `DictionaryLookupState`: they are the mask of the default values of the short circuit
+    /// evaluation. Returns the number of the found keys.
+    ///
+    /// The second step takes the values of an attribute by the indexes. Its code is in DictionaryHelpers: it is the same
+    /// for every layout, and it depends on the size of the values, but not on the type of the attribute.
+    size_t findElementIndexes(
+        DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
+        KeyIndexToElementIndex & key_index_to_element_index,
+        UInt8 * states) const;
+
     ColumnPtr getAttributeColumn(
         const Attribute & attribute,
         const DictionaryAttribute & dictionary_attribute,
         size_t keys_size,
+        size_t keys_found,
         DefaultOrFilter default_or_filter,
-        KeysProvider && keys_object) const;
-
-    /// The loops over the keys take the containers of the attribute, which the caller gets from `Attribute::containers`
-    /// by the type of the attribute. Then nothing in a loop depends on the type but the size of the value, so the loops
-    /// for the types with values of the same size (such as `Int32`, `UInt32` and `Decimal32`) are the same machine code,
-    /// and the linker keeps one copy of it (identical code folding). A check of the type inside the loop function
-    /// is enough to make every copy different. `NO_INLINE` keeps the loops out of the callers for the same reason.
-    /// The setters are passed by value and capture pointers by value, so that a loop keeps them in registers. If they
-    /// referred to the variables of the caller, the loop would read these variables from memory for every key, because
-    /// it writes through pointers to `char`, which may point to anything as far as the compiler knows.
-    template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
-    NO_INLINE void getItemsImpl(
-        const Attribute & attribute,
-        const AttributeContainerShardsType<AttributeType> & containers,
-        DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter set_value,
-        DefaultValueExtractor & default_value_extractor) const;
-
-    template <typename AttributeType, bool is_nullable, typename ValueSetter>
-    NO_INLINE void getItemsShortCircuitImpl(
-        const Attribute & attribute,
-        const AttributeContainerShardsType<AttributeType> & containers,
-        DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter set_value,
-        IColumn::Filter & default_mask) const;
-
-    using KeyIndexToElementIndex = std::conditional_t<sharded, PaddedPODArray<std::pair<ssize_t, UInt8>>, PaddedPODArray<ssize_t>>;
-
-    template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
-    NO_INLINE void getItemsImpl(
-        const Attribute & attribute,
-        const AttributeContainerShardsType<AttributeType> & attribute_containers,
         const KeyIndexToElementIndex & key_index_to_element_index,
-        ValueSetter set_value,
-        DefaultValueExtractor & default_value_extractor) const;
-
-    template <typename AttributeType, bool is_nullable, typename ValueSetter>
-    NO_INLINE void getItemsShortCircuitImpl(
-        const Attribute & attribute,
-        const AttributeContainerShardsType<AttributeType> & attribute_containers,
-        const KeyIndexToElementIndex & key_index_to_element_index,
-        ValueSetter set_value,
-        IColumn::Filter & default_mask [[maybe_unused]]) const;
+        const UInt8 * states) const;
 
     template <typename GetContainerFunc>
     void getAttributeContainer(size_t attribute_index, GetContainerFunc && get_container_func);

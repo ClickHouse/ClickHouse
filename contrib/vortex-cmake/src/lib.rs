@@ -45,7 +45,9 @@ use vortex::buffer::{Alignment, Buffer, ByteBufferMut};
 use vortex::dtype::extension::{ExtDType, ExtVTable};
 use vortex::dtype::{DType, FieldName, Nullability};
 use vortex::error::{vortex_err, VortexResult};
-use vortex::expr::{get_item, is_null, lit, merge, not, pack, root, select, Expression};
+use vortex::expr::{
+    and, compare, get_item, is_null, lit, merge, not, or, pack, root, select, Expression,
+};
 use vortex::extension::datetime::{Date, TimeUnit, Timestamp, TimestampOptions};
 use vortex::file::{OpenOptionsSessionExt, VortexFile, WriteOptionsSessionExt};
 use vortex::io::runtime::{AbortHandle, AbortHandleRef, Executor, Handle, Task};
@@ -53,9 +55,7 @@ use vortex::io::session::RuntimeSessionExt;
 use vortex::io::{CoalesceConfig, IoBuf, VortexReadAt, VortexWrite};
 use vortex::layout::layouts::row_idx::row_idx;
 use vortex::scalar::Scalar;
-use vortex::scalar_fn::fns::binary::Binary;
-use vortex::scalar_fn::fns::operators::Operator;
-use vortex::scalar_fn::ScalarFnVTableExt;
+use vortex::scalar_fn::builtin::operators::CompareOperator;
 use vortex::scan::selection::Selection;
 use vortex::scan::strict_sorted_buffer::StrictSortedBuffer;
 use vortex::session::VortexSession;
@@ -1343,8 +1343,8 @@ fn extension_scalar<V: ExtVTable + Default>(
     metadata: V::Metadata,
     storage: Scalar,
 ) -> Result<Scalar, String> {
-    let dtype =
-        ExtDType::<V>::try_new(metadata, storage.dtype().clone()).map_err(|e| e.to_string())?;
+    let dtype = ExtDType::<V>::try_new(metadata, storage.dtype().nullability())
+        .map_err(|e| e.to_string())?;
     Scalar::try_new(DType::Extension(dtype.erased()), storage.into_value())
         .map_err(|e| e.to_string())
 }
@@ -1582,14 +1582,14 @@ pub unsafe extern "C" fn vortex_ffi_expr_compare(
                 return Ok(std::ptr::null_mut());
             }
             let operator = match comparison {
-                FFI_VortexComparisonOperator::Eq => Operator::Eq,
-                FFI_VortexComparisonOperator::NotEq => Operator::NotEq,
-                FFI_VortexComparisonOperator::Lt => Operator::Lt,
-                FFI_VortexComparisonOperator::Lte => Operator::Lte,
-                FFI_VortexComparisonOperator::Gt => Operator::Gt,
-                FFI_VortexComparisonOperator::Gte => Operator::Gte,
+                FFI_VortexComparisonOperator::Eq => CompareOperator::Eq,
+                FFI_VortexComparisonOperator::NotEq => CompareOperator::NotEq,
+                FFI_VortexComparisonOperator::Lt => CompareOperator::Lt,
+                FFI_VortexComparisonOperator::Lte => CompareOperator::Lte,
+                FFI_VortexComparisonOperator::Gt => CompareOperator::Gt,
+                FFI_VortexComparisonOperator::Gte => CompareOperator::Gte,
             };
-            let expr = Binary.new_expr(operator, [(*lhs).0.clone(), (*rhs).0.clone()]);
+            let expr = compare(operator, (*lhs).0.clone(), (*rhs).0.clone());
             Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
         })
     }
@@ -1607,7 +1607,7 @@ pub unsafe extern "C" fn vortex_ffi_expr_and(
             if lhs.is_null() || rhs.is_null() {
                 return Ok(std::ptr::null_mut());
             }
-            let expr = Binary.new_expr(Operator::And, [(*lhs).0.clone(), (*rhs).0.clone()]);
+            let expr = and((*lhs).0.clone(), (*rhs).0.clone());
             Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
         })
     }
@@ -1625,7 +1625,7 @@ pub unsafe extern "C" fn vortex_ffi_expr_or(
             if lhs.is_null() || rhs.is_null() {
                 return Ok(std::ptr::null_mut());
             }
-            let expr = Binary.new_expr(Operator::Or, [(*lhs).0.clone(), (*rhs).0.clone()]);
+            let expr = or((*lhs).0.clone(), (*rhs).0.clone());
             Ok(Box::into_raw(Box::new(FFI_VortexExpression(expr))))
         })
     }

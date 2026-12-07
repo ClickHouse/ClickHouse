@@ -103,6 +103,7 @@
             <enable_logsql_dialect>1</enable_logsql_dialect>
             <enable_materialized_cte>1</enable_materialized_cte>
             <enable_materialized_postgresql_table>1</enable_materialized_postgresql_table>
+            <enable_minlz_codec>1</enable_minlz_codec>
             <enable_object_storage_queue_hive_partitioning>1</enable_object_storage_queue_hive_partitioning>
             <enable_order_by_all>1</enable_order_by_all>
             <enable_paimon_storage_engine>1</enable_paimon_storage_engine>
