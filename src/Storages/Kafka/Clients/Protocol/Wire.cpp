@@ -1,5 +1,9 @@
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
+#include <Common/CurrentMemoryTracker.h>
+
+#include <tuple>
+
 namespace DB::Kafka::Protocol
 {
 
@@ -7,6 +11,16 @@ namespace
 {
 constexpr int varint_max_bytes = 5; /// 32-bit varint
 constexpr int varlong_max_bytes = 10; /// 64-bit varint
+
+/// Asks the limit of the memory for the bytes that a container without memory tracking is about to
+/// allocate: throws `MEMORY_LIMIT_EXCEEDED` if they do not fit, as the allocation of a container
+/// `*WithMemoryTracking` would. The bytes are not left as taken: the allocation that follows is counted
+/// by itself.
+void askMemoryLimitFor(size_t size)
+{
+    std::ignore = CurrentMemoryTracker::alloc(static_cast<Int64>(size));
+    std::ignore = CurrentMemoryTracker::free(static_cast<Int64>(size));
+}
 }
 
 void throwProtocol(const String & message)
@@ -290,6 +304,17 @@ void Reader::skipTaggedFields()
 String Reader::readUTF8(size_t n)
 {
     need(n);
+    /// The result is a plain `String`, because it goes to what takes a `String`: a name, an error message,
+    /// a token, the metadata of a member of a group. The one who has sent the message decides how long it
+    /// is, up to the size of the frame, and the allocation of a plain `String` is counted by the memory
+    /// tracker but never refused. So the limit of the memory is asked before the bytes are copied: the
+    /// strings of a message do not take the memory over the limit, and a string that does not fit is
+    /// refused before it is in memory, not after.
+    ///
+    /// A string that is kept in the object itself allocates nothing, and there is nothing to ask for.
+    static const size_t inline_capacity = String().capacity();
+    if (n > inline_capacity)
+        askMemoryLimitFor(n);
     String out(data.substr(pos, n));
     pos += n;
     return out;

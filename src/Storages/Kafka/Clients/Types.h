@@ -13,7 +13,8 @@ namespace DB::Kafka
 
 /// Owned bytes besides the fields of a record: a SASL token, the metadata or the assignment of a member
 /// of a group, a batch that is compressed to be sent. They are raw bytes, and `String` is the pragmatic
-/// container for them: they are made from and passed to what takes a `String`.
+/// container for them: they are made from and passed to what takes a `String`. The limit of the memory is
+/// asked for them as they are read out of a message, see `Protocol::Reader::readUTF8`.
 using Bytes = String;
 
 /// The bytes of a record: a key, a value, the key or the value of a header.

@@ -160,6 +160,107 @@ TEST(KafkaClientWire, BytesVariantsRoundTrip)
     EXPECT_TRUE(r.empty());
 }
 
+/// A string and the bytes of a message are read into a plain `String`, whose allocation the limit of the
+/// memory counts and does not refuse, and the one who has sent the message decides how long they are. So
+/// the limit is asked before the bytes are copied: what does not fit is refused, and the memory does not go
+/// over the limit with it.
+TEST(KafkaClientWire, AStringThatDoesNotFitIntoTheMemoryLimitIsRefused)
+{
+    struct Field
+    {
+        const char * type;
+        size_t size;
+        Int64 limit;
+        void (*write)(Writer &, const String &);
+        /// The size of what was read.
+        size_t (*read)(Reader &);
+    };
+
+    /// A string of the versions that are not flexible is no longer than 32767 bytes.
+    constexpr size_t short_size = 32767;
+    constexpr Int64 short_limit = 16 << 10;
+    constexpr size_t size = 4 << 20;
+    constexpr Int64 limit = 1 << 20;
+
+    const Field fields[] = {
+        {"STRING", short_size, short_limit,
+            [](Writer & w, const String & s) { w.writeString(s); },
+            [](Reader & r) { return r.readString().size(); }},
+        {"NULLABLE_STRING", short_size, short_limit,
+            [](Writer & w, const String & s) { w.writeNullableString(std::optional<String>{s}); },
+            [](Reader & r) { return r.readNullableString().value().size(); }},
+        {"COMPACT_STRING", size, limit,
+            [](Writer & w, const String & s) { w.writeCompactString(s); },
+            [](Reader & r) { return r.readCompactString().size(); }},
+        {"COMPACT_NULLABLE_STRING", size, limit,
+            [](Writer & w, const String & s) { w.writeCompactNullableString(std::optional<String>{s}); },
+            [](Reader & r) { return r.readCompactNullableString().value().size(); }},
+        {"BYTES", size, limit,
+            [](Writer & w, const String & s) { w.writeBytes(s); },
+            [](Reader & r) { return r.readBytes().size(); }},
+        {"NULLABLE_BYTES", size, limit,
+            [](Writer & w, const String & s) { w.writeNullableBytes(std::optional<String>{s}); },
+            [](Reader & r) { return r.readNullableBytes().value().size(); }},
+        {"COMPACT_BYTES", size, limit,
+            [](Writer & w, const String & s) { w.writeCompactBytes(s); },
+            [](Reader & r) { return r.readCompactBytes().size(); }},
+        {"COMPACT_NULLABLE_BYTES", size, limit,
+            [](Writer & w, const String & s) { w.writeCompactNullableBytes(std::optional<String>{s}); },
+            [](Reader & r) { return r.readCompactNullableBytes().value().size(); }},
+    };
+
+    for (const auto & field : fields)
+    {
+        SCOPED_TRACE(field.type);
+
+        Writer w;
+        field.write(w, String(field.size, 'x'));
+        const String message = w.take();
+
+        size_t read = 0;
+        const auto refused = DB::Kafka::Tests::runUnderMemoryLimit(field.limit, [&]
+        {
+            Reader r(message);
+            read = field.read(r);
+        });
+        EXPECT_TRUE(refused.is_refused);
+        EXPECT_EQ(read, 0u);
+        /// The exception takes memory as well, which is not little next to the limit of the short strings.
+        if (field.limit == limit)
+        {
+            EXPECT_LE(refused.peak, field.limit);
+        }
+
+        const auto fits = DB::Kafka::Tests::runUnderMemoryLimit(1 << 30, [&]
+        {
+            Reader r(message);
+            read = field.read(r);
+        });
+        EXPECT_FALSE(fits.is_refused);
+        EXPECT_EQ(read, field.size);
+    }
+}
+
+/// A string that is kept in the object itself allocates nothing, so there is nothing to ask the limit for:
+/// it is read when the memory is over the limit.
+TEST(KafkaClientWire, AStringThatAllocatesNothingIsReadWhenTheMemoryIsOverTheLimit)
+{
+    Writer w;
+    w.writeCompactString("short");
+    const String message = w.take();
+
+    String read;
+    const auto run = DB::Kafka::Tests::runUnderMemoryLimit(1 << 20, [&]
+    {
+        const DB::Kafka::Tests::TakenMemory something_else(3 << 20);
+        Reader r(message);
+        read = r.readCompactString();
+    });
+    EXPECT_FALSE(run.is_refused);
+    EXPECT_GT(run.peak, 1 << 20);
+    EXPECT_EQ(read, "short");
+}
+
 TEST(KafkaClientWire, CompactArrayRoundTrip)
 {
     const VectorWithMemoryTracking<Int32> items{10, 20, 30};

@@ -13,7 +13,6 @@
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
-#include <Common/CurrentMemoryTracker.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <base/types.h>
 
@@ -206,23 +205,9 @@ private:
 
         try
         {
-            const size_t body_size = r.remaining();
             auto response = Req::Response::decode(r, version);
             if (!r.empty())
                 Protocol::throwProtocol("Trailing bytes after response body");
-            /// The buffer of the frame and the arrays of a response are refused by the limit of the memory
-            /// as they are allocated. The names and the other strings of a response are plain `String`s,
-            /// whose allocations are counted but never refused, and a broker can make them as long as the
-            /// frame. So the limit is asked when a large response has been read: if the memory is over
-            /// the limit, the response is refused here, and not at whatever is allocated next by the one
-            /// who reads.
-            ///
-            /// The limit is not asked after a small response, whose strings take no more than its frame.
-            /// It would be refused for the memory that something else has taken (a server over its limit
-            /// refuses everyone), and the answer to a commit of offsets, to a heartbeat or to a produce
-            /// request must not be lost like that: the broker has done what was asked already.
-            if (body_size >= min_body_size_to_check_memory)
-                CurrentMemoryTracker::check();
             return response;
         }
         catch (Exception & e)
@@ -233,8 +218,12 @@ private:
         }
         catch (DB::Exception & e)
         {
-            /// Not an error of the client: the limit of memory has refused what the response takes. Without
-            /// the context, nothing in the error would say that it is about what a broker has answered.
+            /// Not an error of the client: the limit of memory has refused what the response takes, which
+            /// is asked for every array and for every string as it is read (`Protocol::Reader`), and not
+            /// after the response: the limit refuses whenever the memory is over it, whoever took it
+            /// there, and the answer to a commit of offsets or to a heartbeat that takes nothing must not
+            /// be lost because of something else. Without the context, nothing in the error would say
+            /// that it is about what a broker has answered.
             add_context(e);
             throw;
         }
@@ -272,9 +261,6 @@ private:
 
     void handshakeAPIVersions(const Net::Deadline & deadline);
     void authenticateSASL(const SASLConfig & sasl, const Net::Deadline & deadline);
-
-    /// See `decodeResponse`.
-    static constexpr size_t min_body_size_to_check_memory = 1 << 20;
 
     std::unique_ptr<Net::Transport> transport;
     ConnectionOptions options;

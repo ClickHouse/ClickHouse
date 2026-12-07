@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ThreadStatus.h>
@@ -7,6 +8,7 @@
 
 #include <exception>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 namespace DB::ErrorCodes
@@ -90,6 +92,27 @@ LimitedRun runUnderMemoryLimit(Int64 limit, F && function)
     run.is_refused = true;
     return run;
 }
+
+/// The memory of the current thread that something else has taken: `size` bytes are counted, in the way
+/// that a limit does not refuse, until the object is destroyed.
+///
+/// This is what an allocation of a container without memory tracking does to the tracker. Nothing is
+/// allocated here, because such an allocation is not counted in every build: in the builds with sanitizers
+/// the tracker sees nothing of what `operator new` allocates (the tests of the interception of allocations,
+/// `gtest_allocation_interceptors.cpp`, are not built there either), so a test that takes the memory with
+/// a `String` takes none there.
+class TakenMemory
+{
+public:
+    explicit TakenMemory(Int64 size_) : size(size_) { std::ignore = CurrentMemoryTracker::allocNoThrow(size); }
+    ~TakenMemory() { std::ignore = CurrentMemoryTracker::free(size); }
+
+    TakenMemory(const TakenMemory &) = delete;
+    TakenMemory & operator=(const TakenMemory &) = delete;
+
+private:
+    const Int64 size;
+};
 
 /// Whether a limit of the memory of `limit` bytes refuses what `function` allocates.
 template <typename F>

@@ -7,7 +7,6 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/SASL.h>
 
 #include <Common/config_version.h>
-#include <base/scope_guard.h>
 
 #include "MemoryPeak.h"
 #include "ScriptedTransport.h"
@@ -295,16 +294,12 @@ String metadataFrameWithLongName(Int32 correlation_id, size_t size)
 /// `taken_by_something_else` is the memory that is taken before the request, in the way that the limit
 /// does not refuse.
 std::pair<Tests::LimitedRun, String>
-callMetadataUnderMemoryLimit(BrokerConnection & connection, Int64 limit, size_t taken_by_something_else = 0)
+callMetadataUnderMemoryLimit(BrokerConnection & connection, Int64 limit, Int64 taken_by_something_else = 0)
 {
     String message;
-    /// Declared outside of what runs under the limit, so that the memory is taken for sure: an allocation
-    /// that nothing can see could be optimized away.
-    String something_else;
     const auto run = Tests::runUnderMemoryLimit(limit, [&]
     {
-        something_else.assign(taken_by_something_else, 'x');
-        SCOPE_EXIT({ String().swap(something_else); });
+        const Tests::TakenMemory something_else(taken_by_something_else);
         try
         {
             [[maybe_unused]] const auto response = connection.call(MetadataRequest{}, forever);
@@ -343,9 +338,10 @@ TEST(KafkaClientConnection, AFrameThatDoesNotFitIntoTheMemoryLimitIsRefused)
 }
 
 /// The names and the other strings of a response are plain strings, which the limit of the memory does not
-/// refuse as they are allocated, and a broker can make them as long as the frame. A large response that
-/// took the memory over the limit with them is refused when it has been read.
-TEST(KafkaClientConnection, ALargeResponseIsRefusedWhenTheMemoryIsOverTheLimit)
+/// refuse as they are allocated, and a broker can make them as long as the frame. The limit is asked for a
+/// string before it is read out of the frame: a string that does not fit is refused, and the memory does
+/// not go over the limit with it.
+TEST(KafkaClientConnection, AStringOfAResponseThatDoesNotFitIntoTheMemoryLimitIsRefused)
 {
     constexpr Int64 limit = 1 << 20;
     constexpr size_t name_size = 3 << 20;
@@ -364,6 +360,7 @@ TEST(KafkaClientConnection, ALargeResponseIsRefusedWhenTheMemoryIsOverTheLimit)
     rig.transport->script(metadataFrameWithLongName(3, name_size));
     const auto [run, message] = callMetadataUnderMemoryLimit(rig.connection, limit);
     EXPECT_TRUE(run.is_refused);
+    EXPECT_LE(run.peak, limit);
     EXPECT_TRUE(message.ends_with(": while reading the response to Metadata v12 of the broker broker-7:9093")) << message;
     /// The whole frame was read: the connection is at the boundary of a frame and serves the next request.
     EXPECT_FALSE(rig.connection.isPoisoned());
@@ -371,9 +368,10 @@ TEST(KafkaClientConnection, ALargeResponseIsRefusedWhenTheMemoryIsOverTheLimit)
     EXPECT_EQ(rig.connection.call(MetadataRequest{}, forever).cluster_id, String(10, 'x'));
 }
 
-/// The limit is not asked after a small response. The memory can be over the limit because of something
-/// else (a server over its limit refuses everyone), and the answer to a commit of offsets, to a heartbeat
-/// or to a produce request would be lost then, while the broker has done what was asked.
+/// The limit is asked for what a response allocates, not after every response. The memory can be over the
+/// limit because of something else (a server over its limit refuses everyone), and the answer to a commit of
+/// offsets, to a heartbeat or to a produce request that allocates nothing must not be lost then: the broker
+/// has done what was asked.
 TEST(KafkaClientConnection, ASmallResponseIsReadWhenTheMemoryIsOverTheLimit)
 {
     constexpr Int64 limit = 1 << 20;
