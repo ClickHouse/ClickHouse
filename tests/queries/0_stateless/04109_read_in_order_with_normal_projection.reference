@@ -9,7 +9,7 @@ Expression (Project names)
       Sorting
         Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
           ReadFromMergeTree (default.mt)
-      Expression
+      Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
         ReadFromMergeTree (proj)
 ---
 Expression (Project names)
@@ -18,6 +18,6 @@ Expression (Project names)
       Sorting
         Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
           ReadFromMergeTree (default.mt)
-      Expression
+      Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
         ReadFromMergeTree (proj)
 ---
