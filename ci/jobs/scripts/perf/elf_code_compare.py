@@ -251,18 +251,24 @@ def same_tls(a, offset_a, b, offset_b):
     return None if ta[1] == tb[1] and ta[0] & tb[0] else f"thread-local {sorted(ta[0])[0]}+{ta[1]:#x} / {sorted(tb[0])[0]}+{tb[1]:#x}"
 
 
-def same_target(a, va, b, vb, function_a=None, function_b=None, depth=0):
-    """Compare what two addresses refer to. Returns None when they are the same thing, else a reason."""
+def same_target(a, va, b, vb, function_a=None, function_b=None, depth=0, strict=False):
+    """Compare what two addresses refer to. Returns None when they are the same thing, else a reason.
+
+    `strict` is for a field that is not known to be a part of an address: then only the same place of the
+    function or of a symbol counts, not a place without a name, where there is nothing to tell that the two
+    values are addresses of one thing and not two numbers."""
     if function_a is not None:
         sa, size = function_a
         sb, _ = function_b
         inside_a, inside_b = sa <= va < sa + size, sb <= vb < sb + size
         if inside_a or inside_b:
             return None if inside_a and inside_b and va - sa == vb - sb else "another place in the function"
-    if va == 0 and vb == 0:
+    if va == 0 and vb == 0 and not strict:
         return None  # an undefined weak symbol on both sides
     va, vb = a.through_thunk(va), b.through_thunk(vb)
     ta, tb = a.target(va), b.target(vb)
+    if strict and (ta[0] != "sym" or tb[0] != "sym"):
+        return "a place without a name"
     if ta[0] == "sym" and tb[0] == "sym":
         if ta[2] == tb[2]:
             flags = a.section(ta[3])[1]
@@ -462,7 +468,7 @@ def compare_aarch64(a, sa, b, sb, size, depth=0):
                 elif x != y:
                     # The register may hold another page here than the one seen last in address order.
                     la, lb = ((x >> 10) & 0xFFF) << scale, ((y >> 10) & 0xFFF) << scale
-                    if not upper and any(same_target(a, page_a + la, b, page_b + lb, fa, fb, depth) is None for page_a, page_b in all_pages):
+                    if not upper and any(same_target(a, page_a + la, b, page_b + lb, fa, fb, depth, strict=True) is None for page_a, page_b in all_pages):
                         stats["address"] += 1
                     else:
                         differ(index, f"{'thread-local' if kind == 'tls' else 'address'} of {reason}")
@@ -475,14 +481,15 @@ def compare_aarch64(a, sa, b, sb, size, depth=0):
             elif x != y and (is_add or is_mem) and (x ^ y) & ~(0xFFF << 10) == 0 and not (is_add and x & (1 << 22)):
                 # The low 12 bits of an address whose page came here in a way that was not followed (through
                 # the stack, or from another path): accept them when they complete a page of this function
-                # to the same target on both sides.
+                # to the same place of a symbol on both sides. A place without a name is not enough here:
+                # the field can as well be a number that the change altered.
                 scale = 0
                 if is_mem:
                     scale = x >> 30
                     if x & (1 << 26) and x & (1 << 23):
                         scale = 4
                 la, lb = ((x >> 10) & 0xFFF) << scale, ((y >> 10) & 0xFFF) << scale
-                if any(same_target(a, page_a + la, b, page_b + lb, fa, fb, depth) is None for page_a, page_b in all_pages):
+                if any(same_target(a, page_a + la, b, page_b + lb, fa, fb, depth, strict=True) is None for page_a, page_b in all_pages):
                     stats["address"] += 1
                 else:
                     differ(index, f"{x:08x} / {y:08x}")

@@ -295,7 +295,10 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
             record = records.setdefault(executables.pair_of(side, function), {"self": [0, 0], "under": [0, 0], "function": function})
             record["self"][index] += own
             record["under"][index] += under
-    extra = sum(max(0, r["self"][1] - r["self"][0]) for r in records.values())
+    # The samples that are not in a function of the executable (a shared library, generated code) are one
+    # more place where the right server can have extra samples, and never one with identical code.
+    outside_extra = max(0, outside["right"] - outside["left"])
+    extra = outside_extra + sum(max(0, r["self"][1] - r["self"][0]) for r in records.values())
     by_status = {}
     for key, record in records.items():
         if record["self"][0] or record["self"][1]:
@@ -306,7 +309,7 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
             status[3] += max(0, record["self"][1] - record["self"][0])
     other_left = outside["left"] + sum(s[1] for name, s in by_status.items() if name != "identical")
     other_right = outside["right"] + sum(s[2] for name, s in by_status.items() if name != "identical")
-    other_extra = sum(s[3] for name, s in by_status.items() if name != "identical")
+    other_extra = outside_extra + sum(s[3] for name, s in by_status.items() if name != "identical")
 
     # 3. The verdict. `no` holds what speaks against the placement, `unknown` what is missing to tell.
     no, unknown = [], []
