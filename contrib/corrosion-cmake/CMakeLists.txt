@@ -424,6 +424,10 @@ if (RUST_BUILD_CACHE_DIR)
     string(SUBSTRING "${_rust_build_key}" 0 16 _rust_build_key)
     set(RUST_BUILD_DIR_CONFIG "[build]\nbuild-dir = \"${RUST_BUILD_CACHE_DIR}/${_rust_build_key}/{workspace-path-hash}\"\n")
     message(STATUS "Cargo build directory: ${RUST_BUILD_CACHE_DIR}/${_rust_build_key}")
+elseif (ENABLE_BUILD_PATH_MAPPING)
+    # The default build directory (corrosion's target directory) ends in a hash of the manifest's absolute path, which trim-paths
+    # passes to every rustc: no sccache entry could be shared with a checkout at another path.
+    set(RUST_BUILD_DIR_CONFIG "[build]\nbuild-dir = \"${CMAKE_BINARY_DIR}/cargo/build-dir\"\n")
 endif()
 
 # We now prepare a custom config.toml with all the flags and add it to cargo via flags
