@@ -928,6 +928,8 @@ The client sends the same `host` value after the signature in `SSHChallengeRespo
 
 A server never accepts the legacy message from a client of version 54500 or newer. Lowering the version in a forwarded `ClientHello` changes the version inside the message the server verifies, so it no longer matches the one the client signed.
 
+If `ssh_key_auth.allow_legacy_clients` is `false` in the server configuration, the server answers `SSHChallengeRequest` from a client older than 54500 with an `Exception` (`AUTHENTICATION_FAILED`) instead of a challenge.
+
 ### MergeTreeAllRangesAnnouncementResponse (packet type 14) {#mergetreeallrangesannouncementresponse}
 
 Client → Server, inter-server only. Gated by `parallel_replicas_protocol_version ≥ 8` (see [VERSIONED_PARALLEL_REPLICAS_PROTOCOL](#feature-table)). External clients never send this packet.

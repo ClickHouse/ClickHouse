@@ -1,0 +1,10 @@
+--- a client of an older revision is refused before it gets a challenge
+exception AUTHENTICATION_FAILED
+--- a client of the new revision logs in
+received SSHChallengeWithHost
+authenticated
+--- the client binary logs in
+ssh_user
+--- a client of an older revision logs in after legacy clients are allowed again and the configuration is reloaded
+received SSHChallenge
+authenticated

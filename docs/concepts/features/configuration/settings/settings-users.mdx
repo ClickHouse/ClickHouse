@@ -232,6 +232,18 @@ Over the native protocol, the client signs the name of the host it connects to (
 
 Names are compared case-insensitively, without a trailing dot and without the port, and a `host_regexp` must match the whole name. Include every name clients use, such as `localhost` or an IP address if clients connect by it. If the list is empty (the default), the server accepts any name, and so gives no such protection. Changes to the list take effect when the server reloads its configuration, without a restart. The name does not depend on the connection, so the check also works through a proxy or load balancer that terminates TLS. It requires a client and a server that both support it.
 
+Older clients do not sign a host name, so their signatures can be relayed to any server with the same key. By default the server still accepts them. To refuse such logins once all clients are upgraded, set `allow_legacy_clients` to `false`:
+
+```xml
+<clickhouse>
+    <ssh_key_auth>
+        <allow_legacy_clients>false</allow_legacy_clients>
+    </ssh_key_auth>
+</clickhouse>
+```
+
+This takes effect on configuration reload too. Together with `accepted_hosts`, it also protects users who still run an older client: a signature that such a client has given to another server cannot be relayed to this one. On its own, with an empty `accepted_hosts`, it gives no protection against relays, because any signed name is accepted.
+
 ### Multiple Authentication Methods {#multiple-authentication-methods}
 
 A single user can be configured with multiple authentication methods using the `<auth_methods>` element. This allows a user to authenticate with any one of the listed methods — for example, a user could have both a password and an LDAP credential, and logging in with either one would succeed.

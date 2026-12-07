@@ -28,6 +28,7 @@ namespace
 constexpr std::string_view SSH_KEY_AUTH_MESSAGE_TAG = "ClickHouse native ssh_key auth v1";
 
 constexpr std::string_view ACCEPTED_HOSTS_CONFIG = "ssh_key_auth.accepted_hosts";
+constexpr std::string_view ALLOW_LEGACY_CLIENTS_CONFIG = "ssh_key_auth.allow_legacy_clients";
 
 }
 
@@ -55,7 +56,8 @@ String SSHKeyAuthMessage::normalizeHost(std::string_view host)
     return result;
 }
 
-SSHKeyAuthAcceptedHosts::SSHKeyAuthAcceptedHosts(const Poco::Util::AbstractConfiguration & config)
+SSHKeyAuthServerConfig::SSHKeyAuthServerConfig(const Poco::Util::AbstractConfiguration & config)
+    : allow_legacy_clients(config.getBool(String(ALLOW_LEGACY_CLIENTS_CONFIG), true))
 {
     Poco::Util::AbstractConfiguration::Keys keys;
     config.keys(String(ACCEPTED_HOSTS_CONFIG), keys);
@@ -82,9 +84,9 @@ SSHKeyAuthAcceptedHosts::SSHKeyAuthAcceptedHosts(const Poco::Util::AbstractConfi
     }
 }
 
-SSHKeyAuthAcceptedHosts::~SSHKeyAuthAcceptedHosts() = default;
+SSHKeyAuthServerConfig::~SSHKeyAuthServerConfig() = default;
 
-bool SSHKeyAuthAcceptedHosts::accepts(std::string_view host) const
+bool SSHKeyAuthServerConfig::acceptsHost(std::string_view host) const
 {
     if (names.empty() && name_regexps.empty())
         return true;

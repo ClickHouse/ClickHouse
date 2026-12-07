@@ -2473,6 +2473,21 @@ void TCPHandler::receiveHello()
         /// the client signs the legacy message, which we do not accept.
         const bool with_host = client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_SSH_KEY_AUTH_HOST;
 
+        /// The configuration is read on every login, so a change takes effect after `SYSTEM RELOAD CONFIG`.
+        const SSHKeyAuthServerConfig ssh_key_auth_config(server.config());
+
+        /// The answer depends only on the revision, not on the user, so it does not reveal whether the user exists.
+        if (!with_host && !ssh_key_auth_config.allowsLegacyClients())
+        {
+            Exception e(ErrorCodes::AUTHENTICATION_FAILED,
+                "Cannot authenticate user {} with SSH key: the client uses protocol revision {}, which does not bind "
+                "the signature to the server host name, and this server does not accept such clients "
+                "(`ssh_key_auth.allow_legacy_clients`). Upgrade the client",
+                backQuote(user), client_tcp_protocol_version);
+            session->onAuthenticationFailure(user, getClientAddress(client_info), e);
+            throw e;
+        }
+
         String challenge = create_challenge();
         writeVarUInt(with_host ? Protocol::Server::SSHChallengeWithHost : Protocol::Server::SSHChallenge, *out);
         writeStringBinary(challenge, *out);
@@ -2501,7 +2516,7 @@ void TCPHandler::receiveHello()
             /// cannot replace the name without invalidating the signature, so it is enough to check that we accept it.
             String host;
             readStringBinary(host, *in, MAX_HELLO_STRING_SIZE);
-            if (!SSHKeyAuthAcceptedHosts(server.config()).accepts(host))
+            if (!ssh_key_auth_config.acceptsHost(host))
             {
                 Exception e(ErrorCodes::AUTHENTICATION_FAILED,
                     "Cannot authenticate user {} with SSH key: the client has connected to host '{}', "
