@@ -139,14 +139,14 @@ KeeperHandlingConsumer::KeeperHandlingConsumer(
     size_t idx_,
     const LoggerPtr & log_,
     size_t num_consumers_,
-    std::shared_ptr<std::atomic<bool>> replica_holds_tmp_lock_,
+    std::atomic<bool> & replica_holds_tmp_lock_,
     UInt64 partition_shard_num_,
     UInt64 shard_count_)
     : keeper_path(keeper_path_)
     , replica_name(replica_name_)
     , idx(idx_)
     , num_consumers(std::max<size_t>(num_consumers_, 1))
-    , replica_holds_tmp_lock(std::move(replica_holds_tmp_lock_))
+    , replica_holds_tmp_lock(replica_holds_tmp_lock_)
     , partition_shard_num(partition_shard_num_)
     , shard_count(shard_count_)
     , kafka_consumer(kafka_consumer_)
@@ -155,8 +155,6 @@ KeeperHandlingConsumer::KeeperHandlingConsumer(
 {
     if (!keeper)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "KeeperHandlingConsumer requires a valid ZooKeeper instance");
-    if (!replica_holds_tmp_lock)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "KeeperHandlingConsumer requires a valid replica_holds_tmp_lock");
 }
 
 bool KeeperHandlingConsumer::needsNewKeeper() const
@@ -529,12 +527,12 @@ void KeeperHandlingConsumer::lockTemporaryLocksLocked(
             tmp_locks_quota = std::min(available_topic_partitions.size(), tmp_locks_quota + 1);
     }
     /// Otherwise the replica holds at most one temporary lock, i.e. at most its permanent quota + 1 topic partitions.
-    /// The guard is created before the flag is taken, because creating it allocates and a flag taken without a guard
+    /// The guard is created before the flag is taken, because creating it may throw and a flag taken without a guard
     /// would never be given back.
     else
     {
-        release_replica_tmp_lock = [flag = replica_holds_tmp_lock] { flag->store(false); };
-        if (bool expected = false; replica_holds_tmp_lock->compare_exchange_strong(expected, true))
+        release_replica_tmp_lock = [flag = &replica_holds_tmp_lock] { flag->store(false); };
+        if (bool expected = false; replica_holds_tmp_lock.compare_exchange_strong(expected, true))
         {
             tmp_locks_quota = 1;
             fiu_do_on(FailPoints::kafka2_throw_after_taking_replica_tmp_lock,

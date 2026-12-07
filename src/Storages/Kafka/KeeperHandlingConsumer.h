@@ -95,7 +95,7 @@ public:
         size_t idx_,
         const LoggerPtr & log_,
         size_t num_consumers_,
-        std::shared_ptr<std::atomic<bool>> replica_holds_tmp_lock_,
+        std::atomic<bool> & replica_holds_tmp_lock_,
         UInt64 partition_shard_num_ = 0,
         UInt64 shard_count_ = 0);
 
@@ -183,8 +183,9 @@ private:
     const size_t num_consumers;
 
     /// Shared by the consumers of the storage on this replica, so the replica holds at most one temporary lock while every
-    /// active replica holds locks and none of them stays below its permanent quota.
-    const std::shared_ptr<std::atomic<bool>> replica_holds_tmp_lock;
+    /// active replica holds locks and none of them stays below its permanent quota. Owned by the storage, which outlives
+    /// its consumers.
+    std::atomic<bool> & replica_holds_tmp_lock;
 
     /// Partition affinity settings (enabled when shard_count > 0)
     UInt64 partition_shard_num = 0;

@@ -596,7 +596,6 @@ void StorageKafka2::startup()
         /// when individual creations fail. Compacting via `push_back` would shift indices and break
         /// the per-slot streaming task in `threadFunc`, which is scheduled by the configured slot index.
         consumers.resize(num_consumers);
-        auto replica_holds_tmp_lock = std::make_shared<std::atomic<bool>>(false);
         for (size_t i = 0; i < num_consumers; ++i)
         {
             try
