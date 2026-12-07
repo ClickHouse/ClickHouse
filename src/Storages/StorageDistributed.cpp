@@ -816,7 +816,8 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     /// A local replica that `SelectStreamFactory::createForShardImpl` queries over TCP instead starts in the default database of
     /// the session's user, or of the server, unless it gets a serialized plan, which names the table in the current database.
     const auto & settings = local_context->getSettingsRef();
-    const bool serialized_plan = settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge];
+    const bool serialized_plan = settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge]
+        && !local_context->canUseOffsetParallelReplicas();
     const auto session_default_database = [&](const Cluster::Address & replica)
     {
         if (serialized_plan)
