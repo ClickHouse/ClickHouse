@@ -21,6 +21,7 @@ namespace ErrorCodes
     extern const int FILE_DOESNT_EXIST;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int SFTP_ERROR;
 }
 
 namespace
@@ -140,6 +141,19 @@ private:
                 throw;
             }
 
+            /// An entry of an unknown type may be a file to read or a directory with files to read.
+            /// If it were skipped, the result would silently lack these files.
+            for (const auto & entry : entries)
+            {
+                if (entry.type == SFTPFileAttributes::Type::Unknown)
+                    throw Exception(ErrorCodes::SFTP_ERROR,
+                        "SFTP server {} does not tell whether '{}' is a file or a directory: the permissions, "
+                        "which the type is a part of, are neither in its listing of '{}' nor in its answer to a request "
+                        "about this path. So the files that match a path with wildcards cannot be found on this server. "
+                        "A file can still be read by its full path",
+                        client->getParameters().getDescription(), directory + entry.name, directory);
+            }
+
             directories.pop_back();
             root_is_listed = true;
 
@@ -154,7 +168,7 @@ private:
                 else if (entry.type == SFTPFileAttributes::Type::File)
                 {
                     batch.push_back(std::make_shared<RelativePathWithMetadata>(
-                        directory + entry.name, SFTPObjectStorage::makeObjectMetadata(entry.modification_time, entry.size)));
+                        directory + entry.name, SFTPObjectStorage::makeObjectMetadata(entry)));
                 }
             }
 
@@ -201,13 +215,23 @@ String SFTPObjectStorage::getServerPath(const String & key)
     return key;
 }
 
-ObjectMetadata SFTPObjectStorage::makeObjectMetadata(Int64 modification_time, UInt64 size)
+ObjectMetadata SFTPObjectStorage::makeObjectMetadata(const SFTPFileAttributes & attributes)
 {
     ObjectMetadata metadata;
-    metadata.size_bytes = size;
-    metadata.last_modified = Poco::Timestamp::fromEpochTime(modification_time);
-    metadata.etag = fmt::format("{}_{}", modification_time, size);
+
+    metadata.is_size_known = attributes.size.has_value();
+    if (attributes.size)
+        metadata.size_bytes = *attributes.size;
+
+    metadata.is_last_modified_known = attributes.modification_time.has_value();
+    if (attributes.modification_time)
+        metadata.last_modified = Poco::Timestamp::fromEpochTime(*attributes.modification_time);
+
+    /// Without one of its two parts it does not identify a version of the file.
+    if (attributes.size && attributes.modification_time)
+        metadata.etag = fmt::format("{}_{}", *attributes.modification_time, *attributes.size);
     metadata.etag_is_strong = false;
+
     return metadata;
 }
 
@@ -250,7 +274,7 @@ std::optional<ObjectMetadata> SFTPObjectStorage::tryGetObjectMetadata(const std:
             "'{}' on SFTP server {} is a directory, not a file. To read the files of a directory, use a path with wildcards, such as '{}*'",
             path, client->getParameters().getDescription(), path.ends_with('/') ? path : path + '/');
 
-    return makeObjectMetadata(attributes->modification_time, attributes->size);
+    return makeObjectMetadata(*attributes);
 }
 
 ObjectMetadata SFTPObjectStorage::getObjectMetadata(const std::string & path, bool with_tags) const

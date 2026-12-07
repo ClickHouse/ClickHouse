@@ -99,7 +99,9 @@ public:
     /// and its size. The time has the precision of a second, and a file can be rewritten within a second
     /// to the same size, so this identifier is not strong (`ObjectMetadata::etag_is_strong`):
     /// it is shown in the `_etag` virtual column, but it is never a key of a cache of the content.
-    static ObjectMetadata makeObjectMetadata(Int64 modification_time, UInt64 size);
+    /// A server may tell neither the size nor the modification time: then they are marked as unknown in the metadata,
+    /// so that a file is not taken for an empty one, and what the caches have about it is not taken for valid.
+    static ObjectMetadata makeObjectMetadata(const SFTPFileAttributes & attributes);
 
     /// The path that is sent to the server for the key of an object.
     static String getServerPath(const String & key);

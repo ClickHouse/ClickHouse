@@ -1629,13 +1629,21 @@ A symbolic link to a file is read as the file it points to. A symbolic link to a
 
 A file is read through several connections at once, and every connection opens the file on its own. SFTP has no means to tell the versions of a file apart, so if a file is replaced on the server while a query reads it, the query can get a mix of the old and the new content. A file that only grows is read up to the size it had when the query has found it, and a file that has become shorter makes the query fail.
 
+## Servers that tell less about files {#servers-that-tell-less-about-files}
+
+Every attribute of a file is optional in the SFTP protocol, and what a server has not told is not taken for a zero:
+
+- A file whose size the server does not tell is read until the server tells that it has ended. The formats that need the size of the file, such as Parquet, cannot be read from such a server.
+- For a file whose modification time the server does not tell, the caches of the inferred schema and of the number of rows are not used.
+- If the server does not tell whether a name in a directory is a file or a directory, neither in the listing nor when it is asked about this name, a path with wildcards makes the query fail, because the matching files cannot be found. A file can still be read by its full path.
+
 ## Virtual columns {#virtual-columns}
 
 - `_path` — Path to the file. Type: `LowCardinality(String)`.
 - `_file` — Name of the file. Type: `LowCardinality(String)`.
 - `_size` — Size of the file in bytes. Type: `Nullable(UInt64)`. If the size is unknown, the value is `NULL`.
 - `_time` — Last modified time of the file. Type: `Nullable(DateTime)`. If the time is unknown, the value is `NULL`.
-- `_etag` — SFTP has no ETag, so the value is made of the modification time of the file in seconds and its size: `<mtime>_<size>`. Type: `LowCardinality(String)`.
+- `_etag` — SFTP has no ETag, so the value is made of the modification time of the file in seconds and its size: `<mtime>_<size>`. It is empty if one of them is unknown. Type: `LowCardinality(String)`.
 
 ## Settings {#settings}
 

@@ -112,24 +112,46 @@ String authenticationMethodsToString(int methods)
     return result.empty() ? "nothing" : result;
 }
 
-SFTPFileAttributes convertAttributes(const sftp_attributes_struct & attributes)
+/// Every attribute is optional in the protocol: `flags` tells which ones the server has sent.
+/// libssh leaves zeros in the fields of the others, and a zero must not be taken for what the server has told:
+/// a file of an unknown size is not an empty file, and a file with an unknown modification time
+/// is not a file that has not changed since 1970.
+SFTPFileAttributes convertAttributes(const sftp_attributes_struct & attributes, int protocol_version)
 {
     SFTPFileAttributes result;
-    switch (attributes.type)
+
+    /// libssh takes the type out of the permissions.
+    if (attributes.flags & SSH_FILEXFER_ATTR_PERMISSIONS)
     {
-        case SSH_FILEXFER_TYPE_REGULAR:
-            result.type = SFTPFileAttributes::Type::File;
-            break;
-        case SSH_FILEXFER_TYPE_DIRECTORY:
-            result.type = SFTPFileAttributes::Type::Directory;
-            break;
-        default:
-            result.type = SFTPFileAttributes::Type::Other;
-            break;
+        switch (attributes.type)
+        {
+            case SSH_FILEXFER_TYPE_REGULAR:
+                result.type = SFTPFileAttributes::Type::File;
+                break;
+            case SSH_FILEXFER_TYPE_DIRECTORY:
+                result.type = SFTPFileAttributes::Type::Directory;
+                break;
+            default:
+                result.type = SFTPFileAttributes::Type::Other;
+                break;
+        }
     }
-    result.size = attributes.size;
-    /// The 64-bit time is filled only by the versions of the protocol that have it.
-    result.modification_time = attributes.mtime64 ? static_cast<Int64>(attributes.mtime64) : static_cast<Int64>(attributes.mtime);
+
+    if (attributes.flags & SSH_FILEXFER_ATTR_SIZE)
+        result.size = attributes.size;
+
+    /// The version 3 has the access and the modification times together, in seconds.
+    /// The later versions have a flag and a 64-bit field for each of the times.
+    if (protocol_version <= 3)
+    {
+        if (attributes.flags & SSH_FILEXFER_ATTR_ACMODTIME)
+            result.modification_time = static_cast<Int64>(attributes.mtime);
+    }
+    else if (attributes.flags & SSH_FILEXFER_ATTR_MODIFYTIME)
+    {
+        result.modification_time = static_cast<Int64>(attributes.mtime64);
+    }
+
     return result;
 }
 
@@ -242,7 +264,7 @@ public:
             throwRequestFailed("get the attributes of", path);
         }
         SCOPE_EXIT({ sftp_attributes_free(attributes); });
-        return convertAttributes(*attributes);
+        return convertAttributes(*attributes, sftp->version);
     }
 
     SFTPDirectoryEntries listDirectory(const String & path)
@@ -268,19 +290,54 @@ public:
             if (name.empty() || name == "." || name == "..")
                 continue;
 
-            SFTPFileAttributes entry = convertAttributes(*attributes);
+            SFTPFileAttributes entry = convertAttributes(*attributes, sftp->version);
             entry.name = name;
 
-            if (attributes->type == SSH_FILEXFER_TYPE_SYMLINK)
+            const String entry_path = joinPath(path, name);
+            bool is_link = entry.type == SFTPFileAttributes::Type::Other && attributes->type == SSH_FILEXFER_TYPE_SYMLINK;
+
+            /// A server may tell less about a file in a listing than in the answer to a question about this file.
+            /// Without the type it is not known whether to read the entry or to list it, and the size is needed to read it.
+            /// The question is about the entry itself, the same as the listing: if it is a link, it is dealt with below.
+            if (entry.type == SFTPFileAttributes::Type::Unknown || (entry.type == SFTPFileAttributes::Type::File && !entry.size))
+            {
+                beginRequest();
+                sftp_attributes own = sftp_lstat(sftp, entry_path.c_str());
+                if (own)
+                {
+                    SCOPE_EXIT({ sftp_attributes_free(own); });
+                    SFTPFileAttributes own_attributes = convertAttributes(*own, sftp->version);
+                    if (entry.type == SFTPFileAttributes::Type::Unknown)
+                    {
+                        entry.type = own_attributes.type;
+                        is_link = entry.type == SFTPFileAttributes::Type::Other && own->type == SSH_FILEXFER_TYPE_SYMLINK;
+                    }
+                    if (!entry.size)
+                        entry.size = own_attributes.size;
+                    if (!entry.modification_time)
+                        entry.modification_time = own_attributes.modification_time;
+                }
+                else if (!hasServerStatus())
+                {
+                    throwRequestFailed("get the attributes of", entry_path);
+                }
+                else if (isNotFound(sftp_get_error(sftp)))
+                {
+                    /// It has been removed since the directory was listed.
+                    continue;
+                }
+                /// Otherwise the server refuses to tell more about the entry: it stays as the listing has described it.
+            }
+
+            if (is_link)
             {
                 /// The listing describes the link itself. What matters is what it points to.
-                const String link_path = joinPath(path, name);
                 beginRequest();
-                sftp_attributes target = sftp_stat(sftp, link_path.c_str());
+                sftp_attributes target = sftp_stat(sftp, entry_path.c_str());
                 if (target)
                 {
                     SCOPE_EXIT({ sftp_attributes_free(target); });
-                    SFTPFileAttributes target_attributes = convertAttributes(*target);
+                    SFTPFileAttributes target_attributes = convertAttributes(*target, sftp->version);
                     if (target_attributes.type == SFTPFileAttributes::Type::File)
                     {
                         entry.type = SFTPFileAttributes::Type::File;
@@ -290,7 +347,7 @@ public:
                 }
                 else if (!hasServerStatus())
                 {
-                    throwRequestFailed("get the attributes of", link_path);
+                    throwRequestFailed("get the attributes of", entry_path);
                 }
                 /// Otherwise it is a link that leads nowhere, or somewhere the user has no access to. It stays `Other`.
             }
@@ -1136,20 +1193,27 @@ SFTPFile::~SFTPFile()
     client->closeFile(file_id, opened_on.load());
 }
 
-UInt64 SFTPFile::getSize()
+std::optional<UInt64> SFTPFile::tryGetSize()
 {
     std::lock_guard lock(size_mutex);
-    if (!file_size)
+    if (!file_size && !is_size_requested)
+    {
         file_size = client->stat(path).size;
-    return *file_size;
+        is_size_requested = true;
+    }
+    return file_size;
 }
 
 size_t SFTPFile::readAt(char * to, size_t size, UInt64 offset)
 {
-    const UInt64 total_size = getSize();
-    if (offset >= total_size)
-        return 0;
-    size = static_cast<size_t>(std::min<UInt64>(size, total_size - offset));
+    /// If the server has not told the size, the file is read until the server tells that it has ended.
+    const std::optional<UInt64> total_size = tryGetSize();
+    if (total_size)
+    {
+        if (offset >= *total_size)
+            return 0;
+        size = static_cast<size_t>(std::min<UInt64>(size, *total_size - offset));
+    }
 
     size_t bytes_read = 0;
     while (bytes_read < size)
@@ -1165,9 +1229,14 @@ size_t SFTPFile::readAt(char * to, size_t size, UInt64 offset)
         bytes_read += bytes_read_at_once;
 
         if (end_of_file)
+        {
+            if (!total_size)
+                break;
+
             throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE,
                 "File '{}' on SFTP server {} has become shorter while it was being read: it had {} bytes, and now it ends at {}",
-                path, client->getParameters().getDescription(), total_size, offset + bytes_read);
+                path, client->getParameters().getDescription(), *total_size, offset + bytes_read);
+        }
 
         if (!bytes_read_at_once)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Nothing was read from '{}' at offset {} and it is not the end of the file", path, offset + bytes_read);

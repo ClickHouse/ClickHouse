@@ -130,7 +130,7 @@ void ReadBufferFromSFTP::setReadUntilEnd()
 
 std::optional<size_t> ReadBufferFromSFTP::tryGetFileSize()
 {
-    return file->getSize();
+    return file->tryGetSize();
 }
 
 size_t ReadBufferFromSFTP::readBigAt(char * to, size_t n, size_t range_begin, const std::function<bool(size_t)> & progress_callback) const

@@ -68,14 +68,19 @@ struct SFTPFileAttributes
         File,
         Directory,
         Other,
+        /// The server has not told what it is.
+        Unknown,
     };
 
     /// The last component of the path. It is empty in the result of `stat`.
     String name;
-    Type type = Type::Other;
-    UInt64 size = 0;
+
+    /// Every attribute is optional in the protocol, and a server may leave any of them out.
+    /// What it has left out is not known, which is not the same as a zero.
+    Type type = Type::Unknown;
+    std::optional<UInt64> size;
     /// Seconds since the epoch, the only precision that the version 3 of the SFTP protocol (the one of OpenSSH) has.
-    Int64 modification_time = 0;
+    std::optional<Int64> modification_time;
 };
 
 using SFTPDirectoryEntries = VectorWithMemoryTracking<SFTPFileAttributes>;
@@ -174,7 +179,8 @@ public:
     [[nodiscard]] const String & getPath() const { return path; }
 
     /// The size the file had when it was opened. Reads never go past it.
-    UInt64 getSize();
+    /// It is empty if the server does not tell the size: then the file is read until the server tells that it has ended.
+    std::optional<UInt64> tryGetSize();
 
     /// Reads up to `size` bytes at `offset`. Returns less than `size` only at the end of the file.
     size_t readAt(char * to, size_t size, UInt64 offset);
@@ -186,6 +192,8 @@ private:
 
     std::mutex size_mutex;
     std::optional<UInt64> file_size;
+    /// The server was asked about the size. It is asked once, even if it has not told the size.
+    bool is_size_requested = false;
 
     /// A bit mask of the connections that have (or had) an open handle of this file.
     std::atomic<UInt64> opened_on{0};
