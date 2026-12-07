@@ -231,9 +231,10 @@ void buildDistinctFilter(
     IColumn::Filter & filter,
     const size_t rows,
     SetVariants & variants,
-    const IColumn::Filter * mask)
+    const IColumn::Filter * mask,
+    bool asks_few_rows)
 {
-    State state(key_columns, key_sizes, /*context=*/ nullptr, {.skips_rows = mask != nullptr});
+    State state(key_columns, key_sizes, /*context=*/ nullptr, {.skips_rows = mask != nullptr, .asks_few_rows = asks_few_rows});
 
     if (mask)
     {
@@ -591,8 +592,11 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
                 num_rows,
                 mask != nullptr,
                 [&] { return countBytesInFilter(*mask); },
-                [&]<typename State>() ALWAYS_INLINE
-                { buildDistinctFilter<Method, State>(method, column_ptrs, key_sizes, filter_values, num_rows, *data, mask); });
+                [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE
+                {
+                    buildDistinctFilter<Method, State>(
+                        method, column_ptrs, key_sizes, filter_values, num_rows, *data, mask, asks_few_rows);
+                });
         }
     });
 

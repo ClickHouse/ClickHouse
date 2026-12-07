@@ -356,10 +356,10 @@ size_t NO_INLINE Set::insertFromBlockImpl(
             rows,
             has_null_map,
             [&] { return rows - countBytesInFilter(null_map->data(), 0, rows); },
-            [&]<typename State>() ALWAYS_INLINE
+            [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE
             {
                 processed_rows = insertFromBlockImplCase<Method, State, has_null_map, build_filter, collect_new_rows>(
-                    method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
+                    method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys, asks_few_rows);
             });
         return processed_rows;
     };
@@ -390,11 +390,12 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
     [[maybe_unused]] ConstNullMapPtr null_map,
     [[maybe_unused]] ColumnUInt8::Container * out_filter,
     [[maybe_unused]] ColumnUInt64::Container * out_new_rows,
-    size_t max_keys)
+    size_t max_keys,
+    bool asks_few_rows)
 {
     static_assert(!(build_filter && collect_new_rows));
 
-    State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
+    State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map, .asks_few_rows = asks_few_rows});
 
     /// For all rows
     for (size_t i = 0; i < rows; ++i)
@@ -938,8 +939,8 @@ void NO_INLINE Set::executeImpl(
             rows,
             has_null_map,
             [&] { return rows - countBytesInFilter(null_map->data(), 0, rows); },
-            [&]<typename State>() ALWAYS_INLINE
-            { executeImplCase<Method, State, has_null_map>(method, key_columns, vec_res, negative, rows, null_map); });
+            [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE
+            { executeImplCase<Method, State, has_null_map>(method, key_columns, vec_res, negative, rows, null_map, asks_few_rows); });
     };
 
     /// `execute` casts most keys with `castColumnAccurateOrNull`, so a probe without NULLs has an all-zero null map.
@@ -957,10 +958,11 @@ void NO_INLINE Set::executeImplCase(
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    ConstNullMapPtr null_map) const
+    ConstNullMapPtr null_map,
+    bool asks_few_rows) const
 {
     Arena pool;
-    State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
+    State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map, .asks_few_rows = asks_few_rows});
 
     /// Clustered key columns (e.g. a primary key prefix) arrive in runs of equal consecutive
     /// rows. The consecutive-keys optimization in ColumnsHashing handles them inside `findKey`:

@@ -1145,6 +1145,8 @@ private:
     /// sub-range state, is built for the whole block: a caller that asks about a few rows packs them faster one by one.
     static bool batchPacksOrderedKeys(const Sizes & key_sizes, RowRange rows, size_t block_rows)
     {
+        if (rows.asks_few_rows)
+            return false;
         if (has_nullable_keys && !hasOtherKeyWidth(key_sizes))
             return true;
         if (rows.skips_rows)
@@ -1185,8 +1187,8 @@ private:
 };
 
 /// The sparse state of a state that packs in chunks packs no chunks: for keys wider than 16 bytes it is the sub-range
-/// variant, which packs per row, or, for a nullable set of widths 1, 2, 4, 8 and 16 bytes, the whole block at once; for
-/// narrower keys it is the state that packs the whole block.
+/// variant, which packs per row, or, for a nullable set of widths 1, 2, 4, 8 and 16 bytes, the whole block at once unless
+/// `RowRange::asks_few_rows`; for narrower keys it is the state that packs the whole block.
 template <typename Value, typename Key, typename Mapped, bool has_nullable_keys, bool use_cache, bool need_offset, bool in_chunks>
 struct SparseStateOf<HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys, false, use_cache, need_offset, false, in_chunks>>
 {

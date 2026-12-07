@@ -75,8 +75,8 @@ struct RowRange
     size_t end = std::numeric_limits<size_t>::max();
     /// Some rows of the range are never asked about (e.g. the rows with a NULL key), so no state hashes rows ahead of the asked ones.
     bool skips_rows = false;
-    /// Fewer than one row in `max_rows_per_asked_row` of the range is asked about, so a state that packs its keys in chunks packs
-    /// the asked rows one by one.
+    /// Fewer than one row in `max_rows_per_asked_row` of the range is asked about, so a state that packs its keys in chunks, or
+    /// its sparse state, packs the asked rows one by one.
     bool asks_few_rows = false;
 };
 
@@ -143,29 +143,36 @@ inline bool asksAboutFewRows(size_t asked_rows, size_t rows)
     return asked_rows < rows / max_rows_per_asked_row;
 }
 
-/// Calls `run.template operator()<S>()` with the state type `S` for a caller that asks about the `rows` of its block,
-/// or, if it skips rows, about the `count_asked_rows()` of them: `SparseState<State>` when that is fewer than one row
-/// in `max_rows_per_asked_row`, `ChunkedState<State>` when it is not and the keys outgrow the cache, else `State`.
+/// Calls `run.template operator()<S>(asks_few_rows)` with the state type `S` for a caller that asks about the `rows` of
+/// its block, or, if it skips rows, about the `count_asked_rows()` of them. `asks_few_rows` is whether that is fewer than
+/// one row in `max_rows_per_asked_row`, for `RowRange::asks_few_rows`. `S` is `SparseState<State>` for few rows, else
+/// `ChunkedState<State>` when the keys outgrow the cache, else `State`.
 template <typename State, typename CountAskedRows, typename Run>
 ALWAYS_INLINE void withStateForAskedRows(size_t rows, bool skips_rows, CountAskedRows && count_asked_rows, Run && run)
 {
-    if constexpr (!std::is_same_v<SparseState<State>, State>)
+    constexpr bool has_sparse_state = !std::is_same_v<SparseState<State>, State>;
+    constexpr bool has_chunked_state = !std::is_same_v<ChunkedState<State>, State>;
+    if constexpr (has_sparse_state || has_chunked_state)
     {
-        if (skips_rows && asksAboutFewRows(count_asked_rows(), rows))
+        const bool asks_few_rows = skips_rows && asksAboutFewRows(count_asked_rows(), rows);
+        if constexpr (has_sparse_state)
         {
-            run.template operator()<SparseState<State>>();
-            return;
+            if (asks_few_rows)
+            {
+                run.template operator()<SparseState<State>>(true);
+                return;
+            }
+        }
+        if constexpr (has_chunked_state)
+        {
+            if (keysOutgrowCache<State>(rows))
+            {
+                run.template operator()<ChunkedState<State>>(asks_few_rows);
+                return;
+            }
         }
     }
-    if constexpr (!std::is_same_v<ChunkedState<State>, State>)
-    {
-        if (keysOutgrowCache<State>(rows) && !(skips_rows && asksAboutFewRows(count_asked_rows(), rows)))
-        {
-            run.template operator()<ChunkedState<State>>();
-            return;
-        }
-    }
-    run.template operator()<State>();
+    run.template operator()<State>(false);
 }
 
 namespace columns_hashing_impl

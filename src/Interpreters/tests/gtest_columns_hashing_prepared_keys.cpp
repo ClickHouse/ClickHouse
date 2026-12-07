@@ -806,7 +806,7 @@ void checkChunks(std::vector<size_t> widths, bool nullable, const std::string & 
 }
 
 /// A sparse state over the whole block for a caller that skips rows packs no keys ahead of the asked ones, unless the
-/// set packs its block for every caller (nullable keys of widths 1, 2, 4, 8 and 16 bytes).
+/// set packs its block for a caller that does not ask about few rows (nullable keys of widths 1, 2, 4, 8 and 16 bytes).
 template <typename State, typename Key>
 void checkSparseState(const FixedWidthKeyColumns & keys, bool packs_block)
 {
@@ -820,6 +820,11 @@ void checkSparseState(const FixedWidthKeyColumns & keys, bool packs_block)
         ASSERT_EQ(state.getKeyHolder(row, arena), keys.template expected<Key>(row)) << "row " << row;
     if (!packs_block)
         ASSERT_EQ(state.prepared_keys.capacity(), 0);
+
+    Sparse few(keys.columns, keys.sizes, nullptr, {.skips_rows = true, .asks_few_rows = true});
+    for (size_t row = 0; row < keys.rows; row += 7)
+        ASSERT_EQ(few.getKeyHolder(row, arena), keys.template expected<Key>(row)) << "row " << row;
+    ASSERT_EQ(few.prepared_keys.capacity(), 0);
 }
 
 }
@@ -955,6 +960,44 @@ TEST(ColumnsHashingPreparedKeys, ChunkedStateHasTheKeysOfTheWholeBlockState)
 
     static_assert(std::is_same_v<ColumnsHashing::ChunkedState<WholeBlockState64>, WholeBlockState64>);
     static_assert(std::is_same_v<ColumnsHashing::ChunkedState<WholeBlockState256>, WholeBlockState256>);
+}
+
+/// `withStateForAskedRows` picks the sparse state for few asked rows, and the chunked state of 16-byte keys that outgrow
+/// the cache, which packs few asked rows one by one.
+TEST(ColumnsHashingPreparedKeys, StateForAskedRows)
+{
+    const size_t large = getL2CacheSize() / sizeof(UInt128) + 1;
+    ASSERT_TRUE(ColumnsHashing::keysOutgrowCache<WholeBlockState>(large));
+    const size_t small = 1000;
+    ASSERT_FALSE(ColumnsHashing::keysOutgrowCache<WholeBlockState>(small));
+
+    const auto picked = [&]<typename State>(size_t rows, bool skips_rows, size_t asked_rows)
+    {
+        std::string name;
+        ColumnsHashing::withStateForAskedRows<State>(
+            rows,
+            skips_rows,
+            [&] { return asked_rows; },
+            [&]<typename S>(bool asks_few_rows)
+            {
+                if constexpr (std::is_same_v<S, State>)
+                    name = "State";
+                else if constexpr (std::is_same_v<S, ColumnsHashing::SparseState<State>>)
+                    name = "SparseState";
+                else if constexpr (std::is_same_v<S, ColumnsHashing::ChunkedState<State>>)
+                    name = "ChunkedState";
+                name += asks_few_rows ? ", few rows" : "";
+            });
+        return name;
+    };
+
+    EXPECT_EQ(picked.template operator()<WholeBlockState>(small, true, 0), "State");
+    EXPECT_EQ(picked.template operator()<WholeBlockState>(large, false, 0), "ChunkedState");
+    EXPECT_EQ(picked.template operator()<WholeBlockState>(large, true, large / 2), "ChunkedState");
+    EXPECT_EQ(picked.template operator()<WholeBlockState>(large, true, large / 100), "ChunkedState, few rows");
+    EXPECT_EQ(picked.template operator()<NullableWholeBlockState256>(small, true, small / 100), "SparseState, few rows");
+    EXPECT_EQ(picked.template operator()<NullableWholeBlockState256>(small, true, small / 2), "State");
+    EXPECT_EQ(picked.template operator()<NullableWholeBlockState256>(small, false, 0), "State");
 }
 
 TEST(ColumnsHashingPreparedKeys, SparseStateTypes)

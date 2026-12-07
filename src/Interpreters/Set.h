@@ -287,7 +287,8 @@ private:
         ConstNullMapPtr null_map,
         ColumnUInt8::Container * out_filter,
         ColumnUInt64::Container * out_new_rows,
-        size_t max_keys);
+        size_t max_keys,
+        bool asks_few_rows);
 
     template <typename Method>
     void executeImpl(
@@ -305,7 +306,8 @@ private:
         ColumnUInt8::Container & vec_res,
         bool negative,
         size_t rows,
-        ConstNullMapPtr null_map) const;
+        ConstNullMapPtr null_map,
+        bool asks_few_rows) const;
 
     /// Returns whether the keys of the set, its table and arena, take at least the smallest run of its
     /// builder (see `DiskSetBuilder::getMinBytesInRun`). Spilling fewer keys would release less

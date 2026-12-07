@@ -1401,14 +1401,17 @@ void NO_INLINE Aggregator::executeImpl(
     {
         if (rows.skips_rows)
         {
+            rows.asks_few_rows = true;
             run.template operator()<ColumnsHashing::SparseState<State>, ColumnsHashing::SparseState<StateNoCache>>();
             return;
         }
     }
     if constexpr (!for_sub_range && !std::is_same_v<ColumnsHashing::ChunkedState<State>, State>)
     {
-        if (!all_keys_are_const && !rows.skips_rows && ColumnsHashing::keysOutgrowCache<State>(row_end - row_begin))
+        if (!all_keys_are_const && ColumnsHashing::keysOutgrowCache<State>(row_end - row_begin))
         {
+            /// Past the boundary of the top-K heap few rows are asked about, so their keys are packed one by one.
+            rows.asks_few_rows = rows.skips_rows;
             run.template operator()<ColumnsHashing::ChunkedState<State>, ColumnsHashing::ChunkedState<StateNoCache>>();
             return;
         }
