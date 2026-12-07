@@ -107,9 +107,6 @@
 [submodule "contrib/rocksdb"]
 	path = contrib/rocksdb
 	url = https://github.com/ClickHouse/rocksdb
-[submodule "contrib/xz"]
-	path = contrib/xz
-	url = https://github.com/tukaani-project/xz
 [submodule "contrib/abseil-cpp"]
 	path = contrib/abseil-cpp
 	url = https://github.com/abseil/abseil-cpp.git
@@ -158,9 +155,6 @@
 [submodule "contrib/azure"]
 	path = contrib/azure
 	url = https://github.com/ClickHouse/azure-sdk-for-cpp
-[submodule "contrib/minizip-ng"]
-	path = contrib/minizip-ng
-	url = https://github.com/ClickHouse/minizip-ng
 [submodule "contrib/wyhash"]
 	path = contrib/wyhash
 	url = https://github.com/wangyi-fudan/wyhash
