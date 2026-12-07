@@ -474,7 +474,11 @@ bool shouldIgnoreQuota(const TableNode & table_node)
     return false;
 }
 
-NameAndTypePair chooseSmallestColumnToReadFromStorage(const StoragePtr & storage, const StorageSnapshotPtr & storage_snapshot, const NameSet & column_names_allowed_to_select)
+NameAndTypePair chooseSmallestColumnToReadFromStorage(
+    const StoragePtr & storage,
+    const StorageSnapshotPtr & storage_snapshot,
+    const NameSet & column_names_allowed_to_select,
+    const ContextPtr & query_context)
 {
     /** We need to read at least one column to find the number of rows.
       * We will find a column with minimum <compressed_size, type_size, uncompressed_size>.
@@ -539,6 +543,17 @@ NameAndTypePair chooseSmallestColumnToReadFromStorage(const StoragePtr & storage
     if (column_names_and_types.empty())
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
             "Cannot read from table expression with no columns");
+
+    /// Skip the columns the storage cannot read with this query, unless none is left: then `read` reports why.
+    if (const auto unreadable = storage->getUnreadableColumns(query_context); !unreadable.empty())
+    {
+        NamesAndTypesList readable;
+        for (const auto & column : column_names_and_types)
+            if (!unreadable.contains(column.getNameInStorage()))
+                readable.push_back(column);
+        if (!readable.empty())
+            column_names_and_types = std::move(readable);
+    }
 
     return ExpressionActions::getCheapestColumnToRead(
         column_names_and_types, storage->getColumnSizes(), /*skip_subcolumns=*/ !filtered_by_allowed_columns);
@@ -635,6 +650,7 @@ bool applyTrivialCountIfPossible(
     /// However, we may still not be able to rewrite the plan in this function (e.g. `totalRows()` may return `std::nullopt` for some
     /// storages), and the following checks are devoted to verify that we can do it right here.
     select_query_info.optimize_trivial_count = true;
+    select_query_info.trivial_count_without_arguments = count_aggregate->as<const FunctionNode &>().getArguments().getNodes().empty();
 
     /// Do not apply trivial count optimization if we're the follower. Because if every follower blindly returns totalRows(),
     /// the result will be R times the actual count of rows, where R is the number of replicas.
@@ -860,7 +876,7 @@ void prepareBuildQueryPlanForTableExpression(const QueryTreeNodePtr & table_expr
         {
             const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
             const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
-            additional_column_to_read = chooseSmallestColumnToReadFromStorage(storage, storage_snapshot, columns_names_allowed_to_select);
+            additional_column_to_read = chooseSmallestColumnToReadFromStorage(storage, storage_snapshot, columns_names_allowed_to_select, query_context);
             /// The injected column is picked among the currently granted ones and stands for "read
             /// any column"; access re-checks must not require that specific column (see the getter).
             table_expression_data.setReadsOnlyInjectedColumn(true);
