@@ -53,7 +53,7 @@ SELECT CAST('' AS AggregateFunction(${P}avg, Float64)); -- { serverError NOT_IMP
 SELECT count() FROM (SELECT ${P}avgState(x) AS s FROM src GROUP BY k) GROUP BY s; -- { serverError NOT_IMPLEMENTED }
 -- External aggregation that writes states. The adaptive aggregator writes rows, so it has no such limit.
 SELECT number AS k, ${P}avg(number) FROM numbers(200000) GROUP BY k FORMAT Null
-SETTINGS max_bytes_before_external_group_by = 1, max_bytes_ratio_before_external_group_by = 0, enable_adaptive_aggregator = 0; -- { serverError NOT_IMPLEMENTED }
+SETTINGS max_bytes_before_external_group_by = 1, max_bytes_ratio_before_external_group_by = 0, group_by_two_level_threshold = 1, enable_adaptive_aggregator = 0; -- { serverError NOT_IMPLEMENTED }
 -- The second replica sends states to the initiator.
 SELECT ${P}avg(x) FROM remote('127.0.0.{1,2}', currentDatabase(), src) SETTINGS prefer_localhost_replica = 0; -- { serverError NOT_IMPLEMENTED }
 

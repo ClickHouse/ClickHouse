@@ -107,9 +107,9 @@ FROM numbers(6) ORDER BY number;
 
 SELECT '-- totals, rollup, cube, grouping sets';
 SELECT number % 2 AS k, ${P}wsum(number, 1), ${P}avg(number) FROM numbers(10) GROUP BY k WITH TOTALS ORDER BY k;
-SELECT number % 2 AS a, number % 3 AS b, ${P}wsum(number, 1), ${P}avg(number) FROM numbers(12) GROUP BY ROLLUP(a, b) ORDER BY a, b;
-SELECT number % 2 AS a, number % 3 AS b, ${P}wsum(number, 1) FROM numbers(12) GROUP BY CUBE(a, b) ORDER BY a, b;
-SELECT number % 2 AS a, number % 3 AS b, ${P}wsum(number, 1) FROM numbers(12) GROUP BY GROUPING SETS ((a), (b)) ORDER BY a, b;
+SELECT number % 2 AS a, number % 3 AS b, ${P}wsum(number, 1), ${P}avg(number) FROM numbers(12) GROUP BY ROLLUP(a, b) ORDER BY ALL;
+SELECT number % 2 AS a, number % 3 AS b, ${P}wsum(number, 1) FROM numbers(12) GROUP BY CUBE(a, b) ORDER BY ALL;
+SELECT number % 2 AS a, number % 3 AS b, ${P}wsum(number, 1) FROM numbers(12) GROUP BY GROUPING SETS ((a), (b)) ORDER BY ALL;
 SELECT number % 4 AS k, ${P}wsum(number, 1) AS s FROM numbers(100) GROUP BY k HAVING s > 1200 ORDER BY k;
 
 SELECT '-- aggregation in order';
