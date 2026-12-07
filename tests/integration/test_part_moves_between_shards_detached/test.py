@@ -409,6 +409,46 @@ def test_move_refuses_occupant_with_same_checksum_and_other_metadata(
     drop_tables(name)
 
 
+def test_move_refuses_occupant_with_other_invalidated_system_columns(started_cluster):
+    """`invalidated_system_columns.txt` is excluded from the checksums as well. It names the
+    physically stored `_block_number` / `_block_offset` values the part disclaims, so an occupant
+    that differs only there is not this entry's publication either."""
+    name = create_tables("t_invalidated")
+
+    s0.query(f"INSERT INTO {name} VALUES (1, 'from_s0')")
+    s1.query(f"ALTER TABLE {name} FETCH PART '{PART}' FROM '/clickhouse/tables/{name}_s0'")
+    occupant = s1.query(
+        f"SELECT path FROM system.detached_parts WHERE database = currentDatabase()"
+        f" AND table = '{name}' AND name = '{PART}'"
+    ).strip().rstrip("/")
+    before_checksums = s1.exec_in_container(["bash", "-c", f"cd {occupant} && md5sum checksums.txt"])
+    # A plain INSERT writes no such file, so the occupant gains one and nothing else changes.
+    s1.exec_in_container(
+        ["bash", "-c", f"cd {occupant} && test ! -e invalidated_system_columns.txt"
+         f" && printf '_block_number\\n' > invalidated_system_columns.txt"]
+    )
+    assert s1.exec_in_container(["bash", "-c", f"cd {occupant} && md5sum checksums.txt"]) == before_checksums
+
+    move_to_shard(name)
+    wait_for_clone_outcome(s1, name)
+
+    assert not reused_detached_part(s1, name), "an occupant with other invalidated columns was reused"
+    assert not published_to_detached(s1, name), "clone published over an occupied name"
+    assert "DIRECTORY_ALREADY_EXISTS" in s1.query(
+        f"SELECT last_exception FROM system.replication_queue"
+        f" WHERE database = currentDatabase() AND table = '{name}'"
+        f" AND type = 'CLONE_PART_FROM_SHARD'"
+    ), "the refusal has to name the conflict on this entry"
+
+    s1.query(
+        f"ALTER TABLE {name} DROP DETACHED PART '{PART}'", settings={"allow_drop_detached": 1}
+    )
+    wait_for_move_state(s0, name, "DONE")
+    assert s1.query(f"SELECT k, v FROM {name} ORDER BY k").strip() == "1\tfrom_s0"
+
+    drop_tables(name)
+
+
 def test_move_without_conflict(started_cluster):
     """Control: passes on unpatched master too, so the suite above is specific to the conflict."""
     name = create_tables("t_control")
