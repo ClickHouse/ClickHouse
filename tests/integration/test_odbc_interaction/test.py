@@ -1111,12 +1111,12 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
             ("SELECT x AS id, y SHUTDOWN FROM t1", "must write every alias with AS"),
             ("SELECT [''''] = 1 AS id, y AS value FROM t1", "cannot contain square brackets"),
             ("SELECT x AS id, y AS value FROM t1", "cannot contain whitespace other than ASCII"),
-            ("SELECT x AS id, y AS value FROM t1 QUALIFY EXEC(''''DROP TABLE t1'''')", "can contain only standard SQL keywords"),
-            ("SELECT x AS id, y AS value FROM t1 PREWHERE EXEC(''''DROP TABLE t1'''')", "can contain only standard SQL keywords"),
-            ("SELECT x AS id, y DIV EXEC(''''DROP TABLE t1'''') AS value FROM t1", "can contain only standard SQL keywords"),
+            ("SELECT x AS id, y AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            ("SELECT x AS id, y AS value FROM t1 PREWHERE EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            ("SELECT x AS id, y DIV EXEC(''DROP TABLE t1'') AS value FROM t1", "can contain only standard SQL keywords"),
             # A column named as the keyword does not hide it, and neither does the name of the function made from `ilike`.
-            ("SELECT QUALIFY AS id, y AS value FROM t1 QUALIFY EXEC(''''DROP TABLE t1'''')", "can contain only standard SQL keywords"),
-            ("SELECT 1 AS id, y ilike (EXEC(''''DROP TABLE t1'''')) AS value FROM t1", "can contain only standard SQL keywords"),
+            ("SELECT QUALIFY AS id, y AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            ("SELECT 1 AS id, y ilike (EXEC(''DROP TABLE t1'')) AS value FROM t1", "can contain only standard SQL keywords"),
         ]:
             create(query)
             error = node1.query_and_get_error("SYSTEM RELOAD DICTIONARY odbc_dict_select")
@@ -1124,7 +1124,7 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
 
         for query in [
             "SELECT x AS id, y AS value FROM t1",
-            "SELECT t1.x AS id, max(y) AS value FROM t1 WHERE x IS NOT NULL AND y LIKE ''''%'''' GROUP BY t1.x ORDER BY id DESC",
+            "SELECT t1.x AS id, max(y) AS value FROM t1 WHERE x IS NOT NULL AND y LIKE ''%'' GROUP BY t1.x ORDER BY id DESC",
         ]:
             create(query)
             node1.query("SYSTEM RELOAD DICTIONARY odbc_dict_select")
