@@ -2891,7 +2891,7 @@ Only `SELECT` queries executed with the analyzer (`enable_analyzer = 1`, the def
 
 The plan is masked with the [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) of the server, like the `query` column. A query in which a rule matches, in its text or in a query parameter, stores no plan, because constant folding can carry the masked text into the plan in a form no rule matches. Otherwise every text the plan holds, such as filter conditions, `IN` lists and output column names, is masked before it is stored, and the credentials in it, such as those of a URL, are hidden like in the `query` column. A query with secret arguments, such as the key of `encrypt`, stores no plan either, because they cannot be reliably hidden inside it.
 
-Enabling this setting makes the captured query collect per-processor timings, which is the same instrumentation [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) uses, so it is not free. Queries that are not captured are unaffected. Use [`log_query_plans_probability`](/reference/settings/session-settings/log-query#log_query_plans_probability) to capture only a random sample of queries.
+Enabling this setting makes the captured query collect per-processor timings, which is the same instrumentation [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) uses, so it is not free. Queries that are not captured are unaffected. Use [`log_query_plans_probability`](/reference/settings/session-settings/log-query#log_query_plans_probability) to capture only a random sample of queries, and [`log_query_plans_query_regexp`](/reference/settings/session-settings/log-query#log_query_plans_query_regexp) to capture only queries whose text matches a regular expression.
 
 That cost is decided before the query runs, so a captured query pays it even where its row is dropped afterwards by [`log_queries_min_type`](/reference/settings/session-settings/log#log_queries_min_type) or [`log_queries_min_query_duration_ms`](/reference/settings/session-settings/log#log_queries_min_query_duration_ms) — neither is knowable that early. A query answered from the [query cache](/concepts/features/performance/caches/query-cache) executes no plan and so has none to store.
 
@@ -2903,6 +2903,7 @@ See also:
 - [`EXPLAIN PLAN`](/reference/statements/explain#explain-plan)
 - [`log_query_plans_time`](/reference/settings/session-settings/log-query#log_query_plans_time)
 - [`log_query_plans_join_matches`](/reference/settings/session-settings/log-query#log_query_plans_join_matches)
+- [`log_query_plans_query_regexp`](/reference/settings/session-settings/log-query#log_query_plans_query_regexp)
 )", EXPERIMENTAL, \
         {"26.11", false, false, "New setting to capture the query plan actually executed, together with per-step runtime statistics."}) \
     DECLARE(Float, log_query_plans_probability, 1., R"(
@@ -2921,6 +2922,18 @@ Possible values:
 - 1 — The plan of every query is captured.
 )", EXPERIMENTAL, \
         {"26.12", 1., 1., "New setting to capture the query plan of only a random sample of queries when `log_query_plans` is enabled."}) \
+    DECLARE(String, log_query_plans_query_regexp, "", R"(
+Captures the query plan, as enabled by [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), only for queries whose text matches the given regular expression. A query that does not match does not pay the profiling cost of [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), and its `system.query_log` rows are still written, with an empty `query_plan` column.
+
+The expression has the [re2 syntax](https://github.com/google/re2/wiki/Syntax) and matches the way it does in function [`match`](/reference/functions/regular-functions/string-search-functions#match): a query matches if any part of its text does, `.` matches a line break too, and case matters unless the expression starts with `(?i)`. For example, `'(?i)join'` captures the queries that mention a join, and `'/[*] profile [*]/'` the queries marked with the comment `/* profile */`. An empty expression, the default, captures the plan of every query. An expression that is not valid fails every query it is matched against with error `CANNOT_COMPILE_REGEXP`.
+
+The text is the one the `query` column of `system.query_log` holds, but whole, even where [`log_queries_cut_to_length`](/reference/settings/session-settings/log-queries#log_queries_cut_to_length) cuts the column: the query as the client sent it, or, for a query with [query parameters](/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client#cli-queries-with-parameters), the query formatted on one line with their values in it. So `SELECT match(query, '<expression>') FROM system.query_log` shows which of the logged queries the expression matches. Set it with `SET`, in a settings profile or as a parameter of the client, rather than in the `SETTINGS` clause of the query: there, the text of the query holds the expression itself, which the expression usually matches.
+
+The text is known before the query is planned, so the choice is made then, and a query that does not match pays nothing, the extra bookkeeping of [`log_query_plans_join_matches`](/reference/settings/session-settings/log-query#log_query_plans_join_matches) included.
+
+It applies together with [`log_query_plans_probability`](/reference/settings/session-settings/log-query#log_query_plans_probability): a query has its plan captured only if its text matches and it is selected by the sampling, so with `log_query_plans_probability = 0.1` about one in ten of the matching queries have their plan captured. Like the sampling, the choice cannot depend on how long the query takes: with [`log_queries_min_query_duration_ms`](/reference/settings/session-settings/log-queries#log_queries_min_query_duration_ms), the slow matching queries write rows that carry a plan, and every matching query, fast ones included, pays the profiling cost.
+)", EXPERIMENTAL, \
+        {"26.12", "", "", "New setting to capture the query plan only of queries whose text matches a regular expression when `log_query_plans` is enabled."}) \
     DECLARE(Bool, log_query_plans_time, false, R"(
 When [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) captures a query, also collect the work intervals of its processors, the same as the `time` setting of [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze-concurrency). The plan stored in `system.query_log.query_plan` then has `Time` and `Concurrency` groups on its steps, with the wall-clock time and the concurrency level of each step and of its branch, and an `ExecutionTimeBreakdown` at its root, which splits the execution time into the time spent in the steps of the plan, outside them, and with no thread running anything.
 
