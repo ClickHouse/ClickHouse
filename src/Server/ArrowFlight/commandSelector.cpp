@@ -496,6 +496,7 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     {"LanceS3", "REMOTE TABLE"},
     {"MaterializedPostgreSQL", "REMOTE TABLE"},
     {"MongoDB", "REMOTE TABLE"},
+    {"MSSQL", "REMOTE TABLE"},
     {"MySQL", "REMOTE TABLE"},
     {"NATS", "REMOTE TABLE"},
     {"ODBC", "REMOTE TABLE"},

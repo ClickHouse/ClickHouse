@@ -314,7 +314,7 @@ private:
     /// row count. A child row is invisible when only invisible slots reference it, or when no slot
     /// references it at all.
     std::optional<InvisibleRowsMask> buildOffsetsChildInvisibleMask(
-        size_t rows, Int64 base, Int64 prev, const PaddedPODArray<UInt64> & offsets,
+        size_t rows, Int64 base, Int64 prev, PaddedSpan<const UInt64> offsets,
         const InvisibleRowsMask * invisible_rows) const;
 
     /// Whether the subtree starting at the next node decodes to a column determined by its size alone: it
