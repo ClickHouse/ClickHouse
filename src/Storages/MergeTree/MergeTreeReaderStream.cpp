@@ -113,7 +113,7 @@ void MergeTreeReaderStream::init()
     auto set_initial_bounds = [this, right_offset](ReadPipeline & pipeline)
     {
         if (file_view)
-            pipeline.setInitialReadBounds(file_view->begin, file_view->end);
+            pipeline.setInitialReadBounds(file_view->begin, file_view->end, /*bound_cache_reads=*/ true);
         else if (right_offset)
             pipeline.setInitialReadUntilPosition(right_offset);
     };
@@ -131,7 +131,7 @@ void MergeTreeReaderStream::init()
         auto buffer = pipeline.build();
         if (file_view)
             return std::make_unique<ReadBufferFromFileView>(
-                std::move(buffer), view_file_name, file_view->begin, file_view->end);
+                std::move(buffer), view_file_name, file_view->begin, file_view->end, /*bound_cache_reads=*/ true);
         return buffer;
     };
 
@@ -171,7 +171,7 @@ void MergeTreeReaderStream::init()
                 auto inner = pipeline.build();
                 if (file_view)
                     return std::make_unique<ReadBufferFromFileView>(
-                        std::move(inner), view_file_name, file_view->begin, file_view->end);
+                        std::move(inner), view_file_name, file_view->begin, file_view->end, /*bound_cache_reads=*/ true);
                 return inner;
             },
             uncompressed_cache,

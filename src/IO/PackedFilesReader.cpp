@@ -163,7 +163,9 @@ std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::readFile(
     /// So just disable them.
     ReadPipeline pipeline;
     disk->prepareRead(data_file_name, patchSettings(settings, size), read_hint, pipeline);
-    pipeline.setInitialReadBounds(offset, offset + size);
+    /// Only the header read: the cache aligns the reads of the file as for any file, so that it also caches the small
+    /// files next to it in the archive for their reads.
+    pipeline.setInitialReadBounds(offset, offset + size, /*bound_cache_reads=*/ false);
     return std::make_unique<ReadBufferFromFileView>(pipeline.build(), file_name, offset, offset + size);
 }
 

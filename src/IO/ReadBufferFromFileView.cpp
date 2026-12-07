@@ -12,7 +12,7 @@ namespace ErrorCodes
 }
 
 ReadBufferFromFileView::ReadBufferFromFileView(
-    std::unique_ptr<ReadBufferFromFileBase> impl_, const String & file_name_, off_t left_bound_, off_t right_bound_)
+    std::unique_ptr<ReadBufferFromFileBase> impl_, const String & file_name_, off_t left_bound_, off_t right_bound_, bool bound_cache_reads)
     : impl(std::move(impl_))
     , file_name(file_name_)
     , left_bound(left_bound_)
@@ -29,9 +29,8 @@ ReadBufferFromFileView::ReadBufferFromFileView(
         ByteRangeSet slice;
         slice.add({left_bound, right_bound - left_bound});
         impl->setRequestMap(std::move(slice));
-        /// A cache below must not download the bytes of the neighbors in the archive, which a read of this file never
-        /// needs.
-        impl->setReadBounds(left_bound, right_bound);
+        if (bound_cache_reads)
+            impl->setReadBounds(left_bound, right_bound);
     }
 
     /// Seek to the begin of file.
@@ -73,7 +72,8 @@ void ReadBufferFromFileView::setRequestMap(ByteRangeSet ranges)
 
 void ReadBufferFromFileView::setReadBounds(size_t left, size_t right)
 {
-    /// A view inside this one (a region of a file inside an archive) narrows the bounds this view set.
+    /// In the offsets of the underlying file and within this view, also for a view inside this one (a region of a file
+    /// inside an archive), whether or not this view bounds its own reads.
     left = std::min(left_bound + left, right_bound);
     right = std::min(left_bound + right, right_bound);
     if (left < right)

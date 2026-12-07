@@ -211,8 +211,9 @@ MergeTreeMarksLoader::OpenedMarks MergeTreeMarksLoader::openMarksReader()
 
         ReadPipeline pipeline;
         data_part_storage->prepareRead(mrk_path, read_settings.adjustBufferSize(slice_size), slice_size, pipeline);
-        pipeline.setInitialReadBounds(slice->begin, slice->end);
-        auto view = std::make_unique<ReadBufferFromFileView>(pipeline.build(), path_for_errors, slice->begin, slice->end);
+        pipeline.setInitialReadBounds(slice->begin, slice->end, /*bound_cache_reads=*/ true);
+        auto view = std::make_unique<ReadBufferFromFileView>(
+            pipeline.build(), path_for_errors, slice->begin, slice->end, /*bound_cache_reads=*/ true);
         auto reader = std::make_unique<CompressedReadBufferFromFile>(std::move(view));
         return {
             .reader = std::move(reader), .adaptive = false, .mark_size = mark_size, .path_for_errors = std::move(path_for_errors),

@@ -218,7 +218,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::build() const
 
     /// Keep a filesystem cache's file segments of a range read within it; see `wrapDecryption`. Without such a cache
     /// this bound has no reader to act on it, and leaving it unset keeps a range read identical to an unbounded one.
-    if (initial_read_bounds && !filesystem_caches.empty())
+    if (initial_read_bounds && initial_read_bounds_bound_cache_reads && !filesystem_caches.empty())
         impl->setReadBounds(initial_read_bounds->first, initial_read_bounds->second);
 
     return impl;
@@ -325,7 +325,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
     /// The read bounds in the file's physical offsets (past the encryption headers the executor reads and
     /// strips), so the cache keeps its segments of a range read within it; see `wrapDecryption`.
     std::optional<std::pair<size_t, size_t>> cache_read_bounds;
-    if (initial_read_bounds)
+    if (initial_read_bounds && initial_read_bounds_bound_cache_reads)
     {
         size_t headers_size = 0;
 #if USE_SSL
