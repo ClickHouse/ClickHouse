@@ -1,6 +1,7 @@
 import logging
 import os
 import tempfile
+import uuid
 import zipfile
 
 import pytest
@@ -282,14 +283,26 @@ def test_archive_syntax_disabled_for_cluster_user(started_cluster):
             "ReplicatedMergeTree('/clickhouse/tables/archive_syntax_replicated', '{replica}') ORDER BY i"
         )
     for table in ("archive_syntax_distributed", "archive_syntax_replicated"):
+        query_id = f"{table}_{uuid.uuid4().hex}"
         error = node.query_and_get_error(
             f"INSERT INTO {table} SELECT * FROM fileCluster('no_archive_syntax_cluster', "
             "'archive_syntax.zip :: member.csv', 'CSV', 's String, i UInt32') "
-            "SETTINGS parallel_distributed_insert_select = 2"
+            "SETTINGS parallel_distributed_insert_select = 2",
+            query_id=query_id,
         )
         assert (
             "SETTING_CONSTRAINT_VIOLATION" in error
             and "allow_archive_path_syntax" in error
+        )
+        # The node refused the INSERT forwarded by the parallel path, not a SELECT of an ordinary pipeline.
+        worker.query("SYSTEM FLUSH LOGS query_log")
+        assert (
+            worker.query(
+                "SELECT count() FROM system.query_log WHERE initial_query_id = "
+                f"'{query_id}' AND NOT is_initial_query AND query_kind = 'Insert' "
+                "AND type = 'ExceptionBeforeStart' AND exception_code = 452"
+            )
+            == "1\n"
         )
     assert worker.query("SELECT count() FROM archive_syntax_local") == "0\n"
     assert worker.query("SELECT count() FROM archive_syntax_replicated") == "0\n"
