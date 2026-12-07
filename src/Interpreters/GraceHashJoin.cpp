@@ -1244,7 +1244,8 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
     {
         std::shared_lock load_lock(load_mutex);
         if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets()
-            && !(external_join_threshold > 0 && hash_join->getTotalByteCount() * 2 >= external_join_threshold))
+            && !(external_join_threshold > 0 && hash_join->getTotalByteCount() * 2 >= external_join_threshold)
+            && !(spill_budget && spill_budget->getShareWhenOverBudget()))
         {
             /// Record the rows without a key that are added here as well: a later block that takes the path below
             /// must not mistake a bucket that holds such rows for a bucket of one key.

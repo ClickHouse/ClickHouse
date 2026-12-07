@@ -199,21 +199,6 @@ std::string SpillingHashJoin::getAlgorithm() const
 
 bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context)
 {
-    if (spill_budget && state.load(std::memory_order_acquire) == State::COLLECTING)
-    {
-        if (const size_t share = spill_budget->getShareWhenOverBudget(); share && hash_join->getTotalByteCount() * 2 >= share)
-        {
-            LOG_DEBUG(
-                log,
-                "The query reached its join spill budget ({}), {} holds {} bytes of its share of {}",
-                spill_budget->describe(),
-                hash_join->getName(),
-                hash_join->getTotalByteCount(),
-                share);
-            switchToExternalJoin(context);
-        }
-    }
-
     /// Fast path: already switched to the external join (no switch lock needed).
     if (state.load(std::memory_order_acquire) != State::COLLECTING)
     {
@@ -232,10 +217,25 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
     /// allocator exception. Threshold is half of `max_bytes_before_external_join` so that after
     /// the switch the live buffer (already at half) plus the conversion peak still fit under the
     /// configured cap.
+    size_t threshold = max_bytes_before_external_join;
+    if (spill_budget)
+        if (const size_t share = spill_budget->getShareWhenOverBudget())
+            threshold = std::min(threshold, share);
+
     const auto reaches_threshold
-        = [this](size_t bytes) { return JoinGrowthBudget::reachesSpillThreshold(bytes, max_bytes_before_external_join); };
+        = [threshold](size_t bytes) { return JoinGrowthBudget::reachesSpillThreshold(bytes, threshold); };
     if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold, getMaxBuildThreads()))
+    {
+        if (threshold < max_bytes_before_external_join)
+            LOG_DEBUG(
+                log,
+                "The query reached its join spill budget ({}), {} holds {} bytes of its share of {}",
+                spill_budget->describe(),
+                hash_join->getName(),
+                hash_join->getTotalByteCount(),
+                threshold);
         switchToExternalJoin(context);
+    }
 
     /// Re-check: we may have just switched.
     if (state.load(std::memory_order_acquire) != State::COLLECTING)

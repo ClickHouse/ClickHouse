@@ -26,7 +26,7 @@ SETTINGS="
     max_bytes_before_external_join = 0,
     max_bytes_ratio_before_external_join = 0.06,
     max_bytes_in_join = 0,
-    enable_adaptive_memory_spill_scheduler = 0,
+    enable_robin_hood_hash_under_memory_pressure = 0,
     enable_parallel_replicas = 0,
     query_plan_join_swap_table = 0,
     query_plan_optimize_join_order_limit = 0,
@@ -45,6 +45,8 @@ function run()
 
 run "$ONE_JOIN" hash one_hash
 run "$SIX_JOINS" hash six_hash
+# A join over its share first halves its hash tables in the Robin Hood mode if that is enough, as at its own threshold.
+run "$SIX_JOINS" hash six_hash_robin_hood "enable_robin_hood_hash_under_memory_pressure = 1"
 run "$ONE_JOIN" grace_hash one_grace
 run "$SIX_JOINS" grace_hash six_grace
 # Each right table arrives as one block, so only the check after the insert can hold it to its share.
@@ -55,8 +57,11 @@ $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
     SELECT
         replaceOne(replaceOne(log_comment, '05857_', ''), '_${CLICKHOUSE_DATABASE}', '') AS name,
-        -- \`hash\` spills by switching to \`GraceHashJoin\`, \`grace_hash\` by writing buckets to disk.
-        if(name LIKE '%grace', ProfileEvents['ExternalJoinUncompressedBytes'], ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin']) > 0 AS spilled
+        -- \`hash\` spills by switching to \`GraceHashJoin\` (or halves first), \`grace_hash\` by writing buckets to disk.
+        multiIf(
+            name LIKE '%grace', ProfileEvents['ExternalJoinUncompressedBytes'],
+            name LIKE '%robin_hood', ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] + ProfileEvents['JoinRobinHoodHalvedBuckets'],
+            ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin']) > 0 AS spilled
     FROM system.query_log
     WHERE current_database = currentDatabase()
         AND log_comment LIKE '05857\\_%\\_${CLICKHOUSE_DATABASE}'
