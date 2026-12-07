@@ -30,13 +30,14 @@ private:
     bool readField(IColumn & column, size_t column_idx);
     void skipField();
     bool prepareRow();
-    void updateColumnMapping(Names next_names);
+    void updateColumnMapping(const Names & next_names);
 
     bool supportsCountRows() const override { return true; }
     size_t countRows(size_t max_block_size) override;
 
     String table_name;
     MySQLDumpColumnState column_state;
+    Names last_raw_column_names;
     DataTypes types;
     BlockNameMap column_indexes_by_names;
     const FormatSettings format_settings;

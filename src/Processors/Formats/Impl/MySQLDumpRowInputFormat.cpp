@@ -555,14 +555,19 @@ void MySQLDumpRowInputFormat::readPrefix()
     readFirstCreateAndInsertQueries(*in, table_name, structure_from_create, column_names);
     checkStartOfRow(*in);
     column_state.create_names = structure_from_create.getNames();
+    Names raw_column_names;
     if (format_settings.mysql_dump.map_column_names)
+    {
+        raw_column_names = column_names;
         normalizeMySQLDumpColumnNames(column_names, column_state.create_names, &column_indexes_by_names);
+    }
     column_state.first_names = column_names;
     column_state.has_explicit_columns = !column_names.empty();
-    updateColumnMapping(std::move(column_names));
+    updateColumnMapping(column_names);
+    last_raw_column_names = std::move(raw_column_names);
 }
 
-void MySQLDumpRowInputFormat::updateColumnMapping(Names next_names)
+void MySQLDumpRowInputFormat::updateColumnMapping(const Names & next_names)
 {
     ColumnMapping next_mapping;
     if (format_settings.mysql_dump.map_column_names && (!next_names.empty() || !column_state.create_names.empty()))
@@ -572,19 +577,20 @@ void MySQLDumpRowInputFormat::updateColumnMapping(Names next_names)
 
     next_mapping.is_set = column_mapping->is_set;
     *column_mapping = std::move(next_mapping);
-    column_state.current_names = std::move(next_names);
 }
 
 bool MySQLDumpRowInputFormat::prepareRow()
 {
     std::optional<Names> next_names;
     bool has_row = prepareNextMySQLDumpRow(*in, table_name, next_names);
-    if (next_names && format_settings.mysql_dump.map_column_names)
-    {
-        normalizeMySQLDumpColumnNames(*next_names, column_state.create_names, &column_indexes_by_names);
-        validateMySQLDumpColumnNames(table_name, column_state, *next_names);
-        updateColumnMapping(std::move(*next_names));
-    }
+    if (!next_names || !format_settings.mysql_dump.map_column_names || *next_names == last_raw_column_names)
+        return has_row;
+
+    Names column_names = *next_names;
+    normalizeMySQLDumpColumnNames(column_names, column_state.create_names, &column_indexes_by_names);
+    validateMySQLDumpColumnNames(table_name, column_state, column_names);
+    updateColumnMapping(column_names);
+    last_raw_column_names = std::move(*next_names);
     return has_row;
 }
 
@@ -666,7 +672,6 @@ NamesAndTypesList MySQLDumpSchemaReader::readSchema()
         return structure_from_create;
 
     checkStartOfRow(in);
-    normalizeMySQLDumpColumnNames(names, {}, nullptr);
     column_state.first_names = names;
     column_state.has_explicit_columns = !names.empty();
     updateColumnPermutation(std::move(names));
@@ -701,7 +706,6 @@ bool MySQLDumpSchemaReader::prepareRow()
     bool has_row = prepareNextMySQLDumpRow(in, table_name, next_names);
     if (next_names)
     {
-        normalizeMySQLDumpColumnNames(*next_names, column_state.create_names, nullptr);
         validateMySQLDumpColumnNames(table_name, column_state, *next_names);
         updateColumnPermutation(std::move(*next_names));
     }
