@@ -195,12 +195,14 @@ class FunctionRepeat final : public IFunction
             DataTypeInt64,
             DataTypeInt128,
             DataTypeInt256,
+            DataTypeInt512,
             DataTypeUInt8,
             DataTypeUInt16,
             DataTypeUInt32,
             DataTypeUInt64,
             DataTypeUInt128,
-            DataTypeUInt256>(type, std::forward<F>(f));
+            DataTypeUInt256,
+            DataTypeUInt512>(type, std::forward<F>(f));
     }
 
 public:

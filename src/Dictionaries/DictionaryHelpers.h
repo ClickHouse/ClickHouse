@@ -605,7 +605,7 @@ private:
     bool is_constant = false;
     bool constant_is_null = false;
     Field constant;
-    char constant_bytes[32]{};
+    char constant_bytes[64]{};
     std::string_view constant_string;
 
     /// Otherwise the column with a default value for every key, without `Nullable`, and its null map.

@@ -2538,13 +2538,26 @@ T byteswap(T x)
         {
             std::swap(x.items[0], x.items[1]);
         }
-        else
+        else if constexpr (sizeof(T) == 32)
         {
-            static_assert(sizeof(T) == 32);
             x.items[2] = std::byteswap(x.items[2]);
             x.items[3] = std::byteswap(x.items[3]);
             std::swap(x.items[0], x.items[3]);
             std::swap(x.items[1], x.items[2]);
+        }
+        else
+        {
+            static_assert(sizeof(T) == 64);
+            x.items[2] = std::byteswap(x.items[2]);
+            x.items[3] = std::byteswap(x.items[3]);
+            x.items[4] = std::byteswap(x.items[4]);
+            x.items[5] = std::byteswap(x.items[5]);
+            x.items[6] = std::byteswap(x.items[6]);
+            x.items[7] = std::byteswap(x.items[7]);
+            std::swap(x.items[0], x.items[7]);
+            std::swap(x.items[1], x.items[6]);
+            std::swap(x.items[2], x.items[5]);
+            std::swap(x.items[3], x.items[4]);
         }
     }
     return x;
@@ -2602,6 +2615,7 @@ template struct BigEndianHelper<Int32>;
 template struct BigEndianHelper<Int64>;
 template struct BigEndianHelper<Int128>;
 template struct BigEndianHelper<Int256>;
+template struct BigEndianHelper<Int512>;
 
 template <typename T>
 void BigEndianDecimalFixedSizeConverter<T>::convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
@@ -2640,6 +2654,7 @@ template struct BigEndianDecimalFixedSizeConverter<Int32>;
 template struct BigEndianDecimalFixedSizeConverter<Int64>;
 template struct BigEndianDecimalFixedSizeConverter<Int128>;
 template struct BigEndianDecimalFixedSizeConverter<Int256>;
+template struct BigEndianDecimalFixedSizeConverter<Int512>;
 
 template <typename T>
 static T convertBigEndianDecimalWideInteger(std::span<const char> data)
@@ -2647,7 +2662,7 @@ static T convertBigEndianDecimalWideInteger(std::span<const char> data)
     if (data.empty())
         throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected empty wide-integer Decimal value");
 
-    using Unsigned = std::conditional_t<sizeof(T) == sizeof(UInt128), UInt128, UInt256>;
+    using Unsigned = make_unsigned_t<T>;
     constexpr bool is_signed = std::numeric_limits<T>::is_signed;
     const bool negative = static_cast<uint8_t>(data.front()) >= 0x80;
 
@@ -2732,6 +2747,8 @@ template struct BigEndianDecimalWideIntegerConverter<Int128>;
 template struct BigEndianDecimalWideIntegerConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerConverter<Int256>;
 template struct BigEndianDecimalWideIntegerConverter<UInt256>;
+template struct BigEndianDecimalWideIntegerConverter<Int512>;
+template struct BigEndianDecimalWideIntegerConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalWideIntegerStringConverter<T>::convertColumn(
@@ -2763,6 +2780,8 @@ template struct BigEndianDecimalWideIntegerStringConverter<Int128>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerStringConverter<Int256>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt256>;
+template struct BigEndianDecimalWideIntegerStringConverter<Int512>;
+template struct BigEndianDecimalWideIntegerStringConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const
@@ -2796,6 +2815,7 @@ template struct BigEndianDecimalStringConverter<Int32>;
 template struct BigEndianDecimalStringConverter<Int64>;
 template struct BigEndianDecimalStringConverter<Int128>;
 template struct BigEndianDecimalStringConverter<Int256>;
+template struct BigEndianDecimalStringConverter<Int512>;
 
 Int96Converter::Int96Converter()
 {

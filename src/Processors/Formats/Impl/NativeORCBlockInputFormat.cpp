@@ -2928,10 +2928,11 @@ static bool orcUnionBranchMatchesType(
             return which.isStringOrFixedString();
         case ORC::TypeKind::BINARY:
             return which.isStringOrFixedString() || which.isIPv6() || which.isInt128() || which.isUInt128() || which.isInt256()
-                || which.isUInt256() || which.isDecimal256() || (which.isUUID() && isIcebergUUIDBinary(*orc_branch_type));
+                || which.isUInt256() || which.isDecimal256() || which.isInt512() || which.isUInt512() || which.isDecimal512()
+                || (which.isUUID() && isIcebergUUIDBinary(*orc_branch_type));
         case ORC::TypeKind::CHAR:
             return which.isStringOrFixedString() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256()
-                || which.isDecimal256();
+                || which.isDecimal256() || which.isInt512() || which.isUInt512() || which.isDecimal512();
         case ORC::TypeKind::LIST:
             return which.isArray() && orc_branch_type->getSubtypeCount() == 1
                 && orcUnionBranchMatchesType(
@@ -3442,9 +3443,15 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                         return readColumnWithBigNumberFromBinaryData<ColumnInt256>(orc_column, column_name, type_hint);
                     case TypeIndex::UInt256:
                         return readColumnWithBigNumberFromBinaryData<ColumnUInt256>(orc_column, column_name, type_hint);
-                    /// ORC doesn't support Decimal256 as separate type. We read and write it as binary data.
+                    case TypeIndex::Int512:
+                        return readColumnWithBigNumberFromBinaryData<ColumnInt512>(orc_column, column_name, type_hint);
+                    case TypeIndex::UInt512:
+                        return readColumnWithBigNumberFromBinaryData<ColumnUInt512>(orc_column, column_name, type_hint);
+                    /// ORC doesn't support Decimal256/Decimal512 as separate type. We read and write them as binary data.
                     case TypeIndex::Decimal256:
                         return readColumnWithBigNumberFromBinaryData<ColumnDecimal<Decimal256>>(orc_column, column_name, type_hint);
+                    case TypeIndex::Decimal512:
+                        return readColumnWithBigNumberFromBinaryData<ColumnDecimal<Decimal512>>(orc_column, column_name, type_hint);
                     default:;
                 }
             }
@@ -3471,6 +3478,12 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                         return readColumnWithBigNumberFromBinaryData<ColumnInt256>(orc_column, column_name, type_hint);
                     case TypeIndex::UInt256:
                         return readColumnWithBigNumberFromBinaryData<ColumnUInt256>(orc_column, column_name, type_hint);
+                    case TypeIndex::Int512:
+                        return readColumnWithBigNumberFromBinaryData<ColumnInt512>(orc_column, column_name, type_hint);
+                    case TypeIndex::UInt512:
+                        return readColumnWithBigNumberFromBinaryData<ColumnUInt512>(orc_column, column_name, type_hint);
+                    case TypeIndex::Decimal512:
+                        return readColumnWithBigNumberFromBinaryData<ColumnDecimal<Decimal512>>(orc_column, column_name, type_hint);
                     default:;
                 }
             }
@@ -4065,8 +4078,8 @@ The table below compares supported ORC data types and their corresponding ClickH
 | `Map`                                 | [Map](/reference/data-types/map)                                                                   | `Map`                    |
 | `Int`                                 | [IPv4](/reference/data-types/int-uint)                                                             | `Int`                    |
 | `Binary`                              | [IPv6](/reference/data-types/ipv6)                                                                 | `Binary`                 |
-| `Binary`                              | [Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint)                                    | `Binary`                 |
-| `Binary`                              | [Decimal256](/reference/data-types/decimal)                                                        | `Binary`                 |
+| `Binary`                              | [Int128/UInt128/Int256/UInt256/Int512/UInt512](/reference/data-types/int-uint)                     | `Binary`                 |
+| `Binary`                              | [Decimal256/Decimal512](/reference/data-types/decimal)                                             | `Binary`                 |
 | `Union`                               | [Variant](/reference/data-types/variant)                                                           | `Union`                  |
 
 - Other types are not supported.

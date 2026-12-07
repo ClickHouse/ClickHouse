@@ -541,6 +541,10 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
             else
                 fixed_string(32);
             break;
+        /// The 512-bit integers do not fit into a `DECIMAL` that ClickHouse reads back (it would need 154 or 155 digits),
+        /// so they are always written as raw bytes, like the narrower wide integers are by default.
+        case TypeIndex::UInt512: fixed_string(64); break;
+        case TypeIndex::Int512:  fixed_string(64); break;
         /// Parquet doesn't have a logical type for `IPv6`.
         case TypeIndex::IPv6:    fixed_string(16); break;
 
@@ -548,6 +552,7 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
         {
             const UInt32 precision = getDecimalPrecision(*type);
             const UInt32 scale = getDecimalScale(*type);
