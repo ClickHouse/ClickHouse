@@ -55,6 +55,9 @@ SELECT 'RENAME DATABASE, DETACH TABLE and ATTACH TABLE';
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic SETTINGS lazy_load_tables = 1;
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.samples VALUES ([0, 0]), ([100, 100]);
+-- The samples table is not loaded yet when the table is created.
+DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier} SYNC;
+ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab (id UInt64, vec Array(Float32))
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id FORMAT Null;
 RENAME DATABASE {CLICKHOUSE_DATABASE_1:Identifier} TO {CLICKHOUSE_DATABASE_2:Identifier} SETTINGS check_table_dependencies = 0; -- { serverError NOT_IMPLEMENTED }
@@ -64,17 +67,19 @@ ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab2 (id UInt64, vec Array(Float
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
 -- An alias of the table is detached as usual.
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.alias ENGINE = Alias('tab');
-DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.alias;
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.alias SYNC;
 -- The tables of a database are loaded by the database, also without the samples table and the experimental setting.
 DROP TABLE {CLICKHOUSE_DATABASE_1:Identifier}.samples;
-DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier} SYNC;
 SET allow_experimental_clustered_vector_merge_tree = 0;
 ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.tab (id, vec) VALUES (1, [0, 0]);
 SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.tab;
-DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier} SYNC;
 ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab; -- { serverError NOT_IMPLEMENTED }
+-- Also RENAME DATABASE, while the table is not loaded yet.
+RENAME DATABASE {CLICKHOUSE_DATABASE_1:Identifier} TO {CLICKHOUSE_DATABASE_2:Identifier} SETTINGS check_table_dependencies = 0; -- { serverError NOT_IMPLEMENTED }
 SET allow_experimental_clustered_vector_merge_tree = 1;
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 

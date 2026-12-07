@@ -62,6 +62,11 @@ CREATE ROW POLICY ${DB}_hide_samples ON $DB.samples USING 0 TO $USER_CREATE;"
 $CLICKHOUSE_CLIENT --user "$USER_CREATE" --allow_experimental_clustered_vector_merge_tree 1 -q "
 CREATE TABLE $DB.tab3 (id UInt64, vec Array(Float32)) $ENGINE ORDER BY id" 2>&1 | grep -o -m1 "The clustering function must return 4 centroids at level 0" | head -1
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE tab3"
+# More clusters than the samples table has rows: the error does not disclose the number of rows hidden by the policy.
+$CLICKHOUSE_CLIENT --user "$USER_CREATE" --allow_experimental_clustered_vector_merge_tree 1 -q "
+CREATE TABLE $DB.tab4 (id UInt64, vec Array(Float32))
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(2000)) ORDER BY id" 2>&1 \
+    | grep -o -m1 -e "The clustering function must return 2000 centroids at level 0" -e "1000 rows" | head -1
 $CLICKHOUSE_CLIENT -q "DROP ROW POLICY ${DB}_hide_samples ON $DB.samples"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $USER_RW, $USER_CREATE"

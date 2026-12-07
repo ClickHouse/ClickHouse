@@ -10,3 +10,4 @@ ACCESS_DENIED
 Training reads the samples with the row policies of the user who created the table
 The clustering function must return 4 centroids at level 0
 0
+The clustering function must return 2000 centroids at level 0

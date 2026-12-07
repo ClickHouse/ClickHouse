@@ -116,7 +116,7 @@ CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTr
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = uniqUpTo(4)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
 
 SELECT 'Samples table must have at least k rows';
-CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(101, 16, 20, 1000)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(101, 16, 20, 1000)) ORDER BY id; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 CREATE VIEW samples_view AS SELECT vec FROM samples;
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples_view', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE tab (id UInt64, vec Array(Float32)) ENGINE = ClusteredVectorMergeTree(vec, 'cosineDistance', 2, samples = 'samples', clustering = hierarchicalKMeans(100, 16, 20, 1000, 42, 1)) ORDER BY id FORMAT Null;

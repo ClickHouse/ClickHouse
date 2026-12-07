@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/StorageTableProxy.h>
 
 #include <Access/Common/AccessFlags.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -487,6 +488,10 @@ std::pair<StoragePtr, AggregateFunctionPtr> getClusteringFunction(
     if (!samples_storage)
         throw Exception(ErrorCodes::UNKNOWN_TABLE,
             "Samples table {} of ClusteredVectorMergeTree does not exist", samples_table.getFullName());
+    /// A table of a database with lazy_load_tables is a stand-in until it is loaded, which knows neither its number of rows nor all of
+    /// its metadata. The samples are read by training anyway.
+    if (const auto stand_in = std::dynamic_pointer_cast<StorageTableProxy>(samples_storage))
+        samples_storage = stand_in->getNested();
 
     /// The samples table must have a vector column with the same name as the vector column of the table.
     const String & vector_column = arguments.vector_column;
@@ -580,16 +585,14 @@ void checkIvfOrganizationForTable(
         const auto [samples_storage, aggregate_function] = getClusteringFunction(arguments, samples_table, context);
         checkClusteringResultType(aggregate_function->getResultType(), arguments.clustering_function);
 
-        /// Training k centroids needs at least k samples.
-        const UInt64 k = arguments.clustering_parameters[0].safeGet<UInt64>();
-        const auto samples_rows = samples_storage->totalRows(context);
-        if (!samples_rows)
+        /// The samples must be a table which stores its rows (e.g. not a view).
+        if (!samples_storage->totalRows(context))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot determine the number of rows of samples table {} of ClusteredVectorMergeTree", samples_table.getFullName());
-        if (*samples_rows < k)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Samples table {} of ClusteredVectorMergeTree has {} rows, but at least {} (the number of clusters) are required",
-                samples_table.getFullName(), *samples_rows, k);
+
+        /// Too few samples for k centroids are found by training, which reads the samples with the row policies of the user and
+        /// checks the number of centroids. The number of rows of the storage is not compared with k here: it would disclose the rows
+        /// hidden by a row policy.
     }
 }
 

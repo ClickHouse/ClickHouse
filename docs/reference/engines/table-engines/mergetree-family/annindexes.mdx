@@ -883,7 +883,7 @@ ClickHouse trains the centroids from a sample table, keeps them in an internal t
 #### Preparing a sample table {#ivf-sample-table}
 
 The centroids are trained from a representative sample of the vectors.
-The sample table must have a vector column with the same name as the IVF table, and at least as many rows as there are clusters.
+The sample table must have a vector column with the same name as the IVF table, and at least as many rows as there are clusters (rows hidden from the creating user by a row policy are not counted).
 The sample should be drawn uniformly at random rather than taken from the first rows of a table:
 
 ```sql
