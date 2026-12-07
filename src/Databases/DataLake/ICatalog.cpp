@@ -406,7 +406,7 @@ std::string TableMetadata::getMetadataLocation(const std::string & iceberg_metad
         /// endpoint already names it ("http://host:port/bucket"), so removing the endpoint from it does not always leave
         /// "bucket/path/".
         std::string data_location = (!endpoint.empty() && azure_account_with_suffix.empty())
-            ? (std::filesystem::path(location_without_path) / path / "").string()
+            ? withTrailingSlash(appendObjectStorageKeySegment(location_without_path, path))
             : getLocation();
 
         // Use the actual storage type prefix (e.g., s3://, file://, etc.)
