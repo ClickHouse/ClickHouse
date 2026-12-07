@@ -472,9 +472,7 @@ public:
 
     /// The fewest marks a stream takes at a time when `replicas` replicas read the given parts with `threads` streams
     /// each. A replica asks the coordinator for a task per stream at once. Its pool makes the tasks bigger than this
-    /// only while every stream of every replica still gets two of them (see `calculateMinMarksPerTask`). Without
-    /// `parallel_replicas_bound_read_task_size` a read in order has no such limit, and the size is the biggest its
-    /// pool can choose.
+    /// only while every stream of every replica still gets two of them (see `calculateMinMarksPerTask`).
     size_t getMinMarksPerTaskForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t threads, size_t replicas) const;
     /// The marks of the given parts, read with `streams` streams, that are sure to be split into such tasks. Out of
     /// order it is all of them. In order a request to a pool takes a task from every part of the pool at once (see
