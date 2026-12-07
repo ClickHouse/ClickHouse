@@ -52,7 +52,9 @@ void checkNamedCollectionOverridesInDictionarySource(
 
 /// Helper function to get named collection for table engine.
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
-/// If `dependent_table_id` is provided, registers the table as a dependency of the named collection.
+/// If `dependent_table_id` is provided, `asts` is the definition of that table: registers the table as a dependency of the
+/// named collection, and replaces in `asts` an override value that is an expression with a string literal of the value it
+/// evaluated to, so that loading the table again does not evaluate it again.
 /// Checks overrides in `SETTINGS` before the engine applies them.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
@@ -73,10 +75,12 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
 /// The dictionary's identity is derived from config_prefix, which has the form
 /// "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse"); the first
 /// component is used as the dictionary root to call StorageID::fromDictionaryConfig.
+/// `register_dependency` is disabled to look at the collection of a dictionary that is not created yet.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
-    ContextPtr context);
+    ContextPtr context,
+    bool register_dependency = true);
 
 /// Parses the ast as a key-value pair.
 /// Throws an exception if the key cannot be parsed as a string literal.
