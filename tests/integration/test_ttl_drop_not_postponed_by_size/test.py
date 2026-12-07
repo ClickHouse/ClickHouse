@@ -19,6 +19,7 @@ node = cluster.add_instance(
         "/ttl_drop_gate_a:size=64M",
         "/ttl_drop_gate_b:size=64M",
         "/ttl_drop_gate_c:size=64M",
+        "/ttl_drop_gate_d:size=64M",
         "/ttl_drop_gate_e:size=64M",
         "/ttl_drop_gate_orphan:size=64M",
         "/ttl_drop_gate_mixed:size=64M",
@@ -42,6 +43,7 @@ CASES = {
     "t_a": "gate_a",
     "t_b": "gate_b",
     "t_c": "gate_c",
+    "t_d": "gate_d",
     "t_e": "gate_e",
     "t_orphan": "gate_orphan",
     "t_mixed": "gate_mixed",
@@ -410,6 +412,48 @@ def test_row_retaining_drop_waits_for_free_space(started_cluster, ttl):
     assert query_int("SELECT count() FROM t_c") == ROWS_PER_INSERT
 
     node.query("DROP TABLE t_c SYNC")
+
+
+def test_drop_under_delete_ttl_ignores_free_space(started_cluster):
+    """A DELETE TTL next to another TTL still empties a fully expired part.
+
+    So its drop needs no free space and must run however full the disk is.
+    """
+    node.query("DROP TABLE IF EXISTS t_d SYNC")
+    node.query("DROP TABLE IF EXISTS filler SYNC")
+    node.query(
+        """
+        CREATE TABLE t_d (id UInt64, s String, event_time DateTime)
+        ENGINE = MergeTree
+        ORDER BY id
+        TTL event_time + INTERVAL 10 YEAR RECOMPRESS CODEC(ZSTD(1)),
+            event_time + INTERVAL 1 DAY DELETE
+        SETTINGS storage_policy = 'only_d',
+                 ttl_only_drop_parts = 1,
+                 merge_with_ttl_timeout = 0,
+                 min_bytes_for_wide_part = 1
+        """
+    )
+    node.query("SYSTEM STOP TTL MERGES t_d")
+    node.query(
+        "INSERT INTO t_d SELECT number, randomString(1024), now() - INTERVAL 10 DAY "
+        f"FROM numbers({ROWS_PER_INSERT})"
+    )
+    insert_filler("only_d")
+    assert_gate_would_fire("t_d", "all")
+
+    node.query("SYSTEM START TTL MERGES t_d")
+
+    assert_eq_with_retry(
+        node, "SELECT count() FROM t_d", "0", retry_count=60, sleep_time=1
+    )
+    assert part_log_rows(
+        "t_d",
+        "event_type = 'MergeParts' AND merge_reason = 'TTLDropMerge' AND error = 0",
+    ), "the data was removed by something other than a TTL drop merge"
+
+    node.query("DROP TABLE filler SYNC")
+    node.query("DROP TABLE t_d SYNC")
 
 
 def test_dry_run_after_remove_ttl_counts_expired_part(started_cluster):

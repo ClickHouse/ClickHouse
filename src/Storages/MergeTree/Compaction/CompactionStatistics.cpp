@@ -54,8 +54,9 @@ UInt64 estimateNeededDiskSpace(
 
     for (const MergeTreeData::DataPartPtr & part : source_parts)
     {
-        /// Exclude the parts whose DELETE TTL has expired for every row: a merge drops all their rows.
-        if (MergeTask::isRowsTTLExpired(*part, current_time))
+        /// Exclude the completely expired parts whose DELETE TTL has expired for every row: a merge drops all their rows.
+        time_t part_max_ttl = part->ttl_infos.part_max_ttl;
+        if (part_max_ttl && part_max_ttl <= current_time && MergeTask::isRowsTTLExpired(*part, current_time))
         {
             const auto metadata_snapshot = part->storage.getInMemoryMetadataPtr(part->storage.getContext(), false);
             if (metadata_snapshot->hasRowsTTL())

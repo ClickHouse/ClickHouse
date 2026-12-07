@@ -10,7 +10,7 @@ namespace CompactionStatistics
 {
 
 /** Estimate approximate amount of disk space needed for merge or mutation. With a surplus.
-  * Skips the parts whose DELETE TTL has expired for every row at `current_time`; 0 means the local clock.
+  * Skips the completely expired parts whose DELETE TTL has expired for every row at `current_time`; 0 means the local clock.
   */
 UInt64 estimateNeededDiskSpace(
     const MergeTreeDataPartsVector & source_parts, const bool & account_for_deleted = false, time_t current_time = 0);
