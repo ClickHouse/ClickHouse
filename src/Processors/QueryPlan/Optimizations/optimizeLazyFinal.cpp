@@ -291,6 +291,36 @@ static std::optional<QueryPlan> createNonIntersectingPlan(
     return plan;
 }
 
+/// Lazy FINAL adds two reads to the query: the read that builds the set of keys, and the lazy read.
+/// For a small read, normal FINAL is fast and these reads cost more than they save, at any selectivity
+/// of the predicates. So do not build the set at all. The read is large enough if it has many rows
+/// (the cost of the merge) or many bytes (the cost of the read of wide columns).
+static bool isReadTooSmallForLazyFinal(
+    const RangesInDataParts & parts,
+    const ReadFromMergeTree & reading_step,
+    const QueryPlanOptimizationSettings & optimization_settings)
+{
+    if (optimization_settings.min_rows_to_read_for_lazy_final == 0 || optimization_settings.min_bytes_to_read_for_lazy_final == 0)
+        return false;
+
+    size_t rows_to_read = 0;
+    for (const auto & part : parts)
+        rows_to_read += part.getRowsCount();
+
+    if (rows_to_read >= optimization_settings.min_rows_to_read_for_lazy_final)
+        return false;
+
+    const size_t bytes_to_read = ReadFromMergeTree::estimateReadBytesByPartAverage(parts, reading_step.getAllColumnNames());
+    if (bytes_to_read >= optimization_settings.min_bytes_to_read_for_lazy_final)
+        return false;
+
+    LOG_TRACE(getLogger("optimizeLazyFinal"),
+        "Lazy FINAL disabled: the read is small: {} rows (minimum {}), estimated size {} (minimum {})",
+        rows_to_read, optimization_settings.min_rows_to_read_for_lazy_final,
+        ReadableSize(bytes_to_read), ReadableSize(optimization_settings.min_bytes_to_read_for_lazy_final));
+    return true;
+}
+
 struct SplitResult
 {
     std::unique_ptr<QueryPlan> non_intersecting_plan;
@@ -310,6 +340,7 @@ static SplitResult trySplitNonIntersectingParts(
     FilterStep * filter_step,
     QueryPlan::Node * read_node,
     QueryPlan & query_plan,
+    const QueryPlanOptimizationSettings & optimization_settings,
     bool allow_partial_split)
 {
     const auto & metadata_snapshot = reading_step->getStorageMetadata();
@@ -357,6 +388,11 @@ static SplitResult trySplitNonIntersectingParts(
     /// For queries that can stop reading early the set-building plan is a pessimization, and the
     /// partial split alone does not preserve the reading order; keep the regular FINAL read.
     if (!allow_partial_split)
+        return {.non_intersecting_plan = nullptr, .fully_replaced = true};
+
+    /// Lazy FINAL can apply only to the intersecting parts. If they are a small read, keep normal FINAL
+    /// for the full read. This check must be before the reading step loses the non-intersecting parts.
+    if (isReadTooSmallForLazyFinal(split.intersecting_parts_ranges, *reading_step, optimization_settings))
         return {.non_intersecting_plan = nullptr, .fully_replaced = true};
 
     if (split.non_intersecting_parts_ranges.empty())
@@ -625,7 +661,8 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     /// When all parts are non-intersecting, replaceNodeWithPlan is called inside
     /// and fully_replaced is set — in that case we're done.
     auto split_result = trySplitNonIntersectingParts(
-        reading_step, analyzed_result, filter_step, read_node, query_plan, /*allow_partial_split=*/ !stops_reading_early);
+        reading_step, analyzed_result, filter_step, read_node, query_plan, optimization_settings,
+        /*allow_partial_split=*/ !stops_reading_early);
 
     if (split_result.fully_replaced)
         return;
@@ -634,26 +671,11 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     if (stops_reading_early || !reading_step->getIndexReadTasks().empty())
         return;
 
-    /// Lazy FINAL adds two reads to the query: the read that builds the set of keys, and the lazy read.
-    /// For a small read, normal FINAL is fast and these reads cost more than they save, at any selectivity
-    /// of the predicates. So do not build the set at all. The read is large enough if it has many rows
-    /// (the cost of the merge) or many bytes (the cost of the read of wide columns).
-    if (analyzed_result && optimization_settings.min_rows_to_read_for_lazy_final > 0
-        && optimization_settings.min_bytes_to_read_for_lazy_final > 0
-        && analyzed_result->selected_rows < optimization_settings.min_rows_to_read_for_lazy_final)
-    {
-        const size_t bytes_to_read = ReadFromMergeTree::estimateReadBytesByPartAverage(
-            analyzed_result->parts_with_ranges, reading_step->getAllColumnNames());
-
-        if (bytes_to_read < optimization_settings.min_bytes_to_read_for_lazy_final)
-        {
-            LOG_TRACE(getLogger("optimizeLazyFinal"),
-                "Lazy FINAL disabled: the read is small: {} rows (minimum {}), estimated size {} (minimum {})",
-                analyzed_result->selected_rows, optimization_settings.min_rows_to_read_for_lazy_final,
-                ReadableSize(bytes_to_read), ReadableSize(optimization_settings.min_bytes_to_read_for_lazy_final));
-            return;
-        }
-    }
+    /// With a plan for the non-intersecting parts, the split made this check for the intersecting parts already.
+    /// A return at this point would lose that plan, and the rows of the non-intersecting parts with it.
+    if (!split_result.non_intersecting_plan && analyzed_result
+        && isReadTooSmallForLazyFinal(analyzed_result->parts_with_ranges, *reading_step, optimization_settings))
+        return;
 
     const auto & context = reading_step->getContext();
     const auto & storage_snapshot = reading_step->getStorageSnapshot();

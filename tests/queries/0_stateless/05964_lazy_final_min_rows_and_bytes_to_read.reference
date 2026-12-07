@@ -16,3 +16,9 @@ results
 100	4950100	10000
 100	4950100	10000
 100	4950100	10000
+non-intersecting part and a small read of the intersecting parts
+[1,2,100,101]
+[1,2,100,101]
+[1,2,100,101]
+0
+1

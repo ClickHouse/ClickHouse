@@ -41,3 +41,20 @@ SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_min_bytes FINAL
 SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_min_bytes FINAL WHERE tag = 1 SETTINGS min_bytes_to_read_for_lazy_final = 0;
 
 DROP TABLE t_lazy_final_min_bytes;
+
+-- A part of the table does not intersect with the other parts, and the intersecting parts are a small read.
+-- The rows of the non-intersecting part must stay in the result.
+SELECT 'non-intersecting part and a small read of the intersecting parts';
+DROP TABLE IF EXISTS t_lazy_final_min_bytes_split;
+CREATE TABLE t_lazy_final_min_bytes_split (k UInt64, ver UInt64, flag UInt8)
+ENGINE = ReplacingMergeTree(ver) ORDER BY k SETTINGS index_granularity = 1;
+SYSTEM STOP MERGES t_lazy_final_min_bytes_split;
+INSERT INTO t_lazy_final_min_bytes_split VALUES (1, 1, 1), (2, 1, 1);
+INSERT INTO t_lazy_final_min_bytes_split VALUES (1, 2, 1), (2, 2, 1);
+INSERT INTO t_lazy_final_min_bytes_split VALUES (100, 1, 1), (101, 1, 1);
+SELECT arraySort(groupArray(k)) FROM t_lazy_final_min_bytes_split FINAL WHERE flag = 1 SETTINGS query_plan_optimize_lazy_final = 0;
+SELECT arraySort(groupArray(k)) FROM t_lazy_final_min_bytes_split FINAL WHERE flag = 1;
+SELECT arraySort(groupArray(k)) FROM t_lazy_final_min_bytes_split FINAL WHERE flag = 1 SETTINGS min_bytes_to_read_for_lazy_final = 0;
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_min_bytes_split FINAL WHERE flag = 1) WHERE explain LIKE '%LazyReadReplacingFinal%';
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_min_bytes_split FINAL WHERE flag = 1 SETTINGS min_bytes_to_read_for_lazy_final = 0) WHERE explain LIKE '%LazyReadReplacingFinal%';
+DROP TABLE t_lazy_final_min_bytes_split;
