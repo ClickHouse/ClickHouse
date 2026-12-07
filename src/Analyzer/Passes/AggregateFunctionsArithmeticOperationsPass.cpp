@@ -67,8 +67,7 @@ bool isFiniteNonZero(const Field & value)
     return value != zeroField(value);
 }
 
-/// Whether the integer arithmetic `function_node`, of `constant` and of an argument of `argument_type`, overflows for
-/// no value of that type, i.e. is monotonic on its whole range. The function is probed with the constant, so not a `NULL`.
+/// Whether `function_node` with `constant` overflows for no value of `argument_type`, i.e. is monotonic on its whole range.
 bool cannotOverflow(const FunctionNode & function_node, const Field & constant, const DataTypePtr & argument_type)
 {
     const auto function = function_node.getFunction();
