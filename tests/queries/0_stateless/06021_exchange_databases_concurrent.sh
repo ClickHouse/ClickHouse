@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-parallel-replicas
+# no-parallel-replicas: a read with parallel replicas names its streams after the table,
+# and a concurrent rename of the table leads to a logical error in the coordinator.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

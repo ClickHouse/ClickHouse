@@ -880,6 +880,7 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
 }
 
 void DatabaseAtomic::exchangeDatabase(ContextPtr query_context, IDatabase & other_database)
+    TSA_NO_THREAD_SAFETY_ANALYSIS   /// Not every standard library annotates a lock of two mutexes
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::exchangeDatabase");
 
