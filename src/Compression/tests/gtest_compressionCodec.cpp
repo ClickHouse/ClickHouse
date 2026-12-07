@@ -4,8 +4,13 @@
 #include <base/defines.h>
 #include <base/scope_guard.h>
 
+#include <Common/CurrentThread.h>
+#include <Common/Exception.h>
 #include <Common/Hex.h>
+#include <Common/MemoryTracker.h>
 #include <Common/TargetSpecific.h>
+#include <Common/ThreadStatus.h>
+#include <Common/scope_guard_safe.h>
 #include <Compression/CompressionCodecMultiple.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/FFOR.h>
@@ -61,6 +66,7 @@ using namespace DB;
 namespace DB::ErrorCodes
 {
 extern const int CORRUPTED_DATA;
+extern const int MEMORY_LIMIT_EXCEEDED;
 extern const int TOO_LARGE_SIZE_COMPRESSED;
 }
 
@@ -2033,6 +2039,54 @@ TEST(MinLZTest, ScratchIsNotAState)
     EXPECT_EQ(used.allocatedBytes(), 0);
     EXPECT_GT(blocks_with_entropy_coding, 0);
     EXPECT_GT(compressed_without_scratch, 0);
+}
+
+/// The working memory is under the memory limit, as the other buffers are: a part that cannot become larger
+/// is left empty, and the object is usable afterwards.
+TEST(MinLZTest, ScratchIsUnderMemoryLimit)
+{
+    MainThreadStatus::getInstance();
+    auto & thread_tracker = CurrentThread::get().memory_tracker;
+
+    MinLZ::Scratch scratch;
+    memset(scratch.get(MinLZ::Scratch::TABLES, 4096), 1, 4096);
+    memset(scratch.get(MinLZ::Scratch::STREAMS, 4096), 2, 4096);
+    const size_t allocated_bytes = scratch.allocatedBytes();
+    ASSERT_GE(allocated_bytes, 2 * 4096);
+
+    const Int64 saved_hard_limit = thread_tracker.getHardLimit();
+    auto lift_limit = [&] { thread_tracker.setHardLimit(saved_hard_limit); };
+    SCOPE_EXIT_SAFE(lift_limit());
+
+    /// The size is far above what a thread may leave untracked, so the allocation reaches the tracker at once.
+    constexpr size_t large_size = 64 << 20;
+    thread_tracker.resetCounters();
+    thread_tracker.setHardLimit(1 << 20);
+
+    bool thrown = false;
+    int code = 0;
+    try
+    {
+        scratch.get(MinLZ::Scratch::TABLES, large_size);
+    }
+    catch (const Exception & e)
+    {
+        thrown = true;
+        code = e.code();
+    }
+
+    /// Lift the limit before anything else: the assertions allocate.
+    lift_limit();
+
+    ASSERT_TRUE(thrown) << "the allocation was expected to fail under the memory limit";
+    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+
+    /// The part that did not grow is empty, and the other part is as it was.
+    EXPECT_LT(scratch.allocatedBytes(), allocated_bytes);
+    EXPECT_GE(scratch.allocatedBytes(), 4096);
+
+    memset(scratch.get(MinLZ::Scratch::TABLES, 8192), 3, 8192);
+    EXPECT_GE(scratch.allocatedBytes(), 4096 + 8192);
 }
 
 #if USE_X86_64_MULTITARGET_CODE

@@ -21,7 +21,7 @@
 #include <Compression/MinLZ.h>
 #include <Compression/MinLZSIMDBlock.h>
 
-#include <Common/memory.h>
+#include <Common/Allocator.h>
 
 #include <base/defines.h>
 #include <base/unaligned.h>
@@ -36,7 +36,6 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
-#include <new>
 #include <utility>
 
 #if defined(__SSSE3__)
@@ -1759,7 +1758,7 @@ NO_INLINE bool decodeWithTables(
 namespace
 {
 
-constexpr std::align_val_t SCRATCH_ALIGNMENT{64};
+constexpr size_t SCRATCH_ALIGNMENT = 64;
 
 /// A part gets somewhat more memory than it is asked for, so that blocks of nearly the same size do not make it grow
 /// again and again: the size is rounded up to one of four steps between two powers of two, which is how the allocator
@@ -1771,21 +1770,16 @@ size_t scratchCapacityFor(size_t size)
     return (size + step - 1) & ~(step - 1);
 }
 
-size_t scratchAllocatedBytes(size_t capacity)
-{
-    return ::Memory::getActualAllocationSize(capacity, SCRATCH_ALIGNMENT);
-}
+/// The memory is from `Allocator`, as the memory of the other buffers of ClickHouse: the memory limit applies to it,
+/// and an allocation over the limit throws (the memory from `operator new` is counted but not refused).
+/// The memory tracker counts exactly the capacity.
+using ScratchAllocator = Allocator<false>;
 
-void freeScratch(UInt8 * data, [[maybe_unused]] size_t capacity)
+void freeScratch(UInt8 * data, size_t capacity)
 {
     /// The memory goes back to the allocator as the allocator gave it.
     ASAN_UNPOISON_MEMORY_REGION(data, capacity);
-#if defined(__cpp_sized_deallocation)
-    ::operator delete(data, capacity, SCRATCH_ALIGNMENT);
-#else
-    /// Windows has no sized `operator delete`, see `AllocationInterceptors.cpp`.
-    ::operator delete(data, SCRATCH_ALIGNMENT);
-#endif
+    ScratchAllocator().free(data, capacity);
 }
 
 }
@@ -1794,7 +1788,7 @@ void Scratch::release(Buffer & buffer)
 {
     if (!buffer.data)
         return;
-    allocated_bytes -= scratchAllocatedBytes(buffer.capacity);
+    allocated_bytes -= buffer.capacity;
     freeScratch(std::exchange(buffer.data, nullptr), std::exchange(buffer.capacity, 0));
 }
 
@@ -1818,9 +1812,9 @@ UInt8 * Scratch::get(Part part, size_t size)
         /// The content is not kept, so the old memory is freed first: the two are not held at the same time.
         release(buffer);
         const size_t capacity = scratchCapacityFor(size);
-        buffer.data = static_cast<UInt8 *>(::operator new(capacity, SCRATCH_ALIGNMENT));
+        buffer.data = static_cast<UInt8 *>(ScratchAllocator().alloc(capacity, SCRATCH_ALIGNMENT));
         buffer.capacity = capacity;
-        allocated_bytes += scratchAllocatedBytes(capacity);
+        allocated_bytes += capacity;
     }
 
     /// For the sanitizers the memory is like new memory of exactly `size` bytes: a read of what an earlier call left

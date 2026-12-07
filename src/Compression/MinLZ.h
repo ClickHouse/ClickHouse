@@ -67,11 +67,11 @@ public:
     Scratch & operator=(const Scratch &) = delete;
 
     /// `size` bytes of the part, aligned to 64 bytes. Their content is unspecified. They are valid until the next
-    /// call for the same part. If the part has to become larger and the memory cannot be allocated, the part is
-    /// left empty.
+    /// call for the same part. The memory limit applies to the memory as to the other buffers: if the part has to
+    /// become larger and the memory cannot be allocated, an exception is thrown and the part is left empty.
     UInt8 * get(Part part, size_t size);
 
-    /// The memory of all the parts, in bytes, as the memory tracker counts it (the allocator rounds the sizes up).
+    /// The memory of all the parts, in bytes, as the memory tracker counts it.
     [[nodiscard]] size_t allocatedBytes() const { return allocated_bytes; }
 
     /// Frees the largest parts until the memory of the object is at most `max_bytes`: for a caller that keeps

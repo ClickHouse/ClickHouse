@@ -50,22 +50,32 @@ namespace
 ///
 /// No context is taken for what needs no working memory: the blocks without entropy coding (all the blocks of
 /// the levels below 4) are decompressed without it, and so is small data compressed at the levels -1 and 1.
+///
+/// A compression context is used again by the same level only. The levels need very different amounts of memory
+/// (128 KiB at the level 1 and 4.4 MiB at the level 6 for a block of a megabyte), and a query is charged for the
+/// context that it takes, so it is charged for what its own level needs and not for what another level left.
 enum class Direction : UInt8
 {
     Compression,
     Decompression,
 };
 
-template <Direction direction, size_t max_size>
+template <Direction direction, size_t max_size, size_t num_indices>
 struct Context
 {
-    static constexpr size_t num_pool_indices = 1;
+    static constexpr size_t num_pool_indices = num_indices;
     static constexpr size_t max_pooled_size = max_size;
 
-    [[nodiscard]] size_t poolIndex() const { return 0; }
+    explicit Context(size_t pool_index_)
+        : pool_index(pool_index_)
+    {
+    }
+
+    [[nodiscard]] size_t poolIndex() const { return pool_index; }
     [[nodiscard]] bool canBePooled() const { return scratch.allocatedBytes() <= max_pooled_size; }
     [[nodiscard]] Int64 trackedSize() const { return static_cast<Int64>(own_bytes + scratch.allocatedBytes()); }
 
+    const size_t pool_index;
     /// The memory of the object itself.
     const size_t own_bytes = ::Memory::getActualAllocationSize(sizeof(Context));
     MinLZ::Scratch scratch;
@@ -73,23 +83,25 @@ struct Context
     Context * next = nullptr;
 };
 
-using CompressionContext = Context<Direction::Compression, 5_MiB>;
-using DecompressionContext = Context<Direction::Decompression, 2_MiB>;
+/// One pool index for every level, the levels that do not exist included.
+using CompressionContext = Context<Direction::Compression, 5_MiB, MinLZ::MAX_LEVEL - MinLZ::MIN_LEVEL + 1>;
+using DecompressionContext = Context<Direction::Decompression, 2_MiB, 1>;
 
 /// A context for the time of compressing data: from a pool, or a new one. It goes back to a pool afterwards.
 /// A pooled context is charged to the query while the query uses it; a new one is charged by its own allocations,
-/// as is what a context grows by, so the memory limit of the query applies to it as to any other allocation.
+/// as is what a context grows by. The working memory is from `Allocator`, so the memory limit of the query applies
+/// to it: an encoder that needs more memory than the query may have throws `MEMORY_LIMIT_EXCEEDED`.
 /// Taking a context from a pool and returning it allocate nothing.
 class CompressionContextHolder
 {
 public:
-    CompressionContextHolder()
-        : context(Pools::take(0))
+    explicit CompressionContextHolder(int level)
+        : context(Pools::take(poolIndexFor(level)))
     {
         if (context)
             chargeQueryForPooledContext(context->trackedSize());
         else
-            context = std::make_unique<CompressionContext>();
+            context = std::make_unique<CompressionContext>(poolIndexFor(level));
     }
 
     ~CompressionContextHolder()
@@ -107,6 +119,8 @@ public:
 
 private:
     using Pools = CodecContextPools<CompressionContext>;
+
+    static size_t poolIndexFor(int level) { return static_cast<size_t>(level - MinLZ::MIN_LEVEL); }
 
     std::unique_ptr<CompressionContext> context;
 };
@@ -151,7 +165,7 @@ public:
         {
             context = Pools::take(0);
             if (!context)
-                context = std::make_unique<DecompressionContext>();
+                context = std::make_unique<DecompressionContext>(0);
         }
         return MinLZ::decompress(block, block_size, data, data_size, context->scratch);
     }
@@ -240,7 +254,7 @@ protected:
         MinLZ::Scratch no_scratch;
         const bool needs_scratch = classicAlternative(level) != 0
             || MinLZ::needsScratchToCompress(std::min<size_t>(source_size, MAX_CHUNK_SIZE), level);
-        MinLZ::Scratch & scratch = needs_scratch ? context.emplace().scratch() : no_scratch;
+        MinLZ::Scratch & scratch = needs_scratch ? context.emplace(level).scratch() : no_scratch;
 
         do
         {
