@@ -26,7 +26,6 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/TopKThresholdTracker.h>
-#include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -139,20 +138,13 @@ static bool hasNonDeterministicOutput(const ActionsDAG & dag)
         dag.getOutputs(), [](const ActionsDAG::Node * output) { return !VirtualColumnUtils::isDeterministic(output); });
 }
 
-/// The defaults the reader evaluates, with its context, for the read columns some part lacks. Throws if one does not resolve.
+/// The defaults the reader evaluates, with its context, for the read columns it fills from them in some part. Throws if one does not resolve.
 static std::optional<ActionsDAG> buildMissingDefaults(const ReadFromMergeTree & read)
 {
     const auto & columns = read.getStorageMetadata()->getColumns();
-    const auto & parts = read.getParts();
-    /// While a `DROP COLUMN` or `MODIFY COLUMN` mutation is pending, the reader may fill a column a part stores from its default.
-    const bool has_pending_column_mutations
-        = MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(parts, read.getMutationsSnapshot());
     auto missing_in_some_part = [&](const String & name)
     {
-        return columns.getDefault(name)
-            && (has_pending_column_mutations
-                || !std::ranges::all_of(
-                    parts, [&](const RangesInDataPart & part) { return part.data_part->getColumnPosition(name).has_value(); }));
+        return columns.getDefault(name) && read.fillsColumnFromDefaultInSomePart(name);
     };
 
     NameSet read_columns;

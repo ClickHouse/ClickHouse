@@ -86,4 +86,18 @@ SELECT count() FROM (EXPLAIN actions = 1
 WHERE explain LIKE '%\_\_topKFilter%';
 DROP TABLE t_gb_dyn_block_drop;
 
+SELECT 'block-dependent default filling the NULL values of a column changed from Nullable';
+DROP TABLE IF EXISTS t_gb_dyn_block_nullable;
+CREATE TABLE t_gb_dyn_block_nullable (a UInt32, b UInt32, rn Nullable(UInt64))
+ENGINE = MergeTree ORDER BY b SETTINGS index_granularity = 128;
+SYSTEM STOP MERGES t_gb_dyn_block_nullable;
+INSERT INTO t_gb_dyn_block_nullable SELECT number % 100, number, NULL FROM numbers(10000);
+ALTER TABLE t_gb_dyn_block_nullable MODIFY COLUMN rn UInt64 DEFAULT rowNumberInAllBlocks() SETTINGS alter_sync = 0, mutations_sync = 0;
+-- The part keeps `rn` as `Nullable(UInt64)`, and the reader fills its `NULL` values from the default.
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_gb_dyn_block_nullable' SYNC FORMAT Null;
+SELECT count() FROM (EXPLAIN actions = 1
+    SELECT a, max(rn) FROM t_gb_dyn_block_nullable GROUP BY a ORDER BY a LIMIT 3)
+WHERE explain LIKE '%\_\_topKFilter%';
+DROP TABLE t_gb_dyn_block_nullable;
+
 DROP TABLE t_gb_dyn_block;
