@@ -69,6 +69,49 @@ const ValidateKeysSet optional_collection_keys = {
         "Bad SFTP URL '{}': {}. It should have the following structure: 'sftp://[user[:password]@]host[:port]/path'", url, reason);
 }
 
+/// A server takes repeated separators for one. But the files that a path with wildcards finds are compared with the path
+/// as text, and their paths are made of the names in the listings of directories: `/dir//*.csv` would find nothing in `/dir`.
+String collapseRepeatedSeparators(std::string_view path)
+{
+    String result;
+    result.reserve(path.size());
+    for (const char c : path)
+    {
+        if (c == '/' && result.ends_with('/'))
+            continue;
+        result.push_back(c);
+    }
+    return result;
+}
+
+/// For the same reason `.` and `..` after a wildcard would match nothing, and the query would silently read nothing:
+/// the listing of a directory has neither. Before the first wildcard they are fine: this part of the path is sent
+/// to the server as it is.
+void checkNoDotsAfterWildcard(const String & url, std::string_view path)
+{
+    const size_t first_wildcard = path.find_first_of("*?{");
+    if (first_wildcard == std::string_view::npos)
+        return;
+
+    size_t separator = path.find('/', first_wildcard);
+    while (separator != std::string_view::npos)
+    {
+        const size_t next_separator = path.find('/', separator + 1);
+        const std::string_view component = path.substr(separator + 1, next_separator - separator - 1);
+        if (component == "." || component == "..")
+        {
+            /// The URL may have the password in it.
+            String masked_url = url;
+            maskURIPassword(masked_url);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The path of the SFTP URL '{}' has '{}' after a wildcard, where it cannot match anything: the files are found "
+                "by the names in the listings of directories. Remove it, or put it before the first wildcard",
+                masked_url, component);
+        }
+        separator = next_separator;
+    }
+}
+
 String decodeURIComponent(const String & url, std::string_view component)
 {
     String result;
@@ -97,7 +140,8 @@ SFTPURL SFTPURL::parse(const String & url)
         throwBadURL(url, "there is no path");
 
     SFTPURL result;
-    result.path = url.substr(path_begin);
+    result.path = collapseRepeatedSeparators(std::string_view(url).substr(path_begin));
+    checkNoDotsAfterWildcard(url, result.path);
 
     std::string_view authority = std::string_view(url).substr(SFTP_SCHEME.size(), path_begin - SFTP_SCHEME.size());
     std::string_view user_as_written;

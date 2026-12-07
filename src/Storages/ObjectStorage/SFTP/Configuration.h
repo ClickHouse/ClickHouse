@@ -23,6 +23,7 @@ struct SFTPURL
     String user;
     SecretString password;
     /// It starts with `/`. A path that starts with `/~/` is relative to the home directory of the user.
+    /// Repeated separators are replaced with one, so `//~/` is the home directory as well.
     String path;
     /// The URL without the password and the path, the way the server is named in messages and system tables.
     String endpoint;

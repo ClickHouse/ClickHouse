@@ -1176,7 +1176,7 @@ CREATE TABLE sftp_table (name String, value UInt32)
 
 **Engine parameters**
 
-- `url` — The address of the files: `sftp://[user[:password]@]host[:port]/path`. The default port is 22. The path is absolute. A path that starts with `/~/` is relative to the home directory of the user. The path can contain globs: `*`, `?`, `{abc,def}`, `{N..M}` where `N` and `M` are numbers, and `**`.
+- `url` — The address of the files: `sftp://[user[:password]@]host[:port]/path`. The default port is 22. The path is absolute. A path that starts with `/~/` is relative to the home directory of the user. The path can contain globs: `*`, `?`, `{abc,def}`, `{N..M}` where `N` and `M` are numbers, and `**`. Repeated `/` in the path mean the same as one `/`. A path with globs cannot have `.` or `..` after the first glob.
 - `format` — The [format](/reference/formats/index) of the files. By default, it is determined by the file name.
 - `compression_method` — The compression of the files. By default, it is determined by the file name.
 - `user` — The user name, if it is not in the URL.

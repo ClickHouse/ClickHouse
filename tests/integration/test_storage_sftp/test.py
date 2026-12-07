@@ -252,6 +252,34 @@ def test_globs(sftp):
         == "a.csv\t3\nlink.csv\t3\n"
     )
 
+    # Repeated separators are the same as one, as they are for the server: before a wildcard, after it,
+    # and in a path without wildcards. So are `.` and `..` before the first wildcard.
+    assert node.query(
+        f"SELECT DISTINCT _path FROM sftp('{sftp.endpoint}/{sftp.data}//2026-*//part-*.csv', {auth}) ORDER BY _path"
+    ) == (
+        f"{sftp.data}/2026-01/part-1.csv\n"
+        f"{sftp.data}/2026-02/part-1.csv\n"
+        f"{sftp.data}/2026-02/part-2.csv\n"
+    )
+    assert (
+        node.query(
+            f"SELECT _file, count() FROM sftp('{sftp.endpoint}//~//data//*.csv', {auth}) GROUP BY _file ORDER BY _file"
+        )
+        == "a.csv\t3\nlink.csv\t3\n"
+    )
+    assert (
+        node.query(
+            f"SELECT _path, count() FROM sftp('{sftp.endpoint}/{sftp.data}//2026-01///part-1.csv', {auth}) GROUP BY _path"
+        )
+        == f"{sftp.data}/2026-01/part-1.csv\t2\n"
+    )
+    assert (
+        node.query(
+            f"SELECT count() FROM sftp('{sftp.endpoint}{sftp.data}/./2026-01/../2026-0{{1,2}}/part-?.csv', {auth})"
+        )
+        == "4\n"
+    )
+
     assert (
         node.query(
             f"SELECT count() FROM sftp('{sftp.endpoint}{sftp.data}/nothing-*.csv', 'CSV', 'id UInt64', {auth})"
