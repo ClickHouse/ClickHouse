@@ -335,10 +335,20 @@ void DatabaseOnDisk::removeDetachedPermanentlyFlag(ContextPtr local_context, con
     {
         fs::path detached_permanently_flag(table_metadata_path + detached_suffix);
 
+        /// A failed earlier ATTACH may have removed the marker already; the table is then still permanently detached in the snapshot.
+        auto is_permanently_detached = [&]
+        {
+            if (db_disk->existsFile(pathToGenericString(detached_permanently_flag)))
+                return true;
+            std::lock_guard lock(mutex);
+            const auto it = snapshot_detached_tables.find(table_name);
+            return it != snapshot_detached_tables.end() && it->second.is_permanently;
+        };
+
         /// The unlink is durable only once the directory is synced; sync explicitly, since the guard's
-        /// destructor only logs a failure. Skipped without a marker: every CREATE TABLE calls this.
+        /// destructor only logs a failure. Skipped otherwise: every CREATE TABLE calls this.
         SyncGuardPtr dir_sync_guard;
-        if (local_context->getSettingsRef()[Setting::fsync_metadata] && db_disk->existsFile(pathToGenericString(detached_permanently_flag)))
+        if (local_context->getSettingsRef()[Setting::fsync_metadata] && is_permanently_detached())
             dir_sync_guard = db_disk->getDirectorySyncGuard(getMetadataPath());
 
         db_disk->removeFileIfExists(pathToGenericString(detached_permanently_flag));
@@ -405,17 +415,20 @@ void DatabaseOnDisk::detachTablePermanently(ContextPtr query_context, const Stri
             dir_sync_guard = db_disk->getDirectorySyncGuard(getMetadataPath());
 
         db_disk->createFile(pathToGenericString(detached_permanently_flag));
-        if (dir_sync_guard)
-            dir_sync_guard->sync();
 
-        std::lock_guard lock(mutex);
-        const auto it = snapshot_detached_tables.find(table_name);
-        if (it == snapshot_detached_tables.end())
         {
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Snapshot doesn't contain info about detached table `{}`", table_name);
+            std::lock_guard lock(mutex);
+            const auto it = snapshot_detached_tables.find(table_name);
+            if (it == snapshot_detached_tables.end())
+            {
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Snapshot doesn't contain info about detached table `{}`", table_name);
+            }
+
+            it->second.is_permanently = true;
         }
 
-        it->second.is_permanently = true;
+        if (dir_sync_guard)
+            dir_sync_guard->sync();
     }
     catch (Exception & e)
     {
