@@ -258,6 +258,34 @@ namespace
         return pos == String::npos ? glob_path.size() : pos;
     }
 
+    /// Whether the key has a segment `.`, `..` or an empty one, starting with the segment where the first
+    /// wildcard of the glob path is. A wildcard matches them as text, but a storage that is a file system
+    /// (`HDFS`, `SFTP`) resolves them instead of taking them for names: `/data/../file` is `/file` there.
+    /// So the listings of such a storage never have such a key, while it can name any file.
+    bool keyHasDotOrEmptySegmentUnderGlob(std::string_view key, std::string_view glob_path)
+    {
+        const size_t first_glob_pos = glob_path.find_first_of("*?{");
+        if (first_glob_pos == std::string_view::npos)
+            return false;
+
+        /// The segments before it are literal: the same in the glob path and in every key that it matches.
+        const size_t last_literal_separator = glob_path.rfind('/', first_glob_pos);
+        size_t pos = last_literal_separator == std::string_view::npos ? 0 : last_literal_separator + 1;
+        if (!key.starts_with(glob_path.substr(0, pos)))
+            return true;
+
+        while (true)
+        {
+            const size_t end = std::min(key.find('/', pos), key.size());
+            const std::string_view segment = key.substr(pos, end - pos);
+            if (segment.empty() || segment == "." || segment == "..")
+                return true;
+            if (end == key.size())
+                return false;
+            pos = end + 1;
+        }
+    }
+
     /// Hidden paths are skipped under the per-engine `*_skip_hidden_files` setting, and unconditionally
     /// for the hive partition strategy, which reads its table root by a recursive glob.
     bool shouldSkipHiddenFiles(const StorageObjectStorageQuerySettings & query_settings, const StorageObjectStorageConfiguration & configuration)
@@ -1258,6 +1286,17 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
                     const auto & path_for_matching = match_web_paths_only ? getPathComponentForGlobMatching(candidate) : candidate;
                     if (!RE2::FullMatch(path_for_matching, matcher))
                         continue;
+
+                    /// The match is a match of text: `/data/*/file` matches `/data/../file`. A storage that is
+                    /// a file system would read `/file` for this key, which is outside of the glob, and which
+                    /// no listing gives, so it must not be read. In an object storage it can be the name of
+                    /// an object, which a listing finds. The listing is right in both cases, so it decides.
+                    if (keyHasDotOrEmptySegmentUnderGlob(path_for_matching, reading_path.path))
+                    {
+                        matched_key.reset();
+                        validated_paths.reset();
+                        break;
+                    }
 
                     if (matched_key)
                     {

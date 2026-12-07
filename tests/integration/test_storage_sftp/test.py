@@ -294,6 +294,29 @@ def test_globs(sftp):
     )
     assert "BAD_ARGUMENTS" in error
 
+    # The files of the paths in a filter by `_path` are read without a listing, but only the paths that
+    # a listing can give: `**` matches `..` and `.` as text, while the server resolves them, and `..` leads
+    # out of the directory of the glob.
+    recursive = f"sftp('{sftp.endpoint}{sftp.data}/2026-02/**', 'CSVWithNames', 'id UInt32, name String', {auth})"
+    assert (
+        node.query(
+            f"SELECT id FROM {recursive} WHERE _path = '{sftp.data}/2026-02/nested/part-1.csv'"
+        )
+        == "40\n"
+    )
+    assert (
+        node.query(
+            f"SELECT count() FROM {recursive} WHERE _path = '{sftp.data}/2026-02/../a.csv'"
+        )
+        == "0\n"
+    )
+    assert (
+        node.query(
+            f"SELECT id FROM {recursive} WHERE _path IN ('{sftp.data}/2026-02/./other.csv', '{sftp.data}/2026-02/other.csv')"
+        )
+        == "32\n"
+    )
+
     assert (
         node.query(
             f"SELECT count() FROM sftp('{sftp.endpoint}{sftp.data}/nothing-*.csv', 'CSV', 'id UInt64', {auth})"
