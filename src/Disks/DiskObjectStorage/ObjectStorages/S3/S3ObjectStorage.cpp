@@ -959,6 +959,9 @@ void S3ObjectStorage::applyNewSettings(
     for (const auto & [name, value] : options.explicit_request_settings)
         modified_settings->request_settings.setByName(name, value);
 
+    if (context->getSettingsRef()[Setting::s3_validate_request_settings])
+        modified_settings->request_settings.validateUploadSettings();
+
     modified_settings->request_settings.proxy_resolver = DB::ProxyConfigurationResolverProvider::getFromOldSettingsFormat(
         ProxyConfiguration::protocolFromString(uri.uri.getScheme()), config_prefix, config);
 
