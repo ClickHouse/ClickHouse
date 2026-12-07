@@ -2957,7 +2957,7 @@ void IMergeTreeDataPart::loadExistingRowsCount()
         existing_rows_count = readExistingRowsCount();
 }
 
-UInt64 IMergeTreeDataPart::readExistingRowsCount()
+UInt64 IMergeTreeDataPart::readExistingRowsCount() const
 {
     const size_t total_mark = getMarksCount();
     if (!total_mark)
@@ -4312,24 +4312,36 @@ bool IMergeTreeDataPart::hasBrokenProjection(const String & projection_name) con
     return it->second->is_broken;
 }
 
-String IMergeTreeDataPart::getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const
+bool IMergeTreeDataPart::projectionPartMayHaveDeletedRows(const IMergeTreeDataPart & projection_part) const
 {
     /// A normal projection part without `WHERE` has one row per visible row of its parent, so one not smaller than a parent
-    /// with `_row_exists` holds deleted rows, unless the mask has no zero.
+    /// with `_row_exists` may hold deleted rows.
     if (projection_part.rows_count < rows_count || !hasLightweightDelete())
-        return {};
+        return false;
 
     const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
     const auto & projections = metadata_snapshot->getProjections();
     if (!projections.has(projection_part.name))
-        return {};
+        return false;
     const auto & projection = projections.get(projection_part.name);
-    if (projection.type != ProjectionDescription::Type::Normal || projection.where_clause_ast)
+    return projection.type == ProjectionDescription::Type::Normal && !projection.where_clause_ast;
+}
+
+String IMergeTreeDataPart::getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const
+{
+    if (!projectionPartMayHaveDeletedRows(projection_part))
+        return {};
+
+    /// The mask may have no zero, e.g. after a lightweight `DELETE` that matched no row was applied together with another mutation.
+    /// `existing_rows_count` cannot tell: it equals `rows_count` unless the mask was read, so read it here.
+    const UInt64 existing_rows = readExistingRowsCount();
+    if (projection_part.rows_count <= existing_rows)
         return {};
 
     return fmt::format(
-        "Projection {} of part {} may contain lightweight-deleted rows written by an older version: it has as many rows as the part ({})",
-        projection_part.name, name, projection_part.rows_count);
+        "Projection {} of part {} may contain lightweight-deleted rows written by an older version: it has {} rows, "
+        "but the part has only {} rows that are not deleted",
+        projection_part.name, name, projection_part.rows_count, existing_rows);
 }
 
 bool IMergeTreeDataPart::hasUnloadedProjection(const String & projection_name) const
