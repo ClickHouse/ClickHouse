@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 
 #include <Core/Block.h>
@@ -11,6 +12,8 @@
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/SpillableAdapter.h>
 #include <Common/SharedMutex.h>
+
+#include <absl/functional/function_ref.h>
 
 
 namespace DB
@@ -65,9 +68,9 @@ public:
 
     /// A join executed by shards spills by shards: each shard has its own join, which collects the right
     /// side of the shard in memory and switches to the external join on its own. The joins of the shards
-    /// run at the same time, so `max_bytes_before_external_join` is divided equally between them: together
-    /// they keep in memory no more than this join would. A shard with more data than the others can
-    /// therefore spill while the join as a whole is under the threshold.
+    /// run at the same time, so `max_bytes_before_external_join` is divided between them in proportion to
+    /// their streams: together they keep in memory no more than this join would. A shard with more data
+    /// for a stream than the others can therefore spill while the join as a whole is under the threshold.
     /// A share has a lower bound, so that a small threshold is not divided into shares which a hash
     /// table with a few rows is already above (see `min_shard_threshold_for_stream`).
     ///
@@ -78,7 +81,8 @@ public:
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader left_sample_block_,
         SharedHeader right_sample_block_,
-        size_t num_shards) const override;
+        size_t num_streams,
+        size_t total_streams) const override;
 
     bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
     void checkTypesOfKeys(const Block & block) const override;
@@ -118,6 +122,7 @@ public:
         size_t num_streams) const override;
 
     IBlocksStreamPtr getDelayedBlocks() override;
+    DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     /// Pinned to the left order, the spill fallback is MergeJoin, which needs no delayed-block
     /// transforms (and their outputs would be interleaved with the main ones, breaking the order).
     bool hasDelayedBlocks() const override { return !keep_left_block_order; }
@@ -161,6 +166,15 @@ private:
     /// instead of holding all of it in bucket 0 until the next spill request (MergeJoin always
     /// puts the drained blocks on disk right away).
     void switchToExternalJoin(JoinBuildContext context, bool spill_immediately = false);
+    /// Halves the hash tables of `hash_join` if that makes `reaches_threshold` false for the bytes of the join and the new
+    /// bucket buffers fit in memory. Returns whether the join can stay in memory.
+    /// `num_threads` is the largest number of threads that can halve at once.
+    bool stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> reaches_threshold, size_t num_threads);
+    /// If another thread has opened a halving round, halves buckets with it if it halves, and waits until the round closes.
+    /// Must be called without `switch_mutex`, which that thread holds exclusively until then.
+    void takePartInHalving();
+    /// Lets no more threads take part in the halving, and waits until those taking part are done with their buckets.
+    void waitForHalvingHelpers();
     /// Every insert into the external join funnels through here: MergeJoin inserts are
     /// serialized by `merge_join_insert_mutex` (single-threaded build), GraceHashJoin inserts
     /// stay concurrent.
@@ -180,6 +194,15 @@ private:
 
     SharedMutex switch_mutex;
     std::atomic<size_t> next_build_stream_to_convert{0};
+
+    /// The halving round of `stayInMemoryByHalving`: open until the thread that opened it returns, and started while other
+    /// threads can take part in it with buckets from `halving_next_bucket`. `halving_helpers` counts those still halving.
+    std::mutex halving_mutex;
+    std::condition_variable halving_cv;
+    std::atomic<bool> halving_open{false};
+    bool halving_started = false;
+    size_t halving_helpers = 0;
+    std::atomic<size_t> halving_next_bucket{0};
     /// Serializes the inserts into the pinned MergeJoin fallback: its build stays
     /// single-threaded even though multiple build threads hand their blocks over (see
     /// `addBlockToExternalJoin`).

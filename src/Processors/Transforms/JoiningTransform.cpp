@@ -502,8 +502,10 @@ void FillingRightJoinSideTransform::work()
 
 DelayedJoinedBlocksWorkerTransform::DelayedJoinedBlocksWorkerTransform(
     SharedHeader output_header_,
-    NonJoinedStreamBuilder non_joined_stream_builder_)
+    NonJoinedStreamBuilder non_joined_stream_builder_,
+    size_t stream_)
     : IProcessor(InputPorts{Block()}, OutputPorts{output_header_})
+    , stream(stream_)
     , non_joined_stream_builder(std::move(non_joined_stream_builder_))
 {
 }
@@ -517,6 +519,14 @@ IProcessor::Status DelayedJoinedBlocksWorkerTransform::prepare()
     {
         input.close();
         return Status::Finished;
+    }
+
+    /// A worker that has taken a build does its steps whatever the state of its output port, because a build
+    /// gives no output. It takes a task, a build as well, only when the output can be pushed to (see below).
+    if (task && task->build)
+    {
+        input.setNotNeeded();
+        return Status::Ready;
     }
 
     if (!output.canPush())
@@ -564,6 +574,9 @@ IProcessor::Status DelayedJoinedBlocksWorkerTransform::prepare()
         input.setNotNeeded();
     }
 
+    if (task->build)
+        return Status::Ready;
+
     // When delayed_blocks is nullptr, it means that all buckets have been joined.
     if (!task->delayed_blocks)
     {
@@ -579,6 +592,16 @@ void DelayedJoinedBlocksWorkerTransform::work()
 {
     if (!task)
         return;
+
+    if (task->build)
+    {
+        /// One step at a time, so that the executor can stop or reschedule this worker between the steps.
+        /// When nothing is left for this stream, the worker is idle again: `DelayedJoinedBlocksTransform`
+        /// sends the delayed blocks when every worker is.
+        if (!task->build->step(stream))
+            resetTask();
+        return;
+    }
 
     Block block;
     /// All joined and non-joined rows from left stream are emitted, only right non-joined rows are left
@@ -644,6 +667,15 @@ void DelayedJoinedBlocksTransform::work()
     if (finished)
         return;
 
+    /// The build of the next delayed blocks goes to the workers first, when the join has one for them to share.
+    if (!build_done)
+    {
+        build = join->getDelayedBlocksBuild(outputs.size());
+        if (build)
+            return;
+    }
+
+    build_done = false;
     delayed_blocks = join->getDelayedBlocks();
     finished = finished || delayed_blocks == nullptr;
 }
@@ -680,6 +712,21 @@ IProcessor::Status DelayedJoinedBlocksTransform::prepare()
         }
 
         return Status::Finished;
+    }
+
+    if (build)
+    {
+        /// Every worker gets the build. A worker is idle again when no step of the build is left for it,
+        /// so the build is complete when all the outputs can be pushed to again.
+        for (auto & output : outputs)
+        {
+            Chunk chunk;
+            chunk.getChunkInfos().add(std::make_shared<DelayedBlocksTask>(build));
+            output.push(std::move(chunk));
+        }
+        build = nullptr;
+        build_done = true;
+        return Status::PortFull;
     }
 
     if (delayed_blocks)
