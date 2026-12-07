@@ -1,8 +1,12 @@
+-- Tags: no-fasttest, no-msan
+-- no-fasttest, no-msan: these builds have no embedded compiler.
+
 -- `match` with the bit stream matcher must agree with RE2.
 
 SET min_count_to_compile_regular_expression = 0;
 SET max_block_size = 1024;
 
+-- Not sparse, so that `match` gets the empty rows between the others.
 DROP TABLE IF EXISTS t_regexp_bitstream;
 CREATE TABLE t_regexp_bitstream
 (
@@ -11,7 +15,7 @@ CREATE TABLE t_regexp_bitstream
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS index_granularity = 1024;
+SETTINGS index_granularity = 1024, ratio_of_defaults_for_sparse_serialization = 1;
 
 -- Rows of up to 12 code points of a small alphabet with multi-byte code points and newlines.
 INSERT INTO t_regexp_bitstream SELECT number, arrayStringConcat(arrayMap(x -> ['a', 'b', 'c', 'é', 'ж', '\n', '1', '/', 'K', 'k', 'ab', 'ba'][cityHash64(number, x) % 12 + 1], range(cityHash64(number) % 13))) FROM numbers(3000);
@@ -25,7 +29,7 @@ CREATE TABLE t_regexp_bitstream_invalid_utf8
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS index_granularity = 1024;
+SETTINGS index_granularity = 1024, ratio_of_defaults_for_sparse_serialization = 1;
 
 INSERT INTO t_regexp_bitstream_invalid_utf8 SELECT number, arrayStringConcat(arrayMap(x -> ['a', 'b', 'x', '/', 'é', 'ж', '😀', unhex('80'), unhex('BF'), unhex('C3'), unhex('E080'), unhex('E08080'), unhex('C0AF'), unhex('EDA080'), unhex('F4908080'), unhex('F09F98'), unhex('FF')][cityHash64(number, x) % 17 + 1], range(cityHash64(number) % 13))) FROM numbers(3000);
 SELECT countIf(NOT isValidUTF8(s)) > 1000 FROM t_regexp_bitstream_invalid_utf8;
@@ -39,7 +43,7 @@ CREATE TABLE t_regexp_bitstream_literals
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS index_granularity = 1024;
+SETTINGS index_granularity = 1024, ratio_of_defaults_for_sparse_serialization = 1;
 
 INSERT INTO t_regexp_bitstream_literals SELECT number, arrayStringConcat(arrayMap(x -> ['a', 'b', 'c', 'd', 'ab', 'cd', 'xy', 'z', 'я', 'Я', 'ндекс', 'НДЕКС', repeat('xy', 40)][cityHash64(number, x) % 13 + 1], range(cityHash64(number) % 7))) FROM numbers(3000);
 
@@ -208,6 +212,13 @@ SELECT '(?:xy){40}z', count(), sum(id) FROM t_regexp_bitstream_literals WHERE ma
 SELECT 'y(?:xy){39}x', count(), sum(id) FROM t_regexp_bitstream_literals WHERE match(s, 'y(?:xy){39}x');
 SELECT '-- NOT match';
 SELECT 'NOT a.*b', count() FROM t_regexp_bitstream WHERE NOT match(s, 'a.*b');
+
+-- The second half searched every row with bit streams, for example those of `(?:a|b)*c`.
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['RegexpBitstreamRows']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND Settings['compile_regular_expressions_to_bitstreams'] = '1'
+    AND query LIKE 'SELECT \'(?:a|b)*c\'%';
 
 DROP TABLE t_regexp_bitstream;
 DROP TABLE t_regexp_bitstream_invalid_utf8;
