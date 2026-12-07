@@ -9,9 +9,9 @@
 # but the remote server also replays the query-level `SETTINGS` clause of the forwarded query text after it
 # has clamped that default-valued change away. So a `SETTINGS enable_automatic_use_uncompressed_cache = 1`
 # (or a `SETTINGS profile = '...'` that enables it) written in the query text would switch the automatic mode
-# back on there, overriding the session-level opt-out. The initiator therefore has to bake the opt-out into
-# the forwarded query text as well, on every carrier: the `remote` / `Distributed` fan-out, parallel
-# replicas, and the parallel distributed `INSERT ... SELECT`.
+# back on there, overriding the session-level opt-out. The remote server therefore marks the passed opt-out
+# as explicit again after the clamping, which must work on every carrier: the `remote` / `Distributed`
+# fan-out, parallel replicas, and the parallel distributed `INSERT ... SELECT`.
 #
 # The secondary queries run under the `default` database (only the tables they read are qualified), and
 # their `databases` is empty when the query plan is sent serialized (`serialize_query_plan`), so they are
