@@ -109,7 +109,7 @@ using InvisibleRowsMask = NullMap;
 /// Checks or saturates day numbers for a date target. The input and output may be the same buffer.
 void readDate32Values(
     std::span<const Int32> src, std::span<Int32> dst, const DataTypePtr & stripped_hint,
-    const FormatSettings & settings, const InvisibleRowsMask * invisible_rows);
+    const FormatSettings & settings, std::optional<NullMapView> invisible_rows);
 
 DataTypePtr resolveHint(
     const DataTypePtr & parent_hint, const String & path, size_t list_depth,
@@ -134,7 +134,7 @@ size_t rawByteWidth(const WhichDataType & which);
 /// one can observe neither fail the check nor force the fallback. Returns nullptr when the target is
 /// not one of those types, or when any visible row is not exactly the target width — the column is
 /// then left as String for the subsequent cast (matching the library reader's text-parse fallback).
-MutableColumnPtr reinterpretStringLeaf(const ColumnString & str, const NullMap * null_map, const DataTypePtr & to_no_null);
+MutableColumnPtr reinterpretStringLeaf(const ColumnString & str, std::optional<NullMapView> null_map, const DataTypePtr & to_no_null);
 
 /// Reinterpret the raw bytes of a fixed_size_binary column (`ColumnFixedString`) as a UUID, IPv6, or big
 /// integer, matching the ClickHouse Arrow writer (which stores those types as fixed_size_binary) and the
@@ -148,7 +148,7 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
 /// `to_no_null`, leaving the bytes to be read as `String`.
 MutableColumnPtr deserializeOpaqueBinaryLeaf(
     const ColumnString & str,
-    const NullMap * null_map,
+    std::optional<NullMapView> null_map,
     const DataTypePtr & to_no_null,
     const ArrowField & field,
     const FormatSettings & format_settings);
@@ -177,14 +177,14 @@ DataTypePtr mapEntriesHint(const DataTypePtr & hint);
 /// `other` is null, otherwise fills `storage` with the element-wise OR and returns it. The inputs are
 /// left untouched — `own` typically keeps serving as a column's real null map while the union only
 /// drives value decoding.
-inline const NullMap * unionNullMaps(const NullMap & own, const NullMap * other, NullMap & storage)
+inline std::optional<NullMapView> unionNullMaps(NullMapView own, std::optional<NullMapView> other, NullMap & storage)
 {
     if (!other)
-        return &own;
+        return own;
     storage.resize(own.size());
     for (size_t i = 0; i < own.size(); ++i)
         storage[i] = own[i] | (*other)[i];
-    return &storage;
+    return storage;
 }
 
 /// Decodes Arrow IPC record batches directly into ClickHouse columns, without the Apache Arrow library.
@@ -296,9 +296,9 @@ private:
     /// The invisible-rows mask for the child of a List/LargeList/Map field, sized to the child's declared
     /// row count. A child row is invisible when only invisible slots reference it, or when no slot
     /// references it at all.
-    std::optional<InvisibleRowsMask> buildOffsetsChildInvisibleMask(
+    [[nodiscard]] std::optional<InvisibleRowsMask> buildOffsetsChildInvisibleMask(
         size_t rows, Int64 base, Int64 prev, PaddedSpan<const UInt64> offsets,
-        const InvisibleRowsMask * invisible_rows) const;
+        std::optional<NullMapView> invisible_rows) const;
 
     /// Whether the subtree starting at the next node decodes to a column determined by its size alone: it
     /// is buffer-less (see `isBufferlessSubtree`) and none of its struct or fixed-size-list nodes declares
@@ -336,7 +336,7 @@ private:
     ColumnPtr decodeField(
         const ArrowField & field, bool allow_low_cardinality,
         const DataTypePtr & target_hint, const String & path, size_t list_depth,
-        const InvisibleRowsMask * invisible_rows, ColumnUInt8::Ptr * decoded_null_map = nullptr);
+        std::optional<NullMapView> invisible_rows, ColumnUInt8::Ptr * decoded_null_map = nullptr);
     /// Advances the node/buffer/variadic cursors over `field` exactly as `decodeField` would, without
     /// materializing its data. With `validate_lengths`, checks buffer sizes and row-aligned child
     /// lengths before decoding. Otherwise, skips unrequested values without reading their buffers.
@@ -348,7 +348,7 @@ private:
     void convertBuffersFromBigEndian(const ArrowField * fields, size_t count);
     ColumnPtr decodeInner(
         const ArrowField & field, size_t rows, const DataTypePtr & target_hint, const String & path,
-        size_t list_depth, const InvisibleRowsMask * invisible_rows);
+        size_t list_depth, std::optional<NullMapView> invisible_rows);
     /// The recursive walk of the public `collectDictionaryUses`: resolves this field's hint from
     /// `target_hint`, `path`, `list_depth` and `lookup_types` exactly as `decodeField` does while decoding,
     /// records a use for a dictionary-encoded field, and derives each child's position as `decodeInner` /
@@ -359,12 +359,12 @@ private:
         const ArrowField & field, const DataTypePtr & target_hint, const String & path, size_t list_depth, bool below_union,
         const UnorderedMapWithMemoryTracking<String, DataTypePtr> * lookup_types,
         UnorderedMapWithMemoryTracking<Int64, DictionaryUses> & uses) const;
-    ColumnPtr decodeUnion(const ArrowField & field, size_t rows, const InvisibleRowsMask * invisible_rows);
+    ColumnPtr decodeUnion(const ArrowField & field, size_t rows, std::optional<NullMapView> invisible_rows);
     /// `invisible_rows` carries the field's own nulls too (composed by `decodeField` from the same
     /// validity buffer), so this function needs no separate null map for the indices. `use` selects the
     /// dictionary values decoded for the field (see `dictionaryUse`).
     ColumnPtr decodeDictionary(
-        const ArrowField & field, size_t rows, bool allow_low_cardinality, const InvisibleRowsMask * invisible_rows,
+        const ArrowField & field, size_t rows, bool allow_low_cardinality, std::optional<NullMapView> invisible_rows,
         const DictionaryUse & use);
     /// The use of the dictionary of a field at `path`, `list_depth` lists below the top level, with the hint
     /// `target_hint` from its parent: the use `collectDictionaryUses` records for the field.
@@ -374,16 +374,16 @@ private:
     /// run's value repeated for its rows. The nulls are those of the values.
     ColumnPtr decodeRunEndEncoded(
         const ArrowField & field, size_t rows, const DataTypePtr & target_hint, const String & path, size_t list_depth,
-        const InvisibleRowsMask * invisible_rows, ColumnUInt8::Ptr * decoded_null_map);
+        std::optional<NullMapView> invisible_rows, ColumnUInt8::Ptr * decoded_null_map);
     ColumnPtr readOffsetsAndChild(
         const ArrowField & field, size_t rows, bool large, const DataTypePtr & target_hint, const String & path,
-        size_t list_depth, const InvisibleRowsMask * invisible_rows);
+        size_t list_depth, std::optional<NullMapView> invisible_rows);
     /// Decodes a ListView/LargeListView field into an `Array`: each visible row copies the child range
     /// [offset, offset + size), which may overlap other rows' ranges and come in any order. An invisible row
     /// (whose offset and size are undefined) is an empty array, like an invisible List row.
     ColumnPtr readListViewAndChild(
         const ArrowField & field, size_t rows, bool large, const DataTypePtr & target_hint, const String & path,
-        size_t list_depth, const InvisibleRowsMask * invisible_rows);
+        size_t list_depth, std::optional<NullMapView> invisible_rows);
     /// The requested ClickHouse type for a field: `resolveHint` over the requested types of the batch being
     /// decoded (`target_types`), preferring the hint derived from the parent and otherwise looking up `path`,
     /// the dotted column name, `list_depth` lists below the top level.

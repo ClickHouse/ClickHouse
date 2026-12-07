@@ -3756,7 +3756,9 @@ struct ConvertImplGenericFromString
         const IDataType & data_type_to = *result_type;
         auto res = data_type_to.createColumn();
         auto serialization = data_type_to.getDefaultSerialization();
-        const auto * null_map = column_nullable ? &column_nullable->getNullMapData() : nullptr;
+        std::optional<NullMapView> null_map;
+        if (column_nullable)
+            null_map = column_nullable->getNullMapData();
 
         executeImpl(column_from, *res, *serialization, input_rows_count, null_map, result_type.get(), settings);
         return res;
@@ -3767,7 +3769,7 @@ struct ConvertImplGenericFromString
         IColumn & column_to,
         const ISerialization & serialization_from,
         size_t input_rows_count,
-        const PaddedPODArray<UInt8> * null_map,
+        std::optional<NullMapView> null_map,
         const IDataType * result_type,
         const FunctionConvertSettings & settings)
     {

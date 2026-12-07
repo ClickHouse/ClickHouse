@@ -86,13 +86,13 @@ namespace
                 {key_type},
                 key_not_in_storage_default_value_column);
 
-            const PaddedPODArray<UInt8> * in_key_column_nullable_mask = nullptr;
+            std::optional<PaddedSpan<const UInt8>> in_key_column_nullable_mask;
 
             ColumnPtr parent_key_column_non_null = hierarchical_attribute_parent_key_column;
             if (hierarchical_attribute_parent_key_column->isNullable())
             {
                 const auto * parent_key_column_typed = assert_cast<const ColumnNullable *>(hierarchical_attribute_parent_key_column.get());
-                in_key_column_nullable_mask = &parent_key_column_typed->getNullMapData();
+                in_key_column_nullable_mask = parent_key_column_typed->getNullMapData();
                 parent_key_column_non_null = parent_key_column_typed->getNestedColumnPtr();
             }
 

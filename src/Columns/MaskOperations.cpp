@@ -16,6 +16,7 @@
 #include <Common/assert_cast.h>
 
 #include <algorithm>
+#include <optional>
 
 namespace DB
 {
@@ -94,7 +95,7 @@ static size_t extractMaskNumericImpl(
     PaddedPODArray<UInt8> & mask,
     const Container & data,
     UInt8 null_value,
-    const PaddedPODArray<UInt8> * null_bytemap,
+    std::optional<NullMapView> null_bytemap,
     PaddedPODArray<UInt8> * nulls)
 {
     if constexpr (!compact)
@@ -156,7 +157,7 @@ static bool extractMaskNumeric(
     PaddedPODArray<UInt8> & mask,
     const ColumnPtr & column,
     UInt8 null_value,
-    const PaddedPODArray<UInt8> * null_bytemap,
+    std::optional<NullMapView> null_bytemap,
     PaddedPODArray<UInt8> * nulls,
     MaskInfo & mask_info)
 {
@@ -207,7 +208,7 @@ static MaskInfo extractMaskImpl(
     PaddedPODArray<UInt8> & mask,
     const ColumnPtr & col,
     UInt8 null_value,
-    const PaddedPODArray<UInt8> * null_bytemap,
+    std::optional<NullMapView> null_bytemap,
     PaddedPODArray<UInt8> * nulls = nullptr)
 {
     auto column = col->convertToFullColumnIfLowCardinality();
@@ -218,8 +219,7 @@ static MaskInfo extractMaskImpl(
 
     if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column))
     {
-        const PaddedPODArray<UInt8> & null_map = nullable_column->getNullMapData();
-        return extractMaskImpl<inverted, compact>(mask, nullable_column->getNestedColumnPtr(), null_value, &null_map, nulls);
+        return extractMaskImpl<inverted, compact>(mask, nullable_column->getNestedColumnPtr(), null_value, nullable_column->getNullMapData(), nulls);
     }
 
     MaskInfo mask_info{};
@@ -245,7 +245,7 @@ MaskInfo extractMask(
     const ColumnPtr & column,
     UInt8 null_value)
 {
-    return extractMaskImpl<false>(mask, column, null_value, nullptr);
+    return extractMaskImpl<false>(mask, column, null_value, std::nullopt);
 }
 
 MaskInfo extractInvertedMask(
@@ -253,7 +253,7 @@ MaskInfo extractInvertedMask(
     const ColumnPtr & column,
     UInt8 null_value)
 {
-    return extractMaskImpl<true>(mask, column, null_value, nullptr);
+    return extractMaskImpl<true>(mask, column, null_value, std::nullopt);
 }
 
 MaskInfo extractMask(
@@ -262,7 +262,7 @@ MaskInfo extractMask(
     PaddedPODArray<UInt8> * nulls,
     UInt8 null_value)
 {
-    return extractMaskImpl<false>(mask, column, null_value, nullptr, nulls);
+    return extractMaskImpl<false>(mask, column, null_value, std::nullopt, nulls);
 }
 
 MaskInfo extractInvertedMask(
@@ -271,7 +271,7 @@ MaskInfo extractInvertedMask(
     PaddedPODArray<UInt8> * nulls,
     UInt8 null_value)
 {
-    return extractMaskImpl<true>(mask, column, null_value, nullptr, nulls);
+    return extractMaskImpl<true>(mask, column, null_value, std::nullopt, nulls);
 }
 
 
@@ -415,12 +415,12 @@ static MaskInfo maskedExecuteAndUpdateMaskImpl(
 
     const auto * column_function = checkAndGetShortCircuitArgument(column.column);
     if (!column_function)
-        return extractMaskImpl<inverted>(mask, column.column, null_value, nullptr, nulls);
+        return extractMaskImpl<inverted>(mask, column.column, null_value, std::nullopt, nulls);
 
     if (!mask_info.has_zeros)
     {
         auto result = column_function->reduce();
-        return extractMaskImpl<inverted>(mask, result.column, null_value, nullptr, nulls);
+        return extractMaskImpl<inverted>(mask, result.column, null_value, std::nullopt, nulls);
     }
 
     /// Unlike `if`/`multiIf`, `and`/`or` only need to update the mask. Consume the selected
@@ -429,7 +429,7 @@ static MaskInfo maskedExecuteAndUpdateMaskImpl(
     /// requiring full-sized columns.
     auto filtered = column_function->filter(mask, -1);
     auto result = assert_cast<const ColumnFunction &>(*filtered).reduce();
-    return extractMaskImpl<inverted, true>(mask, result.column, null_value, nullptr, nulls);
+    return extractMaskImpl<inverted, true>(mask, result.column, null_value, std::nullopt, nulls);
 }
 
 MaskInfo maskedExecuteAndUpdateMask(

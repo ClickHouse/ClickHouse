@@ -823,7 +823,7 @@ void ColumnNullable::reserve(size_t n)
 
 size_t ColumnNullable::capacity() const
 {
-    return getNullMapData().capacity();
+    return getNullMapColumn().capacity();
 }
 
 void ColumnNullable::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor)

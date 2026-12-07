@@ -15,6 +15,8 @@
 #include <Interpreters/Context.h>
 #include <IO/ReadBufferFromMemory.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -301,7 +303,7 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         /// If the result of nested function is not Dynamic, we create Dynamic column with variant of this type.
         auto variant = nested_result;
         auto variant_type = nested_result_type;
-        const NullMap * null_map_ptr = nullptr;
+        std::optional<NullMapView> null_map_ptr;
         /// If the result of nested function is Nullable, we create a null-mask and use it during Dynamic column creation,
         /// also the nested column inside Nullable will be filtered by this mask (inside Dynamic we don't store default values in rows with NULLs).
         if (const auto & column_nullable = typeid_cast<const ColumnNullable *>(variant.get()))
@@ -327,7 +329,7 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
 
             variant = column_nullable->getNestedColumnPtr()->filter(nested_filter, size_hint);
             variant_type = removeNullable(nested_result_type);
-            null_map_ptr = &null_map;
+            null_map_ptr = null_map;
         }
 
         auto result = result_type->createColumn();

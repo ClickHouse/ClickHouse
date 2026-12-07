@@ -11,6 +11,8 @@
 #include <Common/HashTable/ClearableHashSet.h>
 #include <Common/assert_cast.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -210,10 +212,10 @@ bool FunctionArrayDistinct::executeString(
     using Set = ClearableHashSetWithStackMemory<std::string_view, StringViewHash,
         INITIAL_SIZE_DEGREE>;
 
-    const PaddedPODArray<UInt8> * src_null_map = nullptr;
+    std::optional<PaddedSpan<const UInt8>> src_null_map;
 
     if (nullable_col)
-        src_null_map = &nullable_col->getNullMapData();
+        src_null_map = nullable_col->getNullMapData();
 
     Set set;
 
@@ -253,10 +255,10 @@ void FunctionArrayDistinct::executeHashed(
     using Set = ClearableHashSetWithStackMemory<UInt128, UInt128TrivialHash,
         INITIAL_SIZE_DEGREE>;
 
-    const PaddedPODArray<UInt8> * src_null_map = nullptr;
+    std::optional<PaddedSpan<const UInt8>> src_null_map;
 
     if (nullable_col)
-        src_null_map = &nullable_col->getNullMapData();
+        src_null_map = nullable_col->getNullMapData();
 
     Set set;
     ColumnsHashing::Hash128InOrder hashes({&src_data}, src_data.size(), src_null_map ? src_null_map->data() : nullptr);

@@ -3910,7 +3910,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// Marks the elements that are NULL in the set itself, e.g. the NULL in `notHas([1, NULL], x)`
         /// or a NULL row of a subquery set. Stays nullptr when the set element type is not Nullable.
         /// `Nothing` is another representation of an all-NULL literal array and is handled below.
-        const NullMap * source_null_map = nullptr;
+        std::optional<NullMapView> source_null_map;
         const bool source_is_nothing = WhichDataType(*set_element_type).isNothing();
 
         if (isNullableOrLowCardinalityNullable(set_element_type))
@@ -3927,7 +3927,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
             if (!source_nullable_column)
                 return false;
 
-            source_null_map = &source_nullable_column->getNullMapData();
+            source_null_map = source_nullable_column->getNullMapData();
             set_column = source_nullable_column->getNestedColumnPtr();
         }
 
@@ -3938,7 +3938,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         if (!cast_nullable_column)
             return false;
 
-        const NullMap & cast_failure_null_map = cast_nullable_column->getNullMapData();
+        NullMapView cast_failure_null_map = cast_nullable_column->getNullMapData();
         size_t set_size = cast_failure_null_map.size();
 
         const bool key_is_nullable = key_column_type->isNullable();
@@ -3968,7 +3968,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         if (key_is_nullable && (source_null_map || source_is_nothing))
         {
             auto null_map = ColumnUInt8::create();
-            null_map->getData().assign(cast_failure_null_map);
+            null_map->getData().assign(cast_failure_null_map.begin(), cast_failure_null_map.end());
             auto nullable_set_column = ColumnNullable::create(cast_nullable_column->getNestedColumn().cloneResized(set_size), std::move(null_map));
             if (source_null_map)
                 nullable_set_column->applyNullMap(*source_null_map);

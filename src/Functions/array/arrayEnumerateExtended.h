@@ -116,21 +116,21 @@ private:
 
     template <typename Method>
     void executeMethod(ColumnArray::OffsetsView offsets, const ColumnRawPtrs & columns, const Sizes & key_sizes,
-                       const NullMap * null_map, ColumnUInt32::Container & res_values) const;
+                       std::optional<NullMapView> null_map, ColumnUInt32::Container & res_values) const;
 
     template <typename Method, bool has_null_map>
     void executeMethodImpl(ColumnArray::OffsetsView offsets, const ColumnRawPtrs & columns, const Sizes & key_sizes,
-                           const NullMap * null_map, ColumnUInt32::Container & res_values) const;
+                           std::optional<NullMapView> null_map, ColumnUInt32::Container & res_values) const;
 
     template <typename T>
-    bool executeNumber(ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const;
-    bool executeString(ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const;
-    bool executeFixedString(ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const;
+    bool executeNumber(ColumnArray::OffsetsView offsets, const IColumn & data, std::optional<NullMapView> null_map, ColumnUInt32::Container & res_values) const;
+    bool executeString(ColumnArray::OffsetsView offsets, const IColumn & data, std::optional<NullMapView> null_map, ColumnUInt32::Container & res_values) const;
+    bool executeFixedString(ColumnArray::OffsetsView offsets, const IColumn & data, std::optional<NullMapView> null_map, ColumnUInt32::Container & res_values) const;
     bool execute128bit(ColumnArray::OffsetsView offsets, const ColumnRawPtrs & columns, ColumnUInt32::Container & res_values) const;
     void executeHashed(
         ColumnArray::OffsetsView offsets,
         const ColumnRawPtrs & columns,
-        const NullMap * null_map,
+        std::optional<NullMapView> null_map,
         ColumnUInt32::Container & res_values) const;
 };
 
@@ -173,7 +173,7 @@ ColumnPtr FunctionArrayEnumerateExtended<Derived>::executeImpl(const ColumnsWith
         data_columns[i] = array_data;
     }
 
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
 
     for (size_t i = 0; i < num_arguments; ++i)
     {
@@ -182,7 +182,7 @@ ColumnPtr FunctionArrayEnumerateExtended<Derived>::executeImpl(const ColumnsWith
             if (num_arguments == 1)
                 data_columns[i] = &nullable_col->getNestedColumn();
 
-            null_map = &nullable_col->getNullMapData();
+            null_map = nullable_col->getNullMapData();
             break;
         }
     }
@@ -212,7 +212,7 @@ ColumnPtr FunctionArrayEnumerateExtended<Derived>::executeImpl(const ColumnsWith
     else
     {
         if (!execute128bit(*offsets, data_columns, res_values))
-            executeHashed(*offsets, data_columns, nullptr, res_values);
+            executeHashed(*offsets, data_columns, std::nullopt, res_values);
     }
 
     return ColumnArray::create(std::move(res_nested), offsets_column);
@@ -224,7 +224,7 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
         ColumnArray::OffsetsView offsets,
         const ColumnRawPtrs & columns,
         const Sizes & key_sizes,
-        [[maybe_unused]] const NullMap * null_map,
+        [[maybe_unused]] std::optional<NullMapView> null_map,
         ColumnUInt32::Container & res_values) const
 {
     typename Method::Set indices;
@@ -304,7 +304,7 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethod(
     ColumnArray::OffsetsView offsets,
     const ColumnRawPtrs & columns,
     const Sizes & key_sizes,
-    const NullMap * null_map,
+    std::optional<NullMapView> null_map,
     ColumnUInt32::Container & res_values) const
 {
     if (null_map)
@@ -317,7 +317,7 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethod(
 template <typename Derived>
 template <typename T>
 bool FunctionArrayEnumerateExtended<Derived>::executeNumber(
-    ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const
+    ColumnArray::OffsetsView offsets, const IColumn & data, std::optional<NullMapView> null_map, ColumnUInt32::Container & res_values) const
 {
     const auto * nested = checkAndGetColumn<ColumnVector<T>>(&data);
     if (!nested)
@@ -329,7 +329,7 @@ bool FunctionArrayEnumerateExtended<Derived>::executeNumber(
 
 template <typename Derived>
 bool FunctionArrayEnumerateExtended<Derived>::executeString(
-    ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const
+    ColumnArray::OffsetsView offsets, const IColumn & data, std::optional<NullMapView> null_map, ColumnUInt32::Container & res_values) const
 {
     const auto * nested = checkAndGetColumn<ColumnString>(&data);
     if (nested)
@@ -340,7 +340,7 @@ bool FunctionArrayEnumerateExtended<Derived>::executeString(
 
 template <typename Derived>
 bool FunctionArrayEnumerateExtended<Derived>::executeFixedString(
-        ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const
+        ColumnArray::OffsetsView offsets, const IColumn & data, std::optional<NullMapView> null_map, ColumnUInt32::Container & res_values) const
 {
     const auto * nested = checkAndGetColumn<ColumnFixedString>(&data);
     if (nested)
@@ -370,7 +370,7 @@ bool FunctionArrayEnumerateExtended<Derived>::execute128bit(
     if (keys_bytes > 16)
         return false;
 
-    executeMethod<MethodFixed>(offsets, columns, key_sizes, nullptr, res_values);
+    executeMethod<MethodFixed>(offsets, columns, key_sizes, std::nullopt, res_values);
     return true;
 }
 
@@ -378,7 +378,7 @@ template <typename Derived>
 void FunctionArrayEnumerateExtended<Derived>::executeHashed(
     ColumnArray::OffsetsView offsets,
     const ColumnRawPtrs & columns,
-    const NullMap * null_map,
+    std::optional<NullMapView> null_map,
     ColumnUInt32::Container & res_values) const
 {
     executeMethod<MethodHashed>(offsets, columns, {}, null_map, res_values);

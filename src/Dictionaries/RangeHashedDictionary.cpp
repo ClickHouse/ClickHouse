@@ -12,6 +12,8 @@
 #include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypesDecimal.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -144,7 +146,7 @@ RangeStorageValues createRangeStorageValues(const DataTypePtr & range_type)
 
 RangeStorageValues toRangeStorageValues(
     const IColumn & column,
-    const NullMap * null_map,
+    std::optional<NullMapView> null_map,
     bool null_is_greatest,
     const DataTypePtr & range_type,
     const IDictionary & dictionary,

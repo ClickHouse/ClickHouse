@@ -20,6 +20,7 @@
 #include <Common/PODArray.h>
 
 #include <limits>
+#include <optional>
 
 
 namespace DB
@@ -95,18 +96,18 @@ public:
 
         const IColumn * ids_data = &ids.getData();
         const IColumn * parents_data = &parents.getData();
-        const NullMap * ids_null_map = nullptr;
-        const NullMap * parents_null_map = nullptr;
+        std::optional<NullMapView> ids_null_map;
+        std::optional<NullMapView> parents_null_map;
 
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(ids_data))
         {
             ids_data = &nullable->getNestedColumn();
-            ids_null_map = &nullable->getNullMapData();
+            ids_null_map = nullable->getNullMapData();
         }
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(parents_data))
         {
             parents_data = &nullable->getNestedColumn();
-            parents_null_map = &nullable->getNullMapData();
+            parents_null_map = nullable->getNullMapData();
         }
 
         Result result(ids_data->size());
@@ -164,8 +165,8 @@ private:
         ColumnArray::OffsetsView offsets;
         const IColumn & ids_data;
         const IColumn & parents_data;
-        const NullMap * ids_null_map;
-        const NullMap * parents_null_map;
+        std::optional<NullMapView> ids_null_map;
+        std::optional<NullMapView> parents_null_map;
     };
 
     struct Result

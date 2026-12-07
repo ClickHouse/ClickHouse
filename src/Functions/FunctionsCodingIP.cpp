@@ -28,6 +28,7 @@
 
 #include <arpa/inet.h>
 #include <array>
+#include <optional>
 
 
 namespace DB
@@ -292,13 +293,13 @@ public:
     {
         ColumnPtr column = arguments[0].column;
         ColumnPtr null_map_column;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (column->isNullable())
         {
             const auto * column_nullable = assert_cast<const ColumnNullable *>(column.get());
             column = column_nullable->getNestedColumnPtr();
             null_map_column = column_nullable->getNullMapColumnPtr();
-            null_map = &column_nullable->getNullMapData();
+            null_map = column_nullable->getNullMapData();
         }
 
         if constexpr (exception_mode == IPStringToNumExceptionMode::Throw)
@@ -455,13 +456,13 @@ public:
     {
         ColumnPtr column = arguments[0].column;
         ColumnPtr null_map_column;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
         if (column->isNullable())
         {
             const auto * column_nullable = assert_cast<const ColumnNullable *>(column.get());
             column = column_nullable->getNestedColumnPtr();
             null_map_column = column_nullable->getNullMapColumnPtr();
-            null_map = &column_nullable->getNullMapData();
+            null_map = column_nullable->getNullMapData();
         }
 
         if constexpr (exception_mode == IPStringToNumExceptionMode::Throw)

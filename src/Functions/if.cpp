@@ -38,6 +38,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
+#include <optional>
 #include <type_traits>
 
 namespace DB
@@ -1498,11 +1499,11 @@ public:
             return nullptr;
 
         const ColumnUInt8 * cond_data_col = nullptr;
-        const NullMap * cond_null_map = nullptr;
+        std::optional<NullMapView> cond_null_map;
         if (const auto * cond_nullable = checkAndGetColumn<ColumnNullable>(cond_col.get()))
         {
             cond_data_col = checkAndGetColumn<ColumnUInt8>(&cond_nullable->getNestedColumn());
-            cond_null_map = &cond_nullable->getNullMapData();
+            cond_null_map = cond_nullable->getNullMapData();
         }
         else
             cond_data_col = checkAndGetColumn<ColumnUInt8>(cond_col.get());

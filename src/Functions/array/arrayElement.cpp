@@ -529,7 +529,7 @@ struct ArrayElementArrayNumImpl
         size_t element_size,
         ColumnArray::OffsetsView offsets,
         ColumnArray::OffsetsView nested_offsets,
-        const NullMap * number_null_map,
+        std::optional<NullMapView> number_null_map,
         const ColumnArray::Offset index,
         ColumnFixedSizeHelper & result_column,
         ColumnArray::Offsets & result_offsets,
@@ -592,7 +592,7 @@ struct ArrayElementArrayNumImpl
         size_t element_size,
         ColumnArray::OffsetsView offsets,
         ColumnArray::OffsetsView nested_offsets,
-        const NullMap * number_null_map,
+        std::optional<NullMapView> number_null_map,
         PaddedSpan<const TIndex> indices,
         ColumnFixedSizeHelper & result_column,
         ColumnArray::Offsets & result_offsets,
@@ -680,7 +680,7 @@ struct ArrayElementArrayStringImpl
         ColumnArray::OffsetsView offsets,
         ColumnArray::OffsetsView nested_offsets,
         ColumnString::OffsetsView string_offsets,
-        const NullMap * string_null_map,
+        std::optional<NullMapView> string_null_map,
         const ColumnArray::Offset index,
         ColumnString::Chars & result_data,
         ColumnArray::Offsets & result_offsets,
@@ -763,7 +763,7 @@ struct ArrayElementArrayStringImpl
         ColumnArray::OffsetsView offsets,
         ColumnArray::OffsetsView nested_offsets,
         ColumnString::OffsetsView string_offsets,
-        const NullMap * string_null_map,
+        std::optional<NullMapView> string_null_map,
         PaddedSpan<const TIndex> indices,
         ColumnString::Chars & result_data,
         ColumnArray::Offsets & result_offsets,
@@ -1234,7 +1234,7 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayStringConst(
                 col_array->getOffsets(),
                 col_nested_array->getOffsets(),
                 col_nested_elem->getOffsets(),
-                &string_null_map->getData(),
+                string_null_map->getData(),
                 index.safeGet<UInt64>() - 1,
                 res_string->getChars(),
                 res_offsets->getData(),
@@ -1247,7 +1247,7 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayStringConst(
                 col_array->getOffsets(),
                 col_nested_array->getOffsets(),
                 col_nested_elem->getOffsets(),
-                nullptr,
+                std::nullopt,
                 index.safeGet<UInt64>() - 1,
                 res_string->getChars(),
                 res_offsets->getData(),
@@ -1263,7 +1263,7 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayStringConst(
                 col_array->getOffsets(),
                 col_nested_array->getOffsets(),
                 col_nested_elem->getOffsets(),
-                &string_null_map->getData(),
+                string_null_map->getData(),
                 -(UInt64(index.safeGet<Int64>()) + 1),
                 res_string->getChars(),
                 res_offsets->getData(),
@@ -1276,7 +1276,7 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayStringConst(
                 col_array->getOffsets(),
                 col_nested_array->getOffsets(),
                 col_nested_elem->getOffsets(),
-                nullptr,
+                std::nullopt,
                 -(UInt64(index.safeGet<Int64>()) + 1),
                 res_string->getChars(),
                 res_offsets->getData(),
@@ -1332,7 +1332,9 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumberConst(
         return nullptr;
 
     const char * data = col_nested_elem->getRawData().data();
-    const NullMap * null_map = col_nullable ? &col_nullable->getNullMapData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (col_nullable)
+        null_map = col_nullable->getNullMapData();
     auto & res_offsets = res_array->getOffsets();
     NullMap * res_null_map = res_nullable ? &res_nullable->getNullMapData() : nullptr;
 
@@ -1443,7 +1445,9 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumber(
         return nullptr;
 
     const char * data = col_nested_elem->getRawData().data();
-    const NullMap * null_map = col_nullable ? &col_nullable->getNullMapData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (col_nullable)
+        null_map = col_nullable->getNullMapData();
     auto & res_offsets = res_array->getOffsets();
     NullMap * res_null_map = res_nullable ? &res_nullable->getNullMapData() : nullptr;
 
@@ -1537,7 +1541,7 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayString(
             col_array->getOffsets(),
             col_nested_array->getOffsets(),
             col_nested_elem->getOffsets(),
-            &string_null_map->getData(),
+            string_null_map->getData(),
             indices,
             res_string->getChars(),
             res_offsets->getData(),
@@ -1550,7 +1554,7 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayString(
             col_array->getOffsets(),
             col_nested_array->getOffsets(),
             col_nested_elem->getOffsets(),
-            nullptr,
+            std::nullopt,
             indices,
             res_string->getChars(),
             res_offsets->getData(),
@@ -2557,11 +2561,15 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
     ColumnPtr index_column_holder = recursiveRemoveLowCardinality(col_index_array->getDataPtr());
     const ColumnNullable * nullable_index = checkAndGetColumn<ColumnNullable>(index_column_holder.get());
     const IColumn & index_data_col = nullable_index ? nullable_index->getNestedColumn() : *index_column_holder;
-    const NullMap * index_null_map = nullable_index ? &nullable_index->getNullMapData() : nullptr;
+    std::optional<NullMapView> index_null_map;
+    if (nullable_index)
+        index_null_map = nullable_index->getNullMapData();
 
     const ColumnNullable * nullable_data = checkAndGetColumn<ColumnNullable>(&data_col);
     const IColumn & inner_data = nullable_data ? nullable_data->getNestedColumn() : data_col;
-    const NullMap * source_null_map = nullable_data ? &nullable_data->getNullMapData() : nullptr;
+    std::optional<NullMapView> source_null_map;
+    if (nullable_data)
+        source_null_map = nullable_data->getNullMapData();
 
     /// For const source, every row uses the same single array (offset 0..data_offsets[0])
     const size_t const_array_size = is_data_const ? data_offsets[0] : 0;
@@ -2855,7 +2863,9 @@ template <typename T>
     const IColumn & unwrapped_qbit
         = qbit_is_const ? assert_cast<const ColumnConst &>(*arguments[0].column).getDataColumn() : *arguments[0].column;
     const auto * nullable_qbit = checkAndGetColumn<ColumnNullable>(&unwrapped_qbit);
-    const auto * source_null_map = nullable_qbit ? &nullable_qbit->getNullMapData() : nullptr;
+    std::optional<NullMapView> source_null_map;
+    if (nullable_qbit)
+        source_null_map = nullable_qbit->getNullMapData();
     const auto & qbit_col = assert_cast<const ColumnQBit &>(nullable_qbit ? nullable_qbit->getNestedColumn() : unwrapped_qbit);
     const auto & tuple = qbit_col.getNestedData();
 
@@ -2875,7 +2885,9 @@ template <typename T>
     ColumnPtr index_holder = recursiveRemoveLowCardinality(index_array->getDataPtr());
     const auto * nullable_index = checkAndGetColumn<ColumnNullable>(index_holder.get());
     const IColumn & index_data = nullable_index ? nullable_index->getNestedColumn() : *index_holder;
-    const NullMap * index_null_map = nullable_index ? &nullable_index->getNullMapData() : nullptr;
+    std::optional<NullMapView> index_null_map;
+    if (nullable_index)
+        index_null_map = nullable_index->getNullMapData();
     const auto & offsets = index_array->getOffsets();
     const size_t total_indices = input_rows_count ? offsets[static_cast<ssize_t>(input_rows_count) - 1] : 0;
 
@@ -3018,7 +3030,9 @@ template <typename T>
     const IColumn & unwrapped_qbit
         = qbit_is_const ? assert_cast<const ColumnConst &>(*arguments[0].column).getDataColumn() : *arguments[0].column;
     const auto * nullable_qbit = checkAndGetColumn<ColumnNullable>(&unwrapped_qbit);
-    const auto * source_null_map = nullable_qbit ? &nullable_qbit->getNullMapData() : nullptr;
+    std::optional<NullMapView> source_null_map;
+    if (nullable_qbit)
+        source_null_map = nullable_qbit->getNullMapData();
     const auto & qbit_col = assert_cast<const ColumnQBit &>(nullable_qbit ? nullable_qbit->getNestedColumn() : unwrapped_qbit);
     const auto & tuple = qbit_col.getNestedData();
 
@@ -3154,7 +3168,9 @@ template <typename T>
     {
         const auto * nullable_index = checkAndGetColumn<ColumnNullable>(&index_column);
         const IColumn & nested_index_column = nullable_index ? nullable_index->getNestedColumn() : index_column;
-        const auto * index_null_map = nullable_index ? &nullable_index->getNullMapData() : nullptr;
+        std::optional<NullMapView> index_null_map;
+        if (nullable_index)
+            index_null_map = nullable_index->getNullMapData();
 
         auto execute_index_type = [&]<typename IndexType>() -> bool
         {

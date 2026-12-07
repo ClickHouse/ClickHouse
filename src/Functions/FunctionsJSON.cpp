@@ -599,7 +599,7 @@ constexpr bool functionIgnoresAllowSimdjson()
 /// meaningful: `nullIf(x, x)` keeps `x`, and a null key is an empty string, which is a valid key in JSON.
 static ColumnPtr replaceNullRowsWithDefaults(const ColumnPtr & result, const ColumnsWithTypeAndName & args, size_t input_rows_count)
 {
-    VectorWithMemoryTracking<const NullMap *> null_maps;
+    VectorWithMemoryTracking<NullMapView> null_maps;
     for (const auto & arg : args)
     {
         /// A constant argument can be left wrapped in `ColumnConst` when other arguments are not constant.
@@ -614,14 +614,14 @@ static ColumnPtr replaceNullRowsWithDefaults(const ColumnPtr & result, const Col
             }
         }
         else if (const auto * nullable = typeid_cast<const ColumnNullable *>(arg.column.get()))
-            null_maps.push_back(&nullable->getNullMapData());
+            null_maps.push_back(nullable->getNullMapData());
     }
 
     auto is_null_row = [&](size_t row)
     {
-        for (const auto * null_map : null_maps)
+        for (auto null_map : null_maps)
         {
-            if ((*null_map)[row])
+            if (null_map[row])
                 return true;
         }
         return false;

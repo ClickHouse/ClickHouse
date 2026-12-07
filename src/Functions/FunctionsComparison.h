@@ -1541,8 +1541,8 @@ private:
         ColumnPtr full_elements0;
         ColumnPtr full_elements1;
         /// Null maps of the gathered elements (nullptr when the elements are not `Nullable`).
-        const NullMap * null_map0 = nullptr;
-        const NullMap * null_map1 = nullptr;
+        std::optional<NullMapView> null_map0;
+        std::optional<NullMapView> null_map1;
         /// Per row: the aligned prefix length both arrays share.
         PaddedPODArray<UInt64> common_lengths;
         /// Per row: whether array0 is shorter(-1), equals(0), bigger(1) than array1.
@@ -1620,12 +1620,12 @@ private:
         ColumnPtr elements1 = gathered.full_elements1;
         if (const auto * nullable0 = checkAndGetColumn<ColumnNullable>(gathered.full_elements0.get()))
         {
-            gathered.null_map0 = &nullable0->getNullMapData();
+            gathered.null_map0 = nullable0->getNullMapData();
             elements0 = nullable0->getNestedColumnPtr();
         }
         if (const auto * nullable1 = checkAndGetColumn<ColumnNullable>(gathered.full_elements1.get()))
         {
-            gathered.null_map1 = &nullable1->getNullMapData();
+            gathered.null_map1 = nullable1->getNullMapData();
             elements1 = nullable1->getNestedColumnPtr();
         }
 
@@ -1647,7 +1647,7 @@ private:
         /// the callers cannot consume.
         if (isNothing(impl->getResultType()))
         {
-            auto masked = [&](size_t arg, const NullMap * null_map)
+            auto masked = [&](size_t arg, std::optional<NullMapView> null_map)
             {
                 return isNothing(removeLowCardinality(gathered.element_args[arg].type)) && null_map
                     && std::all_of(null_map->begin(), null_map->begin() + gathered.num_elements,
@@ -1682,7 +1682,7 @@ private:
         const auto & element_equals = assert_cast<const ColumnUInt8 &>(*equals_col).getData();
 
         /// Fold the unwrapped null maps into element-level equality using array NULL semantics.
-        auto elem_is_null = [](const NullMap * null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
+        auto elem_is_null = [](std::optional<NullMapView> null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
 
         /// Null-safe element equality: a NULL is equal only to another NULL.
         auto elements_equal = [&](size_t j) -> bool
@@ -1737,7 +1737,7 @@ private:
         const auto & element_order = assert_cast<const ColumnUInt8 &>(*order_col).getData();
 
         /// Fold the unwrapped null maps into element-level equality/order using array NULL semantics.
-        auto elem_is_null = [](const NullMap * null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
+        auto elem_is_null = [](std::optional<NullMapView> null_map, size_t j) -> bool { return null_map && (*null_map)[j]; };
 
         /// Null-safe element equality: a NULL is equal only to another NULL.
         auto elements_equal = [&](size_t j) -> bool

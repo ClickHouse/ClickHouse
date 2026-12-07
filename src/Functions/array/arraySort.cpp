@@ -46,9 +46,9 @@ template <bool positive, typename ColumnType>
 struct NullableLess
 {
     const ColumnType & nested_column;
-    const NullMap & null_map;
+    NullMapView null_map;
 
-    explicit NullableLess(const IColumn & nested_column_, const NullMap & null_map_)
+    explicit NullableLess(const IColumn & nested_column_, NullMapView null_map_)
         : nested_column(assert_cast<const ColumnType &>(nested_column_))
         , null_map(null_map_)
     {
@@ -191,7 +191,7 @@ void sortRangesByColumn(
     else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped))
     {
         const IColumn & nested_column = nullable->getNestedColumn();
-        const NullMap & null_map = nullable->getNullMapData();
+        NullMapView null_map = nullable->getNullMapData();
 
         if (checkAndGetColumn<ColumnString>(&nested_column))
             sortRanges(offsets, limit_column, permutation, NullableLess<positive, ColumnString>(nested_column, null_map));

@@ -3,6 +3,7 @@
 #include <Common/PODArray_fwd.h>
 #include <base/defines.h>
 
+#include <span>
 #include <type_traits>
 
 namespace DB
@@ -118,3 +119,12 @@ template <typename T, size_t initial_bytes, typename TAllocator>
 PaddedSpan(const PaddedPODArray<T, initial_bytes, TAllocator> &) -> PaddedSpan<const T>;
 
 }
+
+/// Same as for `std::span`: the iterators of a span do not depend on the span object, and the span is cheap to copy.
+/// It allows passing the result of a function that returns a span to an algorithm from `std::ranges`
+/// and using the iterator it returns.
+template <typename T>
+inline constexpr bool std::ranges::enable_borrowed_range<DB::PaddedSpan<T>> = true;
+
+template <typename T>
+inline constexpr bool std::ranges::enable_view<DB::PaddedSpan<T>> = true;

@@ -254,7 +254,7 @@ public:
     {
         const IColumn * values = nullptr;
         std::optional<IColumn::OffsetsView> values_offsets;
-        const NullMap * null_map = nullptr;
+        std::optional<NullMapView> null_map;
 
         if constexpr (with_values)
         {
@@ -278,7 +278,7 @@ public:
             values = &array_column->getData();
             if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(values))
             {
-                null_map = &nullable_column->getNullMapData();
+                null_map = nullable_column->getNullMapData();
                 values = &nullable_column->getNestedColumn();
             }
         }
