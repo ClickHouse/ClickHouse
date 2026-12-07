@@ -9,6 +9,7 @@
 #include <Interpreters/AggregationMethod.h>
 #include <Interpreters/KeysNullMap.h>
 #include <Interpreters/SetVariants.h>
+#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
 #include <numeric>
@@ -475,7 +476,9 @@ struct FixedWidthKeyColumns
             /// Distinct across rows and non-zero in every byte, also under a NULL.
             for (size_t row = 0; row < rows; ++row)
             {
-                const UInt64 value = (row + 1) * 0x9E3779B97F4A7C15ULL + (column_index + 1) * 0x2545F4914F6CDD1DULL;
+                const UInt64 value = common::addIgnoreOverflow(
+                    common::mulIgnoreOverflow(UInt64{row + 1}, 0x9E3779B97F4A7C15ULL),
+                    common::mulIgnoreOverflow(UInt64{column_index + 1}, 0x2545F4914F6CDD1DULL));
                 for (size_t byte = 0; byte < width; ++byte)
                     chars[row * width + byte] = static_cast<UInt8>((value >> (8 * (byte % 8))) | 1) ^ static_cast<UInt8>(byte & ~7);
             }
