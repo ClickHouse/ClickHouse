@@ -1133,11 +1133,6 @@ std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySour
             name = literal->value.safeGet<String>();
         else
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection in a dictionary source must be a string");
-
-        /// The source reads the name from the dictionary configuration, which expands `${...}` with other values of the
-        /// definition (`${dictionary.comment}`), so the authorized name would not be the one used.
-        if (name.contains("${"))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection in a dictionary source cannot contain `${{`: {}", name);
         return name;
     }
     return {};
@@ -1886,14 +1881,16 @@ namespace
     /// engines with the `Null` table engine. This must run after the engine has been resolved, whether it
     /// was specified explicitly or inherited from the source table of `CREATE TABLE x AS y` (both the partial
     /// storage clause and the plain `AS` forms inherit the source engine, so both must be replaced).
+    bool isExternalEngineReplacedWithNull(const ASTStorage & storage, bool enabled)
+    {
+        return enabled && storage.engine
+            && StorageFactory::instance().getStorageFeatures(storage.engine->name).source_access_type.has_value();
+    }
+
     void replaceExternalEngineWithNullIfNeeded(ASTStorage & storage, bool enabled)
     {
-        if (enabled
-            && storage.engine
-            && StorageFactory::instance().getStorageFeatures(storage.engine->name).source_access_type)
-        {
+        if (isExternalEngineReplacedWithNull(storage, enabled))
             setNullTableEngine(storage);
-        }
     }
 
     void setNullDictionarySourceIfExternal(ASTCreateQuery & create_query, const ContextPtr & context)
@@ -2410,6 +2407,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (!create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
         create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
+
+    /// A `Null` table that replaces an external engine runs nothing as a definer.
+    if (create.sql_security && !create.supportSQLSecurity() && create.storage
+        && isExternalEngineReplacedWithNull(*create.storage, getContext()->getSettingsRef()[Setting::restore_replace_external_engines_to_null]))
+        create.reset(create.sql_security);
 
     if (create.sql_security)
     {
