@@ -757,7 +757,9 @@ def test_backup_restore_correct_block_ids(cluster):
         CREATE TABLE test_simple_merge_tree(key UInt64, data String)
         Engine = MergeTree()
         ORDER BY tuple()
-        SETTINGS storage_policy='blob_storage_policy', serialization_info_version = 'basic', default_compression_codec = 'LZ4'""",
+        -- min_bytes_for_full_part_storage = 0: the test inspects the `data.bin` blob of the backup, and on
+        -- object storage a small part is in packed storage by default, with no separate `data.bin`.
+        SETTINGS storage_policy='blob_storage_policy', serialization_info_version = 'basic', default_compression_codec = 'LZ4', min_bytes_for_full_part_storage = 0""",
     )
     data_query = "SELECT number, repeat('a', 100) FROM numbers(1000)"
     azure_query(
