@@ -50,6 +50,9 @@ class ClickHouseClient:
             )
             if r.status_code == 200:
                 return r.content if binary_result else r.text
+            # 400 means a deterministic error like `SYNTAX_ERROR`: resending the same query is pointless.
+            elif r.status_code == 400:
+                raise ValueError(r.text)
             else:
                 if with_retries:
                     print("ATTENTION: try #%d failed" % i)
