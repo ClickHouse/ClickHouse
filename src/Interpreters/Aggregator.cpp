@@ -365,7 +365,6 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
         {
             /// We only interested in the size of compressed state, not the serialized representation itself.
             NullWriteBuffer wb;
-            /// Adaptive: the sample is usually a few bytes, and this runs per aggregate function of every priced table.
             CompressedWriteBuffer wbuf(wb, /*codec_=*/ nullptr, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true);
 
             /// In single-level case (bucket == -1) we need to choose smaller sampling periods, because we have only one hash table.
