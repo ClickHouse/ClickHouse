@@ -4,6 +4,7 @@
 
 #if USE_ROCKSDB
 
+#include <Storages/MergeTree/UniqueKey/UniqueKeyIndexCache.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTReaderCache.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
@@ -14,15 +15,19 @@
 #include <Disks/SingleDiskVolume.h>
 
 #include <Interpreters/Context.h>
+#include <Common/CurrentThread.h>
 #include <Common/Jemalloc.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ProfileEvents.h>
+#include <Common/scope_guard_safe.h>
 #include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_context.h>
 
 #include <fmt/format.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -36,6 +41,7 @@ using namespace DB;
 namespace ProfileEvents
 {
     extern const Event CreatedReadBufferOrdinary;
+    extern const Event UniqueKeyIndexCacheHits;
 }
 
 namespace
@@ -143,6 +149,85 @@ TEST_F(UniqueKeySSTReaderCacheTest, UnmeasuredOpenWeighsIndexAndFilter)
     EXPECT_GE(UniqueKeySSTReaderWeightFunction()(*reader), properties->index_size + properties->filter_size);
 }
 
+/// A data block read through the block cache is served from it on the next lookup, and its bytes are the server's,
+/// not charged to the query that read it in. Red without the block cache (cached bytes, hits, storage reads), with
+/// lookups charged to the query, or with the read buffer credited to the query when freed (query memory).
+TEST_F(UniqueKeySSTReaderCacheTest, DataBlockIsCachedAndServerOwned)
+{
+    MainThreadStatus::getInstance();
+    auto block_cache = std::make_shared<UniqueKeyIndexCache>(
+        "SLRU", CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/64 * 1024 * 1024, /*size_ratio=*/0.5);
+    auto reader = openCachedSSTReaderFromStorage(writeSST("part_block_cache", 100000), SSTIndexWriter::FILE_NAME, block_cache);
+
+    const String key = keyOf(50000);
+    const std::vector<std::string_view> views{key};
+    const auto lookup = [&]
+    {
+        SSTProbeTargetPart target(/*part=*/nullptr, /*pinned_bitmap=*/nullptr, reader);
+        std::vector<std::optional<UInt64>> out;
+        target.findRowIndexBatch(EncodedKeyBatch(views), out);
+        EXPECT_EQ(out[0], 50000u);
+    };
+    const auto counter = [](ProfileEvents::Event event) { return ProfileEvents::global_counters[event]; };
+
+    MemoryTracker query_tracker(&total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/false);
+    Int64 charged_by_lookup = 0;
+    {
+        /// Every allocation and free reaches the query's tracker. `held` keeps its balance positive, so a free it was
+        /// never charged for shows as a negative charge.
+        const Int64 saved_untracked_limit = CurrentThread::get().untracked_memory_limit;
+        SCOPE_EXIT_SAFE(CurrentThread::get().untracked_memory_limit = saved_untracked_limit);
+        CurrentThread::get().untracked_memory_limit = 0;
+        MemoryTrackerSwitcher charged_to_the_query(&query_tracker);
+        const std::vector<char> held(64 * 1024);
+        const Int64 charged_before_lookup = query_tracker.get();
+        lookup();
+        charged_by_lookup = query_tracker.get() - charged_before_lookup;
+    }
+    /// One data block, which is about `SSTIndexWriter`'s 32 KiB block size: half of it bounds the cached bytes, and an
+    /// eighth the query's either way, far below the block that a lookup charged to the query would put on it.
+    EXPECT_GE(block_cache->GetUsage(), 16 * 1024u);
+    EXPECT_LT(std::abs(charged_by_lookup), 4096);
+
+    const auto hits_before = counter(ProfileEvents::UniqueKeyIndexCacheHits);
+    const auto opened_before = counter(ProfileEvents::CreatedReadBufferOrdinary);
+    lookup();
+    EXPECT_GE(counter(ProfileEvents::UniqueKeyIndexCacheHits) - hits_before, 1u);
+    EXPECT_EQ(counter(ProfileEvents::CreatedReadBufferOrdinary) - opened_before, 0u);
+}
+
+/// A per-query reader's index and filter blocks are charged to its query as without a block cache, until the reader is
+/// dropped. Red if a block cache keeps them off the query, as an allocator of the cache's own would.
+TEST_F(UniqueKeySSTReaderCacheTest, PerQueryReaderIsChargedToItsQuery)
+{
+    MainThreadStatus::getInstance();
+    auto block_cache = std::make_shared<UniqueKeyIndexCache>(
+        "SLRU", CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/64 * 1024 * 1024, /*size_ratio=*/0.5);
+    auto storage = writeSST("part_per_query", 100000);
+    /// Those of 100000 keys weigh far more than the bound below. This first open also allocates RocksDB's statics.
+    {
+        const auto properties = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME)->getProperties();
+        EXPECT_GE(properties->index_size + properties->filter_size, 64 * 1024u);
+    }
+    const auto query_charged_by_open = [&](const std::shared_ptr<rocksdb::Cache> & cache)
+    {
+        MemoryTracker query_tracker(&total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/false);
+        SSTFileReaderPtr per_query_reader;
+        {
+            MemoryTrackerSwitcher charged_to_the_query(&query_tracker);
+            per_query_reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME, cache);
+        }
+        const Int64 charged = query_tracker.get();
+        {
+            MemoryTrackerSwitcher charged_to_the_query(&query_tracker);
+            per_query_reader.reset();
+        }
+        EXPECT_LT(std::abs(query_tracker.get()), 1024);
+        return charged;
+    };
+    EXPECT_LT(std::abs(query_charged_by_open(block_cache) - query_charged_by_open(nullptr)), 4096);
+}
+
 /// A disk whose read path allocates memory and keeps it, as a filesystem cache does with its entries.
 class DiskKeepingMemoryOnRead : public DiskLocal
 {
@@ -179,7 +264,7 @@ TEST_F(UniqueKeySSTReaderCacheTest, WeightExcludesWhatStorageReadsKeep)
     EXPECT_LE(weight, weight_with_kept_reads + 1024);
 }
 
-/// A shared reader opens a separate buffer for every read batch, so concurrent probes need no
+/// Each probe of a shared reader reads through a buffer of its own, so concurrent probes need no
 /// synchronization and must still return every row; the reader also stays usable for verification.
 TEST_F(UniqueKeySSTReaderCacheTest, SharedReaderServesConcurrentProbes)
 {
@@ -187,7 +272,7 @@ TEST_F(UniqueKeySSTReaderCacheTest, SharedReaderServesConcurrentProbes)
     constexpr size_t NUM_THREADS = 8;
 
     auto storage = writeSST("part_a", NUM_KEYS);
-    SSTFileReaderPtr reader = std::make_shared<SSTFileReader>(storage, SSTIndexWriter::FILE_NAME, /*shared_across_queries=*/true);
+    SSTFileReaderPtr reader = std::make_shared<SSTFileReader>(storage, SSTIndexWriter::FILE_NAME);
 
     std::vector<String> owned_keys;
     for (size_t i = 0; i < NUM_KEYS; ++i)
@@ -204,7 +289,7 @@ TEST_F(UniqueKeySSTReaderCacheTest, SharedReaderServesConcurrentProbes)
             for (size_t iter = 0; iter < 20; ++iter)
             {
                 std::vector<std::optional<UInt64>> out;
-                target.findRowIndexBatch(views, out);
+                target.findRowIndexBatch(EncodedKeyBatch(views), out);
                 for (size_t i = 0; i < NUM_KEYS; ++i)
                     if (out[i] != i)
                         failures.fetch_add(1, std::memory_order_relaxed);
@@ -218,11 +303,14 @@ TEST_F(UniqueKeySSTReaderCacheTest, SharedReaderServesConcurrentProbes)
     EXPECT_TRUE(reader->verifyChecksum().ok());
 }
 
-/// A reader that is not shared reads through one buffer; a shared reader opens one per probed batch.
-TEST_F(UniqueKeySSTReaderCacheTest, OnlySharedReaderOpensBufferPerReadBatch)
+/// Opening a reader opens one buffer, and so do a probe and a read after it, of a cached reader or a private one; both
+/// read their key range at open. Red if the open or a probe opens a buffer per read, if a read after a probe reuses the
+/// probe's buffer, or if a private reader has no key range.
+TEST_F(UniqueKeySSTReaderCacheTest, EveryReaderOpensOneBufferPerCall)
 {
     constexpr size_t NUM_KEYS = 4 * PROBE_BATCH_SIZE;
 
+    MainThreadStatus::getInstance();
     auto storage = writeSST("part_a", NUM_KEYS);
 
     std::vector<String> owned_keys;
@@ -234,19 +322,31 @@ TEST_F(UniqueKeySSTReaderCacheTest, OnlySharedReaderOpensBufferPerReadBatch)
     {
         SSTProbeTargetPart target(/*part=*/nullptr, /*pinned_bitmap=*/nullptr, reader);
         std::vector<std::optional<UInt64>> out;
-        target.findRowIndexBatch(views, out);
+        target.findRowIndexBatch(EncodedKeyBatch(views), out);
     };
 
     const auto opened_buffers = [] { return ProfileEvents::global_counters[ProfileEvents::CreatedReadBufferOrdinary]; };
 
-    const auto opened_before = opened_buffers();
-    probe_all(openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME));
-    EXPECT_EQ(opened_buffers() - opened_before, 1u);
+    for (const bool cached : {false, true})
+    {
+        SCOPED_TRACE(cached ? "cached reader" : "private reader");
+        const auto opened_before_open = opened_buffers();
+        const SSTFileReaderPtr reader = cached ? openCachedSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME)
+                                               : openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME);
+        EXPECT_EQ(opened_buffers() - opened_before_open, 1u);
+        ASSERT_TRUE(reader->getKeyRange().has_value());
+        EXPECT_EQ(reader->getKeyRange()->min_key, keyOf(0));
+        EXPECT_EQ(reader->getKeyRange()->max_key, keyOf(NUM_KEYS - 1));
 
-    SSTFileReaderPtr shared = std::make_shared<SSTFileReader>(storage, SSTIndexWriter::FILE_NAME, /*shared_across_queries=*/true);
-    const auto opened_before_shared_probe = opened_buffers();
-    probe_all(shared);
-    EXPECT_EQ(opened_buffers() - opened_before_shared_probe, NUM_KEYS / PROBE_BATCH_SIZE);
+        const auto opened_before_probe = opened_buffers();
+        probe_all(reader);
+        EXPECT_EQ(opened_buffers() - opened_before_probe, 1u);
+
+        const auto opened_before_read = opened_buffers();
+        std::vector<String> values;
+        reader->multiGet({rocksdb::Slice(owned_keys[0])}, values);
+        EXPECT_EQ(opened_buffers() - opened_before_read, 1u);
+    }
 }
 
 }
