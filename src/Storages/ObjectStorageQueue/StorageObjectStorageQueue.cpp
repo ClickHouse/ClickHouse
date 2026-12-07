@@ -439,7 +439,8 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     }
 
     /// A stored definition is not validated again.
-    const bool is_attach = !isFreshDefinition(mode);
+    const bool is_fresh_definition = isFreshDefinition(mode);
+    const bool is_attach = !is_fresh_definition;
     validateSettings(*queue_settings_, type, context_->getRemoteHostFilter(), is_attach, isLoadingFromExistingMetadata(mode));
 
     /// The object storage S3 client is built once here and reused by background threads, so the effective
@@ -469,7 +470,9 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         "s3_allow_server_credentials_in_user_queries",
         allow_server_credentials_in_user_queries_);
     object_storage = configuration->createObjectStorage(object_storage_context, /* is_readonly */true, std::nullopt);
-    if (!isLoadingFromExistingMetadata(mode) && (*queue_settings_)[ObjectStorageQueueSetting::after_processing] == ObjectStorageQueueAction::MOVE)
+    /// Like `validateSettings`, check only a fresh definition: a stored one (startup, or a bare `ATTACH TABLE` after
+    /// `DETACH`) may predate the check, and `moveS3Objects` refuses such a move at processing time anyway.
+    if (is_fresh_definition && (*queue_settings_)[ObjectStorageQueueSetting::after_processing] == ObjectStorageQueueAction::MOVE)
         ObjectStorageQueuePostProcessor::checkS3MoveDestination(
             (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_uri],
             (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_prefix],

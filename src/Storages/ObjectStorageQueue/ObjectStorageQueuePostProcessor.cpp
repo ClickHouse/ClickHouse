@@ -938,7 +938,7 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(
     const SecretString & move_secret_access_key = settings.after_processing_move_secret_access_key;
     const String & move_prefix = settings.after_processing_move_prefix;
 
-    /// `CREATE` and `ALTER` refuse this, but a table loaded from existing metadata may still have it.
+    /// `CREATE` and `ALTER` refuse this, but a table loaded from a stored definition may still have it.
     /// GCS cannot refuse to overwrite, so leave every source in place rather than risk replacing another file.
     if (isFlattenedS3MoveToGCS(move_uri, move_prefix, settings.after_processing_move_preserve_path, *object_storage))
     {

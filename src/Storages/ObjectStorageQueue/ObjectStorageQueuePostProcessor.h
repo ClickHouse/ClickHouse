@@ -54,7 +54,7 @@ public:
     static void checkS3MoveDestination(
         const String & move_uri, const String & move_prefix, bool preserve_path, IObjectStorage & source_storage);
 
-    /// Whether such a move goes to GCS. A table loaded from existing metadata skips `checkS3MoveDestination`,
+    /// Whether such a move goes to GCS. A table loaded from a stored definition skips `checkS3MoveDestination`,
     /// so `moveS3Objects` checks this again and leaves the sources in place instead of writing.
     static bool isFlattenedS3MoveToGCS(
         const String & move_uri, const String & move_prefix, bool preserve_path, IObjectStorage & source_storage);
