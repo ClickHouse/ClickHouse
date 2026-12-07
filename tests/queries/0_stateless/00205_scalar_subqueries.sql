@@ -31,5 +31,9 @@ SELECT isNull((SELECT toLowCardinality('a') WHERE 0)) FROM remote('127.0.0.{1,2}
 CREATE VIEW v_lc AS SELECT (SELECT s FROM t_lc) AS x;
 SELECT x, isNull(x), toTypeName(x) FROM v_lc;
 SELECT (SELECT [toLowCardinality('a')] WHERE 0); -- { serverError INCORRECT_RESULT_OF_SCALAR_SUBQUERY }
+-- Variant and Dynamic hold NULL themselves, so an empty result is NULL of the same type
+SELECT (SELECT 1::Variant(UInt8, String) WHERE 0) AS x, isNull(x), toTypeName(x);
+SELECT (SELECT 1::Dynamic WHERE 0) AS x, isNull(x), toTypeName(x);
+SELECT toTypeName((SELECT 1::Variant(UInt8, String)));
 DROP VIEW v_lc;
 DROP TABLE t_lc;

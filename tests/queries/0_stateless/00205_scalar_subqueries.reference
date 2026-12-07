@@ -14,3 +14,6 @@ a	0	LowCardinality(Nullable(String))
 1
 1
 \N	1	LowCardinality(Nullable(String))
+\N	1	Variant(String, UInt8)
+\N	1	Dynamic
+Variant(String, UInt8)

@@ -285,7 +285,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
                     types = {std::make_shared<DataTypeTuple>(types)};
 
                 auto & type = types[0];
-                if (!isNullableOrLowCardinalityNullable(type))
+                if (!canContainNull(*type))
                 {
                     if (!removeLowCardinality(type)->canBeInsideNullable())
                         throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY,
@@ -335,7 +335,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             /// Here we wrap type to nullable if we can.
             /// It is needed cause if subquery return no rows, it's result will be Null.
             /// In case of many columns, do not check it cause tuple can't be nullable.
-            if (!isNullableOrLowCardinalityNullable(column.type) && removeLowCardinality(column.type)->canBeInsideNullable())
+            if (!canContainNull(*column.type) && removeLowCardinality(column.type)->canBeInsideNullable())
             {
                 column.type = makeNullableOrLowCardinalityNullable(column.type);
                 column.column = makeNullableOrLowCardinalityNullable(column.column);
