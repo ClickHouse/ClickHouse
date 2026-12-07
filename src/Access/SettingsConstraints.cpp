@@ -499,7 +499,7 @@ void SettingsConstraints::clampResetToDefault(
             /// value - the latter is a no-op reset, so dropping it is what we want either way.
             const Field default_value = settingDefaultValue(name);
             SettingsChanges reset_as_change{SettingChange{name, default_value}};
-            checkOrClamp(current_settings, reset_as_change, CLAMP_ON_VIOLATION, source);
+            checkOrClamp(current_settings, reset_as_change, CLAMP_ON_VIOLATION, source, /* keep_explicit_unchanged= */ false);
 
             if (reset_as_change.empty())
             {
@@ -574,7 +574,8 @@ void SettingsConstraints::clampRejectingInvalidChanges(const Settings & current_
     checkOrClamp(current_settings, changes, CLAMP_ON_VIOLATION_THROW_ON_INVALID, source);
 }
 
-void SettingsConstraints::checkOrClamp(const Settings & current_settings, SettingsChanges & changes, ReactionOnViolation reaction, SettingSource source) const
+void SettingsConstraints::checkOrClamp(
+    const Settings & current_settings, SettingsChanges & changes, ReactionOnViolation reaction, SettingSource source, bool keep_explicit_unchanged) const
 {
     /// If we filter out settings that match the current default here, `compatibility` will silently override them.
     /// So when `compatibility` is present, we keep unchanged settings so they are applied after `compatibility`.
@@ -584,12 +585,12 @@ void SettingsConstraints::checkOrClamp(const Settings & current_settings, Settin
     bool ignore_unchanged_settings = has_compatibility_setting || reaction == CLAMP_ON_VIOLATION_THROW_ON_INVALID;
     std::erase_if(changes, [&](SettingChange & change)
     {
-        /// An explicit setting equal to the current value must still be marked as changed (e.g. `group_by_overflow_mode`).
-        /// Not if it already is, nor for `MaxThreads`: its `Field` is the number of threads, so reapplying it would turn
-        /// an automatic value into a fixed one.
+        /// A setting passed explicitly (`SET`, a client option, an HTTP parameter, the settings of a secondary query) must
+        /// be marked as changed even if it equals the current value (e.g. `group_by_overflow_mode`), and must replace a
+        /// value that `compatibility` derived. A setting that is already changed explicitly gains nothing from it.
         const bool keep_unchanged = ignore_unchanged_settings
-            || (reaction == THROW_ON_VIOLATION && !current_settings.isChanged(change.name)
-                && !(Settings::hasBuiltin(change.name) && current_settings.getTypeName(change.name) == "MaxThreads"));
+            || (keep_explicit_unchanged && (reaction == THROW_ON_VIOLATION || reaction == CLAMP_ON_VIOLATION)
+                && (!current_settings.isChanged(change.name) || current_settings.isChangedByCompatibility(change.name)));
         return !checkImpl(current_settings, change, reaction, source, keep_unchanged);
     });
 }

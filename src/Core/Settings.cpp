@@ -12463,6 +12463,11 @@ struct SettingsImpl : public BaseSettings<SettingsTraits>, public IHints<2>
     void set(std::string_view name, const Field & value) override;
 
     [[nodiscard]] bool hasSettingsChangedByCompatibility() const { return num_settings_changed_by_compatibility_setting != 0; }
+    [[nodiscard]] bool isChangedByCompatibility(std::string_view name) const
+    {
+        const size_t index = Traits::Accessor::instance().find(SettingsTraits::resolveName(name));
+        return index != static_cast<size_t>(-1) && isChangedByCompatibility(index);
+    }
     void resetSettingsChangedByCompatibility();
     void resetSettingsChangedByCompatibility(const std::function<bool(std::string_view, const Field &)> & is_allowed);
     void markSettingsChangedByCompatibilityAsUnchanged();
@@ -12976,6 +12981,11 @@ void Settings::setDefaultValue(std::string_view name)
 bool Settings::hasSettingsChangedByCompatibility() const
 {
     return impl->hasSettingsChangedByCompatibility();
+}
+
+bool Settings::isChangedByCompatibility(std::string_view name) const
+{
+    return impl->isChangedByCompatibility(name);
 }
 
 void Settings::resetSettingsChangedByCompatibility()

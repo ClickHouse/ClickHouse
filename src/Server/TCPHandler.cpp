@@ -2984,6 +2984,23 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         passed_settings.set("optimize_const_name_size", -1);
 
     auto settings_changes = passed_settings.changes();
+
+    /// `Settings::changes` gives a `MaxThreads` setting as its number of threads, which loses an automatic value: an
+    /// `auto` the client passed would be applied as a fixed number, and a fixed number equal to the automatic one would
+    /// look like `auto`. Take the text of such a setting instead, which keeps the difference.
+    if (std::ranges::any_of(settings_changes, [&](const SettingChange & change)
+            { return Settings::hasBuiltin(change.name) && passed_settings.getTypeName(change.name) == "MaxThreads"; }))
+    {
+        passed_settings.changedToFlatMap(/* show_secrets= */ true).forEach([&](std::string_view name, std::string_view value)
+        {
+            if (!Settings::hasBuiltin(name) || passed_settings.getTypeName(name) != "MaxThreads")
+                return;
+            for (auto & change : settings_changes)
+                if (change.name == name)
+                    change.value = Field(String(value));
+        });
+    }
+
     if (query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
     {
         /// Throw an exception if the passed settings violate the constraints.

@@ -3,3 +3,4 @@ max_insert_threads	1
 max_final_threads	1
 max_threads=4	4	1
 group_by_overflow_mode	throw	1
+max_threads=N	1	1
