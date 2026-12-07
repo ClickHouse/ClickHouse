@@ -1106,7 +1106,44 @@ static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperS
 }
 /// SET WATCHES 2 Request ///
 
+/// Calls `callback(suffix, path, node)` for the committed node `prefix` + "/" + `suffix` of each `suffix` in
+/// `suffixes`, in order (`prefix` + `suffix` when `prefix` is "/"). Stops and returns false when `callback`
+/// returns false. `node` is never null, `path` is valid only during the call of `callback`.
+/// Throws `LOGICAL_ERROR` if a node does not exist.
+/// In-memory storage looks the nodes up in batches with prefetching, other storages look them up one by one.
+/// See `KeeperMemNodesStorage::forEachCommittedNode` for the requirements to `suffixes`, `prefix` and `callback`.
+template <typename Storage, typename Suffixes, typename Callback>
+static bool forEachCommittedChild(Storage & storage, std::string_view prefix, const Suffixes & suffixes, bool prefetch_data, Callback && callback)
+{
+    if constexpr (std::is_same_v<Storage, KeeperMemoryStorage>)
+    {
+        return storage.nodes.forEachCommittedNode(prefix, suffixes, prefetch_data, callback);
+    }
+    else
+    {
+        /// (Reuse a string for a little bit of speed.)
+        std::string path{prefix};
+        if (prefix != "/")
+            path += "/";
+        const size_t path_prefix_size = path.size();
+        for (const auto & suffix : suffixes)
+        {
+            path.resize(path_prefix_size);
+            path += suffix;
+
+            const auto node_holder = storage.nodes.getCommittedNode(path);
+            const auto * node = node_holder.get();
+            if (!node)
+                throwNodeDoesNotExist(path);
+            if (!callback(std::string_view{suffix}, std::string_view{path}, node))
+                return false;
+        }
+        return true;
+    }
+}
+
 /// LIST Request ///
+
 template <typename Storage>
 static Coordination::ZooKeeperResponsePtr
 processLocal(const Coordination::ZooKeeperListRequest & zk_request, Storage & storage, int64_t session_id, bool check_acl)
@@ -1140,19 +1177,23 @@ processLocal(const Coordination::ZooKeeperListRequest & zk_request, Storage & st
     const bool with_stat = zk_request.with_stat.value_or(false);
     const bool with_data = zk_request.with_data.value_or(false);
 
-    std::vector<std::string> children_names;
-
+    constexpr bool is_memory_storage = std::is_same_v<Storage, KeeperMemoryStorage>;
+    const bool names_only = !with_stat && !with_data && Coordination::ListRequestType::ALL == list_request_type;
     /// (Save NodeStorage the trouble of looking for children if we know there are none.)
-    if (is_system_node || node->stats.getNumChildren() != 0)
+    const bool may_have_children = is_system_node || node->stats.getNumChildren() != 0;
+
+    /// In-memory storage iterates over the children of the node directly, unless only the names are needed.
+    std::vector<std::string> children_names;
+    if (may_have_children && (names_only || !is_memory_storage))
     {
-        if constexpr (std::is_same_v<Storage, KeeperMemoryStorage>)
+        if constexpr (is_memory_storage)
             /// Pass additional `nodes` argument, as an optimization.
             children_names = storage.nodes.listCommittedChildrenNames(zk_request.path, node);
         else
             children_names = storage.nodes.listCommittedChildrenNames(zk_request.path);
     }
 
-    if (!with_stat && !with_data && Coordination::ListRequestType::ALL == list_request_type)
+    if (names_only)
     {
         /// Only need children names, no stats or data.
         /// We don't check children ACLs here because existence of znodes is not secret in zookeeper.
@@ -1160,47 +1201,71 @@ processLocal(const Coordination::ZooKeeperListRequest & zk_request, Storage & st
     }
     else
     {
-        std::string child_path = zk_request.path;
-        if (!child_path.ends_with("/"))
-            child_path += "/";
-        size_t child_path_prefix = child_path.size();
-        for (const std::string & child_name : children_names)
+        bool has_auth_error = false;
+        const auto list_children = [&](const auto & children)
         {
-            /// (Reuse a string for a little bit of speed.)
-            child_path.resize(child_path_prefix);
-            child_path += child_name;
-
-            const auto child_node_holder = storage.nodes.getCommittedNode(child_path);
-            const auto * child_node = child_node_holder.get();
-            chassert(child_node != nullptr);
-
-            /// Check child's ACLs because we're going to report its data or stats - this
-            /// information should not be accessible without Read permission.
-            /// (Even if only list_request_type filtering is enabled, we'll expose the
-            ///  is_ephemeral flag, which is also secret.)
-            if (check_acl && !storage.checkACL(child_node->stats.acl_id, Coordination::ACL::Read, session_id, /*committed=*/ true))
-                return auth_error();
-
-            using enum Coordination::ListRequestType;
-            if (Coordination::ListRequestType::ALL != list_request_type)
+            if (Coordination::ListRequestType::ALL == list_request_type)
             {
-                bool is_ephemeral = child_node->stats.isEphemeral();
-                if ((is_ephemeral && list_request_type == PERSISTENT_ONLY) ||
-                    (!is_ephemeral && list_request_type == EPHEMERAL_ONLY))
-                    continue;
+                const size_t num_children = children.size();
+                response->names.reserve(num_children);
+                if (with_stat)
+                    response->stats.reserve(num_children);
+                if (with_data)
+                    response->data.reserve(num_children);
             }
 
-            response->names.emplace_back(child_name);
+            forEachCommittedChild(
+                storage,
+                zk_request.path,
+                children,
+                with_data,
+                [&](std::string_view child_name, std::string_view /*child_path*/, const auto * child_node)
+                {
+                    /// Check child's ACLs because we're going to report its data or stats - this
+                    /// information should not be accessible without Read permission.
+                    /// (Even if only list_request_type filtering is enabled, we'll expose the
+                    ///  is_ephemeral flag, which is also secret.)
+                    if (check_acl && !storage.checkACL(child_node->stats.acl_id, Coordination::ACL::Read, session_id, /*committed=*/ true))
+                    {
+                        has_auth_error = true;
+                        return false;
+                    }
 
-            if (with_stat)
-            {
-                Coordination::Stat child_stat;
-                child_node->stats.setResponseStat(child_stat);
-                response->stats.emplace_back(child_stat);
-            }
-            if (with_data)
-                response->data.emplace_back(child_node->getData());
+                    using enum Coordination::ListRequestType;
+                    if (Coordination::ListRequestType::ALL != list_request_type)
+                    {
+                        bool is_ephemeral = child_node->stats.isEphemeral();
+                        if ((is_ephemeral && list_request_type == PERSISTENT_ONLY) ||
+                            (!is_ephemeral && list_request_type == EPHEMERAL_ONLY))
+                            return true;
+                    }
+
+                    response->names.emplace_back(child_name);
+
+                    if (with_stat)
+                    {
+                        Coordination::Stat child_stat;
+                        child_node->stats.setResponseStat(child_stat);
+                        response->stats.emplace_back(child_stat);
+                    }
+                    if (with_data)
+                        response->data.emplace_back(child_node->getData());
+                    return true;
+                });
+        };
+
+        if constexpr (is_memory_storage)
+        {
+            if (may_have_children)
+                list_children(node->getChildren());
         }
+        else
+        {
+            list_children(children_names);
+        }
+
+        if (has_auth_error)
+            return auth_error();
     }
 
 #ifdef DEBUG_OR_SANITIZER_BUILD
@@ -1319,53 +1384,116 @@ static Coordination::ZooKeeperResponsePtr processLocal(
         return response;
     }
 
-    std::vector<String> frontier{zk_request.path};
+    /// Here the children are always inspected (their ACLs, stats, filter or data): the fast path above takes
+    /// the only case where they are not.
+    bool has_auth_error = false;
+
+    /// The nodes that are not visited yet, with their paths. In-memory storage also keeps the nodes, so that
+    /// the children of a node are taken from the node itself and are not looked up again: the addresses of
+    /// the nodes are stable while the storage is locked. Other storages keep `nullptr`, because the pointer
+    /// to a node is valid only while its `NodeHolder` is alive.
+    constexpr bool is_memory_storage = std::is_same_v<Storage, KeeperMemoryStorage>;
+    struct FrontierEntry
+    {
+        String path;
+        std::remove_cv_t<decltype(root)> node;
+    };
+    std::vector<FrontierEntry> frontier;
+    frontier.push_back({zk_request.path, is_memory_storage ? root : nullptr});
+
+    const auto visit_child = [&](std::string_view /*child_name*/, std::string_view child_path, const auto * child)
+    {
+        const std::string_view relative = child_path.substr(relative_path_offset);
+
+        if (check_acl && !storage.checkACL(child->stats.acl_id, Coordination::ACL::Read, session_id, /*committed=*/ true))
+        {
+            if (zk_request.options.recursive)
+                return true;
+            has_auth_error = true;
+            return false;
+        }
+
+        if (zk_request.options.recursive)
+        {
+            if constexpr (is_memory_storage)
+                frontier.push_back({String{child_path}, child});
+            else
+                frontier.push_back({String{child_path}, nullptr});
+        }
+
+        bool matches = true;
+        if (zk_request.options.filter == Coordination::ListRequestType::PERSISTENT_ONLY)
+            matches = !child->stats.isEphemeral();
+        else if (zk_request.options.filter == Coordination::ListRequestType::EPHEMERAL_ONLY)
+            matches = child->stats.isEphemeral();
+        if (!matches)
+            return true;
+
+        if (materialize_shuffled_subtree)
+        {
+            shuffled_subtree_candidates.emplace_back(relative);
+            return true;
+        }
+
+        return append_result(relative, child);
+    };
+
     for (size_t current = 0; current < frontier.size(); ++current)
     {
-        const String parent_path = frontier[current];
-        std::vector<String> children = storage.nodes.listCommittedChildrenNames(parent_path);
-        if (zk_request.options.shuffle && !materialize_shuffled_subtree)
-            std::shuffle(children.begin(), children.end(), thread_local_rng);
+        /// A copy: `visit_child` appends to `frontier`, which can reallocate and move its paths.
+        const String parent_path = frontier[current].path;
 
-        for (const String & child_name : children)
+        const auto visit_children = [&](const auto & children)
         {
-            const String child_path = parent_path == "/" ? "/" + child_name : parent_path + "/" + child_name;
-            const std::string_view relative{child_path.data() + relative_path_offset, child_path.size() - relative_path_offset};
-            const auto child_holder = storage.nodes.getCommittedNode(child_path);
-            const auto * child = child_holder.get();
-            chassert(child != nullptr);
-
-            const bool child_is_inspected = zk_request.options.recursive || zk_request.options.filter != Coordination::ListRequestType::ALL
-                || zk_request.options.with_stat || zk_request.options.with_data;
-            if (child_is_inspected && check_acl && !storage.checkACL(child->stats.acl_id, Coordination::ACL::Read, session_id, /*committed=*/ true))
+            if (!zk_request.options.recursive && zk_request.options.filter == Coordination::ListRequestType::ALL)
             {
-                if (zk_request.options.recursive)
-                    continue;
-                return auth_error();
+                /// Everything is added to the response, up to `max_results`.
+                size_t expected_size = children.size();
+                if (zk_request.options.max_results != 0)
+                    expected_size = std::min<size_t>(expected_size, zk_request.options.max_results);
+                response->names.reserve(expected_size);
+                if (zk_request.options.with_stat)
+                    response->stats.reserve(expected_size);
+                if (zk_request.options.with_data)
+                    response->data.reserve(expected_size);
             }
 
-            if (zk_request.options.recursive)
-                frontier.emplace_back(child_path);
+            return forEachCommittedChild(storage, parent_path, children, zk_request.options.with_data, visit_child);
+        };
 
-            bool matches = true;
-            if (zk_request.options.filter == Coordination::ListRequestType::PERSISTENT_ONLY)
-                matches = !child->stats.isEphemeral();
-            else if (zk_request.options.filter == Coordination::ListRequestType::EPHEMERAL_ONLY)
-                matches = child->stats.isEphemeral();
-            if (!matches)
-                continue;
-
-            if (materialize_shuffled_subtree)
+        bool completed = false;
+        if constexpr (is_memory_storage)
+        {
+            /// (Iterate over the set of children of the node itself. It does not depend on `numChildren`,
+            ///  which is 0 for system nodes that have children.)
+            const CompactChildrenSet & children = frontier[current].node->getChildren();
+            if (zk_request.options.shuffle && !materialize_shuffled_subtree)
             {
-                shuffled_subtree_candidates.emplace_back(relative);
-                continue;
+                /// The names are views into the keys of the nodes storage, which are valid while the storage is locked.
+                std::vector<std::string_view> shuffled_children(children.begin(), children.end());
+                std::shuffle(shuffled_children.begin(), shuffled_children.end(), thread_local_rng);
+                completed = visit_children(shuffled_children);
             }
-
-            if (!append_result(relative, child))
+            else
             {
-                response->error = Coordination::Error::ZOK;
-                return response;
+                completed = visit_children(children);
             }
+        }
+        else
+        {
+            std::vector<String> children = storage.nodes.listCommittedChildrenNames(parent_path);
+            if (zk_request.options.shuffle && !materialize_shuffled_subtree)
+                std::shuffle(children.begin(), children.end(), thread_local_rng);
+            completed = visit_children(children);
+        }
+
+        if (has_auth_error)
+            return auth_error();
+        if (!completed)
+        {
+            /// `max_results` is reached.
+            response->error = Coordination::Error::ZOK;
+            return response;
         }
 
         if (!zk_request.options.recursive)
@@ -1377,15 +1505,12 @@ static Coordination::ZooKeeperResponsePtr processLocal(
         shuffle_with_limit(
             shuffled_subtree_candidates.begin(), shuffled_subtree_candidates.end(), zk_request.options.max_results, thread_local_rng);
 
-        for (const String & relative : shuffled_subtree_candidates)
-        {
-            const String child_path = zk_request.path == "/" ? "/" + relative : zk_request.path + "/" + relative;
-            const auto child_holder = storage.nodes.getCommittedNode(child_path);
-            const auto * child = child_holder.get();
-            chassert(child != nullptr);
-            if (!append_result(relative, child))
-                break;
-        }
+        forEachCommittedChild(
+            storage,
+            zk_request.path,
+            shuffled_subtree_candidates,
+            zk_request.options.with_data,
+            [&](std::string_view relative, std::string_view /*child_path*/, const auto * child) { return append_result(relative, child); });
     }
 
     response->error = Coordination::Error::ZOK;

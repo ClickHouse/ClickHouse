@@ -11,6 +11,7 @@
 #include <Common/Stopwatch.h>
 
 #include <map>
+#include <optional>
 #include <unordered_set>
 
 TEST_P(CoordinationTest, TestSystemNodeModify)
@@ -1611,6 +1612,312 @@ TEST_P(CoordinationTest, TestListWithOptionsAcls)
         const auto & response = list("/list_with_options_acl", options, unauthorized_session_id);
         EXPECT_EQ(response.error, Error::ZOK);
         EXPECT_EQ(response.names, std::vector<String>({"visible"}));
+    }
+}
+
+TEST_P(CoordinationTest, TestListChildrenAcrossLookupBatches)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    constexpr int64_t session_id = 1;
+    constexpr int64_t other_session_id = 2;
+    const auto storage_ptr = KeeperStorage::create(500, "", this->keeper_context);
+    KeeperStorage & storage = *storage_ptr;
+    int32_t zxid = 0;
+
+    {
+        const auto request = std::make_shared<ZooKeeperAuthRequest>();
+        request->scheme = "digest";
+        request->data = "test_user:test_password";
+        storage.preprocessRequest(request, session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, session_id, zxid);
+        ASSERT_EQ(responses.size(), 1);
+        ASSERT_EQ(responses[0].response->error, Error::ZOK);
+    }
+
+    const auto create = [&](const String & path, const String & data = "", bool ephemeral = false, ACLs acls = {})
+    {
+        const auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        request->data = data;
+        request->is_ephemeral = ephemeral;
+        request->acls = std::move(acls);
+        storage.preprocessRequest(request, session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, session_id, zxid);
+        ASSERT_EQ(responses.size(), 1);
+        ASSERT_EQ(responses[0].response->error, Error::ZOK) << path;
+    };
+    const auto list = [&](const String & path, ListRequestType type, bool with_stat, bool with_data, int64_t list_session_id = session_id)
+    {
+        auto request = std::make_shared<ZooKeeperListRequest>();
+        request->path = path;
+        request->list_request_type = type;
+        request->with_stat = with_stat;
+        request->with_data = with_data;
+        KeeperRequestsForSessions requests{KeeperRequestForSession{.session_id = list_session_id, .request = request}};
+        const auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
+        EXPECT_EQ(responses.size(), 1);
+        return dynamic_cast<const ZooKeeperListResponse &>(*responses[0].response);
+    };
+    const auto list_with_options = [&](const String & path, const ListOptions & options, int64_t list_session_id = session_id)
+    {
+        auto request = std::make_shared<ZooKeeperListWithOptionsRequest>();
+        request->path = path;
+        request->options = options;
+        request->xid = ++zxid;
+        KeeperRequestsForSessions requests{KeeperRequestForSession{.session_id = list_session_id, .request = request}};
+        const auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
+        EXPECT_EQ(responses.size(), 1);
+        return dynamic_cast<const ZooKeeperListWithOptionsResponse &>(*responses[0].response);
+    };
+
+    /// 100 children are more than 3 lookup batches and not a multiple of the batch size.
+    /// Every third child is ephemeral, some have empty data, and 40 persistent ones have 2 children each.
+    struct ExpectedNode
+    {
+        String data;
+        bool ephemeral = false;
+        int32_t num_children = 0;
+    };
+    std::map<String, ExpectedNode> children;
+    std::map<String, ExpectedNode> subtree; /// Children and grandchildren, by the path relative to the parent.
+
+    create("/p");
+    for (size_t i = 0; i < 100; ++i)
+    {
+        const String name = fmt::format("c{:03}", i);
+        ExpectedNode node;
+        node.data = i % 7 == 0 ? "" : fmt::format("data-{}-{}", i, String(i % 5 * 9, 'x'));
+        node.ephemeral = i % 3 == 0;
+        node.num_children = (!node.ephemeral && i < 60) ? 2 : 0;
+        create("/p/" + name, node.data, node.ephemeral);
+        for (int32_t j = 0; j < node.num_children; ++j)
+        {
+            const String grandchild_data = fmt::format("grandchild-{}-{}", i, j);
+            create(fmt::format("/p/{}/g{}", name, j), grandchild_data);
+            subtree.emplace(fmt::format("{}/g{}", name, j), ExpectedNode{grandchild_data, false, 0});
+        }
+        children.emplace(name, node);
+        subtree.emplace(name, node);
+    }
+
+    const auto matches_filter = [](ListRequestType type, const ExpectedNode & node)
+    {
+        return type == ListRequestType::ALL || (type == ListRequestType::EPHEMERAL_ONLY) == node.ephemeral;
+    };
+
+    /// Checks that the response has exactly the entries of `expected` that pass the filter (or `expected_size` valid
+    /// entries if the result is limited), each once, with the right stat and data. With `allow_extra_names` the response
+    /// may also have other entries (for example the system nodes of the storage), which are not checked.
+    const auto check_result = [&](const std::map<String, ExpectedNode> & expected,
+                                  const auto & response,
+                                  ListRequestType type,
+                                  bool with_stat,
+                                  bool with_data,
+                                  std::optional<size_t> expected_size = {},
+                                  bool allow_extra_names = false)
+    {
+        ASSERT_EQ(response.error, Error::ZOK);
+        const size_t expected_count = expected_size.value_or(
+            std::ranges::count_if(expected, [&](const auto & entry) { return matches_filter(type, entry.second); }));
+        if (allow_extra_names)
+            ASSERT_GE(response.names.size(), expected_count);
+        else
+            ASSERT_EQ(response.names.size(), expected_count);
+        ASSERT_EQ(response.stats.size(), with_stat ? response.names.size() : 0);
+        ASSERT_EQ(response.data.size(), with_data ? response.names.size() : 0);
+
+        std::unordered_set<String> seen;
+        size_t num_expected_names = 0;
+        for (size_t i = 0; i < response.names.size(); ++i)
+        {
+            const String & name = response.names[i];
+            ASSERT_TRUE(seen.insert(name).second) << "Duplicate " << name;
+            const auto it = expected.find(name);
+            if (allow_extra_names && it == expected.end())
+                continue;
+            ASSERT_NE(it, expected.end()) << "Unexpected " << name;
+            ++num_expected_names;
+            const ExpectedNode & node = it->second;
+            EXPECT_TRUE(matches_filter(type, node)) << name;
+            if (with_stat)
+            {
+                EXPECT_EQ(response.stats[i].numChildren, node.num_children) << name;
+                EXPECT_EQ(response.stats[i].ephemeralOwner, node.ephemeral ? session_id : 0) << name;
+                EXPECT_EQ(response.stats[i].dataLength, static_cast<int32_t>(node.data.size())) << name;
+            }
+            if (with_data)
+                EXPECT_EQ(response.data[i], node.data) << name;
+        }
+        if (allow_extra_names)
+            EXPECT_EQ(num_expected_names, expected_count);
+    };
+
+    for (const auto type : {ListRequestType::ALL, ListRequestType::PERSISTENT_ONLY, ListRequestType::EPHEMERAL_ONLY})
+    {
+        for (const auto [with_stat, with_data] : {std::pair{true, false}, std::pair{false, true}, std::pair{true, true}})
+        {
+            SCOPED_TRACE(fmt::format("List type {} stat {} data {}", static_cast<int>(type), with_stat, with_data));
+            check_result(children, list("/p", type, with_stat, with_data), type, with_stat, with_data);
+        }
+    }
+
+    for (const auto type : {ListRequestType::PERSISTENT_ONLY, ListRequestType::EPHEMERAL_ONLY})
+    {
+        SCOPED_TRACE(fmt::format("List type {} without stat and data", static_cast<int>(type)));
+        check_result(children, list("/p", type, false, false), type, false, false);
+    }
+
+    {
+        SCOPED_TRACE("ListWithOptions: filter with stat and data");
+        ListOptions options;
+        options.filter = ListRequestType::PERSISTENT_ONLY;
+        options.with_stat = true;
+        options.with_data = true;
+        check_result(children, list_with_options("/p", options), options.filter, true, true);
+    }
+
+    {
+        SCOPED_TRACE("ListWithOptions: result limit");
+        ListOptions options;
+        options.with_stat = true;
+        options.with_data = true;
+        options.max_results = 50;
+        const auto response = list_with_options("/p", options);
+        check_result(children, response, ListRequestType::ALL, true, true, 50);
+        EXPECT_TRUE(response.truncated);
+    }
+
+    {
+        SCOPED_TRACE("ListWithOptions: recursive with stat and data");
+        ListOptions options;
+        options.recursive = true;
+        options.with_stat = true;
+        options.with_data = true;
+        check_result(subtree, list_with_options("/p", options), ListRequestType::ALL, true, true);
+
+        options.filter = ListRequestType::EPHEMERAL_ONLY;
+        check_result(subtree, list_with_options("/p", options), options.filter, true, true);
+    }
+
+    {
+        SCOPED_TRACE("ListWithOptions: recursive result limit");
+        ListOptions options;
+        options.recursive = true;
+        options.with_stat = true;
+        options.max_results = 150;
+        const auto response = list_with_options("/p", options);
+        check_result(subtree, response, ListRequestType::ALL, true, false, 150);
+        EXPECT_TRUE(response.truncated);
+    }
+
+    {
+        SCOPED_TRACE("ListWithOptions: recursive shuffle");
+        ListOptions options;
+        options.recursive = true;
+        options.shuffle = true;
+        options.with_stat = true;
+        options.with_data = true;
+        check_result(subtree, list_with_options("/p", options), ListRequestType::ALL, true, true);
+
+        options.max_results = 70;
+        const auto response = list_with_options("/p", options);
+        check_result(subtree, response, ListRequestType::ALL, true, true, 70);
+        EXPECT_TRUE(response.truncated);
+    }
+
+    {
+        SCOPED_TRACE("ListWithOptions: shuffle");
+        ListOptions options;
+        options.shuffle = true;
+        options.with_stat = true;
+        options.with_data = true;
+        check_result(children, list_with_options("/p", options), ListRequestType::ALL, true, true);
+    }
+
+    {
+        /// The root also has the system node `/keeper` and the nodes created above.
+        SCOPED_TRACE("Children of the root");
+        std::map<String, ExpectedNode> root_children;
+        for (size_t i = 0; i < 40; ++i)
+        {
+            const String name = fmt::format("r{:02}", i);
+            ExpectedNode node{i % 4 == 0 ? "" : fmt::format("root-data-{}", i), i % 3 == 0, 0};
+            create("/" + name, node.data, node.ephemeral);
+            root_children.emplace(name, node);
+        }
+
+        const auto names_only = list("/", ListRequestType::ALL, false, false).names;
+        const std::unordered_set<String> all_names(names_only.begin(), names_only.end());
+        ASSERT_EQ(all_names.size(), names_only.size());
+        ASSERT_GE(all_names.size(), 40);
+
+        const auto response = list("/", ListRequestType::ALL, true, true);
+        check_result(root_children, response, ListRequestType::ALL, true, true, {}, /*allow_extra_names=*/true);
+        EXPECT_EQ(std::unordered_set<String>(response.names.begin(), response.names.end()), all_names);
+
+        ListOptions options;
+        options.with_stat = true;
+        const auto options_response = list_with_options("/", options);
+        check_result(root_children, options_response, ListRequestType::ALL, true, false, {}, /*allow_extra_names=*/true);
+        EXPECT_EQ(std::unordered_set<String>(options_response.names.begin(), options_response.names.end()), all_names);
+    }
+
+    {
+        /// `/keeper` has children, but its `numChildren` is 0.
+        SCOPED_TRACE("Children of a system node");
+        const auto names_only = list("/keeper", ListRequestType::ALL, false, false).names;
+        ASSERT_FALSE(names_only.empty());
+        const std::unordered_set<String> expected_names(names_only.begin(), names_only.end());
+
+        const auto response = list("/keeper", ListRequestType::ALL, true, true);
+        ASSERT_EQ(response.error, Error::ZOK);
+        EXPECT_EQ(std::unordered_set<String>(response.names.begin(), response.names.end()), expected_names);
+        ASSERT_EQ(response.names.size(), response.stats.size());
+        ASSERT_EQ(response.names.size(), response.data.size());
+        for (size_t i = 0; i < response.names.size(); ++i)
+            EXPECT_EQ(static_cast<size_t>(response.stats[i].dataLength), response.data[i].size()) << response.names[i];
+
+        ListOptions options;
+        options.with_stat = true;
+        const auto options_response = list_with_options("/keeper", options);
+        ASSERT_EQ(options_response.error, Error::ZOK);
+        EXPECT_EQ(std::unordered_set<String>(options_response.names.begin(), options_response.names.end()), expected_names);
+        EXPECT_EQ(options_response.names.size(), options_response.stats.size());
+    }
+
+    {
+        SCOPED_TRACE("A child that the session cannot read");
+        const ACLs unreadable_acls{{.permissions = ACL::All, .scheme = "auth", .id = ""}};
+        create("/acl");
+        for (size_t i = 0; i < 70; ++i)
+            create(fmt::format("/acl/a{:02}", i), "", false, i == 50 ? unreadable_acls : ACLs{});
+
+        for (const auto [with_stat, with_data] : {std::pair{true, false}, std::pair{false, true}})
+        {
+            const auto response = list("/acl", ListRequestType::ALL, with_stat, with_data, other_session_id);
+            EXPECT_EQ(response.error, Error::ZNOAUTH);
+            EXPECT_TRUE(response.names.empty());
+            EXPECT_TRUE(response.stats.empty());
+            EXPECT_TRUE(response.data.empty());
+        }
+        EXPECT_EQ(list("/acl", ListRequestType::EPHEMERAL_ONLY, false, false, other_session_id).error, Error::ZNOAUTH);
+        EXPECT_EQ(list("/acl", ListRequestType::ALL, false, false, other_session_id).names.size(), 70);
+        EXPECT_EQ(list("/acl", ListRequestType::ALL, true, true).names.size(), 70);
+
+        ListOptions options;
+        options.with_stat = true;
+        const auto denied = list_with_options("/acl", options, other_session_id);
+        EXPECT_EQ(denied.error, Error::ZNOAUTH);
+        EXPECT_TRUE(denied.names.empty());
+
+        options.recursive = true;
+        const auto skipped = list_with_options("/acl", options, other_session_id);
+        ASSERT_EQ(skipped.error, Error::ZOK);
+        EXPECT_EQ(skipped.names.size(), 69);
+        EXPECT_EQ(skipped.stats.size(), 69);
+        EXPECT_TRUE(std::ranges::find(skipped.names, "a50") == skipped.names.end());
     }
 }
 

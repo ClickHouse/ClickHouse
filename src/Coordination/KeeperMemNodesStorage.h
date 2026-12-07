@@ -3,10 +3,16 @@
 #include <Coordination/KeeperNodesStorage.h>
 #include <Coordination/CompactChildrenSet.h>
 #include <Coordination/SnapshotableHashTable.h>
+#include <Common/HashTable/Prefetching.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 
+#include <algorithm>
+#include <array>
 #include <map>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -118,6 +124,105 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     UncommittedNodeRef getUncommittedNode(std::string_view path);
 
     std::vector<std::string> listCommittedChildrenNames(std::string_view path, const Node * node) const;
+
+    /// Calls `callback(suffix, path, node)` for each `suffix` in `suffixes`, in order, where `path` is
+    /// `prefix` + "/" + `suffix` (without a double slash when `prefix` is "/") and `node` is the
+    /// committed node with this path (`const Node *`, never null). `path` is valid only during the call.
+    /// Stops and returns false when `callback` returns false, otherwise returns true.
+    /// Throws `LOGICAL_ERROR` if a node does not exist.
+    ///
+    /// Looks the nodes up in batches: first computes and prefetches the hashes of the whole batch,
+    /// then finds the nodes and prefetches them (and their data if `prefetch_data`), and only then calls
+    /// the callbacks. This lets the CPU overlap the cache misses of consecutive nodes.
+    ///
+    /// `Suffixes` is a forward range of elements convertible to `std::string_view`. Requirements:
+    ///  * The elements must be references to strings or views (not temporaries): the helper keeps the
+    ///    views of the suffixes of a batch until the callbacks of this batch are done.
+    ///  * The callback must not modify `suffixes` or the strings that they point to.
+    ///  * `prefix` is read again for each batch, so it must not point into a container that the callback
+    ///    can reallocate.
+    template <typename Suffixes, typename Callback>
+    bool forEachCommittedNode(std::string_view prefix, const Suffixes & suffixes, bool prefetch_data, Callback && callback) const
+    {
+        auto it = std::begin(suffixes);
+        const auto end = std::end(suffixes);
+        if (it == end)
+            return true;
+
+        static_assert(std::is_reference_v<decltype(*it)>, "Suffixes must be references to strings or views, not temporaries");
+
+        static constexpr size_t batch_size = 32;
+
+        std::array<std::string_view, batch_size> batch_suffixes;
+        std::array<size_t, batch_size + 1> offsets; /// Start of each path in `buffer`, and the end of the last one.
+        std::array<std::string_view, batch_size> paths;
+        std::array<size_t, batch_size> hashes;
+        std::array<const Node *, batch_size> nodes;
+
+        const std::string_view separator = prefix == "/" ? "" : "/";
+
+        /// The paths of a batch are built one after another in one buffer.
+        std::string buffer;
+
+        while (it != end)
+        {
+            size_t batch_count = 0;
+            size_t suffixes_size = 0;
+            for (; it != end && batch_count < batch_size; ++it, ++batch_count)
+            {
+                batch_suffixes[batch_count] = std::string_view{*it};
+                suffixes_size += batch_suffixes[batch_count].size();
+            }
+
+            buffer.clear();
+            buffer.reserve(batch_count * (prefix.size() + separator.size()) + suffixes_size);
+            for (size_t i = 0; i < batch_count; ++i)
+            {
+                offsets[i] = buffer.size();
+                buffer.append(prefix);
+                buffer.append(separator);
+                buffer.append(batch_suffixes[i]);
+            }
+            offsets[batch_count] = buffer.size();
+
+            /// `buffer` must not change from here until the end of the batch: `paths` point into it.
+            const std::string_view buffer_view{buffer};
+            for (size_t i = 0; i < batch_count; ++i)
+            {
+                paths[i] = buffer_view.substr(offsets[i], offsets[i + 1] - offsets[i]);
+                hashes[i] = container.hash(paths[i]);
+                container.prefetchByHash(hashes[i]);
+            }
+
+            for (size_t i = 0; i < batch_count; ++i)
+            {
+                auto node_it = container.find(paths[i], hashes[i]);
+                if (node_it == container.end())
+                    throwNodeDoesNotExist(paths[i]);
+                nodes[i] = &node_it->value;
+                prefetchAddress(nodes[i]);
+                /// The node spans more than one cache line: `stats` is at the start, and the `data` pointer follows it.
+                prefetchAddress(&nodes[i]->data);
+            }
+
+            if (prefetch_data)
+            {
+                for (size_t i = 0; i < batch_count; ++i)
+                {
+                    if (nodes[i]->stats.data_size > 0)
+                        prefetchAddress(nodes[i]->data.get());
+                }
+            }
+
+            for (size_t i = 0; i < batch_count; ++i)
+            {
+                if (!callback(batch_suffixes[i], paths[i], nodes[i]))
+                    return false;
+            }
+        }
+
+        return true;
+    }
 
     /// Traverses subtree in pre-order (parent before children). Stops early and returns false
     /// if callback returns false or if more than `limit` nodes are found.

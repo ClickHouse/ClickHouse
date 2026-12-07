@@ -456,6 +456,27 @@ public:
     }
 
 
+    /// Hash of `key`, to be used with `prefetchByHash` and `find(key, hash_value)`.
+    size_t hash(std::string_view key) const
+    {
+        return map.hash(key);
+    }
+
+    /// Prefetches the hash table cell of the key with the hash `hash_value`.
+    void prefetchByHash(size_t hash_value) const
+    {
+        map.prefetchByHash(hash_value);
+    }
+
+    /// Same as `find(key)`, but with the precomputed `hash_value = hash(key)`.
+    const_iterator find(std::string_view key, size_t hash_value) const
+    {
+        auto map_it = map.find(key, hash_value);
+        if (map_it != map.end())
+            return map_it->getMapped();
+        return list.end();
+    }
+
     const V & getValue(std::string_view key) const
     {
         auto it = map.find(key);

@@ -22,6 +22,11 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+void throwNodeDoesNotExist(std::string_view path)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Node '{}' does not exist", path);
+}
+
 KeeperMemNode & KeeperMemNode::operator=(const KeeperMemNode & other)
 {
     if (this == &other)
