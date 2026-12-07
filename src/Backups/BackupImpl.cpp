@@ -15,6 +15,7 @@
 #include <base/pathToString.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Core/UUID.h>
 #include <IO/Archives/IArchiveReader.h>
 #include <IO/Archives/IArchiveWriter.h>
@@ -411,6 +412,28 @@ void BackupImpl::closeArchive(bool finalize)
     archive_writer.reset();
 }
 
+/// The UUIDs of the backups opened so far in a chain of base backups.
+struct BaseBackupChain
+{
+    explicit BaseBackupChain(const UUID & first_uuid) : uuids{first_uuid} {}
+
+    bool contains(const UUID & uuid) const
+    {
+        std::lock_guard lock{mutex};
+        return uuids.contains(uuid);
+    }
+
+    void add(const UUID & uuid)
+    {
+        std::lock_guard lock{mutex};
+        uuids.insert(uuid);
+    }
+
+private:
+    mutable std::mutex mutex;
+    SetWithMemoryTracking<UUID> uuids TSA_GUARDED_BY(mutex);
+};
+
 std::shared_ptr<const IBackup> BackupImpl::getBaseBackup() const
 {
     std::lock_guard lock{mutex};
@@ -439,6 +462,16 @@ std::shared_ptr<const IBackup> BackupImpl::getBaseBackupUnlocked() const
         /// A backup being written only looks up the sizes and checksums of the files of its base, to skip the files the base
         /// already has. For a base of millions of files, the rest of the information about its files takes gigabytes.
         base_params.for_file_lookups_only = (open_mode == OpenMode::WRITE);
+        if (open_mode == OpenMode::READ)
+        {
+            base_params.base_backup_chain = params.base_backup_chain ? params.base_backup_chain : std::make_shared<BaseBackupChain>(*uuid);
+            if (base_backup_uuid && base_params.base_backup_chain->contains(*base_backup_uuid))
+                throw Exception(
+                    ErrorCodes::WRONG_BASE_BACKUP,
+                    "Backup {}: Its chain of base backups returns to {}",
+                    backup_name_for_logging,
+                    base_params.backup_info.toStringForLogging());
+        }
         base_backup = BackupFactory::instance().createBackup(base_params);
 
         if ((open_mode == OpenMode::READ) && (base_backup_uuid != base_backup->getUUID()))
@@ -451,6 +484,9 @@ std::shared_ptr<const IBackup> BackupImpl::getBaseBackupUnlocked() const
                 toString(base_backup->getUUID()),
                 (base_backup_uuid ? toString(*base_backup_uuid) : ""));
         }
+
+        if (open_mode == OpenMode::READ)
+            base_params.base_backup_chain->add(base_backup->getUUID());
 
         base_backup_uuid = base_backup->getUUID();
     }
