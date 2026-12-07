@@ -2477,8 +2477,8 @@ private:
             return static_cast<Float64>(value) / exact_powers_of_ten[scale];
 
         /// Otherwise the quotient is computed with 55 or 56 significant bits and rounded to 53 bits, half to even.
-        using UInt512 = wide::integer<512, unsigned>;
-        auto bit_length = [](UInt512 x)
+        using WideUInt512 = wide::integer<512, unsigned>;
+        auto bit_length = [](WideUInt512 x)
         {
             size_t bits = 0;
             for (; x >> 64; x >>= 64)
@@ -2488,8 +2488,8 @@ private:
 
         using UnsignedT = make_unsigned_t<T>;
         UnsignedT magnitude = value < 0 ? UnsignedT(0) - static_cast<UnsignedT>(value) : static_cast<UnsignedT>(value);
-        UInt512 numerator = static_cast<UInt256>(magnitude);
-        UInt512 denominator = static_cast<UInt256>(DecimalUtils::scaleMultiplier<Int256>(scale));
+        WideUInt512 numerator = static_cast<UInt256>(magnitude);
+        WideUInt512 denominator = static_cast<UInt256>(DecimalUtils::scaleMultiplier<Int256>(scale));
         int shift = 55 - (static_cast<int>(bit_length(numerator)) - static_cast<int>(bit_length(denominator)));
         if (shift > 0)
             numerator <<= shift;
