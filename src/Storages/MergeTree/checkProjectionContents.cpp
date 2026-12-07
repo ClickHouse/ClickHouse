@@ -42,11 +42,9 @@ struct RowsDigest
 class ProjectionDigest
 {
 public:
-    explicit ProjectionDigest(const ProjectionDescription & projection_)
-        : projection(projection_)
+    ProjectionDigest(const ProjectionDescription & projection_, Names column_names_)
+        : projection(projection_), column_names(std::move(column_names_))
     {
-        for (const auto & column : projection.sample_block)
-            column_names.push_back(column.name);
     }
 
     void add(Block block)
@@ -184,6 +182,37 @@ QueryPipeline readPart(
         /*allow_remote_fs_prefetch=*/ false));
 }
 
+/// The columns of the projection which are compared: the ones that the projection part stores, calculated from the columns
+/// that the parent part stores. A column which a part does not store is filled by its default expression on every read,
+/// which can give different values (for example, `rand`). An empty optional means that the projection cannot be verified:
+/// such a column can change the groups of an aggregate projection or the rows that pass the `WHERE` of a projection.
+std::optional<Names> getColumnsToCompare(
+    const ProjectionDescription & projection, const IMergeTreeDataPart & part, const IMergeTreeDataPart & projection_part)
+{
+    const bool columns_are_copied = projection.type == ProjectionDescription::Type::Normal && !projection.where_clause_ast;
+
+    NameSet not_stored_in_part;
+    for (const auto & column : projection.required_columns)
+        if (!part.tryGetColumn(column))
+            not_stored_in_part.insert(column);
+
+    if (!columns_are_copied && !not_stored_in_part.empty())
+        return {};
+
+    Names columns;
+    for (const auto & column : projection.sample_block)
+    {
+        if (projection_part.tryGetColumn(column.name) && !not_stored_in_part.contains(column.name))
+            columns.push_back(column.name);
+        else if (!columns_are_copied)
+            return {};
+    }
+
+    if (columns.empty())
+        return {};
+    return columns;
+}
+
 void appendLine(String & text, const String & line)
 {
     if (line.empty())
@@ -210,6 +239,7 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
     {
         const ProjectionDescription * description;
         MergeTreeData::DataPartPtr projection_part;
+        Names columns_to_compare;
         ProjectionDigest with_existing_rows;
         ProjectionDigest with_all_rows;
     };
@@ -232,7 +262,22 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             continue;
         }
 
-        projections.push_back({&projection, it->second, ProjectionDigest(projection), ProjectionDigest(projection)});
+        auto columns_to_compare = getColumnsToCompare(projection, *part, *it->second);
+        if (!columns_to_compare)
+        {
+            appendLine(result.note, fmt::format(
+                "Projection {} of part {} could not be verified: it is calculated from columns which the part or the projection "
+                "part does not store, and their default values can differ between reads",
+                projection.name, part->name));
+            continue;
+        }
+
+        projections.push_back({
+            &projection,
+            it->second,
+            *columns_to_compare,
+            ProjectionDigest(projection, *columns_to_compare),
+            ProjectionDigest(projection, *columns_to_compare)});
         columns_to_read.insert(projection.required_columns.begin(), projection.required_columns.end());
     }
 
@@ -266,9 +311,9 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
     {
         const auto & description = *projection.description;
 
-        ProjectionDigest stored(description);
+        ProjectionDigest stored(description, projection.columns_to_compare);
         {
-            auto pipeline = readPart(storage, description.metadata, projection.projection_part, description.sample_block.getNames());
+            auto pipeline = readPart(storage, description.metadata, projection.projection_part, projection.columns_to_compare);
             PullingPipelineExecutor executor(pipeline);
             while (true)
             {

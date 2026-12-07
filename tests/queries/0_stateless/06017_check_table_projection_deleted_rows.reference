@@ -63,6 +63,10 @@ messages
 all_1_1_0_2	0	Projection p_where of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_count of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_no_count of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_keyless of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows
 the part keeps failing the check until its projection parts are rebuilt
 all_1_1_0_2	0	Projection p_where of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_count of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_no_count of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_keyless of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows
+column with a nondeterministic default
+1
+1
+1
 replicated
 0
 p_count	4	1

@@ -113,6 +113,38 @@ CHECK TABLE t_check_proj_messages SETTINGS check_query_verify_projection_deleted
 
 DROP TABLE t_check_proj_messages;
 
+-- A column with a nondeterministic default which the parts do not store is not compared, because every read calculates its
+-- default again: in the projection parts written before the column was added, and in the ones written after it. Whether the
+-- mutation which materializes a projection writes the column into the part depends on the randomized settings, so only the
+-- result of the check is shown: a projection which uses the column is either verified or reported as not verified.
+SELECT 'column with a nondeterministic default';
+
+DROP TABLE IF EXISTS t_check_proj_default;
+
+CREATE TABLE t_check_proj_default
+(
+    k UInt64,
+    v UInt64,
+    PROJECTION p (SELECT * ORDER BY v)
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+
+INSERT INTO t_check_proj_default VALUES (1, 11), (2, 22), (3, 33);
+DELETE FROM t_check_proj_default WHERE k = 1;
+ALTER TABLE t_check_proj_default ADD COLUMN w UInt64 DEFAULT rand64();
+CHECK TABLE t_check_proj_default SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+
+ALTER TABLE t_check_proj_default ADD PROJECTION p_after (SELECT k, w ORDER BY w);
+ALTER TABLE t_check_proj_default MATERIALIZE PROJECTION p_after;
+CHECK TABLE t_check_proj_default SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+
+ALTER TABLE t_check_proj_default ADD PROJECTION p_after_count (SELECT w % 2, count() GROUP BY w % 2);
+ALTER TABLE t_check_proj_default MATERIALIZE PROJECTION p_after_count;
+CHECK TABLE t_check_proj_default SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+
+DROP TABLE t_check_proj_default;
+
 -- The names of the parts of a `ReplicatedMergeTree` table depend on the block numbers it allocates, so they are not shown.
 SELECT 'replicated';
 
