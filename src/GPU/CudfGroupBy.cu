@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -89,22 +90,6 @@ __host__ void appendColumns(
             throwGPUError(("a column of " + std::to_string(batch[i].rows()) + " rows in a batch of " + std::to_string(rows)).c_str());
         columns.push_back(columnViewOf(batch[i], types[i]));
     }
-}
-
-__host__ std::vector<GPUExpressionInput> inputsOf(const GPUExpression & expression, GPUSpan<DeviceFixedColumn> columns, size_t rows)
-{
-    if (columns.size() != expression.num_columns)
-        throwGPUError(("a predicate of " + std::to_string(expression.num_columns) + " columns over " + std::to_string(columns.size())).c_str());
-
-    std::vector<GPUExpressionInput> inputs;
-    inputs.reserve(columns.size());
-    for (const auto & column : columns)
-    {
-        if (column.rows != rows)
-            throwGPUError(("a column of a predicate of " + std::to_string(column.rows) + " rows among " + std::to_string(rows)).c_str());
-        inputs.push_back({.data = column.data, .type = column.element_type});
-    }
-    return inputs;
 }
 
 __host__ std::unique_ptr<cudf::groupby_aggregation> cudfAggregationOf(GPUAggregationKind aggregation)
@@ -482,7 +467,6 @@ public:
         , stream(stream_)
         , keyless(keys_.empty())
         , keyless_key(0, stream_)
-        , filter_mask(0, stream_)
         , all_true(0, stream_)
         , partials(aggregates_, values, keys.size() + (keyless ? 1 : 0), stream_)
         , parts(partials, num_parts, stream_)
@@ -491,11 +475,9 @@ public:
     {
     }
 
-    __host__ void addBatch(
-        GPUSpan<DeviceColumnView> batch_keys,
-        GPUSpan<DeviceColumnView> batch_values,
-        GPUSpan<DeviceFixedColumn> filter_columns,
-        const GPUExpression * filter)
+    __host__ cuda::stream_ref getStream() const { return stream; }
+
+    __host__ void addBatch(GPUSpan<DeviceColumnView> batch_keys, GPUSpan<DeviceColumnView> batch_values, DeviceBitmask kept)
     {
         if (finalized)
             throwGPUError("a batch after the groups were finalized");
@@ -517,14 +499,8 @@ public:
 
         /// Must live until the batch is aggregated.
         std::unique_ptr<cudf::table> compacted;
-        if (filter)
-        {
-            const std::vector<GPUExpressionInput> inputs = inputsOf(*filter, filter_columns, rows);
-            const DeviceBitmask kept = evaluateMask(
-                *filter, {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, filter_mask, stream);
-            if (!applyFilter(columns, kept, compacted))
-                return;
-        }
+        if (!kept.keepsAll() && !applyFilter(columns, kept, compacted))
+            return;
 
         if (strategy == Strategy::Undecided)
             chooseStrategy(columns);
@@ -568,37 +544,6 @@ public:
         if (auto merged = parts.mergeAll())
             groups = partials.finish(std::move(merged), keyless ? 1 : 0);
         finalized = true;
-        return numGroups();
-    }
-
-    __host__ size_t filterGroups(const GPUExpression & having, GPUSpan<size_t> columns)
-    {
-        if (!finalized)
-            throwGPUError("the groups were filtered before they were finalized");
-        const size_t rows = numGroups();
-        if (rows == 0)
-            return 0;
-
-        std::vector<DeviceFixedColumn> group_columns;
-        group_columns.reserve(columns.size());
-        for (const size_t column : columns)
-        {
-            if (column >= keys.size() + aggregates.size())
-                throwGPUError(
-                    ("a `HAVING` over column " + std::to_string(column) + " of " + std::to_string(keys.size()) + " keys and "
-                     + std::to_string(aggregates.size()) + " aggregates").c_str());
-            const DeviceColumnView view = column < keys.size() ? key(column) : value(column - keys.size());
-            if (view.kind != GPUColumnKind::Fixed)
-                throwGPUError(("a `HAVING` over column " + std::to_string(column) + ", which is not of a fixed width").c_str());
-            group_columns.push_back(view.fixed);
-        }
-
-        const std::vector<GPUExpressionInput> inputs = inputsOf(having, group_columns, rows);
-        const DeviceBitmask kept = evaluateMask(
-            having, {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, filter_mask, stream);
-        const cudf::size_type left_out = leftOut(kept, groups->num_rows());
-        if (left_out != 0)
-            groups = keptRows(groups->view(), kept, left_out, all_true, stream);
         return numGroups();
     }
 
@@ -709,7 +654,6 @@ private:
     const cuda::stream_ref stream;
     const bool keyless;
     rmm::device_buffer keyless_key;
-    rmm::device_buffer filter_mask;
     rmm::device_buffer all_true;
 
     Partials partials;
@@ -725,20 +669,88 @@ private:
     bool finalized = false;
 };
 
-class RowFilter
+
+}
+
+/// The groups of each lane, made at its first batch, on its stream, and the merged groups of each bucket.
+class CudfGroupBy::Impl
 {
 public:
-    __host__ RowFilter(GPUSpan<GPUElementType> values_, const GPUExpression & where_, cuda::stream_ref stream_)
+    __host__ Impl(
+        GPUSpan<GPUElementType> keys_,
+        GPUSpan<GPUElementType> values_,
+        GPUSpan<GPUGroupByAggregate> aggregates_,
+        size_t num_lanes,
+        size_t num_buckets_)
+        : keys(keys_.begin(), keys_.end())
+        , values(values_.begin(), values_.end())
+        , aggregates(aggregates_.begin(), aggregates_.end())
+        , num_buckets(num_buckets_)
+        , lanes(num_lanes)
+        , buckets(num_buckets_)
+    {
+    }
+
+    /// Of one thread at a time for each lane, which has a `GroupBy` of its own: of no lock.
+    __host__ void addBatch(
+        size_t lane, GPUSpan<DeviceColumnView> batch_keys, GPUSpan<DeviceColumnView> batch_values, DeviceBitmask kept, cuda::stream_ref stream)
+    {
+        if (lane >= lanes.size())
+            throwGPUError(("lane " + std::to_string(lane) + " of a `GROUP BY` of " + std::to_string(lanes.size())).c_str());
+        auto & groups = lanes[lane];
+        if (!groups)
+        {
+            if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
+                throwGPUError("a `GROUP BY` through cuDF on the device's default stream, where cuco cannot copy its counts back");
+            groups = std::make_unique<cudf_group_by::GroupBy>(keys, values, aggregates, num_buckets, stream);
+        }
+        else if (groups->getStream() != stream)
+            throwGPUError(("lane " + std::to_string(lane) + " of a `GROUP BY` on another stream than its first batch").c_str());
+        groups->addBatch(batch_keys, batch_values, kept);
+    }
+
+    /// Of several buckets at once, once every lane is finished: none takes batches any more.
+    __host__ size_t finalizeBucket(size_t bucket, cuda::stream_ref stream)
+    {
+        if (bucket >= num_buckets)
+            throwGPUError(("bucket " + std::to_string(bucket) + " of a `GROUP BY` of " + std::to_string(num_buckets)).c_str());
+        auto merged = std::make_unique<cudf_group_by::GroupBy>(keys, values, aggregates, 1, stream);
+        for (const auto & groups : lanes)
+            if (groups)
+                merged->absorbPart(*groups, bucket);
+        const size_t num_groups = merged->finalize();
+        buckets[bucket] = std::move(merged);
+        return num_groups;
+    }
+
+    __host__ size_t numBuckets() const { return num_buckets; }
+
+    __host__ DeviceColumnView key(size_t bucket, size_t index) const { return buckets.at(bucket)->key(index); }
+    __host__ DeviceColumnView value(size_t bucket, size_t index) const { return buckets.at(bucket)->value(index); }
+
+private:
+    const std::vector<GPUElementType> keys;
+    const std::vector<GPUElementType> values;
+    const std::vector<GPUGroupByAggregate> aggregates;
+    const size_t num_buckets;
+
+    std::vector<std::unique_ptr<cudf_group_by::GroupBy>> lanes;
+    /// Go first, each on the stream of its bucket.
+    std::vector<std::unique_ptr<cudf_group_by::GroupBy>> buckets;
+};
+
+class CudfRowFilter::Impl
+{
+public:
+    __host__ Impl(GPUSpan<GPUElementType> values_, cuda::stream_ref stream_)
         : values(values_.begin(), values_.end())
-        , where(where_)
         , stream(stream_)
-        , filter_mask(0, stream_)
         , all_true(0, stream_)
         , widened_offsets(values.size())
     {
     }
 
-    __host__ size_t filter(GPUSpan<DeviceColumnView> batch_values, GPUSpan<DeviceFixedColumn> where_columns)
+    __host__ size_t filter(GPUSpan<DeviceColumnView> batch_values, DeviceBitmask mask)
     {
         if (batch_values.size() != values.size())
             throwGPUError(("a batch of " + std::to_string(batch_values.size()) + " columns to filter, expected " + std::to_string(values.size())).c_str());
@@ -750,9 +762,11 @@ public:
         const size_t rows = batch_values[0].rows();
         if (rows == 0)
             return 0;
+        if (mask.keepsAll())
+            return rows;
+        if (mask.rows != rows)
+            throwGPUError(("a filter of " + std::to_string(mask.rows) + " rows over " + std::to_string(rows)).c_str());
 
-        const std::vector<GPUExpressionInput> inputs = inputsOf(where, where_columns, rows);
-        const DeviceBitmask mask = evaluateMask(where, {.columns = inputs.data(), .count = static_cast<uint32_t>(inputs.size())}, rows, filter_mask, stream);
         const cudf::size_type left_out = leftOutBy(mask, stream);
         if (left_out == 0)
             return rows;
@@ -777,9 +791,7 @@ public:
 
 private:
     const std::vector<GPUElementType> values;
-    const GPUExpression where;
     const cuda::stream_ref stream;
-    rmm::device_buffer filter_mask;
     rmm::device_buffer all_true;
     /// The columns of the batch, where the filter keeps all of its rows; else the rows it keeps.
     std::vector<DeviceColumnView> whole;
@@ -787,90 +799,77 @@ private:
     mutable std::vector<std::unique_ptr<cudf::column>> widened_offsets;
 };
 
-}
-
 __host__ CudfGroupBy::CudfGroupBy(
     GPUSpan<GPUElementType> keys,
     GPUSpan<GPUElementType> values,
     GPUSpan<GPUGroupByAggregate> aggregates,
-    size_t num_parts,
-    cuda::stream_ref stream)
+    size_t num_lanes,
+    size_t num_buckets)
 {
-    if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
-        throwGPUError("a `GROUP BY` through cuDF on the device's default stream, where cuco cannot copy its counts back");
     if (values.empty() || aggregates.empty())
         throwGPUError("a `GROUP BY` without values or aggregates");
-    if (num_parts == 0 || num_parts > static_cast<size_t>(std::numeric_limits<int>::max()))
-        throwGPUError(("a `GROUP BY` split into " + std::to_string(num_parts) + " parts").c_str());
+    if (num_buckets == 0 || num_buckets > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throwGPUError(("a `GROUP BY` split into " + std::to_string(num_buckets) + " buckets").c_str());
 
-    const std::vector<GPUElementType> all_values(values.begin(), values.end());
     for (const auto & aggregate : aggregates)
     {
         if ((aggregate.aggregation == GPUAggregationKind::Count) != (aggregate.column == GPUGroupByAggregate::no_column))
             throwGPUError("a `count` of a column, or another aggregate of none");
-        if (aggregate.column != GPUGroupByAggregate::no_column && aggregate.column >= all_values.size())
-            throwGPUError(("an aggregate of value " + std::to_string(aggregate.column) + " of " + std::to_string(all_values.size())).c_str());
+        if (aggregate.column != GPUGroupByAggregate::no_column && aggregate.column >= values.size())
+            throwGPUError(("an aggregate of value " + std::to_string(aggregate.column) + " of " + std::to_string(values.size())).c_str());
     }
-    impl = guarded("making a `GROUP BY`", [&] { return new cudf_group_by::GroupBy(keys, all_values, aggregates, num_parts, stream); });
+    impl = guarded(
+        "making a `GROUP BY`", [&] { return std::make_unique<Impl>(keys, values, aggregates, num_lanes, num_buckets); });
 }
 
-__host__ CudfGroupBy::~CudfGroupBy()
-{
-    delete impl;
-}
+__host__ CudfGroupBy::~CudfGroupBy() = default;
 
 /// What cuDF, rmm and libstdc++ throw does not leave the island, see `guarded`.
 
 __host__ void CudfGroupBy::addBatch(
-    GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, GPUSpan<DeviceFixedColumn> filter_columns, const GPUExpression * filter)
+    size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
 {
-    guarded("adding a batch to a `GROUP BY`", [&] { impl->addBatch(keys, values, filter_columns, filter); });
+    guarded("adding a batch to a `GROUP BY`", [&] { impl->addBatch(lane, keys, values, kept, stream); });
 }
 
-__host__ void CudfGroupBy::absorbPart(const CudfGroupBy & other, size_t part)
+__host__ void CudfGroupBy::finishLane(size_t)
 {
-    guarded("absorbing a part of the groups of a `GROUP BY`", [&] { impl->absorbPart(*other.impl, part); });
 }
 
 __host__ size_t CudfGroupBy::finalize()
 {
-    return guarded("finalizing a `GROUP BY`", [&] { return impl->finalize(); });
+    return impl->numBuckets();
 }
 
-__host__ size_t CudfGroupBy::filterGroups(const GPUExpression & having, GPUSpan<size_t> columns)
+__host__ size_t CudfGroupBy::finalizePart(size_t part, cuda::stream_ref stream)
 {
-    return guarded("filtering the groups of a `GROUP BY`", [&] { return impl->filterGroups(having, columns); });
+    return guarded("merging a bucket of the groups of a `GROUP BY`", [&] { return impl->finalizeBucket(part, stream); });
 }
 
-__host__ DeviceColumnView CudfGroupBy::key(size_t index) const
+__host__ DeviceColumnView CudfGroupBy::key(size_t part, size_t index) const
 {
-    return guarded("viewing a key of a `GROUP BY`", [&] { return impl->key(index); });
+    return guarded("viewing a key of a `GROUP BY`", [&] { return impl->key(part, index); });
 }
 
-__host__ DeviceColumnView CudfGroupBy::value(size_t index) const
+__host__ DeviceColumnView CudfGroupBy::value(size_t part, size_t index) const
 {
-    return guarded("viewing an aggregate of a `GROUP BY`", [&] { return impl->value(index); });
+    return guarded("viewing an aggregate of a `GROUP BY`", [&] { return impl->value(part, index); });
 }
 
-__host__ CudfRowFilter::CudfRowFilter(GPUSpan<GPUElementType> values, const GPUExpression & where, cuda::stream_ref stream)
+__host__ CudfRowFilter::CudfRowFilter(GPUSpan<GPUElementType> values, cuda::stream_ref stream)
 {
     if (stream.get() == cudaStreamLegacy || stream.get() == nullptr)
         throwGPUError("a filter of rows on the device's default stream");
     if (values.empty())
         throwGPUError("a filter of rows of no columns");
-    if (where.result != GPUExpressionResult::Bitmask)
-        throwGPUError("a filter of rows by an expression that is not a predicate");
-    impl = guarded("making a filter of rows", [&] { return new cudf_group_by::RowFilter(values, where, stream); });
+    impl = guarded("making a filter of rows", [&] { return std::make_unique<Impl>(values, stream); });
 }
 
-__host__ CudfRowFilter::~CudfRowFilter()
-{
-    delete impl;
-}
+__host__ CudfRowFilter::~CudfRowFilter() = default;
 
-__host__ size_t CudfRowFilter::filter(GPUSpan<DeviceColumnView> values, GPUSpan<DeviceFixedColumn> where_columns)
+__host__ size_t CudfRowFilter::filter(GPUSpan<DeviceColumnView> values, DeviceBitmask kept)
 {
-    return guarded("filtering the rows of a batch", [&] { return impl->filter(values, where_columns); });
+    return guarded("filtering the rows of a batch", [&] { return impl->filter(values, kept); });
 }
 
 __host__ DeviceColumnView CudfRowFilter::value(size_t index) const

@@ -87,7 +87,15 @@ class Workspace
 {
 public:
     explicit Workspace(size_t size_) : size(size_), data(::operator new(size_, workspace_alignment)) {}
-    ~Workspace() { ::operator delete(data, size, workspace_alignment); }
+    ~Workspace()
+    {
+#if defined(__cpp_sized_deallocation)
+        ::operator delete(data, size, workspace_alignment);
+#else
+        /// Windows has no sized `operator delete`, see `AllocationInterceptors.cpp`.
+        ::operator delete(data, workspace_alignment);
+#endif
+    }
 
     Workspace(const Workspace &) = delete;
     Workspace & operator=(const Workspace &) = delete;
