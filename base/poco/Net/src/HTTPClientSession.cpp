@@ -435,7 +435,7 @@ void HTTPClientSession::readFinalResponseHeader(HTTPResponse& response)
 		if (!response.isInterim())
 			return;
 		if (interim == HTTPResponse::MAX_INTERIM_RESPONSES)
-			throw MessageException("More than " + std::to_string(HTTPResponse::MAX_INTERIM_RESPONSES) + " interim HTTP responses");
+			throw MalformedMessageException("More than " + std::to_string(HTTPResponse::MAX_INTERIM_RESPONSES) + " interim HTTP responses");
 	}
 }
 
@@ -444,8 +444,7 @@ void HTTPClientSession::reset()
 {
 	/// The unread bytes came from the socket that is closed here, and the next request goes over
 	/// another one: a pooled session gets it with `assign`, which refuses a session with buffered data.
-	Poco::Buffer<char> unread(0);
-	drainBuffer(unread);
+	consumeBuffered(buffered());
 	close();
 }
 
