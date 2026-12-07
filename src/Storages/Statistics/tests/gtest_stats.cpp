@@ -772,6 +772,18 @@ TEST(Statistics, FunctionOfColumnDecidedByBounds)
     tz_builder.incrementRowCount(100);
     NamesAndTypesList tokyo_columns{{"t", std::make_shared<DataTypeDateTime>("Asia/Tokyo")}};
     EXPECT_EQ(estimateRowsFor(tz_builder.getEstimator(), "toDate(t) = '2026-01-02'", tokyo_columns), 100u);
+
+    /// Statistics of `Int64` values for a column now read as `UInt64` are not used: their bounds would say every row matches.
+    MutableColumnPtr n_column = int64->createColumn();
+    for (Int64 value = -50; value < 50; ++value)
+        n_column->insert(value);
+    auto n_stats = createTestStats({StatisticsType::Basic}, int64);
+    n_stats->build(std::move(n_column));
+    ConditionSelectivityEstimatorBuilder n_builder(getContext().context);
+    n_builder.addStatistics("n", n_stats);
+    n_builder.incrementRowCount(100);
+    NamesAndTypesList uint64_columns{{"n", std::make_shared<DataTypeUInt64>()}};
+    EXPECT_EQ(estimateRowsFor(n_builder.getEstimator(), "intDiv(n, 10) > 100", uint64_columns), 33u);
 }
 
 /// STID 3524-3a4b (nullability) and STID 2404-35eb (value type): a statistics collector is declared
