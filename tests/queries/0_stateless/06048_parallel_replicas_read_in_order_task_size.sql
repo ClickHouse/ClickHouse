@@ -26,8 +26,9 @@ SET enable_parallel_replicas = 0;
 
 SYSTEM FLUSH LOGS query_log;
 
--- Every stream announces itself from each replica and gets a last, empty response on each: 6 requests that hand out
--- nothing. A stream needs at least 10 more to take its 1024 marks in tasks of 113; in one task it would need one.
+-- `ParallelReplicasNumRequests` counts announcements too. For each stream every replica sends one announcement and one
+-- last request that is answered with nothing: 6 requests without marks. The 1024 marks of a stream need
+-- ceil(1024 / 113) = 10 more, so 4 * 10 is a lower bound; without the bound a stream would take them in one.
 SELECT ProfileEvents['ParallelReplicasNumRequests'] >= 4 * 10 AS many_requests
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
