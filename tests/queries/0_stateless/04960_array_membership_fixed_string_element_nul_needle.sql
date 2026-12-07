@@ -159,7 +159,7 @@ SETTINGS force_data_skipping_indices = 'i_keys', optimize_functions_to_subcolumn
 SELECT count() FROM fs_token_index WHERE mapContainsValue(m_values, unhex('6162636400'))
 SETTINGS force_data_skipping_indices = 'i_values', optimize_functions_to_subcolumns = 0;
 
--- An empty or all-zero needle has no terms left once its zero tail is stripped.
+-- An empty or all-zero needle matches the empty element.
 INSERT INTO fs_token_index SELECT 3, [CAST('', 'FixedString(4)')], [CAST('', 'FixedString(4)')],
     map(CAST('', 'FixedString(4)'), 1), map(1, CAST('', 'FixedString(4)'));
 SELECT count() FROM fs_token_index WHERE has(v_ngram, '') SETTINGS force_data_skipping_indices = 'i_ngram';
@@ -168,6 +168,39 @@ SELECT count() FROM fs_token_index WHERE mapContainsKey(m_keys, '')
 SETTINGS force_data_skipping_indices = 'i_keys', optimize_functions_to_subcolumns = 0;
 SELECT count() FROM fs_token_index WHERE mapContainsValue(m_values, unhex('00'))
 SETTINGS force_data_skipping_indices = 'i_values', optimize_functions_to_subcolumns = 0;
+
+-- An element ending in an incomplete UTF-8 sequence: the tokenizer joins it with the first zero byte of the padding.
+DROP TABLE IF EXISTS fs_token_utf8;
+CREATE TABLE fs_token_utf8
+(
+    id UInt8,
+    v_ngram Array(FixedString(4)),
+    v_sparse Array(FixedString(4)),
+    m_keys Map(FixedString(4), UInt8),
+    m_values Map(UInt8, FixedString(4)),
+    INDEX i_ngram v_ngram TYPE ngrambf_v1(1, 512, 3, 0) GRANULARITY 1,
+    INDEX i_sparse v_sparse TYPE sparse_grams(3, 100, 512, 3, 0) GRANULARITY 1,
+    INDEX i_keys mapKeys(m_keys) TYPE ngrambf_v1(1, 512, 3, 0) GRANULARITY 1,
+    INDEX i_values mapValues(m_values) TYPE ngrambf_v1(1, 512, 3, 0) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO fs_token_utf8 SELECT 1, [CAST(unhex('6162C2'), 'FixedString(4)')], [CAST(unhex('6162C2'), 'FixedString(4)')],
+    map(CAST(unhex('6162C2'), 'FixedString(4)'), 1), map(1, CAST(unhex('6162C2'), 'FixedString(4)'));
+INSERT INTO fs_token_utf8 SELECT 2, [CAST('wxyz', 'FixedString(4)')], [CAST('wxyz', 'FixedString(4)')],
+    map(CAST('wxyz', 'FixedString(4)'), 1), map(1, CAST('wxyz', 'FixedString(4)'));
+SELECT count() FROM fs_token_utf8 WHERE has(v_ngram, CAST(unhex('6162C200'), 'FixedString(4)')) SETTINGS use_skip_indexes = 0;
+SELECT count() FROM fs_token_utf8 WHERE has(v_ngram, CAST(unhex('6162C200'), 'FixedString(4)'))
+SETTINGS force_data_skipping_indices = 'i_ngram';
+SELECT count() FROM fs_token_utf8 WHERE has(v_ngram, unhex('6162C2')) SETTINGS force_data_skipping_indices = 'i_ngram';
+SELECT count() FROM fs_token_utf8 WHERE has(v_sparse, unhex('6162C200')) SETTINGS force_data_skipping_indices = 'i_sparse';
+SELECT count() FROM fs_token_utf8 WHERE mapContainsKey(m_keys, unhex('6162C2'))
+SETTINGS force_data_skipping_indices = 'i_keys', optimize_functions_to_subcolumns = 0;
+SELECT count() FROM fs_token_utf8 WHERE mapContainsValue(m_values, CAST(unhex('6162C200'), 'FixedString(4)'))
+SETTINGS force_data_skipping_indices = 'i_values', optimize_functions_to_subcolumns = 0;
+-- A complete sequence is a different element, and the index still prunes the granule without a match.
+SELECT count() FROM fs_token_utf8 WHERE has(v_ngram, unhex('6162C2A9')) SETTINGS force_data_skipping_indices = 'i_ngram';
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM fs_token_utf8 WHERE has(v_ngram, unhex('6162C2')))
+WHERE explain ILIKE '%Granules: 1/2%';
 
 DROP TABLE IF EXISTS fs;
 DROP TABLE IF EXISTS fs_repeat;
@@ -184,3 +217,4 @@ DROP TABLE IF EXISTS fs_map_key;
 DROP TABLE IF EXISTS fs_map_value;
 DROP TABLE IF EXISTS fs_index;
 DROP TABLE IF EXISTS fs_token_index;
+DROP TABLE IF EXISTS fs_token_utf8;
