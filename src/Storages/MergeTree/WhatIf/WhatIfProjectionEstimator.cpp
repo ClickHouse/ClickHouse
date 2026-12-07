@@ -731,6 +731,15 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
 {
     const auto & proj_key = projection.metadata->getSortingKey();
 
+    /// no row passes the filter of the projection, so the writer writes an empty projection part
+    if (part_rows == 0)
+    {
+        Columns index_columns;
+        for (const auto & type : proj_key.data_types)
+            index_columns.push_back(type->createColumn());
+        return {{makeSyntheticProjectionPart(projection, parent_part, 0, {}, index_columns)}, 0};
+    }
+
     SortDescription sort_description;
     sort_description.reserve(proj_key.column_names.size());
     for (const auto & name : proj_key.column_names)
@@ -1024,25 +1033,14 @@ bool buildScenarios(
         if (uneven_rows)
             ++out.uneven_width_parts;
         out.merge_history_parts += part_data.merge_history_unknown || part_data.order_dependent_states;
-        /// no row passes the filter of the projection, so the writer writes an empty projection part
-        if (part_data.rows == 0)
+        /// a sample with no row passing the filter of the projection shows only that the granules it read have no such row
+        if (part_data.rows == 0 && part_data.read_rows < part->rows_count)
         {
-            /// a sample shows only that the granules it read have no such row
-            if (part_data.read_rows < part->rows_count)
-            {
-                result.empirical_unsupported_reason = fmt::format(
-                    "No row of the sample of part {} passes the filter of the projection, so the sample cannot show its projection "
-                    "part (see projection_scan_budget_rows)",
-                    part->name);
-                return false;
-            }
-            Columns empty_index_columns;
-            for (const auto & key_type : projection.metadata->getSortingKey().data_types)
-                empty_index_columns.push_back(key_type->createColumn());
-            const auto empty_part = makeSyntheticProjectionPart(projection, part, 0, {}, empty_index_columns);
-            for (auto & scenario : out.scenarios)
-                scenario->parts[part->name] = empty_part;
-            continue;
+            result.empirical_unsupported_reason = fmt::format(
+                "No row of the sample of part {} passes the filter of the projection, so the sample cannot show its projection "
+                "part (see projection_scan_budget_rows)",
+                part->name);
+            return false;
         }
 
         /// a sample stands for the whole part, and the filter of the projection keeps the same share of its rows

@@ -4508,7 +4508,7 @@ private:
             /// is marked broken on the next consistency-checking load (server startup or `ATTACH`).
             /// An inherited entry is an orphan when both hold:
             ///   1. the directory was not hardlinked into the new part, and
-            ///   2. the rebuild produced no projection part (zero-row rebuild, or drop/throw mode).
+            ///   2. the rebuild produced no projection part (drop/throw mode).
             /// A projection that was rebuilt above is in `getProjectionParts()`, so this loop and the
             /// one above operate on disjoint sets and never fight over the same checksum entry.
             for (const auto & projection : ctx->metadata_snapshot->getProjections())
