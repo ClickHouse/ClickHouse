@@ -6,6 +6,7 @@
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Common/RewriteRules/RewriteRules.h>
 #include <Core/ServerSettings.h>
+#include <Core/Settings.h>
 
 #include <Common/logger_useful.h>
 #include <Poco/Logger.h>
@@ -13,6 +14,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool allow_settings_after_format_in_insert;
+}
 
 BlockIO InterpreterCreateRewriteRuleQuery::execute()
 {
@@ -24,7 +30,11 @@ BlockIO InterpreterCreateRewriteRuleQuery::execute()
     /// `max_ast_depth` / `max_ast_elements` for the rule templates are enforced earlier, as
     /// part of the generic `checkASTSizeLimits` pre-execution gate in `executeQuery` (before
     /// the access check above), so they cannot be bypassed via wrappers such as `EXPLAIN AST`.
-    RewriteRules::instance().createRule(query);
+    ///
+    /// The statement was parsed with `allow_settings_after_format_in_insert` of this session, and its
+    /// text is going to be read back without it.
+    RewriteRules::instance().createRule(
+        query, current_context->getSettingsRef()[Setting::allow_settings_after_format_in_insert]);
     return {};
 }
 

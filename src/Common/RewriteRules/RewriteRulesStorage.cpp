@@ -24,6 +24,7 @@
 #include <Common/FailPoint.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Common/timespanFromSeconds.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/RewriteRules/RewriteRulesStorage.h>
@@ -40,6 +41,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int REWRITE_RULE_DOESNT_EXIST;
     extern const int REWRITE_RULE_ALREADY_EXISTS;
     extern const int INVALID_CONFIG_PARAMETER;
@@ -63,6 +65,34 @@ namespace
     std::string getFileName(const std::string & rule_name)
     {
         return escapeForFileName(rule_name) + ".sql";
+    }
+
+    /// Parses the stored text of a rule. This is the only way the text is ever read back: at server
+    /// startup, on a background reload, in `ALTER RULE` and in `system.query_rules`.
+    ///
+    /// The text is parsed with unlimited depth and backtracks (`0` disables the limit) and not with
+    /// the reader's session or default `max_parser_depth` / `max_parser_backtracks`, mirroring
+    /// `SQLDefinedHandlersMetadataStorage::readHandler`: a rule created in a session with raised
+    /// limits must stay readable, where the reader would otherwise impose a stricter limit and
+    /// reject a statement that the server accepted. The rule templates were bounded by
+    /// `max_ast_depth` / `max_ast_elements` at `CREATE RULE` time, and `parseQuery` still guards
+    /// against stack overflow via `checkStackSize`.
+    ///
+    /// Every other parser setting has its default value here, whatever the session that created
+    /// the rule had: see `RewriteRulesStorage::checkReadsBack`, the only caller that passes
+    /// `allow_settings_after_format_in_insert`.
+    ASTPtr parseStoredCreateQuery(
+        const std::string & query, const std::string & description, bool allow_settings_after_format_in_insert = false)
+    {
+        ParserCreateRewriteRuleQuery parser(query.data() + query.size(), allow_settings_after_format_in_insert);
+        return parseQuery(parser, query.data(), query.data() + query.size(), description, 0, 0, 0);
+    }
+
+    bool isSameTemplate(const ASTPtr & lhs, const ASTPtr & rhs)
+    {
+        if (!lhs || !rhs)
+            return !lhs && !rhs;
+        return lhs->getTreeHash(/*ignore_aliases=*/ false) == rhs->getTreeHash(/*ignore_aliases=*/ false);
     }
 }
 
@@ -645,20 +675,61 @@ ASTCreateRewriteRuleQuery RewriteRulesStorage::readCreateQuery(const std::string
     const auto path = getFileName(rule_name);
     auto query = impl_storage->read(path);
 
-    /// The stored statement is the server's own canonical `CREATE RULE` text, already parsed and
-    /// validated when the rule was created. Re-parse it with unlimited depth and backtracks (`0`
-    /// disables the limit) rather than the reader's session/default `max_parser_depth` /
-    /// `max_parser_backtracks`, mirroring `SQLDefinedHandlersMetadataStorage::readHandler`: a rule
-    /// created in a session with raised limits must stay readable on restart, background reload,
-    /// `ALTER RULE` and `system.query_rules`, where the reader would otherwise impose a stricter
-    /// limit and reject the server's own valid output. The rule templates were bounded by
-    /// `max_ast_depth` / `max_ast_elements` at `CREATE RULE` time
-    /// (`checkRewriteRuleTemplateLimits`), and `parseQuery` still guards against stack overflow
-    /// via `checkStackSize`.
-    ParserCreateRewriteRuleQuery parser(query.data() + query.size());
-    auto ast = parseQuery(parser, query.data(), query.data() + query.size(), "in file " + path, 0, 0, 0);
+    /// The stored statement was parsed and validated when the rule was created, and
+    /// `checkReadsBack` has checked there that it reads back as the same rule here.
+    auto ast = parseStoredCreateQuery(query, "in file " + path);
     const auto & create_query = ast->as<const ASTCreateRewriteRuleQuery &>();
     return create_query;
+}
+
+void RewriteRulesStorage::checkReadsBack(const ASTCreateRewriteRuleQuery & query, bool allow_settings_after_format_in_insert)
+{
+    /// The session that runs `CREATE RULE` / `ALTER RULE` may parse the statement in a way the
+    /// reader does not: with `allow_settings_after_format_in_insert` a template can have `SETTINGS`
+    /// after the `FORMAT` of an `INSERT`, which the default parser either does not accept at all
+    /// (`INSERT INTO t SELECT 1 FORMAT TSV SETTINGS ...`), or gives to another part of the query
+    /// (`EXPLAIN SYNTAX INSERT INTO t SELECT 1 FORMAT TSV SETTINGS ...`: to the `EXPLAIN`). A rule
+    /// stored like that would be accepted now and then fail every later read - at the next server
+    /// startup as well, where it would stop the server from starting - or be silently replaced by a
+    /// different rule at the next reload. So such a statement is refused before it is stored.
+    const auto description = "in the definition of rewrite rule " + backQuote(query.rule_name);
+
+    ASTPtr read_back;
+    try
+    {
+        read_back = parseStoredCreateQuery(query.whole_query, description);
+    }
+    catch (Exception & e)
+    {
+        if (allow_settings_after_format_in_insert)
+            e.addMessage(
+                "The definition of a rewrite rule is stored as text and is parsed with the default settings when it is "
+                "read back, so it must not depend on `allow_settings_after_format_in_insert`, which is enabled in this session");
+        throw;
+    }
+
+    if (!allow_settings_after_format_in_insert)
+        return;
+
+    /// Both sides are parsed from the stored text, so that only the setting differs between them. The
+    /// templates of `query` are not comparable to it node by node: they were parsed from the text as the
+    /// user wrote it, and the type of a placeholder keeps the whitespace before its closing brace
+    /// (`{x:Int}` is stored as `{ x : Int }` and reads back with the type `Int `, which the rules trim).
+    const auto in_session = parseStoredCreateQuery(query.whole_query, description, /*allow_settings_after_format_in_insert=*/ true);
+
+    const auto & lhs = in_session->as<const ASTCreateRewriteRuleQuery &>();
+    const auto & rhs = read_back->as<const ASTCreateRewriteRuleQuery &>();
+    if (lhs.rule_name != rhs.rule_name
+        || lhs.is_reject != rhs.is_reject
+        || lhs.reject_message != rhs.reject_message
+        || !isSameTemplate(lhs.source_query, rhs.source_query)
+        || !isSameTemplate(lhs.resulting_query, rhs.resulting_query))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Rewrite rule `{}` cannot be stored: its definition is stored as text and is parsed with the default "
+            "settings when it is read back, and parsed like that it is a different rule. The definition must not "
+            "depend on `allow_settings_after_format_in_insert`, which is enabled in this session",
+            query.rule_name);
 }
 
 void RewriteRulesStorage::writeCreateQuery(const String & rule_name, const String & create_query, bool replace)

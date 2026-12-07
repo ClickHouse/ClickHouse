@@ -26,11 +26,13 @@ public:
 
     RewriteRuleObjectsList getAll() const;
 
-    void createRule(const ASTCreateRewriteRuleQuery & query);
+    /// `allow_settings_after_format_in_insert` is the value of the setting the statement was parsed with,
+    /// see `RewriteRulesStorage::checkReadsBack`. The same for `updateRule`.
+    void createRule(const ASTCreateRewriteRuleQuery & query, bool allow_settings_after_format_in_insert);
 
     void removeRule(const ASTDropRewriteRuleQuery & query);
 
-    void updateRule(const ASTAlterRewriteRuleQuery & query);
+    void updateRule(const ASTAlterRewriteRuleQuery & query, bool allow_settings_after_format_in_insert);
 
     bool usesReplicatedStorage();
 

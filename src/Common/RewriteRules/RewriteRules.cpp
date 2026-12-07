@@ -861,12 +861,14 @@ void RewriteRules::remove(const std::string & rule_name, std::lock_guard<std::mu
 /// another replica still looks absent here, and a rule dropped there still looks present. The
 /// storage is the source of truth, and its `create` / `update` / `removeIfExists` decide
 /// atomically.
-void RewriteRules::createRule(const ASTCreateRewriteRuleQuery & query)
+void RewriteRules::createRule(const ASTCreateRewriteRuleQuery & query, bool allow_settings_after_format_in_insert)
 {
     validateRuleTemplates(query);
     std::lock_guard lock(mutex);
     loadIfNot(lock);
     auto ptr = RewriteRuleObject::create(query);
+    /// Before anything is written: a failure here says nothing about the state of the storage.
+    RewriteRulesStorage::checkReadsBack(ptr->getCreateQuery(), allow_settings_after_format_in_insert);
     /// No existence pre-check here: it would race with a concurrent `DROP RULE` on another
     /// replica (a stale positive would reject a `CREATE RULE` that the storage is about to
     /// accept). `create` consults and mutates the storage atomically and throws
@@ -915,13 +917,16 @@ void RewriteRules::removeRule(const ASTDropRewriteRuleQuery & query)
     }
 }
 
-void RewriteRules::updateRule(const ASTAlterRewriteRuleQuery & query)
+void RewriteRules::updateRule(const ASTAlterRewriteRuleQuery & query, bool allow_settings_after_format_in_insert)
 {
     validateRuleTemplates(query);
     std::lock_guard lock(mutex);
     loadIfNot(lock);
 
     auto ptr = RewriteRuleObject::create(query);
+    /// Before anything is written, as in `createRule`. It checks the `CREATE RULE` statement that
+    /// is stored for this `ALTER RULE`.
+    RewriteRulesStorage::checkReadsBack(ptr->getCreateQuery(), allow_settings_after_format_in_insert);
     /// `update` never creates a rule: it fails with `REWRITE_RULE_DOESNT_EXIST` when the rule is
     /// absent from the storage. That check - not the local cache - decides, so `ALTER RULE` works
     /// on a rule another replica has just created and fails on one it has just dropped.

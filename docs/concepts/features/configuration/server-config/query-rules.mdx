@@ -148,6 +148,8 @@ Rules are matched against the query **after** its query parameters (`{name:Type}
 
 Matching is structural and performs no backtracking, and placeholders support only the limited type vocabulary listed above (`String`, `Int`, `Expression`, `ExpressionList`, `Subquery`).
 
+The definition of a rule is stored as the text of its statement, and that text is parsed with the default settings whenever it is read back: at server startup and when the rules are reloaded. `CREATE RULE` and `ALTER RULE` therefore refuse a definition whose meaning depends on the `allow_settings_after_format_in_insert` setting of the session, such as a template with a `SETTINGS` clause after the `FORMAT` clause of an `INSERT`.
+
 ## Security considerations {#security-considerations}
 
 Query Rewrite Rules are experimental and off by default. Note the following when enabling them:
