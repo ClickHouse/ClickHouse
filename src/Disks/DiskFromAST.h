@@ -26,8 +26,9 @@ namespace DiskFromAST
     /// The grant on the source each backend of a custom disk stores data in. A disk from the server config needs none.
     void checkDiskSourceAccess(const DiskPtr & disk, ContextPtr context);
     void checkObjectStorageSourceAccess(ObjectStorageType type, const ContextPtr & context);
-    /// Whether a `disk` setting in the subtree defines a disk, not names one.
-    bool definesDisk(const ASTPtr & ast);
+    /// Whether the subtree defines a disk in a `disk` setting, or names a custom disk or its policy in a `disk` or
+    /// `storage_policy` setting or as the policy of `Distributed`.
+    bool usesCustomDisk(const ASTPtr & ast, const ContextPtr & context);
     /// `stored_definition`: the definition was read from the metadata the server stored for the table (short `ATTACH`),
     /// so its credentials markers are kept as they are: they keep the identity of the disk, and are not honored unless `attach`.
     std::string createCustomDisk(

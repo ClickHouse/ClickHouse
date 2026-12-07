@@ -41,6 +41,22 @@ READ, WRITE ON S3
 S: RESTORE ON CLUSTER
 READ, WRITE ON *
 0
+N: a custom disk or its policy by name
+READ, WRITE ON S3
+READ, WRITE ON S3
+READ, WRITE ON *
+READ, WRITE ON S3
+READ, WRITE ON S3
+READ, WRITE ON *
+READ, WRITE ON S3
+READ, WRITE ON *
+READ, WRITE ON *
+READ, WRITE ON *
+READ, WRITE ON *
+0
+0
+0
+0
 G: with the S3 grant
 10
 T: a short ATTACH uses the disk of its stored definition

@@ -128,6 +128,36 @@ as_user "RESTORE TABLE ${DB}.t_05564_r AS ${DB}.t_05564_s ON CLUSTER test_shard_
     --distributed_ddl_output_mode=none
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE t_05564_s"
 
+echo "N: a custom disk or its policy by name"
+POLICY="'__05564_r_${DB}'"
+BACKUP_N="Disk('backups', '05564_n_${CLICKHOUSE_TEST_UNIQUE_NAME}')"
+DISTRIBUTED="ENGINE = Distributed(test_shard_localhost, ${DB}, t_05564_c, rand()"
+NONE="--distributed_ddl_output_mode=none"
+$CLICKHOUSE_CLIENT -m -q "
+    GRANT TABLE ENGINE ON Log TO ${USER_NAME};
+    GRANT TABLE ENGINE ON Distributed TO ${USER_NAME};
+    GRANT ALTER SETTINGS ON ${REPLICATED_DB}.* TO ${USER_NAME};
+    CREATE TABLE t_05564_n_src ${TABLE} SETTINGS storage_policy = ${POLICY};"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE ${REPLICATED_DB}.t_05564_n_alter ${TABLE}" > /dev/null
+$CLICKHOUSE_CLIENT -q "BACKUP TABLE t_05564_n_src TO ${BACKUP_N} FORMAT Null"
+as_user "CREATE TABLE t_05564_n ${TABLE} SETTINGS storage_policy = ${POLICY}"
+as_user "CREATE TABLE ${REPLICATED_DB}.t_05564_n ${TABLE} SETTINGS storage_policy = ${POLICY}" ${NONE}
+as_user "CREATE TABLE ${DB}.t_05564_n ON CLUSTER test_shard_localhost ${TABLE} SETTINGS storage_policy = ${POLICY}" ${NONE}
+as_user "CREATE TABLE ${REPLICATED_DB}.t_05564_n_log (id UInt64) ENGINE = Log SETTINGS disk = '05564_r_${DB}'" ${NONE}
+as_user "CREATE TABLE ${REPLICATED_DB}.t_05564_n_dist (id UInt64) ${DISTRIBUTED}, ${POLICY})" ${NONE}
+as_user "CREATE TABLE ${DB}.t_05564_n_dist ON CLUSTER test_shard_localhost (id UInt64) ${DISTRIBUTED}, concat(${POLICY}, ''))" ${NONE}
+as_user "ALTER TABLE ${REPLICATED_DB}.t_05564_n_alter MODIFY SETTING storage_policy = ${POLICY}" ${NONE}
+as_user "ALTER TABLE ${DB}.t_05564_c ON CLUSTER test_shard_localhost MODIFY SETTING storage_policy = ${POLICY}" ${NONE}
+as_user "RESTORE TABLE ${DB}.t_05564_n_src AS ${DB}.t_05564_n2 ON CLUSTER test_shard_localhost FROM ${BACKUP_N} FORMAT Null" ${NONE}
+# A host can have a disk or a policy that this one does not. `local_remote` is a policy here, not a disk.
+as_user "CREATE TABLE ${DB}.t_05564_n3 ON CLUSTER test_shard_localhost ${TABLE} SETTINGS storage_policy = '__05564_absent_${DB}'" ${NONE}
+as_user "CREATE TABLE ${DB}.t_05564_n4 ON CLUSTER test_shard_localhost (id UInt64) ENGINE = Log SETTINGS disk = 'local_remote'" ${NONE}
+$CLICKHOUSE_CLIENT -m -q "
+    SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('t_05564_n', 't_05564_n_dist', 't_05564_n2');
+    EXISTS TABLE ${REPLICATED_DB}.t_05564_n;
+    EXISTS TABLE ${REPLICATED_DB}.t_05564_n_log;
+    EXISTS TABLE ${REPLICATED_DB}.t_05564_n_dist;"
+
 echo "G: with the S3 grant"
 $CLICKHOUSE_CLIENT -q "GRANT READ, WRITE ON S3 TO ${USER_NAME}"
 $CLICKHOUSE_CLIENT --user "${USER_NAME}" -m -q "

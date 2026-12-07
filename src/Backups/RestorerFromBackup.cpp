@@ -432,7 +432,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
                 }
                 /// The hosts of `RESTORE ... ON CLUSTER` build the disks without the user, as for `CREATE ... ON CLUSTER`.
-                if (mode == Mode::CHECK_ACCESS_ONLY && DiskFromAST::definesDisk(database_info.create_database_query))
+                if (mode == Mode::CHECK_ACCESS_ONLY && DiskFromAST::usesCustomDisk(database_info.create_database_query, context))
                     required_access.emplace_back(AccessType::READ | AccessType::WRITE);
             }
 
@@ -614,7 +614,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                             required_access.push_back(std::move(*access));
                     }
 
-                    if (DiskFromAST::definesDisk(table_info.create_table_query))
+                    if (DiskFromAST::usesCustomDisk(table_info.create_table_query, context))
                         required_access.emplace_back(AccessType::READ | AccessType::WRITE);
                 }
             }

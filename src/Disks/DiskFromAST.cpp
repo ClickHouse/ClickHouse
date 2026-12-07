@@ -9,6 +9,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
 #include <Common/Config/ConfigProcessor.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTIdentifier.h>
@@ -667,7 +668,22 @@ void DiskFromAST::checkDiskSourceAccess(const DiskPtr & disk, ContextPtr context
         checkBackendsSourceAccess(disk, context);
 }
 
-bool DiskFromAST::definesDisk(const ASTPtr & ast)
+/// Whether `name` is a custom disk, or a policy with one (`__<disk>`). A name not found here can be found on the host that
+/// builds the table, or by the time it does.
+static bool namesCustomDisk(const String & name, bool is_policy, const ContextPtr & context)
+{
+    if (is_policy)
+    {
+        const auto storage_policy = context->tryGetStoragePolicy(name);
+        return !storage_policy
+            || std::ranges::any_of(storage_policy->getDisks(), [](const DiskPtr & disk) { return disk->isCustomDisk(); });
+    }
+    const auto disks = context->getDisksMap();
+    const auto disk = disks.find(name);
+    return disk == disks.end() || disk->second->isCustomDisk();
+}
+
+bool DiskFromAST::usesCustomDisk(const ASTPtr & ast, const ContextPtr & context)
 {
     checkStackSize();
     if (!ast)
@@ -675,11 +691,34 @@ bool DiskFromAST::definesDisk(const ASTPtr & ast)
 
     if (const auto * set_query = ast->as<ASTSetQuery>())
     {
-        if (std::ranges::any_of(set_query->changes, [](const SettingChange & change)
-            { return change.name == "disk" && change.value.getType() != Field::Types::String; }))
+        for (const auto & change : set_query->changes)
+        {
+            if (change.name != "disk" && change.name != "storage_policy")
+                continue;
+            if (change.value.getType() == Field::Types::String
+                    ? namesCustomDisk(change.value.safeGet<String>(), /* is_policy */ change.name == "storage_policy", context)
+                    : change.name == "disk")
+                return true;
+        }
+    }
+
+    /// The fifth argument of `Distributed` is a policy, which can also be given by a constant expression.
+    if (const auto * storage = ast->as<ASTStorage>(); storage && storage->engine && storage->engine->name == "Distributed"
+        && storage->engine->arguments && storage->engine->arguments->children.size() >= 5)
+    {
+        const auto & argument = storage->engine->arguments->children[4];
+        String name;
+        if (const auto * literal = argument->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+            name = literal->value.safeGet<String>();
+        else if (const auto * identifier = argument->as<ASTIdentifier>())
+            name = identifier->name();
+        else
+            return true;
+        if (namesCustomDisk(name, /* is_policy */ true, context))
             return true;
     }
-    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return definesDisk(child); });
+
+    return std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return usesCustomDisk(child, context); });
 }
 
 }

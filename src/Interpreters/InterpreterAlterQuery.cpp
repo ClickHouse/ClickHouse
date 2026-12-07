@@ -755,7 +755,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             checkNoRowPolicyForSetOperands(child, table_id.database_name, getContext());
         }
         else if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes
-            && (DiskFromAST::definesDisk(command.settings_changes->ptr())
+            && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
                 || !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty()))
             run_as_submitting_user = true;
     }
@@ -1022,7 +1022,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
     }
 
-    if (!alter.cluster.empty() && DiskFromAST::definesDisk(alter.command_list->ptr()))
+    if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))
         required_access.emplace_back(AccessType::READ | AccessType::WRITE);
 
     return required_access;

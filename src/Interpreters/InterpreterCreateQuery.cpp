@@ -2913,7 +2913,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             QueryFlags{
                 .internal = internal,
                 .distributed_backup_restore = is_restore_from_backup,
-                .run_as_submitting_user = DiskFromAST::definesDisk(query_ptr)},
+                .run_as_submitting_user = DiskFromAST::usesCustomDisk(query_ptr, getContext())},
             std::move(guard));
     }
 
@@ -4680,7 +4680,7 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     required_access.append_range(StorageFactory::instance().getExportAccess(create));
     required_access.append_range(StorageFactory::instance().getCreateAccess(create));
 
-    if (!create.cluster.empty() && DiskFromAST::definesDisk(query_ptr))
+    if (!create.cluster.empty() && DiskFromAST::usesCustomDisk(query_ptr, getContext()))
         required_access.emplace_back(AccessType::READ | AccessType::WRITE);
 
     return required_access;
