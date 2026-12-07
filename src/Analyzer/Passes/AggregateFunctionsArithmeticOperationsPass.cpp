@@ -14,9 +14,10 @@
 
 #include <Core/Settings.h>
 
-#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+
+#include <Interpreters/FillingRow.h>
 
 namespace DB
 {
@@ -64,6 +65,19 @@ bool isFiniteNonZero(const Field & value)
     if (value.getType() == Field::Types::Float64)
         return isFinite(value.safeGet<Float64>()) && value.safeGet<Float64>() != 0;
     return value != zeroField(value);
+}
+
+/// Whether the integer arithmetic `function_node`, of `constant` and of an argument of `argument_type`, overflows for
+/// no value of that type, i.e. is monotonic on its whole range. The function is probed with the constant, so not a `NULL`.
+bool cannotOverflow(const FunctionNode & function_node, const Field & constant, const DataTypePtr & argument_type)
+{
+    const auto function = function_node.getFunction();
+    if (constant.isNull() || !function || !function->hasInformationAboutMonotonicity())
+        return false;
+
+    const auto type = removeNullable(removeLowCardinality(argument_type));
+    const auto [min, max] = fillRepresentableRangeOfColumnType(*type);
+    return !min.isNull() && function->getMonotonicityForRange(*type, min, max).is_monotonic;
 }
 
 /** Rewrites:   sum([multiply|divide]) -> [multiply|divide](sum)
@@ -135,33 +149,33 @@ public:
           * `a Decimal32(0)`, `sum(a / 2)` over `{1, 1}` is `0`, but `sum(a) / 2` is `1`, and `sum(a * 3)`
           * throws `DECIMAL_OVERFLOW` for a row `999999999`, but `sum(a) * 3` does not.
           */
-        /// Nor with an operand that is not an integer or a float, except a date, a time or an interval under `min` or `max`:
-        /// `min` and `max` order an `Array` or a `Tuple` lexicographically, which an element-wise operation does not preserve,
-        /// `sum` and `avg` reject an IP address, and `avg` of a date, a time or an interval is rounded to its unit.
-        const bool is_min_or_max = lower_aggregate_function_name == "min" || lower_aggregate_function_name == "max";
-        bool has_date_time_argument = false;
-        bool has_day_or_longer_interval = false;
+        /// Nor with an operand that is not an integer or a float: `min` and `max` order an `Array` or a `Tuple`
+        /// lexicographically, which an element-wise operation does not preserve, `sum` and `avg` reject an IP address,
+        /// and the arithmetic of a date, a time or an interval wraps around or throws at the bounds of its type.
         for (const auto & argument : arithmetic_function_arguments_nodes)
         {
-            const auto argument_type = removeNullable(removeLowCardinality(argument->getResultType()));
-            const WhichDataType which(argument_type);
-            if (!which.isInteger() && !which.isFloat()
-                && !(is_min_or_max && (which.isInterval() || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())))
+            const WhichDataType which(removeNullable(removeLowCardinality(argument->getResultType())));
+            if (!which.isInteger() && !which.isFloat())
                 return;
-
-            has_date_time_argument |= which.isDateTimeOrDateTime64() || which.isTime64();
-            if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(argument_type.get()))
-                has_day_or_longer_interval |= interval_type->getKind() >= IntervalKind(IntervalKind::Kind::Day);
         }
-
-        /// A day or longer is added to a `DateTime` or a `Time64` in the calendar of its time zone, which is not monotone
-        /// across a DST change or a month end: a month before both `12-30 23:55` and `12-31 00:00` is on `11-30`.
-        if (has_date_time_argument && has_day_or_longer_interval)
-            return;
 
         const auto * constant_node = right_argument_constant_node ? right_argument_constant_node : left_argument_constant_node;
         if ((arithmetic_function_name == "multiply" || arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact")
             && !isFiniteNonZero(constant_node->getValue()))
+            return;
+
+        /// Nor a non-finite constant: `x + inf` is `nan` for `x = -inf`, so it does not keep the order of `x`.
+        if (constant_node->getValue().getType() == Field::Types::Float64 && !isFinite(constant_node->getValue().safeGet<Float64>()))
+            return;
+
+        /// Integer arithmetic wraps around on overflow: moved out of `min` or `max` it must overflow for no value of its
+        /// argument, and moved out of `avg` it no longer wraps around in the integer sum that `avg` keeps.
+        const bool is_min_or_max = lower_aggregate_function_name == "min" || lower_aggregate_function_name == "max";
+        if (isInteger(removeNullable(removeLowCardinality(arithmetic_function_node_typed->getResultType())))
+            && (is_min_or_max
+                    ? !cannotOverflow(*arithmetic_function_node_typed, constant_node->getValue(),
+                          arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1]->getResultType())
+                    : lower_aggregate_function_name == "avg"))
             return;
 
         /** Need reverse max <-> min for:

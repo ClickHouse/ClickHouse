@@ -22,8 +22,11 @@ not applied: there is a filter
 2020-01-01	2020-12-30
 0
 applied: monotonic arithmetic is rewritten to be applied over the aggregation
-2019-05-06	2021-05-06
+-599	601
 1
+not applied: arithmetic on a date can wrap around, so it stays inside the aggregation
+2019-05-06	2021-05-06
+0
 not applied: aggregation over an expression
 0	6
 0
