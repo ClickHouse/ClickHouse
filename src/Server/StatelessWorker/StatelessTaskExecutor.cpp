@@ -195,23 +195,6 @@ StatelessTaskExecutor::TaskSetup StatelessTaskExecutor::setupTask(const String &
     return setup;
 }
 
-StatelessTaskExecutor::Result StatelessTaskExecutor::startTask(const String & unique_task_id, DistributedQueryTaskDescription task_description, const String & unique_temp_file_path, const TaskCollectors & collectors)
-{
-    auto task_promise = std::make_shared<std::promise<std::optional<TaskFailure>>>();
-    auto task_state = std::make_shared<TaskState>();
-    task_state->completion_future = task_promise->get_future();
-    task_state->collectors = collectors;
-
-    {
-        std::lock_guard lock(tasks_mutex);
-        if (!tryRegisterTaskLocked(unique_task_id, task_state))
-            return Result::Ok;
-    }
-
-    scheduleTask(unique_task_id, std::move(task_state), std::move(task_promise), std::move(task_description), unique_temp_file_path, OpenTelemetry::CurrentContext());
-    return Result::Ok;
-}
-
 bool StatelessTaskExecutor::startTasks(const String & unique_query_id, DistributedQueryTaskBatch batch, const String & unique_temp_file_path, const TaskCollectors & collectors)
 {
     const OpenTelemetry::TracingContext & trace_context = OpenTelemetry::CurrentContext();
