@@ -245,50 +245,6 @@ void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveD
 
 }
 
-void serializeTask(const DistributedQueryTaskDescription & task_description, WriteBuffer & out)
-{
-    const auto & task = task_description.task;
-    const UInt64 version = task_description.serialization_version;
-    writeVarUInt(version, out);
-    writeStringBinary(task_description.initial_query_id, out);
-    writeStringBinary(task.task_id, out);
-    chassert(task_description.serialized_query_plan);
-    writeStringBinary(*task_description.serialized_query_plan, out);
-    writeParameters(task.parameters, out);
-    writeExchangeStreams(task.input_exchange_streams, out);
-    writeExchangeStreams(task.output_exchange_streams, out);
-    writeExchanges(task_description.exchanges, out);
-    writeStreamSources(task_description.exchange_stream_sources, version, out);
-    writeSettingsChanges(task_description.settings_changes, out);
-    writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, version, out);
-}
-
-void deserializeTask(DistributedQueryTaskDescription & task_description, ReadBuffer & in)
-{
-    UInt64 version = 0;
-    readVarUInt(version, in);
-    if (version > DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Distributed task serialization version {} is not supported. The last supported version is {}",
-            version, DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION);
-
-    readStringBinary(task_description.initial_query_id, in);
-
-    auto & task = task_description.task;
-    readStringBinary(task.task_id, in);
-    String serialized_query_plan;
-    readStringBinary(serialized_query_plan, in);
-    task_description.serialized_query_plan = std::make_shared<const String>(std::move(serialized_query_plan));
-    readParameters(task.parameters, in);
-    readExchangeStreams(task.input_exchange_streams, in);
-    readExchangeStreams(task.output_exchange_streams, in);
-    readExchanges(task_description.exchanges, in);
-    readStreamSources(task_description.exchange_stream_sources, version, in);
-    if (version >= 1)
-        readSettingsChanges(task_description.settings_changes, in);
-    readRuntimeFilterDescriptors(task.runtime_filter_descriptors, version, in);
-}
-
 void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & out)
 {
     const UInt64 version = batch.serialization_version;
@@ -395,28 +351,7 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
 
     auto task_id = params.get("task_id");
 
-    if (operation == "start")
-    {
-        auto unique_temp_file_path = params.get("temp_path");
-        /// What the coordinator wants appended to status replies; absent means the fixed reply only.
-        TaskCollectors collectors;
-        if (params.has("collect"))
-            collectors = TaskCollectors::parse(params.get("collect"));
-
-        /// Deserialize task fields from the request body
-        DistributedQueryTaskDescription task_description;
-        deserializeTask(task_description, *body);
-        /// Read the rest of the body, otherwise the keep-alive connection is closed.
-        body->ignoreAll();
-        body.reset();
-
-        /// Same as for `start_tasks`.
-        FailPointInjection::pauseFailPoint(FailPoints::stateless_worker_pause_before_start_task);
-
-        /// Pass it to the runner to start execution
-        task_runner->startTask(task_id, std::move(task_description), unique_temp_file_path, collectors);
-    }
-    else if (operation == "get_status")
+    if (operation == "get_status")
     {
         UInt64 wait_milliseconds = 0;
         if (params.has("wait_for_ms"))

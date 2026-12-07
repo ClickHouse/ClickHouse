@@ -47,9 +47,9 @@ public:
         /// Error code of a failed or failing task, 0 otherwise.
         int error_code = 0;
         /// Log lines drained on this poll together with the loss counters; set only when the task
-        /// collects logs (see `startTask`).
+        /// collects logs (see `setupTask`).
         std::optional<TaskLogsPayload> logs;
-        /// What the coordinator asked to collect at `start`; empty for an unknown task id.
+        /// What the coordinator asked to collect at `start_tasks`; empty for an unknown task id.
         TaskCollectors collectors;
     };
 
@@ -68,8 +68,6 @@ public:
         UInt64 count TSA_GUARDED_BY(mutex) = 0;
     };
 
-    /// Ignores a task cancelled before its start arrived.
-    Result startTask(const String & unique_task_id, DistributedQueryTaskDescription task, const String & unique_temp_file_path, const TaskCollectors & collectors);
     /// Starts the tasks of a `start_tasks` batch of the query `unique_query_id`, skipping those cancelled before their start or
     /// already started. A task that cannot be scheduled fails the call; the tasks scheduled before it keep running.
     void startTasks(const String & unique_query_id, DistributedQueryTaskBatch batch, const String & unique_temp_file_path, const TaskCollectors & collectors);
