@@ -154,11 +154,12 @@ public:
     bool containsAny(const std::vector<std::string> & block_ids);
 
     /// Remove all covered parts from in memory table and add DROP records to the disk.
+    /// Without `include_covered_parts`, only the entries of exactly this part are removed.
     /// With `sync_to_disk`, every record written so far is fsynced before returning, even if there was nothing to remove:
     /// the covered records may have been evicted from the window by newer records, and the eviction is durable only if they are.
     /// A failure to sync is propagated. After such a failure, every later call with `sync_to_disk` throws,
     /// because the removal may not be durable.
-    void dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk = false);
+    void dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk = false, bool include_covered_parts = true);
 
     /// Load history from disk. Ignores broken logs.
     void load();
