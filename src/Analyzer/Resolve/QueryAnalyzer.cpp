@@ -1687,6 +1687,9 @@ std::optional<DataTypePtr> QueryAnalyzer::tryGetTypeOfOuterExpressionAlias(
 
     auto probe = [&](bool execute_scalar_subqueries) -> std::optional<DataTypePtr>
     {
+        QueryAnalyzer probe_analyzer(
+            only_analyze, positional_arguments_already_resolved, replaced_storage, view_source_in_subqueries, allow_compound_table_identifier_qualification);
+
         ListWithMemoryTracking<IdentifierResolveScope> probe_scopes;
         IdentifierResolveScope * probe_lookup_scope = nullptr;
         IdentifierResolveScope * probe_alias_scope = nullptr;
@@ -1704,8 +1707,14 @@ std::optional<DataTypePtr> QueryAnalyzer::tryGetTypeOfOuterExpressionAlias(
             auto * inner_probe_scope = probe_scopes.empty() ? nullptr : &probe_scopes.back();
             auto & probe_scope = probe_scopes.emplace_back(*scope);
             probe_scope.parent_scope = nullptr;
-            /// The resolution below does not ask for the types of other aliases: an alias of unknown type counts as a reading.
-            probe_scope.outer_expression_alias_type_resolver = nullptr;
+            /** The resolution below asks the probe analyzer for the types of other aliases, as the regular resolution
+              * does: e.g. in `WITH materialize(1) AS t, CAST(tuple((SELECT count() FROM t AS a WHERE t.val > 15)), ...) AS u`
+              * the scalar `t` has no `val`, so `t.val` inside the alias `u` must keep reading the table `t AS a`.
+              * Counting `t` as a reading would hide the table name, make the probe of `u` fail and drop `u` from the
+              * lookup. The recursion ends because an alias being resolved is on the copied stack of expressions in
+              * resolve process, and such an alias gives the identifier no reading.
+              */
+            probe_scope.outer_expression_alias_type_resolver = &probe_analyzer.outer_expression_alias_type_resolver;
 
             if (inner_probe_scope)
                 inner_probe_scope->parent_scope = &probe_scope;
@@ -1724,8 +1733,6 @@ std::optional<DataTypePtr> QueryAnalyzer::tryGetTypeOfOuterExpressionAlias(
         if (!probe_alias_scope)
             return std::nullopt;
 
-        QueryAnalyzer probe_analyzer(
-            only_analyze, positional_arguments_already_resolved, replaced_storage, view_source_in_subqueries, allow_compound_table_identifier_qualification);
         /// Scalar subqueries are analyzed, but not executed, unless their values are needed for the type.
         probe_analyzer.early_short_circuit_type_inference_in_process = !execute_scalar_subqueries;
         probe_analyzer.subquery_counter = subquery_counter;
