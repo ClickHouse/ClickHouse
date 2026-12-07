@@ -14,6 +14,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
+#include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 
 #include <Poco/JSON/Object.h>
@@ -30,7 +31,9 @@
 #    include <openssl/x509.h>
 #endif
 
+#include <algorithm>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -61,6 +64,23 @@ constexpr double refresh_at_lifetime_fraction = 0.8;
 /// The pause between the requests while the endpoint fails and the previous token is still valid.
 constexpr std::chrono::seconds retry_interval{10};
 
+/// The moment that is this many seconds after the epoch of the clock.
+///
+/// `exp` and `expires_in` are numbers of seconds that nothing limits, and the clock counts in 64 bits
+/// (microseconds in libc++, so its last moment is in the year 294247; with nanoseconds it is in 2262).
+/// A token that is valid until later than the last moment of the clock is valid until that moment. The
+/// conversion must not overflow: its result would be a moment in the past, so a valid token would not
+/// be kept, every connection would request one, and none would be left to use while the endpoint does
+/// not answer.
+SystemClock::time_point timePointOfSeconds(Int64 seconds_since_epoch)
+{
+    static constexpr Int64 min_seconds
+        = std::chrono::ceil<std::chrono::seconds>(SystemClock::time_point::min()).time_since_epoch().count();
+    static constexpr Int64 max_seconds
+        = std::chrono::floor<std::chrono::seconds>(SystemClock::time_point::max()).time_since_epoch().count();
+    return SystemClock::time_point(std::chrono::seconds(std::clamp(seconds_since_epoch, min_seconds, max_seconds)));
+}
+
 /// The `exp` claim, if the token is a JWT that has it.
 std::optional<SystemClock::time_point> tryGetJWTExpiration(const String & token)
 {
@@ -82,7 +102,7 @@ std::optional<SystemClock::time_point> tryGetJWTExpiration(const String & token)
         const auto expiration = claims->get("exp");
         if (!expiration.isNumeric())
             return {};
-        return SystemClock::time_point(std::chrono::seconds(expiration.convert<Int64>()));
+        return timePointOfSeconds(expiration.convert<Int64>());
     }
     catch (const Poco::Exception &)
     {
@@ -340,7 +360,11 @@ OIDCTokenSource::Token OIDCTokenSource::request() const
         if (lifetime_seconds > 0)
         {
             /// Counted from the moment the request was sent, so the token is never kept for too long.
-            res.token.expiry = requested_at + std::chrono::seconds(lifetime_seconds);
+            const Int64 requested_at_seconds = std::chrono::floor<std::chrono::seconds>(requested_at).time_since_epoch().count();
+            Int64 expiry_seconds = 0;
+            if (common::addOverflow(requested_at_seconds, lifetime_seconds, expiry_seconds))
+                expiry_seconds = std::numeric_limits<Int64>::max();
+            res.token.expiry = timePointOfSeconds(expiry_seconds);
             res.has_expiry = true;
         }
     }

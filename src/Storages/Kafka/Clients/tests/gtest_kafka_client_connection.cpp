@@ -935,6 +935,38 @@ TEST(KafkaClientConnection, SASLPlainAuthenticatesWithTheOldSASLAuthenticateVers
     }
 }
 
+/// The lifetime of a session is a number of the broker that nothing limits, and the clock of the connection
+/// counts nanoseconds in 64 bits. A session that lasts beyond the last moment of the clock does not expire.
+/// Its lifetime must not overflow into a moment in the past: every connection would be expiring as soon as
+/// it is authenticated, and would be replaced after every use.
+TEST(KafkaClientConnection, ASessionLifetimeBeyondTheClockDoesNotExpire)
+{
+    for (const Int64 lifetime_ms : {std::numeric_limits<Int64>::max(), Int64{10'000'000'000'000}})
+    {
+        ConnectionOptions options;
+        options.sasl = SASLPlainConfig{.username = "user", .password = "secret", .authorization_id = ""};
+        Rig rig(std::move(options));
+
+        rig.transport->script(unsupportedAPIVersionsFrame(1, {}));
+        auto versions = kafka22APIVersions();
+        for (auto & range : versions.api_keys)
+            if (range.api_key == toWire(APIKey::SASLAuthenticate))
+                range.max_version = 1;
+        rig.transport->script(frameResponse(2, false, [&](Writer & w) { versions.encode(w, 0); }));
+
+        SASLHandshakeResponse handshake;
+        handshake.mechanisms = {"PLAIN"};
+        rig.transport->script(frameResponse(3, false, [&](Writer & w) { handshake.encode(w, 1); }));
+        SASLAuthenticateResponse authenticate;
+        authenticate.session_lifetime_ms = lifetime_ms;
+        rig.transport->script(frameResponse(4, false, [&](Writer & w) { authenticate.encode(w, 1); }));
+
+        rig.connection.open("broker", 9092, forever);
+        EXPECT_TRUE(rig.connection.isOpen());
+        EXPECT_FALSE(rig.connection.isAuthSessionExpiring()) << lifetime_ms;
+    }
+}
+
 TEST(KafkaClientConnection, SASLAgainstABrokerOlderThanKafka10IsAClearNotSupported)
 {
     /// Kafka 0.10 - 0.11: SASLHandshake v0 only (raw SASL tokens afterwards)

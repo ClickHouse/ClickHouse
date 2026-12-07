@@ -330,7 +330,12 @@ void BrokerConnection::authenticateSASL(const SASLConfig & sasl, const Net::Dead
     if (session_lifetime_ms > 0)
     {
         const auto margin = std::min<Int64>(session_lifetime_ms / 10, 10'000);
-        auth_session_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(session_lifetime_ms - margin);
+        /// The lifetime is a number of the broker that nothing limits, and the clock counts nanoseconds in
+        /// 64 bits. A session that lasts beyond the last moment of the clock expires at that moment: the
+        /// deadline must not overflow into the past, which would make the connection expiring at once.
+        const auto now = std::chrono::steady_clock::now();
+        const auto max_lifetime = std::chrono::floor<std::chrono::milliseconds>(std::chrono::steady_clock::time_point::max() - now);
+        auth_session_deadline = now + std::min(std::chrono::milliseconds(session_lifetime_ms - margin), max_lifetime);
     }
 
     LOG_DEBUG(options.log, "Connection {}:{}: authenticated via SASL/{}", host, port, mechanism->name());
