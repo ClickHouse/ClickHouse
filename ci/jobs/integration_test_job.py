@@ -9,6 +9,7 @@ import traceback
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from ci.jobs.ci_utils import SANITIZERS
 from ci.jobs.scripts import log_export
 from ci.jobs.scripts.bugfix_validation import (
     bugfix_build_types,
@@ -1653,6 +1654,7 @@ def main():
     is_sequential = False
     is_targeted_check = False
     is_llvm_coverage = False
+    is_sanitizer_build = False
     is_per_test_coverage = False
     llvm_profdata_cmd = None
 
@@ -1700,6 +1702,8 @@ tar -czf ./ci/tmp/logs.tar.gz \
         elif any(build in to for build in ("amd_", "arm_")):
             if "amd_llvm_coverage" in to:
                 is_llvm_coverage = True
+            if any(san in to for san in SANITIZERS):
+                is_sanitizer_build = True
         elif to == "distributed plan":
             use_distributed_plan = True
         elif to == "db disk":
@@ -1860,7 +1864,11 @@ tar -czf ./ci/tmp/logs.tar.gz \
         assert not args.test, "--test not supposed to be used for targeted check ???"
         targeter = Targeting(info=info)
         try:
-            tests, results_with_info = targeter.get_all_relevant_tests_with_info()
+            # The CIDB-backed selection runs host-side in the targeted-selection
+            # pre-hook (`job_hooks/select_tests_hook.py`), where the CIDB secret
+            # is reachable; this job only loads its result. The loader fails the
+            # job when the pre-hook left no manifest.
+            tests, results_with_info = targeter.load_prehook_selection()
         except (CIDBTimeoutError, GitHubUnavailableError) as ex:
             # CIDB is overloaded (typically while the coverage export inserts),
             # or the GitHub API keeps failing.
@@ -1973,7 +1981,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
         and not args.test
     ):
         changed_files = info.get_changed_files() or []
-        # The `arm_binary` jobs replacing the LLVM coverage jobs in pull requests must run in full
+        # The `arm_release` jobs replacing the LLVM coverage jobs in pull requests must run in full
         # when a CI job script changes: `filter_job.py` lets them through for that very reason.
         is_coverage_replacement_with_ci_script_changes = False
         if info.pr_number > 0 and any(
@@ -1983,7 +1991,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
             from ci.defs.job_configs import JobConfigs
 
             is_coverage_replacement_with_ci_script_changes = info.job_name in [
-                j.name for j in JobConfigs.integration_test_arm_binary_coverage_replacement_pr_jobs
+                j.name for j in JobConfigs.integration_test_arm_release_coverage_replacement_pr_jobs
             ]
         if (
             changed_files
@@ -2068,7 +2076,15 @@ tar -czf ./ci/tmp/logs.tar.gz \
     # budget for `/docker` once `helpers/cluster.py` made it run about 1000
     # tests. The regular shards already cover every test, so the logs are not
     # lost.
-    if not info.is_local_run and not is_targeted_check and not is_flaky_check:
+    # The sanitizer and LLVM coverage builds are left out too: there the export
+    # overruns the `/docker` budget and the timeout of fixtures that start many servers.
+    if (
+        not info.is_local_run
+        and not is_targeted_check
+        and not is_flaky_check
+        and not is_sanitizer_build
+        and not is_llvm_coverage
+    ):
         setup_ci_logs_export_env(sw.start_time)
 
     # Setup environment variables for tests

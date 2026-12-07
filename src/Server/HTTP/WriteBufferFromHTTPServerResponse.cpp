@@ -8,6 +8,7 @@
 #include <IO/WriteIntText.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/StackTrace.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
@@ -418,6 +419,8 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
     }
     catch (...)
     {
+        /// The handler allocates only a bounded amount, so a memory limit must not refuse it.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         tryLogCurrentException(__PRETTY_FUNCTION__, "Failed to send exception to the response write buffer.");
 
         if (use_compression_buffer)

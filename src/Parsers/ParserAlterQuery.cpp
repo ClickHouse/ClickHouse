@@ -1310,6 +1310,7 @@ Most `ALTER TABLE` queries modify table settings or data:
 | [SETTING](/reference/statements/alter/setting)                       |
 | [APPLY DELETED MASK](/reference/statements/alter/apply-deleted-mask) |
 | [APPLY PATCHES](/reference/statements/alter/apply-patches)           |
+| [EXECUTE](/reference/statements/alter/execute)                       |
 
 <Note>
 Most `ALTER TABLE` queries are supported only for [\*MergeTree](/reference/engines/table-engines/mergetree-family/index), [Merge](/reference/engines/table-engines/special/merge) and [Distributed](/reference/engines/table-engines/special/distributed) tables.
@@ -1855,6 +1856,8 @@ MATERIALIZE COLUMN name [IN PARTITION partition_id]
     documentation["ALTER TABLE ... PARTITION"] =
     {
         .description = R"DOCS_MD(
+import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
 The following operations with [partitions](/reference/engines/table-engines/mergetree-family/custom-partitioning-key) are available:
 
 - [DETACH PARTITION\|PART](#detach-partitionpart) — Moves a partition or part to the `detached` directory and forget it.
@@ -1871,6 +1874,7 @@ The following operations with [partitions](/reference/engines/table-engines/merg
 - [UNFREEZE PARTITION](#unfreeze-partition) — Removes a backup of a partition.
 - [FETCH PARTITION\|PART](#fetch-partitionpart) — Downloads a part or partition from another server.
 - [MOVE PARTITION\|PART](#move-partitionpart) — Move partition/data part to another disk or volume.
+- [MOVE PART TO SHARD](#move-part-to-shard) - Moves a data part to the table of another shard.
 - [UPDATE IN PARTITION](#update-in-partition) — Update data inside the partition by condition.
 - [DELETE IN PARTITION](#delete-in-partition) — Delete data inside the partition by condition.
 - [REWRITE PARTS](#rewrite-parts) — Rewrite parts in the table (or specific partition) completely.
@@ -1896,6 +1900,8 @@ Read about setting the partition expression in a section [How to set the partiti
 
 After the query is executed, you can do whatever you want with the data in the `detached` directory — delete it from the file system, or just leave it.
 
+For non-replicated `MergeTree` tables the original parts also stay on disk as inactive parts for `old_parts_lifetime` seconds. Use `SETTINGS drop_partition_removes_parts_immediately = 1` to remove them at once.
+
 This query is replicated – it moves the data to the `detached` directory on all replicas. Note that you can execute this query only on a leader replica. To find out if a replica is a leader, perform the `SELECT` query to the [system.replicas](/reference/system-tables/replicas) table. Alternatively, it is easier to make a `DETACH` query on all replicas - all the replicas throw an exception, except the leader replicas (as multiple leaders are allowed).
 
 ## DROP PARTITION\|PART {#drop-partitionpart}
@@ -1904,7 +1910,7 @@ This query is replicated – it moves the data to the `detached` directory on al
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ```
 
-Deletes the specified partition from the table. This query tags the partition as inactive and deletes data completely, approximately in 10 minutes.
+Deletes the specified partition from the table. For non-replicated `MergeTree` tables the removed parts stay on disk as inactive parts for `old_parts_lifetime` seconds. Use `SETTINGS drop_partition_removes_parts_immediately = 1` to remove them at once.
 
 Read about setting the partition expression in a section [How to set the partition expression](#how-to-set-partition-expression).
 
@@ -1981,10 +1987,34 @@ Note that:
 For the query to run successfully, the following conditions must be met:
 
 - Both tables must have the same structure.
-- Both tables must have the same partition key, the same order by key and the same primary key.
+- Both tables must have the same order by key and the same primary key.
+- Both tables must have the same partition key, or the partition key of `table1` must be more granular, see [Tables with Different Partition Keys](#attach-partition-from-different-partition-keys).
 - Both tables must have the same storage policy.
 - If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
 - The destination table must include all indices and projections from the source table. If the `enforce_index_structure_match_on_partition_manipulation` setting is enabled in destination table, the indices and projections must be identical. Otherwise, the destination table can have a superset of the source table's indices and projections.
+
+### Tables with Different Partition Keys {#attach-partition-from-different-partition-keys}
+
+The partition key of `table1` can be different from the partition key of `table2` if it is more granular: all rows of a partition of `table1` belong to one partition of `table2`. For example, a partition of a table with `PARTITION BY toDate(time)` can be attached to a table with `PARTITION BY toYYYYMM(time)`, or to a table without a partition key. The data is not rewritten, as with the same partition key.
+
+In this case `partition_expr` is a partition of `table1`, and the partition of `table2` is determined by the data:
+
+```sql
+CREATE TABLE daily (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toDate(time) ORDER BY time;
+CREATE TABLE monthly (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(time) ORDER BY time;
+
+INSERT INTO daily VALUES ('2026-11-29 12:00:00', 1), ('2026-11-30 12:00:00', 2);
+
+-- The data is attached to the partition `202611` of the table `monthly`.
+ALTER TABLE monthly ATTACH PARTITION '2026-11-30' FROM daily;
+```
+
+ClickHouse does not read the data to find the partition of `table2`. It uses the minimum and maximum values of the columns of the partition key, which are stored in every data part. The query is executed if every expression of the partition key of `table2` is one of the following:
+
+- An expression of columns that have a single value in the partition of `table1`. It can have any functions. For example, `PARTITION BY date` in `table1` and `PARTITION BY toYYYYMM(date)` in `table2`, or `PARTITION BY (region, date)` in `table1` and `PARTITION BY cityHash64(region) % 16` in `table2`.
+- A column inside functions that are monotonic in the range of its values in the partition of `table1`, and that have the same value at both ends of the range. Examples of such functions are `toYYYYMM`, `toStartOfMonth`, `toDate` and `intDiv`. For example, `PARTITION BY toDate(time)` in `table1` and `PARTITION BY toYYYYMM(time)` in `table2`.
+
+Otherwise the query throws an exception, even if all rows of the partition belong to one partition of `table2`. In particular, the partition key of `table2` can use only the columns that the partition key of `table1` uses. These columns must be of an integer type, `Decimal`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, `Enum`, `String`, `FixedString`, `UUID`, `IPv4` or `IPv6`, possibly inside `LowCardinality`. Columns of floating-point and `Nullable` types are not supported.
 
 ## REPLACE PARTITION {#replace-partition}
 
@@ -1998,6 +2028,7 @@ Note that:
 
 - Data won't be deleted from `table1`.
 - `table1` may be a temporary table.
+- For non-replicated `MergeTree` tables the replaced parts of `table2` stay on disk as inactive parts for `old_parts_lifetime` seconds. Use `SETTINGS drop_partition_removes_parts_immediately = 1` to remove them at once.
 
 For the query to run successfully, the following conditions must be met:
 
@@ -2018,7 +2049,8 @@ This query moves the data partition from the `table_source` to `table_dest` with
 For the query to run successfully, the following conditions must be met:
 
 - Both tables must have the same structure.
-- Both tables must have the same partition key, the same order by key and the same primary key.
+- Both tables must have the same order by key and the same primary key.
+- Both tables must have the same partition key, or the partition key of `table_source` must be more granular. The conditions are the same as for [ATTACH PARTITION FROM](#attach-partition-from-different-partition-keys). For example, a partition of a table with `PARTITION BY toDate(time)` can be moved to a table with `PARTITION BY toYYYYMM(time)`.
 - Both tables must have the same storage policy.
 - Both tables must be the same engine family (replicated or non-replicated).
 - If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
@@ -2154,6 +2186,54 @@ ALTER TABLE hits MOVE PART '20190301_14343_16206_438' TO VOLUME 'slow'
 ALTER TABLE hits MOVE PARTITION '2019-09-01' TO DISK 'fast_ssd'
 ```
 
+## MOVE PART TO SHARD {#move-part-to-shard}
+
+Introduced in: v21.7.0
+
+<ExperimentalBadge/>
+
+Moves a data part of a [`ReplicatedMergeTree`](/reference/engines/table-engines/mergetree-family/replication) table to the table of another shard, given by the path of that table in ZooKeeper.
+
+```sql
+ALTER TABLE table_name MOVE PART 'part_name' TO SHARD 'zookeeper_path'
+```
+
+<Note>
+This is an experimental feature, and it does not take sharding expressions into account. Enable it with the MergeTree setting [`part_moves_between_shards_enable`](/reference/settings/merge-tree-settings/part-moves#part_moves_between_shards_enable) of the source table.
+</Note>
+
+- The part needs a UUID: the source table must have the MergeTree setting [`assign_part_uuids`](/reference/settings/merge-tree-settings/other#assign_part_uuids) enabled when the part is created.
+- The destination table must have the same structure.
+- The query only schedules the move. Its progress is shown in [`system.part_moves_between_shards`](/reference/system-tables/part_moves_between_shards), and it can be cancelled with `KILL PART_MOVE_TO_SHARD`.
+- Only a part can be moved this way; `MOVE PARTITION` has no `TO SHARD` form.
+- The query requires the `ALTER MOVE PARTITION` privilege on the table and the global `MOVE PARTITION BETWEEN SHARDS` privilege.
+
+Example (both tables are on one server here; usually the destination table is on another shard):
+
+```sql title="Query"
+CREATE DATABASE shard1;
+CREATE DATABASE shard2;
+
+CREATE TABLE shard1.events (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/01/events', 'r1') ORDER BY id
+SETTINGS part_moves_between_shards_enable = 1, assign_part_uuids = 1;
+
+CREATE TABLE shard2.events (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/02/events', 'r1') ORDER BY id;
+
+INSERT INTO shard1.events VALUES (1), (2), (3);
+
+ALTER TABLE shard1.events MOVE PART 'all_0_0_0' TO SHARD '/clickhouse/tables/02/events';
+
+SELECT part_name, to_shard, state FROM system.part_moves_between_shards WHERE table = 'events';
+```
+
+```text title="Response"
+┌─part_name─┬─to_shard─────────────────────┬─state───────┐
+│ all_0_0_0 │ /clickhouse/tables/02/events │ SYNC_SOURCE │
+└───────────┴──────────────────────────────┴─────────────┘
+```
+
+When the move is done, `state` is `DONE` and the rows are in `shard2.events`.
+
 ## UPDATE IN PARTITION {#update-in-partition}
 
 Manipulates data in the specifies partition matching the specified filtering expression. Implemented as a [mutation](/reference/statements/alter/index#mutations).
@@ -2202,6 +2282,8 @@ ALTER TABLE mt DELETE IN PARTITION ID '2' WHERE p = 2;
 
 This will rewrite the parts from scratch, using all new settings. This makes sense because table-level settings like `use_const_adaptive_granularity` are applied only for newly written parts by default.
 
+The serialization kind of each column (`Sparse` or `Default`) is chosen again from the counts of default values stored in the part, as merges do. If the same mutation also changes the data or materializes an index, statistics or a projection, for example an `UPDATE`, a `MATERIALIZE INDEX` or a pending lightweight update, the part keeps its serialization kinds. A part without such counts, for example one written with `ratio_of_defaults_for_sparse_serialization = 1`, gets them from the first rewrite. A second rewrite then chooses its serialization kinds.
+
 ### Example {#example-rewrite-parts}
 
 ```sql
@@ -2245,6 +2327,7 @@ ALTER TABLE table2 [ON CLUSTER cluster] ATTACH PARTITION partition_expr FROM tab
 ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM table1
 ALTER TABLE table_source [ON CLUSTER cluster] MOVE PARTITION partition_expr TO TABLE table_dest
 ALTER TABLE table_name [ON CLUSTER cluster] MOVE PARTITION|PART partition_expr TO DISK|VOLUME 'disk_name'
+ALTER TABLE table_name MOVE PART 'part_name' TO SHARD 'zookeeper_path'
 ALTER TABLE table_name [ON CLUSTER cluster] CLEAR COLUMN column_name IN PARTITION partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] CLEAR INDEX index_name IN PARTITION partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] FREEZE [PARTITION partition_expr] [WITH NAME 'backup_name']
@@ -2605,6 +2688,8 @@ ALTER TABLE [db].name [ON CLUSTER cluster] DROP CONSTRAINT [IF EXISTS] constrain
 ```
 
 As with table creation, a constraint can be declared either as `CHECK` (enforced on `INSERT`) or as `ASSUME` (trusted by the optimizer without being checked). See [constraints](/reference/statements/create/table#constraints) for the difference between the two.
+
+A `CHECK` constraint expression must not contain subqueries or table names, except a direct subquery or a `Set` table on the right-hand side of an `IN` operator. In particular, `x IN other_table` is not allowed for any other table engine, and so is any other bare identifier on that side, even when a column of the table has the same name (`x IN arr`); use `has(arr, x)` to test membership in an array column. `ADD CONSTRAINT` and `MODIFY CONSTRAINT` reject other subqueries (including those hidden inside SQL user-defined functions) and table names with a `BAD_ARGUMENTS` exception. See [constraints](/reference/statements/create/table#constraints) for details.
 
 `MODIFY CONSTRAINT` replaces the declaration of an existing constraint, keeping its position in the table definition. It can also change the constraint kind (for example, from `CHECK` to `ASSUME`). It is equivalent to dropping the constraint and adding it again with the new declaration. If the constraint does not exist, the query throws an error, unless `IF EXISTS` is specified.
 
@@ -3677,6 +3762,10 @@ ALTER TABLE [db].name [ON CLUSTER cluster] APPLY DELETED MASK [IN PARTITION part
     documentation["ALTER TABLE ... APPLY PATCHES"] =
     {
         .description = R"DOCS_MD(
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+<BetaBadge/>
+
 ```sql
 ALTER TABLE [db.]table [ON CLUSTER cluster] APPLY PATCHES [IN PARTITION partition_id]
 ```
@@ -3737,6 +3826,77 @@ ALTER TABLE [db.]table [ON CLUSTER cluster] APPLY PATCHES [IN PARTITION partitio
 )",
         .parent = "ALTER",
         .related = {"ALTER", "UPDATE", "ALTER TABLE ... UPDATE"},
+    };
+
+    documentation["ALTER TABLE ... EXECUTE"] =
+    {
+        .description = R"DOCS_MD(
+import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
+Introduced in: v26.3.0
+
+<ExperimentalBadge/>
+
+Runs a command implemented by the table engine, such as a maintenance procedure of a data lake table. Only [Iceberg](/reference/engines/table-engines/integrations/iceberg) tables implement commands; for other tables the statement throws an exception.
+
+## Syntax {#syntax}
+
+```sql
+ALTER TABLE [db.]table EXECUTE command_name([argument [, ...]])
+```
+
+The arguments are values or `name = value` pairs, as the command defines them. The statement returns the result of the command. An `ALTER TABLE` statement can contain only one `EXECUTE` command and cannot combine it with partition commands such as `DROP PARTITION`.
+
+The statement requires the `ALTER EXECUTE` privilege (alias `ALTER TABLE EXECUTE`), which is a part of `ALTER TABLE`.
+
+## Iceberg commands {#iceberg-commands}
+
+| Command | Introduced in | Description |
+|---|---|---|
+| [`expire_snapshots`](/reference/functions/table-functions/iceberg#iceberg-expire-snapshots) | v26.3.0 | Removes the snapshots that the retention policy does not keep, and deletes the files that only they reference. |
+| [`remove_orphan_files`](/reference/functions/table-functions/iceberg#iceberg-remove-orphan-files) | v26.4.0 | Deletes the files under the table location that no snapshot references and that are older than a given time (by default, 3 days). |
+
+<Note>
+Both commands are experimental. Each requires the setting [`allow_insert_into_iceberg`](/reference/settings/session-settings/allow#allow_insert_into_iceberg) and its own setting: [`allow_expire_snapshots`](/reference/settings/session-settings/allow#allow_expire_snapshots) or [`allow_iceberg_remove_orphan_files`](/reference/settings/session-settings/allow#allow_iceberg_remove_orphan_files).
+</Note>
+
+## Example {#example}
+
+```sql title="Query"
+SET allow_insert_into_iceberg = 1, allow_expire_snapshots = 1;
+
+CREATE TABLE iceberg_table (id Int64) ENGINE = IcebergLocal('iceberg_table/');
+INSERT INTO iceberg_table VALUES (1);
+INSERT INTO iceberg_table VALUES (2);
+
+ALTER TABLE iceberg_table EXECUTE expire_snapshots(retention_period = '1ms', retain_last = 1, dry_run = 1);
+```
+
+```text title="Response"
+┌─metric_name─────────────────────────┬─metric_value─┐
+│ deleted_data_files_count            │            0 │
+│ deleted_position_delete_files_count │            0 │
+│ deleted_equality_delete_files_count │            0 │
+│ deleted_manifest_files_count        │            0 │
+│ deleted_manifest_lists_count        │            1 │
+│ deleted_statistics_files_count      │            0 │
+│ dry_run                             │            1 │
+│ failed_deletions_count              │            0 │
+└─────────────────────────────────────┴──────────────┘
+```
+
+With `dry_run = 1`, the command only reports what it would delete.
+
+## Related content {#related-content}
+
+- [Writes into Iceberg tables](/reference/functions/table-functions/iceberg#writes-into-iceberg-table)
+- [Iceberg table engine](/reference/engines/table-engines/integrations/iceberg)
+)DOCS_MD",
+        .syntax = R"(
+ALTER TABLE [db.]table EXECUTE command_name([argument [, ...]])
+)",
+        .parent = "ALTER",
+        .related = {"ALTER"},
     };
 
     return documentation;

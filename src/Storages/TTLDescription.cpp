@@ -18,7 +18,9 @@
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/TreeRewriter.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTFunction.h>
@@ -1201,15 +1203,18 @@ NamesAndTypesList widenTemporalColumns(const NamesAndTypesList & columns)
 
 /// Every analysis of a stored TTL expression uses the server settings, as CREATE and table loading do,
 /// on a copy of the caller's context, so the caller's user and current database still apply.
+/// A TTL is stored SQL: table names in it are read as written.
 ContextPtr getTTLExpressionContext(const ContextPtr & context)
 {
-    const auto global_context = context->getGlobalContext();
-    const auto & global_settings = global_context->getSettingsRef();
-    if (context->getSettingsRef() == global_settings)
+    const auto & global_settings = context->getGlobalContext()->getSettingsRef();
+    const bool same_settings = context->getSettingsRef() == global_settings;
+    if (same_settings && !context->isCompoundTableIdentifierQualificationAllowed())
         return context;
 
     auto ttl_context = Context::createCopy(context);
-    ttl_context->setSettings(global_settings);
+    if (!same_settings)
+        ttl_context->setSettings(global_settings);
+    ttl_context->setAllowCompoundTableIdentifierQualification(false);
     return ttl_context;
 }
 
@@ -1285,6 +1290,12 @@ static ExpressionAndSets analyzeExpressionAndSets(
     const ContextPtr & context,
     NamesAndTypesList * required_source_columns = nullptr)
 {
+    /// TTL uses the legacy `TreeRewriter` + `ExpressionAnalyzer` path because the TTL
+    /// WHERE clause supports subqueries (e.g. `TTL t WHERE a IN (SELECT ...)`), and
+    /// those subqueries must be built lazily via `FutureSetFromSubquery`.  The Analyzer
+    /// helper `analyzeExpressionToActionsDAG` eagerly builds subquery sets at analysis
+    /// time — that would execute the subquery during DDL (CREATE TABLE) and also
+    /// during every merge, which is undesirable.
     ExpressionAndSets result;
     /// `TreeRewriter::analyze` mutates the AST in place; clone so a failed attempt does
     /// not leave a half-rewritten AST behind for the fallback analysis to choke on.
@@ -1524,6 +1535,9 @@ TTLDescription TTLDescription::getTTLFromAST(
         {
             if (ASTPtr where_expr_ast = ttl_element->where())
             {
+                /// Do not check for subqueries here: TTL WHERE supports subqueries
+                /// (e.g. `TTL t WHERE a IN (SELECT ...)`), which are built lazily
+                /// via `FutureSetFromSubquery` inside `buildExpressionAndSets`.
                 result.where_expression_ast = where_expr_ast->clone();
 
                 ASTPtr ast = where_expr_ast->clone();
