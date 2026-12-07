@@ -619,21 +619,19 @@ function get_profiles
     # smaller.
     local query_log_columns="type, event_time, query_id, query_duration_ms, memory_usage, read_rows, read_bytes, written_rows, written_bytes, result_rows, result_bytes, query, exception_code, exception, ProfileEvents, Settings"
 
-    # The only consumer of the trace_log dump is the 'stacks' table below, which
-    # reads exactly these four columns. The dropped ones include the per-frame
-    # 'symbols' and 'lines' arrays - by far the largest fields, and unused because
-    # symbols are resolved through *-addresses.tsv instead. A full dump reaches
-    # tens of GBs and can exhaust the runner disk.
-    local trace_log_columns="query_id, trace, trace_type, size"
+    # The only consumer is the 'stacks' table below, which sums the samples of
+    # each stack, so dump them already summed. Deallocation samples are dropped:
+    # their stack is the free site, not the allocation site.
+    local trace_log_query="select query_id, trace, trace_type, count() samples, sum(size) bytes from system.trace_log where size >= 0 group by query_id, trace_type, trace"
 
     clickhouse-client --port $LEFT_SERVER_PORT --query "select $query_log_columns from system.query_log where type in ('QueryFinish', 'ExceptionWhileProcessing') format TSVWithNamesAndTypes" > left-query-log.tsv ||: &
-    clickhouse-client --port $LEFT_SERVER_PORT --query "select $trace_log_columns from system.trace_log format TSVWithNamesAndTypes" > left-trace-log.tsv ||: &
+    clickhouse-client --port $LEFT_SERVER_PORT --query "$trace_log_query format TSVWithNamesAndTypes" > left-trace-log.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select arrayJoin(trace) addr, concat(splitByChar('/', addressToLine(addr))[-1], '#', demangle(addressToSymbol(addr)) ) name from system.trace_log group by addr format TSVWithNamesAndTypes" > left-addresses.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select * from system.metric_log format TSVWithNamesAndTypes" > left-metric-log.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select * from system.asynchronous_metric_log format TSVWithNamesAndTypes" > left-async-metric-log.tsv ||: &
 
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select $query_log_columns from system.query_log where type in ('QueryFinish', 'ExceptionWhileProcessing') format TSVWithNamesAndTypes" > right-query-log.tsv ||: &
-    clickhouse-client --port $RIGHT_SERVER_PORT --query "select $trace_log_columns from system.trace_log format TSVWithNamesAndTypes" > right-trace-log.tsv ||: &
+    clickhouse-client --port $RIGHT_SERVER_PORT --query "$trace_log_query format TSVWithNamesAndTypes" > right-trace-log.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select arrayJoin(trace) addr, concat(splitByChar('/', addressToLine(addr))[-1], '#', demangle(addressToSymbol(addr)) ) name from system.trace_log group by addr format TSVWithNamesAndTypes" > right-addresses.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select * from system.metric_log format TSVWithNamesAndTypes" > right-metric-log.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select * from system.asynchronous_metric_log format TSVWithNamesAndTypes" > right-async-metric-log.tsv ||: &
@@ -1875,12 +1873,9 @@ create table stacks engine File(TSV, 'report/stacks.$version.tsv') as
             ';'
         ) readable_trace,
         -- Allocation samples are weighted by bytes; CPU/Real samples by count.
-        multiIf(trace_type in ('MemorySample', 'JemallocSample'), toUInt64(sum(size)), count()) c
+        multiIf(trace_type in ('MemorySample', 'JemallocSample'), toUInt64(sum(bytes)), sum(samples)) c
     from trace_log
     join unstable_query_runs using query_id
-    -- Drop deallocation samples: their stack is the free site, not the
-    -- allocation site, so they cannot be folded with the matching allocation.
-    where size >= 0
     group by test, query_index, trace_type, trace
     order by test, query_index, trace_type, trace
     ;
