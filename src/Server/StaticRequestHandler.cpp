@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Server/StaticRequestHandler.h>
 #include <Server/IServer.h>
 
@@ -114,7 +115,7 @@ void StaticRequestHandler::writeResponse(WriteBuffer & out)
         /// (`Context::isUserFilesPath`): lexical on a plain `user_files_path`, so an admin-managed
         /// symlink inside the directory keeps working as before, and resolved for a
         /// `user_files_policy` disk. A root that cannot be resolved contains nothing.
-        const String file_path = (fs::path(server.context()->getUserFilesPath()) / file_name).lexically_normal().string();
+        const String file_path = pathToGenericString((pathFromString(server.context()->getUserFilesPath()) / pathFromString(file_name)).lexically_normal());
         if (!server.context()->isUserFilesPath(file_path))
             throw Exception(ErrorCodes::PATH_ACCESS_DENIED,
                 "File `{}` for static HTTPHandler is not inside user files path", file_name);

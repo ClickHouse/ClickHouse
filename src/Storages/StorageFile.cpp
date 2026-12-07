@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/StorageFile.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/ColumnsDescription.h>
@@ -30,6 +31,7 @@
 #include <IO/CompressionMethod.h>
 #include <IO/MMapReadBufferFromFile.h>
 #include <IO/MMapReadBufferFromFileDescriptor.h>
+#include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/EmptyReadBuffer.h>
@@ -200,12 +202,18 @@ constexpr size_t MAX_LIST_FILES_RECURSION_DEPTH = 1000;
 /// Collapses runs of `/`, leaving `.` and `..` as written: redundant separators are the only
 /// part of a path's spelling that no filesystem lookup depends on. A `..` resolves against the
 /// target of a preceding symlink, not against that symlink's parent, so dropping one lexically
-/// can name a different file.
+/// can name a different file. The root name is kept as written: on Windows the leading `//` of a
+/// UNC path (`//server/share/...`) names the network share, and collapsing it would name a path on
+/// the current drive instead. On POSIX the root name is always empty.
 std::string collapseRedundantSeparators(const std::string & path)
 {
-    std::string result;
+    std::string root_name = pathToGenericString(pathFromString(path).root_name());
+    if (!path.starts_with(root_name))
+        root_name.clear();
+
+    std::string result = root_name;
     result.reserve(path.size());
-    for (char c : path)
+    for (char c : std::string_view(path).substr(root_name.size()))
     {
         if (c == '/' && !result.empty() && result.back() == '/')
             continue;
@@ -219,7 +227,7 @@ std::string collapseRedundantSeparators(const std::string & path)
 /// `**.txt` must NOT count: those are ordinary single-level globs, not recursive descents.
 bool patternHasGlobstarSegment(const std::string & pattern)
 {
-    for (const auto & segment : fs::path(pattern))
+    for (const auto & segment : pathFromString(pattern))
         if (segment == "**")
             return true;
     return false;
@@ -227,7 +235,7 @@ bool patternHasGlobstarSegment(const std::string & pattern)
 
 bool hasDotDotSegment(const std::string & path)
 {
-    for (const auto & segment : fs::path(path))
+    for (const auto & segment : pathFromString(path))
         if (segment == "..")
             return true;
     return false;
@@ -238,7 +246,7 @@ size_t dotDotClimb(const std::string & pattern)
 {
     ssize_t depth = 0;
     ssize_t lowest = 0;
-    for (const auto & segment : fs::path(pattern))
+    for (const auto & segment : pathFromString(pattern))
     {
         if (segment == "..")
             lowest = std::min(lowest, --depth);
@@ -253,8 +261,8 @@ size_t levelsToCommonDirectory(const std::string & a, const std::string & b)
 {
     if (a == b)
         return 0;
-    fs::path x = fs::path(a).parent_path();
-    fs::path y = fs::path(b).parent_path();
+    fs::path x = pathFromString(a).parent_path();
+    fs::path y = pathFromString(b).parent_path();
     for (size_t level = 1; x.has_relative_path() || y.has_relative_path(); ++level)
     {
         x = x.parent_path();
@@ -276,7 +284,7 @@ void skipUnresolvableOrThrow(const std::error_code & ec, const std::string & pat
         || ec == std::errc::filename_too_long)
         return;
 
-    throw fs::filesystem_error("Cannot expand the glob", path, ec);
+    throw fs::filesystem_error("Cannot expand the glob", pathFromString(path), ec);
 }
 
 /// One entry of the traversal-pruning set: the lexical directory path that last walked this
@@ -393,7 +401,7 @@ void notePathLimitSkip(
     std::string tail = path.substr(innermost.prefix.size());
     tail.erase(0, tail.find_first_not_of('/'));
     std::error_code target_ec;
-    const fs::path target = fs::canonical(innermost.canonical / tail, target_ec);
+    const fs::path target = fs::canonical(innermost.canonical / pathFromString(tail), target_ec);
     if (symlink_limit && target_ec == std::errc::too_many_symbolic_link_levels)
         return;
     std::string walk_key;
@@ -405,21 +413,21 @@ void notePathLimitSkip(
         /// The literal components before the first glob of `walk_suffix` are part of the walked frame's directory.
         const size_t first_glob = walk_suffix->find_first_of("*?{");
         const size_t literal_end = walk_suffix->substr(0, first_glob).rfind('/');
-        const fs::path walked = literal_end ? fs::canonical(target / walk_suffix->substr(1, literal_end), walk_ec) : target;
+        const fs::path walked = literal_end ? fs::canonical(target / pathFromString(walk_suffix->substr(1, literal_end)), walk_ec) : target;
         /// No other name is known to return what a walk folded against its own spelling would.
         const bool spelled = foldsAgainstSpelling(pruning, path + walk_suffix->substr(0, literal_end), walk_suffix->substr(literal_end));
         if (!walk_ec && !spelled && first_glob == std::string::npos)
         {
             /// A suffix without globs names one file, under the key `add_matched_path` gives it.
-            (void)fs::canonical(target / walk_suffix->substr(1), walk_ec);
+            (void)fs::canonical(target / pathFromString(walk_suffix->substr(1)), walk_ec);
             if (!walk_ec)
-                walk_key = (walked / walk_suffix->substr(literal_end + 1)).string();
+                walk_key = pathToGenericString(walked / pathFromString(walk_suffix->substr(literal_end + 1)));
             walk_is_match = true;
         }
         else if (!walk_ec && !spelled)
         {
             const std::string remaining = walk_suffix->substr(literal_end);
-            walk_key = walked.string() + '\0' + remaining;
+            walk_key = pathToGenericString(walked) + '\0' + remaining;
             walk_is_tail = !patternHasGlobstarSegment(remaining);
             bool returned = false;
             if (walk_is_tail)
@@ -455,11 +463,11 @@ void notePathLimitSkip(
         {
             /// The key `add_matched_path` gives the match under any name: resolved parent, final component as written.
             /// Folding the tail against `innermost.canonical` mirrors the returned path only if the prefix has no `..`.
-            const fs::path normal_tail = fs::path(tail).lexically_normal();
+            const fs::path normal_tail = pathFromString(tail).lexically_normal();
             std::error_code parent_ec;
             const fs::path parent = fs::canonical(innermost.canonical / normal_tail.parent_path(), parent_ec);
             if (!parent_ec && normal_tail.has_filename() && *normal_tail.begin() != ".." && !hasDotDotSegment(innermost.prefix))
-                skipped.key = (parent / normal_tail.filename()).string();
+                skipped.key = pathToGenericString(parent / normal_tail.filename());
         }
         pruning.skipped_paths.push_back(std::move(skipped));
     }
@@ -497,7 +505,7 @@ bool resolvesUnresolved(
     auto resolves = [](const std::string & path)
     {
         std::error_code ec;
-        (void)fs::status(path, ec);
+        (void)fs::status(pathFromString(path), ec);
         if (ec)
             skipUnresolvableOrThrow(ec, path);
         return !ec;
@@ -575,23 +583,23 @@ void listFilesWithRegexpMatchingImpl(
         std::string dedup_key;
         if (!deduplicate_by_canonical_path)
         {
-            dedup_key = fs::path(path).lexically_normal().string();
+            dedup_key = pathToGenericString(pathFromString(path).lexically_normal());
         }
         else
         {
-            const fs::path as_path(path);
+            const fs::path as_path = pathFromString(path);
             if (parent_canonical_hint)
             {
-                dedup_key = (*parent_canonical_hint / as_path.filename()).string();
+                dedup_key = pathToGenericString(*parent_canonical_hint / as_path.filename());
             }
             else
             {
                 std::error_code canon_ec;
                 const auto parent_canonical = fs::canonical(as_path.parent_path(), canon_ec);
                 if (canon_ec)
-                    dedup_key = as_path.lexically_normal().string();
+                    dedup_key = pathToGenericString(as_path.lexically_normal());
                 else
-                    dedup_key = (parent_canonical / as_path.filename()).string();
+                    dedup_key = pathToGenericString(parent_canonical / as_path.filename());
             }
         }
         const auto [returned, inserted] = matched_paths.try_emplace(std::move(dedup_key), result.size());
@@ -606,7 +614,7 @@ void listFilesWithRegexpMatchingImpl(
                     unfolded && unfolded->starts_with(frame->prefix) ? dotDotClimb(unfolded->substr(frame->prefix.size())) : 0);
             }
         }
-        else if (fs::path(result[returned->second]).lexically_normal() != fs::path(path).lexically_normal())
+        else if (pathFromString(result[returned->second]).lexically_normal() != pathFromString(path).lexically_normal())
         {
             /// Another path to a file already returned. The read-only guard on writes counts the
             /// paths the pattern selected, so it has to know; the same path reached twice is not one.
@@ -630,7 +638,7 @@ void listFilesWithRegexpMatchingImpl(
         /// silently skipping.
         const std::string candidate = path_for_ls + for_match;
         std::error_code canon_ec;
-        (void)fs::canonical(candidate, canon_ec);
+        (void)fs::canonical(pathFromString(candidate), canon_ec);
         if (canon_ec)
         {
             skipUnresolvableOrThrow(canon_ec, candidate);
@@ -639,7 +647,7 @@ void listFilesWithRegexpMatchingImpl(
         }
         /// `checkCreationIsAllowed` normalizes its own copy of this path, so a `..` must not
         /// survive here: the check and the reader would name different files.
-        const fs::path absolute_path = fs::absolute(candidate).lexically_normal();
+        const fs::path absolute_path = fs::absolute(pathFromString(candidate)).lexically_normal();
         /// This exact-match branch is reached for suffixes without globs, including the
         /// zero-level `**/` case (e.g. `data/**/file.txt` matching `data/file.txt`). The file
         /// is returned and read, so its bytes must be counted towards `total_bytes_to_read`
@@ -654,7 +662,7 @@ void listFilesWithRegexpMatchingImpl(
             notePathLimitSkip(size_ec, candidate, nullptr, pruning, SkippedYield::Match, SkippedYield::Match);
             return;
         }
-        add_matched_path(absolute_path.string(), size_ec ? 0 : file_size, nullptr, pruning.folds_dot_dot ? &candidate : nullptr);
+        add_matched_path(pathToGenericString(absolute_path), size_ec ? 0 : file_size, nullptr, pruning.folds_dot_dot ? &candidate : nullptr);
         return;
     }
 
@@ -684,7 +692,7 @@ void listFilesWithRegexpMatchingImpl(
     /// `filesystem_error` exception. This matches the existing skip semantics of
     /// `it.increment(ec)` below for individual entries.
     std::error_code prefix_exists_ec;
-    const bool prefix_exists = fs::exists(prefix_without_globs, prefix_exists_ec);
+    const bool prefix_exists = fs::exists(pathFromString(prefix_without_globs), prefix_exists_ec);
     if (prefix_exists_ec)
     {
         skipUnresolvableOrThrow(prefix_exists_ec, prefix_without_globs);
@@ -704,7 +712,7 @@ void listFilesWithRegexpMatchingImpl(
         {
             dir_canonical_attempted = true;
             std::error_code canon_ec;
-            auto canonical_path = fs::canonical(prefix_without_globs, canon_ec);
+            auto canonical_path = fs::canonical(pathFromString(prefix_without_globs), canon_ec);
             if (canon_ec)
             {
                 skipUnresolvableOrThrow(canon_ec, prefix_without_globs);
@@ -740,19 +748,19 @@ void listFilesWithRegexpMatchingImpl(
         /// down (the outer frame sees `/root/**/*.txt` where a re-entry sees `/**/*.txt`) and the
         /// ancestor subtree would be rescanned once per loop instead of being pruned.
         /// `\0` cannot occur in a path or a pattern, so it is an unambiguous separator.
-        std::string frame_key = prefix_canonical.string() + '\0' + suffix_with_globs;
-        const std::string lexical_dir = fs::path(prefix_without_globs).lexically_normal().string();
+        std::string frame_key = pathToGenericString(prefix_canonical) + '\0' + suffix_with_globs;
+        const std::string lexical_dir = pathToGenericString(pathFromString(prefix_without_globs).lexically_normal());
         if (foldsAgainstSpelling(pruning, prefix_without_globs, suffix_with_globs))
         {
             /// Also where the spelling leads: the lexical directory and each ancestor a `..` of the suffix can climb to.
-            fs::path ancestor = fs::path(lexical_dir).parent_path();
+            fs::path ancestor = pathFromString(lexical_dir).parent_path();
             const size_t climb = dotDotClimb(suffix_with_globs);
             for (size_t level = 0; level <= climb; ++level, ancestor = ancestor.parent_path())
             {
                 std::error_code ancestor_ec;
                 const fs::path resolved = fs::canonical(ancestor, ancestor_ec);
                 frame_key += '\0';
-                frame_key += (ancestor_ec ? ancestor : resolved).string();
+                frame_key += pathToGenericString(ancestor_ec ? ancestor : resolved);
             }
         }
         const auto [claimed, is_new] = pruning.visited_frames.try_emplace(frame_key);
@@ -839,7 +847,7 @@ void listFilesWithRegexpMatchingImpl(
 
     const fs::directory_iterator end;
     std::error_code ec;
-    for (fs::directory_iterator it(prefix_without_globs, ec); it != end; it.increment(ec))
+    for (fs::directory_iterator it(pathFromString(prefix_without_globs), ec); it != end; it.increment(ec))
     {
         if (ec)
         {
@@ -849,7 +857,7 @@ void listFilesWithRegexpMatchingImpl(
             break;
         }
 
-        const std::string full_path = it->path().string();
+        const std::string full_path = pathToGenericString(it->path());
         const size_t last_slash = full_path.rfind('/');
         const String file_name = full_path.substr(last_slash);
 
@@ -887,7 +895,7 @@ void listFilesWithRegexpMatchingImpl(
                     continue;
                 }
 
-                add_matched_path(it->path().string(), file_size,
+                add_matched_path(pathToGenericString(it->path()), file_size,
                                  deduplicate_by_canonical_path ? dir_canonical_hint() : nullptr);
             }
         }
@@ -901,10 +909,10 @@ void listFilesWithRegexpMatchingImpl(
                 const std::string descent_pattern = (current_glob == "/**" && looking_for_directory)
                     ? suffix_with_globs
                     : (looking_for_directory ? suffix_with_globs.substr(next_slash_after_glob_pos) : current_glob);
-                descents.push_back({(fs::path(full_path).append(it->path().string()) / "").string(), descent_pattern, recursive});
+                descents.push_back({pathToGenericString(it->path() / ""), descent_pattern, recursive});
             }
             else if (looking_for_directory && re2::RE2::FullMatch(file_name, matcher))
-                descents.push_back({(fs::path(full_path) / "").string(), suffix_with_globs.substr(next_slash_after_glob_pos), false});
+                descents.push_back({pathToGenericString(it->path() / ""), suffix_with_globs.substr(next_slash_after_glob_pos), false});
         }
     }
 
@@ -915,7 +923,7 @@ void listFilesWithRegexpMatchingImpl(
             && prefix_without_globs.find_first_not_of('/', innermost.prefix.size()) == std::string::npos;
         const fs::path * listed = frame_directory ? &innermost.canonical : dir_canonical_hint();
         if (listed)
-            pruning.listed_tails.insert(listed->string() + '\0' + suffix_with_globs);
+            pruning.listed_tails.insert(pathToGenericString(*listed) + '\0' + suffix_with_globs);
     }
 
     std::sort(descents.begin(), descents.end());
@@ -953,7 +961,7 @@ std::vector<std::string> listFilesWithRegexpMatching(
         /// `patternHasGlobstarSegment` inside `listFilesWithRegexpMatchingImpl`).
         PruningState pruning;
         pruning.folds_dot_dot = hasDotDotSegment(for_match_expanded)
-            && fs::path(for_match_expanded).filename().string().find_first_of("*?{") == std::string::npos;
+            && pathToGenericString(pathFromString(for_match_expanded).filename()).find_first_of("*?{") == std::string::npos;
 
         /// Deduplicate by canonical path only for a `**` expansion, where the recursive descent
         /// can re-enter one directory under many aliases and would otherwise report a file once
@@ -964,14 +972,26 @@ std::vector<std::string> listFilesWithRegexpMatching(
         /// would for a plain `*` matching a symlink beside its target.
         const bool deduplicate_by_canonical_path = patternHasGlobstarSegment(for_match_expanded);
 
-        listFilesWithRegexpMatchingImpl("/", for_match_expanded, total_bytes_to_read, result, matched_paths, false, 0,
+        /// The walker lists `path_for_ls` and matches the pattern below it, so start it from the
+        /// root of the pattern. On Windows the root carries the drive (`C:/`), which listing from a
+        /// bare `/` would drop; on other platforms it is `/` itself.
+        String path_for_ls = "/";
+        String pattern = for_match_expanded;
+        const String root = pathToGenericString(pathFromString(for_match_expanded).root_path());
+        if (root.size() > 1 && root.ends_with('/') && pattern.starts_with(root))
+        {
+            path_for_ls = root;
+            pattern = pattern.substr(root.size() - 1);
+        }
+
+        listFilesWithRegexpMatchingImpl(path_for_ls, pattern, total_bytes_to_read, result, matched_paths, false, 0,
                                         pruning, deduplicate_by_canonical_path, collapsed_a_match);
 
         /// A path that failed only because of how it was spelled names files that may still be readable, so,
         /// like any other unreadable path, it fails the glob unless another name returned what it would have.
         for (auto & skipped : pruning.skipped_paths)
             if (isMissing(skipped, pruning, matched_paths))
-                throw fs::filesystem_error("Cannot expand the glob", skipped.path, skipped.ec);
+                throw fs::filesystem_error("Cannot expand the glob", pathFromString(skipped.path), skipped.ec);
 
         /// Now that every frame's match count is final, decide whether pruning hid a real second
         /// name for a file: a pruned frame would have emitted exactly what its claiming frame did,
@@ -1487,7 +1507,7 @@ void checkCreationIsAllowed(
     {
         const bool is_existing_directory = existsOrFileNameTooLong([&]
         {
-            const auto table_path_stat = fs::status(table_path);
+            const auto table_path_stat = fs::status(pathFromString(table_path));
             return fs::exists(table_path_stat) && fs::is_directory(table_path_stat);
         });
         if (is_existing_directory)
@@ -1516,12 +1536,12 @@ void checkCreationIsAllowedResolvingDotDot(
     throwIfPathContainsEmbeddedNul(path);
 
     std::error_code ec;
-    const fs::path checked_path = resolveDotDotForContainmentCheck(path, ec);
+    const fs::path checked_path = resolveDotDotForContainmentCheck(pathFromString(path), ec);
     if (ec)
         throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Cannot check whether file `{}` is inside `{}`: {}",
             path, db_dir_path, ec.message());
 
-    checkCreationIsAllowed(context_global, db_dir_path, checked_path, can_be_directory);
+    checkCreationIsAllowed(context_global, db_dir_path, pathToGenericString(checked_path), can_be_directory);
 }
 
 /// Finds files matching a specified pattern with globs.
@@ -1531,54 +1551,57 @@ Strings getPathsList(const String & path_with_globs, const String & user_files_p
     /// are checked for containment in `user_files_path`, so the path must be rejected here, not there.
     throwIfPathContainsEmbeddedNul(path_with_globs);
 
-    Strings all_paths;
+    fs::path user_files_absolute_path = fs::weakly_canonical(pathFromString(user_files_path));
+    fs::path fs_pattern = pathFromString(path_with_globs);
+    if (fs_pattern.is_relative())
+        fs_pattern = user_files_absolute_path / fs_pattern;
+
+    Strings paths;
+
+    /// Do not use fs::canonical or fs::weakly_canonical.
+    /// Otherwise it will not allow to work with symlinks in `user_files_path` directory.
+    fs::path pattern_path = fs::absolute(fs_pattern).lexically_normal(); /// Normalize path.
+    String pattern = pathToGenericString(pattern_path);
     bool can_be_directory = true;
-
-    fs::path fs_pattern(path_with_globs);
-    const String user_files_absolute_path = fs::weakly_canonical(user_files_path);
-
-    fs::path resolved_pattern = fs_pattern.is_relative()
-        ? (fs::path(user_files_absolute_path) / fs_pattern)
-        : fs_pattern;
-
-    String pattern = fs::absolute(resolved_pattern).lexically_normal();
 
     if (pattern.contains(PartitionedSink::PARTITION_ID_WILDCARD))
     {
-        all_paths.push_back(pattern);
+        /// Patterns containing "{_partition_id}" are not used for reading and require special handling for writing
+        /// so we don't make a list of files here.
+        paths.push_back(pattern);
     }
     else if (pattern.find_first_of("*?{") == std::string::npos)
     {
-        if (!existsOrFileNameTooLong([&] { return fs::exists(pattern) && fs::is_directory(pattern); }))
+        if (!existsOrFileNameTooLong([&] { return fs::is_directory(pattern_path); }))
         {
             std::error_code error;
-            size_t size = fs::file_size(pattern, error);
+            size_t size = fs::file_size(pattern_path, error);
             if (!error)
                 total_bytes_to_read += size;
 
-            all_paths.push_back(pattern);
+            paths.push_back(pattern);
         }
         else
         {
-            auto listed = listFilesWithRegexpMatching(pattern / fs::path("*"), total_bytes_to_read, collapsed_a_match);
-            all_paths.insert(all_paths.end(), listed.begin(), listed.end());
+            /// We list non-directory files under that directory.
+            paths = listFilesWithRegexpMatching(pathToGenericString(pattern_path / "*"), total_bytes_to_read, collapsed_a_match);
             can_be_directory = false;
         }
     }
     else
     {
-        auto listed = listFilesWithRegexpMatching(pattern, total_bytes_to_read, collapsed_a_match);
-        all_paths.insert(all_paths.end(), listed.begin(), listed.end());
+        /// We list only non-directory files.
+        paths = listFilesWithRegexpMatching(pattern, total_bytes_to_read, collapsed_a_match);
         can_be_directory = false;
     }
 
-    for (const auto & path : all_paths)
+    for (const auto & path : paths)
     {
         /// Brace expansion runs after the normalization above, so a matched path can still carry a `..`.
-        checkCreationIsAllowedResolvingDotDot(context, user_files_absolute_path, path, can_be_directory);
+        checkCreationIsAllowedResolvingDotDot(context, pathToGenericString(user_files_absolute_path), path, can_be_directory);
     }
 
-    return all_paths;
+    return paths;
 }
 
 /// Finds files matching a specified pattern on a user-files volume.
@@ -1904,21 +1927,22 @@ struct stat getFileStat(const String & current_path, bool use_table_fd, int tabl
     else
     {
         /// Check if file descriptor allows random reads (and reading it twice).
-        if (0 != stat(current_path.c_str(), &file_stat))
+        if (0 != platformStat(current_path, file_stat))
             throw ErrnoException(ErrorCodes::CANNOT_STAT, "Cannot stat file {}", current_path);
     }
 
     return file_stat;
 }
 
-/// Re-stats `path` and reports whether it still produces `expected_token`. Used to bracket a
-/// local-file read (once right after opening, once right before trusting the read for the Query
-/// Condition Cache) so a rewrite by another writer that lands strictly between the initial `stat`
-/// and either checkpoint is caught instead of silently pinning a mismatched generation.
+/// Re-reads the version of `path` and reports whether it still produces `expected_token`. Used to
+/// bracket a local-file read (once right after opening, once right before trusting the read for
+/// the Query Condition Cache) so a rewrite by another writer that lands strictly between the
+/// initial version snapshot and either checkpoint is caught instead of silently pinning a
+/// mismatched generation.
 bool fileCacheVersionTokenStillHolds(const String & path, const String & expected_token)
 {
-    struct stat current_stat{};
-    return 0 == stat(path.c_str(), &current_stat) && computeFileCacheVersionToken(current_stat) == expected_token;
+    PlatformFileVersion version;
+    return 0 == platformFileVersion(path, version) && computeFileCacheVersionToken(version) == expected_token;
 }
 
 /// Records in the query condition cache that the row groups of a file other than `matched_row_groups`
@@ -2224,7 +2248,7 @@ namespace
                         }
                     }
 
-                    if (0 != stat(path.c_str(), &file_stat))
+                    if (0 != platformStat(path, file_stat))
                         return std::nullopt;
 
                     return file_stat.st_mtime;
@@ -2525,7 +2549,7 @@ namespace
             auto & schema_cache = StorageFile::getSchemaCache(context);
             auto get_last_mod_time = [&]() -> std::optional<time_t>
             {
-                if (0 != stat(archive_path.c_str(), &file_stat))
+                if (0 != platformStat(archive_path, file_stat))
                     return std::nullopt;
 
                 return file_stat.st_mtime;
@@ -2889,12 +2913,12 @@ StorageFile::StorageFile(const std::string & relative_table_dir_path, CommonArgu
     if (args.format_name == "Distributed")
         throw Exception(ErrorCodes::INCORRECT_FILE_NAME, "Distributed format is allowed only with explicit file path");
 
-    String table_dir_path = fs::path(base_path) / relative_table_dir_path / "";
-    fs::create_directories(table_dir_path);
+    String table_dir_path = pathToGenericString(pathFromString(base_path) / relative_table_dir_path / "");
+    fs::create_directories(pathFromString(table_dir_path));
     paths = {getTablePath(table_dir_path, format_name)};
 
     std::error_code error;
-    size_t size = fs::file_size(paths[0], error);
+    size_t size = fs::file_size(pathFromString(paths[0]), error);
     if (!error)
         total_bytes_to_read = size;
 
@@ -3207,30 +3231,30 @@ void StorageFileSource::beforeDestroy()
         {
             try
             {
-                auto file_path = fs::path(file_path_ref);
-                String new_filename = storage->file_renamer.generateNewFilename(file_path.filename().string());
-                file_path.replace_filename(new_filename);
+                auto file_path = pathFromString(file_path_ref);
+                String new_filename = storage->file_renamer.generateNewFilename(pathToGenericString(file_path.filename()));
+                file_path.replace_filename(pathFromString(new_filename));
 
                 // Checking access rights. The path is the one the rename will operate on, so a `..` in
                 // it must be resolved and not folded lexically.
-                checkCreationIsAllowedResolvingDotDot(getContext(), getContext()->getUserFilesPath(), file_path.string(), true);
+                checkCreationIsAllowedResolvingDotDot(getContext(), getContext()->getUserFilesPath(), pathToGenericString(file_path), true);
 
                 /// The check above is lexical apart from `..`. Under `user_files_policy` the destination must also
                 /// stay inside the disk root once symlinks are resolved: `FileRenamer` allows slashes, so with
                 /// `<disk_root>/escape -> /outside` the rule `escape/%a` would move the file outside.
-                if (storage->user_files_volume && !getContext()->isUserFilesPath(file_path.string()))
+                if (storage->user_files_volume && !getContext()->isUserFilesPath(pathToGenericString(file_path)))
                     throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
                         "File `{}` resolves outside user files directory `{}` after symlink resolution",
-                        file_path.string(), getContext()->getUserFilesPath());
+                        pathToGenericString(file_path), getContext()->getUserFilesPath());
 
                 // Checking an existing of new file
                 if (fs::exists(file_path))
-                    throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "File {} already exists", file_path.string());
+                    throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "File {} already exists", pathToGenericString(file_path));
 
-                fs::rename(fs::path(file_path_ref), file_path);
+                fs::rename(pathFromString(file_path_ref), file_path);
                 {
                     std::lock_guard paths_lock{storage->paths_mutex};
-                    file_path_ref = file_path.string();
+                    file_path_ref = pathToGenericString(file_path);
                 }
                 storage->was_renamed = true;
             }
@@ -3529,7 +3553,7 @@ Chunk StorageFileSource::generate()
                     /// existence probe has to go through `IDisk` as the read below does.
                     const bool current_path_exists = storage->user_files_volume
                         ? userFilesPathExists(current_path, storage->user_files_volume->getDisks())
-                        : existsOrFileNameTooLong([&] { return fs::exists(current_path); });
+                        : existsOrFileNameTooLong([&] { return fs::exists(pathFromString(current_path)); });
                     if (!current_path_exists)
                     {
                         /// The file existed when it was split, and the other buckets may be read already:
@@ -3603,8 +3627,12 @@ Chunk StorageFileSource::generate()
                     if (isPlainLocalDisk(*disk))
                     {
                         file_stat = getFileStat(current_path, /*use_table_fd=*/false, /*table_fd=*/-1, storage->getName());
-                        current_file_cache_version = computeFileCacheVersionToken(*file_stat);
-                        current_file_version_settled = isFileCacheVersionTokenSettled(*file_stat);
+                        PlatformFileVersion file_version;
+                        if (0 == platformFileVersion(current_path, file_version))
+                        {
+                            current_file_cache_version = computeFileCacheVersionToken(file_version);
+                            current_file_version_settled = isFileCacheVersionTokenSettled(file_version.mtime_sec);
+                        }
                     }
 
                     if (getContext()->getSettingsRef()[Setting::engine_file_skip_empty_files] && current_file_size == 0)
@@ -3650,12 +3678,31 @@ Chunk StorageFileSource::generate()
                     /// Build a sub-second-precision version token for the format metadata cache key.
                     /// `st_mtime` alone is second-resolution, so an in-place rewrite within the same
                     /// second that keeps the file size unchanged would otherwise reuse a stale entry.
-                    current_file_cache_version = computeFileCacheVersionToken(file_stat);
+                    PlatformFileVersion file_version;
+                    const bool file_version_known = 0
+                        == (storage->use_table_fd ? platformFileVersionOfDescriptor(storage->table_fd, file_version)
+                                                  : platformFileVersion(current_path, file_version));
+                    if (file_version_known)
+                        current_file_cache_version = computeFileCacheVersionToken(file_version);
+                    else
+                        current_file_cache_version.reset();
 
-                    current_file_version_settled = isFileCacheVersionTokenSettled(file_stat);
+                    /// The version token above proves a rewrite only after the file has settled.
+                    /// Filesystem timestamps are coarser than the wall clock (one clock tick of
+                    /// ~1-10 ms on most Linux filesystems, a full second on ext3, two seconds on
+                    /// FAT), so a rewrite that keeps the file identity and the byte size and lands
+                    /// in the same timestamp tick as the previous write produces an identical token.
+                    /// Once the last modification is comfortably in the past, its tick is over and
+                    /// any further write is guaranteed to change the token. The query condition
+                    /// cache skips whole row groups based on this token, so for files modified more
+                    /// recently - or with an mtime in the future, e.g. due to clock skew on a
+                    /// network mount - it fails close and stays bypassed (see the gates below)
+                    /// rather than risking stale results.
+                    current_file_version_settled = file_version_known && isFileCacheVersionTokenSettled(file_version.mtime_sec);
 
                     /// The buckets of a split file describe the version of the file that was split.
-                    if (split_file && *current_file_cache_version != split_file->file_cache_version)
+                    /// A version that cannot be read (the file was removed after the `stat` above) is a change too.
+                    if (split_file && (!current_file_cache_version || *current_file_cache_version != split_file->file_cache_version))
                         throw Exception(ErrorCodes::FILE_CHANGED_DURING_READ,
                             "File {} was modified while being read. Rerun the query", current_path);
 
@@ -4398,7 +4445,7 @@ bool ReadFromFile::canUseLazyMaterialization() const
     for (const auto & path : paths_snapshot)
     {
         struct stat file_stat{};
-        if (0 != stat(path.c_str(), &file_stat))
+        if (0 != platformStat(path, file_stat))
             throw ErrnoException(ErrorCodes::CANNOT_STAT, "Cannot stat file {}", path);
 
         if (!S_ISREG(file_stat.st_mode))
@@ -4600,10 +4647,11 @@ StorageFileSource::TopKQueryConditionCacheKeyPtr ReadFromFile::makeTopKQueryCond
     for (const auto & path : paths)
     {
         struct stat file_stat{};
-        if (0 != stat(path.c_str(), &file_stat) || !S_ISREG(file_stat.st_mode))
+        PlatformFileVersion file_version;
+        if (0 != platformStat(path, file_stat) || !S_ISREG(file_stat.st_mode) || 0 != platformFileVersion(path, file_version))
             return {};
 
-        String token = computeFileCacheVersionToken(file_stat);
+        String token = computeFileCacheVersionToken(file_version);
         files_hash.update(path.size());
         files_hash.update(path);
         files_hash.update(token.size());
@@ -4675,12 +4723,14 @@ StorageFileSource::SplitFilePtr ReadFromFile::trySplitSingleFile(
 
     /// A file that has disappeared is handled by the source, according to `engine_file_empty_if_not_exists`.
     struct stat file_stat{};
-    if (0 != stat(path.c_str(), &file_stat) || !S_ISREG(file_stat.st_mode) || file_stat.st_size == 0)
+    PlatformFileVersion file_version;
+    if (0 != platformStat(path, file_stat) || !S_ISREG(file_stat.st_mode) || file_stat.st_size == 0
+        || 0 != platformFileVersion(path, file_version))
         return nullptr;
 
     auto split_file = std::make_shared<StorageFileSource::SplitFile>();
     split_file->path = path;
-    split_file->file_cache_version = computeFileCacheVersionToken(file_stat);
+    split_file->file_cache_version = computeFileCacheVersionToken(file_version);
 
     auto read_buf = createReadBuffer(path, file_stat, /*use_table_fd=*/ false, /*table_fd=*/ -1, storage->compression_method, context);
     /// The file may have been rewritten between `stat` and opening it, then the version token does not
@@ -4707,7 +4757,7 @@ StorageFileSource::SplitFilePtr ReadFromFile::trySplitSingleFile(
 
     /// Consult the query condition cache once for the whole file, rather than in every source, and drop
     /// the row groups it knows to have no matching rows. See the comments in `StorageFileSource::generate`.
-    if (format_filter_info->condition_hash && isFileCacheVersionTokenSettled(file_stat) && query_condition_cache_table_id != UUIDHelpers::Nil)
+    if (format_filter_info->condition_hash && isFileCacheVersionTokenSettled(file_version.mtime_sec) && query_condition_cache_table_id != UUIDHelpers::Nil)
     {
         if (auto query_condition_cache = context->getQueryConditionCache())
         {
@@ -4939,9 +4989,13 @@ public:
                 /// and keeps the byte size - the same residual window every single-pass read of a
                 /// concurrently rewritten local file has. (getFileStat throws if the file is gone.)
                 auto file_stat = getFileStat(path, /*use_table_fd=*/ false, -1, storage->getName());
-                /// Armed, this stands in for a replacement of the file: the inode is what a rename changes.
-                fiu_do_on(FailPoints::file_read_inject_version_token_mismatch, { file_stat.st_ino = 0; });
-                if (computeFileCacheVersionToken(file_stat) != file.file.version_token)
+                /// The token is built from `platformFileVersion`, not from this `stat`: the CRT's
+                /// `stat` has whole-second precision and no inode on Windows, which would collapse
+                /// exactly the same-size in-place rewrite the token exists to distinguish.
+                bool version_token_still_holds = fileCacheVersionTokenStillHolds(path, file.file.version_token);
+                /// Armed, this stands in for a replacement of the file.
+                fiu_do_on(FailPoints::file_read_inject_version_token_mismatch, { version_token_still_holds = false; });
+                if (!version_token_still_holds)
                     throwFileChanged(path);
 
                 read_buf = createReadBuffer(path, file_stat, /*use_table_fd=*/ false, -1, storage->compression_method, getContext());
@@ -4965,7 +5019,7 @@ public:
                     md.size_bytes = file_stat.st_size;
                     md.last_modified = Poco::Timestamp::fromEpochTime(file_stat.st_mtime);
                     md.etag = file.file.version_token;
-                    md.etag_is_strong = isFileCacheVersionTokenSettled(file_stat);
+                    md.etag_is_strong = isFileCacheVersionTokenSettled(static_cast<Int64>(file_stat.st_mtime));
                     object_with_metadata.emplace(path, std::move(md));
                     if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage->getStorageID()))
                     {
@@ -5530,7 +5584,7 @@ public:
         validatePartitionKey(filepath, true);
         checkCreationIsAllowedResolvingDotDot(context, context->getUserFilesPath(), filepath, /*can_be_directory=*/ true);
 
-        fs::create_directories(fs::path(filepath).parent_path());
+        fs::create_directories(pathFromString(filepath).parent_path());
         return std::make_shared<StorageFileSink>(
             metadata_snapshot,
             table_name_for_log,
@@ -5666,7 +5720,7 @@ SinkToStoragePtr StorageFile::write(
         }
         else
         {
-            fs::create_directories(fs::path(path).parent_path());
+            fs::create_directories(pathFromString(path).parent_path());
         }
 
         size_t existing_file_size = 0;
@@ -5694,7 +5748,7 @@ SinkToStoragePtr StorageFile::write(
         else
         {
             std::error_code error_code;
-            existing_file_size = fs::file_size(path, error_code);
+            existing_file_size = fs::file_size(pathFromString(path), error_code);
             got_file_size = !error_code;
         }
 
@@ -5728,7 +5782,7 @@ SinkToStoragePtr StorageFile::write(
                     }
                     ++index;
                 }
-                while (write_disk ? write_disk->existsFileOrDirectory(new_relative_path) : fs::exists(new_path));
+                while (write_disk ? write_disk->existsFileOrDirectory(new_relative_path) : fs::exists(pathFromString(new_path)));
                 path = new_path;
                 path_to_publish = std::move(new_path);
                 if (write_disk)
@@ -5839,8 +5893,8 @@ void StorageFile::rename(const String & new_path_to_table_data, const StorageID 
     if (path_new == paths[0])
         return;
 
-    fs::create_directories(fs::path(path_new).parent_path());
-    fs::rename(paths[0], path_new);
+    fs::create_directories(pathFromString(path_new).parent_path());
+    fs::rename(pathFromString(paths[0]), pathFromString(path_new));
 
     paths[0] = std::move(path_new);
     renameInMemory(new_table_id);
@@ -5894,10 +5948,10 @@ void StorageFile::truncate(
         }
         else
         {
-            if (!fs::exists(path))
+            if (!fs::exists(pathFromString(path)))
                 continue;
 
-            if (0 != ::truncate(path.c_str(), 0))
+            if (0 != platformTruncate(path, 0))
                 ErrnoException::throwFromPath(ErrorCodes::CANNOT_TRUNCATE_FILE, path, "Cannot truncate file at {}", path);
         }
     }

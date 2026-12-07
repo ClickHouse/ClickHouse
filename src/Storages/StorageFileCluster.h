@@ -4,6 +4,7 @@
 #include <Disks/IVolume.h>
 #include <Interpreters/Cluster.h>
 #include <Storages/IStorageCluster.h>
+#include <Storages/StorageFile.h>
 #include <Storages/StorageURL.h>
 
 #include <memory>
@@ -46,6 +47,7 @@ private:
     void updateBeforeRead(const ContextPtr & context) override;
 
     Strings paths;
+    std::optional<StorageFile::ArchiveInfo> archive_info;
     VolumePtr user_files_volume;
     String filename;
     String format_name;

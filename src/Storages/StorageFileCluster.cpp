@@ -54,9 +54,10 @@ StorageFileCluster::StorageFileCluster(
 {
     StorageInMemoryMetadata storage_metadata;
 
-    /// The archive syntax (e.g. "archive*.zip::file.parquet") is not supported by function fileCluster() yet.
-    auto file_source = StorageFile::FileSource::parse(filename_, context, /* allow_archive_path_syntax = */ false);
+    /// Parsed as the workers parse it, so a task names an archive exactly when they read one.
+    auto file_source = StorageFile::FileSource::parse(filename_, context);
     paths = std::move(file_source.paths);
+    archive_info = std::move(file_source.archive_info);
     user_files_volume = std::move(file_source.user_files_volume);
 
     if (columns_.empty())
@@ -64,10 +65,10 @@ StorageFileCluster::StorageFileCluster(
         ColumnsDescription columns;
         if (format_name == "auto")
             std::tie(columns, format_name) = StorageFile::getTableStructureAndFormatFromFile(
-                paths, compression_method, std::nullopt, context, std::nullopt, user_files_volume);
+                paths, compression_method, std::nullopt, context, archive_info, user_files_volume);
         else
             columns = StorageFile::getTableStructureFromFile(
-                format_name, paths, compression_method, std::nullopt, context, std::nullopt, user_files_volume);
+                format_name, paths, compression_method, std::nullopt, context, archive_info, user_files_volume);
 
         storage_metadata.setColumns(columns);
     }
@@ -75,7 +76,7 @@ StorageFileCluster::StorageFileCluster(
     {
         if (format_name == "auto")
             format_name = StorageFile::getTableStructureAndFormatFromFile(
-                paths, compression_method, std::nullopt, context, std::nullopt, user_files_volume).second;
+                paths, compression_method, std::nullopt, context, archive_info, user_files_volume).second;
         storage_metadata.setColumns(columns_);
     }
 
@@ -191,8 +192,19 @@ RemoteQueryExecutor::Extension StorageFileCluster::getTaskIteratorExtension(
             for (const auto & hive_column : hive_partition_columns_to_read_from_file_path)
                 path_depends_on_server = path_depends_on_server || predicateUsesColumn(predicate, hive_column.name);
     }
-    auto iterator = std::make_shared<StorageFileSource::FilesIterator>(paths, std::nullopt, path_depends_on_server ? nullptr : predicate, metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(), hive_partition_columns_to_read_from_file_path, context,
-        /*distributed_processing_=*/ false, /*archive_member_path_=*/ String{}, /*format_settings_=*/ std::nullopt, user_files_volume);
+    /// A task is a whole archive: the worker reads the entries of it that match the path.
+    /// An archive is never read with a `user_files_policy` volume (see `StorageFile::FileSource::parse`).
+    auto iterator = std::make_shared<StorageFileSource::FilesIterator>(
+        paths,
+        archive_info,
+        path_depends_on_server ? nullptr : predicate,
+        metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
+        hive_partition_columns_to_read_from_file_path,
+        context,
+        /* distributed_processing = */ false,
+        archive_info && archive_info->isSingleFileRead() ? archive_info->path_in_archive : String{},
+        /* format_settings = */ std::nullopt,
+        user_files_volume);
     auto next_callback = [iter = std::move(iterator), volume = user_files_volume](size_t, const std::atomic_bool &) mutable -> ClusterFunctionReadTaskResponsePtr
     {
         auto file = iter->next();

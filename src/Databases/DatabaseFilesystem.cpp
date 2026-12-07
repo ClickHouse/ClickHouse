@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabaseFilesystem.h>
 
@@ -211,7 +212,7 @@ DatabaseFilesystem::DatabaseFilesystem(
     /// fall back to `fs::exists` when no volume is configured.
     auto user_files_volume = is_local ? VolumePtr{} : getContext()->getUserFilesVolume();
 
-    if (fs::path(path).is_relative())
+    if (pathFromString(path).is_relative())
     {
         /// For a disk-backed `user_files_policy`, `user_files_path` is the disk root
         /// (`disk->getPath()`), which is not necessarily a host-absolute directory -
@@ -231,18 +232,18 @@ DatabaseFilesystem::DatabaseFilesystem(
         /// user input, and `getCreateDatabaseQueryImpl` serializes the disk-relative
         /// form, so the root is prepended exactly once per load either way.
         if (user_files_volume)
-            path = (fs::path(user_files_path) / path).lexically_normal().string();
+            path = pathToGenericString((pathFromString(user_files_path) / pathFromString(path)).lexically_normal());
         else
-            path = fs::absolute(fs::path(user_files_path) / path).lexically_normal().string();
+            path = pathToGenericString(fs::absolute(pathFromString(user_files_path) / pathFromString(path)).lexically_normal());
     }
     else
-        path = fs::absolute(path).lexically_normal();
+        path = pathToGenericString(fs::absolute(pathFromString(path)).lexically_normal());
 
     /// `ec` is set only if stat fails for a reason other than a missing path, e.g. a symlink loop.
     std::error_code ec;
     const bool path_exists = user_files_volume
         ? userFilesPathExists(path, user_files_volume->getDisks())
-        : fs::exists(path, ec);
+        : fs::exists(pathFromString(path), ec);
 
     /// Where a path stat fails on leads cannot be resolved, so it is not checked here. A user statement over it is
     /// refused below, and each table resolution checks its own path before touching a file.
@@ -251,7 +252,7 @@ DatabaseFilesystem::DatabaseFilesystem(
     /// `Context::isUserFilesPath` would accept a root that is an in-root symlink to an outside
     /// directory, and every table of the database would then be read from there.
     if (!is_local && !ec
-        && !(user_files_volume ? getContext()->isUserFilesPath(path) : pathStartsWith(fs::path(path), fs::path(user_files_path))))
+        && !(user_files_volume ? getContext()->isUserFilesPath(path) : pathStartsWith(pathFromString(path), pathFromString(user_files_path))))
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Path must be inside user-files path");
@@ -278,8 +279,8 @@ DatabaseFilesystem::DatabaseFilesystem(
 
 std::string DatabaseFilesystem::getTablePath(const std::string & table_name) const
 {
-    fs::path table_path = fs::path(path) / table_name;
-    return table_path.lexically_normal().string();
+    fs::path table_path = pathFromString(path) / pathFromString(table_name);
+    return pathToGenericString(table_path.lexically_normal());
 }
 
 StoragePtr DatabaseFilesystem::addTable(const std::string & cache_key, StoragePtr table_storage) const
@@ -350,7 +351,7 @@ bool DatabaseFilesystem::checkTableFilePath(const std::string & table_path, Cont
     if (!containsGlobs(path_to_probe))
     {
         const bool exists = disk ? disk->existsFileOrDirectory(disk_relative_path)
-                                 : existsOrFileNameTooLong([&] { return fs::exists(path_to_probe); });
+                                 : existsOrFileNameTooLong([&] { return fs::exists(pathFromString(path_to_probe)); });
         if (!exists)
         {
             if (throw_on_error)
@@ -359,7 +360,7 @@ bool DatabaseFilesystem::checkTableFilePath(const std::string & table_path, Cont
         }
 
         const bool is_regular_file = disk ? disk->existsFile(disk_relative_path)
-                                          : existsOrFileNameTooLong([&] { return fs::is_regular_file(path_to_probe); });
+                                          : existsOrFileNameTooLong([&] { return fs::is_regular_file(pathFromString(path_to_probe)); });
         if (!is_regular_file)
         {
             if (throw_on_error)
@@ -430,7 +431,7 @@ StoragePtr DatabaseFilesystem::tryGetTableFromCache(const std::string & name, co
     {
         const auto [path_to_archive, path_in_archive] = splitToArchiveParts(table_path, context_);
         const String path_to_probe = path_to_archive.empty() ? path_in_archive : path_to_archive;
-        exists = existsOrFileNameTooLong([&] { return fs::exists(path_to_probe); })
+        exists = existsOrFileNameTooLong([&] { return fs::exists(pathFromString(path_to_probe)); })
             && (path_to_archive.empty() || archiveContainsFile(path_to_archive, path_in_archive));
     }
 
