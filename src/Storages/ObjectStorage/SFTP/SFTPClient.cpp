@@ -224,7 +224,7 @@ public:
 
         if (sftp)
         {
-            setTimeout(graceful && !broken ? std::min(parameters.request_timeout_ms, GRACEFUL_CLOSE_TIMEOUT_MS) : BROKEN_CONNECTION_CLOSE_TIMEOUT_MS);
+            setTimeout(graceful && !broken ? std::min(getRequestTimeout(), GRACEFUL_CLOSE_TIMEOUT_MS) : BROKEN_CONNECTION_CLOSE_TIMEOUT_MS);
 
             /// The handles belong to the SFTP session, they have to be freed before it.
             for (const auto & [_, file] : open_files)
@@ -484,7 +484,7 @@ public:
 
         /// These requests are a courtesy to the server. If it does not answer one of them soon,
         /// it will not answer the operation either, and the connection is replaced.
-        setTimeout(std::min(parameters.request_timeout_ms, GRACEFUL_CLOSE_TIMEOUT_MS));
+        setTimeout(std::min(getRequestTimeout(), GRACEFUL_CLOSE_TIMEOUT_MS));
 
         for (UInt64 file_id : file_ids)
         {
@@ -504,10 +504,21 @@ public:
             }
         }
 
-        setTimeout(parameters.request_timeout_ms);
+        setRequestTimeout();
+    }
+
+    /// The timeout of the requests of an operation. The setting can change while the connection is open.
+    void setRequestTimeout() noexcept
+    {
+        setTimeout(getRequestTimeout());
     }
 
 private:
+    UInt64 getRequestTimeout() const noexcept
+    {
+        return client.request_timeout_ms.load(std::memory_order_relaxed);
+    }
+
     SFTPClient & client;
     const SFTPConnectionParameters & parameters;
     const LoggerPtr log;
@@ -701,7 +712,7 @@ private:
             if (sftp->limits && sftp->limits->max_read_length == 0)
                 sftp->limits->max_read_length = MIN_READ_REQUEST_SIZE;
 
-            setTimeout(parameters.request_timeout_ms);
+            setRequestTimeout();
         }
         catch (const Exception & e)
         {
@@ -746,7 +757,7 @@ private:
         int no_delay = 1;
         setOption(SSH_OPTIONS_NODELAY, &no_delay, "TCP_NODELAY option");
 
-        setTimeout(parameters.connect_timeout_ms);
+        setTimeout(client.connect_timeout_ms.load(std::memory_order_relaxed));
 
         /// Never let libssh look into the files that were not asked for:
         /// the default ones are the files of the OS user that runs the process.
@@ -889,10 +900,13 @@ private:
         }
 
         throw Exception(ErrorCodes::SFTP_ERROR,
-            "The host key of SFTP server {} is not known: the server has presented the {} key with the fingerprint {}. {}. "
-            "To connect without the verification, which lets anyone in the network path read and replace the data, "
-            "set `sftp_strict_host_key_checking` to 0",
-            parameters.getDescription(), type, fingerprint, how_to_trust);
+            "The host key of SFTP server {} is not known: the server has presented the {} key with the fingerprint {}. {}. {}",
+            parameters.getDescription(), type, fingerprint, how_to_trust,
+            parameters.strict_host_key_checking_is_forced
+                ? "A table always verifies the host key: the `sftp_strict_host_key_checking` setting is only for the table functions "
+                  "that are called in a query"
+                : "To connect without the verification, which lets anyone in the network path read and replace the data, "
+                  "set `sftp_strict_host_key_checking` to 0");
     }
 
     void authenticate()
@@ -1025,13 +1039,15 @@ private:
 };
 
 
-SFTPClient::SFTPClient(SFTPConnectionParameters parameters_, BackgroundSchedulePoolPtr schedule_pool)
+SFTPClient::SFTPClient(SFTPConnectionParameters parameters_, const SFTPClientSettings & settings, BackgroundSchedulePoolPtr schedule_pool)
     : parameters(std::move(parameters_))
     , log(getLogger("SFTPClient"))
+    , connect_timeout_ms(settings.connect_timeout_ms)
+    , request_timeout_ms(settings.request_timeout_ms)
+    , max_connections(std::clamp<size_t>(settings.max_connections, 1, MAX_CONNECTIONS))
 {
-    const size_t num_connections = std::clamp<size_t>(parameters.max_connections, 1, MAX_CONNECTIONS);
-    connections.reserve(num_connections);
-    for (size_t i = 0; i < num_connections; ++i)
+    connections.reserve(MAX_CONNECTIONS);
+    for (size_t i = 0; i < MAX_CONNECTIONS; ++i)
         connections.push_back(std::make_unique<Connection>(*this, i));
 
     idle_connections_task = schedule_pool->createTask(StorageID::createEmpty(), "SFTPIdleConnections", [this] { closeIdleConnections(); });
@@ -1043,14 +1059,23 @@ SFTPClient::~SFTPClient()
     idle_connections_task->deactivate();
 }
 
+void SFTPClient::applySettings(const SFTPClientSettings & settings)
+{
+    connect_timeout_ms.store(settings.connect_timeout_ms, std::memory_order_relaxed);
+    request_timeout_ms.store(settings.request_timeout_ms, std::memory_order_relaxed);
+    max_connections.store(std::clamp<size_t>(settings.max_connections, 1, MAX_CONNECTIONS), std::memory_order_relaxed);
+}
+
 SFTPClient::Connection & SFTPClient::chooseConnection(UInt64 preferred_connections)
 {
     /// The least busy one. Among the equally busy: the preferred, then the connected, then the first.
     /// It reads the state of the connections without locks, and the choice may not be the best. It is fine.
     Connection * best = nullptr;
     std::tuple<size_t, bool, bool> best_rank;
-    for (const auto & connection : connections)
+    const size_t limit = max_connections.load(std::memory_order_relaxed);
+    for (size_t i = 0; i < limit; ++i)
     {
+        const auto & connection = connections[i];
         std::tuple<size_t, bool, bool> rank{
             connection->operations.load(std::memory_order_relaxed),
             !(preferred_connections & connection->getMask()),
@@ -1084,6 +1109,8 @@ auto SFTPClient::execute(UInt64 preferred_connections, Operation && operation)
         /// An error of connecting is not retried: the server was just asked and has answered.
         if (connection.ensureConnected())
             idle_connections_task->scheduleAfter(idle_connection_timeout_ms);
+        else
+            connection.setRequestTimeout();
 
         try
         {

@@ -1052,6 +1052,8 @@ Possible values:
 Refuse to connect to an SFTP server whose host key is not known. The host key is known if it is specified in the `host_key` argument of the [sftp](/reference/functions/table-functions/sftp) table function or of the [SFTP](/reference/engines/table-engines/integrations/sftp) table engine, or if the server is in the known hosts file, which is specified by the `sftp_known_hosts_file` server setting.
 
 If disabled, a server with an unknown host key is accepted. Then the server is not authenticated: anyone in the network path can read and replace the data and get the password. A host key that differs from the known one is refused regardless of this setting.
+
+The setting is for the table functions that a query calls. A table, whether it has the `SFTP` engine or is created with `CREATE TABLE ... AS sftp(...)`, is read by other sessions as well, and it always refuses a server with an unknown host key.
 )", 0, \
         {"26.12", true, true, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(UInt64, sftp_max_connections, 8, R"(

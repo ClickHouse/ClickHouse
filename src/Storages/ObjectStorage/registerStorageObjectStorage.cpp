@@ -90,6 +90,7 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
 {
     const auto context = args.getLocalContext();
     configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, context);
+    configuration->belongs_to_table = true;
     StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, context, false, &args.table_id);
 
     // Format settings come from the server's settings, as for `File` and `URL`, plus the SETTINGS clause. Not from the
@@ -1204,6 +1205,8 @@ SELECT count() FROM exports;
 - Reads can be parallel: a table opens up to `sftp_max_connections` connections to the server, and the files, as well as the parts of a file in a columnar format such as Parquet, are read through different connections. A connection that is not used for 30 seconds is closed.
 - Writing is not supported.
 - A table connects to the server when it is read, so creating it with a specified structure does not require the server to be available.
+- A table always verifies the host key of the server, so it needs the `host_key` argument or the server in the known hosts file. The `sftp_strict_host_key_checking` setting does not apply to tables: a table is read by other sessions, and its definition does not keep the settings of the session that has created it.
+- The timeouts (`sftp_connect_timeout_ms`, `sftp_request_timeout_ms`) and `sftp_max_connections` are the ones of the query that reads the table. The connections are shared by the queries that read the table at the same time, so the values of the query that has started last are in effect for all of them.
 
 The verification of the host key of the server, the authentication, the globs in the path and the settings are described in the documentation of the [sftp](/reference/functions/table-functions/sftp) table function.
 

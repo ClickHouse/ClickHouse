@@ -47,18 +47,27 @@ struct SFTPConnectionParameters
     /// If false, a server whose host key is neither given by `host_key` nor found in the known hosts file is accepted.
     bool strict_host_key_checking = true;
 
+    /// The strict checking is not the choice of a query (the `sftp_strict_host_key_checking` setting) here:
+    /// the connections of a table are always checked. It only changes what the error message advises.
+    bool strict_host_key_checking_is_forced = false;
+
     /// Use what the `ssh` program of the current OS user would use: the `ssh-agent`, the identity files
     /// and the known hosts file in the `.ssh` directory of the home directory of the user, which is taken
     /// from the passwd database, the same as `ssh` does. It is for `clickhouse-local` only:
     /// a server must not authenticate queries of its users with the keys of its own OS account.
     bool use_local_identities = false;
 
+    /// `user@host:port`, for messages. It never contains credentials.
+    [[nodiscard]] String getDescription() const;
+};
+
+/// What does not tell where and how to connect, but how long to wait and how many connections to have.
+/// The client of a table is shared by the queries that read the table, and every query brings its own values.
+struct SFTPClientSettings
+{
     UInt64 connect_timeout_ms = 10000;
     UInt64 request_timeout_ms = 30000;
     size_t max_connections = 8;
-
-    /// `user@host:port`, for messages. It never contains credentials.
-    [[nodiscard]] String getDescription() const;
 };
 
 struct SFTPFileAttributes
@@ -105,8 +114,12 @@ class SFTPFile;
 class SFTPClient : public std::enable_shared_from_this<SFTPClient>
 {
 public:
-    SFTPClient(SFTPConnectionParameters parameters_, BackgroundSchedulePoolPtr schedule_pool);
+    SFTPClient(SFTPConnectionParameters parameters_, const SFTPClientSettings & settings, BackgroundSchedulePoolPtr schedule_pool);
     ~SFTPClient();
+
+    /// The operations that start after the call use the new timeouts and the new limit of connections.
+    /// The connections above a lowered limit finish what they are doing and are closed when they become idle.
+    void applySettings(const SFTPClientSettings & settings);
 
     /// Attributes of a file or a directory. Symbolic links are followed.
     /// `tryStat` returns `nullopt` if there is no such path.
@@ -146,6 +159,13 @@ private:
     const SFTPConnectionParameters parameters;
     const LoggerPtr log;
 
+    /// See `SFTPClientSettings`.
+    std::atomic<UInt64> connect_timeout_ms;
+    std::atomic<UInt64> request_timeout_ms;
+    std::atomic<size_t> max_connections;
+
+    /// All the connections that the client may ever have: the first `max_connections` of them are the ones in use.
+    /// A connection that is not connected is only a few fields.
     std::vector<std::unique_ptr<Connection>> connections;
 
     /// Handshakes are made one at a time: SSH servers limit the number of connections

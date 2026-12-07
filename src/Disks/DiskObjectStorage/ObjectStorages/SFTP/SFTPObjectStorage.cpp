@@ -5,8 +5,10 @@
 #include <Common/Exception.h>
 #include <Common/ObjectStorageKeyGenerator.h>
 #include <Common/RemoteHostFilter.h>
+#include <Core/Settings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
 #include <IO/WriteBufferFromFileBase.h>
+#include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/SFTP/ReadBufferFromSFTP.h>
 
 #include <mutex>
@@ -14,6 +16,13 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsMilliseconds sftp_connect_timeout_ms;
+    extern const SettingsUInt64 sftp_max_connections;
+    extern const SettingsMilliseconds sftp_request_timeout_ms;
+}
 
 namespace ErrorCodes
 {
@@ -192,10 +201,33 @@ private:
 }
 
 
-SFTPObjectStorage::SFTPObjectStorage(SFTPConnectionParameters parameters, const String & url_, BackgroundSchedulePoolPtr schedule_pool)
-    : client(std::make_shared<SFTPClient>(std::move(parameters), std::move(schedule_pool)))
+SFTPObjectStorage::SFTPObjectStorage(
+    SFTPConnectionParameters parameters, const SFTPClientSettings & settings, const String & url_, BackgroundSchedulePoolPtr schedule_pool)
+    : client(std::make_shared<SFTPClient>(std::move(parameters), settings, std::move(schedule_pool)))
     , url(url_)
 {
+}
+
+SFTPClientSettings SFTPObjectStorage::getClientSettings(const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    return SFTPClientSettings{
+        .connect_timeout_ms = static_cast<UInt64>(settings[Setting::sftp_connect_timeout_ms].totalMilliseconds()),
+        .request_timeout_ms = static_cast<UInt64>(settings[Setting::sftp_request_timeout_ms].totalMilliseconds()),
+        .max_connections = settings[Setting::sftp_max_connections].value,
+    };
+}
+
+void SFTPObjectStorage::applyNewSettings(
+    const Poco::Util::AbstractConfiguration & /* config */,
+    const std::string & /* config_prefix */,
+    ContextPtr context,
+    const ApplyNewSettingsOptions & /* options */)
+{
+    /// The connections of a table are shared by the queries that read it at the same time, so, as with the request
+    /// settings of the other object storages, a query can work with the values of a query that has started after it.
+    /// It is fine for how long to wait and how many connections to open, and it is why nothing else follows the query.
+    client->applySettings(getClientSettings(context));
 }
 
 String SFTPObjectStorage::getServerPath(const String & key)

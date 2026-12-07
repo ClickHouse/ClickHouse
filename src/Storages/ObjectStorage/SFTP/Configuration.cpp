@@ -32,10 +32,7 @@ namespace Setting
 {
     extern const SettingsSchemaInferenceMode schema_inference_mode;
     extern const SettingsBool schema_inference_use_cache_for_sftp;
-    extern const SettingsMilliseconds sftp_connect_timeout_ms;
     extern const SettingsBool sftp_ignore_file_doesnt_exist;
-    extern const SettingsUInt64 sftp_max_connections;
-    extern const SettingsMilliseconds sftp_request_timeout_ms;
     extern const SettingsBool sftp_skip_empty_files;
     extern const SettingsBool sftp_strict_host_key_checking;
     extern const SettingsBool sftp_throw_on_zero_files_match;
@@ -333,10 +330,17 @@ ObjectStoragePtr StorageSFTPConfiguration::createObjectStorage(
     parameters.private_key_passphrase = private_key_passphrase;
     parameters.host_key = host_key;
     parameters.known_hosts_file = context->getServerSettings()[ServerSetting::sftp_known_hosts_file];
-    parameters.strict_host_key_checking = settings[Setting::sftp_strict_host_key_checking];
-    parameters.connect_timeout_ms = settings[Setting::sftp_connect_timeout_ms].totalMilliseconds();
-    parameters.request_timeout_ms = settings[Setting::sftp_request_timeout_ms].totalMilliseconds();
-    parameters.max_connections = settings[Setting::sftp_max_connections];
+
+    /// To connect to a server whose key is not known is the choice that a query makes for itself, with a setting.
+    /// A table is read by other sessions, and it is loaded again after a restart, while its definition does not keep
+    /// the settings of the session that has created it. Its connections are shared by the queries that read it,
+    /// so the choice of one of them would become the choice of all. So a table always verifies the host key.
+    ///
+    /// It is about the server that has the table. If a table that is created from a table function is read on a cluster,
+    /// the other servers get the call of the table function with the settings of the reading query, as for any call of
+    /// `sftpCluster`, and they do not know that it comes from a table. A definition with `host_key` holds there as well.
+    parameters.strict_host_key_checking_is_forced = belongs_to_table;
+    parameters.strict_host_key_checking = belongs_to_table || settings[Setting::sftp_strict_host_key_checking];
 
     if (context->getApplicationType() == Context::ApplicationType::LOCAL)
     {
@@ -350,7 +354,8 @@ ObjectStoragePtr StorageSFTPConfiguration::createObjectStorage(
             endpoint);
     }
 
-    return std::make_shared<SFTPObjectStorage>(std::move(parameters), endpoint, context->getSchedulePool());
+    return std::make_shared<SFTPObjectStorage>(
+        std::move(parameters), SFTPObjectStorage::getClientSettings(context), endpoint, context->getSchedulePool());
 }
 
 StorageObjectStorageQuerySettings StorageSFTPConfiguration::getQuerySettings(const ContextPtr & context) const

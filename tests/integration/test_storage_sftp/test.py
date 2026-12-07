@@ -322,3 +322,42 @@ def test_table_engine(sftp):
         assert "NOT_IMPLEMENTED" in error
     finally:
         node.query("DROP TABLE sftp_table")
+
+    # A table is read by other sessions, so it never connects to a server whose key is not known,
+    # whatever the settings of the session that creates it and of the query that reads it are.
+    # The table function with the same arguments follows the setting of the query.
+    arguments = f"'{sftp.endpoint}{sftp.data}/a.csv', 'CSVWithNames', 'id UInt32, name String', password = '{sftp.password}'"
+    engine_arguments = f"'{sftp.endpoint}{sftp.data}/a.csv', 'CSVWithNames', password = '{sftp.password}'"
+    lenient = {"sftp_strict_host_key_checking": 0}
+    set_known_hosts("")
+    node.query("DROP TABLE IF EXISTS sftp_table_unknown_key")
+    node.query("DROP TABLE IF EXISTS sftp_table_from_function")
+    try:
+        node.query(
+            f"CREATE TABLE sftp_table_unknown_key (id UInt32, name String) ENGINE = SFTP({engine_arguments})",
+            settings=lenient,
+        )
+        node.query(
+            f"CREATE TABLE sftp_table_from_function AS sftp({arguments})",
+            settings=lenient,
+        )
+        assert (
+            node.query(f"SELECT count() FROM sftp({arguments})", settings=lenient)
+            == "3\n"
+        )
+        for table in ("sftp_table_unknown_key", "sftp_table_from_function"):
+            for settings in (lenient, {}):
+                error = node.query_and_get_error(
+                    f"SELECT count() FROM {table}", settings=settings
+                )
+                assert "is not known" in error
+                assert "A table always verifies the host key" in error
+
+        # With the key in the known hosts file, the same tables are read.
+        set_known_hosts(f"[{cluster.sftp_host}]:{cluster.sftp_port} {sftp.host_key}\n")
+        for table in ("sftp_table_unknown_key", "sftp_table_from_function"):
+            assert node.query(f"SELECT count() FROM {table}") == "3\n"
+    finally:
+        set_known_hosts("")
+        node.query("DROP TABLE IF EXISTS sftp_table_unknown_key")
+        node.query("DROP TABLE IF EXISTS sftp_table_from_function")

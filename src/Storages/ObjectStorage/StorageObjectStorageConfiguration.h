@@ -448,6 +448,12 @@ public:
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
 
+    /// Set when the object storage is made for a table: a table engine, or `CREATE TABLE ... AS f(...)`.
+    /// Unlike the one of a table function that a query calls, it is used by other sessions and is made again
+    /// when the table is loaded, so what a query may choose only for itself must not be taken from the session
+    /// that happens to make it (see `StorageSFTPConfiguration::createObjectStorage`).
+    bool belongs_to_table = false;
+
     /// Set by `initialize` when the arguments come from a named collection.
     bool initialized_from_named_collection = false;
 

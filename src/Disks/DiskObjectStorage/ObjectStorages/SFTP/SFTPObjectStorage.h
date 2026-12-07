@@ -22,7 +22,20 @@ class SFTPObjectStorage : public IObjectStorage
 {
 public:
     /// `url_` is the address of the server without the credentials and the path, as it is shown to users.
-    SFTPObjectStorage(SFTPConnectionParameters parameters, const String & url_, BackgroundSchedulePoolPtr schedule_pool);
+    SFTPObjectStorage(
+        SFTPConnectionParameters parameters, const SFTPClientSettings & settings, const String & url_, BackgroundSchedulePoolPtr schedule_pool);
+
+    /// The timeouts and the limit of connections that a query asks for.
+    static SFTPClientSettings getClientSettings(const ContextPtr & context);
+
+    /// It is called for a table before every query that uses it, so the timeouts and the limit of connections
+    /// are the ones of the query that reads the table, not of the session that has created or attached it.
+    /// What the security of the connection depends on is not changed here, see `StorageSFTPConfiguration::createObjectStorage`.
+    void applyNewSettings(
+        const Poco::Util::AbstractConfiguration & config,
+        const std::string & config_prefix,
+        ContextPtr context,
+        const ApplyNewSettingsOptions & options) override;
 
     [[nodiscard]] std::string getName() const override { return "SFTPObjectStorage"; }
 

@@ -69,6 +69,7 @@ ObjectStoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_l
     /// is created only while a client is built, so a cached writable client can also serve a read-only request.
     if (!object_storage || (object_storage_is_readonly && !create_readonly))
     {
+        configuration->belongs_to_table = creates_table;
         object_storage = configuration->createObjectStorage(context, create_readonly, std::nullopt);
         object_storage_is_readonly = create_readonly;
     }
@@ -1572,7 +1573,7 @@ The host key tells the server from an impostor, and it is checked before the cre
 - Otherwise the server is looked up in the known hosts file, which is specified by the `sftp_known_hosts_file` server setting and has the format of the `known_hosts` file of OpenSSH. In `clickhouse-local`, if the setting is not specified, the files `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` are used, the same as `ssh` does.
 - If the key of the server is not known, the query fails. The error message has the fingerprint of the key that the server has presented, to compare it with the one obtained from the administrator of the server and to put it into the `host_key` argument.
 
-The setting `sftp_strict_host_key_checking = 0` lets the query connect to a server whose key is not known. Then anyone in the network path can read and replace the data and get the password.
+The setting `sftp_strict_host_key_checking = 0` lets the query connect to a server whose key is not known. Then anyone in the network path can read and replace the data and get the password. It is the choice of a query for itself, so it works for the table functions that the query calls. A table, whether it has the `SFTP` engine or is created with `CREATE TABLE ... AS sftp(...)`, is read by other sessions, and it always verifies the host key. If a table that is created from a table function is read on a cluster, the other servers of the cluster get the call of the table function with the settings of the query that reads the table, so specify `host_key` in the definition of such a table.
 
 A server usually has several host keys of different types and presents one of them. If `host_key` is a public key, the server is asked for the key of this type. A fingerprint does not tell the type, so it has to be the fingerprint of the key that the server presents to ClickHouse, the one from the error message.
 
@@ -1647,7 +1648,7 @@ Every attribute of a file is optional in the SFTP protocol, and what a server ha
 
 ## Settings {#settings}
 
-- `sftp_strict_host_key_checking` — refuse to connect to a server whose host key is not known. Enabled by default.
+- `sftp_strict_host_key_checking` — refuse to connect to a server whose host key is not known. Enabled by default. A table always refuses.
 - `sftp_max_connections` — the maximum number of simultaneous connections to a server that a table or a table function opens. The default is 8.
 - `sftp_connect_timeout_ms` — the timeout of connecting and of every step of the handshake. The default is 10 seconds.
 - `sftp_request_timeout_ms` — how long to wait for the data from the server. The default is 30 seconds.
