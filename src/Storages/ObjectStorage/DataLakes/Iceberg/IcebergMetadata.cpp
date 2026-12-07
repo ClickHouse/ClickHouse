@@ -2252,7 +2252,7 @@ std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
             std::optional<Int64> nulls_count;
             if (auto info_it = parsed_entry.columns_infos.find(requested.field_id); info_it != parsed_entry.columns_infos.end())
                 nulls_count = info_it->second.nulls_count;
-            if (!nulls_count && !file_column->type->isNullable())
+            if (!nulls_count && !canContainNull(*file_column->type))
                 nulls_count = 0;
             if (!requested.is_nullable)
             {
@@ -2354,7 +2354,7 @@ IcebergMetadata::getMinMaxCountStatistics(
         if (!table_column)
             return {};
 
-        const bool is_nullable = table_column->type->isNullable();
+        const bool is_nullable = canContainNull(*table_column->type);
         auto type = removeNullable(table_column->type);
         if ((column.need_min || column.need_max) && (!hasExactBoundsInManifest(*type) || !type->equals(*removeNullable(column.column.type))))
             return {};
