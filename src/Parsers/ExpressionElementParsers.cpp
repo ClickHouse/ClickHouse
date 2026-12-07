@@ -12,6 +12,7 @@
 #include <Common/BinStringDecodeHelper.h>
 #include <Common/PODArray.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/likePatternToRegexp.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
@@ -653,7 +654,7 @@ std::optional<std::pair<char, String>> ParserCompoundIdentifier::splitSpecialDel
 
 struct FailedDataTypeReadings
 {
-    std::unordered_set<const char *> positions;
+    UnorderedSetWithMemoryTracking<const char *> positions;
 };
 
 std::optional<String> parseDataTypeAsText(IParser::Pos & pos, Expected & expected)
