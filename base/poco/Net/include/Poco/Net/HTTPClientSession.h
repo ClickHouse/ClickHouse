@@ -393,6 +393,11 @@ namespace Net
         HTTPClientSession(const HTTPClientSession &);
         HTTPClientSession & operator=(const HTTPClientSession &);
 
+        void readFinalResponseHeader(HTTPResponse & response);
+        /// Reads response headers until the final one, skipping interim `1xx` responses
+        /// (RFC 9110, section 15.2). A `101 Switching Protocols` is returned to the caller,
+        /// which a `WebSocket` handshake expects.
+
         friend class WebSocket;
     };
 
