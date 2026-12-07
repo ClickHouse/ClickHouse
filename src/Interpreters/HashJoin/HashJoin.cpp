@@ -1584,7 +1584,6 @@ bool HashJoin::resizeProbeSideToMaxStreams(size_t num_streams, size_t max_block_
 {
     if (!build_layout.widen_probe)
         return false;
-    /// A probe that its previous run measured at most one block per stream and at most `max_block_size` rows keeps its width.
     if (const auto & probe = build_layout.previous_probe)
         return probe->rows > max_block_size || probe->blocks > num_streams;
     return num_streams == 1;

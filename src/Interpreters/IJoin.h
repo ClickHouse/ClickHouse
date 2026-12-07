@@ -247,8 +247,7 @@ public:
     /// is true and the right side has no totals. Zero leaves the choice to the pipeline.
     [[nodiscard]] virtual size_t getMaxBuildThreads() const { return 0; }
 
-    /// Without `supportParallelJoin`: whether the pipeline may widen a probe side of `num_streams` streams to `max_streams`;
-    /// `joinBlock` must allow concurrent calls.
+    /// Without `supportParallelJoin`: whether the pipeline may widen the probe side; `joinBlock` must allow concurrent calls.
     [[nodiscard]] virtual bool resizeProbeSideToMaxStreams(size_t /*num_streams*/, size_t /*max_block_size*/) const { return false; }
 
     /// Peek next stream of delayed joined blocks.
