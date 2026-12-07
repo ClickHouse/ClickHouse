@@ -49,7 +49,7 @@ ENGINE = Buffer(currentDatabase(), dst_w, 1, 100000, 100000, 1000000, 1000000, 1
 INSERT INTO buf_w (k, s, j) VALUES (1, 'abcd', '{"a": {"b": 42}, "c": 9}');
 
 CREATE TABLE dst_n (k UInt32, `n.a` String, `p.a` Array(UInt8)) ENGINE = MergeTree ORDER BY k;
-CREATE TABLE buf_n (k UInt32, `n.a` Array(UInt8), `n.b` Array(UInt8), `p.a` String, `p.b` Array(UInt8))
+CREATE TABLE buf_n (k UInt32, `n.a` Array(UInt8), `n.b` Array(UInt8), `p.a` String, `p.b` Array(UInt8), g UInt64 DEFAULT length(n))
 ENGINE = Buffer(currentDatabase(), dst_n, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 INSERT INTO buf_n (k, `n.a`, `p.a`) VALUES (1, [4, 5], '[4,5]');
 
@@ -89,6 +89,8 @@ SELECT count() FROM buf_m;
 SELECT k, l, x, y, j2.c FROM buf_w ORDER BY k;
 SELECT k, n.b, p.b FROM buf_n ORDER BY k;
 SELECT k, n.a, n.b, p.a, p.b FROM buf_n ORDER BY k;
+SELECT k, g FROM buf_n ORDER BY k;
+SELECT g FROM buf_n;
 SELECT x FROM buf_t;
 SELECT k, t, x FROM buf_t ORDER BY k;
 SELECT x FROM buf_a;
@@ -128,6 +130,8 @@ SELECT count() FROM buf_m;
 SELECT k, l, x, y, j2.c FROM buf_w ORDER BY k;
 SELECT k, n.b, p.b FROM buf_n ORDER BY k;
 SELECT k, n.a, n.b, p.a, p.b FROM buf_n ORDER BY k;
+SELECT k, g FROM buf_n ORDER BY k;
+SELECT g FROM buf_n;
 SELECT x FROM buf_t;
 SELECT k, t, x FROM buf_t ORDER BY k;
 SELECT x FROM buf_a;

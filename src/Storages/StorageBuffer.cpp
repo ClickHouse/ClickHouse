@@ -354,7 +354,23 @@ void collectDefaultInputs(
         return ours && theirs && ours->getNameInStorage() == theirs->getNameInStorage();
     };
 
-    for (const auto & input_name : required.requiredColumns())
+    Names input_names;
+    for (const auto & required_name : required.requiredColumns())
+    {
+        if (required_name.contains('.') || our_snapshot->tryGetColumn(all_columns, required_name))
+        {
+            input_names.push_back(required_name);
+            continue;
+        }
+
+        /// The analyzer reads a one-part name that is not a column as the `Nested` group of the arrays named `<name>.<member>`.
+        const String prefix = required_name + ".";
+        for (const auto & column : our_snapshot->metadata->getColumns().getAllPhysical())
+            if (column.name.starts_with(prefix) && isArray(column.type))
+                input_names.push_back(column.name);
+    }
+
+    for (const auto & input_name : input_names)
     {
         /// Not a column, e.g. the dictionary name of `dictGet`.
         auto input = our_snapshot->tryGetColumn(all_columns, input_name);
