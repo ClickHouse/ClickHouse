@@ -80,9 +80,7 @@ private:
     /// Read since the last `registerReadRanges`, see `CompressedReadBufferBase::setRangesReadSink`.
     /// All streams read the same file on the thread of the reader, so they share the sink, which outlives
     /// the streams when they are created again.
-    CompressedBlockRanges ranges_read;
-    /// Of `read_ranges_registry`, looked up at the first flush.
-    ReadRangesRegistry::ReadRanges * read_ranges = nullptr;
+    ReadRangesRegistry::FileRanges ranges_read;
 };
 
 }

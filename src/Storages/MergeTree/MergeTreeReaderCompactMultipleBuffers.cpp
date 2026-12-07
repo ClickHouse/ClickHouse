@@ -184,10 +184,12 @@ void MergeTreeReaderCompactMultipleBuffers::updateStreamsReadRequestMap()
 
 void MergeTreeReaderCompactMultipleBuffers::setStreamsRangesReadSink()
 {
+    ranges_read.file = ReadRangesRegistry::getFileKey(
+        getReadRangesPartHash(), MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
     if (shared_stream)
-        shared_stream->stream->setRangesReadSink(&ranges_read);
+        shared_stream->stream->setRangesReadSink(&ranges_read.ranges);
     for (auto & [_, stream] : streams_by_position)
-        stream.stream->setRangesReadSink(&ranges_read);
+        stream.stream->setRangesReadSink(&ranges_read.ranges);
 }
 
 void MergeTreeReaderCompactMultipleBuffers::setReadRangesRegistry(ReadRangesRegistryPtr registry)
@@ -199,14 +201,12 @@ void MergeTreeReaderCompactMultipleBuffers::setReadRangesRegistry(ReadRangesRegi
 
 void MergeTreeReaderCompactMultipleBuffers::registerReadRanges()
 {
-    if (!read_ranges_registry || ranges_read.empty())
+    if (!read_ranges_registry || ranges_read.ranges.empty())
         return;
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
-    if (!read_ranges)
-        read_ranges = &read_ranges_registry->getReadRanges(
-            data_part_info_for_read->getDataPartStorage()->getFullPath() + "/" + MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
-    read_ranges_registry->registerRanges(*read_ranges, ranges_read);
+    ReadRangesRegistry::FileRanges * const files[] = {&ranges_read};
+    read_ranges_registry->registerRanges(files);
 }
 
 MergeTreeReaderStream & MergeTreeReaderCompactMultipleBuffers::getStream(const NameAndTypePair & column)
