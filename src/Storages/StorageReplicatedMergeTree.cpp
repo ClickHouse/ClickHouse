@@ -12882,7 +12882,7 @@ void StorageReplicatedMergeTree::applyMetadataChangesToCreateQueryForBackup(cons
     {
         /// Try to adjust the create query using values from ZooKeeper.
         auto zookeeper = getZooKeeper();
-        const bool alter_metadata_queued = queue.getStatus().metadata_alters_in_queue != 0;
+        const int max_queued_alter_version = queue.getMaxMetadataAlterVersion();
         auto current_metadata = getInMemoryMetadataPtr(getContext(), false);
         auto columns_from_entry = ColumnsDescription::parse(zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "columns")));
         Coordination::Stat metadata_stat;
@@ -12890,8 +12890,10 @@ void StorageReplicatedMergeTree::applyMetadataChangesToCreateQueryForBackup(cons
 
         /// Comment ALTERs are not replicated through ZooKeeper, so the backup keeps the comments this replica has applied.
         /// Not before it applies the last replicated ALTER: that replaces all its columns with the columns node.
-        /// After a restart the metadata version is set from ZooKeeper before a queued ALTER_METADATA is applied locally.
-        if (!alter_metadata_queued && current_metadata->getMetadataVersion() >= metadata_stat.version)
+        /// A queued ALTER_METADATA older than the metadata version is skipped. After a restart the metadata version is set
+        /// from ZooKeeper before the queued ALTER_METADATA of that version is applied.
+        const int metadata_version = current_metadata->getMetadataVersion();
+        if (max_queued_alter_version < metadata_version && metadata_version >= metadata_stat.version)
         {
             for (const auto & column : current_metadata->columns)
             {

@@ -36,3 +36,13 @@ source	x
 restored	k	
 restored	c	
 restored	x	
+queued ALTER_METADATA older than the applied metadata
+before backup	local	1
+source	k	
+source	c	local
+source	d	
+source	e	
+restored	k	
+restored	c	local
+restored	d	
+restored	e	

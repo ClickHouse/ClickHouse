@@ -86,3 +86,28 @@ $CLICKHOUSE_CLIENT --query "
     SELECT 'restored', name, comment FROM system.columns WHERE database = currentDatabase() AND table = 't' ORDER BY position;
     DROP TABLE t SYNC;
 "
+
+# A queued ALTER_METADATA older than the replica's metadata is skipped when executed, so it changes no comment.
+echo "queued ALTER_METADATA older than the applied metadata"
+backup="Disk('backups', '${CLICKHOUSE_DATABASE}_lagging_column_comment_older')"
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE t (k UInt64, c UInt64 COMMENT 'old')
+        ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r1') ORDER BY k;
+    ALTER TABLE t ADD COLUMN d UInt8;
+    ALTER TABLE t ADD COLUMN e UInt8;
+    ALTER TABLE t COMMENT COLUMN c 'local';
+    SYSTEM STOP REPLICATION QUEUES t;
+    INSERT INTO system.zookeeper (name, path, value)
+        SELECT 'log-0000000002', '$zk/log', value FROM system.zookeeper
+        WHERE path = '$zk/log' AND position(value, 'alter_version\n1\n') != 0;
+    SYSTEM SYNC REPLICA t PULL;
+    SELECT 'before backup', comment, ($queued) FROM system.columns WHERE database = currentDatabase() AND table = 't' AND name = 'c';
+    BACKUP TABLE t TO $backup SETTINGS structure_only = 1 FORMAT Null;
+    SYSTEM START REPLICATION QUEUES t;
+    SYSTEM SYNC REPLICA t;
+    SELECT 'source', name, comment FROM system.columns WHERE database = currentDatabase() AND table = 't' ORDER BY position;
+    DROP TABLE t SYNC;
+    RESTORE TABLE t FROM $backup FORMAT Null;
+    SELECT 'restored', name, comment FROM system.columns WHERE database = currentDatabase() AND table = 't' ORDER BY position;
+    DROP TABLE t SYNC;
+"
