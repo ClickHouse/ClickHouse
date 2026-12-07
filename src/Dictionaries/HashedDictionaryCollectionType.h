@@ -7,9 +7,6 @@
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/PackedHashMap.h>
 
-#include <sparsehash/sparse_hash_map>
-#include <sparsehash/sparse_hash_set>
-
 #include <type_traits>
 #include <variant>
 
@@ -17,72 +14,20 @@
 namespace DB::HashedDictionaryImpl
 {
 
-/// Return true if the type is POD [1] for the purpose of layout (this is not
-/// the same as STL traits has).
-///
-///   [1]: https://stackoverflow.com/questions/4178175/what-are-aggregates-and-pods-and-how-why-are-they-special/4178176#4178176
-///
-/// The behaviour had been change in clang-16, see this for more details:
-/// - https://github.com/llvm/llvm-project/commit/a8b0c6fa28acced71db33e80bd0b51d00422035b
-/// - https://github.com/llvm/llvm-project/commit/277123376ce08c98b07c154bf83e4092a5d4d3c6
-/// - https://github.com/llvm/llvm-project/issues/62422
-/// - https://github.com/llvm/llvm-project/issues/62353
-/// - https://github.com/llvm/llvm-project/issues/62358
-template <typename V>
-constexpr bool isPodLayout()
-{
-    if constexpr (std::is_same_v<V, UUID>)
-        return false;
-    if constexpr (std::is_same_v<V, DateTime64>)
-        return false;
-    if constexpr (std::is_same_v<V, Decimal32> || std::is_same_v<V, Decimal64> || std::is_same_v<V, Decimal128> || std::is_same_v<V, Decimal256>)
-        return false;
-    if constexpr (std::is_same_v<V, std::string_view>)
-        return false;
-    if constexpr (std::is_same_v<V, IPv6> || std::is_same_v<V, IPv4>)
-        return false;
-    return true;
-}
-
-/// HashMap with packed structure is better than google::sparse_hash_map if the
-/// <K, V> pair is small, for the sizeof(std::pair<K, V>) == 16, RSS for hash
-/// table with 1e9 elements will be:
-///
-/// - google::sparse_hash_map             : 26GiB
-/// - HashMap                             : 35GiB
-/// - PackedHashMap                       : 22GiB
-/// - google::sparse_hash_map<packed_pair>: 17GiB
-///
-/// Also note here sizeof(std::pair<>) was used since google::sparse_hash_map
-/// uses it to store <K, V>, yes we can modify google::sparse_hash_map to work
-/// with packed analog of std::pair, but the allocator overhead is still
-/// significant, because of tons of reallocations (and those cannot be solved
-/// with reserve() due to some internals of google::sparse_hash_map) and poor
-/// jemalloc support of such pattern, which results in 33% fragmentation (in
-/// comparison with glibc).
-///
-/// Plus since google::sparse_hash_map cannot use packed structure, it will
-/// have the same memory footprint for everything from UInt8 to UInt64 values
-/// and so on.
-///
-/// Returns true hen google::sparse_hash_map should be used, otherwise
-/// PackedHashMap should be used instead.
-template <typename K, typename V>
-constexpr bool useSparseHashForHashedDictionary()
-{
-    if constexpr (!isPodLayout<K>())
-        return true;
-    if constexpr (!isPodLayout<V>())
-        return true;
-    /// NOTE: One should not use PackedPairNoInit<K, V> here since this will
-    /// create instantion of this type, and it could be illformed.
-    return sizeof(V) > 8;
-}
-
 /// Grower with custom fill limit/load factor (instead of default 50%).
 ///
 /// Based on HashTableGrowerWithPrecalculation
-template <size_t initial_size_degree = 8>
+///
+/// With `robin_hood` the hash table works in the Robin Hood mode (see `HashTableGrowerWithPrecalculationAndRobinHood`):
+/// the elements of a collision resolution chain are ordered by their optimal positions, so a lookup of a missing key
+/// stops where the key would have been, and does not walk to the end of the chain. Linear probing at a load factor of 0.9
+/// looks at 50 cells for a missing key on average, and at 1250 cells at 0.98, while the Robin Hood mode looks at about as
+/// many cells as for a key that is found: 5.5 and 25.5. At a load factor of 50% the chains are short, the plain linear
+/// probing is as fast for the lookups, and it is faster to fill.
+///
+/// The mode is a parameter of the type, and not a flag that depends on the load factor: a hash table that checks
+/// the mode in every lookup is slower in both modes, and its code is larger.
+template <size_t initial_size_degree = 8, bool robin_hood = false>
 class alignas(CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndMaxLoadFactor
 {
     UInt8 size_degree = initial_size_degree;
@@ -109,11 +54,17 @@ public:
 
     [[nodiscard]] UInt8 sizeDegree() const { return size_degree; }
 
+    /// The hash tables check the mode only if the grower has this method, see `GrowerWithRobinHood`.
+    [[nodiscard]] bool isRobinHood() const requires robin_hood { return true; }
+
     void increaseSizeDegree(UInt8 delta)
     {
         size_degree += delta;
         precalculated_mask = (1ULL << size_degree) - 1;
         precalculated_max_fill = static_cast<size_t>(static_cast<double>(1ULL << size_degree) * static_cast<double>(max_load_factor));
+        /// An insert in the Robin Hood mode needs two empty cells, see `HashTableGrowerWithPrecalculationAndRobinHood`.
+        if constexpr (robin_hood)
+            precalculated_max_fill = std::min<size_t>(precalculated_max_fill, (1ULL << size_degree) - 2);
     }
 
     /// The size of the hash table in the cells.
@@ -168,7 +119,6 @@ HashTableGrowerWithPrecalculationAndMaxLoadFactor() -> HashTableGrowerWithPrecal
 /// - HashMapWithSavedHash
 /// - HashSetWithSavedHash
 /// - PackedHashMap
-/// - google::sparse_hash_map
 
 ///
 /// Map (dictionary with attributes)
@@ -190,46 +140,32 @@ struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ false, Key, Va
         HashMapWithSavedHash<std::string_view, Stored, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
 };
 
-/// Implementations for SPARSE_HASHED layout.
-template <DictionaryKeyType dictionary_key_type, typename Key, typename Value, bool use_sparse_hash>
-struct HashedDictionarySparseMapType;
+/// The grower of the hash tables of SPARSE_HASHED.
+using HashedDictionarySparseGrower = HashTableGrowerWithPrecalculationAndMaxLoadFactor<8, /* robin_hood= */ true>;
 
-/// Implementation based on google::sparse_hash_map for SPARSE_HASHED.
-template <DictionaryKeyType dictionary_key_type, typename Key, typename Value>
-struct HashedDictionarySparseMapType<dictionary_key_type, Key, Value, /* use_sparse_hash= */ true>
-{
-    /// Here we use sparse_hash_map with DefaultHash<> for the following reasons:
-    ///
-    /// - DefaultHash<> is used for HashMap
-    /// - DefaultHash<> (from HashTable/Hash.h> works better then std::hash<>
-    ///   in case of sequential set of keys, but with random access to this set, i.e.
-    ///
-    ///       SELECT number FROM numbers(3000000) ORDER BY rand()
-    ///
-    ///   And even though std::hash<> works better in some other cases,
-    ///   DefaultHash<> is preferred since the difference for this particular
-    ///   case is significant, i.e. it can be 10x+.
-    using Type = std::conditional_t<
-        dictionary_key_type == DictionaryKeyType::Simple,
-        google::sparse_hash_map<UInt64, Value, DefaultHash<Key>>,
-        google::sparse_hash_map<std::string_view, Value, DefaultHash<Key>>>;
-};
-
-/// Implementation based on PackedHashMap for SPARSE_HASHED.
-template <DictionaryKeyType dictionary_key_type, typename Key, typename Value>
-struct HashedDictionarySparseMapType<dictionary_key_type, Key, Value, /* use_sparse_hash= */ false>
-{
-    using Type = std::conditional_t<
-        dictionary_key_type == DictionaryKeyType::Simple,
-        PackedHashMap<UInt64, Value, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>,
-        PackedHashMap<std::string_view, Value, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
-};
+/// Implementation for SPARSE_HASHED.
+///
+/// The memory of a hash table is the size of a cell divided by the load factor, and SPARSE_HASHED lowers both:
+/// its default `max_load_factor` is 0.9 instead of 0.5 (see `registerDictionaryHashed`), which the Robin Hood mode
+/// makes practical, and a cell with a simple key and a value of less than 8 bytes has no padding (`PackedHashMap`):
+/// 9, 10 and 12 bytes instead of 16. The cells with the values of 8 bytes and more, and the cells with a complex key,
+/// have no padding in `HashMap` and `HashMapWithSavedHash` as well.
+///
+/// It used to be `google::sparse_hash_map` for the values that are not integers or floating point numbers, and for
+/// complex keys. Its cells are next to each other, without the empty ones, but it allocates them in many small pieces
+/// that grow one cell at a time, and its resident memory was more than twice the size of its cells.
+/// A lookup in it was 3 to 11 times slower than in `HashMap`, and the filling was 3 to 9 times slower.
 template <DictionaryKeyType dictionary_key_type, typename Key, typename Value, typename Stored>
 struct HashedDictionaryMapType<dictionary_key_type, /* sparse= */ true, Key, Value, Stored>
-    : public HashedDictionarySparseMapType<
-        dictionary_key_type, Key, Stored,
-        /* use_sparse_hash= */ useSparseHashForHashedDictionary<Key, Value>()>
-{};
+{
+    using Type = std::conditional_t<
+        dictionary_key_type == DictionaryKeyType::Simple,
+        std::conditional_t<
+            sizeof(Stored) <= 8,
+            PackedHashMap<UInt64, Stored, DefaultHash<UInt64>, HashedDictionarySparseGrower>,
+            HashMap<UInt64, Stored, DefaultHash<UInt64>, HashedDictionarySparseGrower>>,
+        HashMapWithSavedHash<std::string_view, Stored, DefaultHash<std::string_view>, HashedDictionarySparseGrower>>;
+};
 
 /// Unsigned integer of the given size in bytes.
 template <size_t size>
@@ -281,18 +217,15 @@ struct HashedDictionarySetType<dictionary_key_type, /* sparse= */ false, Key>
         HashSetWithSavedHash<std::string_view, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
 };
 
-/// Implementation for SPARSE_HASHED.
-///
-/// NOTE: There is no implementation based on google::sparse_hash_set since
-/// PackedHashMap is more optimal anyway (see comments for
-/// useSparseHashForHashedDictionary()).
+/// Implementation for SPARSE_HASHED, see the comment for the maps.
+/// The keys of a complex key are with a saved hash: the Robin Hood mode needs a cheap hash of a cell.
 template <DictionaryKeyType dictionary_key_type, typename Key>
 struct HashedDictionarySetType<dictionary_key_type, /* sparse= */ true, Key>
 {
     using Type = std::conditional_t<
         dictionary_key_type == DictionaryKeyType::Simple,
-        HashSet<UInt64, DefaultHash<UInt64>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>,
-        HashSet<std::string_view, DefaultHash<std::string_view>, HashTableGrowerWithPrecalculationAndMaxLoadFactor<>>>;
+        HashSet<UInt64, DefaultHash<UInt64>, HashedDictionarySparseGrower>,
+        HashSetWithSavedHash<std::string_view, DefaultHash<std::string_view>, HashedDictionarySparseGrower>>;
 };
 
 }

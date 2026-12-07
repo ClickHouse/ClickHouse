@@ -47,7 +47,9 @@
 
 /** This dictionary stores all content in a hash table in memory
   * (a separate Key -> Value map for each attribute)
-  * Two variants of hash table are supported: a fast HashMap and memory efficient sparse_hash_map.
+  * Two variants are supported: HASHED, and SPARSE_HASHED, which uses less memory: its hash tables are more full
+  * (a default `max_load_factor` of 0.9 instead of 0.5, in the Robin Hood mode) and their cells have no padding,
+  * see `HashedDictionaryMapType`.
   */
 
 namespace CurrentMetrics
@@ -256,7 +258,7 @@ private:
 
     /// Creates the hash maps of an attribute, one per shard.
     template <typename Collections>
-    NO_INLINE void createContainers(Collections & collections, const HashTableGrowerWithPrecalculationAndMaxLoadFactor<> & grower);
+    NO_INLINE void createContainers(Collections & collections);
 
     /// The values of the rows of a block for `insertRows`, by the type of what the hash maps keep (`StoredType`).
     /// `isNull` is called only for a nullable attribute, and `get` only for a row that is not NULL.
@@ -339,7 +341,7 @@ private:
         if constexpr (!sharded_)
             return 0;
         /// NOTE: function here should not match with the DefaultHash<> since
-        /// it used for the HashMap/sparse_hash_map.
+        /// it used for the HashMap.
         return intHashCRC32(key) % configuration.shards;
     }
 
@@ -389,15 +391,6 @@ private:
     /// How many keys ahead the loops over simple keys prefetch the cells of large hash tables. The time of a loop
     /// does not depend on it between 8 and 32: by then the cell is in the cache, and the keys ahead are still in the block.
     static constexpr size_t large_hash_tables_prefetch_distance = 16;
-
-    /// Starts reading the cell where the lookup of the key begins.
-    /// `google::sparse_hash_map` has no cell at a known address to prefetch.
-    template <typename Container, typename Key>
-    static ALWAYS_INLINE void prefetchKey(const Container & container, const Key & key)
-    {
-        if constexpr (IsBuiltinHashTable<Container>)
-            container.prefetch(key);
-    }
 
     /// The outputs do not overlap with each other and with the hash maps, which `__restrict` tells to the compiler:
     /// otherwise it has to read everything again after every store through a pointer to `char`.
@@ -695,7 +688,7 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
     {
         auto has_keys = [&]<bool sharded_>()
         {
-            if constexpr (dictionary_key_type == DictionaryKeyType::Complex && !sparse)
+            if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             {
                 /// Not through `forEachKey`: in that shape clang tests a probed cell's key size before its saved hash.
                 for (size_t requested_key_index = 0; requested_key_index < keys_size; ++requested_key_index)
@@ -716,14 +709,14 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
 
                 extractor.forEachKeyWithPrefetch(
                     lookup_prefetch_distance,
-                    [&](size_t requested_key_index, auto key)
+                    [&](size_t requested_key_index, auto key) ALWAYS_INLINE
                     {
                         const auto & container = containers_data[getShard<sharded_>(key)];
                         UInt8 has = container.find(key) != container.end();
                         out_data[requested_key_index] = has;
                         found += has;
                     },
-                    [&](auto key) ALWAYS_INLINE { prefetchKey(containers_data[getShard<sharded_>(key)], key); });
+                    [&](auto key) ALWAYS_INLINE { containers_data[getShard<sharded_>(key)].prefetch(key); });
 
                 keys_found += found;
             }
@@ -746,7 +739,7 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
     {
         auto has_keys = [&]<bool sharded_>()
         {
-            if constexpr (dictionary_key_type == DictionaryKeyType::Complex && !sparse)
+            if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             {
                 /// Not through `forEachKey`: in that shape clang tests a probed cell's key size before its saved hash.
                 for (size_t requested_key_index = 0; requested_key_index < keys_size; ++requested_key_index)
@@ -779,7 +772,7 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
 
                 extractor.forEachKeyWithPrefetch(
                     lookup_prefetch_distance,
-                    [&](size_t requested_key_index, auto key)
+                    [&](size_t requested_key_index, auto key) ALWAYS_INLINE
                     {
                         auto shard = getShard<sharded_>(key);
                         const auto & container = containers_data[shard];
@@ -791,7 +784,7 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
                         out_data[requested_key_index] = has;
                         found += has;
                     },
-                    [&](auto key) ALWAYS_INLINE { prefetchKey(containers_data[getShard<sharded_>(key)], key); });
+                    [&](auto key) ALWAYS_INLINE { containers_data[getShard<sharded_>(key)].prefetch(key); });
 
                 keys_found += found;
             }
@@ -1024,17 +1017,12 @@ void HashedDictionary<dictionary_key_type, sparse>::createAttributes()
     const auto size = dict_struct.attributes.size();
     attributes.reserve(size);
 
-    HashTableGrowerWithPrecalculationAndMaxLoadFactor grower(configuration.max_load_factor);
-    String dictionary_name = getFullName();
-
     for (const auto & dictionary_attribute : dict_struct.attributes)
     {
         auto & attribute = attributes.emplace_back();
         attribute.type = dictionary_attribute.underlying_type;
         if (dictionary_attribute.is_nullable)
             attribute.is_nullable_sets.emplace(configuration.shards);
-
-        bool is_builtin_hash_table = false;
 
         /// Only what depends on the type of the attribute is done here, the rest is the same for all types.
         auto type_call = [&, this](const auto & dictionary_attribute_type)
@@ -1043,8 +1031,7 @@ void HashedDictionary<dictionary_key_type, sparse>::createAttributes()
             using AttributeType = typename Type::AttributeType;
             using ValueType = DictionaryValueType<AttributeType>;
 
-            createContainers(attribute.containers.template emplace<CollectionsHolder<ValueType>>(), grower);
-            is_builtin_hash_table = IsBuiltinHashTable<typename CollectionsHolder<ValueType>::value_type>;
+            createContainers(attribute.containers.template emplace<CollectionsHolder<ValueType>>());
 
             if constexpr (is_column_attribute_value<ValueType>)
             {
@@ -1056,19 +1043,10 @@ void HashedDictionary<dictionary_key_type, sparse>::createAttributes()
         };
 
         callOnDictionaryAttributeType(dictionary_attribute.underlying_type, type_call);
-
-        if (is_builtin_hash_table)
-            LOG_TRACE(log, "Using builtin hash table for {} attribute of {}", dictionary_attribute.name, dictionary_name);
-        else
-            LOG_TRACE(log, "Using sparsehash for {} attribute of {}", dictionary_attribute.name, dictionary_name);
     }
 
     if (unlikely(attributes.size()) == 0)
-    {
-        no_attributes_containers.reserve(configuration.shards);
-        for (size_t i = 0; i < configuration.shards; ++i)
-            no_attributes_containers.emplace_back(grower);
-    }
+        createContainers(no_attributes_containers);
 
     string_arenas.resize(configuration.shards);
     for (auto & arena : string_arenas)
@@ -1077,21 +1055,14 @@ void HashedDictionary<dictionary_key_type, sparse>::createAttributes()
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
 template <typename Collections>
-void HashedDictionary<dictionary_key_type, sparse>::createContainers(
-    Collections & collections, const HashTableGrowerWithPrecalculationAndMaxLoadFactor<> & grower)
+void HashedDictionary<dictionary_key_type, sparse>::createContainers(Collections & collections)
 {
-    if constexpr (IsBuiltinHashTable<typename Collections::value_type>)
-    {
-        collections.reserve(configuration.shards);
-        for (size_t i = 0; i < configuration.shards; ++i)
-            collections.emplace_back(grower);
-    }
-    else
-    {
-        collections.resize(configuration.shards);
-        for (auto & container : collections)
-            container.max_load_factor(configuration.max_load_factor);
-    }
+    /// The type of the grower depends on the layout, see `HashedDictionaryMapType`.
+    typename Collections::value_type::grower_type grower(configuration.max_load_factor);
+
+    collections.reserve(configuration.shards);
+    for (size_t i = 0; i < configuration.shards; ++i)
+        collections.emplace_back(grower);
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
@@ -1299,53 +1270,35 @@ size_t HashedDictionary<dictionary_key_type, sparse>::insertRows(
     {
         auto key = keys_extractor.extractCurrentKey();
 
-        if constexpr (IsBuiltinHashTable<Container>)
+        /// The hash map and the set of the keys with NULL values have the same hash function,
+        /// so the hash of the key is calculated once, and not for every lookup and insertion.
+        /// The loop is memory-bound, and the fewer instructions it has per row, the more rows the CPU has in flight.
+        const size_t hash = container.hash(key);
+
+        if (container.find(key, hash) != nullptr || (nullable_set && nullable_set->find(key, hash) != nullptr))
         {
-            /// The hash map and the set of the keys with NULL values have the same hash function,
-            /// so the hash of the key is calculated once, and not for every lookup and insertion.
-            /// The loop is memory-bound, and the fewer instructions it has per row, the more rows the CPU has in flight.
-            const size_t hash = container.hash(key);
+            keys_extractor.rollbackCurrentKey();
+            continue;
+        }
 
-            if (container.find(key, hash) != nullptr || (nullable_set && nullable_set->find(key, hash) != nullptr))
-            {
-                keys_extractor.rollbackCurrentKey();
-                continue;
-            }
+        if constexpr (std::is_same_v<KeyType, std::string_view>)
+            key = copyStringInArena(*string_arenas[shard], key);
 
-            if constexpr (std::is_same_v<KeyType, std::string_view>)
-                key = copyStringInArena(*string_arenas[shard], key);
-
-            if (nullable_set && source.isNull(key_index))
-            {
-                typename NullableSet::LookupResult it;
-                bool inserted = false;
-                nullable_set->emplace(key, it, inserted, hash);
-            }
-            else
-            {
-                typename Container::value_type value{key, source.get(key_index)};
-                typename Container::LookupResult it;
-                bool inserted = false;
-                container.emplace(key, it, inserted, hash);
-                if (inserted)
-                    it->setMapped(value);
-            }
+        if (nullable_set && source.isNull(key_index))
+        {
+            typename NullableSet::LookupResult it;
+            bool inserted = false;
+            nullable_set->emplace(key, it, inserted, hash);
         }
         else
         {
-            if (container.find(key) != container.end() || (nullable_set && nullable_set->find(key) != nullptr))
-            {
-                keys_extractor.rollbackCurrentKey();
-                continue;
-            }
-
-            if constexpr (std::is_same_v<KeyType, std::string_view>)
-                key = copyStringInArena(*string_arenas[shard], key);
-
-            if (nullable_set && source.isNull(key_index))
-                nullable_set->insert(key);
-            else
-                container.insert({key, source.get(key_index)});
+            /// In the Robin Hood mode the next insert may move the cell, so the value is set at once.
+            typename Container::value_type value{key, source.get(key_index)};
+            typename Container::LookupResult it;
+            bool inserted = false;
+            container.emplace(key, it, inserted, hash);
+            if (inserted)
+                it->setMapped(value);
         }
 
         ++new_element_count;
@@ -1438,7 +1391,7 @@ size_t HashedDictionary<dictionary_key_type, sparse>::findValuesImpl(
                 states[key_index] = DictionaryLookupState::not_found;
         }
     },
-    [&](auto key) ALWAYS_INLINE { prefetchKey(attribute_containers[getShard<sharded_>(key)], key); });
+    [&](auto key) ALWAYS_INLINE { attribute_containers[getShard<sharded_>(key)].prefetch(key); });
 
     null_keys += keys_with_null;
     return keys_found;
