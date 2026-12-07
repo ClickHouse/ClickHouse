@@ -28,11 +28,11 @@ struct TimeSeriesDefinitionMode
 inline TimeSeriesDefinitionMode getTimeSeriesDefinitionMode(
     LoadingStrictnessLevel mode, bool is_restore_from_backup, bool generate_inner_tables = false)
 {
-    const bool is_new_table = (mode <= LoadingStrictnessLevel::SECONDARY_CREATE) && !is_restore_from_backup;
+    const bool is_new_table = (isFreshDefinition(mode) || !expectsExistingState(mode)) && !is_restore_from_backup;
     return {
         .is_new_table = is_new_table,
-        /// The initial CREATE query is excluded: it must be written in the current form already.
-        .can_convert = (mode != LoadingStrictnessLevel::CREATE) || is_restore_from_backup,
+        /// A fresh definition is excluded: it must be written in the current form already.
+        .can_convert = !isFreshDefinition(mode) || is_restore_from_backup,
         .generate_inner_tables = is_new_table || generate_inner_tables,
     };
 }

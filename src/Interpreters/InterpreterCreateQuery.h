@@ -99,13 +99,34 @@ public:
     /// The codecs declared with `CODEC name (...)` in the list are applied to the columns. `columns_list.columns` must not be null.
     static ColumnsDescription getColumnsDescription(const ASTColumns & columns_list, ContextPtr context, LoadingStrictnessLevel mode, bool is_restore_from_backup = false, bool check_defaults_over_virtual_columns = true);
     static ConstraintsDescription
-    getConstraintsDescription(const ASTExpressionList * constraints, const ColumnsDescription & columns, ContextPtr local_context);
+    getConstraintsDescription(
+        const ASTExpressionList * constraints,
+        const ColumnsDescription & columns,
+        ContextPtr local_context,
+        bool validate_expressions = false);
 
     static void prepareOnClusterQuery(ASTCreateQuery & create, ContextPtr context, const String & cluster_name);
+
+    /// The grant needed to create a table from the table function, besides `CREATE TABLE`: `TABLE ENGINE` on its engine
+    /// when the engine has a source, or `READ` and `WRITE` on the source of a function that has no engine.
+    /// A definition that cannot be a table is refused. `is_replayed_definition` is passed on to
+    /// `ITableFunction::setReplayedDefinition`: a definition the server stored itself has to load under the rules it was
+    /// accepted by.
+    /// Returns the named collection that the source of a dictionary refers to with the key `name`, if any.
+    /// The constant expressions of the source must be already evaluated.
+    static std::optional<String> getNamedCollectionOfDictionarySource(const ASTCreateQuery & create);
+
+    static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
+        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
 
     static String getDatabaseDefaultTableEngineName(const ASTCreateQuery & create, ContextPtr local_context);
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
+
+    /// The grants that the stated `SQL SECURITY` of a view requires, checked where the query is not executed by the user
+    /// (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
+    /// `created_without_user`: the hosts create the view without a user, as for `RESTORE ... ON CLUSTER`.
+    static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false);
 
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
     static void processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view = false, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE);
@@ -130,14 +151,22 @@ private:
 
     /// Calculate list of columns, constraints, indices, etc... of table. Rewrite query in canonical way.
     TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode);
-    void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties) const;
+    void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode) const;
+    /// Analyzes the query of a materialized view as the user. Throws without the rights for a table that it reads.
+    [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
-    AccessRightsElements getRequiredAccess() const;
+    [[nodiscard]] AccessRightsElements getRequiredAccess() const;
 
-    /// The part of `getRequiredAccess` for settings that send the table's data elsewhere, checked again once
+    /// The part of `getRequiredAccess` for engine settings (`getExportAccess`, `getCreateAccess`), checked again once
     /// `setEngine` has resolved an engine inherited through `AS`, which `getRequiredAccess` cannot see.
-    void checkExportAccess(const ASTCreateQuery & create) const;
+    void checkEngineSettingsAccess(const ASTCreateQuery & create) const;
+
+    /// A `Dictionary` table, including the inner table of a materialized view and a table created `AS dictionary(...)`,
+    /// needs access to the dictionary it reads, see `StorageDictionary::checkDictionaryAccess`. Checked here, while the
+    /// query still runs as the user: `Replicated` and `ON CLUSTER` replays run with full access, and so does the deferred
+    /// creation of a table function with an explicit column list. Replaces the dictionary name argument with the evaluated name.
+    void checkDictionaryEngineAccess(ASTCreateQuery & create) const;
 
     /// Create IStorage and add it to database. If table already exists and IF NOT EXISTS specified, do nothing and return false.
     bool doCreateTable(ASTCreateQuery & create, const TableProperties & properties, DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode);
@@ -155,12 +184,12 @@ private:
 
     /// Whether this CREATE MATERIALIZED VIEW ... POPULATE should be populated atomically: the feature
     /// setting is enabled and the query is an immediate INSERT SELECT into a non-window, non-clone view.
-    bool shouldPopulateMaterializedViewAtomically(const ASTCreateQuery & create) const;
+    [[nodiscard]] bool shouldPopulateMaterializedViewAtomically(const ASTCreateQuery & create) const;
 
     /// The name of the single source table an atomically populated materialized view would be subscribed
     /// to (the table of its FROM clause), or std::nullopt when the view has no such single source. Pure
     /// AST analysis - it does not touch the catalog, so it can be called before the view is created.
-    std::optional<QualifiedTableName> tryGetAtomicPopulateSourceName(const ASTCreateQuery & create) const;
+    [[nodiscard]] std::optional<QualifiedTableName> tryGetAtomicPopulateSourceName(const ASTCreateQuery & create) const;
 
     /// Resolves the single source table that an atomically populated materialized view is subscribed to,
     /// if it can provide a pinned point-in-time snapshot. Returns nullptr when atomic population does not
@@ -228,6 +257,7 @@ private:
     bool need_ddl_guard = true;
     bool is_restore_from_backup = false;
     bool generate_time_series_inner_tables = false;
+    bool sql_security_processed = false;
     bool is_metadata_replay = false;
 
     String as_database_saved;

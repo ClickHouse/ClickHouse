@@ -380,18 +380,10 @@ void DatabaseMaterializedPostgreSQL::addUnmaterializedTablesListChange(SettingsC
 
 ASTPtr DatabaseMaterializedPostgreSQL::getCreateTableQueryImpl(const String & table_name, ContextPtr local_context, bool throw_on_error) const
 {
-    if (!local_context->hasQueryContext())
+    /// An existing table is described by its nested table: its columns and sorting key are fixed when it is
+    /// created and can differ from the current PostgreSQL table.
+    if (!local_context->hasQueryContext() || DatabaseAtomic::tryGetTable(table_name, getContext()))
         return DatabaseAtomic::getCreateTableQueryImpl(table_name, local_context, throw_on_error);
-
-    /// Use the table's actual (stable) UUID rather than a freshly generated one. Otherwise every
-    /// call to this method returns a slightly different definition, which breaks operations that
-    /// read the table metadata several times and expect it to stay consistent - most notably
-    /// BACKUP, which kept retrying with "Table ... was created or changed its definition during
-    /// scanning" and never finished. Fall back to a generated UUID only if the table does not exist
-    /// yet. Fetched before acquiring `handler_mutex` to avoid lock ordering issues.
-    UUID table_uuid = UUIDHelpers::generateV4();
-    if (auto existing_table = DatabaseAtomic::tryGetTable(table_name, getContext()))
-        table_uuid = existing_table->getStorageID().uuid;
 
     std::lock_guard lock(handler_mutex);
 
@@ -400,7 +392,7 @@ ASTPtr DatabaseMaterializedPostgreSQL::getCreateTableQueryImpl(const String & ta
     {
         auto storage = std::make_shared<StorageMaterializedPostgreSQL>(StorageID(TSA_SUPPRESS_WARNING_FOR_READ(database_name), table_name), getContext(), remote_database_name, table_name);
         ast_storage = replication_handler->getCreateNestedTableQuery(storage.get(), table_name);
-        assert_cast<ASTCreateQuery *>(ast_storage.get())->uuid = table_uuid;
+        assert_cast<ASTCreateQuery *>(ast_storage.get())->uuid = UUIDHelpers::generateV4();
     }
     catch (...)
     {
@@ -452,7 +444,7 @@ void DatabaseMaterializedPostgreSQL::createTable(ContextPtr local_context, const
     }
 
     const auto & create = query->as<ASTCreateQuery>();
-    if (!create->attach)
+    if (!create->attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
         throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
                         "CREATE TABLE is not allowed for database engine {}. Use ATTACH TABLE instead", getEngineName());
 
@@ -809,7 +801,8 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
             /// The `PostgreSQLSettings` are not passed: this engine does not use a connection pool,
             /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
             configuration = StoragePostgreSQL::processNamedCollectionResult(
-                *named_collection, /*storage_settings=*/ nullptr, args.context, /*require_table=*/ false);
+                *named_collection, /*storage_settings=*/ nullptr, args.context,
+                globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table=*/ false);
         }
         else
         {
@@ -844,7 +837,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
         /// was created must not turn its stored definition into a server that cannot boot.
         /// The loader flag, not `internal`, is the discriminator: wrappers such as `PARALLEL WITH`
         /// run user statements as internal ones, and those must stay fail-closed.
-        const bool is_internal_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
+        const bool is_internal_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
 
         /// A named collection may specify the endpoint as `addresses_expr`, which fills only
         /// `configuration.addresses` and leaves `host` / `port` empty, while the connection string
@@ -887,7 +880,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
             postgresql_replica_settings->loadFromQuery(*engine_define);
 
         /// A definition stored by an older version, which did not check it, must still be loaded.
-        if (!is_internal_metadata_replay && isFreshTableDefinition(args.mode, args.create_query.attach_short_syntax))
+        if (!is_internal_metadata_replay && isFreshDefinition(args.mode))
             postgresql_replica_settings->checkConsistencyForFreshDefinition();
 
         auto connection_info = postgres::formatConnectionString(
@@ -900,7 +893,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
             configuration.ssl);
 
         return std::make_shared<DatabaseMaterializedPostgreSQL>(
-            args.context, args.metadata_path, args.uuid, args.create_query.attach,
+            args.context, args.metadata_path, args.uuid, args.create_query.attach, // STYLE_CHECK_ALLOW_ATTACH_FLAG
             args.database_name, configuration.database, connection_info,
             std::move(postgresql_replica_settings));
     };
@@ -913,9 +906,6 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
         .has_builtin_setting_fn = MaterializedPostgreSQLSettings::hasBuiltin,
     }, Documentation{
         .description = R"DOCS_MD(
-import ExperimentalBadge from '@theme/badges/ExperimentalBadge';
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # MaterializedPostgreSQL
 
 <ExperimentalBadge/>
@@ -1137,7 +1127,7 @@ This setting only controls the column types chosen by type inference when the ne
 
 ## TLS/SSL {#tls-ssl}
 
-TLS/SSL parameters are forwarded to `libpq` and can be supplied through a [named collection](/operations/named-collections) or as trailing key-value arguments of the engine: `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`; when unset, the `libpq` default of `prefer` applies), and the certificates and the key in one of two forms. `sslrootcert` (CA certificate), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files, accepted only from a named collection defined in the server configuration file. `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead, can be specified from SQL, and are masked in logs and `SHOW` queries like a password.
+TLS/SSL parameters are forwarded to `libpq` and can be supplied through a [named collection](/concepts/features/configuration/server-config/named-collections) or as trailing key-value arguments of the engine: `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`; when unset, the `libpq` default of `prefer` applies), and the certificates and the key in one of two forms. `sslrootcert` (CA certificate), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files, accepted only from a named collection defined in the server configuration file. `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead, can be specified from SQL, and are masked in logs and `SHOW` queries like a password. Unless both a client certificate (`sslcert` or `sslcert_pem`) and a client key (`sslkey` or `sslkey_pem`) are configured, ClickHouse sends `sslcertmode=disable`, so `libpq` does not authenticate with the service account's ambient default certificate or key (`~/.postgresql/postgresql.{crt,key}`).
 
 Example of connecting to a PostgreSQL server that enforces TLS, verifying the server certificate:
 

@@ -2,8 +2,9 @@
 
 When a PR has unresolved blocking review threads, the full test suite is a
 waste: the code is going to change again once the review comments are
-addressed. Informational threads (`is_blocking_review_thread`) do not hold the
-gate. This module implements the gate in three places:
+addressed. Only the findings of the AI review hold the gate. A human reviewer
+blocks the merge with "Request changes" instead.
+This module implements the gate in three places:
 
 - As a `Config Workflow` pre-hook (`__main__` here), it stores the number of
   unresolved review threads and whether the `ignore-unresolved-threads` label
@@ -22,6 +23,9 @@ recorded verdict disagrees with the live thread state and the last `PR`
 workflow run must be re-run (previously succeeded jobs are restored from the
 CI cache, so only the previously skipped jobs actually run). Its scheduled
 `poll` job finds the PRs whose threads were resolved after the run finished.
+After a full pipeline there is nothing to replay, so it re-runs only the
+`Finish Workflow` job that recorded the block: the job, the workflow commit
+status and the report turn green again, without a new commit.
 """
 
 import json
@@ -54,12 +58,12 @@ KV_PIPELINE_LIMITED = "unresolved_review_threads_pipeline_limited"
 # Also hard-coded in `ci/praktika/native_jobs.py` - keep them in sync.
 POLICY_FAILURE_MARKER = "REVIEW_THREADS_GATE: blocked by unresolved review threads"
 
+AI_REVIEW_BOT_LOGIN = "clickhouse-gh"
 
 # Only blocking threads hold the gate. A thread is informational when its first
 # comment starts with a non-blocking severity tag, such as the `[P2]` or `[Major]`
 # that the AI review puts on its findings (see `.claude/skills/review/SKILL.md`:
-# only blockers must be fixed before merge). Every other thread blocks: a human
-# comment or an untagged one is not known to be optional.
+# only blockers must be fixed before merge). Every other AI generated thread blocks.
 # Also hard-coded in .github/workflows/rerun_on_review_threads.yml - keep them in sync.
 NON_BLOCKING_THREAD_PATTERN = re.compile(r"^\s*(\[(P2|P3|Major|Minor|Nit)\]|Nit:)", re.IGNORECASE)
 
@@ -68,13 +72,13 @@ def is_blocking_review_thread(thread) -> bool:
     """Whether an unresolved review thread must be resolved before full CI and merge."""
     if thread["isResolved"]:
         return False
-    comments = thread.get("comments", {}).get("nodes") or []
-    if not comments:
-        return True
-    return not NON_BLOCKING_THREAD_PATTERN.match(comments[0].get("body") or "")
+    first = (thread.get("comments", {}).get("nodes") or [{}])[0]
+    if (first.get("author") or {}).get("login") != AI_REVIEW_BOT_LOGIN:
+        return False
+    return not NON_BLOCKING_THREAD_PATTERN.match(first.get("body") or "")
 
 
-def get_unresolved_review_threads_count(pr=None, repo=None) -> int:
+def get_unresolved_review_threads_count(pr, repo) -> int:
     """The number of unresolved blocking review threads on the PR (see
     `is_blocking_review_thread`). Raises on API failure."""
     threads = GH.list_pr_review_threads(pr=pr, repo=repo)
@@ -90,27 +94,48 @@ def should_limit_pipeline(unresolved_count, bypassed) -> bool:
     return unresolved_count > 0 and not bypassed
 
 
+# Also hard-coded in .github/workflows/rerun_on_review_threads.yml - keep them in sync.
+SEARCH_PRS_BY_COMMIT_QUERY = """
+query($q: String!) {
+  search(query: $q, type: ISSUE, first: 100) {
+    nodes { ... on PullRequest { number state headRefOid } }
+  }
+}
+"""
+
+
 def other_open_prs_on_head(info):
     """Other open PRs whose head is the commit of this run. Raises on API failure.
 
     Commit statuses are keyed by the commit and the context only, so every open
     PR with this head sees the `Review Threads` and `Mergeable Check` statuses
     written for any of them: one PR's success would clear another one's block.
+
+    `commits/<sha>/pulls` is empty for fork commits, so the PRs are also looked
+    up with a search by the commit, which finds fork PRs too.
     """
     output = GH.get_output_with_retries(
         f"gh api repos/{info.repo_name}/commits/{info.sha}/pulls",
         verbose=True,
         strict=True,
     )
-    return sorted(
-        {
-            pr["number"]
-            for pr in json.loads(output)
-            if pr["state"] == "open"
-            and pr["head"]["sha"] == info.sha
-            and pr["number"] != info.pr_number
-        }
+    prs = {
+        pr["number"]
+        for pr in json.loads(output)
+        if pr["state"] == "open" and pr["head"]["sha"] == info.sha
+    }
+    found = GH._gh_graphql_json(
+        SEARCH_PRS_BY_COMMIT_QUERY,
+        {"q": f"repo:{info.repo_name} is:pr is:open {info.sha}"},
+        verbose=True,
     )
+    prs |= {
+        pr["number"]
+        for pr in found["data"]["search"]["nodes"]
+        if pr["state"] == "OPEN" and pr["headRefOid"] == info.sha
+    }
+    prs.discard(info.pr_number)
+    return sorted(prs)
 
 
 def merge_gate_verdict(config_limited, unresolved_now, override_now, shared_with=()):
@@ -207,8 +232,8 @@ def store_gate_state(info):
     # jobs and could finish green without ever running the full suite; and
     # any invented value either lets stale narrowing labels filter the run
     # (unset / `False`) or impersonates `ci-force-all` and *widens* it past
-    # a normal full PR run (`True`: opt-in jobs such as `Build Toolchain
-    # (PGO, BOLT)`, ignored `do not test` / `ci-build`). Fail the config run
+    # a normal full PR run (`True`: opt-in jobs such as the LLVM coverage
+    # family, ignored `do not test` / `ci-build`). Fail the config run
     # instead and let a re-run retry the fetch.
     labels = fetch_live_labels(info)
     override = review_threads_gate_bypassed(labels)
