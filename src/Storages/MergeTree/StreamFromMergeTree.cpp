@@ -122,6 +122,11 @@ String StreamFromMergeTree::getName() const
     return "StreamFromMergeTree";
 }
 
+QueryPlanStepPtr StreamFromMergeTree::clone() const
+{
+    return std::make_unique<StreamFromMergeTree>(data, required_source_columns, query_info, storage_snapshot, context, max_block_size, num_streams);
+}
+
 void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/)
 {
     const auto source_header = std::make_shared<const Block>(makeSourceHeader(storage_snapshot, required_source_columns, query_info));
