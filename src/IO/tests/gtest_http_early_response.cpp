@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <Common/Exception.h>
 #include <IO/HTTP/HTTPClientIO.h>
 #include <IO/WriteHelpers.h>
 
@@ -34,6 +35,11 @@
 #include <memory>
 #include <string>
 #include <thread>
+
+namespace DB::ErrorCodes
+{
+    extern const int LIMIT_EXCEEDED;
+}
 
 namespace
 {
@@ -279,8 +285,8 @@ TYPED_TEST(HTTPEarlyResponseTest, LongFieldWithinItsLimit)
     EXPECT_EQ(response.get("X-Long"), value);
 }
 
-/// The field limit holds before the header ends: a peer that keeps sending fields gets an error at
-/// the first field over the limit, instead of making the client collect them all.
+/// The field limit holds before the header ends: a peer that keeps sending fields gets `LIMIT_EXCEEDED`
+/// at the first field over the limit, as after the body, instead of making the client collect them all.
 TYPED_TEST(HTTPEarlyResponseTest, FieldLimitHoldsBeforeTheHeaderEnds)
 {
     std::string answer = "HTTP/1.1 404 Not Found\r\n";
@@ -296,9 +302,10 @@ TYPED_TEST(HTTPEarlyResponseTest, FieldLimitHoldsBeforeTheHeaderEnds)
         DB::receiveHTTPResponse(*this->session, response);
         FAIL() << "A response header with too many fields was accepted";
     }
-    catch (const Poco::Net::MessageException & e)
+    catch (const DB::Exception & e)
     {
-        EXPECT_EQ(e.message(), "Too many header fields");
+        EXPECT_EQ(e.code(), DB::ErrorCodes::LIMIT_EXCEEDED);
+        EXPECT_TRUE(e.message().contains("Too many header fields")) << e.message();
     }
 }
 

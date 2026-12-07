@@ -43,13 +43,31 @@ constexpr size_t chunk_footer_size = 2;
 constexpr size_t scratch_buffer_size = 8192;
 
 /// Gives the data the session has buffered to its response parser, up to the end of the final
-/// response header. The bytes after it stay buffered for the body.
+/// response header. The bytes after it stay buffered for the body. A header over a limit is
+/// `LIMIT_EXCEEDED`, also while the request body is sent.
 void feedHTTPResponseParser(Poco::Net::HTTPClientSession & session)
 {
     /// Before the first read, the session has no buffer.
     if (session.buffered() == 0)
         return;
-    const size_t taken = session.responseParser().feed(session.bufferedData(), static_cast<size_t>(session.buffered()));
+    size_t taken = 0;
+    try
+    {
+        taken = session.responseParser().feed(session.bufferedData(), static_cast<size_t>(session.buffered()));
+    }
+    catch (const Poco::Net::HTTPHeaderLimitException & e)
+    {
+        /// The peer sends the same header again, so this is not a network error, and the retry
+        /// loops which retry only network errors give up at once.
+        const Poco::Net::HTTPHeaderLimits limits = session.responseParser().limits();
+        /// The socket is at an unknown offset.
+        session.reset();
+        throw Exception(
+            ErrorCodes::LIMIT_EXCEEDED,
+            "The header of the HTTP response exceeds a limit: {}. The limits are {} fields, {} bytes for a field name and {} bytes "
+            "for a field value, see the settings `http_max_fields`, `http_max_field_name_size` and `http_max_field_value_size`",
+            e.message(), limits.fields, limits.name_length, limits.value_length);
+    }
     session.consumeBuffered(static_cast<int>(taken));
 }
 
@@ -592,18 +610,12 @@ static std::unique_ptr<HTTPResponseReadBuffer> receiveHTTPResponseImpl(
     {
         readHTTPResponseHeader(session);
     }
-    catch (const Poco::Net::HTTPHeaderLimitException & e)
+    catch (const Exception &)
     {
-        /// The peer sends the same header again, so this is not a network error, and the retry
-        /// loops which retry only network errors give up at once.
-        const Poco::Net::HTTPHeaderLimits limits = session.responseParser().limits();
-        /// The socket is at an unknown offset, see below.
+        /// Such as `LIMIT_EXCEEDED` from `feedHTTPResponseParser`: the same cleanup as below, but a
+        /// network error that the session holds must not replace it.
         session.reset();
-        throw Exception(
-            ErrorCodes::LIMIT_EXCEEDED,
-            "The header of the HTTP response exceeds a limit: {}. The limits are {} fields, {} bytes for a field name and {} bytes "
-            "for a field value, see the settings `http_max_fields`, `http_max_field_name_size` and `http_max_field_value_size`",
-            e.message(), limits.fields, limits.name_length, limits.value_length);
+        throw;
     }
     catch (const Poco::Exception &)
     {
