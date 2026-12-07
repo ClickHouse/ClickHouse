@@ -558,6 +558,12 @@ void Editor::dropTemporaryHistoryEntry()
 
 std::optional<UInt32> Editor::readKey(bool line_on_screen)
 {
+    /// A failed write is the end of the session, as the end of the input is: whatever waits for a key here
+    /// (the incremental search, the question and the pager of the completions) stops instead of waiting
+    /// for a key that may never come.
+    if (terminal.hasWriteFailed())
+        return std::nullopt;
+
     if (pending_key)
     {
         const UInt32 key = *pending_key;
@@ -567,6 +573,10 @@ std::optional<UInt32> Editor::readKey(bool line_on_screen)
 
     while (true)
     {
+        /// A redraw in the previous iteration could not be written.
+        if (terminal.hasWriteFailed())
+            return std::nullopt;
+
         /// A redraw that was skipped is done as soon as the keys stop coming. It can be skipped here as well.
         const int timeout_ms = (line_on_screen && refresh_skipped) ? static_cast<int>(RAPID_REFRESH_MS * 2) : 0;
         const Terminal::Event event = terminal.waitForInput(timeout_ms);
