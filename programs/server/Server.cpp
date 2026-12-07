@@ -792,6 +792,13 @@ std::vector<UsersWithoutPasswordWarning::Listener> getUserListeners(
     return listeners;
 }
 
+#if USE_NURAFT
+/// Whether the HTTP control interface of Keeper was started. It is set once, when the listeners are created,
+/// and stays: these listeners do not support runtime reconfiguration and keep running until the server stops,
+/// even if `SYSTEM RELOAD CONFIG` removes their ports from the configuration.
+std::atomic_bool keeper_http_control_was_started = false;
+#endif
+
 /// Tells the access control whether the interserver interface and the Keeper interface of this server accept connections
 /// without credentials. While they do, remote sources are restricted, see `ContextAccess::checkRemoteSourcesAllowed`.
 void updateInterfacesWithoutCredentials(const Poco::Util::AbstractConfiguration & config, const ContextMutablePtr & global_context)
@@ -809,9 +816,8 @@ void updateInterfacesWithoutCredentials(const Poco::Util::AbstractConfiguration 
     if (auto dispatcher = global_context->tryGetKeeperDispatcher())
     {
         /// The HTTP control interface of Keeper gives access to its storage and has no authentication.
-        const bool has_http_control = !config.getString("keeper_server.http_control.port", "").empty()
-            || !config.getString("keeper_server.http_control.secure_port", "").empty();
-        keeper_interface_accepts_no_credentials = has_http_control || !dispatcher->getAuthenticationData();
+        /// It is taken from the running listeners rather than from the configuration, see `keeper_http_control_was_started`.
+        keeper_interface_accepts_no_credentials = keeper_http_control_was_started || !dispatcher->getAuthenticationData();
     }
 #endif
     access_control.setKeeperInterfaceAcceptsNoCredentials(keeper_interface_accepts_no_credentials);
@@ -3482,6 +3488,8 @@ try
             port_name = "keeper_server.http_control.port";
             if (!config().getString(port_name, "").empty())
             {
+                /// Before the listener is created, so that remote sources are restricted even if creating it fails half-way.
+                keeper_http_control_was_started = true;
                 auto handler_factory = createKeeperHTTPHandlerFactory(
                     *this, config_getter(), global_context->getKeeperDispatcher(), "KeeperHTTPHandler-factory");
                 createServer(config(), listen_host, port_name, listen_try, /* start_server: */ false,
@@ -3518,6 +3526,8 @@ try
             port_name = "keeper_server.http_control.secure_port";
             if (!config().getString(port_name, "").empty())
             {
+                /// Before the listener is created, so that remote sources are restricted even if creating it fails half-way.
+                keeper_http_control_was_started = true;
 #if USE_SSL
                 auto handler_factory = createKeeperHTTPHandlerFactory(
                     *this, config_getter(), global_context->getKeeperDispatcher(), "KeeperHTTPSHandler-factory");
