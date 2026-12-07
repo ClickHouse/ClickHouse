@@ -195,8 +195,8 @@ ColumnsDescription AggregationLogElement::getColumnsDescription()
         {"hash_tables", uint32, "Number of hash tables the aggregation built: one per thread that aggregated, and one per merge of the partially aggregated results."},
         {"two_level_hash_tables", uint32, "Number of hash tables that were two-level when their threads finished aggregating, before the conversions to two-level that writing to disk or merging the tables does."},
         {"two_level_conversions", uint32, "Number of hash tables that `group_by_two_level_threshold` or `group_by_two_level_threshold_bytes` converted to two-level while aggregating."},
-        {"group_by_two_level_threshold", uint64, "The value of `group_by_two_level_threshold` for the aggregation."},
-        {"group_by_two_level_threshold_bytes", uint64, "The value of `group_by_two_level_threshold_bytes` for the aggregation."},
+        {"group_by_two_level_threshold", uint64, "The `group_by_two_level_threshold` that applied to the aggregation. 0 when its tables could not become two-level, as with a single stream and no external aggregation, where nothing would merge the buckets in parallel."},
+        {"group_by_two_level_threshold_bytes", uint64, "The `group_by_two_level_threshold_bytes` that applied to the aggregation, 0 in the same cases as `group_by_two_level_threshold`."},
         {"adaptive", uint8, "1 if the adaptive aggregation staged some of the rows instead of putting them into the hash tables, see `enable_adaptive_aggregator`."},
 
         {"threads", uint32, "Number of threads that aggregated the input: the aggregating processors of the step, one per stream of the pipeline."},
@@ -286,7 +286,7 @@ void AggregationLogElement::appendToBlock(MutableColumns & columns) const
     columns[i++]->insert(toField(merge_time_us));
 }
 
-AggregationLogElements AggregationLog::collect(const Processors & processors, const ContextPtr & context)
+AggregationLogElements AggregationLog::collect(const Processors & processors, const ContextPtr & query_context)
 {
     /// Ordered by the step index, which is the order the plan was built in, bottom-up.
     MapWithMemoryTracking<UInt64, StepAggregation> steps;
@@ -334,8 +334,8 @@ AggregationLogElements AggregationLog::collect(const Processors & processors, co
 
     /// The executor measures the time of every processor only when it writes `system.processors_profile_log`,
     /// or when the plan of the query is captured with its statistics.
-    const bool processors_are_timed = (context->getSettingsRef()[Setting::log_processors_profiles] && context->getProcessorsProfileLog())
-        || context->getPlanLogCapture();
+    const bool processors_are_timed = (query_context->getSettingsRef()[Setting::log_processors_profiles] && query_context->getProcessorsProfileLog())
+        || query_context->getPlanLogCapture();
 
     /// String literals cover the secret arguments that `system.query_log` hides. `query_masking_rules` are
     /// applied as to the `query` column of `system.query_log`.

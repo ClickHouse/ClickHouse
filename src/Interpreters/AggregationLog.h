@@ -85,7 +85,7 @@ public:
     /// The statistics come from the counters of the aggregators (see `Aggregator::LogCounters`) and of the ports
     /// of the processors, which exist until the pipeline is reset. The columns that identify the query are filled
     /// by `addElements`.
-    static AggregationLogElements collect(const Processors & processors, const ContextPtr & context);
+    static AggregationLogElements collect(const Processors & processors, const ContextPtr & query_context);
 
     /// Writes the rows made by `collect`, filling the columns that identify the query.
     static void addElements(
