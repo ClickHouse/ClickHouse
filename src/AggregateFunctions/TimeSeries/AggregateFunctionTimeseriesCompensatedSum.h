@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <utility>
@@ -8,6 +7,7 @@
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
+#include <AggregateFunctions/TimeSeries/KahanBabuskaNeumaierSum.h>
 
 
 namespace DB
@@ -38,38 +38,22 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
     /// groups the buckets. No `unmerge`: Float64 subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
     struct Summary
     {
-        Float64 sum = 0;
-        Float64 compensation = 0;
+        KahanBabuskaNeumaierSum sum;
         UInt64 count = 0;
 
         void add(TimestampType /*timestamp*/, ValueType value)
         {
-            addCompensated(static_cast<Float64>(value));
+            sum.add(static_cast<Float64>(value));
             ++count;
         }
 
         void merge(const Summary & added)
         {
-            addCompensated(added.sum);
-            compensation = std::isfinite(sum) ? compensation + added.compensation : 0;
+            sum.add(added.sum);
             count += added.count;
         }
 
-        [[nodiscard]] Float64 getSum() const { return sum + compensation; }
-
-    private:
-        void addCompensated(Float64 value)
-        {
-            const Float64 t = sum + value;
-            /// A non-finite sum keeps no compensation: `Inf - Inf` is NaN, and Prometheus returns such a sum as is.
-            if (!std::isfinite(t))
-                compensation = 0;
-            else if (std::abs(sum) >= std::abs(value))
-                compensation += (sum - t) + value;
-            else
-                compensation += (value - t) + sum;
-            sum = t;
-        }
+        [[nodiscard]] Float64 getSum() const { return sum.get(); }
     };
 
     struct Aggregator

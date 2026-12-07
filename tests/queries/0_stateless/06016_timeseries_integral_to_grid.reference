@@ -6,9 +6,30 @@
 [45]
 -- one sample in the window
 [0]
--- all samples in the window
-[85]
 -- a gap longer than the window
 [15,0,NULL,NULL,0,35]
 -- a gap inside the window
-[175]
+[140,175,175]
+-- step is longer than the window
+[15,15,5]
+-- no samples at all
+[NULL,NULL]
+-- two samples with the same timestamp
+[50,25]
+-- merged states
+[50,25]
+-- several series
+a	[50,25]
+b	[75,37.5]
+-- timestamps with milliseconds
+[6.5]	[5]
+-- NaN
+[30]	[0]
+-- infinity
+[inf]	[nan]
+-- values near the Float64 limit
+[1.5e308]	[1.5e308]
+-- small values next to large ones
+[30]
+-- a long window
+[332.5,302.5,312.5,305,315,305,395,417.5,397.5,377.5,350,382.5,372.5,357.5,325,440,457.5,465,422.5,397.5,425,440,455,427.5,402.5,415]
