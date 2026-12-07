@@ -101,6 +101,8 @@ void StorageSystemIcebergHistory::fillData(
 
     auto try_add_history_record = [&](const String & database_name, const String & table_name, StoragePtr & storage)
     {
+        IcebergMetadata::IcebergHistory iceberg_history_items;
+
         /// Unfortunately this try/catch is unavoidable. Iceberg tables can be broken in arbitrary way, it's impossible
         /// to handle properly all possible errors which we can get when attempting to read metadata of iceberg table
         try
@@ -119,35 +121,37 @@ void StorageSystemIcebergHistory::fillData(
             if (auto iceberg_metadata = std::dynamic_pointer_cast<IcebergMetadata>(object_storage->getExternalMetadata(context_copy));
                 iceberg_metadata)
             {
-                IcebergMetadata::IcebergHistory iceberg_history_items = iceberg_metadata->getHistory(context_copy);
-
-                for (auto & iceberg_history_item : iceberg_history_items)
-                {
-                    size_t column_index = 0;
-                    res_columns[column_index++]->insert(database_name);
-                    res_columns[column_index++]->insert(table_name);
-                    res_columns[column_index++]->insert(iceberg_history_item.made_current_at);
-                    res_columns[column_index++]->insert(iceberg_history_item.snapshot_id);
-                    res_columns[column_index++]->insert(iceberg_history_item.parent_id);
-                    res_columns[column_index++]->insert(iceberg_history_item.is_current_ancestor);
-
-                    if (!iceberg_history_item.snapshot_summary)
-                    {
-                        res_columns[column_index++]->insert(Int8(-1));
-                        res_columns[column_index++]->insertDefault();
-                    }
-                    else
-                    {
-                        const auto & snapshot_summary = iceberg_history_item.snapshot_summary;
-                        res_columns[column_index++]->insert(snapshot_summary->getOperation());
-                        res_columns[column_index++]->insert(snapshot_summary->toMap());
-                    }
-                }
+                iceberg_history_items = iceberg_metadata->getHistory(context_copy);
             }
         }
         catch (...)
         {
             tryLogCurrentException(log, fmt::format("Ignoring broken table {}.{}", database_name, table_name));
+            return;
+        }
+
+        /// Not under the catch: a failed insert must fail the query instead of leaving the columns with different sizes.
+        for (auto & iceberg_history_item : iceberg_history_items)
+        {
+            size_t column_index = 0;
+            res_columns[column_index++]->insert(database_name);
+            res_columns[column_index++]->insert(table_name);
+            res_columns[column_index++]->insert(iceberg_history_item.made_current_at);
+            res_columns[column_index++]->insert(iceberg_history_item.snapshot_id);
+            res_columns[column_index++]->insert(iceberg_history_item.parent_id);
+            res_columns[column_index++]->insert(iceberg_history_item.is_current_ancestor);
+
+            if (!iceberg_history_item.snapshot_summary)
+            {
+                res_columns[column_index++]->insert(Int8(-1));
+                res_columns[column_index++]->insertDefault();
+            }
+            else
+            {
+                const auto & snapshot_summary = iceberg_history_item.snapshot_summary;
+                res_columns[column_index++]->insert(snapshot_summary->getOperation());
+                res_columns[column_index++]->insert(snapshot_summary->toMap());
+            }
         }
     };
 
