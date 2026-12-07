@@ -822,7 +822,10 @@ bool Terminal::enableRawMode()
     /// it waits for the next character, and the calculation of what is where on the screen relies on it.
     /// A console does the same only with `DISABLE_NEWLINE_AUTO_RETURN` (the newer ones do it whenever they interpret
     /// control sequences, the older ones move the cursor at once without it). The same flag makes a line feed
-    /// not return the carriage, which is why `writeOutput` adds a carriage return.
+    /// not return the carriage, which is why `writeOutput` adds a carriage return. The mode is of the screen buffer,
+    /// so a message that something else writes to the console at this time (a failure to load the suggestions
+    /// in the background) continues from the column where its previous line has ended. The line is drawn from
+    /// the first column every time, so only that message looks wrong.
     auto * output = toHandle(out_fd);
     DWORD output_mode = 0;
     if (output == INVALID_HANDLE_VALUE || !GetConsoleMode(output, &output_mode))
@@ -863,15 +866,17 @@ void Terminal::reapplyRawMode()
 
 int Terminal::getScreenColumns() const
 {
-    /// The window, not the screen buffer: the buffer also has what has scrolled out of the window.
+    /// The width of the screen buffer, not of the window: a text wraps at the right edge of the buffer,
+    /// and the window, which can be narrower, only shows a part of it.
     CONSOLE_SCREEN_BUFFER_INFO info {};
-    if (!GetConsoleScreenBufferInfo(toHandle(out_fd), &info) || info.srWindow.Right < info.srWindow.Left)
+    if (!GetConsoleScreenBufferInfo(toHandle(out_fd), &info) || info.dwSize.X <= 0)
         return 80;
-    return info.srWindow.Right - info.srWindow.Left + 1;
+    return info.dwSize.X;
 }
 
 int Terminal::getScreenRows() const
 {
+    /// The height of the window: the buffer also has the rows that have scrolled out of it.
     CONSOLE_SCREEN_BUFFER_INFO info {};
     if (!GetConsoleScreenBufferInfo(toHandle(out_fd), &info) || info.srWindow.Bottom < info.srWindow.Top)
         return 24;
