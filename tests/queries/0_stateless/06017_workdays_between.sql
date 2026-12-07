@@ -24,6 +24,8 @@ SELECT 'empty, Date32, from a subquery';
 SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04'), []);
 SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04'), [toDate32('2026-12-24')]);
 SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04'), (SELECT groupArray(toDate('2026-12-24') + number) FROM numbers(2)));
+SELECT 'a constant from a subquery';
+SELECT workdaysBetween(d, toDate('2027-01-04'), h, w) FROM (SELECT toDate('2026-12-21') + number AS d, [toDate('2026-12-24')] AS h, [6, 7] AS w FROM numbers(2)) ORDER BY d;
 
 SELECT 'Weekend';
 SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04'), [], [5, 6]);

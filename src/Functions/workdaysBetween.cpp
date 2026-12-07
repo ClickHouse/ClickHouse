@@ -1,4 +1,3 @@
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnsNumber.h>
@@ -23,9 +22,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int ILLEGAL_COLUMN;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
 namespace
@@ -53,10 +49,13 @@ public:
         holidays = std::move(holiday_days);
     }
 
-    /// The number of workdays in [from, to). Negative if `from` is after `to`.
-    [[nodiscard]] Int64 workdaysBetween(Int64 from, Int64 to) const
+    /// The number of workdays between Monday 1969-12-29 and `day`, not counting `day`.
+    /// The number of workdays in [from, to) is `workdaysBefore(to) - workdaysBefore(from)`.
+    [[nodiscard]] Int64 workdaysBefore(Int64 day) const
     {
-        return workdaysBefore(to) - workdaysBefore(from);
+        auto [weeks, day_of_week] = splitToWeeks(day);
+        Int64 holidays_before = std::lower_bound(holidays.begin(), holidays.end(), day) - holidays.begin();
+        return weeks * workdays_in_week_prefix[7] + workdays_in_week_prefix[day_of_week] - holidays_before;
     }
 
 private:
@@ -81,20 +80,25 @@ private:
         return workdays_in_week_prefix[day_of_week + 1] != workdays_in_week_prefix[day_of_week];
     }
 
-    /// The number of workdays between Monday 1969-12-29 and `day`, not counting `day`. Only differences of it are meaningful.
-    [[nodiscard]] Int64 workdaysBefore(Int64 day) const
-    {
-        auto [weeks, day_of_week] = splitToWeeks(day);
-        Int64 holidays_before = std::lower_bound(holidays.begin(), holidays.end(), day) - holidays.begin();
-        return weeks * workdays_in_week_prefix[7] + workdays_in_week_prefix[day_of_week] - holidays_before;
-    }
-
     /// workdays_in_week_prefix[i] is the number of workdays among the first i days of a week that starts on Monday.
     std::array<Int64, 8> workdays_in_week_prefix{};
 
     /// Sorted, unique, without weekend days.
     VectorWithMemoryTracking<Int64> holidays;
 };
+
+
+bool isArrayOfDatesOrEmptyArray(const IDataType & type)
+{
+    const auto * array_type = checkAndGetDataType<DataTypeArray>(&type);
+    return array_type && (isDateOrDate32(array_type->getNestedType()) || isNothing(array_type->getNestedType()));
+}
+
+bool isArrayOfIntegersOrEmptyArray(const IDataType & type)
+{
+    const auto * array_type = checkAndGetDataType<DataTypeArray>(&type);
+    return array_type && (isNativeInteger(array_type->getNestedType()) || isNothing(array_type->getNestedType()));
+}
 
 
 class FunctionWorkdaysBetween final : public IFunction
@@ -112,34 +116,17 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        if (arguments.size() < 2 || arguments.size() > 4)
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                "Number of arguments for function {} doesn't match: passed {}, should be 2, 3 or 4",
-                getName(), arguments.size());
-
-        for (size_t i = 0; i < 2; ++i)
-            if (!isDateOrDate32OrDateTimeOrDateTime64(arguments[i].type))
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Illegal type {} of argument {} of function {}, must be Date, Date32, DateTime or DateTime64",
-                    arguments[i].type->getName(), i + 1, getName());
-
-        if (arguments.size() > 2)
-        {
-            const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[2].type.get());
-            if (!array_type || !(isDateOrDate32(array_type->getNestedType()) || isNothing(array_type->getNestedType())))
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Illegal type {} of argument 3 of function {}, must be Array(Date) or Array(Date32)",
-                    arguments[2].type->getName(), getName());
-        }
-
-        if (arguments.size() > 3)
-        {
-            const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[3].type.get());
-            if (!array_type || !(isNativeInteger(array_type->getNestedType()) || isNothing(array_type->getNestedType())))
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Illegal type {} of argument 4 of function {}, must be Array of integers",
-                    arguments[3].type->getName(), getName());
-        }
+        FunctionArgumentDescriptors mandatory_args{
+            {"start_date", &isDateOrDate32OrDateTimeOrDateTime64, nullptr, "Date, Date32, DateTime or DateTime64"},
+            {"end_date", &isDateOrDate32OrDateTimeOrDateTime64, nullptr, "Date, Date32, DateTime or DateTime64"}
+        };
+        /// The arrays must be constants, but it is not checked here: a constant from a subquery has no column yet.
+        /// It is checked before `executeImpl`, see `getArgumentsThatAreAlwaysConstant`.
+        FunctionArgumentDescriptors optional_args{
+            {"holidays", &isArrayOfDatesOrEmptyArray, nullptr, "const Array(Date) or const Array(Date32)"},
+            {"weekend", &isArrayOfIntegersOrEmptyArray, nullptr, "const Array of integers"}
+        };
+        validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
         return std::make_shared<DataTypeInt64>();
     }
@@ -148,12 +135,12 @@ public:
     {
         VectorWithMemoryTracking<Int64> holidays;
         if (arguments.size() > 2)
-            holidays = getConstantArray(arguments[2], 3);
+            holidays = getConstantArray(arguments[2]);
 
         VectorWithMemoryTracking<Int64> weekend{6, 7};
         if (arguments.size() > 3)
         {
-            weekend = getConstantArray(arguments[3], 4);
+            weekend = getConstantArray(arguments[3]);
             for (Int64 day_of_week : weekend)
                 if (day_of_week < 1 || day_of_week > 7)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -165,28 +152,43 @@ public:
 
         /// The cast uses the time zone of the argument for DateTime and DateTime64.
         auto date_type = std::make_shared<DataTypeDate32>();
-        ColumnPtr col_from = castColumn(arguments[0], date_type)->convertToFullColumnIfConst();
-        ColumnPtr col_to = castColumn(arguments[1], date_type)->convertToFullColumnIfConst();
-        const auto & from_data = assert_cast<const ColumnDate32 &>(*col_from).getData();
-        const auto & to_data = assert_cast<const ColumnDate32 &>(*col_to).getData();
+        ColumnPtr col_from = castColumn(arguments[0], date_type);
+        ColumnPtr col_to = castColumn(arguments[1], date_type);
 
         auto col_res = ColumnInt64::create(input_rows_count);
         auto & res_data = col_res->getData();
-        for (size_t i = 0; i < input_rows_count; ++i)
-            res_data[i] = calendar.workdaysBetween(from_data[i], to_data[i]);
+
+        if (const auto * to_const = checkAndGetColumnConst<ColumnDate32>(col_to.get()))
+        {
+            /// Like `workdaysBetween(created_at, today())`.
+            Int64 workdays_before_to = calendar.workdaysBefore(to_const->getValue<Int32>());
+            const auto & from_data = assert_cast<const ColumnDate32 &>(*col_from).getData();
+            for (size_t i = 0; i < input_rows_count; ++i)
+                res_data[i] = workdays_before_to - calendar.workdaysBefore(from_data[i]);
+        }
+        else if (const auto * from_const = checkAndGetColumnConst<ColumnDate32>(col_from.get()))
+        {
+            Int64 workdays_before_from = calendar.workdaysBefore(from_const->getValue<Int32>());
+            const auto & to_data = assert_cast<const ColumnDate32 &>(*col_to).getData();
+            for (size_t i = 0; i < input_rows_count; ++i)
+                res_data[i] = calendar.workdaysBefore(to_data[i]) - workdays_before_from;
+        }
+        else
+        {
+            const auto & from_data = assert_cast<const ColumnDate32 &>(*col_from).getData();
+            const auto & to_data = assert_cast<const ColumnDate32 &>(*col_to).getData();
+            for (size_t i = 0; i < input_rows_count; ++i)
+                res_data[i] = calendar.workdaysBefore(to_data[i]) - calendar.workdaysBefore(from_data[i]);
+        }
 
         return col_res;
     }
 
 private:
-    [[nodiscard]] VectorWithMemoryTracking<Int64> getConstantArray(const ColumnWithTypeAndName & argument, size_t argument_number) const
+    /// The argument is a constant array, see `getArgumentsThatAreAlwaysConstant`.
+    static VectorWithMemoryTracking<Int64> getConstantArray(const ColumnWithTypeAndName & argument)
     {
-        const auto * col_const = checkAndGetColumnConst<ColumnArray>(argument.column.get());
-        if (!col_const)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-                "Argument {} of function {} must be a constant array", argument_number, getName());
-
-        Array array = col_const->getValue<Array>();
+        Array array = assert_cast<const ColumnConst &>(*argument.column).getValue<Array>();
         VectorWithMemoryTracking<Int64> res;
         res.reserve(array.size());
         for (const Field & element : array)
@@ -223,7 +225,7 @@ workdaysBetween(start_date, end_date[, holidays[, weekend]])
         {"start_date", "The first day of the range.", {"Date", "Date32", "DateTime", "DateTime64"}},
         {"end_date", "The day after the last day of the range.", {"Date", "Date32", "DateTime", "DateTime64"}},
         {"holidays", "Optional. Dates which are not workdays. Must be a constant. Dates can be in any order, can repeat and can fall on weekends.", {"Array(Date)", "Array(Date32)"}},
-        {"weekend", "Optional. Days of the week which are not workdays, numbered from 1 (Monday) to 7 (Sunday) as in `toDayOfWeek`. Must be a constant. Default: `[6, 7]`.", {"Array(UInt8)"}}
+        {"weekend", "Optional. Days of the week which are not workdays, numbered from 1 (Monday) to 7 (Sunday) as in `toDayOfWeek`. Must be a constant. Default: `[6, 7]`.", {"Array((U)Int*)"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the number of workdays from `start_date` up to but not including `end_date`.", {"Int64"}};
     FunctionDocumentation::Examples examples =
