@@ -87,8 +87,8 @@ struct AggregateFunctionTimeSeriesGroupArrayHistogramsData
     {
         const auto & tuple = assert_cast<const ColumnTuple &>(*source);
         const auto & timestamps = getTimestamps(tuple);
-        const auto begin = timestamps.begin() + offset;
-        const auto end = begin + size;
+        const auto * const begin = timestamps.begin() + offset;
+        const auto * const end = begin + size;
         const TimestampType first = *begin;
         if (ranges_order != RangesOrder::None)
         {

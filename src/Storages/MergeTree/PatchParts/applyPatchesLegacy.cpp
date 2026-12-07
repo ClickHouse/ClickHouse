@@ -105,8 +105,8 @@ void CombinedPatchBuilder::build()
             heap.push_back(i);
     }
 
-    for (size_t i = 0; i < all_patch_blocks.size(); ++i)
-        versions.push_back(getColumnUInt64Data(std::as_const(all_patch_blocks[i]), PartDataVersionColumn::name));
+    for (const Block & patch_block : all_patch_blocks)
+        versions.push_back(getColumnUInt64Data(patch_block, PartDataVersionColumn::name));
 
     enum class RowOp
     {

@@ -180,9 +180,9 @@ private:
         using ContainerView = ColumnVectorOrDecimal<T>::ContainerView;
         VectorWithMemoryTracking<ContainerView> containers;
         containers.reserve(columns.size());
-        for (size_t i = 0; i < columns.size(); ++i)
+        for (const IColumn * column : columns)
         {
-            const ColumnVectorOrDecimal<T> * concrete_column = checkAndGetColumn<ColumnVectorOrDecimal<T>>(columns[i]);
+            const ColumnVectorOrDecimal<T> * concrete_column = checkAndGetColumn<ColumnVectorOrDecimal<T>>(column);
             if (!concrete_column)
                 return false;
 
