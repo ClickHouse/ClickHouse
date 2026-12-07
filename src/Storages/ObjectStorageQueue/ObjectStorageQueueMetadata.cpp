@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
 #include <Common/SipHash.h>
@@ -54,6 +55,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
+    extern const int METADATA_MISMATCH;
     extern const int REPLICA_ALREADY_EXISTS;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
@@ -151,7 +153,7 @@ namespace
 ObjectStorageQueueMetadata::ObjectStorageQueueMetadata(
     ObjectStorageType storage_type_,
     const std::string & zookeeper_name_,
-    const fs::path & zookeeper_path_,
+    const std::string & zookeeper_path_,
     const ObjectStorageQueueTableMetadata & table_metadata_,
     size_t cleanup_interval_min_ms_,
     size_t cleanup_interval_max_ms_,
@@ -181,7 +183,7 @@ ObjectStorageQueueMetadata::ObjectStorageQueueMetadata(
     , log(getLogger(fmt::format(
         "StorageObjectStorageQueue({}{})",
         zookeeper_name_ == zkutil::DEFAULT_ZOOKEEPER_NAME ? "" : zookeeper_name_ + ":",
-        zookeeper_path_.string())))
+        zookeeper_path_)))
     , local_file_statuses(
         CurrentMetrics::ObjectStorageQueueMetadataCacheSizeBytes,
         CurrentMetrics::ObjectStorageQueueMetadataCacheSizeElements,
@@ -270,7 +272,8 @@ void ObjectStorageQueueMetadata::startup()
             generateRescheduleInterval(
                 cleanup_interval_min_ms, cleanup_interval_max_ms));
     }
-    if (!update_registry_thread)
+    /// Only `unordered` mode uses the active-server hash ring.
+    if (mode == ObjectStorageQueueMode::UNORDERED && !update_registry_thread)
         update_registry_thread = std::make_unique<ThreadFromGlobalPool>([this](){ updateRegistryFunc(); });
 }
 
@@ -414,7 +417,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
     bool is_initial_query = !context->isDDLOrOnClusterInternal() ||
                             (context->getZooKeeperMetadataTransaction() && context->getZooKeeperMetadataTransaction()->isInitialQuery());
 
-    const fs::path alter_settings_lock_path = zookeeper_path / "alter_settings_lock";
+    const auto alter_settings_lock_path = zkutil::joinZooKeeperPath(zookeeper_path, "alter_settings_lock");
     zkutil::EphemeralNodeHolder::Ptr alter_settings_lock;
     auto zookeeper = getZooKeeper();
 
@@ -438,9 +441,9 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
     }
 
     Coordination::Stat stat;
-    auto metadata_str = zookeeper->get(fs::path(zookeeper_path) / "metadata", &stat);
+    auto metadata_str = zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "metadata"), &stat);
     auto metadata_from_zk = ObjectStorageQueueTableMetadata::parse(metadata_str);
-    auto new_table_metadata{table_metadata};
+    auto new_table_metadata{metadata_from_zk};
 
     for (const auto & change : changes)
     {
@@ -466,7 +469,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
         if (change.name == "processing_threads_num")
         {
             const auto value = change.value.safeGet<UInt64>();
-            if (table_metadata.processing_threads_num == value)
+            if (new_table_metadata.processing_threads_num == value)
             {
                 LOG_TRACE(log, "Setting `processing_threads_num` already equals {}. "
                         "Will do nothing", value);
@@ -477,7 +480,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
         else if (change.name == "loading_retries")
         {
             const auto value = change.value.safeGet<UInt64>();
-            if (table_metadata.loading_retries == value)
+            if (new_table_metadata.loading_retries == value)
             {
                 LOG_TRACE(log, "Setting `loading_retries` already equals {}. "
                         "Will do nothing", value);
@@ -488,7 +491,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
         else if (change.name == "after_processing")
         {
             const auto value = ObjectStorageQueueTableMetadata::actionFromString(change.value.safeGet<String>());
-            if (table_metadata.after_processing == value)
+            if (new_table_metadata.after_processing == value)
             {
                 LOG_TRACE(log, "Setting `after_processing` already equals {}. "
                         "Will do nothing", value);
@@ -499,7 +502,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
         else if (change.name == "tracked_files_limit")
         {
             const auto value = change.value.safeGet<UInt64>();
-            if (table_metadata.tracked_files_limit == value)
+            if (new_table_metadata.tracked_files_limit == value)
             {
                 LOG_TRACE(log, "Setting `tracked_files_limit` already equals {}. "
                         "Will do nothing", value);
@@ -510,7 +513,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
         else if (change.name == "tracked_file_ttl_sec")
         {
             const auto value = change.value.safeGet<UInt64>();
-            if (table_metadata.tracked_files_ttl_sec == value)
+            if (new_table_metadata.tracked_files_ttl_sec == value)
             {
                 LOG_TRACE(log, "Setting `tracked_file_ttl_sec` already equals {}. "
                         "Will do nothing", value);
@@ -539,6 +542,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
             if (table_metadata.buckets == value)
             {
                 LOG_TRACE(log, "Setting `buckets` already equals {}. Will do nothing", value);
+                new_table_metadata.buckets = value;
                 continue;
             }
             if (buckets_num > 1)
@@ -561,14 +565,17 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
     const auto new_metadata_str = new_table_metadata.toString();
     LOG_TRACE(log, "New metadata: {}", new_metadata_str);
 
-    const fs::path table_metadata_path = zookeeper_path / "metadata";
+    const auto table_metadata_path = zkutil::joinZooKeeperPath(zookeeper_path, "metadata");
     /// Here we intentionally do not add zk retries,
     /// because we modify metadata under ephemeral metadata lock,
     /// so we do not want to retry if it expires.
     if (is_initial_query)
         zookeeper->set(table_metadata_path, new_metadata_str, stat.version);
 
-    table_metadata.syncChangeableSettings(new_table_metadata);
+    NameSet changed_names;
+    for (const auto & change : changes)
+        changed_names.insert(change.name);
+    table_metadata.syncChangeableSettings(new_table_metadata, changed_names);
 }
 
 void ObjectStorageQueueMetadata::migrateToBucketsInKeeper(size_t value)
@@ -591,15 +598,16 @@ void ObjectStorageQueueMetadata::migrateToBucketsInKeeper(size_t value)
 
 ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
     const String & zookeeper_name,
-    const fs::path & zookeeper_path,
+    const std::string & zookeeper_path,
     const ObjectStorageQueueSettings & settings,
     const ColumnsDescription & columns,
     const std::string & format,
     const ContextPtr & context,
-    bool is_attach,
+    const ObjectStorageQueueTableMetadata::Source & source,
+    bool strict,
     LoggerPtr log)
 {
-    ObjectStorageQueueTableMetadata table_metadata(settings, columns, format);
+    ObjectStorageQueueTableMetadata table_metadata(settings, columns, format, source);
 
     std::vector<std::string> metadata_paths;
     size_t buckets_num = 0;
@@ -625,7 +633,7 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
     }
 
     auto zk_retries = getKeeperRetriesControl(log);
-    const auto table_metadata_path = zookeeper_path / "metadata";
+    const auto table_metadata_path = zkutil::joinZooKeeperPath(zookeeper_path, "metadata");
     bool warned = false;
 
     zk_retries.retryLoop([&] { getZooKeeper(log, zookeeper_name)->createAncestors(zookeeper_path); });
@@ -643,16 +651,38 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
         {
             auto zk_client = getZooKeeper(log, zookeeper_name);
             std::optional<ObjectStorageQueueTableMetadata> metadata_from_zk;
+            Coordination::Stat stat;
             if (zk_client->exists(table_metadata_path))
             {
-                const auto metadata_str = zk_client->get(table_metadata_path);
+                const auto metadata_str = zk_client->get(table_metadata_path, &stat);
                 LOG_TRACE(log, "Metadata in keeper: {}", metadata_str);
                 metadata_from_zk.emplace(ObjectStorageQueueTableMetadata::parse(metadata_str));
             }
             if (metadata_from_zk.has_value())
             {
                 table_metadata.adjustFromKeeper(metadata_from_zk.value());
+                /// A named collection can change without an `ALTER` of the table, so its source is always checked.
+                if (!strict && !source.from_named_collection && !metadata_from_zk->source_hash.empty()
+                    && table_metadata.source_hash != metadata_from_zk->source_hash)
+                {
+                    LOG_WARNING(log, "The source of this table differs from the source of the queue");
+                    table_metadata.source_hash = metadata_from_zk->source_hash;
+                }
                 table_metadata.checkEquals(metadata_from_zk.value());
+                if (metadata_from_zk->source_hash.empty())
+                {
+                    if (strict)
+                        throw Exception(
+                            ErrorCodes::METADATA_MISMATCH,
+                            "Existing table metadata in ZooKeeper has no source, as an older version wrote it. "
+                            "Attach the main table (following the same `keeper_path`) of this queue on an upgraded server, or use another `keeper_path`");
+
+                    if (!table_metadata.source_hash.empty())
+                    {
+                        metadata_from_zk->source_hash = table_metadata.source_hash;
+                        code = zk_client->trySet(table_metadata_path, metadata_from_zk->toString(), stat.version);
+                    }
+                }
                 return;
             }
 
@@ -665,7 +695,7 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
                     "either `buckets`>1 or `processing_threads_num`>1 (works as `buckets` if it's not specified) "
                     "will not work properly. Please specify them in the CREATE query. See documentation for more details.");
 
-                if (is_attach)
+                if (!strict)
                 {
                     LOG_WARNING(log, message);
                     warned = true;
@@ -684,7 +714,7 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
                 return;
             }
             if (root_removal == RootRemoval::Removed)
-                LOG_INFO(log, "Removed path {} left by an interrupted metadata removal", zookeeper_path.string());
+                LOG_INFO(log, "Removed path {} left by an interrupted metadata removal", zookeeper_path);
 
             requests.emplace_back(zkutil::makeCreateRequest(zookeeper_path, "", zkutil::CreateMode::Persistent));
             requests.emplace_back(zkutil::makeCreateRequest(
@@ -692,7 +722,7 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
 
             for (const auto & path : metadata_paths)
             {
-                const auto zk_path = zookeeper_path / path;
+                const auto zk_path = zkutil::joinZooKeeperPath(zookeeper_path, path);
                 requests.emplace_back(zkutil::makeCreateRequest(zk_path, "", zkutil::CreateMode::Persistent));
             }
 
@@ -734,6 +764,7 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
             last_occupied = true;
             continue;
         }
+        last_occupied = false;
         if (code.has_value())
         {
             if (*code == Coordination::Error::ZNODEEXISTS)
@@ -743,10 +774,12 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
                 LOG_INFO(log, "Got code `{}` for path: {}. "
                         "It looks like the table {} was created by another server at the same moment, "
                         "will retry",
-                        *code, exception.getPathForFirstFailedOp(), zookeeper_path.string());
-                last_occupied = false;
+                        *code, exception.getPathForFirstFailedOp(), zookeeper_path);
                 continue;
             }
+            /// Keeper was changed after the metadata was read, for example by another server, so start again.
+            if (*code == Coordination::Error::ZBADVERSION || *code == Coordination::Error::ZNONODE)
+                continue;
             if (*code != Coordination::Error::ZOK)
                 zkutil::KeeperMultiException::check(*code, requests, responses);
         }
@@ -763,7 +796,7 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
             "under it, leftovers of an incomplete drop, or a removal still in progress; the path "
             "itself can belong to something else entirely. Retry if a drop is in progress, otherwise "
             "use another `keeper_path`; check what is there before removing anything",
-            zookeeper_path.string());
+            zookeeper_path);
 
     throw Exception(
         ErrorCodes::REPLICA_ALREADY_EXISTS,
@@ -858,10 +891,22 @@ void ObjectStorageQueueMetadata::updateNewestCommittedTimestamp(time_t timestamp
     }
 }
 
+void ObjectStorageQueueMetadata::removePipelineLagMetrics(const StorageID & storage_id)
+{
+    /// Under the same mutex as the updates, so that a concurrent update either is removed here or
+    /// starts from an empty watermark and sets the gauge again.
+    std::lock_guard lock(pipeline_lag_watermarks_mutex);
+    pipeline_lag_watermarks.erase(storage_id.getFullTableName());
+    DimensionalMetrics::remove(
+        DimensionalMetrics::ObjectStorageQueueNewestSeenTimestamp, {storage_id.getDatabaseName(), storage_id.getTableName()});
+    DimensionalMetrics::remove(
+        DimensionalMetrics::ObjectStorageQueueNewestCommittedTimestamp, {storage_id.getDatabaseName(), storage_id.getTableName()});
+}
+
 void ObjectStorageQueueMetadata::registerActive(const StorageID & storage_id)
 {
     const auto id = getProcessorID(storage_id);
-    const auto table_path = zookeeper_path / "registry" / id;
+    const auto table_path = zkutil::joinZooKeeperPath(zookeeper_path, "registry", id);
     const auto self = Info::create(storage_id);
 
     Coordination::Error code = {};
@@ -882,9 +927,9 @@ void ObjectStorageQueueMetadata::registerActive(const StorageID & storage_id)
 
 void ObjectStorageQueueMetadata::registerNonActive(const StorageID & storage_id, bool & created_new_metadata)
 {
-    const auto registry_path = zookeeper_path / "registry";
+    const auto registry_path = zkutil::joinZooKeeperPath(zookeeper_path, "registry");
     const auto self = Info::create(storage_id);
-    const auto drop_lock_path = zookeeper_path / "drop";
+    const auto drop_lock_path = zkutil::joinZooKeeperPath(zookeeper_path, "drop");
 
     auto zk_retries = getKeeperRetriesControl(log);
 
@@ -971,7 +1016,7 @@ void ObjectStorageQueueMetadata::registerNonActive(const StorageID & storage_id,
 
 Strings ObjectStorageQueueMetadata::getRegistered(bool active)
 {
-    const auto registry_path = zookeeper_path / "registry";
+    const auto registry_path = zkutil::joinZooKeeperPath(zookeeper_path, "registry");
     auto zk_retries = getKeeperRetriesControl(log);
     Strings registered;
     if (active)
@@ -993,8 +1038,8 @@ Strings ObjectStorageQueueMetadata::getRegistered(bool active)
 
 void ObjectStorageQueueMetadata::unregisterActive(const StorageID & storage_id)
 {
-    const auto registry_path = zookeeper_path / "registry";
-    const auto table_path = registry_path / getProcessorID(storage_id);
+    const auto registry_path = zkutil::joinZooKeeperPath(zookeeper_path, "registry");
+    const auto table_path = zkutil::joinZooKeeperPath(registry_path, getProcessorID(storage_id));
 
     Coordination::Error code = {};
     getKeeperRetriesControl(log).retryLoop([&] { code = getZooKeeper()->tryRemove(table_path); });
@@ -1020,8 +1065,8 @@ void ObjectStorageQueueMetadata::unregisterActive(const StorageID & storage_id)
 
 void ObjectStorageQueueMetadata::unregisterNonActive(const StorageID & storage_id, bool remove_metadata_if_no_registered)
 {
-    const auto registry_path = zookeeper_path / "registry";
-    const auto drop_lock_path = zookeeper_path / "drop";
+    const auto registry_path = zkutil::joinZooKeeperPath(zookeeper_path, "registry");
+    const auto drop_lock_path = zkutil::joinZooKeeperPath(zookeeper_path, "drop");
     const auto self = Info::create(storage_id);
 
     Coordination::Error code = Coordination::Error::ZOK;
@@ -1059,11 +1104,11 @@ void ObjectStorageQueueMetadata::unregisterNonActive(const StorageID & storage_i
                 }
                 else
                 {
-                    LOG_WARNING(log, "Cannot unregister {}: registry {} does not exist", self.table_id, registry_path.string());
+                    LOG_WARNING(log, "Cannot unregister {}: registry {} does not exist", self.table_id, registry_path);
                 }
 
                 if (removal_started && tryRemoveMarkedRoot(*zk_client, zookeeper_path) == RootRemoval::NotOurs)
-                    LOG_WARNING(log, "Did not remove {}: it has children, or it is not the node this removal marked", zookeeper_path.string());
+                    LOG_WARNING(log, "Did not remove {}: it has children, or it is not the node this removal marked", zookeeper_path);
                 return;
             }
 
@@ -1103,7 +1148,7 @@ void ObjectStorageQueueMetadata::unregisterNonActive(const StorageID & storage_i
 
             if (remove_metadata_if_no_registered && count == 0)
             {
-                LOG_TRACE(log, "Removing all metadata in keeper by path: {}", zookeeper_path.string());
+                LOG_TRACE(log, "Removing all metadata in keeper by path: {}", zookeeper_path);
                 if (supports_remove_recursive)
                 {
                     requests.push_back(zkutil::makeCheckRequest(registry_path, stat.version));
@@ -1161,7 +1206,7 @@ void ObjectStorageQueueMetadata::unregisterNonActive(const StorageID & storage_i
 
                     /// `drop` must outlive the subtree it guards, so it is kept here and removed together with the root below.
                     zk_client->tryRemoveChildrenRecursive(
-                        zookeeper_path, /* probably_flat */false, zkutil::RemoveException{drop_lock_path.filename().native()});
+                        zookeeper_path, /* probably_flat */false, zkutil::RemoveException{zkutil::zooKeeperNodeName(drop_lock_path)});
 
                     FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_unregister_before_final_multi);
 
@@ -1176,7 +1221,7 @@ void ObjectStorageQueueMetadata::unregisterNonActive(const StorageID & storage_i
                     {
                         /// The lock is already gone, so the multi could not remove the root with it.
                         if (tryRemoveMarkedRoot(*zk_client, zookeeper_path) == RootRemoval::NotOurs)
-                            LOG_WARNING(log, "Did not remove {}: it has children, or it is not the node this removal marked", zookeeper_path.string());
+                            LOG_WARNING(log, "Did not remove {}: it has children, or it is not the node this removal marked", zookeeper_path);
                     }
                     else
                         zkutil::KeeperMultiException::check(drop_code, drop_requests, drop_responses);
@@ -1404,7 +1449,7 @@ void ObjectStorageQueueMetadata::cleanupThreadFuncImpl()
 {
     auto timer = DB::CurrentThread::getProfileEvents().timer(ProfileEvents::ObjectStorageQueueCleanupMaxSetSizeOrTTLMicroseconds);
 
-    const fs::path zookeeper_cleanup_lock_path = zookeeper_path / "cleanup_lock";
+    const auto zookeeper_cleanup_lock_path = zkutil::joinZooKeeperPath(zookeeper_path, "cleanup_lock");
     const auto zk_client = getZooKeeper();
 
     /// Create a lock so that with distributed processing
@@ -1426,10 +1471,10 @@ void ObjectStorageQueueMetadata::cleanupThreadFuncImpl()
     if (table_metadata.hasTrackedFilesLimit())
     {
         if (cleanup_processed_files)
-            cleanupTrackedNodes(zookeeper_path / "processed", "processed");
+            cleanupTrackedNodes(zkutil::joinZooKeeperPath(zookeeper_path, "processed"), "processed");
 
         if (cleanup_failed_files)
-            cleanupTrackedNodes(zookeeper_path / "failed", "failed");
+            cleanupTrackedNodes(zkutil::joinZooKeeperPath(zookeeper_path, "failed"), "failed");
     }
 
     LOG_TRACE(log, "Node limits check finished");
@@ -1518,10 +1563,9 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
         paths.clear();
     };
 
-    std::filesystem::path nodes_fs_path(nodes_path);
     for (const auto & node : nodes)
     {
-        paths.push_back(nodes_fs_path / node);
+        paths.push_back(zkutil::joinZooKeeperPath(nodes_path, node));
         if (paths.size() == keeper_multiread_batch_size)
             get_paths();
     }
@@ -1668,7 +1712,7 @@ void ObjectStorageQueueMetadata::updateSettings(const SettingsChanges & changes)
 void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes()
 {
     auto zk_retries = getKeeperRetriesControl(log);
-    const fs::path zookeeper_persistent_processing_path = zookeeper_path / "processing";
+    const auto zookeeper_persistent_processing_path = zkutil::joinZooKeeperPath(zookeeper_path, "processing");
 
     Strings persistent_processing_nodes;
 
@@ -1681,7 +1725,7 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes()
     {
         if (code == Coordination::Error::ZNONODE)
         {
-            LOG_TEST(log, "Path {} does not exist", zookeeper_persistent_processing_path.string());
+            LOG_TEST(log, "Path {} does not exist", zookeeper_persistent_processing_path);
             return;
         }
         else
@@ -1691,10 +1735,10 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes()
     Strings bucket_lock_paths;
     if (useBucketsForProcessing())
     {
-        const auto buckets_path = zookeeper_path / "buckets";
+        const auto buckets_path = zkutil::joinZooKeeperPath(zookeeper_path, "buckets");
         for (size_t i = 0; i < getBucketsNum(); ++i)
         {
-            bucket_lock_paths.push_back(buckets_path / toString(i) / "lock");
+            bucket_lock_paths.push_back(zkutil::joinZooKeeperPath(buckets_path, toString(i), "lock"));
         }
     }
 
@@ -1730,7 +1774,7 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes()
 
     for (const auto & node : persistent_processing_nodes)
     {
-        get_batch.push_back(zookeeper_persistent_processing_path / node);
+        get_batch.push_back(zkutil::joinZooKeeperPath(zookeeper_persistent_processing_path, node));
         if (get_batch.size() == keeper_multiread_batch_size)
             get_paths();
     }

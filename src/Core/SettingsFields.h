@@ -3,6 +3,7 @@
 #include <Core/Field.h>
 #include <Core/MultiEnum.h>
 #include <base/types.h>
+#include <Common/SecretString.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Poco/Timespan.h>
 #include <Poco/URI.h>
@@ -371,6 +372,38 @@ struct SettingFieldString final
     void readBinary(ReadBuffer & in);
 };
 
+struct SettingFieldSecretString final
+{
+    SecretString value;
+    bool changed = false;
+    using ValueType = SecretString;
+
+    explicit SettingFieldSecretString(std::string_view str = {}) : value(str) {}
+    explicit SettingFieldSecretString(const String & str) : SettingFieldSecretString(std::string_view{str}) {}
+    explicit SettingFieldSecretString(const char * str) : SettingFieldSecretString(std::string_view{str}) {}
+    explicit SettingFieldSecretString(const Field & f) : SettingFieldSecretString(f.safeGet<String>()) {}
+    SettingFieldSecretString(const SettingFieldSecretString &) = default;
+    SettingFieldSecretString & operator=(const SettingFieldSecretString &) = default;
+
+    SettingFieldSecretString & operator =(const SecretString & str) { value = str; changed = true; return *this; }
+    SettingFieldSecretString & operator =(std::string_view str) { value = str; changed = true; return *this; }
+    SettingFieldSecretString & operator =(const String & str) { *this = std::string_view{str}; return *this; }
+    SettingFieldSecretString & operator =(const char * str) { *this = std::string_view{str}; return *this; }
+    SettingFieldSecretString & operator =(const Field & f) { *this = f.safeGet<String>(); return *this; }
+
+    [[nodiscard]] bool isChanged() const { return changed; }
+    void setChanged(bool changed_) { changed = changed_; }
+
+    operator const SecretString &() const { return value; } /// NOLINT
+    explicit operator Field() const { return String(value); }
+
+    [[nodiscard]] String toString() const { return String(value); }
+    void parseFromString(const String & str) { *this = str; }
+
+    void writeBinary(WriteBuffer & out) const;
+    void readBinary(ReadBuffer & in);
+};
+
 struct SettingFieldMap final
 {
 public:
@@ -691,6 +724,25 @@ public:
 
 private:
     void checkValueNonZero() const;
+};
+
+/// A `UInt64` that is 0 or at least 2, for a limit on the inputs that a merge reads at once: 0 means no
+/// limit, and 1 is rejected, because a merge of one input removes none. Every way of setting the value
+/// checks it, including the string that a serialized query plan carries.
+struct SettingFieldUInt64ZeroOrAtLeastTwo : public SettingFieldUInt64
+{
+public:
+    explicit SettingFieldUInt64ZeroOrAtLeastTwo(UInt64 x = 0);
+    explicit SettingFieldUInt64ZeroOrAtLeastTwo(const Field & f);
+
+    SettingFieldUInt64ZeroOrAtLeastTwo & operator=(UInt64 x);
+    SettingFieldUInt64ZeroOrAtLeastTwo & operator=(const Field & f);
+
+    void parseFromString(const String & str);
+    void readBinary(ReadBuffer & in);
+
+private:
+    void checkValue() const;
 };
 
 }

@@ -83,6 +83,12 @@ struct AggregatedDataVariants : private boost::noncopyable
     std::unique_ptr<AggregationMethodOneNumber<UInt64, AggregatedDataWithUInt64KeyVoid, false>> key64_void;
     std::unique_ptr<AggregationMethodStringNoCache<AggregatedDataWithShortStringKey>>               key_string;
     std::unique_ptr<AggregationMethodPackedString<AggregatedDataWithPackedStringKey>>        key_packed_string;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys32AndPackedString>>   keys32_packed_string;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys64AndPackedString>>   keys64_packed_string;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys128AndPackedString>>  keys128_packed_string;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys32AndPackedStringVoid>>   keys32_packed_string_void;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys64AndPackedStringVoid>>   keys64_packed_string_void;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys128AndPackedStringVoid>>  keys128_packed_string_void;
     std::unique_ptr<AggregationMethodFixedStringNoCache<AggregatedDataWithShortStringKey>>          key_fixed_string;
     std::unique_ptr<AggregationMethodKeysFixed<AggregatedDataWithUInt16Key, false, false, false>>  keys16;
     std::unique_ptr<AggregationMethodKeysFixed<AggregatedDataWithUInt32Key>>                   keys32;
@@ -109,6 +115,12 @@ struct AggregatedDataVariants : private boost::noncopyable
     std::unique_ptr<AggregationMethodOneNumber<UInt64, AggregatedDataWithUInt64KeyVoidTwoLevel, false>> key64_void_two_level;
     std::unique_ptr<AggregationMethodStringNoCache<AggregatedDataWithShortStringKeyTwoLevel>>       key_string_two_level;
     std::unique_ptr<AggregationMethodPackedString<AggregatedDataWithPackedStringKeyTwoLevel>>       key_packed_string_two_level;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys32AndPackedStringTwoLevel>>  keys32_packed_string_two_level;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys64AndPackedStringTwoLevel>>  keys64_packed_string_two_level;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys128AndPackedStringTwoLevel>> keys128_packed_string_two_level;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys32AndPackedStringVoidTwoLevel>>  keys32_packed_string_void_two_level;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys64AndPackedStringVoidTwoLevel>>  keys64_packed_string_void_two_level;
+    std::unique_ptr<AggregationMethodKeysAndPackedString<AggregatedDataWithKeys128AndPackedStringVoidTwoLevel>> keys128_packed_string_void_two_level;
     std::unique_ptr<AggregationMethodFixedStringNoCache<AggregatedDataWithShortStringKeyTwoLevel>>  key_fixed_string_two_level;
     std::unique_ptr<AggregationMethodKeysFixed<AggregatedDataWithUInt32KeyTwoLevel>>           keys32_two_level;
     std::unique_ptr<AggregationMethodKeysFixed<AggregatedDataWithUInt64KeyTwoLevel>>           keys64_two_level;
@@ -226,6 +238,12 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(keys256_void_two_level,     true) \
         M(key_string,                 false) \
         M(key_packed_string,          false) \
+        M(keys32_packed_string,       false) \
+        M(keys64_packed_string,       false) \
+        M(keys128_packed_string,      false) \
+        M(keys32_packed_string_void,  false) \
+        M(keys64_packed_string_void,  false) \
+        M(keys128_packed_string_void, false) \
         M(key_fixed_string,           false) \
         M(keys16,                    false) \
         M(keys32,                    false) \
@@ -255,6 +273,12 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(key64_two_level,            true) \
         M(key_string_two_level,       true) \
         M(key_packed_string_two_level, true) \
+        M(keys32_packed_string_two_level, true) \
+        M(keys64_packed_string_two_level, true) \
+        M(keys128_packed_string_two_level, true) \
+        M(keys32_packed_string_void_two_level, true) \
+        M(keys64_packed_string_void_two_level, true) \
+        M(keys128_packed_string_void_two_level, true) \
         M(key_fixed_string_two_level, true) \
         M(keys32_two_level,          true) \
         M(keys64_two_level,          true) \
@@ -327,6 +351,12 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(keys256_void)     \
         M(key_string)       \
         M(key_packed_string) \
+        M(keys32_packed_string) \
+        M(keys64_packed_string) \
+        M(keys128_packed_string) \
+        M(keys32_packed_string_void) \
+        M(keys64_packed_string_void) \
+        M(keys128_packed_string_void) \
         M(key_fixed_string) \
         M(keys32)           \
         M(keys64)           \
@@ -357,13 +387,23 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(low_cardinality_key_string) \
         M(low_cardinality_key_fixed_string) \
 
+    /// The variants whose table is a fixed hash map, bounded by the key space.
     /// NOLINTNEXTLINE
-    #define APPLY_FOR_VARIANTS_NOT_CONVERTIBLE_TO_TWO_LEVEL(M) \
+    #define APPLY_FOR_VARIANTS_WITH_FIXED_HASH_MAP(M) \
         M(key8)             \
         M(key16)            \
         M(nullable_key8) \
         M(nullable_key16) \
         M(keys16)           \
+        M(low_cardinality_key8) \
+        M(low_cardinality_key16) \
+
+    /// The variants with a better hash function. Only `Aggregator::mergeBlocks` builds them (see
+    /// `chooseMergeBlocksMethod`): their tables take the rows of partially aggregated blocks and are converted to a
+    /// block. They never aggregate source rows, are never merged with another table and never become two-level, so
+    /// the code of those paths is not compiled for them (see `MergeBlocksOnlyAggregationMethod`).
+    /// NOLINTNEXTLINE
+    #define APPLY_FOR_VARIANTS_OF_MERGE_BLOCKS(M) \
         M(key64_hash64)     \
         M(key64_void_hash64) \
         M(keys128_void_hash64) \
@@ -386,13 +426,45 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(nullable_key64_hash64) \
         M(nullable_keys128_hash64) \
         M(nullable_keys256_hash64) \
-        M(low_cardinality_key8) \
-        M(low_cardinality_key16) \
+
+    /// NOLINTNEXTLINE
+    #define APPLY_FOR_VARIANTS_NOT_CONVERTIBLE_TO_TWO_LEVEL(M) \
+        APPLY_FOR_VARIANTS_WITH_FIXED_HASH_MAP(M) \
+        APPLY_FOR_VARIANTS_OF_MERGE_BLOCKS(M) \
 
     /// NOLINTNEXTLINE
     #define APPLY_FOR_VARIANTS_SINGLE_LEVEL(M) \
         APPLY_FOR_VARIANTS_NOT_CONVERTIBLE_TO_TWO_LEVEL(M) \
         APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M) \
+
+    /// The single-level variants that aggregate source rows: all but those of `mergeBlocks`.
+    /// NOLINTNEXTLINE
+    #define APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M) \
+        APPLY_FOR_VARIANTS_WITH_FIXED_HASH_MAP(M) \
+        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M) \
+
+    /// The map variants that have a key-only twin, `NAME_void`. `Aggregator` chooses the twin when there are no
+    /// aggregate functions, so these variants and their two-level forms always have aggregate functions (see
+    /// `AggregationMethodWithKeyOnlyTwin`).
+    /// NOLINTNEXTLINE
+    #define APPLY_FOR_VARIANTS_WITH_KEY_ONLY_TWIN(M) \
+        M(key32) \
+        M(key64) \
+        M(keys32) \
+        M(keys64) \
+        M(keys128) \
+        M(keys256) \
+        M(serialized) \
+        M(nullable_serialized) \
+        M(prealloc_serialized) \
+        M(nullable_prealloc_serialized) \
+        M(nullable_key32) \
+        M(nullable_key64) \
+        M(nullable_keys128) \
+        M(nullable_keys256) \
+        M(keys32_packed_string) \
+        M(keys64_packed_string) \
+        M(keys128_packed_string) \
 
     /// NOLINTNEXTLINE
     #define APPLY_FOR_VARIANTS_TWO_LEVEL(M) \
@@ -406,6 +478,12 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(keys256_void_two_level)     \
         M(key_string_two_level)       \
         M(key_packed_string_two_level) \
+        M(keys32_packed_string_two_level) \
+        M(keys64_packed_string_two_level) \
+        M(keys128_packed_string_two_level) \
+        M(keys32_packed_string_void_two_level) \
+        M(keys64_packed_string_void_two_level) \
+        M(keys128_packed_string_void_two_level) \
         M(key_fixed_string_two_level) \
         M(keys32_two_level)           \
         M(keys64_two_level)           \
@@ -501,9 +579,22 @@ struct AggregatedDataVariants : private boost::noncopyable
     /// the arenas and the overflow row, and leaves the variants empty, with no arena. Calling
     /// this while the variants still own live nontrivial states would leak them undestroyed.
     void resetAfterStateOwnershipTransfer();
-    void init(Type type_, std::optional<size_t> size_hint = std::nullopt);
+    /// The expected number of keys of a table, which `init` preallocates the table for.
+    struct SizeHint
+    {
+        size_t keys = 0;
+        /// The part of `keys` with an empty string, which a table of fixed-width keys and one `String` keeps
+        /// in a sub-table of its own (see `KeysAndPackedStringHashTable`). Such a table is preallocated only
+        /// when the hint tells this part.
+        std::optional<size_t> keys_with_empty_string = std::nullopt;
+    };
+
+    void init(Type type_, std::optional<SizeHint> size_hint = std::nullopt);
     /// Number of rows (different keys).
     size_t size() const;
+    /// The number of keys with an empty string in a table of fixed-width keys and one `String` (see
+    /// `SizeHint`), and 0 for the other methods.
+    size_t sizeWithEmptyString() const;
     size_t sizeWithoutOverflowRow() const;
     /// Memory held by the variants: the arenas (keys and states) plus the active method's
     /// hash-table buffer, which dominates for inline states over fixed keys.
@@ -538,6 +629,10 @@ struct AggregatedDataVariants : private boost::noncopyable
     bool isTwoLevel() const;
     bool isConvertibleToTwoLevel() const;
     static bool isConvertibleToTwoLevel(Type type);
+    /// Whether `type` is a method of fixed-width keys and one `String` key: `keys32_packed_string`,
+    /// `keys64_packed_string`, `keys128_packed_string`, their key-only forms (`_void`) or a two-level form of
+    /// them.
+    static bool isKeysAndPackedString(Type type);
     void convertToTwoLevel();
     /// Builds the cell index of the single-level table (see `AggregationCellIndex`): its cells grouped by
     /// `partition_of(hash)`, so that a merge reads the cells of any run of consecutive partitions without
@@ -613,6 +708,38 @@ void AggregatedDataVariants::indexCells(size_t num_partitions, PartitionOf && pa
 using AggregatedDataVariantsPtr = std::shared_ptr<AggregatedDataVariants>;
 using ManyAggregatedDataVariants = std::vector<AggregatedDataVariantsPtr>;
 using ManyAggregatedDataVariantsPtr = std::shared_ptr<ManyAggregatedDataVariants>;
+
+/// The dispatch over the variants is generated for every variant, so a code path is compiled even for the variants
+/// that never take it. These concepts name such variants: the code path gets an overload or a branch for them that
+/// only throws, in place of its loops. Every variant has a method type of its own (`getDataVariant` is specialized
+/// for each of them), so a concept holds for the variants of its list only.
+
+/// The method of a variant that only `Aggregator::mergeBlocks` builds (see `APPLY_FOR_VARIANTS_OF_MERGE_BLOCKS`).
+template <typename Method>
+concept MergeBlocksOnlyAggregationMethod = false
+#define M(NAME) || std::same_as<Method, decltype(AggregatedDataVariants::NAME)::element_type>
+    APPLY_FOR_VARIANTS_OF_MERGE_BLOCKS(M)
+#undef M
+    ;
+
+/// The method of a map variant that has a key-only twin, or of its two-level form (see
+/// `APPLY_FOR_VARIANTS_WITH_KEY_ONLY_TWIN`).
+template <typename Method>
+concept AggregationMethodWithKeyOnlyTwin = false
+#define M(NAME) \
+    || std::same_as<Method, decltype(AggregatedDataVariants::NAME)::element_type> \
+    || std::same_as<Method, decltype(AggregatedDataVariants::NAME##_two_level)::element_type>
+    APPLY_FOR_VARIANTS_WITH_KEY_ONLY_TWIN(M)
+#undef M
+    ;
+
+/// The method of a variant for `LowCardinality` keys (see `APPLY_FOR_LOW_CARDINALITY_VARIANTS`).
+template <typename Method>
+concept LowCardinalityAggregationMethod = false
+#define M(NAME) || std::same_as<Method, decltype(AggregatedDataVariants::NAME)::element_type>
+    APPLY_FOR_LOW_CARDINALITY_VARIANTS(M)
+#undef M
+    ;
 
 /// The two-level twin of a convertible variant type; other types map to themselves.
 inline AggregatedDataVariants::Type convertToTwoLevelTypeIfPossible(AggregatedDataVariants::Type type)

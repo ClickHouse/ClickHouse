@@ -11,9 +11,7 @@
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnVariant.h>
 
 #include <Interpreters/Context.h>
 
@@ -23,6 +21,7 @@
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/NullableUtils.h>
 
 namespace DB
 {
@@ -36,20 +35,6 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-}
-
-/// Row-wise source null map (ColumnUInt8, 1 = source value is NULL), or nullptr
-/// when the column cannot hold NULLs. Dynamic/Variant encode NULLs with their
-/// null discriminator instead of a separate null map.
-static ColumnPtr getSourceNullMap(const IColumn & source_column)
-{
-    if (const auto * source_nullable = checkAndGetColumn<ColumnNullable>(&source_column))
-        return source_nullable->getNullMapColumnPtr();
-    if (const auto * source_dynamic = checkAndGetColumn<ColumnDynamic>(&source_column))
-        return source_dynamic->getVariantColumn().createNullMap();
-    if (const auto * source_variant = checkAndGetColumn<ColumnVariant>(&source_column))
-        return source_variant->createNullMap();
-    return nullptr;
 }
 
 class FunctionCastOrDefault final : public IFunction
@@ -182,10 +167,8 @@ public:
         auto probe_type = cast_or_null_resolver->getReturnType(cast_args);
         auto cast_func = cast_or_null_resolver->build(cast_args);
         auto cast_result = cast_func->execute(cast_args, probe_type, non_const_column_to_cast->size(), false);
-        auto cast_result_full = cast_result->convertToFullColumnIfLowCardinality();
-        auto cast_null_map_column = getSourceNullMap(*cast_result_full);
-        auto source_column_full = non_const_column_to_cast->convertToFullColumnIfLowCardinality();
-        auto source_null_map_column = getSourceNullMap(*source_column_full);
+        auto cast_null_map_column = getOuterNullMap(*cast_result);
+        auto source_null_map_column = getOuterNullMap(*non_const_column_to_cast);
         const auto * cast_null_map_data = cast_null_map_column
             ? &assert_cast<const ColumnUInt8 &>(*cast_null_map_column).getData()
             : nullptr;
@@ -304,10 +287,10 @@ private:
         FunctionArgumentDescriptors optional_args;
 
         if (isDecimal(type) || isDateTime64(type))
-            mandatory_args.push_back({"scale", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isColumnConst, "const Integer"});
+            mandatory_args.push_back({"scale", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Integer"});
 
         if (isDateTimeOrDateTime64(type))
-            optional_args.push_back({"timezone", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"});
+            optional_args.push_back({"timezone", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"});
 
         optional_args.push_back({"default_value", nullptr, nullptr, "any type"});
 
@@ -422,6 +405,11 @@ Like [`accurateCast`](#accurateCast), but returns a default value instead of thr
 
 If a default value is provided as the second argument, it must be of the target type.
 If no default value is provided, the default value of the target type is used.
+
+Values inside an `Array` or `Map`, such as in a `Nullable(Tuple(Array(UInt8)))` target, are converted as with [`accurateCast`](#accurateCast).
+If such a value cannot be converted, an exception is thrown instead of returning the default value.
+If the element type can contain `NULL`, such as `Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` or `Variant(UInt8)`, the value is converted as with `accurateCastOrNull(value, element_type)` instead.
+A `DateTime` or `DateTime64` element without a time zone does not take the time zone of the source value, unlike a top-level target.
     )";
     FunctionDocumentation::Syntax accurateCastOrDefault_syntax = "accurateCastOrDefault(x, T[, default_value])";
     FunctionDocumentation::Arguments accurateCastOrDefault_arguments = {

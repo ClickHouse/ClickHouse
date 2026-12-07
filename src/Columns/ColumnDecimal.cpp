@@ -15,6 +15,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <Columns/ColumnsCommon.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnCompressed.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
@@ -374,7 +375,7 @@ void ColumnDecimal<T>::updatePermutation(IColumn::PermutationSortDirection direc
 }
 
 template <is_decimal T>
-size_t ColumnDecimal<T>::estimateCardinalityInPermutedRange(const IColumn::Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnDecimal<T>::estimateCardinalityInPermutedRange(IColumn::PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -398,7 +399,7 @@ void ColumnDecimal<T>::getValueNameImpl(WriteBufferFromOwnString & name_buf, siz
 }
 
 template <is_decimal T>
-ColumnPtr ColumnDecimal<T>::permute(const IColumn::Permutation & perm, size_t limit) const
+ColumnPtr ColumnDecimal<T>::permute(IColumn::PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -431,7 +432,7 @@ template <is_decimal T>
 bool ColumnDecimal<T>::tryInsert(const Field & x)
 {
     DecimalField<T> value;
-    if (!x.tryGet<DecimalField<T>>(value))
+    if (!x.tryGet<DecimalField<T>>(value) || value.getScale() != scale)
         return false;
     data.push_back(value);
     return true;
@@ -464,7 +465,20 @@ void ColumnDecimal<T>::doInsertRangeFrom(const IColumn & src, size_t start, size
 }
 
 template <is_decimal T>
-ColumnPtr ColumnDecimal<T>::filter(const IColumn::Filter & filt, ssize_t result_size_hint) const
+void ColumnDecimal<T>::insertFromEither(
+    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
+{
+    insertFromEitherFixedSize(
+        data,
+        assert_cast<const Self &>(src_true).getData(),
+        src_true_is_const,
+        assert_cast<const Self &>(src_false).getData(),
+        src_false_is_const,
+        condition);
+}
+
+template <is_decimal T>
+ColumnPtr ColumnDecimal<T>::filter(IColumn::FilterView filt, ssize_t result_size_hint) const
 {
     size_t size = data.size();
     if (size != filt.size())
@@ -523,7 +537,7 @@ ColumnPtr ColumnDecimal<T>::filter(const IColumn::Filter & filt, ssize_t result_
 }
 
 template <is_decimal T>
-void ColumnDecimal<T>::filter(const IColumn::Filter & filt)
+void ColumnDecimal<T>::filter(IColumn::FilterView filt)
 {
     size_t size = data.size();
     if (size != filt.size())
@@ -579,7 +593,7 @@ void ColumnDecimal<T>::filter(const IColumn::Filter & filt)
 }
 
 template <is_decimal T>
-void ColumnDecimal<T>::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnDecimal<T>::expand(IColumn::FilterView mask, bool inverted)
 {
     expandDataByMask<T>(data, mask, inverted);
 }
@@ -591,7 +605,7 @@ ColumnPtr ColumnDecimal<T>::index(const IColumn & indexes, size_t limit) const
 }
 
 template <is_decimal T>
-ColumnPtr ColumnDecimal<T>::replicate(const IColumn::Offsets & offsets) const
+ColumnPtr ColumnDecimal<T>::replicate(IColumn::OffsetsView offsets) const
 {
     size_t size = data.size();
     if (size != offsets.size())
@@ -682,6 +696,30 @@ template <is_decimal T>
 bool ColumnDecimal<T>::hasOnlyTypeDefaults() const
 {
     return memoryIsZero(data.data(), 0, data.size() * sizeof(T));
+}
+
+template <is_decimal T>
+ColumnPtr ColumnDecimal<T>::createWithOffsets(IColumn::OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+{
+    if (offsets.size() + shift != size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Incompatible sizes of offsets ({}), shift ({}) and size of column {}", offsets.size(), shift, size());
+
+    auto res = this->create(total_rows, scale);
+    auto & res_data = res->getData();
+
+    T default_value = assert_cast<const Self &>(column_with_default_value.getDataColumn()).getElement(0);
+    std::fill(res_data.begin(), res_data.end(), default_value);
+
+    for (size_t i = 0; i < offsets.size(); ++i)
+    {
+        const size_t position = offsets[i];
+        if (position >= total_rows) [[unlikely]]
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Offset of a non-default value {} is out of range [0, {})", position, total_rows);
+        res_data[position] = data[i + shift];
+    }
+
+    return res;
 }
 
 template <is_decimal T>

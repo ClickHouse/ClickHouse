@@ -16,18 +16,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DATA_DIR=$CUR_DIR/data_parquet
 
-# TODO [parquet]: Known issues to investigate:
-
-# ClickHouse Parquet reader doesn't support such complex types, so I didn't burrow into the issue.
-# There is failure due parsing nested arrays or nested maps with NULLs:
-# ../contrib/arrow/cpp/src/arrow/array/array_nested.cc:192:  Check failed: (self->list_type_->value_type()->id()) == (data->child_data[0]->type->id())
-
-# Strange behaviour for repeated_no_annotation.parquet around __buitin_expect, so this file was disabled:
-# debug:
-#   ../contrib/arrow/cpp/src/arrow/array/array_nested.cc:193:  Check failed: self->list_type_->value_type()->Equals(data->child_data[0]->type)
-# release:
-#   Code: 349. DB::Ex---tion: Can not insert NULL data into non-nullable column "phoneNumbers": data for INSERT was parsed from stdin
-
 EXCLUDE=(
     # These have extremely long strings and blow up the output.
     list_monotonically_increasing_offsets.parquet
@@ -112,6 +100,8 @@ EXCLUDE=(
     05444_int96_lower_boundary.parquet
     # Hand-crafted `DELTA_BINARY_PACKED` file for the 05479 filter-in-decoder test.
     05479_delta_binary_packed_filter_int8.parquet
+    # Two-level LIST fixture, tested by 05872.
+    05872_parquet_two_level_list_single_field.parquet
 )
 
 for NAME in $(find "$DATA_DIR" -type f \( -iname '*.parquet' -o -iname '*.parquet.gz' \) -print0 | xargs -0 -n 1 basename | LC_ALL=C sort | grep -vFf <(printf '%s\n' "${EXCLUDE[@]}")); do
