@@ -3,5 +3,10 @@
 namespace DB
 {
 template BuildResult HashJoinTable::insert<HashJoin::MapsAll>(
-    const InsertSettings &, const InsertRows &, size_t, absl::FunctionRef<void(size_t, bool)>, const SavedKeys &);
+    const InsertSettings &,
+    const InsertRows &,
+    size_t,
+    absl::FunctionRef<void(size_t, bool)>,
+    absl::FunctionRef<bool(size_t)>,
+    const SavedKeys &);
 }

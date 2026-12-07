@@ -217,7 +217,7 @@ SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_extern
     log_comment = 'spill_at_threshold_nulls_then_one_key_semi';
 
 -- 1M short `String` keys in one block take less memory than their 16-byte keys, so the block keeps the key column and the
--- keys are not built ahead.
+-- keys built ahead are not kept.
 SELECT 'short String keys', count()
 FROM (SELECT toString(toUInt64(0)) AS k) AS l
 LEFT SEMI JOIN (SELECT toString(number % 100) AS k FROM numbers(1000000)) AS r USING (k)

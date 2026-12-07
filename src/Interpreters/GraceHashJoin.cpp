@@ -1100,6 +1100,8 @@ GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bu
 
 void GraceHashJoin::startInMemoryJoin(size_t bucket_index, size_t parallel_streams)
 {
+    /// The empty tables of the new join count against the spill budget, so the join it replaces goes first.
+    hash_join.reset();
     hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), parallel_streams);
     in_memory_hash.store(no_in_memory_rows, std::memory_order_relaxed);
     bucket_wave_workers = 0;

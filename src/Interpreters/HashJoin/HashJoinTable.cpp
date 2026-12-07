@@ -3,11 +3,13 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
+#include <base/getPageSize.h>
 #include <base/sanitizer_defs.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/joinDispatch.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
+#include <algorithm>
 #include <limits>
 #include <numeric>
 
@@ -66,12 +68,32 @@ HashJoinTable::HashJoinTable(
     /// The two-level maps have the Robin Hood grower, except the direct-addressed ones, whose buckets a round never sizes.
     robin_hood_buckets = layout.two_level ? robin_hood_mode : RobinHoodMode::Never;
 
-    /// The arenas are counted only after each insert, so one insert can go past the spill budget by the keys and row lists it
-    /// adds, rounded up to arena chunks. A round starts only if the arenas it estimates would fit.
-    static constexpr size_t arena_linear_growth_threshold = 4 * 1024 * 1024;
-    arenas.reserve(layout.num_build_streams);
-    for (size_t stream = 0; stream < layout.num_build_streams; ++stream)
-        arenas.push_back(std::make_unique<Arena>(/*initial_size_=*/4096, /*growth_factor_=*/2, arena_linear_growth_threshold));
+    arenas.resize(layout.num_build_streams);
+    setArenaChunkBytes(max_arena_chunk_bytes);
+}
+
+void HashJoinTable::setArenaChunkBytes(size_t bytes)
+{
+    arena_chunk_bytes = std::clamp(bytes, min_arena_chunk_bytes, max_arena_chunk_bytes);
+    for (auto & arena : arenas)
+    {
+        if (arena && arena->allocatedBytes())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot change the chunk size of a join arena that holds memory");
+        arena = std::make_unique<Arena>(initial_arena_chunk_bytes, /*growth_factor_=*/2, arena_chunk_bytes);
+    }
+}
+
+size_t HashJoinTable::arenaGrowthBound(const Arena & arena, size_t bytes) const
+{
+    const size_t remaining = arena.remainingSpaceInCurrentMemoryChunk();
+    if (bytes <= remaining)
+        return 0;
+    /// The chunks before the last hold the rest of the bytes. The last is at most the chunk size, and while the chunks double it
+    /// is at most twice all the chunks before it. Chunks are whole pages.
+    const size_t more = bytes - remaining;
+    const size_t before_last = more + more / 16;
+    const size_t last = std::min(arena_chunk_bytes, std::max(initial_arena_chunk_bytes, 2 * (arena.allocatedBytes() + before_last)));
+    return before_last + last + static_cast<size_t>(getPageSize());
 }
 
 size_t HashJoinTable::arenaBytes() const

@@ -1274,11 +1274,16 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
                 .must_keep_right_blocks = mustKeepRightBlocks(),
                 .asof_type = getAsofType(),
                 .asof_inequality = getAsofInequality()};
+            ArenaHold arena_hold;
             const auto add_bytes = [&](size_t bytes, bool buffers)
             {
                 data->addBytes(data->bucket_bytes, bytes);
-                accountInsertedMapBytes(bytes, buffers);
+                if (buffers)
+                    accountInsertedMapBytes(bytes, /*buffers=*/true);
+                else
+                    settleArenaBytes(arena_hold, bytes);
             };
+            const auto reserve_arena = [&](size_t bytes) { return reserveArenaBytes(arena_hold, bytes); };
             const BuildResult result = data->tables[clause]->insert<Maps>(
                 settings,
                 {key_columns,
@@ -1291,6 +1296,7 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
                  key_columns.empty() ? stored_block.blockRows() : key_columns.at(0)->size()},
                 stream,
                 add_bytes,
+                reserve_arena,
                 saved_keys);
             is_inserted = result.is_inserted;
             res.full = result.full;
@@ -2054,6 +2060,7 @@ void HashJoin::releaseBuildState()
     build_state->inserts_directly.store(false, std::memory_order_relaxed);
     data->setBytes(data->waiting_size, 0);
     build_state->unconsumed_table_reserve.store(0, std::memory_order_relaxed);
+    build_state->unconsumed_arena_reserve.store(0, std::memory_order_relaxed);
     build_state->cell_flags_reserved = 0;
     spill_budget->release(build_state->maps_budget_bytes.exchange(0, std::memory_order_relaxed));
 }

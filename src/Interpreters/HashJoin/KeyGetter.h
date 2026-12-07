@@ -198,8 +198,8 @@ struct LowCardinalityKeyGetterForJoin
 ///   `skip[i] != 0` may be left unset.
 /// `getKeyHolder` builds the key of a row, or reads keys built ahead:
 /// - after `buildAllKeys` or `usePrebuiltKeys`, the keys of the rows that the selector of a block lists. The slot scatter
-///   of a parallel build calls `buildAllKeys`, and so does `HashJoinTable::saveKeys`. The slot inserts pass the keys built
-///   there to `usePrebuiltKeys`;
+///   of a parallel build calls `buildAllKeys`, and so do `HashJoinTable::saveKeys` and `HashJoinTable::hasNewKeys` where the
+///   keys of the block fit in the memory the query has left. The slot inserts pass the keys built there to `usePrebuiltKeys`;
 /// - after `prepareRange`, the keys of a continuous range of rows, built 256 rows at a time when a read goes past the
 ///   built ones. Each insert of the build and each key search of the probe prepares its rows before it creates its
 ///   prefetcher, so each key is built once for both the prefetch and the lookup: a range with `prepareRange`, a row list
@@ -288,6 +288,19 @@ struct PreparedJoinKeys
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The join key built for row {} is not the key of that row", check_row);
         ready_begin = 0;
         ready_keys = keys;
+    }
+
+    /// Like `prepareRange` for the rows that `selector` lists, which are read in its order: no buffer holds the keys of the
+    /// whole block. If `selector` lists rows out of order, each key is built where it is read.
+    void prepareSelectedRows(const ScatteredBlock::Selector & selector, const UInt8 * skip)
+    {
+        skip = skipOrAllSelected(skip);
+        if (selector.isContinuousRange())
+            return prepareRange(selector.getRange(), skip);
+        const auto & rows = selector.getIndexes().getData();
+        if (rows.empty() || !std::is_sorted(rows.begin(), rows.end()))
+            return prepareRange({0, 0}, skip);
+        prepareRange({rows.front(), rows.back() + 1}, skipUnlisted(rows, rows.front(), rows.back() + 1, skip));
     }
 
     /// Drops the keys prepared before. Unless `rows` is a non-empty ascending list, each key is built where it is read.

@@ -428,8 +428,10 @@ void SpillingHashJoin::switchUnderLock(JoinBuildContext context, bool spill_imme
         keep_left_block_order ? "Switching the join to MergeJoin failed" : "Switching the join to GraceHashJoin failed",
         [&]
         {
-            chosen_join = make_external_join();
+            /// The new join rebuilds from the stored blocks, and its empty tables count against the budget, so the old maps
+            /// go first.
             hash_join->releaseJoinMaps();
+            chosen_join = make_external_join();
             /// `spill` has no build-stream identity. Replay under the exclusive lock before publishing
             /// the new join, so its `serial` context cannot overlap another insert into that join.
             if (spill_immediately)

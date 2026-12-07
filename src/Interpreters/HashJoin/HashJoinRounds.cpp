@@ -145,6 +145,16 @@ struct WaitingKeys
     ConstNullMapPtr null_map = nullptr;
 };
 
+/// Takes up to `bytes` out of `reserve`, and returns how much it took.
+size_t takeReserve(std::atomic<size_t> & reserve, size_t bytes)
+{
+    size_t cur = reserve.load(std::memory_order_relaxed);
+    size_t taken = std::min(cur, bytes);
+    while (taken && !reserve.compare_exchange_weak(cur, cur - taken, std::memory_order_relaxed))
+        taken = std::min(cur, bytes);
+    return taken;
+}
+
 void runKeysStoppedTest(HashJoinBuildState & state, size_t keys, size_t sketched_rows, size_t waiting_rows)
 {
     auto & test = state.keys_stopped;
@@ -203,32 +213,64 @@ void HashJoin::setSpillBudget(JoinSpillBudgetPtr budget, bool limit_stops_each_s
     spill_budget = std::move(budget);
     build_state->unlimited = spill_budget->getLimit() == JoinSpillBudget::unlimited;
     build_state->limit_stops_each_stream = limit_stops_each_stream;
+
+    /// The chunks that the build streams have started, and fill only later, take at most 1/16 of a limited budget.
+    const size_t chunk_bytes = build_state->unlimited ? HashJoinTable::max_arena_chunk_bytes
+                                                      : spill_budget->getLimit() / 16 / std::max<size_t>(1, build_layout.num_build_streams);
+    for (auto & table : data->tables)
+        table->setArenaChunkBytes(std::bit_floor(std::max<size_t>(chunk_bytes, 1)));
 }
 
 void HashJoin::accountInsertedMapBytes(size_t bytes, bool buffers)
 {
+    bytes -= takeReserve(buffers ? build_state->unconsumed_table_reserve : build_state->unconsumed_arena_reserve, bytes);
     if (bytes == 0)
         return;
-
-    if (buffers)
-    {
-        auto & reserve = build_state->unconsumed_table_reserve;
-        size_t cur = reserve.load(std::memory_order_relaxed);
-        size_t consumed = std::min(cur, bytes);
-        while (consumed && !reserve.compare_exchange_weak(cur, cur - consumed, std::memory_order_relaxed))
-            consumed = std::min(cur, bytes);
-        bytes -= consumed;
-        if (bytes == 0)
-            return;
-    }
 
     spill_budget->acquireUnchecked(bytes);
     build_state->maps_budget_bytes.fetch_add(bytes, std::memory_order_relaxed);
 }
 
-void HashJoin::releaseUnconsumedTableReserve()
+bool HashJoin::reserveArenaBytes(ArenaHold & hold, size_t bytes)
 {
-    if (const size_t leftover = build_state->unconsumed_table_reserve.exchange(0, std::memory_order_relaxed))
+    const size_t held = hold.from_reserve + hold.acquired;
+    if (bytes <= held || !build_state->arena_checked.load(std::memory_order_relaxed))
+        return true;
+    size_t more = bytes - held;
+    const size_t taken = takeReserve(build_state->unconsumed_arena_reserve, more);
+    hold.from_reserve += taken;
+    more -= taken;
+    if (more == 0)
+        return true;
+    if (!spill_budget->tryAcquire(more))
+        return false;
+    hold.acquired += more;
+    build_state->maps_budget_bytes.fetch_add(more, std::memory_order_relaxed);
+    return true;
+}
+
+void HashJoin::settleArenaBytes(ArenaHold & hold, size_t grown)
+{
+    /// The growth takes the acquired bytes first, so that the rest of the reserve stays for the later inserts of the round.
+    const size_t acquired = std::exchange(hold.acquired, 0);
+    const size_t from_reserve = std::exchange(hold.from_reserve, 0);
+    const size_t used_acquired = std::min(grown, acquired);
+    const size_t used_reserve = std::min(grown - used_acquired, from_reserve);
+    if (const size_t unused = acquired - used_acquired)
+    {
+        build_state->maps_budget_bytes.fetch_sub(unused, std::memory_order_relaxed);
+        spill_budget->release(unused);
+    }
+    if (const size_t unused = from_reserve - used_reserve)
+        build_state->unconsumed_arena_reserve.fetch_add(unused, std::memory_order_relaxed);
+    accountInsertedMapBytes(grown - used_acquired - used_reserve, /*buffers=*/false);
+}
+
+void HashJoin::releaseUnconsumedReserves()
+{
+    const size_t leftover = build_state->unconsumed_table_reserve.exchange(0, std::memory_order_relaxed)
+        + build_state->unconsumed_arena_reserve.exchange(0, std::memory_order_relaxed);
+    if (leftover)
     {
         build_state->maps_budget_bytes.fetch_sub(leftover, std::memory_order_relaxed);
         spill_budget->release(leftover);
@@ -285,7 +327,10 @@ bool HashJoin::stopStream(size_t stream)
     return build_state->streams[stream].stopped.exchange(true, std::memory_order_relaxed);
 }
 
-size_t HashJoin::RoundPlan::bytes() const { return JoinSpillBudget::add(reserved_bytes, transient_bytes); }
+size_t HashJoin::RoundPlan::bytes() const
+{
+    return JoinSpillBudget::add(JoinSpillBudget::add(reserved_bytes, transient_bytes), arena_bytes);
+}
 
 std::optional<HashJoin::RoundPlan> HashJoin::smallerPlan(size_t keys, const RoundPlan & plan) const
 {
@@ -379,20 +424,22 @@ HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, 
     /// A repeated key of `MapsAll` adds a row-list node. With `grown`, `keys` bounds the rows, and each may repeat a key.
     if (table.holds<MapsAll>())
     {
-        plan.transient_bytes
+        plan.arena_bytes
             = static_cast<size_t>(static_cast<double>(keys) * (grown ? 1.0 : build_state->repeated_share.load(std::memory_order_relaxed)))
             * row_ref_list_node_bytes;
         /// A key of `n` rows takes at most `(n - 1) / RowRefList::Batch::SLOTS` nodes besides its first one.
         if (!grown)
         {
             const size_t new_keys = keys > table.keys() ? keys - table.keys() : 0;
-            plan.overflow_node_bytes = JoinSpillBudget::mul(
-                (waiting_rows > new_keys ? waiting_rows - new_keys : 0) / RowRefList::Batch::SLOTS, row_ref_list_node_bytes);
+            plan.arena_bytes = JoinSpillBudget::add(
+                plan.arena_bytes,
+                JoinSpillBudget::mul(
+                    (waiting_rows > new_keys ? waiting_rows - new_keys : 0) / RowRefList::Batch::SLOTS, row_ref_list_node_bytes));
         }
     }
     if (build_state->string_keys && waiting_rows)
-        plan.transient_bytes = JoinSpillBudget::add(
-            plan.transient_bytes,
+        plan.arena_bytes = JoinSpillBudget::add(
+            plan.arena_bytes,
             static_cast<size_t>(
                 static_cast<double>(build_state->waiting_key_bytes.load(std::memory_order_relaxed))
                 * std::min(1.0, static_cast<double>(keys) / static_cast<double>(waiting_rows))));
@@ -447,7 +494,8 @@ bool HashJoin::dropBlockWithoutNewKeys(
         kind,
         strictness,
         getMapsKind(),
-        [&]<JoinKind, JoinStrictness, typename Maps>() { has_new_keys = data->tables.front()->hasNewKeys<Maps>(insert_rows, saved_keys); });
+        [&]<JoinKind, JoinStrictness, typename Maps>()
+        { has_new_keys = data->tables.front()->hasNewKeys<Maps>(insert_rows, saved_keys, maxSavedKeyBytes()); });
     if (has_new_keys)
         return false;
     if (getMapsKind() == JoinMapsKind::Set)
@@ -515,12 +563,17 @@ HashJoinPreparedBlock HashJoin::prepareWaitingBlock(
         /// The insert of an `ASOF` join reads the `ASOF` column too, and that of a block that stores no column takes its rows from
         /// the key columns, so nothing is built ahead for them.
         const size_t max_saved_bytes = strictness == JoinStrictness::Asof || stored.columns.empty() ? 0 : maxSavedKeyBytes();
+        /// Keys built ahead are kept if they replace the key columns that the block would keep for the insert, or if they are
+        /// smaller than those columns: building such a key again reads the longer values, a SipHash for a long string. A key no
+        /// smaller than its values is a copy of them, and beside a key column that the stored block keeps it would only take memory.
+        const bool keep_keys = std::ranges::all_of(key_sources, [](const WaitingKeySource & source) { return source.converted != nullptr; })
+            || block.rows() * sizeof(UInt128) < keyColumnBytes(prepared.key_columns);
         dispatchJoinShape(
             kind,
             strictness,
             getMapsKind(),
             [&]<JoinKind, JoinStrictness, typename Maps>()
-            { data->tables.front()->saveKeys<Maps>(insert_rows, waiting.saved_keys, &sketch, max_saved_bytes); });
+            { data->tables.front()->saveKeys<Maps>(insert_rows, waiting.saved_keys, &sketch, max_saved_bytes, keep_keys); });
     }
 
     const bool keys_built = !waiting.saved_keys.prebuilt_keys.empty();
@@ -725,6 +778,7 @@ void HashJoin::insertDirectly(
     const auto join_mask = JoinCommon::getColumnAsMask(block, state.right_condition_column);
 
     /// Not fed to the sketch: the estimate counts the keys of a direct insert in the tables, see `HashJoinBuildState::direct_keys`.
+    /// The keys built ahead serve both `dropBlockWithoutNewKeys` and the insert, and go with this call.
     SavedKeys saved_keys;
     {
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::HashJoinSaveKeysMicroseconds);
@@ -734,7 +788,7 @@ void HashJoin::insertDirectly(
             strictness,
             getMapsKind(),
             [&]<JoinKind, JoinStrictness, typename Maps>()
-            { data->tables.front()->saveKeys<Maps>(insert_rows, saved_keys, nullptr, maxSavedKeyBytes()); });
+            { data->tables.front()->saveKeys<Maps>(insert_rows, saved_keys, nullptr, maxSavedKeyBytes(), /*keep_keys=*/true); });
     }
 
     /// The tables do not grow below the fill limit of the round, so only the block is checked.
@@ -973,7 +1027,7 @@ size_t HashJoin::tryFreeByEarlyRound(size_t at_least_bytes)
 bool HashJoin::fitsWithoutRound(bool checked)
 {
     auto & state = *build_state;
-    releaseUnconsumedTableReserve();
+    releaseUnconsumedReserves();
     const size_t total_cell_flags = cellFlagsBytes(data->tables.front()->bufferSizeInCells());
     const size_t flags_increase = total_cell_flags > state.cell_flags_reserved ? total_cell_flags - state.cell_flags_reserved : 0;
     if (flags_increase > 0)
@@ -1129,7 +1183,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
         return nullptr;
     }
 
-    releaseUnconsumedTableReserve();
+    releaseUnconsumedReserves();
 
     ProfileEvents::increment(ProfileEvents::HashJoinRounds);
     auto round = std::make_shared<Round>(*this);
@@ -1199,11 +1253,9 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
         auto acquire = [&](const RoundPlan & candidate, size_t also_fits = 0)
         {
             const size_t bytes = candidate.bytes();
-            /// The spill budget counts the arena after each insert of the round, the hard memory limits only here.
-            const size_t hard_limit_bytes = JoinSpillBudget::add(bytes, candidate.overflow_node_bytes);
-            if (!tryAcquireForSpill(*spill_budget, bytes, also_fits, JoinSpillBudget::add(hard_limit_bytes, also_fits)))
+            if (!tryAcquireForSpill(*spill_budget, bytes, also_fits, JoinSpillBudget::add(bytes, also_fits)))
                 return false;
-            if (!reserveRoundGrowth(*round, hard_limit_bytes))
+            if (!reserveRoundGrowth(*round, bytes))
             {
                 spill_budget->release(bytes);
                 return false;
@@ -1213,7 +1265,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
         };
         /// The sparser tables only make lookups faster, so they are taken only with room for them twice: the round keeps the
         /// slack that its inserts may need.
-        bool acquired = sparser && acquire(*sparser, JoinSpillBudget::add(sparser->bytes(), sparser->overflow_node_bytes));
+        bool acquired = sparser && acquire(*sparser, sparser->bytes());
         if (acquired)
             plan = *sparser;
         else
@@ -1230,12 +1282,12 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
         {
             LOG_DEBUG(
                 log,
-                "{}No room in the spill budget or the memory limits for the tables of {} keys: {} bytes and {} bytes of row-list nodes, "
+                "{}No room in the spill budget or the memory limits for the tables of {} keys: {} bytes, {} of them in the arenas, "
                 "{} used of {}",
                 instance_log_id,
                 keys,
                 plan.bytes(),
-                plan.overflow_node_bytes,
+                plan.arena_bytes,
                 spill_budget->getUsed(),
                 spill_budget->getLimit());
             result = RoundResult::Refused;
@@ -1246,14 +1298,18 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     {
         /// Without a limit the round takes the smaller tables if only they fit in the memory limits, and the larger ones if
         /// neither does: the inserts then fail at the memory limit.
-        if (state.unlimited && JoinSpillBudget::add(plan.bytes(), plan.overflow_node_bytes) > getQueryHardRoom())
+        if (state.unlimited && plan.bytes() > getQueryHardRoom())
             if (const auto smaller = smallerPlan(keys, plan))
                 plan = with_old_buffers(*smaller);
         spill_budget->acquireUnchecked(plan.reserved_bytes);
+        /// The inserts count their arenas after they grow.
+        plan.arena_bytes = 0;
     }
 
-    state.maps_budget_bytes.fetch_add(plan.reserved_bytes, std::memory_order_relaxed);
+    state.arena_checked.store(checked && !state.unlimited, std::memory_order_relaxed);
+    state.maps_budget_bytes.fetch_add(JoinSpillBudget::add(plan.reserved_bytes, plan.arena_bytes), std::memory_order_relaxed);
     state.unconsumed_table_reserve.store(plan.table_bytes_increase, std::memory_order_relaxed);
+    state.unconsumed_arena_reserve.store(plan.arena_bytes, std::memory_order_relaxed);
     state.cell_flags_reserved = std::max(state.cell_flags_reserved, plan.total_cell_flags);
 
     /// Of the limits, only `max_bytes_in_join` counts the tables, and it must count only the tables of the keys inserted so far:
@@ -1463,7 +1519,7 @@ HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externall
     }
     if (full)
     {
-        releaseUnconsumedTableReserve();
+        releaseUnconsumedReserves();
         if (!stopped_externally && limit_reached && !state.limit_stops_each_stream)
             return RoundResult::Done;
         LOG_DEBUG(log, "{}The keys outgrew the tables of the round, or its inserts outgrew the spill budget", instance_log_id);
@@ -1489,7 +1545,7 @@ HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externall
         && (round.keys_stopped || dropped_rows * keys_stopped_rows_per_new_key >= round_rows * (keys_stopped_rows_per_new_key - 1));
     /// A concurrent round turned them on at its open, and a direct insert may have turned them off since.
     if (!enable_direct_insert)
-        releaseUnconsumedTableReserve();
+        releaseUnconsumedReserves();
     else if (!round.concurrent)
         state.inserts_directly.store(true, std::memory_order_relaxed);
     return RoundResult::Done;

@@ -963,7 +963,18 @@ private:
     void helpEarlyRound(size_t stream, bool wait_for_end);
     bool fitsWithoutRound(bool checked);
     void accountInsertedMapBytes(size_t bytes, bool buffers);
-    void releaseUnconsumedTableReserve();
+    void releaseUnconsumedReserves();
+    /// The bytes of the spill budget that one insert holds for the growth of its arena: taken from
+    /// `HashJoinBuildState::unconsumed_arena_reserve`, and acquired.
+    struct ArenaHold
+    {
+        size_t from_reserve = 0;
+        size_t acquired = 0;
+    };
+    /// Makes `hold` at least `bytes`, unless the arena is counted only after the insert. False if the spill budget has no room.
+    bool reserveArenaBytes(ArenaHold & hold, size_t bytes);
+    /// Counts the `grown` bytes of the arena, out of `hold` first, and frees the rest of `hold`.
+    void settleArenaBytes(ArenaHold & hold, size_t grown);
     size_t getJoinBudgetBytes() const;
     bool earlyRoundMayFree() const;
     size_t cellFlagsBytes(size_t cells) const;
@@ -1052,11 +1063,11 @@ private:
         size_t total_cell_flags = 0;
         /// Permanent growth of hash table buffers, used flags, and not-joined maps.
         size_t reserved_bytes = 0;
-        /// Peak bytes needed during inserts (arena growth and concurrent bucket rehashing), checked on admission only.
+        /// The old buffers that the bucket resizes of the inserts hold for a while, checked on admission only.
         size_t transient_bytes = 0;
-        /// The row-list nodes that the repeated keys may take besides their first ones: checked against the hard memory limits and
-        /// reserved from the workload, but not taken from the spill budget, which counts them after each insert.
-        size_t overflow_node_bytes = 0;
+        /// The arena growth: the row-list nodes of the repeated keys and the copies of new string keys. Held from admission, so
+        /// that the inserts take it before they reserve more, see `reserveArenaBytes`.
+        size_t arena_bytes = 0;
 
         [[nodiscard]] size_t bytes() const;
     };

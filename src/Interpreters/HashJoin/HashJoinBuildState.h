@@ -163,6 +163,12 @@ struct HashJoinBuildState
     std::atomic<size_t> maps_budget_bytes{0};
     /// Reserved hash table buffer growth not yet consumed by `accountInsertedMapBytes`.
     std::atomic<size_t> unconsumed_table_reserve{0};
+    /// The arena growth that the round reserved, not yet consumed by `accountInsertedMapBytes` or held by an insert, see
+    /// `HashJoin::reserveArenaBytes`.
+    std::atomic<size_t> unconsumed_arena_reserve{0};
+    /// Whether the inserts reserve their arena growth before they make it: in a round that `checked` the spill budget. Set when
+    /// a round opens, and kept for the direct inserts after it.
+    std::atomic<bool> arena_checked{false};
     /// Cell-indexed `used_flags` bytes already included in `maps_budget_bytes`.
     size_t cell_flags_reserved = 0;
 

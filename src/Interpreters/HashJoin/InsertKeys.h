@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/ColumnLowCardinality.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/RowRefs.h>
@@ -9,6 +10,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <optional>
 #include <type_traits>
 
@@ -272,9 +274,11 @@ BuildResult HashJoinTable::insert(
     const InsertRows & rows,
     size_t stream,
     absl::FunctionRef<void(size_t, bool)> add_bytes,
+    absl::FunctionRef<bool(size_t)> reserve_arena,
     const SavedKeys & saved_keys)
 {
-    return dispatchType([&]<Type TYPE>() { return insertTyped<TYPE, Maps>(settings, rows, arena(stream), add_bytes, saved_keys); });
+    return dispatchType([&]<Type TYPE>()
+                        { return insertTyped<TYPE, Maps>(settings, rows, arena(stream), add_bytes, reserve_arena, saved_keys); });
 }
 
 template <HashJoin::Type TYPE, typename Maps>
@@ -283,6 +287,7 @@ BuildResult HashJoinTable::insertTyped(
     const InsertRows & rows,
     Arena & arena,
     absl::FunctionRef<void(size_t, bool)> add_bytes,
+    absl::FunctionRef<bool(size_t)> reserve_arena,
     const SavedKeys & saved_keys)
 {
     using Map = JoinMapOf<TYPE, Maps>;
@@ -357,6 +362,31 @@ BuildResult HashJoinTable::insertTyped(
     if constexpr (!SetJoinMaps<Maps>)
         result.is_inserted = !std::is_same_v<Maps, HashJoin::MapsOne>;
 
+    /// What a row can add to the arena: a row-list node, see `RowRefList::insert`, aligned after a string. A new string key is
+    /// copied whole, and the rows of a slot take their share of the key columns. A `LowCardinality` column counts no shared
+    /// dictionary in its bytes, so its rows take the average value of the dictionary instead.
+    constexpr size_t node_bytes = std::is_same_v<Maps, HashJoin::MapsAll> ? sizeof(RowRefList::Batch) + alignof(RowRefList::Batch) - 1 : 0;
+    constexpr bool copies_keys
+        = savesMapHash(TYPE) || TYPE == Type::low_cardinality_key_string || TYPE == Type::low_cardinality_key_fixed_string;
+    double key_bytes_per_row = 0;
+    if constexpr (copies_keys)
+    {
+        for (const auto * column : rows.key_columns)
+        {
+            const IColumn * values = column;
+            size_t num_values = rows.num_rows;
+            if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column))
+            {
+                values = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
+                num_values = values->size();
+            }
+            if (num_values)
+                key_bytes_per_row += static_cast<double>(values->byteSize()) / static_cast<double>(num_values);
+        }
+    }
+    const auto arena_bytes_of = [&](size_t num_rows)
+    { return num_rows * node_bytes + static_cast<size_t>(std::ceil(static_cast<double>(num_rows) * key_bytes_per_row)); };
+
     auto insert_slot = [&](size_t slot)
     {
         /// A full slot ends the round, the rest of the block stays out.
@@ -388,25 +418,49 @@ BuildResult HashJoinTable::insertTyped(
                 return JoinBuild::insertKeys<Maps, row_list, keeps_map_hash>(map, key_getter, args);
             return JoinBuild::insertKeys<Maps, row_list, /*with_hashes=*/false>(map, key_getter, args);
         };
-        BuildResult slot_result;
-        if (selector.isContinuousRange())
+        /// Inserts the rows `[begin, end)` of the slot.
+        auto insert_part = [&](size_t begin, size_t end)
         {
-            const auto range = selector.getRange();
-            args.rows = {.first = range.first, .size = range.second - range.first};
-            slot_result = insert_rows.template operator()</*row_list=*/false>();
-        }
-        else
+            if (selector.isContinuousRange())
+            {
+                args.rows = {.first = selector.getRange().first + begin, .size = end - begin};
+                return insert_rows.template operator()</*row_list=*/false>();
+            }
+            args.rows = {.rows = selector.getIndexes().getData().data() + begin, .size = end - begin};
+            return insert_rows.template operator()</*row_list=*/true>();
+        };
+
+        /// The rows go in only once the spill budget holds what the arena may grow by. A part that fits in the current chunk needs
+        /// nothing more, so if the whole slot does not fit, the rows go in by smaller parts and only the next chunk is reserved.
+        const size_t slot_rows = selector.size();
+        size_t begin = 0;
+        while (begin < slot_rows && !result.full)
         {
-            const auto & indexes = selector.getIndexes().getData();
-            args.rows = {.rows = indexes.data(), .size = indexes.size()};
-            slot_result = insert_rows.template operator()</*row_list=*/true>();
+            size_t part_rows = slot_rows - begin;
+            if (arena_bytes_of(1))
+            {
+                const auto may_grow
+                    = [&] { return arena.allocatedBytes() - arena_bytes_before + arenaGrowthBound(arena, arena_bytes_of(part_rows)); };
+                while (!reserve_arena(may_grow()))
+                {
+                    if (part_rows == 1)
+                    {
+                        result.full = true;
+                        return;
+                    }
+                    const size_t fit_rows = arena.remainingSpaceInCurrentMemoryChunk() / arena_bytes_of(1);
+                    part_rows = std::max<size_t>(1, std::min(part_rows / 2, fit_rows));
+                }
+            }
+            const BuildResult part_result = insert_part(begin, begin + part_rows);
+            begin += part_rows;
+
+            result.is_inserted |= part_result.is_inserted;
+            result.all_values_unique &= part_result.all_values_unique;
+            result.full |= part_result.full;
         }
 
         result.max_fill_percent = std::max(result.max_fill_percent, slots.maxFillPercent(map, slot));
-
-        result.is_inserted |= slot_result.is_inserted;
-        result.all_values_unique &= slot_result.all_values_unique;
-        result.full |= slot_result.full;
     };
 
     if (rows.selector.size())
