@@ -3916,7 +3916,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
             out_cols.key_columns[0]->insertDefault();
         else
             method.insertKeyIntoColumns(candidate.key, out_cols.raw_key_columns, key_sizes_ref, &serialization_settings);
-        places.push_back(*candidate.mapped);
+        places.push_back(*candidate.mapped); // NOLINT(clang-analyzer-core.NonNullParamChecker): `mapped` points into the table
     }
 
     /// All keys are materialized before the table gives up the winners' states, so it still owns every state if a key
