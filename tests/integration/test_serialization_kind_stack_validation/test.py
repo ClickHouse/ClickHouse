@@ -46,9 +46,7 @@ def set_s_kind(kind):
 
 
 def set_m_kind(kind):
-    # The entry of `k` goes away to keep the file length. A column without an entry is Default.
     def edit(columns):
-        columns = [entry for entry in columns if entry["name"] != "k"]
         columns.append({"kind": kind, "name": "m", "num_defaults": 0, "num_rows": 100})
         return columns
 
@@ -77,10 +75,11 @@ VALID_EDITS = [
 def edit_serialization_json(path, edit):
     old = base64.b64decode(exec_root(f"base64 -w0 {path}")).decode()
     info = json.loads(old)
-    # `exact_num_defaults` is only a hint. Without it, there is space for longer kind names.
-    for entry in info["columns"]:
-        entry.pop("exact_num_defaults", None)
-    info["columns"] = edit(info["columns"])
+    # The entry of `key` goes away to make space for longer kind names and for an entry of `m`.
+    # A column without an entry is Default.
+    info["columns"] = edit(
+        [entry for entry in info["columns"] if entry["name"] != "key"]
+    )
     new = json.dumps(info, separators=(",", ":"))
     assert len(new) <= len(old), (old, new)
     new = new[:-1] + " " * (len(old) - len(new)) + "}"
@@ -99,8 +98,8 @@ def create_table(table, num_parts):
     # Most values of `s` are 0, so `s` is Sparse.
     node.query(f"DROP TABLE IF EXISTS {table} SYNC")
     node.query(f"""
-        CREATE TABLE {table} (k UInt64, s UInt64, m Map(String, UInt64))
-        ENGINE = MergeTree ORDER BY k
+        CREATE TABLE {table} (key UInt64, s UInt64, m Map(String, UInt64))
+        ENGINE = MergeTree ORDER BY key
         SETTINGS storage_policy = 'default', min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
             ratio_of_defaults_for_sparse_serialization = 0.5
         """)
@@ -245,7 +244,8 @@ def test_backup_with_bad_kind_stack(started_cluster, name, edit, error):
     message = node.query_and_get_error(
         f"RESTORE DATABASE db_kind_src AS db_kind_restored FROM Disk('backups', '{backup}')"
     )
-    assert "BACKUP_DAMAGED" in message and error in message, message
+    # In this release, RESTORE reports the error of the part as it is.
+    assert "INCORRECT_DATA" in message and error in message, message
     node.query("DROP DATABASE IF EXISTS db_kind_restored SYNC")
 
     # A `Backup` database reads the parts from the backup. The bad part does not load.

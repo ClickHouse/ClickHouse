@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularityInfo.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -111,7 +110,7 @@ std::optional<MarkType> MergeTreeIndexGranularityInfo::getMarksTypeFromFilesyste
 {
     if (data_part_storage.exists())
         for (auto it = data_part_storage.iterate(); it->isValid(); it->next())
-            if (std::string ext = pathToGenericString(fs::path(it->name()).extension()); MarkType::isMarkFileExtension(ext))
+            if (std::string ext = fs::path(it->name()).extension(); MarkType::isMarkFileExtension(ext))
                 return MarkType(ext);
     return {};
 }
@@ -120,8 +119,7 @@ MergeTreeIndexGranularityInfo::MergeTreeIndexGranularityInfo(
     const MergeTreeData & storage, const MergeTreeSettings & storage_settings, MergeTreeDataPartType type_)
     : MergeTreeIndexGranularityInfo(
           storage_settings,
-          {/// Only Wide parts can be non-adaptive; a Compact part is always adaptive (MarkType ctor).
-           storage.canUseAdaptiveGranularity() || type_ != MergeTreeDataPartType::Wide,
+          {storage.canUseAdaptiveGranularity(),
            storage_settings[MergeTreeSetting::compress_marks],
            storage_settings[MergeTreeSetting::write_marks_for_substreams_in_compact_parts],
            type_.getValue()})

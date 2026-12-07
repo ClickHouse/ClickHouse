@@ -25,9 +25,9 @@ CREATE DICTIONARY d_eager (id UInt64, v String DEFAULT 'none')
 PRIMARY KEY id
 SOURCE(CLICKHOUSE(DB currentDatabase() TABLE 'src'))
 LIFETIME(MIN 1000 MAX 2000)
-LAYOUT(COMPLEX_KEY_CACHE(SIZE_IN_CELLS 4096 MAX_THREADS_FOR_UPDATES 100000))
-SETTINGS(dictionary_lazy_load = 0);
+LAYOUT(COMPLEX_KEY_CACHE(SIZE_IN_CELLS 4096 MAX_THREADS_FOR_UPDATES 100000));
 
+SYSTEM RELOAD DICTIONARY d_eager;
 SELECT status FROM system.dictionaries WHERE database = currentDatabase() AND name = 'd_eager';
 SELECT dictGet('d_eager', 'v', tuple(toUInt64(7)));
 
