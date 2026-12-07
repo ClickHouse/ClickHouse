@@ -27,6 +27,7 @@
 #include <IO/ReadBufferFromEmptyFile.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFile.h>
+#include <IO/copyData.h>
 
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/WriteBufferToFileSegment.h>
@@ -657,28 +658,19 @@ TemporaryDataRawFile::~TemporaryDataRawFile()
     parent->deltaAllocAndCheck(-static_cast<ssize_t>(size), -static_cast<ssize_t>(size));
 }
 
-std::unique_ptr<WriteBuffer> TemporaryDataRawFile::write()
+void TemporaryDataRawFile::writeFrom(ReadBuffer & in)
 {
-    if (write_called)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary file {} is already written", file_holder->describeFilePath());
-    write_called = true;
-    return file_holder->write();
-}
-
-void TemporaryDataRawFile::finishWriting(std::unique_ptr<WriteBuffer> write_buffer)
-{
-    const size_t written = write_buffer->count();
-    if (written > size)
-    {
-        write_buffer->cancel();
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary file {} got {} bytes, more than the {} bytes accounted for it",
-            file_holder->describeFilePath(), written, size);
-    }
-
-    write_buffer->finalize();
-    file_holder->releaseWriteBuffer(std::move(write_buffer));
-    ProfileEvents::increment(ProfileEvents::ExternalProcessingCompressedBytesTotal, written);
-    ProfileEvents::increment(ProfileEvents::ExternalProcessingUncompressedBytesTotal, written);
+    auto out = file_holder->write();
+    copyData(in, *out, size);
+    out->finalize();
+    file_holder->releaseWriteBuffer(std::move(out));
+    const auto & metrics = parent->getSettings().metrics;
+    if (metrics.bytes_compressed)
+        ProfileEvents::increment(metrics.bytes_compressed.value(), size);
+    if (metrics.bytes_uncompressed)
+        ProfileEvents::increment(metrics.bytes_uncompressed.value(), size);
+    ProfileEvents::increment(ProfileEvents::ExternalProcessingCompressedBytesTotal, size);
+    ProfileEvents::increment(ProfileEvents::ExternalProcessingUncompressedBytesTotal, size);
 }
 
 std::unique_ptr<SeekableReadBuffer> TemporaryDataRawFile::read(size_t buffer_size) const

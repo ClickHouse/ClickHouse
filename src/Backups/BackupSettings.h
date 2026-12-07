@@ -129,7 +129,8 @@ struct BackupSettings
     /// archives, ON CLUSTER, lightweight snapshots, BACKUP FROM SNAPSHOT or deduplicate_files=0.
     bool backup_use_packed_format = false;
 
-    /// Upper bound on the size of one pack object, its index included.
+    /// Size a pack object is filled up to, its index included; a lone file just below backup_pack_min_size
+    /// can exceed it by one index header and entry.
     UInt64 backup_pack_size = 33554432; /// 32 MiB
 
     /// Files whose stored size is smaller than this get packed; files at or above it stay their own object.

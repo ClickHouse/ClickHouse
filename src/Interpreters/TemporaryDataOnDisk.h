@@ -275,26 +275,25 @@ private:
     bool reported_spilled_to_disk = false;
 };
 
-/// A temporary file of raw bytes in a scope, unlike `TemporaryDataBuffer`, which writes compressed blocks that can only be
-/// read as a stream. It is accounted in the scope by the size declared at creation; the caller writes at most that much.
+/// A temporary file of raw bytes in a scope. `TemporaryDataBuffer` stores compressed blocks, so offsets into the original
+/// data don't address it. It is accounted in the scope by the size declared at creation.
 class TemporaryDataRawFile : boost::noncopyable
 {
 public:
-    /// Throws if `size` would exceed a limit of the scope or the free space, keeping `min_free_disk_space` bytes free.
+    /// Throws `TOO_MANY_ROWS_OR_BYTES` or `NOT_ENOUGH_SPACE` if `size` would exceed a limit of the scope or the free disk
+    /// space, keeping `min_free_disk_space` bytes free.
     TemporaryDataRawFile(TemporaryDataOnDiskScopePtr parent_, size_t size_, size_t min_free_disk_space);
     ~TemporaryDataRawFile();
 
-    /// Called once.
-    std::unique_ptr<WriteBuffer> write();
-    /// Finalizes the buffer returned by `write`; the file can be read after that.
-    void finishWriting(std::unique_ptr<WriteBuffer> write_buffer);
+    /// Fills the file with exactly the declared size from `in`; it can be read after that. Throws `NOT_ENOUGH_SPACE` if
+    /// the scope stores files in a filesystem cache that can't hold it: the cache reserves space while writing.
+    void writeFrom(ReadBuffer & in);
     [[nodiscard]] std::unique_ptr<SeekableReadBuffer> read(size_t buffer_size) const;
 
 private:
     const TemporaryDataOnDiskScopePtr parent;
     const size_t size;
     std::unique_ptr<TemporaryFileHolder> file_holder;
-    bool write_called = false;
 };
 
 /// Checks free space for the appends to existing temporary files, as the creation of a file checks its

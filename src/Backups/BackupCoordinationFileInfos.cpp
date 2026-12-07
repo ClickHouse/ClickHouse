@@ -234,8 +234,8 @@ void BackupCoordinationFileInfos::prepare() const
 void BackupCoordinationFileInfos::assignPacks() const
 {
     /// A pack object is its front index (a header, then one entry per member) followed by the member bodies;
-    /// pack_size bounds all of it, so a full pack stays a single-part upload. The entry size depends on the
-    /// index version, which must be the one writeFilePack writes.
+    /// a pack is filled up to pack_size, so it stays a single-part upload unless a lone file exceeds it by one
+    /// index header and entry. The entry size depends on the index version, which must be the one writeFilePack writes.
     constexpr UInt8 version = PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE;
     const UInt64 index_header_size = PackedFilesWriter::getSerializedIndexSize({}, version);
     Int64 current_pack_id = -1;

@@ -185,7 +185,7 @@ private:
         UInt64 size = 0; /// Of the pack object, set when the pack indexes are loaded.
         std::mutex mutex;
         std::shared_ptr<const TemporaryDataRawFile> file TSA_GUARDED_BY(mutex); /// Null until a download succeeds.
-        bool failed TSA_GUARDED_BY(mutex) = false; /// The download failed: the pack's members are read from the backup.
+        bool failed TSA_GUARDED_BY(mutex) = false; /// The pack didn't fit the temporary data: its members are read from the backup.
         size_t reads_left TSA_GUARDED_BY(mutex) = 0; /// Reads expected before `file` is released.
         bool released TSA_GUARDED_BY(mutex) = false; /// `file` was released: later reads go to the backup.
     };
@@ -203,7 +203,7 @@ private:
     /// reached without `mutex` and locks itself.
     struct PackDownloads
     {
-        /// The query's temporary data, where the downloads are kept so that its limits apply. Null if nothing is downloaded.
+        /// A scope in the query's temporary data, where the downloads are kept so that its limits apply. Null if nothing is downloaded.
         std::shared_ptr<TemporaryDataOnDiskScope> temporary_data;
         /// By pack id; empty unless restoring a packed backup from object storage with downloads on.
         mutable VectorWithMemoryTracking<PackDownload> slots;
@@ -217,7 +217,7 @@ private:
     void checkPacksMatchManifest(const UnorderedSetWithMemoryTracking<String> & declared_packed_files) const TSA_REQUIRES(mutex);
     /// `pack_download` is the member's pack slot in `pack_downloads.slots`, or null to read the member from the backup directly.
     std::unique_ptr<ReadBufferFromFileBase> readPackedMember(const MemberLocation & member, PackDownload * pack_download) const;
-    /// Null if the download fails; rethrows only cancellation (`QUERY_WAS_CANCELLED*`, `ABORTED`) and logical errors.
+    /// Null if the pack doesn't fit the temporary data limit or the free space.
     std::unique_ptr<TemporaryDataRawFile> downloadPack(const String & pack_object, PackDownload & pack_download) const
         TSA_REQUIRES(pack_download.mutex);
 

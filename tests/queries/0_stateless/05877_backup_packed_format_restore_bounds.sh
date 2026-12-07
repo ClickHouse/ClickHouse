@@ -31,7 +31,7 @@ ${CLICKHOUSE_CLIENT} --query_id "${name}_8_unlimited" --format Null \
     --query "RESTORE TABLE t FROM Disk('disk_s3_plain_rewritable_03517', '${name}_8')"
 read -r npacks packs_size < <(${CLICKHOUSE_CLIENT} -m --query "
     SYSTEM FLUSH LOGS query_log;
-    SELECT ProfileEvents['BackupPackDownloads'], ProfileEvents['ExternalProcessingCompressedBytesTotal']
+    SELECT ProfileEvents['BackupPackDownloads'], ProfileEvents['BackupPackDownloadBytes']
     FROM system.query_log
     WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND query_id = '${name}_8_unlimited'")
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t"

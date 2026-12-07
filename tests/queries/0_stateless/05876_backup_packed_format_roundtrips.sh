@@ -99,7 +99,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
 # Case 7: a pack over the query's temporary data limit is not downloaded; its members are read from the backup instead.
 before=$(checksum t)
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t"
-${CLICKHOUSE_CLIENT} --query_id "${name}_7" --max_temporary_data_on_disk_size_for_query 1 \
+${CLICKHOUSE_CLIENT} --query_id "${name}_7" --max_temporary_data_on_disk_size_for_query 1 --send_logs_level error \
     --query "RESTORE TABLE t FROM Disk('disk_s3_plain_rewritable_03517', '${name}_6')" | grep -o RESTORED
 after=$(checksum t)
 if [ "$before" = "$after" ]; then echo "over the limit identical"; else echo "over the limit MISMATCH $before != $after"; fi

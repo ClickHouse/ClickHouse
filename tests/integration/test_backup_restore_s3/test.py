@@ -869,7 +869,7 @@ def test_restore_from_s3_incremental_downloads_each_pack_once(cluster):
         ]
         assert len(pack_sizes) >= 2, pack_sizes
 
-        temporary_files_query = "SELECT value FROM system.metrics WHERE metric = 'TemporaryFilesUnknown'"
+        temporary_files_query = "SELECT value FROM system.metrics WHERE metric = 'TemporaryFilesForBackupPacks'"
         temporary_files_before = node.query(temporary_files_query)
         query_id = uuid.uuid4().hex
         node.query(
@@ -883,9 +883,8 @@ def test_restore_from_s3_incremental_downloads_each_pack_once(cluster):
 
         events = get_events_for_query(node, query_id)
         assert events.get("BackupPackDownloads", 0) == len(pack_sizes), f"events={events} pack_sizes={pack_sizes}"
-        # The downloaded packs are written to the query's temporary data, which counts their bytes. Not the file count:
-        # restoring a part also creates a temporary directory, which counts as a file.
-        assert events.get("ExternalProcessingUncompressedBytesTotal", 0) == sum(pack_sizes), f"events={events} pack_sizes={pack_sizes}"
+        # The downloaded packs are written to their scope in the query's temporary data, which counts their bytes.
+        assert events.get("BackupPackDownloadBytes", 0) == sum(pack_sizes), f"events={events} pack_sizes={pack_sizes}"
         # The files are released with the backup at the end of the restore.
         assert node.query(temporary_files_query) == temporary_files_before
     finally:

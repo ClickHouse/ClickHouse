@@ -30,7 +30,7 @@ public:
 
         /// See BackupSettings::backup_use_packed_format.
         bool use_packed_format = false;
-        UInt64 pack_size = 0;      /// Upper bound on the size of one pack object, its front index included.
+        UInt64 pack_size = 0;      /// Size a pack object is filled up to, its front index included; a lone file can exceed it by one index header and entry.
         UInt64 pack_min_size = 0;  /// Data files with a physical size below this get packed; others stay their own object.
     };
 
@@ -63,7 +63,7 @@ public:
 private:
     void prepare() const;
 
-    /// Bin-packs representative data files smaller than config.pack_min_size into packs of at most config.pack_size
+    /// Bin-packs representative data files smaller than config.pack_min_size into packs filled up to config.pack_size
     /// and sets BackupFileInfo::pack_id of them and their duplicates. Runs after dedup and reference resolution.
     /// Counts each pack as one entry sized as the whole object, in place of its members.
     void assignPacks() const;

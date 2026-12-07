@@ -60,6 +60,12 @@ namespace ProfileEvents
     extern const Event BackupWriteMetadataMicroseconds;
     extern const Event BackupLockFileReads;
     extern const Event BackupPackDownloads;
+    extern const Event BackupPackDownloadBytes;
+}
+
+namespace CurrentMetrics
+{
+    extern const Metric TemporaryFilesForBackupPacks;
 }
 
 namespace DB
@@ -99,9 +105,8 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int INSECURE_PATH;
     extern const int FAULT_INJECTED;
-    extern const int QUERY_WAS_CANCELLED;
-    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
-    extern const int ABORTED;
+    extern const int TOO_MANY_ROWS_OR_BYTES;
+    extern const int NOT_ENOUGH_SPACE;
 }
 
 namespace fs = std::filesystem;
@@ -1103,9 +1108,17 @@ void BackupImpl::readBackupMetadata()
 
     if (reads_data)
     {
-        pack_downloads.temporary_data = (params.download_packs && reader->isRemote()) ? params.context->getTempDataOnDisk() : nullptr;
-        if (pack_downloads.temporary_data)
+        const auto query_temporary_data = (params.download_packs && reader->isRemote()) ? params.context->getTempDataOnDisk() : nullptr;
+        if (query_temporary_data)
+        {
+            /// The packs are stored as is, so one counter serves for both sizes.
+            pack_downloads.temporary_data = query_temporary_data->childScope(
+                {
+                    .current_metric = CurrentMetrics::TemporaryFilesForBackupPacks,
+                    .bytes_compressed = ProfileEvents::BackupPackDownloadBytes,
+                });
             pack_downloads.slots = VectorWithMemoryTracking<PackDownload>(packs.count);
+        }
         else if (packs.count && reader->isRemote())
             LOG_INFO(
                 log,
@@ -1116,8 +1129,9 @@ void BackupImpl::readBackupMetadata()
         loadPackIndexes();
         checkPacksMatchManifest(declared_packed_files);
 
-        /// Restore reads each file name once, and byte-identical files share one member, so a pack's expected reads
-        /// are counted by file name, not by member.
+        /// Restore reads a file name at most once, and byte-identical files share one member, so a pack's expected reads
+        /// are counted by file name, not by member. Names never read (files restore skips, like `metadata_version.txt`, or
+        /// outside a partial restore) keep their pack until the backup is closed.
         if (!pack_downloads.slots.empty())
         {
             for (const auto & [_, size_and_checksum] : file_names)
@@ -1659,7 +1673,7 @@ std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readPackedMember(const Membe
 
     /// On object storage a request costs more than its bytes: the first reader downloads the whole pack under its mutex
     /// (concurrent readers wait), and every member is read from the temporary file. The file is released after the
-    /// pack's last expected read; a failed download is not retried, and a read after the release is not downloaded again.
+    /// pack's last expected read; a pack that doesn't fit is not tried again, and a read after the release is not downloaded again.
     std::shared_ptr<const TemporaryDataRawFile> file;
     if (pack_download)
     {
@@ -1694,28 +1708,24 @@ std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readPackedMember(const Membe
 
 std::unique_ptr<TemporaryDataRawFile> BackupImpl::downloadPack(const String & pack_object, PackDownload & pack_download) const
 {
+    /// A raw file, not a `TemporaryDataBuffer`: that one stores compressed blocks, so `viewMember` can't read a member
+    /// at its offset in the pack.
     try
     {
-        /// A raw file, not a `TemporaryDataBuffer`: that one writes compressed blocks readable only as a stream, while
-        /// `viewMember` reads a member at its offset in the pack.
         const size_t min_free_disk_space = params.context->getSettingsRef()[Setting::min_free_disk_space_for_temporary_data];
         auto file = std::make_unique<TemporaryDataRawFile>(pack_downloads.temporary_data, pack_download.size, min_free_disk_space);
-        auto out = file->write();
-        copyData(*reader->readFile(pack_object), *out, pack_download.size);
-        file->finishWriting(std::move(out));
+        file->writeFrom(*reader->readFile(pack_object));
         ProfileEvents::increment(ProfileEvents::BackupPackDownloads);
         return file;
     }
-    catch (...)
+    catch (const Exception & e)
     {
-        /// The download is an optimization: on any failure (a temporary data limit, no space, a write error) the members
-        /// are read from the backup. A failed backup read fails there again, so nothing is hidden.
-        const int code = getCurrentExceptionCode();
-        if (code == ErrorCodes::QUERY_WAS_CANCELLED || code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT
-            || code == ErrorCodes::ABORTED || code == ErrorCodes::LOGICAL_ERROR)
+        /// The download is an optimization: a pack that doesn't fit the temporary data limit or the free space is read
+        /// from the backup instead. A filesystem cache finds out only while writing; unwinding releases the partial file.
+        if (e.code() != ErrorCodes::TOO_MANY_ROWS_OR_BYTES && e.code() != ErrorCodes::NOT_ENOUGH_SPACE)
             throw;
-        LOG_INFO(log, "Backup {}: Pack {} is read with one request per packed file, not downloaded: {}",
-            backup_name_for_logging, quoteString(pack_object), getCurrentExceptionMessage(/* with_stacktrace= */ false));
+        LOG_WARNING(log, "Backup {}: Pack {} is read with one request per packed file, not downloaded: {}",
+            backup_name_for_logging, quoteString(pack_object), e.message());
         return nullptr;
     }
 }
