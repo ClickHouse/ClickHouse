@@ -122,7 +122,7 @@ struct NullableKeyLess
     }
 };
 
-/// Sorts every run of equal elements of a sorted range by position, so that equal elements keep their order.
+/// In a range sorted by `less`, sorts every run of elements that `less` considers equal by position.
 template <typename Comparator>
 void sortEqualByPosition(size_t * first, size_t * last, const Comparator & less)
 {
@@ -338,8 +338,7 @@ ColumnPtr ArraySortImpl<positive, is_partial>::execute(
     IColumn::Permutation permutation(nested_size);
     iota(permutation.data(), nested_size, IColumn::Permutation::value_type(0));
 
-    /// A sort by a lambda keeps the order of elements with equal keys, so that its result does not depend on the algorithm.
-    /// Without a lambda the keys are the elements, and equal elements compare equal wherever they are compared.
+    /// Keys computed by a lambda can tie unequal elements, so a full sort by them orders the ties by position.
     const bool stable = !is_partial && mapped.get() != &array.getData();
 
     const ColumnArray::Offsets & offsets = array.getOffsets();
