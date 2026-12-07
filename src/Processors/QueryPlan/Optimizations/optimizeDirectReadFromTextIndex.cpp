@@ -724,7 +724,7 @@ private:
         return node;
     }
 
-    /// Splices a transform built for `haystack`: its input is bound to that node, not to the first node of its name.
+    /// Binds the transform's inputs to `haystack` itself: the DAG may hold several nodes with its name.
     const ActionsDAG::Node * mergeTransform(ActionsDAG transform, const ActionsDAG::Node * haystack)
     {
         ActionsDAG::NodeMapping inputs_map;
