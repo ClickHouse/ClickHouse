@@ -1,4 +1,4 @@
-SET prefer_outer_table_name_for_correlated_identifier = 1;
+SET table_alias_hides_original_name = 1;
 SET analyzer_compatibility_prefer_alias_over_subcolumn = 1;
 
 CREATE TABLE squality_matcher_scope_outer (x UInt64) ENGINE = Memory;

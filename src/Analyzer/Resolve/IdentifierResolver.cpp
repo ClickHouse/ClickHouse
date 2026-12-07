@@ -60,7 +60,7 @@ namespace Setting
     extern const SettingsBool joined_subquery_requires_alias;
     extern const SettingsBool analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
-    extern const SettingsBool prefer_outer_table_name_for_correlated_identifier;
+    extern const SettingsBool table_alias_hides_original_name;
     extern const SettingsBool enable_table_namespaces;
     extern const SettingsBool semi_join_include_columns_from_both_sides;
     extern const SettingsBool anti_join_include_columns_from_both_sides;
@@ -838,7 +838,7 @@ bool isOriginalTableQualifierHiddenByAlias(
     const IdentifierResolveScope & scope,
     size_t qualifier_parts)
 {
-    if (!scope.context->getSettingsRef()[Setting::prefer_outer_table_name_for_correlated_identifier]
+    if (!scope.context->getSettingsRef()[Setting::table_alias_hides_original_name]
         || !table_expression_node->hasAlias())
         return false;
 

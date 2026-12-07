@@ -9,7 +9,7 @@ FROM squality_alias_scope AS inner_table
 ORDER BY a;
 
 -- Resolve the hidden original name as a correlated reference when an outer table owns it.
-SET prefer_outer_table_name_for_correlated_identifier = true;
+SET table_alias_hides_original_name = true;
 
 -- The original name is hidden even if no outer scope can resolve it.
 SELECT squality_alias_scope.a FROM squality_alias_scope AS inner_table; -- { serverError UNKNOWN_IDENTIFIER }

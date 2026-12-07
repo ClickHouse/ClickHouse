@@ -141,7 +141,7 @@ namespace Setting
     extern const SettingsBool parallel_replicas_for_cluster_engines;
     extern const SettingsBool enable_identifier_resolve_cache;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
-    extern const SettingsBool prefer_outer_table_name_for_correlated_identifier;
+    extern const SettingsBool table_alias_hides_original_name;
 }
 
 
@@ -2687,7 +2687,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(
                 identifier_resolve_settings.allow_to_check_parent_scopes = false;
 
                 auto table_identifier_lookup = IdentifierLookup{matcher_node_typed.getQualifiedIdentifier(), IdentifierLookupContext::TABLE_EXPRESSION};
-                auto * table_probe_scope = scope.context->getSettingsRef()[Setting::prefer_outer_table_name_for_correlated_identifier]
+                auto * table_probe_scope = scope.context->getSettingsRef()[Setting::table_alias_hides_original_name]
                     ? expression_scope : &scope;
                 prefer_table_expression = tryResolveIdentifier(table_identifier_lookup, *table_probe_scope, identifier_resolve_settings).resolved_identifier != nullptr;
             }
@@ -2738,9 +2738,9 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(
     /// ordinary qualified column. General table-expression lookup intentionally excludes parent
     /// join trees because table identifiers in `FROM` must not bind to an outer table. A matcher is
     /// an expression, so after the current scope declines the qualifier, look through parent join
-    /// trees explicitly when standard correlation-name precedence is requested.
+    /// trees explicitly when an alias hides its table's original name.
     if (!table_expression_node
-        && scope.context->getSettingsRef()[Setting::prefer_outer_table_name_for_correlated_identifier])
+        && scope.context->getSettingsRef()[Setting::table_alias_hides_original_name])
     {
         for (auto * parent_scope = scope.parent_scope; parent_scope; parent_scope = parent_scope->parent_scope)
         {
