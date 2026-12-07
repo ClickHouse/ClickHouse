@@ -122,22 +122,48 @@ struct NullableKeyLess
     }
 };
 
-/// In a range sorted by `less`, sorts every run of elements that `less` considers equal by position.
-template <typename Comparator>
-void sortEqualByPosition(size_t * first, size_t * last, const Comparator & less)
+/// See `sortEqualByPosition`.
+template <typename Index, typename Comparator>
+void putRunsInPositionOrder(size_t * first, size_t size, size_t offset, const Comparator & less, PaddedPODArray<Index> & buffer)
 {
-    size_t * run_begin = first;
-    for (size_t * it = first + 1; it != last; ++it)
+    /// The place where the run of every element begins, and the next place of every run, indexed by where it begins.
+    buffer.resize(2 * size);
+    Index * run_of_element = buffer.data();
+    Index * next_place = run_of_element + size;
+    Index run_begin = 0;
+    for (size_t i = 0; i < size; ++i)
     {
-        if (less(it[-1], *it))
-        {
-            if (it - run_begin > 1)
-                ::sort(run_begin, it);
-            run_begin = it;
-        }
+        if (i != 0 && less(first[i - 1], first[i]))
+            run_begin = static_cast<Index>(i);
+        next_place[i] = static_cast<Index>(i);
+        run_of_element[first[i] - offset] = run_begin;
     }
-    if (last - run_begin > 1)
-        ::sort(run_begin, last);
+
+    for (size_t element = 0; element < size; ++element)
+        first[next_place[run_of_element[element]]++] = offset + element;
+}
+
+/// In a range sorted by `less` that holds the positions `offset`, `offset + 1`, ... in some order,
+/// puts every run of elements that `less` considers equal in the order of their positions.
+template <typename Comparator>
+void sortEqualByPosition(size_t * first, size_t * last, size_t offset, const Comparator & less, PaddedPODArray<UInt32> & buffer)
+{
+    const size_t size = static_cast<size_t>(last - first);
+    size_t pos = 1;
+    while (pos < size && less(first[pos - 1], first[pos]))
+        ++pos;
+    if (pos >= size)
+        return;
+
+    if (size <= std::numeric_limits<UInt32>::max())
+    {
+        putRunsInPositionOrder(first, size, offset, less, buffer);
+    }
+    else
+    {
+        PaddedPODArray<size_t> wide_buffer;
+        putRunsInPositionOrder(first, size, offset, less, wide_buffer);
+    }
 }
 
 /// Sorts the range of every array in the permutation.
@@ -149,6 +175,7 @@ void sortRanges(
 {
     size_t * const indexes = permutation.data();
     const size_t size = offsets.size();
+    PaddedPODArray<UInt32> buffer;
 
     ColumnArray::Offset current_offset = 0;
     for (size_t i = 0; i < size; ++i)
@@ -165,7 +192,7 @@ void sortRanges(
         {
             ::sort(indexes + current_offset, indexes + next_offset, less);
             if (stable && next_offset - current_offset > 1)
-                sortEqualByPosition(indexes + current_offset, indexes + next_offset, less);
+                sortEqualByPosition(indexes + current_offset, indexes + next_offset, current_offset, less, buffer);
         }
         current_offset = next_offset;
     }
