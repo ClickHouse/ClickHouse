@@ -29,12 +29,23 @@ struct BackupFileInfo
     UInt64 base_size = 0;
     UInt128 base_checksum{0};
 
-    /// Name of the data file. An empty string means there is no data file (that can happen if the file is empty or was taken from the base backup as a whole).
-    /// This field is set during backup coordination (see the class BackupCoordinationFileInfos).
+    /// `data_file_name`, `data_file_index` and `data_file_copies` are set during backup coordination, by
+    /// `BackupCoordinationFileInfos::prepare`, which decides how the files are stored as data files:
+    /// - In a deduplicating backup a file which is empty or is taken from the base backup as a whole has no data file.
+    ///   Other files with the same size and checksum share one data file: they get the same `data_file_name` and
+    ///   `data_file_index`, and also the same `base_size` and `base_checksum`, so they have the same bytes in
+    ///   `[base_size, size)`. A reference gets the data file of its target. A file with an `object_key` gets a data file
+    ///   too. Which of these files may write the data file, see `hasDataToWrite`.
+    /// - In a plain backup every file has its own data file named as the file, empty files and references included.
+    ///   The data file of a reference is written by its target as a copy, see `data_file_copies`.
+
+    /// Name of the data file. An empty string means there is no data file.
     String data_file_name;
 
-    /// Index of the data file. -1 means there is no data file.
-    /// This field is set during backup coordination (see the class BackupCoordinationFileInfos).
+    /// Identifies the data file, -1 means there is no data file. It is a position in the list of the files of all hosts
+    /// sorted by name, not an index into the file infos of one host: of the first file of this data file that is not
+    /// a reference, or in a plain backup of the file itself. Every host of `BACKUP ON CLUSTER` computes it on its own, and
+    /// it is the key of `IBackupCoordination::startWritingFile`, so all hosts must number the data files the same way.
     size_t data_file_index = static_cast<size_t>(-1);
 
     /// Whether this file is encrypted by an encrypted disk.
@@ -50,6 +61,11 @@ struct BackupFileInfo
 
     /// if this file uses lightwegith backup, we only store object key in the metafile.
     String object_key;
+
+    /// Whether this file writes its data file to the backup. A reference writes nothing, its target writes the data. A file
+    /// with an `object_key` writes nothing, the backup stores only the key. All the other files sharing a data file return
+    /// true, and `IBackupCoordination::startWritingFile` lets only one of them write it.
+    [[nodiscard]] bool hasDataToWrite() const { return !data_file_name.empty() && reference_target.empty() && object_key.empty(); }
 
     struct LessByFileName
     {
