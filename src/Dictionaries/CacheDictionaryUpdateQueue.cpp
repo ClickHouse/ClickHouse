@@ -1,6 +1,8 @@
 #include <Dictionaries/CacheDictionaryUpdateQueue.h>
 
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
+#include <Common/saturatedDuration.h>
 #include <Common/setThreadName.h>
 
 namespace CurrentMetrics
@@ -19,6 +21,10 @@ namespace ErrorCodes
     extern const int UNSUPPORTED_METHOD;
     extern const int TIMEOUT_EXCEEDED;
 }
+
+/// The blocking waits of a lookup run in slices of this length, so that cancellation of the query is observed
+/// instead of being deferred until the configured timeout expires.
+static constexpr auto wait_slice = std::chrono::milliseconds(100);
 
 template class CacheDictionaryUpdateUnit<DictionaryKeyType::Simple>;
 template class CacheDictionaryUpdateUnit<DictionaryKeyType::Complex>;
@@ -67,7 +73,30 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::tryPushToUpdateQueueOrThro
     if (update_queue.isFinished())
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
 
-    if (!update_queue.tryPush(update_unit_ptr, configuration.update_queue_push_timeout_milliseconds))
+    auto push = [&]
+    {
+        const auto deadline
+            = std::chrono::steady_clock::now() + saturatedMilliseconds(configuration.update_queue_push_timeout_milliseconds);
+
+        while (true)
+        {
+            const auto remaining = std::max(
+                std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()), std::chrono::milliseconds(0));
+
+            if (update_queue.tryPush(update_unit_ptr, static_cast<UInt64>(std::min(wait_slice, remaining).count())))
+                return true;
+
+            if (remaining <= wait_slice || update_queue.isFinished())
+                break;
+
+            CurrentThread::checkIfNotCancelled();
+        }
+
+        CurrentThread::checkIfNotCancelled();
+        return false;
+    };
+
+    if (!push())
         throw DB::Exception(ErrorCodes::CACHE_DICTIONARY_UPDATE_FAIL,
             "Cannot push to internal update queue in dictionary {}. "
             "Timelimit of {} ms. exceeded. Current queue size is {}",
@@ -84,16 +113,36 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::waitForCurrentUpdateFinish
 
     std::unique_lock<std::mutex> update_lock(update_unit_ptr->update_mutex);
 
-    bool result = update_unit_ptr->is_update_finished.wait_for(
-        update_lock,
-        std::chrono::milliseconds(configuration.query_wait_timeout_milliseconds),
-        [&]
-        {
-            return update_unit_ptr->is_done || update_unit_ptr->current_exception || update_unit_ptr->is_discarded;
-        });
+    auto is_update_finished = [&]
+    {
+        return update_unit_ptr->is_done || update_unit_ptr->current_exception || update_unit_ptr->is_discarded;
+    };
+
+    const auto deadline
+        = std::chrono::steady_clock::now() + saturatedMilliseconds(configuration.query_wait_timeout_milliseconds);
+
+    bool result = is_update_finished();
+
+    while (!result)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline)
+            break;
+
+        CurrentThread::checkIfNotCancelled();
+
+        result = update_unit_ptr->is_update_finished.wait_for(
+            update_lock,
+            std::min(wait_slice, std::chrono::ceil<std::chrono::milliseconds>(deadline - now)),
+            is_update_finished);
+    }
 
     if (!result)
     {
+        /// The wait may have expired in the same slice in which the query was cancelled; report the
+        /// cancellation rather than a source timeout.
+        CurrentThread::checkIfNotCancelled();
+
         throw DB::Exception(
             ErrorCodes::TIMEOUT_EXCEEDED,
             "Dictionary {} source seems unavailable, because {} ms timeout exceeded.",
