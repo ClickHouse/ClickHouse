@@ -386,8 +386,9 @@ bool lineSubstring(const GeometryView & line, Float64 from, Float64 to, Geometry
             result.add(points.front());
         else
         {
-            const Float64 line_from = std::clamp((from - line_begin) / share, 0.0, 1.0);
-            const Float64 line_to = std::clamp((to - line_begin) / share, 0.0, 1.0);
+            /// The ends of the line are taken exactly, so that the rounding does not move them.
+            const Float64 line_from = from <= line_begin ? 0.0 : (from >= line_end ? 1.0 : std::clamp((from - line_begin) / share, 0.0, 1.0));
+            const Float64 line_to = to >= line_end ? 1.0 : (to <= line_begin ? 0.0 : std::clamp((to - line_begin) / share, 0.0, 1.0));
             if (line_from == line_to)
                 result.add(LineWalker(points).at(line_from));
             else
