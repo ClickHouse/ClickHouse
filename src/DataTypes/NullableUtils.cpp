@@ -130,7 +130,7 @@ ColumnPtr extractNestedColumnsAndNullMap(ColumnRawPtrs & key_columns, ConstNullM
 
 
 void applyParentNullMapToExtractedSubcolumn(
-    IColumn & column, const NullMap & parent_null_map, size_t column_offset, size_t parent_null_map_offset)
+    IColumn & column, NullMapView parent_null_map, size_t column_offset, size_t parent_null_map_offset)
 {
     chassert(column_offset <= column.size());
     const size_t length = column.size() - column_offset;
