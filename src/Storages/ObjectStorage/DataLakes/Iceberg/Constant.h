@@ -31,6 +31,7 @@ DEFINE_ICEBERG_FIELD(int)
 DEFINE_ICEBERG_FIELD(manifest_path);
 DEFINE_ICEBERG_FIELD(map);
 DEFINE_ICEBERG_FIELD(name);
+DEFINE_ICEBERG_FIELD(names);
 DEFINE_ICEBERG_FIELD(required);
 DEFINE_ICEBERG_FIELD(schema);
 DEFINE_ICEBERG_FIELD(schemas);
@@ -184,6 +185,7 @@ DEFINE_ICEBERG_FIELD_ALIAS(last_sequence_number, last-sequence-number);
 DEFINE_ICEBERG_FIELD_ALIAS(metadata_file, metadata-file);
 DEFINE_ICEBERG_FIELD_ALIAS(metadata_log, metadata-log);
 DEFINE_ICEBERG_FIELD_ALIAS(metadata_previous_versions_max, write.metadata.previous-versions-max);
+DEFINE_ICEBERG_FIELD_ALIAS(name_mapping_default, schema.name-mapping.default);
 DEFINE_ICEBERG_FIELD_ALIAS(partition_statistics, partition-statistics);
 DEFINE_ICEBERG_FIELD_ALIAS(statistics_path, statistics-path);
 DEFINE_ICEBERG_FIELD_ALIAS(metadata_file_size_in_bytes, file-size-in-bytes);
