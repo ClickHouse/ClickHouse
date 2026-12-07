@@ -99,6 +99,9 @@ error_text $CLICKHOUSE_CLIENT --user "${user}" -q "SHOW QUERY MASKING RULES" | g
 error_text $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT count() FROM system.query_masking_rules" | grep -oF "ACCESS_DENIED" | LC_ALL=C sort -u
 error_text $CLICKHOUSE_CLIENT --user "${user}" -q "SHOW CREATE QUERY MASKING RULE \`${db}_r1_renamed\`" | grep -oF -e "ACCESS_DENIED" -e "QUERY MASKING RULE ADMIN" | LC_ALL=C sort -u
 error_text $CLICKHOUSE_CLIENT --user "${user}" -q "MOVE QUERY MASKING RULE \`${db}_r1_renamed\` TO memory" | grep -oF -e "ACCESS_DENIED" -e "QUERY MASKING RULE ADMIN" | LC_ALL=C sort -u
+# With `select_from_system_db_requires_grant` (the test config), SELECT on the table is enough to read it.
+$CLICKHOUSE_CLIENT -q "GRANT SELECT ON system.query_masking_rules TO \`${user}\`"
+$CLICKHOUSE_CLIENT --user "${user}" -q "SELECT name, regexp FROM system.query_masking_rules WHERE name = '${db}_r1_renamed'" | normalize
 $CLICKHOUSE_CLIENT -q "GRANT QUERY MASKING RULE ADMIN ON *.* TO \`${user}\`"
 $CLICKHOUSE_CLIENT --user "${user}" -m -q "
     CREATE QUERY MASKING RULE \`${db}_by_user\` REGEXP 'qmr_user_${db}';
