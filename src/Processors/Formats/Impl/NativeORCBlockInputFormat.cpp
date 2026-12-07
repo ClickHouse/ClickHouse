@@ -1744,7 +1744,7 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     const String & path,
     const ORC::Type * orc_type,
     VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns,
-    const ColumnMapper & column_mapper,
+    const ColumnMapper * column_mapper,
     bool ignore_case,
     ORCFieldIdsCache & field_ids_cache);
 
@@ -1900,7 +1900,7 @@ void NativeORCBlockInputFormat::prepareFileReader()
                             nested_table_name,
                             nested_table_orc_type,
                             std::move(subcolumns),
-                            *column_mapper,
+                            column_mapper,
                             ignore_case,
                             field_ids_cache);
                         updateIncludeTypeIds(
@@ -3031,6 +3031,12 @@ static bool orcUnionBranchPrefersType(const ORC::Type * orc_branch_type, const D
             return which.isString();
         case ORC::TypeKind::BINARY:
             return which.isUUID() && isIcebergUUIDBinary(*orc_branch_type);
+        case ORC::TypeKind::LIST:
+            /// An array of the natural pairing of the element, e.g. `Array(Nullable(UUID))` for `array<binary>` with the
+            /// attribute `iceberg.binary-type=UUID`, over `Array(IPv6)`.
+            return which.isArray() && orc_branch_type->getSubtypeCount() == 1
+                && orcUnionBranchPrefersType(
+                    orc_branch_type->getSubtype(0), assert_cast<const DataTypeArray &>(*type).getNestedType());
         default:
             return false;
     }
@@ -3416,11 +3422,13 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
         case ORC::BINARY:
         case ORC::VARCHAR:
         {
+            /// Without a hint, read the type that `parseORCType` infers: an enclosing struct, map or union branch
+            /// can reach this leaf without one even when the requested type has `UUID` here.
+            if (isIcebergUUIDBinary(*orc_type) && (!type_hint || isUUID(removeLowCardinalityAndNullable(type_hint))))
+                return readUUIDColumnFromIcebergBinaryData(orc_column, column_name);
+
             if (type_hint)
             {
-                if (isUUID(removeLowCardinalityAndNullable(type_hint)) && isIcebergUUIDBinary(*orc_type))
-                    return readUUIDColumnFromIcebergBinaryData(orc_column, column_name);
-
                 switch (type_hint->getTypeId())
                 {
                     case TypeIndex::IPv6:
@@ -3528,6 +3536,18 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 {
                     key_type_hint = map_type_hint->getKeyType();
                     value_type_hint = map_type_hint->getValueType();
+                }
+                /// A map read as `Array(Tuple(key, value))`: the final cast converts the map to it, so the key and the
+                /// value are read as its elements. A key type that a map cannot have is left to that cast.
+                else if (const auto * array_type_hint = typeid_cast<const DataTypeArray *>(type_hint.get()))
+                {
+                    const auto * entry_type_hint = typeid_cast<const DataTypeTuple *>(array_type_hint->getNestedType().get());
+                    if (entry_type_hint && entry_type_hint->getElements().size() == 2)
+                    {
+                        if (DataTypeMap::isValidKeyType(entry_type_hint->getElement(0)))
+                            key_type_hint = entry_type_hint->getElement(0);
+                        value_type_hint = entry_type_hint->getElement(1);
+                    }
                 }
             }
 
@@ -3763,28 +3783,31 @@ static const ORC::Type * findStructElementORCType(
     const String & path,
     const String & name,
     const ORC::Type * orc_type,
-    const ColumnMapper & column_mapper,
+    const ColumnMapper * column_mapper,
     bool ignore_case,
     ORCFieldIdsCache & field_ids_cache)
 {
     if (!orc_type || orc_type->getKind() != ORC::STRUCT)
         return nullptr;
-    const auto & encoding = column_mapper.getStorageColumnEncoding();
-    if (auto it = encoding.find(path + "." + name); it != encoding.end())
-        if (auto field_by_id = findORCFieldByIcebergId(*orc_type, it->second, field_ids_cache))
-            return *field_by_id;
+    if (column_mapper)
+    {
+        const auto & encoding = column_mapper->getStorageColumnEncoding();
+        if (auto it = encoding.find(path + "." + name); it != encoding.end())
+            if (auto field_by_id = findORCFieldByIcebergId(*orc_type, it->second, field_ids_cache))
+                return *field_by_id;
+    }
     if (auto field = findORCStructFieldByName(orc_type, name, ignore_case))
         return orc_type->getSubtype(*field);
     return nullptr;
 }
 
 /// The element of the struct `path` that the subcolumn path `subpath` starts with, and the rest. Of a struct with the elements `s`
-/// and `s.j`, `s.j` is the element `s.j`.
-static std::pair<String, String> splitStructElementName(const String & path, const String & subpath, const ColumnMapper & column_mapper)
+/// and `s.j`, `s.j` is the element `s.j`. Without the data lake schema, the element is the part before the first dot.
+static std::pair<String, String> splitStructElementName(const String & path, const String & subpath, const ColumnMapper * column_mapper)
 {
-    for (size_t end = subpath.size(); end != String::npos && end != 0; end = subpath.rfind('.', end - 1))
+    for (size_t end = subpath.size(); column_mapper && end != String::npos && end != 0; end = subpath.rfind('.', end - 1))
     {
-        const String * struct_path = column_mapper.getIcebergStructPath(path + "." + subpath.substr(0, end));
+        const String * struct_path = column_mapper->getIcebergStructPath(path + "." + subpath.substr(0, end));
         if (struct_path && *struct_path == path)
             return {subpath.substr(0, end), end == subpath.size() ? String{} : subpath.substr(end + 1)};
     }
@@ -3793,12 +3816,12 @@ static std::pair<String, String> splitStructElementName(const String & path, con
 
 /// The type of the column `path` (the file's `orc_type`, if it has one) whose requested subcolumns have the given paths below it
 /// and types, to read it under the data lake schema: a list is an array of its element, a struct has the requested elements, a
-/// whole one with its type.
+/// whole one with its type. Without the data lake schema (`column_mapper` is nullptr), the elements are matched by name only.
 static DataTypePtr makeTypeHintFromSubcolumns(
     const String & path,
     const ORC::Type * orc_type,
     VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns,
-    const ColumnMapper & column_mapper,
+    const ColumnMapper * column_mapper,
     bool ignore_case,
     ORCFieldIdsCache & field_ids_cache)
 {
@@ -3807,8 +3830,8 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     bool is_list = false;
     if (orc_type)
         is_list = orc_type->getKind() == ORC::LIST;
-    else
-        is_list = column_mapper.getStorageColumnEncoding().contains(element_path) && !column_mapper.getIcebergStructPath(element_path);
+    else if (column_mapper)
+        is_list = column_mapper->getStorageColumnEncoding().contains(element_path) && !column_mapper->getIcebergStructPath(element_path);
     if (is_list && std::ranges::all_of(subcolumns, [](const auto & subcolumn) { return isArray(subcolumn.second); }))
     {
         for (auto & [_, type] : subcolumns)
@@ -3913,7 +3936,9 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     /// The read type of the file lacks the unselected fields, so the hint is the one the fields were selected with.
                     if (auto it = nested_table_type_hints.find(nested_table_name); column_mapper && it != nested_table_type_hints.end())
                         nested_table_type = it->second;
-                    else if (column_mapper && (orc_kind == ORC::STRUCT || orc_kind == ORC::LIST))
+                    /// Without it, an element of a struct is requested by name: the hint carries its requested type down to the
+                    /// field, e.g. for an Iceberg `uuid` field, which is read as `UUID` or as raw bytes depending on the hint.
+                    else if (orc_kind == ORC::STRUCT || (column_mapper && orc_kind == ORC::LIST))
                     {
                         VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns;
                         for (const auto & name_and_type : nested_columns)
@@ -3923,7 +3948,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             nested_table_name,
                             orc_column_with_type.second,
                             std::move(subcolumns),
-                            *column_mapper,
+                            column_mapper,
                             case_insensitive_matching,
                             field_ids_cache);
                     }

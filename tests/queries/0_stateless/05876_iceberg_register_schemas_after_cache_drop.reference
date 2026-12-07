@@ -1,0 +1,17 @@
+-- cached_1
+1	\N
+2	20
+-- cached_2
+1	\N
+2	20
+-- dropped_1
+1	\N
+2	20
+-- dropped_2
+1	\N
+2	20
+-- profile events
+cached_1	1
+cached_2	0
+dropped_1	1
+dropped_2	0

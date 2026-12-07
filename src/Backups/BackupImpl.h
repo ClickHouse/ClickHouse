@@ -204,8 +204,10 @@ private:
     UInt64 size_of_entries = 0;
     UInt64 uncompressed_size = 0;
     UInt64 compressed_size = 0;
-    mutable size_t num_read_files = 0;
-    mutable UInt64 num_read_bytes = 0;
+    /// Progress totals for `system.backups` and `system.backup_log`. Atomic rather than guarded by `mutex`:
+    /// they are independent counters read only for reporting, so bumping them doesn't need the lock.
+    mutable std::atomic<size_t> num_read_files = 0;
+    mutable std::atomic<UInt64> num_read_bytes = 0;
     int version{};
     mutable std::optional<BackupInfo> base_backup_info;
     mutable std::shared_ptr<const IBackup> base_backup;
