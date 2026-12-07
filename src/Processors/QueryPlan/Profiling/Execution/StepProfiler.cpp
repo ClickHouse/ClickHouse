@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/IProcessor.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
@@ -91,8 +92,10 @@ void StepProfiler::addProcessors(const Processors & processors)
             continue;
 
         auto & time = processors_elapsed_times[{step_id, processor->getQueryPlanStepGroup()}];
-        if (time.times_of_first_processors_ns.size() < ProcessorsElapsedTime::max_times_of_first_processors)
-            time.times_of_first_processors_ns.push_back(elapsed_ns);
+        if (time.sampled_times_ns.size() < ProcessorsElapsedTime::max_sampled_times)
+            time.sampled_times_ns.push_back(elapsed_ns);
+        else if (const UInt64 index = intHash64(time.num_processors) % (time.num_processors + 1); index < ProcessorsElapsedTime::max_sampled_times)
+            time.sampled_times_ns[index] = elapsed_ns;
 
         time.min_ns = time.num_processors == 0 ? elapsed_ns : std::min(time.min_ns, elapsed_ns);
         time.max_ns = std::max(time.max_ns, elapsed_ns);

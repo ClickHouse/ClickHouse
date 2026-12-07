@@ -9,13 +9,13 @@ namespace DB
 
 struct ProcessorsElapsedTime
 {
-    static constexpr size_t max_times_of_first_processors = 1024;
+    static constexpr size_t max_sampled_times = 1024;
 
     UInt64 num_processors = 0;
     UInt64 sum_ns = 0;
     UInt64 min_ns = 0;
     UInt64 max_ns = 0;
-    VectorWithMemoryTracking<UInt64> times_of_first_processors_ns;
+    VectorWithMemoryTracking<UInt64> sampled_times_ns;
 };
 
 [[nodiscard]] UInt64 getMedianElapsedTime(const ProcessorsElapsedTime & time);
