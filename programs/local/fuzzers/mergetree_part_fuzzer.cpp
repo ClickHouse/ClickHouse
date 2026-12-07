@@ -183,6 +183,11 @@ String makeFuzzerQuery(const uint8_t * data, size_t size)
     if (input_table.empty() || input_table.find(';') != String::npos || !isValidName(part_name))
         return {};
 
+    /// A file of the part and a projection directory cannot have the same name: the directory could not be created
+    /// over the file, and that is a limit of the file system, not something for `ATTACH PART` to handle.
+    const Files & part_files = directories[""];
+    std::erase_if(directories, [&](const auto & directory) { return !directory.first.empty() && part_files.contains(directory.first); });
+
     String script;
     if (input_table != table)
     {
