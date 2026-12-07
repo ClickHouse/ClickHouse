@@ -202,7 +202,6 @@ std::string_view SchemaConverter::useColumnMapperIfNeeded(
     {
         /// Does iceberg require that parquet files have field ids?
         /// Our iceberg writer currently doesn't write them.
-        //throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Missing field_id for column {}", element.name);
         return element.name;
     }
     auto it = map.find(element.field_id);
@@ -236,6 +235,12 @@ std::string_view SchemaConverter::useColumnMapperIfNeeded(
         return mapped.substr(current_path.size() + 1);
 
     return it->second;
+}
+
+bool SchemaConverter::matchesCaseInsensitively(const parq::SchemaElement & element) const
+{
+    return options.format.parquet.case_insensitive_column_matching
+        && !(column_mapper && element.__isset.field_id && column_mapper->getFieldIdToClickHouseName().contains(element.field_id));
 }
 
 static bool isPrimitiveNode(const parq::SchemaElement & elem)
@@ -356,7 +361,7 @@ void SchemaConverter::processSubtree(TraversalNode & node)
             /// E.g.:
             ///   insert into function file('t.parquet') select [(10,20,30)] as x;
             ///   select * from file('t.parquet', Parquet, '`x.2` Array(UInt8)'); -- outputs [20]
-            std::optional<size_t> pos = sample_block->findPositionByName(node.name, options.format.parquet.case_insensitive_column_matching);
+            std::optional<size_t> pos = sample_block->findPositionByName(node.name, matchesCaseInsensitively(*node.element));
             if (pos.has_value())
             {
                 if (node.requested || node.inside_skipped_map_element)
@@ -811,7 +816,6 @@ bool SchemaConverter::processSubtreeArrayOuter(TraversalNode & node)
     /// But hudi writes arrays differently, without the inner group:
     ///   required/optional group `name` (List):
     ///     repeated <recurse> "array"
-    /// This probably makes it indinsinguishable from a single-element tuple.
 
     if (node.element->converted_type != parq::ConvertedType::LIST && !node.element->logicalType.__isset.LIST)
         return false;
@@ -830,7 +834,10 @@ bool SchemaConverter::processSubtreeArrayOuter(TraversalNode & node)
 
     /// A repeated group annotated with `FILE` is the element itself (a two-level list), even if it has
     /// only one field: the middle level of a three-level list has no annotation.
-    bool has_inner_group = child.num_children == 1 && !child.logicalType.__isset.FILE;
+    /// So is an unannotated one named `array` or `<list name>_tuple` (rule 4 of the LIST backward-compatibility rules).
+    bool is_two_level_element = !child.__isset.logicalType && !child.__isset.converted_type
+        && (child.name == "array" || child.name == node.element->name + "_tuple");
+    bool has_inner_group = child.num_children == 1 && !child.logicalType.__isset.FILE && !is_two_level_element;
 
     TraversalNode subnode = node.prepareToRecurse(has_inner_group ? SchemaContext::ListTuple : SchemaContext::ListElement, node.type_hint);
     processSubtree(subnode);
@@ -1235,20 +1242,21 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     std::optional<UnorderedSetWithMemoryTracking<Int64>> element_field_ids{std::in_place};
     for (size_t i = 0; i < size_t(node.element->num_children); ++i)
     {
-        if (!file_metadata.schema.at(schema_idx).__isset.field_id)
+        const parq::SchemaElement & element = file_metadata.schema.at(schema_idx);
+        if (!element.__isset.field_id)
             element_field_ids.reset();
         else if (element_field_ids)
-            element_field_ids->insert(file_metadata.schema.at(schema_idx).field_id);
+            element_field_ids->insert(element.field_id);
 
         bool not_in_schema = false;
         const String & element_name = element_names_in_file.emplace_back(
-            useColumnMapperIfNeeded(file_metadata.schema.at(schema_idx), node.getColumnMapperPath(), not_in_schema));
+            useColumnMapperIfNeeded(element, node.getColumnMapperPath(), not_in_schema));
         std::optional<size_t> idx_in_output_tuple = i - skipped_unsupported_columns;
         if (lookup_by_name)
         {
             idx_in_output_tuple = std::nullopt;
             if (!not_in_schema)
-                idx_in_output_tuple = tuple_type_hint->tryGetPositionByName(element_name, options.format.parquet.case_insensitive_column_matching);
+                idx_in_output_tuple = tuple_type_hint->tryGetPositionByName(element_name, matchesCaseInsensitively(element));
 
             if (idx_in_output_tuple.has_value() && elements.at(idx_in_output_tuple.value()) != UINT64_MAX)
                 throw Exception(ErrorCodes::DUPLICATE_COLUMN, "Parquet tuple {} has multiple elements with name `{}`", node.getNameForLogging(), element_name);
@@ -1496,19 +1504,22 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(
 bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
 {
     const ColumnWithTypeAndName & column = sample_block->getByPosition(pos);
-    const bool case_insensitive = options.format.parquet.case_insensitive_column_matching;
-    auto names_equal = [&](std::string_view a, std::string_view b) { return case_insensitive ? boost::iequals(a, b) : a == b; };
-    /// Whether `path` is `prefix.<something>`.
-    auto is_path_prefix = [&](std::string_view path, std::string_view prefix)
+    auto names_equal = [](std::string_view a, std::string_view b, bool case_insensitive)
     {
-        return path.size() > prefix.size() + 1 && path[prefix.size()] == '.' && names_equal(path.substr(0, prefix.size()), prefix);
+        return case_insensitive ? boost::iequals(a, b) : a == b;
+    };
+    /// Whether `path` is `prefix.<something>`.
+    auto is_path_prefix = [&](std::string_view path, std::string_view prefix, bool case_insensitive)
+    {
+        return path.size() > prefix.size() + 1 && path[prefix.size()] == '.'
+            && names_equal(path.substr(0, prefix.size()), prefix, case_insensitive);
     };
 
     const TupleInArray * tuple = nullptr;
     bool ambiguous = false;
     for (const auto & candidate : tuples_in_arrays)
     {
-        if (!is_path_prefix(column.name, candidate.name))
+        if (!is_path_prefix(column.name, candidate.name, matchesCaseInsensitively(file_metadata.schema.at(candidate.schema_idx))))
             continue;
         if (tuple && candidate.name.size() == tuple->name.size())
             ambiguous = true;
@@ -1531,8 +1542,11 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
     for (Int32 i = 0; i < group.num_children && !through_existing_element; ++i)
     {
         bool not_in_schema = false;
-        const std::string_view child_name = useColumnMapperIfNeeded(file_metadata.schema.at(child_idx), tuple->column_mapper_path, not_in_schema);
-        through_existing_element = !not_in_schema && (names_equal(rest, child_name) || is_path_prefix(rest, child_name));
+        const parq::SchemaElement & child = file_metadata.schema.at(child_idx);
+        const std::string_view child_name = useColumnMapperIfNeeded(child, tuple->column_mapper_path, not_in_schema);
+        const bool case_insensitive = matchesCaseInsensitively(child);
+        through_existing_element = !not_in_schema
+            && (names_equal(rest, child_name, case_insensitive) || is_path_prefix(rest, child_name, case_insensitive));
         child_idx = subtreeEnd(file_metadata.schema, child_idx).value();
     }
     if (through_existing_element)
@@ -2255,7 +2269,8 @@ void SchemaConverter::processPrimitiveColumn(
             const TypeIndex requested_type = type_hint->getTypeId();
             const bool requested_wide_integer =
                 requested_type == TypeIndex::Int128 || requested_type == TypeIndex::UInt128
-                || requested_type == TypeIndex::Int256 || requested_type == TypeIndex::UInt256;
+                || requested_type == TypeIndex::Int256 || requested_type == TypeIndex::UInt256
+                || requested_type == TypeIndex::Int512 || requested_type == TypeIndex::UInt512;
             if (requested_wide_integer)
             {
                 if (scale != 0)
@@ -2265,9 +2280,29 @@ void SchemaConverter::processPrimitiveColumn(
                         scale,
                         type_hint->getName());
 
-                const bool requested_128 = requested_type == TypeIndex::Int128 || requested_type == TypeIndex::UInt128;
-                const bool requested_signed = requested_type == TypeIndex::Int128 || requested_type == TypeIndex::Int256;
-                const UInt32 max_precision = requested_128 ? 39 : (requested_signed ? 77 : 78);
+                /// The number of decimal digits of the largest value of the requested type.
+                UInt32 max_precision = 0;
+                switch (requested_type)
+                {
+                    case TypeIndex::Int128:
+                    case TypeIndex::UInt128:
+                        max_precision = 39;
+                        break;
+                    case TypeIndex::Int256:
+                        max_precision = 77;
+                        break;
+                    case TypeIndex::UInt256:
+                        max_precision = 78;
+                        break;
+                    case TypeIndex::Int512:
+                        max_precision = 154;
+                        break;
+                    case TypeIndex::UInt512:
+                        max_precision = 155;
+                        break;
+                    default:
+                        UNREACHABLE();
+                }
 
                 if (precision == 0 || precision > max_precision)
                     throw Exception(
@@ -2283,12 +2318,15 @@ void SchemaConverter::processPrimitiveColumn(
                     input_size = size_t(element.type_length);
 
                     /// Maximum precision for an n-byte signed fixed array is
-                    /// `floor(log10(2^(8n - 1) - 1))`. Widths above 33 bytes can represent every
+                    /// `floor(log10(2^(8n - 1) - 1))`. Widths above 65 bytes can represent every
                     /// precision accepted by a ClickHouse wide integer.
-                    static constexpr std::array<UInt8, 33> max_decimal_precision_by_width{
+                    static constexpr std::array<UInt8, 65> max_decimal_precision_by_width{
                         2, 4, 6, 9, 11, 14, 16, 18, 21, 23, 26,
                         28, 31, 33, 35, 38, 40, 43, 45, 47, 50, 52,
-                        55, 57, 59, 62, 64, 67, 69, 71, 74, 76, 79};
+                        55, 57, 59, 62, 64, 67, 69, 71, 74, 76, 79,
+                        81, 83, 86, 88, 91, 93, 96, 98, 100, 103, 105,
+                        108, 110, 112, 115, 117, 120, 122, 124, 127, 129, 132,
+                        134, 136, 139, 141, 144, 146, 149, 151, 153, 156};
                     if (input_size <= max_decimal_precision_by_width.size()
                         && precision > max_decimal_precision_by_width[input_size - 1])
                         throw Exception(
@@ -2326,6 +2364,18 @@ void SchemaConverter::processPrimitiveColumn(
                         else
                             out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<UInt256>>();
                         break;
+                    case TypeIndex::Int512:
+                        if (type == parq::Type::FIXED_LEN_BYTE_ARRAY)
+                            out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalWideIntegerConverter<Int512>>(input_size);
+                        else
+                            out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<Int512>>();
+                        break;
+                    case TypeIndex::UInt512:
+                        if (type == parq::Type::FIXED_LEN_BYTE_ARRAY)
+                            out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalWideIntegerConverter<UInt512>>(input_size);
+                        else
+                            out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<UInt512>>();
+                        break;
                     default:
                         UNREACHABLE();
                 }
@@ -2334,11 +2384,11 @@ void SchemaConverter::processPrimitiveColumn(
             }
         }
 
-        if (precision > 76)
+        if (precision > DecimalUtils::max_precision<Decimal512>)
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
-                "Parquet Decimal precision {} exceeds the maximum supported ClickHouse Decimal precision 76; an explicit compatible wide-integer structure is required",
-                precision);
+                "Parquet Decimal precision {} exceeds the maximum supported ClickHouse Decimal precision {}; an explicit compatible wide-integer structure is required",
+                precision, DecimalUtils::max_precision<Decimal512>);
 
         /// Precision of the Decimal type exactly as wide as one decoded value. Legal parquet can
         /// make it exceed `precision` (e.g. INT64 with precision 9), so it, not `precision`,
@@ -2356,8 +2406,8 @@ void SchemaConverter::processPrimitiveColumn(
         {
             size_t input_size = element.type_length;
 
-            if (input_size > 32)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet decimal value too long: {} bytes (at most 32 is supported)", input_size);
+            if (input_size > 64)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet decimal value too long: {} bytes (at most 64 is supported)", input_size);
 
             if (precision <= 9 && input_size <= 4)
             {
@@ -2375,10 +2425,15 @@ void SchemaConverter::processPrimitiveColumn(
                 max_precision = 38;
                 out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalFixedSizeConverter<Int128>>(input_size, scale);
             }
-            else
+            else if (precision <= 76 && input_size <= 32)
             {
                 max_precision = 76;
                 out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalFixedSizeConverter<Int256>>(input_size, scale);
+            }
+            else
+            {
+                max_precision = 153;
+                out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalFixedSizeConverter<Int512>>(input_size, scale);
             }
         }
         else if (type == parq::Type::BYTE_ARRAY)
@@ -2398,10 +2453,15 @@ void SchemaConverter::processPrimitiveColumn(
                 max_precision = 38;
                 out_decoder.string_converter = std::make_shared<BigEndianDecimalStringConverter<Int128>>(scale);
             }
-            else
+            else if (precision <= 76)
             {
                 max_precision = 76;
                 out_decoder.string_converter = std::make_shared<BigEndianDecimalStringConverter<Int256>>(scale);
+            }
+            else
+            {
+                max_precision = 153;
+                out_decoder.string_converter = std::make_shared<BigEndianDecimalStringConverter<Int512>>(scale);
             }
         }
         else
@@ -2571,8 +2631,8 @@ void SchemaConverter::processPrimitiveColumn(
                     return;
                 }
 
-                /// Legacy ClickHouse binary formats for [U]Int128 and [U]Int256.
-                /// These are written as FIXED_LEN_BYTE_ARRAY(16/32) but without logical types.
+                /// Legacy ClickHouse binary formats for [U]Int128 and [U]Int256, and the only one for [U]Int512.
+                /// These are written as FIXED_LEN_BYTE_ARRAY(16/32/64) but without logical types.
                 if (which.isInteger() && !which.isNativeInteger() &&
                     type_hint->getSizeOfValueInMemory() == size_t(element.type_length))
                 {
