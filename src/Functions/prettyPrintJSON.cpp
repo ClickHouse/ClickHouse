@@ -50,6 +50,8 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return true; }
+    /// An empty string is not a JSON document.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
@@ -59,7 +61,7 @@ public:
             {"json", &isString, nullptr, "String"}
         };
         FunctionArgumentDescriptors optional_args{
-            {"indent", &isNativeUInt, isColumnConst, "const UInt*"}
+            {"indent", &isNativeUInt, &isConstArgumentColumn, "const UInt*"}
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 

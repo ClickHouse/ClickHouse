@@ -22,15 +22,10 @@ struct X509ExtensionStackDeleter
 {
     void operator()(X509_EXTENSIONS * ptr) const
     {
-        OPENSSL_sk_pop_free(
-            reinterpret_cast<OPENSSL_STACK *>(ptr),
-            &X509ExtensionStackDeleter::freeX509Extension
-        );
-    }
-
-    static void freeX509Extension(void * ptr)
-    {
-        X509_EXTENSION_free(static_cast<X509_EXTENSION *>(ptr));
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wused-but-marked-unused"
+        sk_X509_EXTENSION_pop_free(ptr, X509_EXTENSION_free);
+#pragma clang diagnostic pop
     }
 };
 
@@ -51,6 +46,29 @@ std::vector<uint8_t> encodeSHA256(std::span<const uint8_t> data);
 /// `out` must be at least 32 bytes long.
 void encodeSHA256(std::string_view text, unsigned char * out);
 void encodeSHA256(const void * text, size_t size, unsigned char * out);
+
+/// Computes a message digest, such as `EVP_sha1`, of data that comes in several pieces.
+class MessageDigest
+{
+public:
+    explicit MessageDigest(const EVP_MD * md);
+
+    void update(const void * data, size_t size);
+    void update(std::string_view data) { update(data.data(), data.size()); }
+
+    /// Returns the digest. The object must not be used after that.
+    std::string finalize();
+    /// Writes the digest to `out`, which must be at least as long as the digest. The object must not be used after that.
+    void finalize(unsigned char * out);
+
+private:
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx;
+};
+
+/// Returns the SHA-1 digest of `text`, 20 bytes long.
+std::string encodeSHA1(std::string_view text);
+/// `out` must be at least 20 bytes long.
+void encodeSHA1(const void * text, size_t size, unsigned char * out);
 
 std::vector<uint8_t, NoDumpAllocator<uint8_t>> hmacSHA256(std::span<const uint8_t> key, const std::string & data);
 std::vector<uint8_t, NoDumpAllocator<uint8_t>> pbkdf2SHA256(std::string_view password, const std::vector<uint8_t>& salt, int iterations);

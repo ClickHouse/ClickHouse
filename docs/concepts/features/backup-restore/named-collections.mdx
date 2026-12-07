@@ -1,12 +1,12 @@
 ---
-description: 'How BACKUP and RESTORE handle SQL-created named collections, and the settings and privileges controlling them.'
+description: 'How BACKUP and RESTORE handle DDL-created named collections, and the settings and privileges controlling them.'
 sidebarTitle: 'Named collections'
 title: 'Backing up and restoring named collections'
 keywords: ['backup', 'restore', 'named collections', 'backup_named_collections', 'restore_named_collections', 'create_named_collection']
 doc_type: 'reference'
 ---
 
-SQL-created [named collections](/concepts/features/configuration/server-config/named-collections)
+DDL-created [named collections](/concepts/features/configuration/server-config/named-collections)
 can be exported to a backup and restored from it through the `system.named_collections` table.
 An exported collection carries its values, including the secret ones, so backing collections up
 and restoring them is governed by their own privileges and settings, documented on this page.

@@ -63,7 +63,8 @@ SELECT
     toTypeName(sumMap(statusMap.status, statusMap.requests)),
     toTypeName(sumMapWithOverflow(statusMap.status, statusMap.requests))
 FROM sum_map
-GROUP BY timeslot;
+GROUP BY timeslot
+ORDER BY timeslot;
 ```
 
 ```response title=Response
@@ -81,7 +82,8 @@ SELECT
     toTypeName(sumMap(statusMapTuple)),
     toTypeName(sumMapWithOverflow(statusMapTuple))
 FROM sum_map
-GROUP BY timeslot;
+GROUP BY timeslot
+ORDER BY timeslot;
 ```
 
 ```response title=Response
