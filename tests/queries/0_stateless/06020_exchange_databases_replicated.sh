@@ -62,7 +62,7 @@ echo "-- exchanged"
 
     SELECT replaceAll(database, '${CLICKHOUSE_DATABASE}', 'db'), name, has(groupArray(c.name), 'added_in_a')
     FROM system.tables AS t LEFT JOIN system.columns AS c ON c.database = t.database AND c.table = t.name
-    WHERE t.database IN ('${A}', '${B}') GROUP BY ALL ORDER BY ALL;
+    WHERE t.database = '${A}' OR t.database = '${B}' GROUP BY ALL ORDER BY ALL;
 "
 keeper_state a
 keeper_state b
