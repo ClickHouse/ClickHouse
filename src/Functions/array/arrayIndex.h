@@ -211,7 +211,7 @@ struct StringLikeNeedle
     size_t fixed_size = 0;
     size_t stride = 0;
 
-    std::pair<const UInt8 *, size_t> bytesAt(size_t row) const
+    [[nodiscard]] std::pair<const UInt8 *, size_t> bytesAt(size_t row) const
     {
         if (offsets)
             return {chars + (*offsets)[row - 1], (*offsets)[row] - (*offsets)[row - 1]};
