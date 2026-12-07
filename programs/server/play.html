@@ -8894,6 +8894,30 @@ if (user_from_url) {
     user_elem.value = user_from_url;
 }
 
+/// The name under which the login of an empty `user` field is offered to the browser's password
+/// manager (`storeCredentials`), which needs a non-empty name. An empty `user` field means the user
+/// the server authenticates such a request as (`default_session_user`, not necessarily `default`).
+/// The page does not ask the server for that name, so this is a placeholder and not a user name: it
+/// is assumed that no real user is called like this.
+///
+/// When the password manager fills the placeholder back into the `user` field, the text stays there
+/// as the browser put it, but the field reads as empty: `value` is redefined on the element to
+/// return an empty string for the placeholder. So the requests are sent without a `user` as before,
+/// and no code of the page ever sees the placeholder, whether or not the browser raised an `input`
+/// event when it filled the field.
+const IMPLICIT_USER_LOGIN = '(default)';
+{
+    /// The accessor of the element's class reads and writes the text of the field. Elements without
+    /// one (the stubs of the headless harnesses of the integration tests) are left alone.
+    const text = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(user_elem), 'value');
+    if (text) {
+        Object.defineProperty(user_elem, 'value', {
+            get() { const user = text.get.call(this); return user === IMPLICIT_USER_LOGIN ? '' : user; },
+            set(user) { text.set.call(this, user); },
+        });
+    }
+}
+
 const pass_from_url = current_url.searchParams.get('password');
 if (pass_from_url) {
     password_elem.value = pass_from_url;
@@ -12994,6 +13018,20 @@ async function postSingle(cell, posted_request_num, query, history_query_text, p
     }, undefined, tab, cell);
 }
 
+/// A `query-result` element sharing `cell`'s per-result view state. Its log/metric packets mark
+/// availability on the cell (see `_markLogsAvailable`).
+function createCellResultElement(cell)
+{
+    const el = document.createElement('query-result');
+    el._colorModes = cell.colorModes;
+    el._pinnedColumns = cell.pinnedColumns;
+    el._sortColumns = cell.sortColumns;
+    el._filters = cell.filters;
+    el._pagination = cell.pagination;
+    el._ownerCell = cell;
+    return el;
+}
+
 /// Execute multiple queries with parallelization of consecutive SELECTs, in the given notebook
 /// `cell`, rendering into that cell's own multi-query container. Like `postSingle`, all
 /// shared-chrome side effects apply only while that cell is on screen; a background run only
@@ -13060,13 +13098,7 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
     /// Create result elements for each query.
     const resultElements = [];
     for (let i = 0; i < parsed.length; ++i) {
-        const el = document.createElement('query-result');
-        el._colorModes = cell.colorModes;
-        el._pinnedColumns = cell.pinnedColumns;
-        el._sortColumns = cell.sortColumns;
-        el._filters = cell.filters;
-        el._pagination = cell.pagination;
-        el._ownerCell = cell;
+        const el = createCellResultElement(cell);
         cell.multiContainer.appendChild(el);
         resultElements.push(el);
     }
@@ -13807,13 +13839,7 @@ async function restoreMultiQuery(snapshot, cell, matToken) {
 
     const elements = [];
     for (let i = 0; i < snapshot.multi.length; ++i) {
-        const el = document.createElement('query-result');
-        el._colorModes = cell.colorModes;
-        el._pinnedColumns = cell.pinnedColumns;
-        el._sortColumns = cell.sortColumns;
-        el._filters = cell.filters;
-        el._pagination = cell.pagination;
-        el._ownerCell = cell;
+        const el = createCellResultElement(cell);
         cell.multiContainer.appendChild(el);
         elements.push(el);
     }
@@ -14665,14 +14691,7 @@ function getOrCreateCellDom(tab, cell) {
             },
         });
 
-        const result = document.createElement('query-result');
-        result._colorModes = cell.colorModes;
-        result._pinnedColumns = cell.pinnedColumns;
-        result._sortColumns = cell.sortColumns;
-        result._filters = cell.filters;
-        result._pagination = cell.pagination;
-        /// The element's log/metric packets mark availability on this cell (see `_markLogsAvailable`).
-        result._ownerCell = cell;
+        const result = createCellResultElement(cell);
         resultSlot.appendChild(result);
         cell.resultEl = result;
         result.addEventListener('query-progress', (e) => handleResultProgress(cell, e.detail));
@@ -18039,12 +18058,18 @@ async function cancel()
     cancelTabRun(getActiveTab());
 }
 
+/// Offer the connection's login to the browser's password manager, so that it is autofilled on the
+/// next visit. `PasswordCredential` rejects an empty `id` with a `TypeError` (as it rejects an empty
+/// password), so the login of an empty `user` field is saved under a placeholder name
+/// (`IMPLICIT_USER_LOGIN`). Firefox does not implement `PasswordCredential`, and the other browsers
+/// provide it only in a secure context: nothing is offered there, instead of an exception out of
+/// every Run.
 function storeCredentials() {
     /// A stale autofilled password must not be re-offered to the browser's store either.
     dropAutofilledStalePassword();
-    if (password_elem.value) {
+    if (password_elem.value && typeof PasswordCredential === 'function') {
         const cred = new PasswordCredential({
-            id: user_elem.value,
+            id: user_elem.value || IMPLICIT_USER_LOGIN,
             password: password_elem.value,
             name: url_elem.value,
         });

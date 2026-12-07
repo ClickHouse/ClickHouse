@@ -1,4 +1,6 @@
 -- `hop`, `hopStart` and `hopEnd` are monotonic in the time, so a table sorted by the time can be read in the order of them.
+-- Disable force_primary_key_reverse_order: the test checks reading in the order of the sorting key
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS hop_monotonicity;
 

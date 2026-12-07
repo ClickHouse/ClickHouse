@@ -12,6 +12,7 @@
     <iceberg_delete_data_on_drop>1</iceberg_delete_data_on_drop>
     <iceberg_insert_max_rows_in_data_file>100000000</iceberg_insert_max_rows_in_data_file>
     <iceberg_insert_max_bytes_in_data_file>100000000000</iceberg_insert_max_bytes_in_data_file>
+    <iceberg_write_table_statistics_ndv>1</iceberg_write_table_statistics_ndv>
     <max_insert_threads>1</max_insert_threads>
 </settings>
 
