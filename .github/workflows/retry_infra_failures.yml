@@ -237,9 +237,17 @@ jobs:
             fi
 
             pr_data=$(gh api "repos/$GH_REPO/pulls/$pr_number" \
-              --jq '{sha: .head.sha, updated: .updated_at, labels: [.labels[].name]}' 2>/dev/null || true)
+              --jq '{sha: .head.sha, updated: .updated_at, state: .state, labels: [.labels[].name]}' 2>/dev/null || true)
             pr_sha=$(echo "$pr_data" | jq -r '.sha // empty')
             pr_updated=$(echo "$pr_data" | jq -r '.updated // empty')
+            pr_state=$(echo "$pr_data" | jq -r '.state // empty')
+
+            # Only open PRs: a merged (or otherwise closed) PR needs no rerun, and a
+            # merged PR keeps its head commit, so the check below would not catch it.
+            if [ "$pr_state" != "open" ]; then
+              echo "  PR #$pr_number is '$pr_state', not open - skipping."
+              continue
+            fi
 
             # "Mergeable Check" is a commit status and a rerun keeps the original head
             # commit, so a run whose commit is no longer the head of the pull request
