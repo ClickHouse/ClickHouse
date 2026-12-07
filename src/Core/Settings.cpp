@@ -9762,7 +9762,7 @@ The number of ranges of compressed blocks automatic parallel replicas keep to me
 collecting its statistics. When it is exceeded, the bytes of the ranges kept are counted, the ranges are freed, and the
 counting starts over, so a block read both before and after is counted twice. 0 means no limit.
 )", 0, \
-        {"26.12", 0, 1'000'000, "New setting."}) \
+        {"26.10", 0, 1'000'000, "New setting."}) \
     DECLARE(Float, automatic_parallel_replicas_statistics_drift_ratio, 1.5, R"(
 How much the rows a read selects may differ from the rows it selected when automatic parallel replicas collected its
 statistics, as the ratio of the larger to the smaller, before the statistics are considered stale and collected again
