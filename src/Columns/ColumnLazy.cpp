@@ -190,7 +190,7 @@ void ColumnLazy::doInsertRangeFrom(const IColumn & src, size_t start, size_t len
             start, length);
 }
 
-ColumnPtr ColumnLazy::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnLazy::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (captured_columns.empty())
     {
@@ -207,7 +207,7 @@ ColumnPtr ColumnLazy::filter(const Filter & filt, ssize_t result_size_hint) cons
     return ColumnLazy::create(new_columns);
 }
 
-void ColumnLazy::filter(const Filter & filt)
+void ColumnLazy::filter(FilterView filt)
 {
     if (captured_columns.empty())
     {
@@ -220,12 +220,12 @@ void ColumnLazy::filter(const Filter & filt)
         captured_columns[i]->filter(filt);
 }
 
-void ColumnLazy::expand(const Filter &, bool)
+void ColumnLazy::expand(FilterView, bool)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method expand is not supported for {}", getName());
 }
 
-ColumnPtr ColumnLazy::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnLazy::permute(PermutationView perm, size_t limit) const
 {
     if (captured_columns.empty())
     {
@@ -260,12 +260,12 @@ ColumnPtr ColumnLazy::index(const IColumn & indexes, size_t limit) const
     return ColumnLazy::create(new_columns);
 }
 
-ColumnPtr ColumnLazy::replicate(const Offsets &) const
+ColumnPtr ColumnLazy::replicate(OffsetsView) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method replicate is not supported for {}", getName());
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnLazy::scatter(size_t, const Selector &) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnLazy::scatter(size_t, SelectorView) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method scatter is not supported for {}", getName());
 }

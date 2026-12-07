@@ -1474,6 +1474,18 @@ Number of queued or active jobs in the AzureObjectStorage thread pool.
 
 Number of exclusive leases, such as the compaction of an Iceberg table, currently held in object storage by this server.
 
+### ObjectStorageGCSThreads {#objectstoragegcsthreads}
+
+Number of threads in the GCSObjectStorage thread pool.
+
+### ObjectStorageGCSThreadsActive {#objectstoragegcsthreadsactive}
+
+Number of threads in the GCSObjectStorage thread pool running a task.
+
+### ObjectStorageGCSThreadsScheduled {#objectstoragegcsthreadsscheduled}
+
+Number of queued or active jobs in the GCSObjectStorage thread pool.
+
 ### ObjectStorageParallelListingThreads {#objectstorageparallellistingthreads}
 
 Number of threads in the object storage parallel listing thread pool.
@@ -1966,6 +1978,18 @@ Number of blob reference-count nodes (one per data blob shared by 2+ blob-list p
 
 How many broken condemned part records stored in keeper
 
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+Number of threads in the thread pool that fills the disk metadata cache of SharedMergeTree parts at table startup.
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+Number of threads in the SharedMergeTree metadata cache hints thread pool running a task.
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+Number of queued or active jobs in the SharedMergeTree metadata cache hints thread pool.
+
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 
 How many condemned part records stored in keeper
@@ -2278,6 +2302,10 @@ Number of temporary files created for external DISTINCT
 
 Number of temporary files created for JOIN
 
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+Number of temporary files created for external LIMIT BY
+
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
 Number of temporary files for vertical merge
@@ -2409,6 +2437,14 @@ Total size of UNIQUE KEY index cache in bytes
 ### UniqueKeyIndexCacheEntries {#uniquekeyindexcacheentries}
 
 Total number of UNIQUE KEY index blocks cached
+
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+Total size of the UNIQUE KEY SST reader cache in bytes
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+Total number of UNIQUE KEY SST readers cached
 
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 
