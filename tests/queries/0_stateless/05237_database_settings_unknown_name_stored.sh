@@ -2,8 +2,7 @@
 # A `SETTINGS` name that is not a setting at all is refused when a database definition is stated, but a
 # database whose definition was stored before that check existed still has to load: refusing it fails the
 # whole startup metadata load rather than the one database. A full-definition `ATTACH DATABASE db UUID
-# '...' ENGINE = ...` states its settings itself, so it is checked the way `CREATE` is, and a backup
-# stores a `CREATE DATABASE`, so a restore has to be recognised as a replay as well.
+# '...' ENGINE = ...` and a `RESTORE` state the definition again, so they are checked the way `CREATE` is.
 #
 # `clickhouse-local` over a prepared data directory is how the stored metadata is obtained here: the
 # database is created with a real setting, its stored definition is then edited into the form a server
@@ -53,9 +52,8 @@ SELECT extract(engine_full, 'not_a_setting_at_all') FROM system.databases WHERE 
 "
 
 echo '--- a short ATTACH of such a definition still succeeds ---'
-# The short spelling states nothing itself: it reads the stored clause back, so `attach_short_syntax`
-# is the only thing that exempts it. Re-assert the stored name first, so a definition rewritten by the
-# load above cannot make this arm pass vacuously.
+# The short spelling states nothing itself: it reads the stored clause back. Re-assert the stored name
+# first, so a definition rewritten by the load above cannot make this arm pass vacuously.
 grep -c -m 1 -F 'not_a_setting_at_all' "${metadata_file}"
 $CLICKHOUSE_LOCAL --path "${WORK_DIR}/data" -q "
 DETACH DATABASE db;
@@ -64,12 +62,16 @@ SELECT * FROM db.t;
 SELECT extract(engine_full, 'not_a_setting_at_all') FROM system.databases WHERE name = 'db';
 "
 
-echo '--- a RESTORE of such a definition still succeeds ---'
-# The backup stores a `CREATE DATABASE`, so the restore carries neither the short-ATTACH nor the
-# metadata-replay marker that exempt the two arms above.
+echo '--- a RESTORE of such a definition is checked, and succeeds with throw_on_unknown_storage_setting = 0 ---'
 $CLICKHOUSE_LOCAL --config-file "${CONFIG}" --path "${WORK_DIR}/data" -q "
 BACKUP DATABASE db TO File('${WORK_DIR}/backups/b1') FORMAT Null;
+"
+$CLICKHOUSE_LOCAL --config-file "${CONFIG}" --path "${WORK_DIR}/data" -q "
 RESTORE DATABASE db AS db_restored FROM File('${WORK_DIR}/backups/b1') FORMAT Null;
+" 2>&1 | grep -o -m 1 -F 'UNKNOWN_SETTING'
+$CLICKHOUSE_LOCAL --config-file "${CONFIG}" --path "${WORK_DIR}/data" -q "
+RESTORE DATABASE db AS db_restored FROM File('${WORK_DIR}/backups/b1')
+SETTINGS throw_on_unknown_storage_setting = 0 FORMAT Null;
 SELECT * FROM db_restored.t;
 SELECT extract(engine_full, 'not_a_setting_at_all') FROM system.databases WHERE name = 'db_restored';
 "

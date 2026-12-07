@@ -8,6 +8,7 @@ not_a_setting_at_all
 1
 7
 not_a_setting_at_all
---- a RESTORE of such a definition still succeeds ---
+--- a RESTORE of such a definition is checked, and succeeds with throw_on_unknown_storage_setting = 0 ---
+UNKNOWN_SETTING
 7
 not_a_setting_at_all

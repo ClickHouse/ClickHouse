@@ -15,6 +15,8 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Common/Macros.h>
 #include <Common/filesystemHelpers.h>
+#include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
@@ -28,6 +30,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool log_queries;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace ErrorCodes
@@ -83,19 +86,12 @@ bool DatabaseFactory::Arguments::isLoadingFromExistingMetadata() const
     return DB::isLoadingFromExistingMetadata(mode) || is_metadata_replay;
 }
 
-void checkDatabaseSettingNames(
-    const ASTCreateQuery & create,
-    ContextPtr context,
-    LoadingStrictnessLevel mode,
-    bool is_metadata_replay,
-    bool is_restore_from_backup)
+void checkDatabaseSettingNames(const ASTCreateQuery & create, ContextPtr context, LoadingStrictnessLevel mode)
 {
     const auto * storage = create.storage;
     if (!storage || !storage->engine || !storage->settings)
         return;
 
-    /// Plain `ATTACH` is the mode of both a stored-definition replay and a user's own `ATTACH DATABASE`, so
-    /// the replay flag tells them apart; a backup holds a `CREATE DATABASE`, so its restore replays at `CREATE`.
     /// A Shared Catalog secondary re-executes the initiator's `CREATE DATABASE`, so it states nothing new.
 #if CLICKHOUSE_CLOUD
     const bool is_shared_catalog_replay
@@ -103,8 +99,7 @@ void checkDatabaseSettingNames(
 #else
     const bool is_shared_catalog_replay = false;
 #endif
-    if (create.attach_short_syntax || (is_metadata_replay && mode >= LoadingStrictnessLevel::ATTACH) || is_restore_from_backup
-        || is_shared_catalog_replay)
+    if (!isFreshDefinition(mode) || is_shared_catalog_replay)
         return;
 
     /// An unregistered engine, and one that accepts no settings at all, are both reported by `validate`.
@@ -113,10 +108,19 @@ void checkDatabaseSettingNames(
         return;
 
     const Settings & query_settings = context->getSettingsRef();
+    const bool throw_on_unknown = query_settings[Setting::throw_on_unknown_storage_setting];
     auto reject = [&](std::string_view name)
     {
-        throw Exception(
-            ErrorCodes::UNKNOWN_SETTING, "Unknown setting '{}': for database engine {}", name, storage->engine->name);
+        if (throw_on_unknown)
+            throw Exception(
+                ErrorCodes::UNKNOWN_SETTING,
+                "Unknown setting '{}': for database engine {}. Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                name, storage->engine->name);
+
+        LOG_WARNING(
+            getLogger("DatabaseFactory"),
+            "Ignoring unknown setting '{}' for database engine {} of database {}, because `throw_on_unknown_storage_setting` is disabled",
+            name, storage->engine->name, backQuoteIfNeed(create.getDatabase()));
     };
 
     /// `name = DEFAULT` is parsed into `default_settings`, not `changes`, and round-trips into the stored definition.

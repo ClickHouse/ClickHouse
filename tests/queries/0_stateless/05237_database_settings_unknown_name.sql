@@ -101,3 +101,22 @@ SETTINGS not_a_setting_at_all = DEFAULT FORMAT Null; -- { serverError UNKNOWN_SE
 
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ON CLUSTER test_shard_localhost ENGINE = Atomic
 SETTINGS param_not_a_setting = 1 FORMAT Null; -- { serverError UNKNOWN_SETTING }
+
+SELECT '--- throw_on_unknown_storage_setting = 0 accepts both spellings, also through compatibility ---';
+
+SET throw_on_unknown_storage_setting = 0;
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic
+SETTINGS not_a_setting_at_all = DEFAULT, param_not_a_setting = 1;
+SELECT engine_full FROM system.databases WHERE name = {CLICKHOUSE_DATABASE_1:String};
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+
+-- The ordinary spelling is refused by the engine itself, as before this check existed.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic
+SETTINGS not_a_setting_at_all = 1; -- { serverError UNKNOWN_SETTING }
+SET throw_on_unknown_storage_setting = DEFAULT;
+
+SET compatibility = '26.9';
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic
+SETTINGS not_a_setting_at_all = DEFAULT;
+SELECT engine_full FROM system.databases WHERE name = {CLICKHOUSE_DATABASE_1:String};
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
