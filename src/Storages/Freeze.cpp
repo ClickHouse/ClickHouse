@@ -243,7 +243,7 @@ BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
                                 "Snapshot {} on disk {} belongs to a `leader_election` table, but the table {} now at its "
                                 "path does not use `leader_election`, so the lease of the snapshot cannot be checked here. "
                                 "Removing it could delete shared data owned by the current leader.",
-                                table_directory.generic_string(), disk->getName(), merge_tree->getStorageID().getNameForLogs());
+                                pathToGenericString(table_directory), disk->getName(), merge_tree->getStorageID().getNameForLogs());
                         }
 
                         /// Still unresolved: the table is genuinely not loaded on this node — it
@@ -260,7 +260,7 @@ BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
                                 "node, so its lease cannot be checked here. Removing it could delete shared data owned by "
                                 "the current leader. Attach the table on this node and use `ALTER TABLE ... UNFREEZE WITH "
                                 "NAME` on the leader instead.",
-                                table_directory.generic_string(), disk->getName());
+                                pathToGenericString(table_directory), disk->getName());
                         }
                     }
 

@@ -1021,7 +1021,7 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
         /// The logical path in `prefix.path` ends with a slash, while the directories reused from the base above are keyed
         /// by the normalized path. Key both the same way, so that two `prefix.path` objects claiming the same directory
         /// (written by different servers sharing the disk) collapse into one entry instead of being recorded twice.
-        remote_layout[normalizePath(result.local_path).string()] = std::move(result.info);
+        remote_layout[pathToGenericString(normalizePath(result.local_path))] = std::move(result.info);
     }
 
     /// Root folder is a special case. Files are stored as /__root/{file-name}, unless the root has switched to the explicit file list.
@@ -1860,7 +1860,7 @@ void MetadataStorageFromPlainRewritableObjectStorage::shutdown()
 void MetadataStorageFromPlainRewritableObjectStorage::registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer)
 {
     {
-        auto normalized_path = normalizePath(path).string();
+        auto normalized_path = pathToGenericString(normalizePath(path));
         std::lock_guard lock(shared_paths_mutex);
         const auto it = std::ranges::find(shared_paths, normalized_path, &SharedPath::path);
         if (it == shared_paths.end())
