@@ -237,10 +237,7 @@ void PipelineExecutor::logAndRethrowException()
 {
     tasks.logLogicalErrors(log);
     if (cancel_exception)
-    {
-        logProcessorsProfile(getExceptionErrorCode(cancel_exception), getExceptionMessage(cancel_exception, /*with_stacktrace=*/ false));
         std::rethrow_exception(cancel_exception);
-    }
 }
 
 void PipelineExecutor::cancelReading()
@@ -277,6 +274,7 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
     {
         executeImpl(num_threads, concurrency_control);
         logAndRethrowException();
+        finalizeExecution();
     }
     catch (...)
     {
@@ -285,10 +283,11 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
 #ifndef NDEBUG
         LOG_TRACE(log, "Exception while executing query. Current state:\n{}", graph->dump());
 #endif
+        logProcessorsProfile(getCurrentExceptionCode(), getCurrentExceptionMessage(/*with_stacktrace=*/ false));
         throw;
     }
 
-    finalizeExecution();
+    logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
 }
 
 bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
@@ -313,16 +312,24 @@ bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
             return true;
     }
 
-    executeStepImpl(0, WorkloadResources(single_thread_cpu_slot.get(), process_list_element), yield_flag);
+    try
+    {
+        executeStepImpl(0, WorkloadResources(single_thread_cpu_slot.get(), process_list_element), yield_flag);
 
-    if (!tasks.isFinished())
-        return true;
+        if (!tasks.isFinished())
+            return true;
 
-    /// Execution can be stopped because of exception. Check and rethrow if any.
-    logAndRethrowException();
+        /// Execution can be stopped because of exception. Check and rethrow if any.
+        logAndRethrowException();
+        finalizeExecution();
+    }
+    catch (...)
+    {
+        logProcessorsProfile(getCurrentExceptionCode(), getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+        throw;
+    }
 
-    finalizeExecution();
-
+    logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
     return false;
 }
 
@@ -350,8 +357,6 @@ void PipelineExecutor::finalizeExecution()
         step_profiler->markExecutionFinished();
         step_profiler->addProcessors(graph->getProcessors());
     }
-
-    logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
 
     /// The output formats write their epilogue in `onPipelineFinished` below, and for some of them (`Parquet`,
     /// `ORC`, the parallel formatting) that is a substantial amount of work with its own memory, which used
@@ -746,7 +751,7 @@ void PipelineExecutor::executeImpl(size_t num_threads, bool concurrency_control)
         if (pool)
             pool->wait();
 
-        logAndRethrowException();
+        std::rethrow_exception(cancel_exception);
     }
 }
 
