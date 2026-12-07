@@ -173,6 +173,8 @@ build_digest_config = Job.CacheDigestConfig(
         "./packages",
         "./utils/list-licenses",
         "./utils/self-extracting-executable",
+        # `Build (amd_windows)` builds and runs the Windows self-tests.
+        "./utils/windows-selftest",
     ],
     exclude_paths=test_data_submodules,
     with_git_submodules=True,
@@ -761,6 +763,18 @@ class JobConfigs:
             # The ~94 GiB of build output also does not fit the ~135 GiB free on
             # `amd-large` (`m7i.8xlarge`).
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
+        ),
+        Job.ParamSet(
+            # No artifact: `clickhouse.exe` is not something to hand to anyone yet. See
+            # docs/resources/develop-contribute/build/build-cross-windows.mdx.
+            #
+            # An `amd64` runner, unlike every other cross-build here, because this job also runs
+            # the binary it produced (see `build_clickhouse.py`): an `x86_64` PE needs an
+            # `x86_64` host, and Wine on ARM ships no `x86` emulator. Cross-compiling is
+            # arch-independent, so nothing else about the job changes.
+            parameter=BuildTypes.AMD_WINDOWS,
+            provides=[],
+            runs_on=RunnerLabels.AMD_LARGE,
         ),
     )
     # tests/fuzz/build.sh runs as a POST_BUILD step of the `fuzzers` target and
@@ -1790,6 +1804,25 @@ class JobConfigs:
             requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
     )
+    # The stateless suite with the clocks of every process shifted to a random time between 2038 and 2080
+    # (`MUSL_CLOCK_REALTIME_OFFSET` of the bundled musl, see `choose_clock_offset` in `functional_tests.py`),
+    # to find time bombs: code and tests that will break at some date, such as at Y2038. Without `s3 storage`,
+    # so that the tables do not depend on an object storage that sees the real time.
+    functional_tests_arm_release_clock_offset_jobs = common_ft_job_config.parametrize(
+        Job.ParamSet(
+            parameter="arm_release, clock offset, parallel",
+            runs_on=RunnerLabels.ARM_MEDIUM,
+            requires=[ArtifactNames.CH_ARM_RELEASE],
+        ),
+        Job.ParamSet(
+            parameter="arm_release, clock offset, sequential",
+            runs_on=RunnerLabels.ARM_SMALL,
+            requires=[ArtifactNames.CH_ARM_RELEASE],
+        ),
+    )
+    # Each run takes a new random offset, even when the build is cached.
+    for job in functional_tests_arm_release_clock_offset_jobs:
+        job.digest_config = None
     # The same for the full integration run: all test modules, including the ones the coverage
     # run leaves to `excluded_from_llvm`, except the modules that skip themselves on ARM
     # (`is_arm()`: `test_storage_hdfs`, `test_storage_kafka`, `test_ytsaurus`, ...). Those are

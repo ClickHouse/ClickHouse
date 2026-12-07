@@ -60,7 +60,7 @@ admin "INSERT INTO t2 VALUES (2)"
 
 # The second authentication method is a 'token': it limits the access rights to a subset of the grants.
 # Note that the elements without a database name must be bound to the current database.
-admin "CREATE USER ${user} IDENTIFIED WITH plaintext_password BY 'full_password', plaintext_password BY 'token_password' VALID UNTIL '2077-01-01' GRANTS (SELECT ON t1, INSERT ON t1)"
+admin "CREATE USER ${user} IDENTIFIED WITH plaintext_password BY 'full_password', plaintext_password BY 'token_password' VALID UNTIL '2099-01-01' GRANTS (SELECT ON t1, INSERT ON t1)"
 admin "CREATE ROLE ${role}"
 admin "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t1 TO ${user}"
 admin "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t2 TO ${role}"
