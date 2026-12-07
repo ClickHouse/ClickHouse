@@ -439,7 +439,7 @@ The list of column names to use in schema inference for formats without column n
 )", 0) \
     DECLARE(String, schema_inference_hints, "", R"(
 The list of column names and types to use as hints in schema inference.
-For formats that store the types in the data, like Parquet, ORC, Arrow and Avro, the types from the hints replace the types read from the data.
+For formats that store the types in the data, like `Parquet`, `ORC`, `Arrow` and `Avro`, the types from the hints replace the types read from the data.
 
 Example:
 
