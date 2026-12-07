@@ -7,6 +7,8 @@
 
 #include <QueryPipeline/SizeLimits.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -17,6 +19,10 @@ struct SharedRuntimeFilterDescriptor
     String filter_key;
     String build_key_name;
     DataTypePtr common_type;
+    /// The type of the values in the filter. Unlike `common_type`, it does not follow the casts of the join keys.
+    DataTypePtr filter_type;
+    /// The planner's estimate of the probe rows, for `join_runtime_bloom_filter_lazy`.
+    std::optional<UInt64> probe_rows_estimate;
 };
 
 struct JoinOperator
@@ -42,8 +48,8 @@ struct JoinOperator
     /// For INNER JOINs, residual filter is the same as expression
     VectorWithMemoryTracking<JoinActionRef> residual_filter = {};
 
-    /// Runtime filters that `HashJoin` should publish as shared `FixedHashMap` runtime filters.
-    /// Set by the `joinRuntimeFilter` optimizer pass.
+    /// Runtime filters that `HashJoin` may replace with a filter built from its hash table: a shared `FixedHashMap` runtime
+    /// filter, or a Bloom filter with `join_runtime_bloom_filter_lazy`. Set by the `joinRuntimeFilter` optimizer pass.
     VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> shared_runtime_filter_descriptors = {};
 
     explicit JoinOperator(
@@ -139,6 +145,8 @@ struct JoinSettings
     bool enable_robin_hood_hash_for_joins;
     bool enable_robin_hood_hash_under_memory_pressure;
     bool join_runtime_filter_from_fixed_hash_table;
+    /// Not serialized: a step taken over the wire gets `false`, so its build streams build the Bloom filters.
+    bool join_runtime_bloom_filter_lazy = false;
     /// A deserialized plan without these names compares `String` keys exactly.
     bool enable_packed_string_keys_in_hash_join;
     UInt64 min_rows_for_packed_string_keys_in_hash_join;

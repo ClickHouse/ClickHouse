@@ -2,6 +2,7 @@
 #include <array>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <bit>
 #include <limits>
 #include <mutex>
@@ -12,6 +13,8 @@
 #include <vector>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnsCommon.h>
@@ -34,7 +37,9 @@
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/HashJoin/KeyGetter.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/RuntimeBloomFilterHash.h>
 #include <Interpreters/PreparedSets.h>
 #include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
@@ -59,6 +64,7 @@ namespace ProfileEvents
     extern const Event RuntimeFilterRowsSkipped;
     extern const Event RuntimeFilterBloomFilterBuildsSkipped;
     extern const Event RuntimeFilterDenseBitsetsBuilt;
+    extern const Event RuntimeFilterBloomFiltersDeferredToHashTable;
 }
 
 namespace DB
@@ -152,6 +158,7 @@ std::string_view toString(RuntimeFilterKind kind)
         case RuntimeFilterKind::DenseBitset: return "dense bitset";
         case RuntimeFilterKind::BloomFilter: return "bloom filter";
         case RuntimeFilterKind::SharedFixedHashMap: return "shared fixed hash map";
+        case RuntimeFilterKind::HashTableBloomFilter: return "bloom filter from hash table";
         case RuntimeFilterKind::Disabled: return "disabled";
     }
 }
@@ -164,6 +171,7 @@ std::string_view toString(RuntimeFilterDisabledReason reason)
         case RuntimeFilterDisabledReason::ExactSetOverflow: return "too many keys for exact set";
         case RuntimeFilterDisabledReason::BloomFilterPredictedSaturated: return "bloom filter predicted saturated";
         case RuntimeFilterDisabledReason::BloomFilterSaturated: return "bloom filter saturated";
+        case RuntimeFilterDisabledReason::DeferredToHashTable: return "left to the hash table, not built";
     }
 }
 
@@ -219,7 +227,7 @@ static void mergeBloomFilters(BloomFilter & destination, const BloomFilter & sou
         destination_words[i] |= source_words[i];
 }
 
-static constexpr UInt64 BLOOM_FILTER_SEED = 42;
+static constexpr UInt64 BLOOM_FILTER_SEED = RuntimeBloomFilterHash::seed;
 static constexpr size_t HASH_BATCH_SIZE = 1024;
 
 bool detail::RuntimeFilterIndexAnalysis::supportsDataType(const DataTypePtr & data_type)
@@ -345,36 +353,24 @@ struct HashPairPolicy
     }
 };
 
-/// The hash of `SplitBlockBloomFilter`. It depends only on the bytes of a key, so equal keys get equal hashes whether
-/// the column is read as fixed-size values or by `getDataAt`.
+/// The hash of `SplitBlockBloomFilter`, see `RuntimeBloomFilterHash`. Its seed is always `BLOOM_FILTER_SEED`.
 struct SingleHashPolicy
 {
     using Hash = UInt64;
 
-    template <typename T>
-    static Hash hashInteger(const char * data, UInt64 seed)
+    static Hash hash(const char * data, size_t size, [[maybe_unused]] UInt64 seed)
     {
-        return intHash64(static_cast<UInt64>(unalignedLoad<T>(data)) ^ seed);
+        chassert(seed == BLOOM_FILTER_SEED);
+        return RuntimeBloomFilterHash::ofBytes(data, size);
     }
 
-    static Hash hash(const char * data, size_t size, UInt64 seed)
+    static void hashFixedSize(const char * raw_data, size_t value_size, size_t row_count, [[maybe_unused]] UInt64 seed, Hash * out_hashes)
     {
-        switch (size)
-        {
-            case 1: return hashInteger<UInt8>(data, seed);
-            case 2: return hashInteger<UInt16>(data, seed);
-            case 4: return hashInteger<UInt32>(data, seed);
-            case 8: return hashInteger<UInt64>(data, seed);
-            default: return CityHash_v1_0_2::CityHash64WithSeed(data, size, seed);
-        }
-    }
-
-    static void hashFixedSize(const char * raw_data, size_t value_size, size_t row_count, UInt64 seed, Hash * out_hashes)
-    {
+        chassert(seed == BLOOM_FILTER_SEED);
         const auto hash_integers = [&]<typename T>()
         {
             for (size_t row = 0; row < row_count; ++row)
-                out_hashes[row] = hashInteger<T>(raw_data + row * sizeof(T), seed);
+                out_hashes[row] = RuntimeBloomFilterHash::ofInteger<T>(raw_data + row * sizeof(T));
         };
 
         switch (value_size)
@@ -385,7 +381,7 @@ struct SingleHashPolicy
             case 8: hash_integers.template operator()<UInt64>(); return;
             default:
                 for (size_t row = 0; row < row_count; ++row)
-                    out_hashes[row] = CityHash_v1_0_2::CityHash64WithSeed(raw_data + row * value_size, value_size, seed);
+                    out_hashes[row] = RuntimeBloomFilterHash::ofLongBytes(raw_data + row * value_size, value_size);
         }
     }
 };
@@ -1110,6 +1106,12 @@ ColumnPtr AdaptiveSetRuntimeFilter::find(const ColumnWithTypeAndName & values, s
         filter);
 }
 
+bool AdaptiveSetRuntimeFilter::isDeferredToHashTable() const
+{
+    const auto * dropped = std::get_if<KeySetDropped>(&filter);
+    return dropped && dropped->reason == RuntimeFilterDisabledReason::DeferredToHashTable;
+}
+
 ColumnPtr AdaptiveSetRuntimeFilter::getRecordedKeyValues() const
 {
     if (const auto * exact_filter = std::get_if<ExactFilter>(&filter))
@@ -1121,6 +1123,9 @@ void AdaptiveSetRuntimeFilter::mergeFrom(const AdaptiveSetRuntimeFilter & source
 {
     if (state_serialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to merge into runtime filter after its state was serialized");
+
+    /// A stream that read no rows never saw the mark, and its filter may be the one the others merge into.
+    defer_approximate_filter |= source.defer_approximate_filter;
 
     /// Without a range from the source, the merged range would miss its keys.
     if (source.key_range.isEnabled())
@@ -1176,6 +1181,7 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
         = split_block_bloom_allowed ? ApproximateSetRuntimeFilter::Layout::SplitBlock : ApproximateSetRuntimeFilter::Layout::Classic;
     const UInt64 bits_set_per_key = bitsSetPerKey();
     const Float64 max_ratio_of_set_bits = maxRatioOfSetBits();
+    bool stats_sized_filter_fits = false;
 
     if (distinct_keys_hint)
     {
@@ -1186,17 +1192,30 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
         /// that `checkApproximateFilterWorthiness` discards. Predict that fill rate before constructing it.
         if (distinct_keys_hint_matches_filter_key)
         {
+            const RuntimeBloomFilterParameters grown_parameters{grown_bloom_filter_bytes, bits_set_per_key};
             const double least_distinct_keys
                 = static_cast<double>(*distinct_keys_hint) / HashJoinEntry::MAX_OVERESTIMATION_FACTOR;
-            const double predicted_fill_rate = estimateRuntimeBloomFilterSetBitsRatio(
-                least_distinct_keys, RuntimeBloomFilterParameters{grown_bloom_filter_bytes, bits_set_per_key});
-            if (predicted_fill_rate > max_ratio_of_set_bits)
+            if (!defer_approximate_filter
+                && estimateRuntimeBloomFilterSetBitsRatio(least_distinct_keys, grown_parameters) > max_ratio_of_set_bits)
             {
                 ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFilterBuildsSkipped);
                 dropKeySet(filter_, RuntimeFilterDisabledReason::BloomFilterPredictedSaturated);
                 return nullptr;
             }
+            /// The hint is an upper estimate of the keys, so a filter that fits the hint fits the keys.
+            stats_sized_filter_fits
+                = estimateRuntimeBloomFilterSetBitsRatio(static_cast<double>(*distinct_keys_hint), grown_parameters)
+                <= max_ratio_of_set_bits;
         }
+    }
+
+    /// Keep a filter that statistics size below the fill limit: it is ready when the probe starts, while the hash table
+    /// builds its filter only after the first probe rows.
+    if (defer_approximate_filter && !stats_sized_filter_fits)
+    {
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFiltersDeferredToHashTable);
+        dropKeySet(filter_, RuntimeFilterDisabledReason::DeferredToHashTable);
+        return nullptr;
     }
 
     /// Filled before it replaces the keys, so a refused allocation leaves the filter as it was.
@@ -1374,6 +1393,70 @@ ColumnPtr SharedFixedHashTableRuntimeFilter::find(const ColumnWithTypeAndName & 
     return probe_fn(values);
 }
 
+HashTableBloomFilter::HashTableBloomFilter(
+    const DataTypePtr & filter_column_target_type_,
+    KeyHashing key_hashing_,
+    SplitBlockBloomFilter bloom_filter_,
+    size_t keys_,
+    std::optional<Range> key_range_)
+    : filter_column_target_type(filter_column_target_type_)
+    , key_hashing(key_hashing_)
+    , bloom_filter(std::move(bloom_filter_))
+    , keys(keys_)
+    , key_range(std::move(key_range_))
+{
+}
+
+ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const
+{
+    /// The join hashed the keys of the table, not of a `LowCardinality` dictionary or a constant.
+    const ColumnPtr column = values.column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    const size_t rows = column->size();
+    auto result = ColumnUInt8::create(rows);
+    UInt8 * mask = result->getData().data();
+    size_t found_count = 0;
+
+    if (key_hashing == KeyHashing::Bytes)
+    {
+        forEachColumnHashBatch<SingleHashPolicy>(
+            *column,
+            BLOOM_FILTER_SEED,
+            [&](const UInt64 * hashes, size_t count, size_t start_row)
+            { found_count += bloom_filter.findHashes(hashes, count, mask + start_row); });
+    }
+    else
+    {
+        const auto & strings = assert_cast<const ColumnString &>(*column);
+        const char * chars = reinterpret_cast<const char *>(strings.getChars().data());
+        std::array<UInt128, HASH_BATCH_SIZE> keys_of_batch;
+        std::array<UInt64, HASH_BATCH_SIZE> hashes;
+        for (size_t begin = 0; begin < rows; begin += HASH_BATCH_SIZE)
+        {
+            const size_t count = std::min(HASH_BATCH_SIZE, rows - begin);
+            PackedStringJoinKey::buildRange(chars, strings.getOffsets().data(), begin, begin + count, keys_of_batch.data(), nullptr);
+            for (size_t i = 0; i < count; ++i)
+                hashes[i] = RuntimeBloomFilterHash::ofPackedString(keys_of_batch[i]);
+            found_count += bloom_filter.findHashes(hashes.data(), count, mask + begin);
+        }
+    }
+
+    rows_passed = found_count;
+    return result;
+}
+
+RuntimeFilterDescription HashTableBloomFilter::describe() const
+{
+    const auto [set_bits, total_bits] = countBloomFilterBits(bloom_filter);
+
+    RuntimeFilterDescription description;
+    description.kind = RuntimeFilterKind::HashTableBloomFilter;
+    description.keys = keys;
+    description.bytes = bloom_filter.getFilterSizeBytes();
+    if (total_bits != 0)
+        description.set_bits_ratio = static_cast<Float64>(set_bits) / static_cast<Float64>(total_bits);
+    return description;
+}
+
 RuntimeFilter::RuntimeFilter(RuntimeFilterConfig config_, Data data_)
     : filter_column_target_type(std::visit([](const auto & filter) { return filter.getTargetType(); }, data_.filter))
     , evaluation_state(std::move(config_))
@@ -1462,6 +1545,30 @@ void RuntimeFilter::merge(const RuntimeFilter & source)
         source.data.filter);
     data.index_analysis.mergeFrom(source.data.index_analysis);
     data.build_state.finishMerge();
+}
+
+void RuntimeFilter::deferApproximateFilterToHashTable()
+{
+    std::lock_guard lock(mutex);
+    data.build_state.assertCanInsert();
+    if (auto * adaptive = std::get_if<Adaptive>(&data.filter))
+        adaptive->deferApproximateFilterToHashTable();
+}
+
+bool RuntimeFilter::isDeferredToHashTable() const
+{
+    SharedLockGuard lock(mutex);
+    const auto * adaptive = std::get_if<Adaptive>(&data.filter);
+    return data.build_state.isFinished() && adaptive && adaptive->isDeferredToHashTable();
+}
+
+Float64 RuntimeFilter::maxRatioOfSetBitsInBloomFilter() const
+{
+    SharedLockGuard lock(mutex);
+    const auto * adaptive = std::get_if<Adaptive>(&data.filter);
+    if (!adaptive)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter that left its bloom filter to the hash table is not adaptive");
+    return adaptive->maxRatioOfSetBits();
 }
 
 void RuntimeFilter::enableIndexAnalysis()
@@ -1560,6 +1667,18 @@ public:
         return it->second;
     }
 
+    void deferApproximateFilterToHashTable(const String & key) override
+    {
+        std::lock_guard lock(mutex);
+        keys_deferred_to_hash_table.insert(key);
+    }
+
+    bool shouldDeferApproximateFilterToHashTable(const String & key) const override
+    {
+        SharedLockGuard lock(mutex);
+        return keys_deferred_to_hash_table.contains(key);
+    }
+
     void logStats() const override
     {
         SharedLockGuard lock(mutex);
@@ -1588,6 +1707,7 @@ private:
     /// Readable structural name per rendezvous key, for logging. Kept under the same lock and
     /// preserved across `replace` because the replacement keeps the original registration's name.
     UnorderedMapWithMemoryTracking<String, String> display_names TSA_GUARDED_BY(mutex);
+    UnorderedSetWithMemoryTracking<String> keys_deferred_to_hash_table TSA_GUARDED_BY(mutex);
 };
 
 RuntimeFilterLookupPtr createRuntimeFilterLookup()

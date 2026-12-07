@@ -177,6 +177,7 @@ private:
     const bool enable_robin_hood_hash_for_joins = false;
     const bool enable_robin_hood_hash_under_memory_pressure = false;
     const bool join_runtime_filter_from_fixed_hash_table = false;
+    const bool join_runtime_bloom_filter_lazy = false;
     /// The planner turns it off for a join that is faster with exact keys, see `shouldPackStringJoinKeys` in `PlannerJoins.cpp`.
     bool enable_packed_string_keys_in_hash_join = false;
 
@@ -366,6 +367,7 @@ public:
     bool enableRobinHoodHashForJoins() const { return enable_robin_hood_hash_for_joins; }
     bool enableRobinHoodHashUnderMemoryPressure() const { return enable_robin_hood_hash_under_memory_pressure; }
     bool joinRuntimeFilterFromFixedHashTable() const { return join_runtime_filter_from_fixed_hash_table; }
+    bool joinRuntimeBloomFilterLazy() const { return join_runtime_bloom_filter_lazy; }
     bool enablePackedStringKeysInHashJoin() const { return enable_packed_string_keys_in_hash_join; }
     void setPackedStringKeysInHashJoinEnabled(bool value) { enable_packed_string_keys_in_hash_join = value; }
     void setRowStoreCandidateColumns(NameSet columns) { row_store_candidate_columns = std::move(columns); }

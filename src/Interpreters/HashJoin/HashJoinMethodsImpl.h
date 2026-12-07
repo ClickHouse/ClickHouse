@@ -87,6 +87,9 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
             markRightMatchedFromRowRefs(*stats, added_columns);
     }
 
+    if (join.lazy_runtime_bloom_filter)
+        join.reportProbedBlock(processed_rows, added_columns.found_keys);
+
     std::optional<ScatteredBlock> next_scattered_block;
     if (processed_rows < block.rows())
     {

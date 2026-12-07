@@ -41,6 +41,7 @@ using Sizes = std::vector<size_t>;
 
 class MatchedRowsStats;
 class HashJoinTable;
+class LazyRuntimeBloomFilter;
 
 namespace JoinStuff
 {
@@ -315,6 +316,8 @@ public:
 
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
+
+    void deferRuntimeBloomFiltersToHashTable() override;
 
     /// Number of unique keys in all built JOIN maps.
     size_t getTotalRowCount() const final;
@@ -842,6 +845,12 @@ private:
     /// Track if shared runtime filters were already published to keep publication one-shot.
     bool shared_runtime_filters_publish_attempted = false;
 
+    /// The runtime filters whose Bloom filter `deferRuntimeBloomFiltersToHashTable` left to the hash table until
+    /// `createLazyRuntimeBloomFilter` takes them, and the planner's estimate of the probe rows.
+    VectorWithMemoryTracking<String> runtime_bloom_filters_deferred_to_hash_table;
+    std::optional<UInt64> probe_rows_estimate;
+    std::unique_ptr<LazyRuntimeBloomFilter> lazy_runtime_bloom_filter;
+
     const HashJoinStatsCollectingParams stats_collecting_params;
     bool build_phase_finished = false;
     bool probe_phase_finished = false;
@@ -935,6 +944,12 @@ private:
     /// installed by BuildRuntimeFilterStep, when the build side is a FixedHashMap.
     void publishSharedRuntimeFilters();
     void tryConvertToFixedHashMap();
+
+    /// Creates `lazy_runtime_bloom_filter` for the deferred filters that are still left to the hash table once the build is
+    /// complete. The others ended as an exact set or were replaced by the filter from a fixed hash table.
+    void createLazyRuntimeBloomFilter();
+    /// Out of line, so that the files of the probe need not include `LazyRuntimeBloomFilter.h`.
+    void reportProbedBlock(size_t rows, size_t found_keys) const;
 
     void freezeMapsForProbing();
 

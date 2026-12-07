@@ -1,0 +1,70 @@
+-- join kinds, UInt64 key
+INNER k	0	10001	2900596604666924048
+INNER k	1	10001	2900596604666924048
+INNER ANY k	0	10001	2900596604666924048
+INNER ANY k	1	10001	2900596604666924048
+RIGHT ANTI k	0	10000	9243053280962220934
+RIGHT ANTI k	1	10000	9243053280962220934
+-- key types
+INNER k32	0	10001	2900596604666924048
+INNER k32	1	10001	2900596604666924048
+INNER f	0	10001	2900596604666924048
+INNER f	1	10001	2900596604666924048
+INNER s, packed	0	10000	9547593874353384857
+INNER s, packed	1	10000	9547593874353384857
+INNER fs	0	10000	9547593874353384857
+INNER fs	1	10000	9547593874353384857
+INNER fs3	0	10001	2900596604666924048
+INNER fs3	1	10001	2900596604666924048
+INNER fs40	0	10000	9547593874353384857
+INNER fs40	1	10000	9547593874353384857
+INNER lcs	0	10000	9547593874353384857
+INNER lcs	1	10000	9547593874353384857
+INNER nk	0	9000	14360235142594750731
+INNER nk	1	9000	14360235142594750731
+-- a hash table split into parts
+parallel INNER k	0	10001	2900596604666924048
+parallel INNER k	1	10001	2900596604666924048
+parallel INNER s, packed	0	10000	9547593874353384857
+parallel INNER s, packed	1	10000	9547593874353384857
+-- every probe row matches: no filter pays off
+all match	0	1000000	16999711755001123635
+all match	1	1000000	16999711755001123635
+-- dense keys: a direct-addressed table, with and without the filter from the fixed hash table
+dense m fixed 0	0	10000	9547593874353384857
+dense m fixed 0	1	10000	9547593874353384857
+dense m fixed 0, keys only	0	10000	1861892539944844105
+dense m fixed 0, keys only	1	10000	1861892539944844105
+dense m fixed 1	0	10000	9547593874353384857
+dense m fixed 1	1	10000	9547593874353384857
+-- statistics that size the filter below the fill limit keep the filter of the build streams
+stats fit	0	10001	2900596604666924048
+stats fit	1	10001	2900596604666924048
+-- a join that spills to disk builds no filter from the part of the keys it held in memory
+spill INNER	0	10001	2900596604666924048
+spill INNER	1	10001	2900596604666924048
+-- a fill limit that every filter size from 8 to 16 bits per key exceeds: no filter
+max ratio	0	10001	2900596604666924048
+max ratio	1	10001	2900596604666924048
+-- the filter in EXPLAIN ANALYZE
+1
+-- profile events: queries, deferred, built, never built
+lazy_bloom_0	12	0	0	0
+lazy_bloom_1	12	12	12	0
+lazy_bloom_all_match_0	1	0	0	0
+lazy_bloom_all_match_1	1	1	0	1
+lazy_bloom_dense_fixed_0_0	2	0	0	0
+lazy_bloom_dense_fixed_0_1	2	2	2	0
+lazy_bloom_dense_fixed_1_0	1	0	0	0
+lazy_bloom_dense_fixed_1_1	1	1	0	0
+lazy_bloom_max_ratio_0	1	0	0	0
+lazy_bloom_max_ratio_1	1	1	0	1
+lazy_bloom_nullable_0	1	0	0	0
+lazy_bloom_nullable_1	1	0	0	0
+lazy_bloom_spill_0	1	0	0	0
+lazy_bloom_spill_1	1	1	0	0
+lazy_bloom_stats_fit_0	1	0	0	0
+lazy_bloom_stats_fit_1	1	0	0	0
+-- the spilling joins switched to the grace hash join
+lazy_bloom_spill_0	1
+lazy_bloom_spill_1	1

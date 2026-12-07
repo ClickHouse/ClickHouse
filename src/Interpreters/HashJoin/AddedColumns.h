@@ -283,6 +283,10 @@ public:
 
     size_t matched_left_rows = 0;
 
+    /// The left rows whose key the probe found in the table, for `LazyRuntimeBloomFilter`. A row of an ANY join whose key
+    /// another row claimed counts too.
+    size_t found_keys = 0;
+
 private:
 
     void checkColumns(const StoredBlock & to_check)

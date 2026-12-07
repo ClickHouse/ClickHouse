@@ -18,6 +18,12 @@ public:
 
     static constexpr size_t BITS_PER_KEY = 8;
 
+    /// The block of a hash comes from its high bits (see `blockIndex`), so in a filter of a multiple of `PARTITIONS` blocks
+    /// the hashes of one partition land in their own `PARTITIONS`-th part of the blocks, and threads can insert the hashes
+    /// of different partitions at the same time.
+    static constexpr size_t PARTITIONS = 256;
+    static size_t partitionOfHash(UInt64 hash) { return hash >> 56; }
+
     /// `bytes` rounded down to whole blocks, at least one.
     static size_t blocksForBytes(size_t bytes);
 

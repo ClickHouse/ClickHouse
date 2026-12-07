@@ -50,6 +50,7 @@
 #include <Interpreters/HashJoin/HashJoinMethods.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
+#include <Interpreters/HashJoin/LazyRuntimeBloomFilter.h>
 #include <Interpreters/HashJoin/LeftBlockState.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
 
@@ -2495,7 +2496,9 @@ bool HashJoin::hasPostBuildPhase() const
         && table_join->joinRuntimeFilterFromFixedHashTable()
         && !table_join->getSharedRuntimeFilterDescriptors().empty();
 
-    return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish;
+    const bool needs_lazy_runtime_bloom_filter = data && data->rows_to_join && !runtime_bloom_filters_deferred_to_hash_table.empty();
+
+    return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish || needs_lazy_runtime_bloom_filter;
 }
 
 void HashJoin::runPostBuildPhase()
@@ -2503,5 +2506,75 @@ void HashJoin::runPostBuildPhase()
     tryRerangeRightTableData();
     tryConvertToFixedHashMap();
     publishSharedRuntimeFilters();
+    createLazyRuntimeBloomFilter();
+}
+
+void HashJoin::deferRuntimeBloomFiltersToHashTable()
+{
+    if (!table_join->joinRuntimeBloomFilterLazy() || !table_join->oneDisjunct() || strictness == JoinStrictness::Asof
+        || right_table_keys.columns() != 1)
+        return;
+
+    /// The table keeps only the hash of keys of these types.
+    const Type key_type = keyType();
+    if (key_type == Type::hashed || key_type == Type::two_level_hashed)
+        return;
+
+    auto query_context = CurrentThread::get().tryGetQueryContext();
+    if (!query_context)
+        return;
+    auto lookup = query_context->getRuntimeFilterLookup();
+    if (!lookup)
+        return;
+
+    const auto & key = right_table_keys.getByPosition(0);
+    const auto key_value_type = removeLowCardinalityAndNullable(key.type);
+    for (const auto & descriptor : table_join->getSharedRuntimeFilterDescriptors())
+    {
+        if (descriptor.build_key_name != key.name)
+            continue;
+        /// The probe hashes the bytes of `filter_type` values and the table the bytes of its keys, so the two types must be equal.
+        if (!removeLowCardinalityAndNullable(descriptor.filter_type)->equals(*key_value_type))
+            continue;
+        /// A dense bitset takes the place of the Bloom filter for these types.
+        if (!AdaptiveSetRuntimeFilter::isDataTypeSupported(descriptor.filter_type)
+            || DenseBitsetRuntimeFilter::isDataTypeSupported(descriptor.filter_type))
+            continue;
+
+        lookup->deferApproximateFilterToHashTable(descriptor.filter_key);
+        runtime_bloom_filters_deferred_to_hash_table.push_back(descriptor.filter_key);
+        probe_rows_estimate = descriptor.probe_rows_estimate;
+    }
+}
+
+void HashJoin::createLazyRuntimeBloomFilter()
+{
+    if (runtime_bloom_filters_deferred_to_hash_table.empty() || !data || !data->rows_to_join)
+        return;
+    const auto filter_keys = std::exchange(runtime_bloom_filters_deferred_to_hash_table, {});
+
+    auto query_context = CurrentThread::get().tryGetQueryContext();
+    if (!query_context)
+        return;
+    auto lookup = query_context->getRuntimeFilterLookup();
+
+    /// All build streams have registered their filters, because the build is complete.
+    VectorWithMemoryTracking<LazyRuntimeBloomFilter::Target> targets;
+    for (const auto & filter_key : filter_keys)
+    {
+        auto existing = lookup->find(filter_key);
+        if (existing && existing->isDeferredToHashTable())
+            targets.push_back({.filter_key = filter_key, .deferred_filter = std::move(existing)});
+    }
+    if (targets.empty())
+        return;
+
+    lazy_runtime_bloom_filter = std::make_unique<LazyRuntimeBloomFilter>(
+        std::move(lookup), std::move(targets), *data->tables.front(), probe_rows_estimate);
+}
+
+void HashJoin::reportProbedBlock(size_t rows, size_t found_keys) const
+{
+    lazy_runtime_bloom_filter->onProbedBlock(rows, found_keys);
 }
 }

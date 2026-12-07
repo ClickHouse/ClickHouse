@@ -551,6 +551,7 @@ std::unordered_map<String, CHSetting> performanceSettings
              "'parallel_full_sorting_merge'",
              "'prefer_partial_merge'"},
             false)},
+       {"join_runtime_bloom_filter_lazy", trueOrFalseSetting},
        {"join_runtime_filter_from_fixed_hash_table", trueOrFalseSetting},
        {"join_runtime_filter_size_from_hash_table_stats", trueOrFalseSetting},
        {"move_all_conditions_to_prewhere", trueOrFalseSetting},

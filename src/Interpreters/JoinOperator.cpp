@@ -90,6 +90,7 @@ namespace Setting
     extern const SettingsBool enable_robin_hood_hash_for_joins;
     extern const SettingsBool enable_robin_hood_hash_under_memory_pressure;
     extern const SettingsBool join_runtime_filter_from_fixed_hash_table;
+    extern const SettingsBool join_runtime_bloom_filter_lazy;
     extern const SettingsBool enable_packed_string_keys_in_hash_join;
     extern const SettingsUInt64 min_rows_for_packed_string_keys_in_hash_join;
     extern const SettingsBool enable_hash_join_row_store;
@@ -227,6 +228,7 @@ JoinSettings::JoinSettings(const Settings & query_settings, JoinAnalyzeMode join
     enable_robin_hood_hash_for_joins = query_settings[Setting::enable_robin_hood_hash_for_joins];
     enable_robin_hood_hash_under_memory_pressure = query_settings[Setting::enable_robin_hood_hash_under_memory_pressure];
     join_runtime_filter_from_fixed_hash_table = query_settings[Setting::join_runtime_filter_from_fixed_hash_table];
+    join_runtime_bloom_filter_lazy = query_settings[Setting::join_runtime_bloom_filter_lazy];
     enable_packed_string_keys_in_hash_join = query_settings[Setting::enable_packed_string_keys_in_hash_join];
     min_rows_for_packed_string_keys_in_hash_join = query_settings[Setting::min_rows_for_packed_string_keys_in_hash_join];
     enable_hash_join_row_store = query_settings[Setting::enable_hash_join_row_store];

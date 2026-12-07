@@ -353,6 +353,7 @@ public:
     template <typename WordOfKey>
     ALWAYS_INLINE void addFound(size_t i, size_t key_offset [[maybe_unused]], WordOfKey && word_of_key)
     {
+        ++found_keys;
         if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsedOnce)
         {
             if (!JoinStuff::JoinUsedFlags::setUsedOnceAt(offset_flags, key_offset))
@@ -401,6 +402,7 @@ public:
     ALWAYS_INLINE size_t finish()
     {
         AddedColumns & added_columns = data.added_columns;
+        added_columns.found_keys += found_keys;
         if (needFilter())
             added_columns.matched_rows.resize(matched_count);
 
@@ -481,6 +483,7 @@ private:
     size_t kept = 0;
     size_t row_count = 0;
     size_t matches = 0;
+    size_t found_keys = 0;
     IColumn::Offset offset = 0;
 };
 
@@ -652,17 +655,20 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
 
     {
         IColumn::Offset current_added_rows = 0;
+        size_t found_keys = 0;
         PreSelectedRows selected_rows_view{selected_rows};
         PODArray<UInt64> & new_known_rows = data.left_block_state.new_known_rows;
         for (size_t i = 0; i < data.batch_rows && data.added_rows + current_added_rows < data.max_joined_rows; ++i)
         {
             KnownRowsHolder<true> all_flag_known_rows;
             KnownRowsHolder<false> single_flag_known_rows;
+            bool found = false;
             for (size_t k = 0; k < num_disjuncts; ++k)
             {
                 const MatchWord word = data.matchWordsOf(k)[i];
                 if (!word)
                     continue;
+                found = true;
                 const RowRefList mapped = RowRefList::fromWord(word);
                 const bool is_last_disjunct = k + 1 == num_disjuncts;
                 if (flag_per_row)
@@ -672,6 +678,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                     addFoundRowAll(
                         mapped, selected_rows_view, current_added_rows, single_flag_known_rows, nullptr, is_last_disjunct, new_known_rows);
             }
+            found_keys += found;
             row_replicate_offset.push_back(current_added_rows);
         }
 
@@ -683,6 +690,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                 current_added_rows,
                 row_replicate_offset.size());
         data.added_rows += current_added_rows;
+        added_columns.found_keys += found_keys;
     }
 
     const size_t left_rows = row_replicate_offset.size();

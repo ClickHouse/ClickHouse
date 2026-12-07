@@ -587,6 +587,12 @@ void SpillingHashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_ro
     chosen_join->onProbePhaseFinish(matched_right_rows);
 }
 
+void SpillingHashJoin::deferRuntimeBloomFiltersToHashTable()
+{
+    if (!keep_left_block_order)
+        hash_join->deferRuntimeBloomFiltersToHashTable();
+}
+
 bool SpillingHashJoin::hasPostBuildPhase() const
 {
     /// `FillingRightJoinSideTransform` asks this right after `onBuildPhaseFinish`, so `chosen_join`

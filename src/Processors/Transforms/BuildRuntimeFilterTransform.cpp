@@ -112,6 +112,15 @@ void BuildRuntimeFilterTransform::transform(Chunk & chunk)
             false);
     }
 
+    /// The join marks its filters when its own pipeline is built, after this transform is created and before it runs,
+    /// so the first chunk is the earliest point that sees the mark.
+    if (!deferral_checked)
+    {
+        deferral_checked = true;
+        if (query_context && query_context->getRuntimeFilterLookup()->shouldDeferApproximateFilterToHashTable(filter_key))
+            built_filter->deferApproximateFilterToHashTable();
+    }
+
     built_filter->insert(filter_column);
 }
 

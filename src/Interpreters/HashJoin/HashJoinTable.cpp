@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 #include <base/sanitizer_defs.h>
 #include <Functions/castTypeToEither.h>
+#include <Interpreters/RuntimeBloomFilterHash.h>
 #include <Interpreters/joinDispatch.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
@@ -538,6 +539,87 @@ size_t HashJoinTable::halveBucket(size_t bucket)
 void HashJoinTable::releaseMaps()
 {
     std::visit([](auto & maps_) { maps_ = std::decay_t<decltype(maps_)>(); }, maps);
+}
+
+void HashJoinTable::appendKeyHashes(size_t part, PaddedPODArray<UInt64> & hashes) const
+{
+    std::visit(
+        [&]<typename Maps>(const Maps &) { dispatchType([&]<Type TYPE>() { appendKeyHashesTyped<TYPE, Maps>(part, hashes); }); },
+        maps);
+}
+
+template <HashJoinTable::Type TYPE, typename Maps>
+void HashJoinTable::appendKeyHashesTyped(size_t part, PaddedPODArray<UInt64> & hashes) const
+{
+    if constexpr (TYPE == Type::hashed || TYPE == Type::two_level_hashed)
+        throwKeysNotRecoverable(TYPE);
+    else
+    {
+        chassert(key_sizes.size() == 1);
+        using Map = JoinMapOf<TYPE, Maps>;
+        const auto & map_ptr = std::get<Maps>(maps).template mapOf<TYPE>();
+        if (!map_ptr)
+            return;
+        const Map & map = *map_ptr;
+
+        constexpr bool is_range_map = TYPE == Type::range8_key32 || TYPE == Type::range16_key32 || TYPE == Type::range17_key32
+            || TYPE == Type::range18_key32 || TYPE == Type::range8_key64 || TYPE == Type::range16_key64
+            || TYPE == Type::range17_key64 || TYPE == Type::range18_key64;
+        const size_t key_size = key_sizes[0];
+
+        auto visit_key = [&](const auto & key) ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW
+        {
+            using Key = std::remove_cvref_t<decltype(key)>;
+            if constexpr (isPackedStringType(TYPE))
+                hashes.push_back(RuntimeBloomFilterHash::ofPackedString(key));
+            else if constexpr (std::is_same_v<Key, std::string_view>)
+            {
+                const std::string_view bytes = detail::keyBytes(key);
+                hashes.push_back(RuntimeBloomFilterHash::ofBytes(bytes.data(), bytes.size()));
+            }
+            else
+            {
+                Key value = key;
+                if constexpr (is_range_map)
+                    value += static_cast<Key>(key_range.min_key);
+                const char * bytes = reinterpret_cast<const char *>(&value);
+                if constexpr (std::is_integral_v<Key> && sizeof(Key) <= sizeof(UInt64))
+                {
+                    /// The hash that `ofBytes` gives, without the call to it, which is not inlined.
+                    if (key_size == sizeof(Key))
+                    {
+                        hashes.push_back(RuntimeBloomFilterHash::ofInteger<std::make_unsigned_t<Key>>(bytes));
+                        return;
+                    }
+                }
+                /// A key column narrower than the map key, such as `FixedString(3)` in a `keys32` map, is its first bytes.
+                hashes.push_back(RuntimeBloomFilterHash::ofBytes(bytes, key_size));
+            }
+        };
+        auto visit_cell = [&](const auto & cell) ALWAYS_INLINE { visit_key(cell.getKey()); };
+
+        if constexpr (requires { map.impls; })
+        {
+            if constexpr (Map::NUM_BUCKETS == KEY_HASH_PARTS)
+            {
+                const auto & impl = map.impls[part];
+                impl.forEachCellInOffsetRange(0, impl.getBufferSizeInCells() + 1, visit_cell);
+            }
+            else
+            {
+                static_assert(Map::NUM_BUCKETS == 1);
+                const auto & impl = map.impls[0];
+                const size_t offsets = impl.getBufferSizeInCells() + 1;
+                impl.forEachCellInOffsetRange(offsets * part / KEY_HASH_PARTS, offsets * (part + 1) / KEY_HASH_PARTS, visit_cell);
+            }
+        }
+        else if (part == 0)
+        {
+            /// The key of a direct-addressed cell is its index.
+            for (auto it = map.begin(), end = map.end(); it != end; ++it)
+                visit_key(static_cast<typename Map::key_type>(it.getHash()));
+        }
+    }
 }
 
 }

@@ -317,6 +317,11 @@ public:
     [[nodiscard]] virtual bool hasPostBuildPhase() const { return false; }
     virtual void runPostBuildPhase() { }
 
+    /// Called by `JoinStep` once it has built the pipeline that fills the join, before the pipeline runs. A join that can
+    /// build the runtime Bloom filters of its key from its hash table (see `join_runtime_bloom_filter_lazy`) tells the build
+    /// streams to leave those filters to it.
+    virtual void deferRuntimeBloomFiltersToHashTable() { }
+
     /// Enables lazy columns indexing optimization on hash join variants
     virtual void setEnableLazyColumnsIndexing(bool /*value*/) { }
 
