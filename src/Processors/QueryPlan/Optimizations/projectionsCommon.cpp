@@ -372,6 +372,10 @@ static bool projectionPartHasRequiredColumns(
 {
     const auto & parent_table_columns = parent_metadata->getColumns();
 
+    /// The primary index of the part is read with the key of the projection, so the part must have the columns of that key.
+    if (!std::ranges::all_of(projection.metadata->getColumnsRequiredForPrimaryKey(), [&](const auto & name) { return projection_part.tryGetColumn(name).has_value(); }))
+        return false;
+
     /// A read that needs no column still reads one column of the part, so the projection must have that column now.
     if (required_column_names.empty())
         return std::ranges::all_of(
