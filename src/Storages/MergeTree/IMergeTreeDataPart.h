@@ -623,14 +623,19 @@ public:
 
     auto getFilesChecksums() const { return checksums.files; }
 
-    /// Moves a part to detached/ directory and adds prefix to its name
+    /// Moves a part to detached/ directory and adds prefix to its name.
+    /// With `ignore_error`, a failure to move the part is logged instead of being thrown (a replicated table can fetch
+    /// the part again), and if the directory of the part does not exist (the disk was lost, or the directory
+    /// was removed manually), there is nothing to move, so moving is not attempted.
     void renameToDetached(const String & prefix, bool ignore_error = false);
 
     /// Makes checks and move part to new directory
     /// Changes only relative_dir_name, you need to update other metadata (name, is_temp) explicitly
     virtual void renameTo(const String & new_relative_path, bool remove_new_dir_if_exists);
 
-    /// Makes clone of a part in detached/ directory via hard links
+    /// Makes clone of a part in detached/ directory via hard links.
+    /// Returns nullptr if nothing was cloned: the directory of the part does not exist,
+    /// or the same broken part was already cloned to detached/.
     virtual DataPartStoragePtr makeCloneInDetached(const String & prefix, const StorageMetadataPtr & metadata_snapshot,
                                                    const DiskTransactionPtr & disk_transaction) const;
 
@@ -734,8 +739,8 @@ public:
 
 #if USE_ROCKSDB
     /// `UNIQUE KEY` SST reader: shared through the reader cache, or a reader of its own when the cache is
-    /// disabled, the part is not cacheable, or the probe exceeds `unique_key_sst_reader_cache_max_probe_rows`.
-    SSTFileReaderPtr getOrOpenSSTReader(size_t rows_to_probe, const Settings & query_settings) const;
+    /// disabled or the part is not cacheable.
+    SSTFileReaderPtr getOrOpenSSTReader() const;
 #endif
 
     /// UNIQUE KEY — cache-key identity for this part. Prefers the part's

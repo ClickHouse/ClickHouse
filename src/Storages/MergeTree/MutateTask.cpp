@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/TreeRewriter.h>
 
@@ -29,6 +30,7 @@
 #include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionAnalyzer.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -3846,9 +3848,7 @@ static void addIndicesRecalculationTransform(QueryPipelineBuilder & builder, con
     if (!ctx->indices_recalc_expr_list)
         return;
 
-    auto syntax_result
-        = TreeRewriter(ctx->context).analyze(ctx->indices_recalc_expr_list, builder.getHeader().getNamesAndTypesList());
-    auto expression = ExpressionAnalyzer(ctx->indices_recalc_expr_list, syntax_result, ctx->context).getActions(false);
+    auto expression = analyzeExpressionToActions(ctx->indices_recalc_expr_list, builder.getHeader().getNamesAndTypesList(), ctx->context);
 
     builder.addTransform(std::make_shared<ExpressionTransform>(builder.getSharedHeader(), expression));
     builder.addTransform(std::make_shared<MaterializingTransform>(builder.getSharedHeader()));
@@ -4102,7 +4102,7 @@ private:
                         *projection_data_part_storage_src, p_it->name(), p_it->name());
 
                     auto file_name_with_projection_prefix = fs::path(projection_data_part_storage_src->getPartDirectory()) / p_it->name();
-                    hardlinked_files.insert(file_name_with_projection_prefix);
+                    hardlinked_files.insert(pathToGenericString(file_name_with_projection_prefix));
                 }
 
                 ctx->new_data_part->getDataPartStorage().checkpointTransaction();
@@ -4446,7 +4446,7 @@ private:
                         projection_data_part_storage_dst->createHardLinkFrom(
                             *projection_data_part_storage_src, p_it->name(), p_it->name());
 
-                        hardlinked_files.insert(file_name_with_projection_prefix);
+                        hardlinked_files.insert(pathToGenericString(file_name_with_projection_prefix));
                     }
                 }
 
