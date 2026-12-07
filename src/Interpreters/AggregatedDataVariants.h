@@ -199,9 +199,7 @@ struct AggregatedDataVariants : private boost::noncopyable
     std::unique_ptr<AggregationMethodKeysFixed<AggregatedDataWithKeys256Void, true>>         nullable_keys256_void;
     std::unique_ptr<AggregationMethodKeysFixed<AggregatedDataWithKeys128VoidTwoLevel, true>> nullable_keys128_void_two_level;
     std::unique_ptr<AggregationMethodKeysFixed<AggregatedDataWithKeys256VoidTwoLevel, true>> nullable_keys256_void_two_level;
-    /// Nullable fixed-width keys whose values fit in 128 bits but not together with their null bitmap: the key is the
-    /// 128-bit narrow form of the values and whether one of them is NULL, and the keys take 128-bit cells (see
-    /// `NullableFixedKeysHashTable`).
+    /// Nullable fixed-width keys whose values fit in 128 bits but not with their null bitmap (see `NullableFixedKey`).
     std::unique_ptr<AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128Split>>             nullable_keys128_split;
     std::unique_ptr<AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128SplitTwoLevel>>     nullable_keys128_split_two_level;
     std::unique_ptr<AggregationMethodNullableFixedKeys<AggregatedDataWithNullableKeys128SplitVoid>>         nullable_keys128_split_void;

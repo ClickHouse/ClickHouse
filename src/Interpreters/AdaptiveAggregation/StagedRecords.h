@@ -361,8 +361,7 @@ struct StagedFixedKey
     Key mask;
 };
 
-/// A key of fixed-width values, some of them `Nullable`, in their narrow form and whether one of them is NULL (see
-/// `NullableFixedKey`): its records store the narrow form and, in the byte after it, `has_null`.
+/// Records store the narrow form of a `NullableFixedKey` and, in the byte after it, `has_null`.
 template <typename Narrow>
 struct StagedFixedKey<NullableFixedKey<Narrow>>
 {

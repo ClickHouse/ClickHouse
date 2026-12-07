@@ -74,10 +74,8 @@ using AggregatedDataWithKeys128AndPackedStringVoid = KeysAndPackedStringHashSet<
 
 using AggregatedDataWithKeys128Void = HashSet<UInt128, UInt128HashCRC32>;
 
-/// At most 8 fixed-width keys, some of them `Nullable`, whose values fit in 128 bits but not together with their null
-/// bitmap: keyed by the 128-bit narrow form of the values and whether one of them is NULL, stored in 128-bit cells (see
-/// `NullableFixedKeysHashTable`) and hashed as the `nullable_keys256` method hashes the same keys, so the two-level
-/// buckets of a key are those that servers with that method give it.
+/// Nullable fixed-width keys whose values fit in 128 bits but not with their null bitmap, hashed as `nullable_keys256`
+/// hashes them, so a key takes the same two-level bucket as with that method (see `NullableFixedKeysHashTable`).
 using AggregatedDataWithNullableKeys128Split = NullableFixedKeysHashMap<UInt128, AggregateDataPtr, NullableKeys256CompatibleHash>;
 using AggregatedDataWithNullableKeys128SplitVoid = NullableFixedKeysHashSet<UInt128, NullableKeys256CompatibleHash>;
 using AggregatedDataWithNullableKeys128SplitTwoLevel

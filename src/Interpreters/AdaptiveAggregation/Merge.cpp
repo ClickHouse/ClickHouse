@@ -113,7 +113,6 @@ namespace
         else if constexpr (is_keys_and_packed_string<Key>)
             table.prefetchByHash(routing_hash, /*empty_string=*/ !format.hasString(record));
         else if constexpr (requires { Table::keyClassOfStoredKey(record); })
-            /// A record stores a nullable fixed-width key as its narrow form followed by `has_null`.
             table.prefetchByHash(routing_hash, Table::keyClassOfStoredKey(format.key(record).first));
     }
 

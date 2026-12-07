@@ -148,8 +148,7 @@ template <typename TData>
 void AggregationMethodNullableFixedKeys<TData>::insertKeyIntoColumns(
     const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings *)
 {
-    /// The values of the keys follow each other from the first byte of the narrow form, but for the keys that are
-    /// NULL, whose bits the last byte holds (see `NullableFixedKey`).
+    /// The layout of the narrow form: see `NullableFixedKey`.
     const char * bytes = reinterpret_cast<const char *>(&key.narrow);
     const UInt8 bitmap = key.has_null ? static_cast<UInt8>(bytes[sizeof(key.narrow) - 1]) : 0;
     size_t pos = 0;

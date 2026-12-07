@@ -1079,14 +1079,9 @@ struct SubRangeStateOf<HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys
 };
 
 
-/// For `NullableFixedKeysHashTable`: at most 8 fixed-width keys, some of them `Nullable`, whose values fit in `Narrow`
-/// but not together with their null bitmap. A key is the narrow form of the values and whether one of them is NULL
-/// (see `NullableFixedKey`). The state packs the keys of the block at once: the values of every row as
-/// `packFixedBatchOrdered` packs them, then the rows with a NULL once more, as `HashMethodKeysFixed` does for packed
-/// nullable keys. A row thus takes `sizeof(Narrow)` bytes and one of packed keys instead of the 32 bytes that
-/// `packFixed` gives the values together with their null bitmap. A state built for a sub-range of the block
-/// (`for_sub_range`) packs only that range, if it holds at least `min_rows_to_batch_pack_sub_range` rows, and packs
-/// any other row on its own.
+/// For `NullableFixedKeysHashTable` (see `NullableFixedKey`). Packs the keys of the block at once, as
+/// `packFixedBatchOrdered` does, then the rows with a NULL once more. A sub-range state (`for_sub_range`) packs only its
+/// range if it holds at least `min_rows_to_batch_pack_sub_range` rows, and any other row on its own.
 template <typename Value, typename Narrow, typename Mapped, bool for_sub_range = false>
 struct HashMethodNullableFixedKeys
     : public columns_hashing_impl::HashMethodBase<HashMethodNullableFixedKeys<Value, Narrow, Mapped, for_sub_range>, Value, Mapped, false>
@@ -1096,12 +1091,10 @@ struct HashMethodNullableFixedKeys
     static constexpr bool has_nullable_keys = true;
     static constexpr bool has_low_cardinality = false;
     static constexpr bool has_cheap_key_calculation = true;
-    /// The key is read from the packed forms; no allocation.
     static constexpr bool has_cheap_key_holder = true;
     static constexpr bool has_pre_computed_hashes = false;
 
-    /// The packed keys are allocated before probing, even when every key is already present. Matches the padding and
-    /// capacity rounding of `PaddedPODArray::resize_fill` on an empty array.
+    /// Matches the padding and capacity rounding of `PaddedPODArray::resize_fill` on an empty array.
     static size_t estimatePreparedKeysMemory(size_t num_rows, const Sizes &)
     {
         if (!num_rows)
@@ -1194,7 +1187,6 @@ private:
         }
         has_null.resize_fill(rows, 0);
 
-        /// A row whose null-map bytes are all zero has no NULL, so only the other rows need packing again.
         std::array<const UInt8 *, 8> maps_with_nulls{};
         size_t num_maps_with_nulls = 0;
         for (const UInt8 * null_map : null_maps)
@@ -1224,8 +1216,7 @@ private:
         return Key{packRow</*with_null=*/ false>(row), 0};
     }
 
-    /// The narrow form of the key of `row` (see `NullableFixedKey`). With `with_null`, the row has a NULL: the values of
-    /// the keys that are not NULL follow each other, and the null bitmap takes the last byte, which they leave zero.
+    /// The narrow form of the key of `row` (see `NullableFixedKey`); `with_null` means the row has a NULL.
     template <bool with_null>
     Narrow packRow(size_t row) const
     {
@@ -1256,7 +1247,6 @@ private:
     }
 };
 
-/// The sub-range variant packs only the rows of its range (see `SubRangeState`).
 template <typename Value, typename Narrow, typename Mapped>
 struct SubRangeStateOf<HashMethodNullableFixedKeys<Value, Narrow, Mapped, false>>
 {

@@ -379,10 +379,7 @@ struct AggregationMethodKeysFixed
         const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings * settings);
 };
 
-/// For at most 8 fixed-width keys, some of them `Nullable`, whose values fit in 128 bits but not together with their
-/// null bitmap (see `NullableFixedKeysHashTable`). A key is the narrow form of the values and whether one of them is
-/// NULL (see `NullableFixedKey`), so no key is packed into, or unpacked from, the 32 bytes of the `nullable_keys256`
-/// method.
+/// For the keys of `NullableFixedKeysHashTable` (see `NullableFixedKey`).
 template <typename TData>
 struct AggregationMethodNullableFixedKeys
 {
@@ -397,7 +394,6 @@ struct AggregationMethodNullableFixedKeys
 
     AggregationMethodNullableFixedKeys() = default;
 
-    /// Preallocates for `size_hint` keys, `size_hint_with_null` of them with a NULL.
     AggregationMethodNullableFixedKeys(size_t size_hint, size_t size_hint_with_null) : data(size_hint, size_hint_with_null) { }
 
     template <typename Other>
