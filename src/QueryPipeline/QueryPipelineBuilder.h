@@ -175,12 +175,22 @@ public:
         const std::optional<String> & seal_gate = std::nullopt,
         Processors * collected_processors = nullptr);
 
+    /// Join the shards of two pipelines, each by its own join. The shards are groups of consecutive
+    /// ports, the same in both pipelines: `shard_streams` has the number of ports of each, and if it is
+    /// empty, every port is a shard. A shard is joined as a join which is not sharded is.
+    /// With `wait_for_all_shards` the left side of every shard is read only after the right side of all
+    /// the shards is built, as in a join which is not sharded: it is needed for the runtime filters of
+    /// the join, which are complete only then.
     static std::unique_ptr<QueryPipelineBuilder> joinPipelinesByShards(
         std::unique_ptr<QueryPipelineBuilder> left,
         std::unique_ptr<QueryPipelineBuilder> right,
         JoinPtr join,
         SharedHeader & output_header,
         size_t max_block_size,
+        size_t min_block_size_rows,
+        size_t min_block_size_bytes,
+        const VectorWithMemoryTracking<size_t> & shard_streams,
+        bool wait_for_all_shards,
         IQueryPlanStep * join_step,
         Processors * collected_processors = nullptr);
 
@@ -250,6 +260,12 @@ public:
 
     const Processors & getProcessors() const { return pipe.getProcessors(); }
 
+    /// Whether the stream of the pipeline may never end: a source on its data path does not end by itself
+    /// (see `IProcessor::isUnboundedSource`). A later `LIMIT` does not end the stream either, because a step
+    /// below it can return fewer rows than the limit while it keeps reading. Pipelines that only feed a
+    /// dependency of the stream, such as the build side of a hash join or a set for `IN`, do not count.
+    bool isUnbounded() const { return unbounded; }
+
     void setProcessListElement(QueryStatusPtr elem);
     void setProgressCallback(ProgressCallback callback);
 
@@ -315,6 +331,8 @@ private:
 
     bool concurrency_control = false;
     bool read_stream_count_was_reduced = false;
+    /// See `isUnbounded`.
+    bool unbounded = false;
 
     QueryStatusPtr process_list_element;
     StepProfilerPtr step_profiler;

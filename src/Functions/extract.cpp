@@ -20,11 +20,11 @@ struct ExtractImpl
 #ifndef NDEBUG
     /// Assert that the JIT-compiled extraction agrees with RE2 for every row. Debug builds only.
     static void verifyExtractAgainstRE2(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         const std::string & pattern,
-        const ColumnString::Chars & res_data,
-        const ColumnString::Offsets & res_offsets,
+        ColumnString::CharsView res_data,
+        ColumnString::OffsetsView res_offsets,
         size_t input_rows_count)
     {
         const OptimizedRegularExpression regexp = Regexps::createRegexp<false, false, false, false>(pattern);
@@ -62,8 +62,8 @@ struct ExtractImpl
 #endif
 
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         const std::string & pattern,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
