@@ -287,7 +287,7 @@ namespace
             return std::move(*literal);
 
         WriteBufferFromOwnString text;
-        column.type->getDefaultSerialization()->serializeText(*column.column, 0, text, FormatSettings{});
+        column.type->getDefaultSerialization()->serializeText(*column.column, 0, text, getDefaultFormatSettings());
         const String & value = text.str();
 
         using ArrowIPC::TypeKind;
