@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include <Common/CurrentThread.h>
+#include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -20,6 +21,11 @@
 #include <Parsers/IAST.h>
 
 #include <boost/functional/hash.hpp>
+
+namespace ProfileEvents
+{
+    extern const Event QueryTreeHashedNodes;
+}
 
 namespace DB
 {
@@ -402,6 +408,7 @@ IQueryTreeNode::Hash IQueryTreeNode::getTreeHashWithColumnSources(
       * identifier for this node, for subsequent visits of this weak node we hash weak node identifier instead of content.
       */
     size_t & hashed_nodes = getTreeHashWorkCounter();
+    const size_t hashed_nodes_before = hashed_nodes;
 
     /// Analysis passes hash trees in per-key loops, so a long analysis observes query cancellation here.
     static constexpr size_t cancellation_check_period = 1 << 16;
@@ -414,6 +421,7 @@ IQueryTreeNode::Hash IQueryTreeNode::getTreeHashWithColumnSources(
         /// Counts as one hashed node, as without the cache.
         if (++hashed_nodes % cancellation_check_period == 0)
             CurrentThread::checkIfNotCancelled();
+        ProfileEvents::increment(ProfileEvents::QueryTreeHashedNodes);
         return *constant_node->cached_tree_hash;
     }
 
@@ -474,6 +482,8 @@ IQueryTreeNode::Hash IQueryTreeNode::getTreeHashWithColumnSources(
                 nodes_to_process.emplace_back(source.get(), true);
         }
     }
+
+    ProfileEvents::increment(ProfileEvents::QueryTreeHashedNodes, hashed_nodes - hashed_nodes_before);
 
     auto tree_hash = getSipHash128AsPair(hash_state);
     if (use_constant_hash_cache)
