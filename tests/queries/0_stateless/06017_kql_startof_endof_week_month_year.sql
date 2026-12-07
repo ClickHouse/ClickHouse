@@ -88,3 +88,18 @@ t_kql_start_end_of_dynamic | project id, startofmonth(v), startofyear(v), isnull
 SET dialect = 'clickhouse';
 
 DROP TABLE t_kql_start_end_of_dynamic;
+
+-- dates after 2106 and `enable_extended_results_for_datetime_functions`
+CREATE TABLE t_kql_start_end_of_far (d Date) ENGINE = Memory;
+INSERT INTO t_kql_start_end_of_far VALUES ('2110-06-15');
+
+SET dialect = 'kusto';
+
+t_kql_start_end_of_far | project startofmonth(d), startofyear(d), endofmonth(d);
+print startofmonth(datetime(2110-06-15)), endofyear(datetime(2110-06-15));
+SET enable_extended_results_for_datetime_functions = 1;
+print startofweek(datetime(2024-06-15)), startofmonth(datetime(2024-06-15)), endofyear(datetime(2024-06-15));
+
+SET dialect = 'clickhouse';
+
+DROP TABLE t_kql_start_end_of_far;
