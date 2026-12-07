@@ -188,6 +188,7 @@ QueryTreeNodePtr TableFunctionNode::cloneImpl() const
     result->table_expression_modifiers = table_expression_modifiers;
     result->settings_changes = settings_changes;
     result->unresolved_arguments_indexes = unresolved_arguments_indexes;
+    result->is_compound_name = is_compound_name;
 
     return result;
 }
@@ -197,9 +198,12 @@ ASTPtr TableFunctionNode::toASTImpl(const ConvertToASTOptions & options) const
     auto table_function_ast = make_intrusive<ASTFunction>();
 
     table_function_ast->name = isSentQualified(*this) ? storage_id.getFullNameNotQuoted() : table_function_name;
-    /// The analyzer reads a two-part parameterized view name as `db.view`.
-    if (isParameterizedView() && Identifier{table_function_ast->name}.getPartsSize() == 2)
-        table_function_ast->setIsCompoundName(true);
+    /// A parameterized view's name is compound when the analyzer split it as `db.view`, not when it is the view's whole name (`v.x`).
+    if (isParameterizedView())
+        table_function_ast->setIsCompoundName(
+            Identifier{table_function_ast->name}.getPartsSize() == 2 && storage_id.getTableName() != table_function_ast->name);
+    else
+        table_function_ast->setIsCompoundName(is_compound_name);
 
     const auto & arguments = getArguments();
     table_function_ast->children.push_back(arguments.toAST(options));
