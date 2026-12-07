@@ -380,6 +380,7 @@ public:
         converted_columns_holder.reserve(instructions.capacity());
 
         const DataTypePtr & return_type = result_type;
+        CastColumnToType cast_to_return_type(return_type);
 
         for (size_t i = 0; i < arguments.size(); i += 2)
         {
@@ -445,7 +446,7 @@ public:
             else
             {
                 /// Cast all columns to result type.
-                converted_columns_holder.emplace_back(castColumn(source_col, return_type));
+                converted_columns_holder.emplace_back(cast_to_return_type(source_col));
                 instruction.source = converted_columns_holder.back();
             }
 
@@ -669,7 +670,8 @@ private:
                     /// Equivalent to below code. But it is able to utilize SIMD instructions.
                     /// if (!condition_null_map[row_i] && condition_nested_data[row_i])
                     ///     inserts[row_i] = i;
-                    inserts[row_i] += (~condition_null_map[row_i] & (!!condition_nested_data[row_i])) * (i - inserts[row_i]);
+                    /// The check of the NULL map is logical, not bitwise: a NULL map can hold any non-zero byte for NULL.
+                    inserts[row_i] += (static_cast<UInt8>(!condition_null_map[row_i]) & static_cast<UInt8>(!!condition_nested_data[row_i])) * (i - inserts[row_i]);
                 }
             }
         }
