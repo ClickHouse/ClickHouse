@@ -92,3 +92,7 @@ DROP TABLE t_jit_regexp_chunks;
 SELECT '-- many matches in a long invalid row, which is checked once';
 SELECT length(extractAll(materialize(concat(repeat('é/', 200000), unhex('FF'))), '[^/]+/')),
     length(replaceRegexpAll(materialize(concat(repeat('é/', 200000), unhex('FF'))), '[^/]+/', ''));
+
+SELECT '-- many matches in a long invalid row, which a run of bytes would read to its end each time';
+SELECT length(extractAll(materialize(repeat(unhex('61FF'), 200000)), '[^/]+')),
+    length(replaceRegexpAll(materialize(repeat(unhex('61FF'), 200000)), '[^/]+', ''));

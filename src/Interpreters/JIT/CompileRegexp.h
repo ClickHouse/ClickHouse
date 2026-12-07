@@ -72,6 +72,9 @@ public:
         const uint8_t * begin, const uint8_t * end, const uint8_t * search_from,
         const uint8_t ** capture_starts, const uint8_t ** capture_ends)
     {
+        /// A later search of an invalid string, which the byte matcher could read to its end each time (none in `match`).
+        if (end == string_end && search_from != begin && begin == string_begin && !string_valid) [[unlikely]]
+            return searchCodePoints(begin, end, search_from, capture_starts, capture_ends);
         const uint8_t result = callJITFunction(func, begin, end, search_from, capture_starts, capture_ends);
         if ((result & RegexpJITMatcher::READ_NON_ASCII) && !isValid(begin, end)) [[unlikely]]
             return searchCodePoints(begin, end, search_from, capture_starts, capture_ends);
@@ -86,10 +89,14 @@ private:
 
     static bool isContinuation(uint8_t byte) { return (byte & 0xC0) == 0x80; }
 
+    /// Remembers the string as invalid, so that its next searches skip the byte matcher.
     NO_INLINE bool searchCodePoints(
         const uint8_t * begin, const uint8_t * end, const uint8_t * search_from,
-        const uint8_t ** capture_starts, const uint8_t ** capture_ends) const
+        const uint8_t ** capture_starts, const uint8_t ** capture_ends)
     {
+        string_begin = begin;
+        string_end = end;
+        string_valid = false;
         return callJITFunction(code_points_func, begin, end, search_from, capture_starts, capture_ends) & RegexpJITMatcher::MATCHED;
     }
 
@@ -148,7 +155,7 @@ private:
     bool chunk_valid = false;
     /// What checking the flagged strings of the chunk on their own would have cost, in bytes.
     size_t checked_cost = 0;
-    /// The string of an invalid chunk checked last, and whether it is valid UTF-8 (at first, the empty string).
+    /// The string checked last in an invalid chunk or found invalid, and whether it is valid UTF-8 (at first, the empty string).
     const uint8_t * string_begin = nullptr;
     const uint8_t * string_end = nullptr;
     bool string_valid = true;
