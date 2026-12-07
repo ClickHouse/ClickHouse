@@ -76,6 +76,7 @@
 #include <Processors/Executors/PushingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/UncompressedCacheUtils.h>
 
 #if USE_SSL
 #    include <Poco/Net/SecureStreamSocket.h>
@@ -3102,6 +3103,13 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
         && explicitGroupByOverflowModeIsLost(passed_settings, state->query_context->getSettingsRef()))
         state->query_context->setSetting("group_by_overflow_mode", passed_settings.get("group_by_overflow_mode"));
+
+    /// Likewise, the clamp above drops a passed `use_uncompressed_cache = 0` that equals the default, so the
+    /// automatic mode, enabled by the profile of this server or by the `SETTINGS` clause of the forwarded query
+    /// text, would override the explicit opt-out of the user. Mark it as changed again only while this server
+    /// still has the unchanged `0`: a value set by its profile or forced by its constraints is left alone.
+    if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
+        preserveUncompressedCacheOptOut(*state->query_context, automaticUncompressedCacheIsOverriddenByOptOut(passed_settings));
 
     /// Sets the default database if it wasn't set earlier for the session context. This runs after
     /// the passed settings are applied, so the database explicitly carried by the query packet wins

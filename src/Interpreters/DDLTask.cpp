@@ -7,6 +7,7 @@
 #include <Core/ServerUUID.h>
 #include <Core/UUID.h>
 #include <Core/Settings.h>
+#include <Core/SettingsFields.h>
 #include <Databases/DatabaseReplicated.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
@@ -24,6 +25,7 @@
 #include <Parsers/ASTRenameQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
+#include <Processors/QueryPlan/UncompressedCacheUtils.h>
 #include <base/sort.h>
 #include <Poco/Net/NetException.h>
 #include <Common/DNSResolver.h>
@@ -155,8 +157,7 @@ void DDLLogEntry::setSettingsIfRequired(ContextPtr context)
     /// `ClusterProxy::resolveAutomaticUncompressedCacheOptOut` does for the settings packet of a secondary
     /// query): they are reapplied on the worker without the fallback for unknown settings, so writing
     /// `enable_automatic_use_uncompressed_cache` here would make an older worker reject the task with
-    /// `UNKNOWN_SETTING` during a rolling upgrade. The opt-out matters only for a DDL query that reads,
-    /// and `executeDDLQueryOnCluster` bakes it into the query text of such a query instead.
+    /// `UNKNOWN_SETTING` during a rolling upgrade. The worker restores the opt-out itself in `makeQueryContext`.
 }
 
 String DDLLogEntry::toString() const
@@ -445,6 +446,14 @@ ContextMutablePtr DDLTaskBase::makeQueryContext(ContextPtr from_context, const Z
         auto settings_changes = *entry.settings;
         query_context->clampToSettingsConstraints(settings_changes, SettingSource::QUERY);
         query_context->applySettingsChanges(settings_changes);
+
+        /// The clamp above drops the initiator's default-valued `use_uncompressed_cache = 0`, so the automatic
+        /// mode, enabled by the settings of the entry, by the profile of this worker or by the `SETTINGS` clause
+        /// of the queued query text, would override the opt-out. Mark it as explicit again; the value stays the
+        /// same, so this does not get around the constraints of this worker.
+        const auto * passed_use_uncompressed_cache = entry.settings->tryGet("use_uncompressed_cache");
+        preserveUncompressedCacheOptOut(
+            *query_context, passed_use_uncompressed_cache && !SettingFieldBool(*passed_use_uncompressed_cache).value);
 
         /// `BACKUP`/`RESTORE ON CLUSTER` runs a per-host continuation on every replica through this DDL
         /// queue, and those hosts derive their S3 credentials from `s3_allow_server_credentials_in_user_queries`.

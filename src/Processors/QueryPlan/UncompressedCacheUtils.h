@@ -57,13 +57,17 @@ bool resolveUseUncompressedCacheForMergeTreeRead(
 /// `SettingsChanges` and clamps them to its constraints, which drops every change whose value already equals
 /// the leaf's current value. So the initiator has to resolve the opt-out itself and switch
 /// `enable_automatic_use_uncompressed_cache` off in the settings it sends to the shards or replicas
-/// (`ClusterProxy::resolveAutomaticUncompressedCacheOptOut`), and bake an explicit `use_uncompressed_cache = 0`
-/// into the forwarded query text, whose own `SETTINGS` clause the leaf replays after that clamping
-/// (`ClusterProxy::resolveAutomaticUncompressedCacheOptOutInQuery`).
+/// (`ClusterProxy::resolveAutomaticUncompressedCacheOptOut`), and the leaf marks the passed opt-out as explicit
+/// again after that clamping (`preserveUncompressedCacheOptOut` in `TCPHandler` and in the distributed DDL
+/// worker), so that a `SETTINGS` clause of the forwarded query text, which the leaf replays afterwards, cannot
+/// switch the automatic mode back on. The opt-out is deliberately not written into the forwarded query text:
+/// the leaf checks a query-level `SETTINGS` clause against its constraints with throw-on-violation semantics,
+/// so a leaf user with `use_uncompressed_cache = 1 CONST` would reject an otherwise valid query.
 bool automaticUncompressedCacheIsOverriddenByOptOut(const Settings & settings);
 
 /// Keep an explicit `use_uncompressed_cache = 0` of the caller when a query context is rebuilt from the global
-/// context for another user (a `SQL SECURITY DEFINER` view, `EXECUTE AS`). Such a rebuild clamps the caller's
+/// context for another user (a `SQL SECURITY DEFINER` view, `EXECUTE AS`), or when the settings of a secondary
+/// query or of a distributed DDL entry are applied on the leaf. Such a rebuild clamps the caller's
 /// `SettingsChanges` to the new user's constraints, which drops every change whose value equals the current one,
 /// so the default-valued opt-out is lost while `enable_automatic_use_uncompressed_cache = 1` survives.
 ///
