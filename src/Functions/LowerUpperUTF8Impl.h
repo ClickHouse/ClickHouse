@@ -36,8 +36,8 @@ template <char not_case_lower_bound, char not_case_upper_bound, bool upper>
 struct LowerUpperUTF8Impl
 {
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -168,7 +168,7 @@ struct LowerUpperUTF8Impl
         res_data.resize(shifted(size));
     }
 
-    static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
+    static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Functions lowerUTF8 and upperUTF8 cannot work with FixedString argument");
     }
