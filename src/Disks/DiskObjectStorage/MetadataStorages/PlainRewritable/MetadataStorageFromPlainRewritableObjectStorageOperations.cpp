@@ -214,9 +214,11 @@ void copyBlobOfListedFile(
 
 }
 
-WriteSettings getWriteSettingsForMetadataObject(WriteSettings settings)
+WriteSettings getWriteSettingsForMetadataObject(const IObjectStorage & object_storage, WriteSettings settings)
 {
-    settings.object_storage_write_atomically = true;
+    /// A storage without atomic writes (`LocalObjectStorage` on Windows) refuses them, so it keeps the plain write it had before.
+    if (object_storage.supportsAtomicWrite())
+        settings.object_storage_write_atomically = true;
     return settings;
 }
 
@@ -227,7 +229,7 @@ void writeMetadataObject(IObjectStorage & object_storage, const StoredObject & o
         WriteMode::Rewrite,
         /*object_attributes*/ std::nullopt,
         /*buf_size*/ std::max<size_t>(contents.size(), 1),
-        getWriteSettingsForMetadataObject(settings));
+        getWriteSettingsForMetadataObject(object_storage, settings));
 
     writeString(contents, *buf);
     buf->finalize();
@@ -351,7 +353,7 @@ void MetadataStorageFromPlainObjectStorageCreateDirectoryOperation::execute()
         WriteMode::Rewrite,
         /*object_attributes*/ std::nullopt,
         /*buf_size*/ std::max<size_t>(contents.size(), 1),
-        /*settings*/ getWriteSettingsForMetadataObject(getWriteSettings()));
+        /*settings*/ getWriteSettingsForMetadataObject(*object_storage, getWriteSettings()));
 
     writeString(contents, *buf);
     fiu_do_on(FailPoints::plain_object_storage_write_fail_on_directory_create, {
@@ -433,7 +435,7 @@ std::unique_ptr<WriteBufferFromFileBase> MetadataStorageFromPlainObjectStorageMo
         WriteMode::Rewrite,
         /*object_attributes*/ std::nullopt,
         std::max<size_t>(buf_size, 1),
-        /*settings*/ getWriteSettingsForMetadataObject(getWriteSettings()));
+        /*settings*/ getWriteSettingsForMetadataObject(*object_storage, getWriteSettings()));
 
     return write_buf;
 }

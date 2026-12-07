@@ -34,7 +34,8 @@ void writeMetadataObject(IObjectStorage & object_storage, const StoredObject & o
 /// leave a torn object. Some torn shapes are indistinguishable from valid contents: an explicit file list cut right after
 /// the logical path reads as a directory in the implicit form, and a long logical path cut in the middle reads as another
 /// directory. Others, such as an explicit file list missing some of its entries, make the load fail.
-WriteSettings getWriteSettingsForMetadataObject(WriteSettings settings);
+/// An object storage that does not support atomic writes, see `IObjectStorage::supportsAtomicWrite`, gets a plain write.
+WriteSettings getWriteSettingsForMetadataObject(const IObjectStorage & object_storage, WriteSettings settings);
 
 class MetadataStorageFromPlainObjectStorageValidatePreconditionsOperation final : public IMetadataOperation
 {

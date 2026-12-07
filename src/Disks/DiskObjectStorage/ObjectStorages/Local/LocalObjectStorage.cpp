@@ -138,6 +138,9 @@ std::optional<ObjectMetadata> tryStatResolvedPath(const std::string & resolved_p
     return makeObjectMetadata(file_stat);
 }
 
+/// Staging files are used only by the atomic and conditional writes, which are not implemented on Windows, see `writeObject`.
+#if !defined(OS_WINDOWS)
+
 /// A file is written under a staging name next to its object and renamed to the object when it is complete,
 /// see `WriteBufferToConditionallyPublishedFile`.
 constexpr std::string_view STAGING_FILE_PREFIX = ".tmp_";
@@ -261,6 +264,8 @@ std::unique_ptr<WriteBufferFromFile> createStagingFile(const String & path, size
     }
     return buffer;
 }
+
+#endif
 
 }
 
@@ -1214,6 +1219,9 @@ void LocalObjectStorage::startup()
 
 void LocalObjectStorage::removeAbandonedStagingFiles() const
 {
+#if defined(OS_WINDOWS)
+    /// No staging files are written there, see `writeObject`.
+#else
     /// A reader must not modify the directory: it may have no permission to remove files, or the directory may be
     /// mounted read-only. The writer of the directory removes the abandoned files on its own startup.
     /// Without a key prefix, the objects are not confined to a directory that could be scanned.
@@ -1236,6 +1244,7 @@ void LocalObjectStorage::removeAbandonedStagingFiles() const
 
     if (removed)
         LOG_INFO(log, "Removed {} staging files abandoned by interrupted writes under {}", removed, settings.key_prefix);
+#endif
 }
 
 void LocalObjectStorage::throwIfReadonly() const
