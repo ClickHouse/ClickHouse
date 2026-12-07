@@ -132,6 +132,31 @@ docker run -d \
 
 Read more in [knowledge base](https://clickhouse.com/docs/knowledgebase/configure_cap_ipc_lock_and_cap_sys_nice_in_docker).
 
+### Resource limits
+
+At startup, the server adjusts several of its resource limits (`ulimit`). It runs as the unprivileged `clickhouse` user, so it can raise them only up to the hard limits of the container:
+
+-	Pending signals (`ulimit -i`). The [sampling query profiler](https://clickhouse.com/docs/operations/optimizing-performance/sampling-query-profiler) keeps a couple of timers for every thread of the server, and every timer counts towards this limit. When it is reached, the server logs warnings with `CANNOT_CREATE_TIMER` and does not profile the affected threads.
+-	Threads (`ulimit -u`). The server warns if the limit is lower than 30000.
+-	Open files (`ulimit -n`). The server uses `max_open_files` from its configuration, or the hard limit if it is not set.
+-	The size of a core dump (`ulimit -c`). The server uses `core_dump.size_limit` from its configuration.
+
+The limits of pending signals and of threads count all the processes of the same user on the host, including the ones in other containers.
+
+If a hard limit of the container is too low, do one of the following. Either set the limits for the container:
+
+```bash
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+or add the `SYS_RESOURCE` capability, and the entrypoint raises the hard limits itself before it switches to the unprivileged `clickhouse` user:
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+Without the capability, the entrypoint still raises the soft limit of pending signals up to the hard one.
+
 ## Configuration
 
 The container exposes port 8123 for the [HTTP interface](https://clickhouse.com/docs/interfaces/http_interface/) and port 9000 for the [native client](https://clickhouse.com/docs/interfaces/tcp/).
@@ -195,6 +220,10 @@ clickhouse client -n <<-EOSQL
     CREATE TABLE docker.docker (x Int32) ENGINE = Log;
 EOSQL
 ```
+
+## Kubernetes
+
+To run ClickHouse on Kubernetes, use the official [ClickHouse Operator](https://clickhouse.com/docs/clickhouse-operator/overview). It deploys and manages ClickHouse and ClickHouse Keeper clusters through the `ClickHouseCluster` and `KeeperCluster` custom resources, and can be installed with Helm, `kubectl`, or Operator Lifecycle Manager.
 <!-- docker-official-library:off -->
 <!-- This is not related to the docker official library, remove it before commit to https://github.com/docker-library/docs -->
 
