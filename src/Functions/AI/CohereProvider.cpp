@@ -44,7 +44,7 @@ void CohereProvider::rerank(const AIRerankRequest & ai_rerank_request, const Con
 
     Poco::JSON::Array::Ptr documents = new Poco::JSON::Array;
     for (const auto & document : ai_rerank_request.documents)
-        documents->add(String(document));
+        documents->add(document);
     root->set("documents", documents);
 
     std::ostringstream body_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
