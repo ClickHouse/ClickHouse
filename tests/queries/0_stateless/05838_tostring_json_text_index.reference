@@ -249,3 +249,9 @@ results: cast to an array of strings
 [1]
 index condition: cast to an array of strings (no pruning)
 ['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+a DateTime in a dynamic path of a nested JSON is rendered in the time zone of the session
+results: DateTime in a dynamic path of a nested JSON
+[1]
+[1]
+index condition: DateTime in a dynamic path of a nested JSON (no pruning)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']

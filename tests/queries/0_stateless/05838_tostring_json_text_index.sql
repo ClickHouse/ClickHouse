@@ -716,3 +716,32 @@ SELECT groupArray(line) FROM (
 
 DROP TABLE test_tostring_json_text_index_array_cast;
 
+SELECT 'a DateTime in a dynamic path of a nested JSON is rendered in the time zone of the session';
+DROP TABLE IF EXISTS test_tostring_json_text_index_nested_json;
+CREATE TABLE test_tostring_json_text_index_nested_json
+(
+    id UInt32,
+    data JSON(j JSON),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+SET session_timezone = 'UTC';
+
+INSERT INTO test_tostring_json_text_index_nested_json (id, data) VALUES (1, '{"j": {"ts": "2023-12-31 20:00:00"}}');
+
+SET session_timezone = 'Asia/Tokyo';
+
+SELECT 'results: DateTime in a dynamic path of a nested JSON';
+SELECT groupArray(id) FROM test_tostring_json_text_index_nested_json WHERE toString(data.j) = '{"ts":"2024-01-01 05:00:00"}';
+SELECT groupArray(id) FROM test_tostring_json_text_index_nested_json WHERE toString(data.j) = '{"ts":"2024-01-01 05:00:00"}' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: DateTime in a dynamic path of a nested JSON (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_nested_json WHERE toString(data.j) = '{"ts":"2024-01-01 05:00:00"}')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SET session_timezone = '';
+
+DROP TABLE test_tostring_json_text_index_nested_json;

@@ -211,8 +211,8 @@ bool mayDependOnSessionTimeZone(const DataTypePtr & type)
 {
     return anyInTypeTree(*type, [](const IDataType & nested)
     {
-        /// `Dynamic` may hold such a `DateTime`.
-        if (WhichDataType(nested).isDynamic())
+        /// `Dynamic` and `JSON` may hold such a `DateTime` in a dynamic path.
+        if (WhichDataType(nested).isDynamic() || WhichDataType(nested).isObject())
             return true;
         if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&nested))
             return !date_time->hasExplicitTimeZone();

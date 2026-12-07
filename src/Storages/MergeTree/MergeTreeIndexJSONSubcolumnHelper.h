@@ -84,7 +84,7 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {},
     bool unwrap_to_string = false);
 
-/// Whether the type has a `DateTime` or `DateTime64` without an explicit time zone, or a `Dynamic`.
+/// Whether the type has a `DateTime` or `DateTime64` without an explicit time zone, or a `Dynamic` or `JSON`.
 bool mayDependOnSessionTimeZone(const DataTypePtr & type);
 
 /// The declared type of the matched subcolumn, if it is a typed path of its `JSON` column.
