@@ -751,7 +751,7 @@ void SerializationDynamic::deserializeBinary(Field & field, ReadBuffer & istr, c
     getDataTypesCache().getSerialization(field_type->getName(), field_type)->deserializeBinary(field, istr, settings);
     /// Like `ColumnDynamic::get`, return a `Field` without a type: its `UUID2` values in the layout of `UUID`, as
     /// `serializeBinary` above (which infers `UUID` for them) and the consumers of the values of `JSON` expect.
-    field = convertUUID2LeavesToUUIDLayout(field, *field_type);
+    convertUUID2LeavesToUUIDLayoutInPlace(field, *field_type);
 }
 
 void SerializationDynamic::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const

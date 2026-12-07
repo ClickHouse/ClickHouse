@@ -279,12 +279,16 @@ void ColumnDynamic::insert(const Field & x)
     auto & variant_col = getVariantColumn();
     auto shared_variant_discr = getSharedVariantDiscriminator();
     const auto & variant_types = assert_cast<const DataTypeVariant &>(*variant_info.variant_type).getVariants();
+    /// Only these kinds of values can have a `UUID` value.
+    const auto field_type = x.getType();
+    const bool field_may_have_uuid = field_type == Field::Types::UUID || field_type == Field::Types::Array
+        || field_type == Field::Types::Tuple || field_type == Field::Types::Map || field_type == Field::Types::Object;
     /// Check if we can insert field into existing variants and avoid Variant extension.
     for (ColumnVariant::Discriminator i = 0; i != variant_col.getNumVariants(); ++i)
     {
         /// A `Field` does not keep the type of its value, so its `UUID` values have the layout of `UUID` (see `get`),
         /// while a `UUID2` variant keeps them in another layout.
-        if (i != shared_variant_discr && !variantContainsUUID2(*variant_types[i])
+        if (i != shared_variant_discr && !(field_may_have_uuid && variantContainsUUID2(*variant_types[i]))
             && variant_col.getVariantByGlobalDiscriminator(i).tryInsert(x))
         {
             variant_col.getLocalDiscriminators().push_back(variant_col.localDiscriminatorByGlobal(i));
@@ -355,7 +359,7 @@ void ColumnDynamic::get(size_t n, Field & res) const
         {
             const auto type = getTypeAt(n);
             res = convertFieldToType(res, *type);
-            res = convertUUID2LeavesToUUIDLayout(res, *type);
+            convertUUID2LeavesToUUIDLayoutInPlace(res, *type);
         }
         return;
     }
@@ -366,7 +370,7 @@ void ColumnDynamic::get(size_t n, Field & res) const
     ReadBufferFromMemory buf(value_data);
     auto type = decodeDataType(buf);
     type->getDefaultSerialization()->deserializeBinary(res, buf, getDefaultFormatSettings());
-    res = convertUUID2LeavesToUUIDLayout(res, *type);
+    convertUUID2LeavesToUUIDLayoutInPlace(res, *type);
 }
 
 void ColumnDynamic::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const Options & options) const

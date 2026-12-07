@@ -117,6 +117,9 @@ Field convertFieldToTypeWithWiderIntegers(const Field & src, DataTypePtr & type,
 /// of `value` of the type `type` to that layout.
 Field convertUUID2LeavesToUUIDLayout(const Field & value, const IDataType & type);
 
+/// The same in place. Cheap for a value that cannot have a `UUID` value, so it can be called for every value of a column.
+void convertUUID2LeavesToUUIDLayoutInPlace(Field & value, const IDataType & type);
+
 /// Converts a `Field` without a type, with `UUID` values in the layout described above, to `to_type`.
 Field convertUntypedFieldToType(const Field & value, const IDataType & to_type);
 

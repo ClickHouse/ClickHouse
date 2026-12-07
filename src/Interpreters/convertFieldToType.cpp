@@ -2087,6 +2087,26 @@ Field convertUUID2LeavesToUUIDLayout(const Field & value, const IDataType & type
     return uuid2LeavesToUUIDLayout(value, type);
 }
 
+void convertUUID2LeavesToUUIDLayoutInPlace(Field & value, const IDataType & type)
+{
+    /// Only these kinds of values can have a `UUID` value (see `uuid2LeavesToUUIDLayout`).
+    switch (value.getType())
+    {
+        case Field::Types::UUID:
+        case Field::Types::Array:
+        case Field::Types::Tuple:
+        case Field::Types::Map:
+        case Field::Types::Object:
+            break;
+        default:
+            return;
+    }
+
+    if (!typeContainsUUID2(type))
+        return;
+    value = uuid2LeavesToUUIDLayout(value, type);
+}
+
 DataTypePtr getTypeOfDynamicValueField(const DataTypePtr & type)
 {
     if (!type || !typeContainsUUID2(*type))
