@@ -1005,6 +1005,12 @@ public:
     /// with `leader_election` (see the override there), where 0 also means "no lease".
     virtual UInt64 currentLeadershipEpoch() const { return 0; }
 
+    /// A name of the leadership epoch `epoch` of this node that no other leadership epoch has, of this node (also
+    /// after a restart) or of another node, while the number of the epoch is a counter of this node. It is a part
+    /// of the names that are given to directories on the shared storage on behalf of the epoch.
+    /// Empty without `leader_election`.
+    virtual String getLeadershipEpochName(UInt64 /*epoch*/) const { return {}; }
+
     /// A copy of a part made by `IDataPartStorage::freeze` or `freezeRemote` (the copy of a part in `detached/`,
     /// the temporary copy of a part that is taken from another table or cloned by a mutation, a frozen part)
     /// removes its destination if it fails. The destination is removed by its name, and under `leader_election`
@@ -1360,6 +1366,17 @@ public:
         std::optional<UInt64> admission_epoch = {},
         DetachedNamespaceRollback * detached_rollback = nullptr);
 
+    /// The name that `ATTACH` gives to the directory of a detached part while it works with it: `attaching_<part>`.
+    ///
+    /// For a table with `leader_election` it is `attaching_epoch<name>_<part>`, where the name is the one of the
+    /// leadership epoch that admitted the command (see `getLeadershipEpochName`). The part is published from this
+    /// directory, and the object storage refuses the request if the directory has got another name meanwhile (see
+    /// `renameTemporaryDirectoriesOfEarlierLeaders`), but it compares the contents of the object that keeps the
+    /// name, not its history. A name that depended only on the part would come back when the next leader repeats
+    /// the `ATTACH`, and the request of the former leader that arrives late would be accepted then. Nobody gives a
+    /// name of a leadership epoch after its leader has lost the lease, so a name with it does not come back.
+    String getDetachedDirectoryNameForAttach(const String & part_name, std::optional<UInt64> admission_epoch) const;
+
     /// Throws if the parts that `CLEAR COLUMN` of `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) affects
     /// have unapplied patch parts.
     void assertNoPatchesForClearOfBlockColumns(const AlterCommand & command, ContextPtr local_context) const;
@@ -1622,8 +1639,14 @@ public:
     ///
     /// So every directory that an earlier leader could still publish is given another name here: the temporary
     /// directories of the table (to `delete_tmp_<name>_takeover<epoch>`, which the cleanup removes later),
-    /// `detached/attaching_<part>` of an unfinished `ATTACH` (back to `detached/<part>`) and `moving/<part>` of an
-    /// unfinished move to another disk (to `moving/<part>_takeover<epoch>`). A rename under a path shared
+    /// `detached/attaching_epoch<epoch>_<part>` of an unfinished `ATTACH` (back to `detached/<part>`) and
+    /// `moving/<part>` of an unfinished move to another disk (to `moving/<part>_takeover<epoch>`), where `<epoch>`
+    /// is the name of a leadership epoch (see `getLeadershipEpochName`), so the new names are not taken. None of
+    /// these directories gets its former name again: the first and the last are never renamed back, and the name
+    /// that `ATTACH` gives has the leadership epoch of the command (see `getDetachedDirectoryNameForAttach`). That
+    /// matters, because the object storage compares the contents of the object that keeps the name of the
+    /// directory, so a name that came back would make a request of an earlier leader acceptable again. A rename
+    /// under a path shared
     /// with other servers is refused by the object storage if the directory is not the one that the renaming server
     /// knows (see `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setConditionalOnStoredState`), so
     /// - a publication that arrives after the rename made here changes nothing;

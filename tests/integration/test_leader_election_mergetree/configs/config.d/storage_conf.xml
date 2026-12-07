@@ -27,6 +27,17 @@
                 <access_key_id>minio</access_key_id>
                 <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
             </s3_move>
+            <!-- Without hard links the `prefix.path` object of a directory has no list of files:
+                 it has only the name of the directory. -->
+            <s3_no_hard_links>
+                <type>object_storage</type>
+                <object_storage_type>s3</object_storage_type>
+                <metadata_type>plain_rewritable</metadata_type>
+                <endpoint>http://minio1:9001/root/data_no_hard_links/</endpoint>
+                <access_key_id>minio</access_key_id>
+                <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
+                <enable_hard_links>false</enable_hard_links>
+            </s3_no_hard_links>
         </disks>
         <policies>
             <s3>
@@ -46,6 +57,13 @@
                     </main>
                 </volumes>
             </s3_local_md>
+            <s3_no_hard_links>
+                <volumes>
+                    <main>
+                        <disk>s3_no_hard_links</disk>
+                    </main>
+                </volumes>
+            </s3_no_hard_links>
             <!-- Mixed policies: a valid shared `plain_rewritable` S3 first volume plus an
                  invalid second volume. Only used by the regression tests that verify
                  `leader_election` validates every disk in the policy, not just the first. -->

@@ -147,6 +147,12 @@ public:
     /// admitted this write" — `isLeader` alone cannot, because a reacquired lease looks fresh.
     UInt64 leadershipEpoch() const { return leadership_epoch.load(std::memory_order_acquire); }
 
+    /// A name of the leadership epoch `epoch` of this instance that no other leadership epoch has, of this node or
+    /// of another one: `<epoch>_<the identifier of the instance, 32 hexadecimal digits>`. The epoch alone is a
+    /// counter of the instance: it starts from 1 on every node and again after a restart, while the identifier of
+    /// the instance is new every time (see `incarnation`).
+    String getLeadershipEpochName(UInt64 epoch) const;
+
     /// ---- Readers. See the description of the class. ----
 
     /// Writes the reader file of this node right now. Called before the storage lists its parts for the first

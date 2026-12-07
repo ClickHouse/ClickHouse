@@ -706,6 +706,13 @@ String MergeTreeLeaderElection::buildLeaseContent()
     return out.str();
 }
 
+String MergeTreeLeaderElection::getLeadershipEpochName(UInt64 epoch) const
+{
+    String instance = incarnation;
+    std::erase(instance, '-');
+    return fmt::format("{}_{}", epoch, instance);
+}
+
 MergeTreeLeaderElection::ParsedLease MergeTreeLeaderElection::parseLeaseContent(const String & content)
 {
     try

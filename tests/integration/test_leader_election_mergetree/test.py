@@ -6580,3 +6580,158 @@ def test_late_publication_by_former_leader_is_refused(started_cluster):
                 node.query(f"DROP TABLE IF EXISTS {table} SYNC")
             except Exception:
                 pass
+
+
+SHARED_UUID_LATE_ATTACH = "12345678-abcd-abcd-abcd-12345678ab74"
+
+
+def test_repeated_attach_does_not_accept_late_attach_by_former_leader(started_cluster):
+    """An `ATTACH PART` repeated on the new leader does not make the late request of the former leader acceptable.
+
+    `ATTACH PART` gives the directory of the detached part the name `attaching_...` and publishes the
+    part from it. The object storage refuses the publication if the directory has another name by
+    then, but it compares the contents of the object that keeps the name, not its history. A node
+    that takes the lease over gives the directory the name of the part back, so that the command can
+    be repeated. With `attaching_<part>` the repeated command brought the former name back, and the
+    request of the former leader, which had the block number that the new leader had given to an
+    `INSERT` meanwhile, was accepted: two directories had the name of one part.
+
+    The name has the leadership epoch of the command, so it does not come back.
+
+    The table is on a disk without hard links. With them `DETACH PART` makes the directory of the
+    detached part with a list of its files, and `ATTACH PART` writes a file with another key there
+    every time, so the contents of the object differ anyway.
+
+    The `plain_object_storage_pause_before_conditional_directory_rename` failpoint holds an `ATTACH`
+    before each of its two requests: the one that gives the name `attaching_...` and the one that
+    publishes the part.
+    """
+    table = "test_late_attach"
+    table_settings = TABLE_SETTINGS.replace("storage_policy = 's3'", "storage_policy = 's3_no_hard_links'")
+    assert table_settings != TABLE_SETTINGS
+    pause_rename = "plain_object_storage_pause_before_conditional_directory_rename"
+    pause_heartbeat = "merge_tree_leader_election_pause_heartbeat"
+    for node in (node1, node2):
+        ensure_node_up(node)
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+    def rows(node):
+        return node.query(f"SELECT count(), sum(y) FROM {table} WHERE x > 0").strip()
+
+    def detached(node):
+        return node.query(
+            f"SELECT name FROM system.detached_parts WHERE database = currentDatabase() AND table = '{table}'"
+        ).split()
+
+    def start_attach_held_before_publication(node, part, errors):
+        """Starts `ATTACH PART` and returns when it is held before the request that publishes the part."""
+
+        def run_attach():
+            try:
+                node.query(f"ALTER TABLE {table} ATTACH PART '{part}'", timeout=300)
+            except Exception as e:
+                errors.append(str(e))
+
+        node.query(f"SYSTEM ENABLE FAILPOINT {pause_rename}")
+        thread = threading.Thread(target=run_attach)
+        thread.start()
+        node.query(f"SYSTEM WAIT FAILPOINT {pause_rename} PAUSE", timeout=120)
+        node.query(f"SYSTEM NOTIFY FAILPOINT {pause_rename}")
+        node.query(f"SYSTEM WAIT FAILPOINT {pause_rename} PAUSE", timeout=120)
+        return thread
+
+    threads = []
+    try:
+        # The rows with `x = 0` that `wait_for_leader` inserts go to another partition.
+        for node, verb in ((node1, "CREATE"), (node2, "ATTACH")):
+            node.query(
+                f"{verb} TABLE {table} UUID '{SHARED_UUID_LATE_ATTACH}' (x UInt64, y UInt64)"
+                f" ENGINE = MergeTree PARTITION BY x > 0 ORDER BY x SETTINGS {table_settings}"
+            )
+        leader, followers = wait_for_leader([node1, node2], table_name=table)
+        follower = followers[0]
+        # Only the commands of the test rename directories.
+        for node in (node1, node2):
+            node.query(f"SYSTEM STOP MERGES {table}")
+
+        leader.query(f"INSERT INTO {table} VALUES (1, 1)")
+        part = leader.query(
+            f"SELECT name FROM system.parts WHERE database = currentDatabase() AND table = '{table}'"
+            " AND active AND partition_id = '1'"
+        ).strip()
+        leader.query(f"ALTER TABLE {table} DETACH PART '{part}'")
+        # The largest block number belongs to a part of the table again, so the next number is the
+        # same for the leader and for a node that loads the table from the storage.
+        leader.query(f"INSERT INTO {table} VALUES (2, 2)")
+        assert rows(leader) == "1\t2"
+
+        # The former leader has the name of the new part and is about to publish it.
+        leader_errors = []
+        threads.append(start_attach_held_before_publication(leader, part, leader_errors))
+
+        # Its lease expires, and the other node takes it over. The first `INSERT` that the new
+        # leader accepts gets the block number that the former leader has taken for the part.
+        leader.query(f"SYSTEM ENABLE FAILPOINT {pause_heartbeat}")
+
+        def insert_on_follower():
+            try:
+                follower.query(f"INSERT INTO {table} VALUES (3, 3)")
+                return True
+            except Exception as e:
+                if "TABLE_IS_READ_ONLY" in str(e):
+                    return False
+                raise
+
+        assert _wait_until(insert_on_follower), "The follower did not take the lease over"
+        assert rows(follower) == "2\t5"
+        assert detached(follower) == [part], "The takeover did not give the detached part its name back"
+
+        # The new leader repeats the command, and the request of the former leader reaches the
+        # storage when the directory has the name `attaching_...` again.
+        follower_errors = []
+        threads.append(start_attach_held_before_publication(follower, part, follower_errors))
+
+        leader.query(f"SYSTEM DISABLE FAILPOINT {pause_rename}")
+        threads[0].join(timeout=300)
+        assert not threads[0].is_alive(), "The ATTACH of the former leader did not end"
+        assert leader_errors, "The ATTACH of the former leader reported no error"
+
+        follower.query(f"SYSTEM DISABLE FAILPOINT {pause_rename}")
+        threads[1].join(timeout=300)
+        assert not threads[1].is_alive(), "The ATTACH of the new leader did not end"
+        assert not follower_errors, f"The ATTACH of the new leader failed: {follower_errors}"
+        assert rows(follower) == "3\t6"
+        leader.query(f"SYSTEM DISABLE FAILPOINT {pause_heartbeat}")
+
+        # The table is loaded from the storage again: every row is there once.
+        follower.query(f"DETACH TABLE {table}")
+        follower.query(f"ATTACH TABLE {table}")
+        leader, followers = wait_for_leader([node1, node2], table_name=table)
+        assert rows(leader) == "3\t6"
+        assert detached(leader) == []
+        assert _wait_until(lambda: rows(followers[0]) == "3\t6"), (
+            f"The follower does not see the parts of the leader: {rows(followers[0])}"
+        )
+    finally:
+        for node in (node1, node2):
+            try:
+                ensure_node_up(node)
+            except Exception:
+                pass
+            for failpoint in (pause_rename, pause_heartbeat):
+                try:
+                    node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+                except Exception:
+                    pass
+        for thread in threads:
+            thread.join(timeout=300)
+        for node in (node1, node2):
+            # A table that the failed test left detached is attached again at the next start of the server.
+            try:
+                node.query(f"ATTACH TABLE {table}")
+            except Exception:
+                pass
+            try:
+                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            except Exception:
+                pass

@@ -313,6 +313,8 @@ private:
     /// before publishing the part.
     UInt64 currentLeadershipEpoch() const override;
 
+    String getLeadershipEpochName(UInt64 epoch) const override;
+
     void stepDownFromLeadershipEpoch(UInt64 epoch) const noexcept override;
 
     bool hasLeaderElection() const override;

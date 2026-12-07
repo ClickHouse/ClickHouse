@@ -6434,12 +6434,50 @@ size_t MergeTreeData::clearOldTemporaryDirectories(const String & root_path, siz
     return cleared_count;
 }
 
+namespace
+{
+
+/// See `MergeTreeData::getDetachedDirectoryNameForAttach`.
+constexpr std::string_view ATTACHING_PREFIX = "attaching_";
+constexpr std::string_view ATTACHING_EPOCH_PREFIX = "attaching_epoch";
+
+/// The name of the part in the name that `ATTACH` has given to its directory in `detached/`:
+/// `attaching_epoch<N>_<32 hexadecimal digits>_<part>` (a table with `leader_election`, see
+/// `MergeTreeData::getLeadershipEpochName`) or `attaching_<part>`.
+/// The name of a part does not start with `epoch`, so the two forms are told apart.
+std::string_view getPartNameFromDetachedDirectoryNameForAttach(std::string_view name)
+{
+    chassert(name.starts_with(ATTACHING_PREFIX));
+
+    if (name.starts_with(ATTACHING_EPOCH_PREFIX))
+    {
+        static constexpr size_t instance_size = 32;
+
+        size_t pos = ATTACHING_EPOCH_PREFIX.size();
+        while (pos < name.size() && isNumericASCII(name[pos]))
+            ++pos;
+
+        /// `_<instance>_` and at least one character of the name of the part.
+        if (pos > ATTACHING_EPOCH_PREFIX.size()
+            && name.size() > pos + instance_size + 2
+            && name[pos] == '_'
+            && std::all_of(name.begin() + pos + 1, name.begin() + pos + 1 + instance_size, isHexDigit)
+            && name[pos + 1 + instance_size] == '_')
+            return name.substr(pos + instance_size + 2);
+    }
+
+    return name.substr(ATTACHING_PREFIX.size());
+}
+
+}
+
 size_t MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders()
 {
-    static constexpr std::string_view attaching_prefix = "attaching_";
     static constexpr std::string_view takeover_suffix = "_takeover";
 
-    const UInt64 epoch = currentLeadershipEpoch();
+    /// The new names have the name of the leadership epoch, not its number: the number is a counter of this server,
+    /// so a directory that another server has renamed could already have the name with it.
+    const String epoch_name = getLeadershipEpochName(currentLeadershipEpoch());
     size_t renamed_count = 0;
 
     /// The temporary directories of this server have its token in their names (see `getPostfixForTempPartName`).
@@ -6482,7 +6520,7 @@ size_t MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders()
 
                 renames.emplace_back(
                     it->path(),
-                    pathToGenericString(fs::path(relative_data_path) / fmt::format("delete_tmp_{}{}{}", name, takeover_suffix, epoch)));
+                    pathToGenericString(fs::path(relative_data_path) / fmt::format("delete_tmp_{}{}{}", name, takeover_suffix, epoch_name)));
             }
         }
 
@@ -6491,13 +6529,16 @@ size_t MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders()
         {
             for (auto it = disk->iterateDirectory(detached_path); it->isValid(); it->next())
             {
-                if (!it->name().starts_with(attaching_prefix) || !disk->existsDirectory(it->path()))
+                const String name = it->name();
+                if (!name.starts_with(ATTACHING_PREFIX) || !disk->existsDirectory(it->path()))
                     continue;
 
-                /// The name that the part had before `ATTACH` took it, so that the command can be repeated.
-                String new_path = pathToGenericString(fs::path(detached_path) / it->name().substr(attaching_prefix.size()));
+                /// The name of the part, so that the command can be repeated. The directory does not get the name
+                /// that it has now again: the repeated command gives a name with its own leadership epoch
+                /// (see `getDetachedDirectoryNameForAttach`).
+                String new_path = pathToGenericString(fs::path(detached_path) / getPartNameFromDetachedDirectoryNameForAttach(name));
                 if (disk->existsDirectory(new_path))
-                    new_path += fmt::format("{}{}", DetachedPartInfo::TRY_N_SUFFIX, epoch);
+                    new_path += fmt::format("{}{}", DetachedPartInfo::TRY_N_SUFFIX, thread_local_rng());
 
                 renames.emplace_back(it->path(), std::move(new_path));
             }
@@ -6512,17 +6553,13 @@ size_t MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders()
             for (auto it = disk->iterateDirectory(moving_path); it->isValid(); it->next())
             {
                 const String name = it->name();
-                const size_t suffix_pos = name.rfind(takeover_suffix);
-                const bool renamed_by_takeover = suffix_pos != String::npos
-                    && suffix_pos + takeover_suffix.size() < name.size()
-                    && std::all_of(name.begin() + suffix_pos + takeover_suffix.size(), name.end(), isNumericASCII);
-
-                if (renamed_by_takeover || !disk->existsDirectory(it->path()))
+                /// The name of a part does not have the suffix.
+                if (name.contains(takeover_suffix) || !disk->existsDirectory(it->path()))
                     continue;
 
                 renames.emplace_back(
                     it->path(),
-                    pathToGenericString(fs::path(moving_path) / fmt::format("{}{}{}", name, takeover_suffix, epoch)));
+                    pathToGenericString(fs::path(moving_path) / fmt::format("{}{}{}", name, takeover_suffix, epoch_name)));
             }
         }
 
@@ -14851,6 +14888,14 @@ void MergeTreeData::removeTemporaryPart(const MutableDataPartPtr & part) const
     part->remove();
 }
 
+String MergeTreeData::getDetachedDirectoryNameForAttach(const String & part_name, std::optional<UInt64> admission_epoch) const
+{
+    if (hasLeaderElection() && admission_epoch)
+        return fmt::format("{}{}_{}", ATTACHING_EPOCH_PREFIX, getLeadershipEpochName(*admission_epoch), part_name);
+
+    return fmt::format("{}{}", ATTACHING_PREFIX, part_name);
+}
+
 MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
     const PartitionCommand & command,
     ContextPtr local_context,
@@ -14883,7 +14928,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
         }
 
         auto disk = getDiskForDetachedPart(part_directory);
-        renamed_parts.addPart(part_name, part_directory, "attaching_" + part_name, disk);
+        renamed_parts.addPart(part_name, part_directory, getDetachedDirectoryNameForAttach(part_name, admission_epoch), disk);
     }
     else
     {
@@ -14969,7 +15014,8 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
                     pathToGenericString(fs::path(relative_data_path) / source_dir / ("inactive_" + part_info.dir_name)));
             }
             else
-                renamed_parts.addPart(part_info.dir_name, part_info.dir_name, "attaching_" + part_info.dir_name, part_info.disk);
+                renamed_parts.addPart(
+                    part_info.dir_name, part_info.dir_name, getDetachedDirectoryNameForAttach(part_info.dir_name, admission_epoch), part_info.disk);
         }
     }
 

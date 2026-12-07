@@ -7577,6 +7577,11 @@ UInt64 StorageMergeTree::currentLeadershipEpoch() const
     return leader_election_ptr ? leader_election_ptr->leadershipEpoch() : 0;
 }
 
+String StorageMergeTree::getLeadershipEpochName(UInt64 epoch) const
+{
+    return leader_election_ptr ? leader_election_ptr->getLeadershipEpochName(epoch) : String();
+}
+
 void StorageMergeTree::stepDownFromLeadershipEpoch(UInt64 epoch) const noexcept
 {
     if (leader_election_ptr)
