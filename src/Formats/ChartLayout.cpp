@@ -52,6 +52,18 @@ String truncateText(const String & text, size_t max_width)
     return text.substr(0, bytes) + "…";
 }
 
+/// The place of a value in a range as a share from 0 to 1.
+/// The values of a chart are inside the ranges of its axes. But a range that is tiny relative to its values
+/// is lost in the precision of floating point numbers, and then the share calculated from it can be anything.
+Float64 shareOfRange(Float64 value, Float64 min, Float64 max)
+{
+    Float64 share = (value - min) / (max - min);
+    /// Also for NaN.
+    if (!(share > 0))
+        return 0;
+    return std::min(share, 1.0);
+}
+
 /// Leaves at most four points for every unit of the width: the first, the lowest, the highest and the last one.
 /// The line through them looks the same. The points are ordered by X.
 void decimate(VectorWithMemoryTracking<ChartScene::Point> & points, Float64 width)
@@ -464,7 +476,7 @@ private:
                 /// Every value of X takes a whole number of cells, so that the bars are of the same width
                 /// and at the same distance from each other.
                 Float64 num_slots = (x_max - x_min) / slot;
-                Float64 slot_width = std::floor((plot_right - plot_left) / num_slots);
+                Float64 slot_width = num_slots >= 1 ? std::floor((plot_right - plot_left) / num_slots) : 0;
                 if (slot_width >= 1)
                     plot_right = plot_left + std::ceil(slot_width * num_slots);
             }
@@ -540,11 +552,11 @@ private:
 
         auto map_x = [&](Float64 x)
         {
-            return plot_left + x_inset + (x - x_domain_min) / (x_domain_max - x_domain_min) * (plot_width - 2 * x_inset);
+            return plot_left + x_inset + shareOfRange(x, x_domain_min, x_domain_max) * (plot_width - 2 * x_inset);
         };
         auto map_y = [&](Float64 y)
         {
-            return y_base - (y - y_scale.min) / y_scale.step * y_spacing;
+            return y_base - shareOfRange(y, y_scale.min, y_scale.max()) * y_spacing * static_cast<Float64>(y_scale.count - 1);
         };
 
         /// The vertical axis.
@@ -610,6 +622,9 @@ private:
         {
             auto num_series = static_cast<Float64>(data.series.size());
             Float64 slot_width = slot / (x_domain_max - x_domain_min) * plot_width;
+            /// Also for NaN: see `shareOfRange`.
+            if (!(slot_width > 0 && slot_width <= plot_width))
+                slot_width = plot_width;
 
             Float64 thickness = 0;
             if (m.cells)

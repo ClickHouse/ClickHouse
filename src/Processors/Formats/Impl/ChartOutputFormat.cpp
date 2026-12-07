@@ -231,6 +231,7 @@ The type of the X column defines the horizontal axis:
 | Other types                                | A category for every distinct value, in the order of the result.      |
 
 Rows with `NULL`, `NaN`, or infinity as the value of X are skipped, and so are the values of Y of that kind.
+The same applies to the numbers with a magnitude above 1e300.
 
 ## Types of charts {#types-of-charts}
 

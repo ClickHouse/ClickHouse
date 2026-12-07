@@ -30,6 +30,15 @@ echo "-- control characters and invalid UTF-8"
 check 10000 --query "SELECT arrayJoin(['a\0b', 'c\x01\x1Fd', 'e\nf\rg', '\xFF\xFE', '\xE2\x80', 'h i‮j']) AS name, 1 AS value"
 check 10000 --query "SELECT number AS x, 'series \0\x7F\xC3' AS name, number AS y FROM numbers(3)"
 
+echo "-- numbers at the limits of the floating point type"
+EXTREME="SELECT arrayJoin([-1.7e308, -1e300, 0, 5e-324, 1e-323, 1e300, 1.0000000000000002e300, 1.7e308]) AS x, x AS y"
+for type in line bar scatter
+do
+    check 10000 --chart_type $type --query "$EXTREME"
+    $CLICKHOUSE_CLIENT --format Chart --chart_output unicode --chart_width 40 --chart_height 10 --chart_type $type --query "$EXTREME" | wc -l
+done
+check 10000 --query "SELECT toString(x) AS name, arrayJoin([-1e300, 5e-324, 1e300]) AS x"
+
 echo "-- a million points on a line"
 check 100000 --query "SELECT number AS x, cityHash64(number) % 1000 AS y FROM numbers(1000000)"
 

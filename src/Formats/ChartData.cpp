@@ -45,6 +45,16 @@ constexpr size_t MAX_BARS = 10000;
 
 constexpr Float64 SECONDS_PER_DAY = 86400;
 
+/// The numbers of a larger magnitude are not drawn, as well as the infinite ones:
+/// the calculation of the scales needs a margin from the overflow.
+constexpr Float64 MAX_MAGNITUDE = 1e300;
+
+/// False for NaN as well.
+bool canBeDrawn(Float64 value)
+{
+    return std::abs(value) <= MAX_MAGNITUDE;
+}
+
 DataTypePtr unwrapType(const DataTypePtr & type)
 {
     return removeNullable(removeLowCardinality(type));
@@ -410,7 +420,7 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
             else if (x_values)
             {
                 x = x_values->get(row) * x_multiplier;
-                if (!std::isfinite(x))
+                if (!canBeDrawn(x))
                     continue;
             }
             else
@@ -440,7 +450,7 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
             for (size_t i = 0; i < y_values.size(); ++i)
             {
                 Float64 y = y_values[i].get(row);
-                if (!std::isfinite(y))
+                if (!canBeDrawn(y))
                     continue;
 
                 auto & series = data.series[first_series + i];

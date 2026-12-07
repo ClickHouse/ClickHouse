@@ -16,6 +16,7 @@ namespace
 
 /// The quotients of the values by the steps are compared with whole numbers, and are not exact.
 constexpr Float64 EPSILON = 1e-9;
+constexpr Float64 MIN_STEP = 1e-300;
 
 constexpr Int64 SECONDS_PER_DAY = 86400;
 
@@ -102,6 +103,9 @@ void forEachRoundStep(Float64 raw_step, F && f)
 {
     if (!(raw_step > 0) || !std::isfinite(raw_step))
         raw_step = 1;
+
+    /// A smaller step would turn into zero. The values are limited from above as well, see `buildChartData`.
+    raw_step = std::max(raw_step, MIN_STEP);
 
     Float64 power = std::pow(10.0, std::floor(std::log10(raw_step)));
     while (true)
@@ -270,7 +274,8 @@ ChartLinearScale chooseLinearScale(Float64 min, Float64 max, size_t max_ticks)
 
         res.min = first * step;
         res.step = step;
-        res.count = static_cast<size_t>(count);
+        /// At least two ticks even if the step is lost in the precision of the values.
+        res.count = static_cast<size_t>(std::max(count, 2.0));
         return true;
     });
     return res;

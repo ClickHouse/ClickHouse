@@ -3,6 +3,14 @@ path rect style svg text title | tooltips: True | size is in the limit: True
 -- control characters and invalid UTF-8
 path rect style svg text title | tooltips: True | size is in the limit: True
 circle path polyline rect style svg text title | tooltips: True | size is in the limit: True
+-- numbers at the limits of the floating point type
+circle path polyline rect style svg text title | tooltips: True | size is in the limit: True
+10
+path rect style svg text title | tooltips: True | size is in the limit: True
+10
+circle path rect style svg text title | tooltips: True | size is in the limit: True
+10
+path rect style svg text title | tooltips: True | size is in the limit: True
 -- a million points on a line
 path polyline rect style svg text | tooltips: False | size is in the limit: True
 -- a million points in a scatter plot
