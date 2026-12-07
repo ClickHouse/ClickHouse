@@ -54,43 +54,6 @@ bool isWideningCast(std::string_view from_short, std::string_view to_short)
     return int_widening || fp_widening;
 }
 
-/// ClickHouse can type a result narrower than the arguments (`Int64 % UInt8` is Int16), but Substrait arithmetic is same-type.
-/// Raises a signed integer result type to the widest argument. The result is cast down later.
-String raiseToWidestArgument(
-    String result_short,
-    const VectorWithMemoryTracking<SubstraitExpressionConverter::ConvertedExpression> & args,
-    const SubstraitPlanExtensions & extensions)
-{
-    if (substraitSignedIntRank(result_short) == 0)
-        return result_short;
-    for (const auto & arg : args)
-    {
-        auto arg_short = substraitTypeShortName(arg.type, extensions);
-        if (substraitSignedIntRank(arg_short) > substraitSignedIntRank(result_short))
-            result_short = std::move(arg_short);
-    }
-    return result_short;
-}
-
-/// ClickHouse compares mixed types natively, Substrait can't, so we cast to one common type and admit only value-preserving ones.
-/// We pick the widest type among the non-constant arguments. A constant is rewritten as a literal of that type if it fits.
-String pickCommonType(
-    const VectorWithMemoryTracking<SubstraitExpressionConverter::ConvertedExpression> & args, const SubstraitPlanExtensions & extensions)
-{
-    String common_short;
-    for (const auto & arg : args)
-    {
-        if (isConstantNode(*arg.node))
-            continue;
-        auto arg_short = substraitTypeShortName(arg.type, extensions);
-        if (common_short.empty() || isWideningCast(common_short, arg_short))
-            common_short = std::move(arg_short);
-    }
-    if (common_short.empty())
-        common_short = substraitTypeShortName(args.front().type, extensions);
-    return common_short;
-}
-
 /// How arguments of function are brought to the types of a concrete Substrait overload.
 enum class Coercion : uint8_t
 {
@@ -350,7 +313,7 @@ substrait::Expression makeCast(substrait::Type type, substrait::Expression input
 substrait::Expression makeScalarCall(
     std::string_view urn,
     std::string_view signature,
-    VectorWithMemoryTracking<SubstraitExpressionConverter::ConvertedExpression> && arguments,
+    VectorWithMemoryTracking<substrait::Expression> arguments,
     const substrait::Type & output_type,
     SubstraitPlanExtensions & extensions,
     const FunctionOptions & options = {})
@@ -359,7 +322,7 @@ substrait::Expression makeScalarCall(
     auto * function = result.mutable_scalar_function();
     function->set_function_reference(extensions.internFunction(urn, signature));
     for (auto & argument : arguments)
-        *function->add_arguments()->mutable_value() = std::move(argument.expression);
+        *function->add_arguments()->mutable_value() = std::move(argument);
     addFunctionOptions(options, *function);
     *function->mutable_output_type() = output_type;
     return result;
@@ -571,17 +534,34 @@ SubstraitExpressionConverter::convertProjection(const ActionsDAG & dag, const Bl
     return out;
 }
 
-SubstraitResult<SubstraitExpressionConverter::ConvertedExpression>
-SubstraitExpressionConverter::convertCondition(const ActionsDAG::Node & node)
+SubstraitResult<substrait::Expression>
+SubstraitExpressionConverter::convertConjunction(const VectorWithMemoryTracking<const ActionsDAG::Node *> & nodes)
 {
-    auto converted = convert(node);
-    if (converted && converted->type.kind_case() != substrait::Type::kBool)
+    chassert(!nodes.empty());
+
+    VectorWithMemoryTracking<substrait::Expression> conjuncts;
+    conjuncts.reserve(nodes.size());
+    bool any_nullable = false;
+    for (const auto * node : nodes)
     {
-        auto reason = blocked("the condition is not a boolean");
-        reason.error().expression = node.getWithoutAlias()->result_name;
-        return reason;
+        auto converted = convert(*node);
+        if (!converted)
+            return std::unexpected(std::move(converted.error()));
+        if (converted->type.kind_case() != substrait::Type::kBool)
+        {
+            auto reason = blocked("the condition is not a boolean");
+            reason.error().expression = node->getWithoutAlias()->result_name;
+            return reason;
+        }
+        any_nullable |= isSubstraitTypeNullable(converted->type);
+        conjuncts.push_back(std::move(converted->expression));
     }
-    return converted;
+
+    if (conjuncts.size() == 1)
+        return std::move(conjuncts.front());
+
+    const auto type = makeSimpleSubstraitType("bool", any_nullable);
+    return makeScalarCall(SubstraitExtensionURN::boolean, "and:bool", std::move(conjuncts), type, extensions);
 }
 
 SubstraitResult<SubstraitExpressionConverter::ConvertedExpression> SubstraitExpressionConverter::convert(const ActionsDAG::Node & node)
@@ -674,6 +654,36 @@ SubstraitResult<void> SubstraitExpressionConverter::coerceArgument(ConvertedExpr
     return {};
 }
 
+String
+SubstraitExpressionConverter::raiseToWidestArgument(String result_short, const VectorWithMemoryTracking<ConvertedExpression> & args) const
+{
+    if (substraitSignedIntRank(result_short) == 0)
+        return result_short;
+    for (const auto & arg : args)
+    {
+        auto arg_short = substraitTypeShortName(arg.type, extensions);
+        if (substraitSignedIntRank(arg_short) > substraitSignedIntRank(result_short))
+            result_short = std::move(arg_short);
+    }
+    return result_short;
+}
+
+String SubstraitExpressionConverter::pickCommonType(const VectorWithMemoryTracking<ConvertedExpression> & args) const
+{
+    String common_short;
+    for (const auto & arg : args)
+    {
+        if (isConstantNode(*arg.node))
+            continue;
+        auto arg_short = substraitTypeShortName(arg.type, extensions);
+        if (common_short.empty() || isWideningCast(common_short, arg_short))
+            common_short = std::move(arg_short);
+    }
+    if (common_short.empty())
+        common_short = substraitTypeShortName(args.front().type, extensions);
+    return common_short;
+}
+
 SubstraitResult<SubstraitExpressionConverter::ConvertedExpression>
 SubstraitExpressionConverter::convertFunction(const ActionsDAG::Node & node)
 {
@@ -728,10 +738,10 @@ SubstraitExpressionConverter::convertFunction(const ActionsDAG::Node & node)
         auto target = result_short();
         if (!target)
             return std::unexpected(std::move(target.error()));
-        coercion_target = raiseToWidestArgument(String(*target), args, extensions);
+        coercion_target = raiseToWidestArgument(String(*target), args);
     }
     else if (mapping.coercion == Coercion::ToCommonType)
-        coercion_target = pickCommonType(args, extensions);
+        coercion_target = pickCommonType(args);
     if (!coercion_target.empty())
         for (auto & arg : args)
             if (auto coerced = coerceArgument(arg, coercion_target); !coerced)
@@ -796,46 +806,37 @@ SubstraitExpressionConverter::convertFunction(const ActionsDAG::Node & node)
         }
     }
 
+    VectorWithMemoryTracking<substrait::Expression> arguments;
+    arguments.reserve(args.size());
+    for (auto & arg : args)
+        arguments.push_back(std::move(arg.expression));
+
     if (needs_result_cast)
     {
         /// The computation ran widened. The cast back to the ClickHouse result type.
         const auto widened_type = makeSimpleSubstraitType(coercion_target, isSubstraitTypeNullable(out.type));
         out.expression
-            = makeCast(out.type, makeScalarCall(overload.urn, signature, std::move(args), widened_type, extensions, overload.options));
+            = makeCast(out.type, makeScalarCall(overload.urn, signature, std::move(arguments), widened_type, extensions, overload.options));
     }
     else
-        out.expression = makeScalarCall(overload.urn, signature, std::move(args), out.type, extensions, overload.options);
+        out.expression = makeScalarCall(overload.urn, signature, std::move(arguments), out.type, extensions, overload.options);
 
     if (mapping.negate_result)
     {
         chassert(out.type.kind_case() == substrait::Type::kBool);
-        VectorWithMemoryTracking<ConvertedExpression> operand(1);
-        operand.front().expression = std::move(out.expression);
+        VectorWithMemoryTracking<substrait::Expression> operand;
+        operand.push_back(std::move(out.expression));
         out.expression = makeScalarCall(SubstraitExtensionURN::boolean, "not:bool", std::move(operand), out.type, extensions);
     }
 
     return out;
 }
 
-substrait::Expression
-makeConjunction(VectorWithMemoryTracking<SubstraitExpressionConverter::ConvertedExpression> conjuncts, SubstraitPlanExtensions & extensions)
-{
-    chassert(!conjuncts.empty());
-    if (conjuncts.size() == 1)
-        return std::move(conjuncts.front().expression);
-
-    const bool any_nullable = std::ranges::any_of(conjuncts, [](const auto & c) { return isSubstraitTypeNullable(c.type); });
-    const auto type = makeSimpleSubstraitType("bool", any_nullable);
-    return makeScalarCall(SubstraitExtensionURN::boolean, "and:bool", std::move(conjuncts), type, extensions);
-}
-
 substrait::Expression makeIsNan(size_t position, const substrait::Type & type, SubstraitPlanExtensions & extensions)
 {
     const auto signature = fmt::format("is_nan:{}", substraitTypeShortName(type, extensions));
     const auto result_type = makeSimpleSubstraitType("bool", isSubstraitTypeNullable(type));
-    VectorWithMemoryTracking<SubstraitExpressionConverter::ConvertedExpression> argument(1);
-    argument.front().expression = makeColumnReference(position);
-    return makeScalarCall(SubstraitExtensionURN::comparison, signature, std::move(argument), result_type, extensions);
+    return makeScalarCall(SubstraitExtensionURN::comparison, signature, {makeColumnReference(position)}, result_type, extensions);
 }
 
 }

@@ -42,6 +42,14 @@ public:
     {
     }
 
+    /// Converts the DAG into a ProjectRel that computes `output_header`. The already converted subtree `child` nests inside it as the input.
+    /// A DAG that changes nothing, for example a rename, needs no relation, and `child` comes back unchanged.
+    SubstraitResult<ConvertedRelation> convertProjection(const ActionsDAG & dag, const Block & output_header, substrait::Rel child);
+
+    /// Converts boolean conditions and combines them with `and`.
+    SubstraitResult<substrait::Expression> convertConjunction(const VectorWithMemoryTracking<const ActionsDAG::Node *> & nodes);
+
+private:
     /// One converted expression, the type it emitted, and the DAG node it came from.
     struct ConvertedExpression
     {
@@ -50,12 +58,6 @@ public:
         const ActionsDAG::Node * node = nullptr;
     };
 
-    /// Converts the DAG into a ProjectRel that computes `output_header`. The already converted subtree `child` nests inside it as the input.
-    /// A DAG that changes nothing, for example a rename, needs no relation, and `child` comes back unchanged.
-    SubstraitResult<ConvertedRelation> convertProjection(const ActionsDAG & dag, const Block & output_header, substrait::Rel child);
-    SubstraitResult<ConvertedExpression> convertCondition(const ActionsDAG::Node & node);
-
-private:
     SubstraitResult<ConvertedExpression> convert(const ActionsDAG::Node & node);
     SubstraitResult<ConvertedExpression> convertNodeImpl(const ActionsDAG::Node & node);
     SubstraitResult<ConvertedExpression> convertFunction(const ActionsDAG::Node & node);
@@ -63,6 +65,12 @@ private:
     /// Brings `arg` to the type named `desired_short_name`. A constant re-encodes as a literal of the target type when its value fits there.
     /// A non-constant gets a Cast, allowed only when lossless (signed int or float widening).
     SubstraitResult<void> coerceArgument(ConvertedExpression & arg, std::string_view desired_short_name);
+
+    /// Raises a signed result type to the widest argument as Substrait arithmetic is same-type (`Int64 % UInt8` is Int16 in ClickHouse).
+    String raiseToWidestArgument(String result_short, const VectorWithMemoryTracking<ConvertedExpression> & args) const;
+
+    /// The widest type among the non-constant arguments. Substrait compares only equal types, so every argument is brought to it.
+    String pickCommonType(const VectorWithMemoryTracking<ConvertedExpression> & args) const;
 
     const SubstraitSchema & input_schema;
 
@@ -72,10 +80,6 @@ private:
     /// Without memoization a shared node re-converts once per path.
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ConvertedExpression> converted_nodes;
 };
-
-/// Combines converted boolean conditions with `and` into one. A single condition passes through.
-substrait::Expression makeConjunction(
-    VectorWithMemoryTracking<SubstraitExpressionConverter::ConvertedExpression> conjuncts, SubstraitPlanExtensions & extensions);
 
 /// `is_nan` over input column `position`, which has the float `type`.
 substrait::Expression makeIsNan(size_t position, const substrait::Type & type, SubstraitPlanExtensions & extensions);

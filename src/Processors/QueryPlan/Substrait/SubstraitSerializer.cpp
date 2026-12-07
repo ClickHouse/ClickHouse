@@ -277,6 +277,11 @@ bool hasFloatKey(const ActionsDAG::Node & node)
     return std::ranges::any_of(node.children, [](const auto * child) { return hasFloatKey(*child); });
 }
 
+VectorWithMemoryTracking<const ActionsDAG::Node *> nodesOf(const VectorWithMemoryTracking<JoinActionRef> & conjuncts)
+{
+    return std::ranges::to<VectorWithMemoryTracking<const ActionsDAG::Node *>>(conjuncts | std::views::transform(&JoinActionRef::getNode));
+}
+
 /// True when rows leave the step in an order a sort below established.
 /// A sorting step starts it, the steps that destroy row order end it, and every other step is assumed to keep it.
 bool sortReachesOutput(const IQueryPlanStep & step, bool any_child_sorted)
@@ -548,10 +553,10 @@ SubstraitResult<SubstraitPlanSerializer::NodeState> SubstraitPlanSerializer::con
         if (!condition_node)
             return blocked(fmt::format("filter column {} is not among the expression outputs", *filter_column_name));
 
-        auto converted = converter.convertCondition(*condition_node);
+        auto converted = converter.convertConjunction({condition_node});
         if (!converted)
             return std::unexpected(std::move(converted.error()));
-        condition = std::move(converted->expression);
+        condition = std::move(*converted);
     }
 
     /// The child nests into a FilterRel when there is a condition, and the projection wraps the result.
@@ -864,20 +869,6 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, NodeState & l
 
     SubstraitExpressionConverter converter(combined, extensions);
 
-    /// Combines condition conjuncts into one boolean expression.
-    const auto combine_conjuncts = [&](const VectorWithMemoryTracking<JoinActionRef> & conjuncts) -> SubstraitResult<substrait::Expression>
-    {
-        VectorWithMemoryTracking<SubstraitExpressionConverter::ConvertedExpression> converted_conjuncts;
-        for (const auto & conjunct : conjuncts)
-        {
-            auto converted = converter.convertCondition(*conjunct.getNode());
-            if (!converted)
-                return std::unexpected(std::move(converted.error()));
-            converted_conjuncts.push_back(std::move(*converted));
-        }
-        return makeConjunction(std::move(converted_conjuncts), extensions);
-    };
-
     substrait::Rel join_rel;
     if (!join_type)
     {
@@ -897,7 +888,7 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, NodeState & l
         auto * join_body = join_rel.mutable_join();
         join_body->mutable_common()->mutable_direct();
         join_body->set_type(*join_type);
-        auto condition = combine_conjuncts(join_operator.expression);
+        auto condition = converter.convertConjunction(nodesOf(join_operator.expression));
         if (!condition)
             return std::unexpected(std::move(condition.error()));
         *join_body->mutable_expression() = std::move(*condition);
@@ -905,7 +896,7 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, NodeState & l
         {
             if (post_join_schema != &combined)
                 return blocked(fmt::format("{} JOIN with a post-join filter is not supported", toString(join_operator.strictness)));
-            auto residual = combine_conjuncts(join_operator.residual_filter);
+            auto residual = converter.convertConjunction(nodesOf(join_operator.residual_filter));
             if (!residual)
                 return std::unexpected(std::move(residual.error()));
             *join_body->mutable_post_join_filter() = std::move(*residual);
