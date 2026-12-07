@@ -576,8 +576,14 @@ void FileCache::initialize()
                 {
                     initializeImpl(need_to_load_metadata);
                 }
-                catch (...) // NOLINT(bugprone-empty-catch) Ok: the error is kept in `init_exception`, it must not reach the global thread pool
+                catch (...)
                 {
+                    std::lock_guard lock(init_mutex);
+                    if (!init_exception)
+                    {
+                        init_exception = std::current_exception();
+                        tryLogCurrentException(__PRETTY_FUNCTION__);
+                    }
                 }
             });
         }
