@@ -41,10 +41,12 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The key type of a hash join changed between the calls of a block");
 
     /// Only MapsAll keeps every right row of a key, so only there do the recorded words resolve to
-    /// exact rows. The residual path is excluded: its words count output rows rather than left rows,
-    /// and both metrics come from elsewhere there
-    constexpr bool refs_can_carry_stats = join_features.is_maps_all
-        && (join_features.inner || join_features.left || join_features.full);
+    /// exact right rows. A join that outputs a default row for a left row without a match records a zero
+    /// word for it with any maps, so the words count its left rows that matched. The residual path is
+    /// excluded: its words count output rows rather than left rows, and both metrics come from elsewhere there
+    constexpr bool refs_can_carry_stats = (join_features.is_maps_all
+        && (join_features.inner || join_features.left || join_features.full))
+        || leftMatchedSource(KIND, STRICTNESS) == LeftMatchedSource::DefaultRowMarkers;
     const bool record_refs_for_stats = refs_can_carry_stats && join.recordsRowRefsForStats();
 
     /** For LEFT/INNER JOIN, the saved blocks do not contain keys.

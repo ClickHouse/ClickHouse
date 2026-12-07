@@ -25,7 +25,8 @@ SETTINGS join_algorithm = 'hash', query_plan_optimize_join_order_limit = 0, log_
 SELECT count(), countIf(b.s != '') FROM joins_log_probe AS p LEFT JOIN joins_log_build AS b ON p.k = b.k
 SETTINGS join_algorithm = 'hash', log_comment = '06016_left';
 
--- The output of a RIGHT SEMI join has no probe row, so its matched rows come from the probe rows whose key was found.
+-- A RIGHT SEMI join outputs each matched build row once, so its matched build rows are counted. Its matched probe rows
+-- are not: a build row goes to one probe row only, so the output does not show which probe rows found their key.
 SELECT count() FROM joins_log_probe AS p RIGHT SEMI JOIN joins_log_build AS b ON p.k = b.k
 SETTINGS join_algorithm = 'hash', log_comment = '06016_right_semi';
 

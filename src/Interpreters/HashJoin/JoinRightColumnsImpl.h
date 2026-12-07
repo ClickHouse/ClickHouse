@@ -353,7 +353,6 @@ public:
     template <typename WordOfKey>
     ALWAYS_INLINE void addFound(size_t i, size_t key_offset [[maybe_unused]], WordOfKey && word_of_key)
     {
-        ++found;
         if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsedOnce)
         {
             if (!JoinStuff::JoinUsedFlags::setUsedOnceAt(offset_flags, key_offset))
@@ -387,7 +386,6 @@ public:
         }
         if constexpr (Handling::add_missing)
         {
-            ++misses;
             if (record_row_refs)
             {
                 kept_words[kept++] = 0;
@@ -405,9 +403,6 @@ public:
         AddedColumns & added_columns = data.added_columns;
         if (needFilter())
             added_columns.matched_rows.resize(matched_count);
-        if constexpr (Handling::add_missing)
-            added_columns.missed_left_rows += misses;
-        added_columns.found_left_rows += found;
 
         auto & lazy_output = added_columns.lazy_output;
         if (record_row_refs)
@@ -486,10 +481,6 @@ private:
     size_t kept = 0;
     size_t row_count = 0;
     size_t matches = 0;
-    /// Rows that got the default row, see `AddedColumns::missed_left_rows`.
-    size_t misses = 0;
-    /// Rows whose key is in the hash table, see `AddedColumns::found_left_rows`.
-    size_t found = 0;
     IColumn::Offset offset = 0;
 };
 
@@ -590,14 +581,12 @@ NO_INLINE size_t addMatchesOfDisjuncts(JoinRightColumnsData & data)
                 break;
         }
 
-        added_columns.found_left_rows += right_row_found;
         if (!right_row_found)
         {
             if constexpr (Rules::keeps_rows_without_match)
                 setUsed<need_filter>(added_columns.filter, row, added_columns.matched_rows);
             if constexpr (Features::add_missing)
             {
-                ++added_columns.missed_left_rows;
                 if (record_row_refs)
                     added_columns.lazy_output.addDefault();
                 if constexpr (Features::need_replication)

@@ -21,8 +21,6 @@ enum class LeftMatchedSource
     DefaultRowMarkers,
     OutputFilter,
     OutputFilterComplement,
-    /// The probes count the left rows whose key they found, see `AddedColumns::found_left_rows`.
-    FoundKeys,
     Unsupported,
 };
 
@@ -61,13 +59,9 @@ constexpr LeftMatchedSource leftMatchedSource(JoinKind kind, JoinStrictness stri
     if (kind == JoinKind::Right && strictness == JoinStrictness::RightAny)
         return LeftMatchedSource::OutputFilter;
 
-    /// The output does not show which left rows found their key: INNER ANY gives a right row to the first left row that
-    /// claims it, RIGHT ANY and RIGHT SEMI give each right row to one left row, RIGHT ANTI outputs no left row.
-    if ((kind == JoinKind::Inner && strictness == JoinStrictness::Any)
-        || (kind == JoinKind::Right
-            && (strictness == JoinStrictness::Any || strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti)))
-        return LeftMatchedSource::FoundKeys;
-
+    /// INNER ANY, RIGHT ANY, RIGHT SEMI and RIGHT ANTI: the output does not show which left rows found their key, because
+    /// a right row goes to one left row only, or no left row is output. Counting them would take an increment per probed
+    /// row, which is most of the work of a probe whose output needs nothing from the hash table.
     return LeftMatchedSource::Unsupported;
 }
 
@@ -184,8 +178,15 @@ static std::optional<UInt64> countMatchedLeftRows(const AddedColumns & added_col
         if (added_columns.additional_filter_expression)
             return added_columns.matched_left_rows;
 
-        /// The probes count the rows that got the default row, see `AddedColumns::missed_left_rows`.
-        return probed_rows - added_columns.missed_left_rows;
+        /// The markers live in LazyOutput::row_refs, which gets allocated and filled only
+        /// when a flag gets turned on
+        if (!added_columns.record_row_refs)
+            return std::nullopt;
+
+        UInt64 not_matched = 0;
+        for (const UInt64 ref_word : added_columns.lazy_output.getRowRefs())
+            not_matched += ref_word == 0;
+        return probed_rows - not_matched;
     }
     else if constexpr (source == LeftMatchedSource::OutputFilter)
     {
@@ -196,13 +197,6 @@ static std::optional<UInt64> countMatchedLeftRows(const AddedColumns & added_col
     {
         chassert(added_columns.need_filter);
         return probed_rows - countBytesInFilter(added_columns.filter);
-    }
-    else if constexpr (source == LeftMatchedSource::FoundKeys)
-    {
-        /// With an additional filter a row matches by the filter too, and that probe does not count the rows
-        if (added_columns.additional_filter_expression)
-            return std::nullopt;
-        return added_columns.found_left_rows;
     }
     else
     {
