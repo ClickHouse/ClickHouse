@@ -46,11 +46,17 @@ Here is the supported data-type mapping for the MySQL ClickPipe:
 
 ## Native JSON {#native-json}
 
-By default, `JSON` columns are replicated as `String`. You can replicate them as the [native JSON type](/reference/data-types/newjson) instead, so that fields can be queried as subcolumns.
+By default, `JSON` columns are replicated as `String`. You can optionally map them to ClickHouse's [native JSON type](/reference/data-types/newjson), so that fields can be queried as subcolumns.
 
-To enable it, turn on **Sync JSON values in native JSON format** when you configure tables for a new ClickPipe. With [OpenAPI](/integrations/clickpipes/programmatic-access/openapi), set `useJsonNativeFormat` to `true` in the MySQL source settings. With [Terraform](/integrations/clickpipes/programmatic-access/terraform), set `use_json_native_format` to `true` in `source.mysql.settings` (provider 3.45.0 or newer). Native JSON requires ClickHouse 25.3 or newer.
+<Note>
+Native JSON type mapping can only be configured on ClickPipe creation. To change it for an existing ClickPipe, you must recreate it.
+</Note>
 
-With native JSON enabled, `JSON` columns are replicated as `JSON`, or as `Nullable(JSON)` when nullable columns are enabled.
+To enable native JSON type mapping, turn on **Sync JSON values in native JSON format** when you configure tables for a new ClickPipe. With [OpenAPI](/integrations/clickpipes/programmatic-access/openapi), set `useJsonNativeFormat` to `true` in the MySQL source settings. With [Terraform](/integrations/clickpipes/programmatic-access/terraform), set `use_json_native_format` to `true` in `source.mysql.settings` (provider 3.45.0 or newer).
+
+| MySQL type | Native JSON off (default) | Native JSON on | Native JSON on, nullable columns enabled |
+|---|---|---|---|
+| `JSON` | `String` | `JSON` | `Nullable(JSON)` |
 
 ClickHouse's JSON type only accepts objects at the top level, while MySQL and MariaDB allow any JSON value. ClickPipes wraps any value that isn't an object as `{"_value": ...}`:
 
@@ -66,7 +72,3 @@ For example, for a `JSON` column `preferences`, object fields are subcolumns and
 ```sql
 SELECT preferences.theme, preferences._value FROM users;
 ```
-
-<Note>
-Native JSON can only be set when you create the ClickPipe. To change it for an existing ClickPipe, recreate the ClickPipe.
-</Note>

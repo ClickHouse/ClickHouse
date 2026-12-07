@@ -166,11 +166,15 @@ Currently, we don't support defining custom data type mappings as part of the pi
 
 By default, `json` and `jsonb` columns are replicated as `String` in ClickHouse. To handle them downstream, you can use [JSON functions](/reference/functions/regular-functions/json-functions) directly on the columns. For better query performance, you can also use a materialized view to extract specific fields into typed columns.
 
-You can also replicate them as the [native JSON type](/reference/data-types/newjson), so that fields can be queried as subcolumns.
+You can also replicate them as ClickHouse's [native JSON type](/reference/data-types/newjson), so that fields can be queried as subcolumns.
 
 #### Native JSON {#postgres-native-json}
 
-To enable it, turn on **Sync JSON values in native JSON format** when you configure tables for a new ClickPipe. With [OpenAPI](/integrations/clickpipes/programmatic-access/openapi), set `useJsonNativeFormat` to `true` in the Postgres source settings. With [Terraform](/integrations/clickpipes/programmatic-access/terraform), set `use_json_native_format` to `true` in `source.postgres.settings` (provider 3.45.0 or newer). Native JSON requires ClickHouse 25.3 or newer.
+<Note>
+Native JSON type mapping can only be configured on ClickPipe creation. To change it for an existing ClickPipe, you must recreate it.
+</Note>
+
+To enable native JSON type mapping, turn on **Sync JSON values in native JSON format** when you configure tables for a new ClickPipe. With [OpenAPI](/integrations/clickpipes/programmatic-access/openapi), set `useJsonNativeFormat` to `true` in the Postgres source settings. With [Terraform](/integrations/clickpipes/programmatic-access/terraform), set `use_json_native_format` to `true` in `source.postgres.settings` (provider 3.45.0 or newer).
 
 | Postgres type | Native JSON off (default) | Native JSON on | Native JSON on, nullable columns enabled |
 |---|---|---|---|
@@ -193,10 +197,6 @@ For example, for a `jsonb` column `preferences` and a `jsonb[]` column `tags`, o
 ```sql
 SELECT preferences.theme, preferences._value, tags[1].name FROM users;
 ```
-
-<Note>
-Native JSON can only be set when you create the ClickPipe. To change it for an existing ClickPipe, recreate the ClickPipe.
-</Note>
 
 ### What happens to inserts when a mirror is paused? {#what-happens-to-inserts-when-a-mirror-is-paused}
 
