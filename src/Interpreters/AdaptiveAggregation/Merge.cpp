@@ -289,12 +289,14 @@ namespace
         }
     }
 
-    /// The staged records of the buckets that a merge task merges as one, partition by partition: the producers' chunks
-    /// of a partition and its spill stream (see `AdaptiveAggregationSession::SpilledPartition`). A partition is named by
-    /// its offset `sub` from the first partition of the buckets, which runs past the partitions of one bucket when the
-    /// task merges several. A merge unit takes the partitions [first_sub, end_sub): `forEachInMemoryPartition` hands
-    /// out their records in memory, valid until `release`, and `forEachSpilledBlock` reads their spilled records back a
-    /// block at a time, once per pass of the caller, each block valid only during its call. `release` frees both.
+    /// The staged records of the buckets that a merge task merges as one, partition by partition: the
+    /// producers' chunks of a partition and its spill stream (see
+    /// `AdaptiveAggregationSession::SpilledPartition`). A partition is named by its offset `sub` from the
+    /// first partition of the buckets, which runs past the partitions of one bucket when the task merges
+    /// several. A merge unit takes the partitions [first_sub, end_sub): `forEachInMemoryPartition` hands out
+    /// their records in memory, valid until `release`, and `forEachSpilledBlock` reads their spilled records
+    /// back a block at a time, once per pass of the caller, each block valid only during its call. `release`
+    /// frees both.
     class AdaptiveBucketRecords
     {
     public:
@@ -1363,7 +1365,8 @@ size_t Aggregator::adaptiveMergeBucketsPerClaim(
     size_t claim_records = std::min<size_t>(
         params.max_block_size,
         max_merge_threads > adaptive_merge_few_threads ? adaptive_merge_unit_records : adaptive_merge_unit_records / 2);
-    /// A staged record counts as a group, with its bytes and the states of a row, and a source cell with its table's arena.
+    /// A staged record counts as a group, with its bytes and the states of a row, and a source cell with its
+    /// table's arena.
     const size_t work = std::max<size_t>(1, session.staged_records + session.table_cells);
     const size_t work_bytes
         = session.staged_record_bytes + session.staged_records * total_size_of_aggregate_states + session.table_arena_bytes;

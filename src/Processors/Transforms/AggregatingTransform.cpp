@@ -117,8 +117,8 @@ static Chunk convertToChunk(Aggregator::AggregatedChunk && agg_chunk)
 
 namespace
 {
-    /// The bytes of a block for the squashing of a final result: a reasonable constant, the default of the setting
-    /// `preferred_block_size_bytes`.
+    /// The bytes of a block for the squashing of a final result: a reasonable constant, the default of the
+    /// setting `preferred_block_size_bytes`.
     constexpr size_t squashed_block_bytes = 1024 * 1024;
 
     /// Squashing copies states one by one: a partial result holds them, and a final one can, also inside `Dynamic` or `JSON`.
@@ -131,11 +131,11 @@ namespace
                 { return hasAggregateFunctionType(column.type) || column.type->hasDynamicStructure(); });
     }
 
-    /// Squashes the small chunks of a final result without aggregate states across the claims of a source of the
-    /// adaptive bucket merge (see `AdaptiveBucketMergingSource`). A claim is sized by its records, so keys that repeat
-    /// over many records still give small chunks. A chunk below an output stream's share of a block, in rows and in
-    /// bytes, stays pending to be squashed with the small chunks of the next claims, never past `max_block_size` rows.
-    /// The other chunks go out as they come.
+    /// Squashes the small chunks of a final result without aggregate states across the claims of a source of
+    /// the adaptive bucket merge (see `AdaptiveBucketMergingSource`). A claim is sized by its records, so
+    /// keys that repeat over many records still give small chunks. A chunk below an output stream's share of
+    /// a block, in rows and in bytes, stays pending to be squashed with the small chunks of the next claims,
+    /// never past `max_block_size` rows. The other chunks go out as they come.
     class AdaptiveClaimChunkSquashing
     {
     public:
@@ -146,9 +146,9 @@ namespace
         {
         }
 
-        /// Takes the chunks of a claim: a large chunk goes to `ready`, and a small one stays pending. The pending chunks
-        /// go to `ready` as one chunk before a chunk would take them past `max_block_size` rows, and after the claim
-        /// once they hold an output stream's share of a block.
+        /// Takes the chunks of a claim: a large chunk goes to `ready`, and a small one stays pending. The
+        /// pending chunks go to `ready` as one chunk before a chunk would take them past `max_block_size`
+        /// rows, and after the claim once they hold an output stream's share of a block.
         void add(Aggregator::AggregatedChunks && claim_chunks, DequeWithMemoryTracking<Chunk> & ready)
         {
             for (auto & agg_chunk : claim_chunks)
@@ -501,13 +501,14 @@ private:
 };
 
 /// Worker of the adaptive bucket merge: claims runs of `buckets_per_claim` consecutive buckets (see
-/// `Aggregator::adaptiveMergeBucketsPerClaim`) in the order of the session, which takes the heaviest bucket first under
-/// the top-K pruning, and merges each run as one bucket. A run converts into chunks of at least `max_block_size` rows
-/// and a last one of the rows left, or into one chunk per merge unit when the result holds aggregate states (see
-/// `Aggregator::mergeAndConvertAdaptiveBucket`). The chunks are handed out one per call, and the next run is claimed
-/// once the queued ones are gone; the downstream transform forwards them as they come, since the adaptive output order
-/// is free. The task keeps the table of the run merged last, which the next run takes over. Without states, the small
-/// chunks are squashed across the worker's claims (see `AdaptiveClaimChunkSquashing`).
+/// `Aggregator::adaptiveMergeBucketsPerClaim`) in the order of the session, which takes the heaviest bucket
+/// first under the top-K pruning, and merges each run as one bucket. A run converts into chunks of at least
+/// `max_block_size` rows and a last one of the rows left, or into one chunk per merge unit when the result
+/// holds aggregate states (see `Aggregator::mergeAndConvertAdaptiveBucket`). The chunks are handed out one
+/// per call, and the next run is claimed once the queued ones are gone; the downstream transform forwards
+/// them as they come, since the adaptive output order is free. The task keeps the table of the run merged
+/// last, which the next run takes over. Without states, the small chunks are squashed across the worker's
+/// claims (see `AdaptiveClaimChunkSquashing`).
 class AdaptiveBucketMergingSource final : public ISource
 {
 public:
@@ -2171,7 +2172,7 @@ void AggregatingTransform::initGenerate()
             auto prepared_data = params->aggregator.prepareVariantsToMerge(std::move(many_data->variants), session);
             auto prepared_data_ptr = std::make_shared<ManyAggregatedDataVariants>(std::move(prepared_data));
             /// A merge of the tables takes at most one thread per table, and each producer filled one. The
-            /// adaptive bucket merge is not bound by the tables: its sources claim runs of buckets one by one,
+            /// adaptive bucket merge is not bound by the tables: its sources claim runs of buckets in turn,
             /// and each takes its table and its arena per claim. Its work is the staged records, and a
             /// single aggregating stream can stage nearly every row it reads, so it takes the merge threads
             /// of the step, up to one per claim. The merge by cell index is not bound by the tables either: its

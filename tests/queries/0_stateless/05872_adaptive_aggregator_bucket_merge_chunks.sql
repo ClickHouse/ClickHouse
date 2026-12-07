@@ -1,15 +1,16 @@
--- A claim of the adaptive bucket merge takes as many consecutive buckets as give it up to 16384 records and source
--- cells, or 8192 with at most 4 merge threads, a power of two, and merges them as one into a chunk per unit. 200000
--- unique keys freeze at 16384, so 183616 records and 16384 cells merge in 16 claims of 16 buckets with 8 threads: 16
--- chunks instead of one per bucket, also for a result of states. A claim takes at most 512 KiB of states and staged
--- bytes, a group per record, so 200000 states of 200-byte strings merge in 128 claims of 2 buckets, 200000 `uniq`
--- states in 64 claims of 4 buckets, and 40000 2000-byte keys in a claim per bucket. With 1 thread 200000 keys take 32
--- claims of 8 buckets. A partial result and a top-K keep a claim per bucket.
--- Without states, a source then squashes the chunks below 65409 / 8 = 8176 rows and 1 MiB / 8 across its claims, never
--- past 65409 rows: 200000 keys of 1000000 rows merge in 64 claims of 4 buckets into chunks of about 3125 rows, squashed
--- into 16 to 32 chunks, and one thread squashes its 32 chunks into 4.
--- Each cell compares its result with the ordinary aggregation, and counts the chunks that reach the next step: every
--- row adds the reciprocal of its block size.
+-- A claim of the adaptive bucket merge takes as many consecutive buckets as give it up to 16384 records and
+-- source cells, or 8192 with at most 4 merge threads, a power of two, and merges them as one into a chunk per
+-- unit. 200000 unique keys freeze at 16384, so 183616 records and 16384 cells merge in 16 claims of 16
+-- buckets with 8 threads: 16 chunks instead of one per bucket, also for a result of states. A claim takes at
+-- most 512 KiB of states and staged bytes, a group per record, so 200000 states of 200-byte strings merge in
+-- 128 claims of 2 buckets, 200000 `uniq` states in 64 claims of 4 buckets, and 40000 2000-byte keys in a
+-- claim per bucket. With 1 thread 200000 keys take 32 claims of 8 buckets. A partial result and a top-K keep
+-- a claim per bucket.
+-- Without states, a source then squashes the chunks below 65409 / 8 = 8176 rows and 1 MiB / 8 across its
+-- claims, never past 65409 rows: 200000 keys of 1000000 rows merge in 64 claims of 4 buckets into chunks of
+-- about 3125 rows, squashed into 16 to 32 chunks, and one thread squashes its 32 chunks into 4.
+-- Each cell compares its result with the ordinary aggregation, and counts the chunks that reach the next
+-- step: every row adds the reciprocal of its block size.
 
 SET max_threads = 8, max_threads_min_free_memory_per_thread = 0, max_block_size = 65409,
     compile_aggregate_expressions = 0, optimize_aggregation_in_order = 0,

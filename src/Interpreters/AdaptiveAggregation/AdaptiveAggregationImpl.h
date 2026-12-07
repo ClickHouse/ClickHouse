@@ -81,16 +81,17 @@ constexpr size_t adaptive_spill_min_bytes = 16 << 20;
 constexpr size_t adaptive_spill_min_buffer_bytes = 4 << 10;
 /// The merge takes a bucket's partitions in units of about this many records and source cells each, so a unit's
 /// table, grown to hold them, stays in the cache while the unit is drained and converted; a bucket smaller than a
-/// unit is merged as one, which spares a small bucket the fixed cost of every further unit. A claim of the bucket merge
-/// takes as many consecutive buckets as give it about one unit (see `Aggregator::adaptiveMergeBucketsPerClaim`).
+/// unit is merged as one, which spares a small bucket the fixed cost of every further unit.
+/// A claim of the bucket merge takes as many consecutive buckets as give it about one unit (see
+/// `Aggregator::adaptiveMergeBucketsPerClaim`).
 constexpr size_t adaptive_merge_unit_records = 16'384;
-/// With at most this many merge threads, a claim of the bucket merge takes half a unit: few threads merge more records
-/// each, into a table that grows with the claim, and measurements showed half a unit faster there.
+/// A claim of the bucket merge takes half a unit with at most this many merge threads: few threads merge
+/// more records each, into a table that grows with the claim, and measurements showed half a unit faster.
 constexpr size_t adaptive_merge_few_threads = 4;
-/// A claim of the bucket merge holds its keys and states until it converts them, in table order, to its chunk: the
-/// claims merging at once hold that much memory, and the conversion and every reader of a result of states walk the
-/// claim's arena. So a claim takes at most this many bytes of keys and states: measurements showed the readers of
-/// states as fast with this bound as with one bucket per claim.
+/// A claim of the bucket merge holds its keys and states until it converts them, in table order, to its
+/// chunk: the claims merging at once hold that much memory, and the conversion and every reader of a result
+/// of states walk the claim's arena. So a claim takes at most this many bytes of keys and states:
+/// measurements showed the readers of states as fast with this bound as with one bucket per claim.
 constexpr size_t adaptive_merge_claim_bytes = 512 << 10;
 /// Once the merge ends, what the producers left is freed in parallel jobs of this many producers each (see
 /// `Aggregator::releaseAdaptiveMergeSources`). Freeing a producer's table, cell index, arenas, staging buffer and
@@ -191,9 +192,9 @@ struct AdaptiveAggregationSession
     {
     }
 
-    /// Maps a merge claim to the first of the `buckets_per_claim` consecutive buckets that it merges: claim `n` starts at
-    /// bucket `n * buckets_per_claim`. Under the pruning, whose claims take one bucket each, claim `n` takes the `n`-th
-    /// bucket of the order of the pruning bounds.
+    /// Maps a merge claim to the first of the `buckets_per_claim` consecutive buckets that it merges: claim
+    /// `n` starts at bucket `n * buckets_per_claim`. Under the pruning, whose claims take one bucket each,
+    /// claim `n` takes the `n`-th bucket of the order of the pruning bounds.
     UInt32 bucketToMerge(UInt32 claim, UInt32 buckets_per_claim) const;
 
     /// Whether some producer froze. Read after the finish barrier.
@@ -273,8 +274,8 @@ struct AdaptiveAggregationSession
     size_t frozen_producers = 0;
     size_t thawed_producers = 0;
 
-    /// The cells of the producers' tables and the used bytes of their arenas, and their staged records and the bytes of
-    /// those, published under the same mutex. The bucket merge sizes its claims by them (see
+    /// The cells of the producers' tables and the used bytes of their arenas, and their staged records and
+    /// the bytes of those, published under the same mutex. The bucket merge sizes its claims by them (see
     /// `Aggregator::adaptiveMergeBucketsPerClaim`).
     size_t table_cells = 0;
     size_t table_arena_bytes = 0;
@@ -347,8 +348,8 @@ struct AdaptiveAggregationSession
 /// and for a count-first unit the hashes of its best groups and the counts an ascending selection keeps.
 struct AdaptiveMergeTask
 {
-    /// The first bucket of the run of buckets that the task merged last, whose slot holds the task's table, or -1 before
-    /// its first.
+    /// The first bucket of the run of buckets that the task merged last, whose slot holds the task's table,
+    /// or -1 before its first.
     Int32 previous_bucket = -1;
 
 
@@ -690,8 +691,8 @@ struct AdaptiveAggregationProducer
     std::unique_ptr<PartitionedRecordBuffer> partitions;
     /// Memory that the staged records in `partitions` take.
     [[nodiscard]] size_t stagedBytes() const { return partitions ? partitions->allocatedChunkBytes() : 0; }
-    /// The producer's staged records and their bytes as the buffer holds them, including those written to disk. The
-    /// records count in the merge-work estimate, and both size the claims of the bucket merge (see
+    /// The producer's staged records and their bytes as the buffer holds them, including those written to
+    /// disk. The records count in the merge-work estimate, and both size the claims of the bucket merge (see
     /// `Aggregator::adaptiveMergeBucketsPerClaim`).
     size_t total_staged_records = 0;
     size_t total_staged_record_bytes = 0;

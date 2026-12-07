@@ -534,8 +534,8 @@ public:
         [[nodiscard]] size_t get() const { return taken && taken->load(std::memory_order_relaxed) >= total ? idle : busy; }
     };
 
-    /// Merges the `buckets` consecutive buckets from `bucket` of an adaptive aggregation as one bucket, in the slots of
-    /// `bucket`, and converts it, one merge unit at a time, as a step of `task`.
+    /// Merges the `buckets` consecutive buckets from `bucket` of an adaptive aggregation as one bucket, in
+    /// the slots of `bucket`, and converts it, one merge unit at a time, as a step of `task`.
     /// A unit is a run of the bucket's partitions: its records from every producer and the cells of the sources that fall
     /// into it, read through a source's cell index or from its bucket tables, are merged into the destination's bucket
     /// table, grown for them, which is converted into one chunk, and the unit's staged records are freed. `data[0]` is
@@ -552,10 +552,10 @@ public:
     /// so do the units that a settled ascending top-K skips. `parallel_merge` tells when the source states of one group
     /// merge together on the pool (see `mergeSourceStates`). The merge returns the chunks of the bucket's units
     /// squashed into chunks of at least `max_block_size` rows, the last one taking the rows left. A result of aggregate
-    /// states, which a partial merge and a function like `sumState` return, keeps a chunk per unit. Every chunk carries
-    /// `bucket` as its bucket number. The caller guarantees that `buckets` is a power of two whose run from `bucket`
-    /// stays within the buckets, and that it is 1 unless the merge is final, feeds no top-K and collects no runtime
-    /// dataflow statistics (see `adaptiveMergeBucketsPerClaim`).
+    /// states, which a partial merge and a function like `sumState` return, keeps a chunk per unit.
+    /// Every chunk carries `bucket` as its bucket number. The caller guarantees that `buckets` is a power of
+    /// two whose run from `bucket` stays within the buckets, and that it is 1 unless the merge is final,
+    /// feeds no top-K and collects no runtime dataflow statistics (see `adaptiveMergeBucketsPerClaim`).
     AggregatedChunks mergeAndConvertAdaptiveBucket(
         ManyAggregatedDataVariants & data,
         AdaptiveAggregationSession & session,
@@ -569,11 +569,12 @@ public:
         size_t * merged_group_count) const;
 
     /// How many consecutive buckets a claim of the adaptive bucket merge of `session` takes, with up to
-    /// `max_merge_threads` threads merging: a power of two that gives the claim up to `adaptive_merge_unit_records`
-    /// records and source cells, or half of that with at most `adaptive_merge_few_threads` threads, at most
-    /// `max_block_size`, and at most `adaptive_merge_claim_bytes` of keys and states. One bucket for a partial result,
-    /// whose chunks the next merge groups by bucket, for the top-K, which prunes and orders single buckets, and when
-    /// the runtime dataflow statistics, which price each bucket, are collected.
+    /// `max_merge_threads` threads merging: a power of two that gives the claim up to
+    /// `adaptive_merge_unit_records` records and source cells, or half of that with at most
+    /// `adaptive_merge_few_threads` threads, at most `max_block_size`, and at most
+    /// `adaptive_merge_claim_bytes` of keys and states. One bucket for a partial result, whose chunks the
+    /// next merge groups by bucket, for the top-K, which prunes and orders single buckets, and when the
+    /// runtime dataflow statistics, which price each bucket, are collected.
     size_t adaptiveMergeBucketsPerClaim(
         const AdaptiveAggregationSession & session, bool final, size_t max_merge_threads, bool collects_statistics) const;
 
