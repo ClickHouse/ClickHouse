@@ -23,8 +23,11 @@ namespace DB
 /// `DNSResolver` (its cache and literal IP addresses do not reach `getaddrinfo`). A rejected resolution fails as
 /// a host that does not exist (`EAI_NONAME`); `DNSResolver` throws `UNACCEPTABLE_URL` instead.
 ///
-/// The check of a resolution knows only the host, not the port: see `RemoteHostFilter::checkHostName`. Literal IP addresses
-/// are checked as host names, as in `RemoteHostFilter`.
+/// A library usually passes the port to `getaddrinfo` together with the host (`librdkafka`, `libpq`), and the
+/// port of an entry of the list is applied then, as in `RemoteHostFilter::checkHostAndPortOrBucketEndpoint`.
+/// A resolution that does not name a port (`DNSResolver`, a library that passes no service or the name of one)
+/// is checked by the host alone: see `RemoteHostFilter::checkHostName`. Literal IP addresses are checked as
+/// host names, as in `RemoteHostFilter`.
 ///
 /// The server's own connections are not subject to `remote_url_allow_hosts`. They are exempted by the code path
 /// that makes them, never by the host alone, so that a client library cannot be pointed at an internal host
@@ -59,7 +62,8 @@ public:
     static void addInternalEndpoint(std::string_view host_and_port);
 
     /// Whether a library may resolve `host` for the port or service name `service`. Logs a rejection.
-    /// Called from `getaddrinfo`, so from any thread.
+    /// With a port, the port of a `<host>` entry is applied; with a service name or without a service,
+    /// only the host is checked. Called from `getaddrinfo`, so from any thread.
     static bool isAllowed(std::string_view host, std::string_view service = {});
 
     /// The check of the resolver of the server itself: throws `UNACCEPTABLE_URL` if `host` may not be resolved.

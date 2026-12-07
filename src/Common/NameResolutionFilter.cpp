@@ -102,6 +102,16 @@ std::string endpointKey(std::string_view normalized_host, std::string_view servi
     return key;
 }
 
+/// The port written as a plain decimal number, in a `host:port` endpoint or in the `service` of `getaddrinfo`.
+std::optional<UInt16> tryParsePort(std::string_view port_string)
+{
+    UInt16 port = 0;
+    const auto [end, error] = std::from_chars(port_string.data(), port_string.data() + port_string.size(), port);
+    if (error != std::errc() || end != port_string.data() + port_string.size())
+        return {};
+    return port;
+}
+
 /// Serializes the subtree of the configuration at `prefix`, to detect a change of the rules.
 void serializeConfigSubtree(const Poco::Util::AbstractConfiguration & config, const std::string & prefix, std::string & out)
 {
@@ -149,6 +159,20 @@ bool isAllowedImpl(std::string_view host, std::string_view service, Caller calle
             return true;
         if (!service.empty() && s.internal_endpoints.contains(endpointKey(normalized, service)))
             return true;
+    }
+
+    /// A library asks for the port together with the host, as the `service` of `getaddrinfo`, so the port of
+    /// an entry is applied to it as well: otherwise the library could connect to a peer that it has discovered
+    /// on another port of an allowed host. A service name, such as `http`, leaves the port unknown.
+    if (!port && !service.empty())
+    {
+        port = tryParsePort(service);
+
+        /// The C library reads more than a plain number as a port: `strtoul` skips spaces and accepts a sign,
+        /// and glibc keeps the low 16 bits of a larger number. Such a service is not a name either, and it is
+        /// rejected, so that the port checked here is always the port that the library connects to.
+        if (!port && !isAlphaASCII(service.front()))
+            return false;
     }
 
     if (port)
@@ -241,13 +265,8 @@ void NameResolutionFilter::addInternalEndpoint(std::string_view host_and_port)
     if (colon == std::string_view::npos)
         return;
 
-    UInt16 port = 0;
-    const auto port_string = host_and_port.substr(colon + 1);
-    const auto [end, error] = std::from_chars(port_string.data(), port_string.data() + port_string.size(), port);
-    if (error != std::errc() || end != port_string.data() + port_string.size())
-        return;
-
-    addInternalEndpoint(host_and_port.substr(0, colon), port);
+    if (const auto port = tryParsePort(host_and_port.substr(colon + 1)))
+        addInternalEndpoint(host_and_port.substr(0, colon), *port);
 }
 
 bool NameResolutionFilter::isAllowed(std::string_view host, std::string_view service)
@@ -259,8 +278,12 @@ bool NameResolutionFilter::isAllowed(std::string_view host, std::string_view ser
 
     inside_filter = true;
     SCOPE_EXIT({ inside_filter = false; });
-    LOG_WARNING(LogFrequencyLimiter(getLogger("NameResolutionFilter"), 10),
-        "Resolution of the host name '{}' is not allowed, see <remote_url_allow_hosts>", host);
+    if (service.empty())
+        LOG_WARNING(LogFrequencyLimiter(getLogger("NameResolutionFilter"), 10),
+            "Resolution of the host name '{}' is not allowed, see <remote_url_allow_hosts>", host);
+    else
+        LOG_WARNING(LogFrequencyLimiter(getLogger("NameResolutionFilter"), 10),
+            "Resolution of the host name '{}' for the port '{}' is not allowed, see <remote_url_allow_hosts>", host, service);
 
     return false;
 }

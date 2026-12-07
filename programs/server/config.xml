@@ -1149,7 +1149,8 @@
         -->
 
         <!-- Apply the list to every resolution of a host name by the server, including the ones made inside client
-            libraries, such as the brokers advertised by a Kafka cluster. Only the host is checked then, not the port.
+            libraries, such as the brokers advertised by a Kafka cluster. When a library resolves a name together with
+            the port it connects to, the port is checked too; where the port is not known, only the host is checked.
             The server's own connections (ZooKeeper, Keeper, clusters, replicas, credential providers) are not checked:
                     <check_name_resolution>true</check_name_resolution>
         -->

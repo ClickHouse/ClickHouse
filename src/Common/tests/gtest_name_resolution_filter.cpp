@@ -43,7 +43,7 @@ void configure(bool check_name_resolution)
 /// Resolves a host as a client library does: through `getaddrinfo` of the C library. Only literal addresses are
 /// used, so nothing goes to DNS. The checks of the C library run only on Linux.
 #if defined(OS_LINUX)
-int resolveWithCLibrary(const char * host)
+int resolveWithCLibrary(const char * host, const char * port = "9000")
 {
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
@@ -51,7 +51,7 @@ int resolveWithCLibrary(const char * host)
     hints.ai_flags = AI_NUMERICHOST;
 
     addrinfo * result = nullptr;
-    const int error = getaddrinfo(host, "9000", &hints, &result);
+    const int error = getaddrinfo(host, port, &hints, &result);
     if (result)
         freeaddrinfo(result);
     return error;
@@ -129,6 +129,42 @@ TEST_F(NameResolutionFilterTest, CLibrary)
     EXPECT_EQ(resolveWithCLibrary("::1"), EAI_NONAME);
 }
 #endif
+
+/// A library asks for the port together with the host, and the port of a `<host>` entry is applied then:
+/// a peer that the library has discovered on another port of an allowed host, such as a broker advertised
+/// by an allowed bootstrap server, is not resolved.
+TEST_F(NameResolutionFilterTest, PortOfLibrary)
+{
+    configure(true);
+    EXPECT_TRUE(DB::NameResolutionFilter::isAllowed("127.0.0.1", "9000"));
+    EXPECT_FALSE(DB::NameResolutionFilter::isAllowed("127.0.0.1", "4222"));
+    EXPECT_FALSE(DB::NameResolutionFilter::isAllowed("127.0.0.1", "0"));
+    EXPECT_FALSE(DB::NameResolutionFilter::isAllowed("127.0.0.2", "9000"));
+
+    /// An entry without a port allows every port.
+    EXPECT_TRUE(DB::NameResolutionFilter::isAllowed("allowed.test", "4222"));
+    EXPECT_TRUE(DB::NameResolutionFilter::isAllowed("ALLOWED.test", "4222"));
+
+    /// Without a port, or with a service name, the port is not known, and only the host is checked.
+    EXPECT_TRUE(DB::NameResolutionFilter::isAllowed("127.0.0.1"));
+    EXPECT_TRUE(DB::NameResolutionFilter::isAllowed("127.0.0.1", "http"));
+    EXPECT_FALSE(DB::NameResolutionFilter::isAllowed("127.0.0.2", "http"));
+
+    /// The C library reads these as the port 9000 as well: `strtoul` skips spaces and accepts a sign, and glibc
+    /// keeps the low 16 bits of 74536. Only the plain form of a port is accepted, even for a host that is
+    /// allowed on every port.
+    EXPECT_TRUE(DB::NameResolutionFilter::isAllowed("127.0.0.1", "09000"));
+    EXPECT_FALSE(DB::NameResolutionFilter::isAllowed("127.0.0.1", " 9000"));
+    EXPECT_FALSE(DB::NameResolutionFilter::isAllowed("127.0.0.1", "+9000"));
+    EXPECT_FALSE(DB::NameResolutionFilter::isAllowed("127.0.0.1", "74536"));
+    EXPECT_FALSE(DB::NameResolutionFilter::isAllowed("allowed.test", "+9000"));
+
+#if defined(OS_LINUX)
+    EXPECT_EQ(resolveWithCLibrary("127.0.0.1", "9000"), 0);
+    EXPECT_EQ(resolveWithCLibrary("127.0.0.1", "4222"), EAI_NONAME);
+    EXPECT_EQ(resolveWithCLibrary("127.0.0.1", "+9000"), EAI_NONAME);
+#endif
+}
 
 TEST_F(NameResolutionFilterTest, InternalScope)
 {
