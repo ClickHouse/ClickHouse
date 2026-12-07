@@ -150,7 +150,6 @@ namespace MergeTreeSetting
 namespace Setting
 {
     extern const SettingsBool merge_tree_use_prefixes_deserialization_thread_pool;
-    extern const SettingsUInt64 unique_key_sst_reader_cache_max_probe_rows;
     extern const SettingsBool use_streaming_marks_compression;
 }
 
@@ -2278,18 +2277,13 @@ std::string IMergeTreeDataPart::getDeleteBitmapCacheIdentity() const
 }
 
 #if USE_ROCKSDB
-SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader(size_t rows_to_probe, const Settings & query_settings) const
+SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader() const
 {
     const auto block_cache = storage.getContext()->getUniqueKeyIndexCache();
     const auto direct_open = [&]
     {
         return openSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, block_cache);
     };
-
-    const bool has_block_cache = block_cache && block_cache->GetCapacity() > 0;
-    /// Without the block cache, a shared reader opens a buffer per read batch, which costs a large probe more than the cache saves.
-    if (!has_block_cache && rows_to_probe > query_settings[Setting::unique_key_sst_reader_cache_max_probe_rows])
-        return direct_open();
 
     auto cache = storage.getContext()->getUniqueKeySSTReaderCache();
     if (!cache)
