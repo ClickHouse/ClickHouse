@@ -7,42 +7,42 @@
       "versionId": "0eec7c7447848988c0199a96db7a629f1a0b3a67b41472281057aa9e984a0286",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-07T10:58:22.026Z",
+          "updatedAt": "2026-12-07T11:16:13.484Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-07T10:58:21.855Z",
+          "updatedAt": "2026-12-07T11:16:13.296Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ja": {
-          "updatedAt": "2026-12-07T10:58:21.668Z",
+          "updatedAt": "2026-12-07T11:16:13.103Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "fr": {
-          "updatedAt": "2026-12-07T10:58:22.198Z",
+          "updatedAt": "2026-12-07T11:16:13.673Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "es": {
-          "updatedAt": "2026-12-07T10:58:21.564Z",
+          "updatedAt": "2026-12-07T11:16:12.982Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ar": {
-          "updatedAt": "2026-12-07T10:58:22.115Z",
+          "updatedAt": "2026-12-07T11:16:13.579Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ru": {
-          "updatedAt": "2026-12-07T10:58:21.942Z",
+          "updatedAt": "2026-12-07T11:16:13.389Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ko": {
-          "updatedAt": "2026-12-07T10:58:21.764Z",
+          "updatedAt": "2026-12-07T11:16:13.201Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         }
@@ -37383,51 +37383,50 @@
     },
     {
       "fileId": "9f0965b51a4057c90dd5f3f6eff061698693a095da7642634adac98df401fa09",
-      "versionId": "200050a9e5915f69bbdcdf9606a7a01b49eff7df47b96abc41318f8ad62a28d9",
+      "versionId": "ce6da03493682a17962f735ad73f650cc77cc945e2cd252ea2b067a678c41e94",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:06.541Z",
-          "fileName": "es/integrations/clickpipes/mysql/datatypes.mdx",
-          "postProcessHash": "fc163570978bd672cdfcb61ecc86616011eedddce16cff0c23e8a009d5119009"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:06.541Z",
-          "fileName": "ja/integrations/clickpipes/mysql/datatypes.mdx",
-          "postProcessHash": "537eca3aa8fc3ae6eb0e682b81dbeb411f05e3e8aaa7335fee4a3f7510e52548"
+        "fr": {
+          "updatedAt": "2026-12-07T11:16:18.444Z",
+          "fileName": "fr/integrations/clickpipes/mysql/datatypes.mdx",
+          "postProcessHash": "4424de05842a29ab785ea7dd8450ecac23577fd21d43675ea6a7ebe810fc965a"
         },
         "ko": {
-          "updatedAt": "2026-08-14T10:41:06.541Z",
+          "updatedAt": "2026-12-07T11:16:18.445Z",
           "fileName": "ko/integrations/clickpipes/mysql/datatypes.mdx",
-          "postProcessHash": "9be5c3d883e6cb4e42260262e6e45ae0416bba70e747f41b572d6a24e17eb9cb"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:06.541Z",
-          "fileName": "pt-BR/integrations/clickpipes/mysql/datatypes.mdx",
-          "postProcessHash": "07ccefde5a4c0bc4ea459fb2ba4c5f374719f1e04170ae0c4c066a00ba0bd49c"
-        },
-        "ru": {
-          "updatedAt": "2026-08-14T10:41:06.541Z",
-          "fileName": "ru/integrations/clickpipes/mysql/datatypes.mdx",
-          "postProcessHash": "3566693e3548d1af800be08e89370c220002085addcf2bb51b18b433378787b7"
+          "postProcessHash": "758c3133cf3098d8e0258eccf6d979395db3363ca8ea9c392ef8f16899813cf2"
         },
         "zh": {
-          "updatedAt": "2026-08-14T10:41:06.541Z",
+          "updatedAt": "2026-12-07T11:16:18.445Z",
           "fileName": "zh/integrations/clickpipes/mysql/datatypes.mdx",
-          "postProcessHash": "78cfcab9ccbb75865d8e2e19a4021558dc5944e0e7b172eeecd359bd1ea0e053"
+          "postProcessHash": "833c96aebd3a542dae9d1f93d6a0c5a2c89763a9c4db24e2e8bce5444f1b6fad"
+        },
+        "ru": {
+          "updatedAt": "2026-12-07T11:16:18.445Z",
+          "fileName": "ru/integrations/clickpipes/mysql/datatypes.mdx",
+          "postProcessHash": "08c72b9ed4c05ee7bd0da5d1cdc9d9ef7f4219b861004a7ad06782e6bd846e27"
+        },
+        "es": {
+          "updatedAt": "2026-12-07T11:16:18.446Z",
+          "fileName": "es/integrations/clickpipes/mysql/datatypes.mdx",
+          "postProcessHash": "d3c1bd66e76ed20eaef10b4851a6fa772c8b49fb9a52f70f13d55e5779fcc474"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-07T11:16:18.447Z",
+          "fileName": "pt-BR/integrations/clickpipes/mysql/datatypes.mdx",
+          "postProcessHash": "4fd1c671cce4df0725bf9d9e4859cb55254266e9450488eed1e79b68893e1151"
+        },
+        "ja": {
+          "updatedAt": "2026-12-07T11:16:18.447Z",
+          "fileName": "ja/integrations/clickpipes/mysql/datatypes.mdx",
+          "postProcessHash": "c07b15d393d7fd11f127c26abafdcfbf472fb3800aee028465cad0ed284db518"
         },
         "ar": {
-          "updatedAt": "2026-08-14T10:41:06.542Z",
+          "updatedAt": "2026-12-07T11:16:18.447Z",
           "fileName": "ar/integrations/clickpipes/mysql/datatypes.mdx",
-          "postProcessHash": "8353da40c4421ca7bb79f8dc861b0ada98bb72104c653bc4dbcf9becbb309f30"
-        },
-        "fr": {
-          "updatedAt": "2026-08-14T10:41:06.542Z",
-          "fileName": "fr/integrations/clickpipes/mysql/datatypes.mdx",
-          "postProcessHash": "c9c5f038e6256cb01f231a4f6bd51c0b7482e207e100aa52358231427fd19a82"
+          "postProcessHash": "2445433e4184e958f78a923bbee2dba626fb1dc140c1f6bc76d70978d21626c6"
         }
       },
-      "fileName": "integrations/clickpipes/mysql/datatypes.mdx",
-      "staged": false
+      "fileName": "integrations/clickpipes/mysql/datatypes.mdx"
     },
     {
       "fileId": "5bf6355564d9d1981e18c3535bc54148b7f17b1d854459fb73471bd3ccf6fbb4",
@@ -38142,47 +38141,47 @@
     },
     {
       "fileId": "e27bf458b4f8f3b30b4e46f8246461c1dbfa4df58a64a0894e07dfee729a3140",
-      "versionId": "da483411db2f24403e86566ca9c9e7ecca32b5c33109a8747e9baf1676fbd938",
+      "versionId": "91e104b7231f508f4aca05567e5afb24599858fddfd9f2ea9ba01a177d911e19",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.950Z",
-          "fileName": "es/integrations/clickpipes/postgres/faq.mdx",
-          "postProcessHash": "93067b4bb5236cd7b852eba7afae44b4c25bd1bc69b83d4e1c3cbb590fddbae3"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.950Z",
-          "fileName": "ja/integrations/clickpipes/postgres/faq.mdx",
-          "postProcessHash": "1ef6b6aeeda243b95f919a3621e1543c06103fd01648ab0ada5e1258205c295a"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.951Z",
-          "fileName": "ko/integrations/clickpipes/postgres/faq.mdx",
-          "postProcessHash": "e02ce51e1ef04f532ad8ca585b0690a3125360a64c803252d464b4798772b1dd"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.951Z",
-          "fileName": "pt-BR/integrations/clickpipes/postgres/faq.mdx",
-          "postProcessHash": "9810422edaaa9231844211e3aa61a71ee9628f901a7c5d4f9a2856ef7ba8d144"
+        "zh": {
+          "updatedAt": "2026-12-07T11:16:18.442Z",
+          "fileName": "zh/integrations/clickpipes/postgres/faq.mdx",
+          "postProcessHash": "4f7253dff3975dea4e329ef979c0c2e5f57fc002346cbacf243e09ff5d8d8d2f"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:07.951Z",
+          "updatedAt": "2026-12-07T11:16:18.443Z",
           "fileName": "ru/integrations/clickpipes/postgres/faq.mdx",
-          "postProcessHash": "8892285b232e09a299c08e3cd7a380705d155b66b938094b4abd8a3a049fb22b"
+          "postProcessHash": "71aec3033c9d4a5243b7d481433a3fcf6dda740bb2650fb2904bd0c306265a82"
         },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.952Z",
-          "fileName": "zh/integrations/clickpipes/postgres/faq.mdx",
-          "postProcessHash": "3d016482c0aa3f23c9ba48feed3ce6c0422e2fecd41c013c56234953abd3cb1b"
+        "ko": {
+          "updatedAt": "2026-12-07T11:16:18.444Z",
+          "fileName": "ko/integrations/clickpipes/postgres/faq.mdx",
+          "postProcessHash": "9d8075078e358b084696bb4c5f067b33101cc95d939c3f1c29bd6991d5565eda"
         },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:07.952Z",
-          "fileName": "ar/integrations/clickpipes/postgres/faq.mdx",
-          "postProcessHash": "883de39230995787a2f16ce0d7dcf49c50eadbc4021188748a87297fc4fc9129"
+        "pt-BR": {
+          "updatedAt": "2026-12-07T11:16:18.445Z",
+          "fileName": "pt-BR/integrations/clickpipes/postgres/faq.mdx",
+          "postProcessHash": "f01fb3422b8ce4cfbe46d30d0c59abb84110fc79916cfe3499a107274e653d4c"
+        },
+        "es": {
+          "updatedAt": "2026-12-07T11:16:18.446Z",
+          "fileName": "es/integrations/clickpipes/postgres/faq.mdx",
+          "postProcessHash": "49f4c6162895b0a47f9afad4c73b23260d257590368368e339c3db52b447fa7a"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.952Z",
+          "updatedAt": "2026-12-07T11:16:18.446Z",
           "fileName": "fr/integrations/clickpipes/postgres/faq.mdx",
-          "postProcessHash": "7b92b58dd1583af9404b1093fc87f36331cbdb458d24b79d559571aa9a00fb2c"
+          "postProcessHash": "1b359b8f27a487147f7a0d1786b2f660addab664b3e9cea536db59a1020865ea"
+        },
+        "ar": {
+          "updatedAt": "2026-12-07T11:16:18.447Z",
+          "fileName": "ar/integrations/clickpipes/postgres/faq.mdx",
+          "postProcessHash": "dd68a65a5e33fc238532ee84da08ff7f5fa536666f3d15c5bcc9e72d2d98f45c"
+        },
+        "ja": {
+          "updatedAt": "2026-12-07T11:16:18.447Z",
+          "fileName": "ja/integrations/clickpipes/postgres/faq.mdx",
+          "postProcessHash": "375975896170d609de531b91a54c6a1d75d6cdef6220e3482b02caf34456a50a"
         }
       },
       "fileName": "integrations/clickpipes/postgres/faq.mdx"
