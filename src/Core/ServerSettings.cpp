@@ -356,7 +356,8 @@ Recommendations for using object storage as `tmp_policy`:
 </Note>
 
 <Note>
-- Only one option can be used to configure temporary data storage: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+- `tmp_path` is not used if `tmp_policy` is set.
+- `tmp_policy` can be used together with [`temporary_data_in_cache`](/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache): temporary data is then written to the cache, and the data that the cache has no space for is written to the volume of the policy.
 - `move_factor`, `keep_free_space_bytes`,`max_data_part_size_bytes` and are ignored.
 - Policy should have exactly *one volume*
 
@@ -409,12 +410,18 @@ See also:
 )", 0) \
     DECLARE(String, temporary_data_in_cache, "", R"(
 With this option, temporary data will be stored in the cache for the particular disk.
-In this section, you should specify the disk name with the type `cache`.
+In this section, you should specify the disk name with the type `cache`. The disk of the cache must be an object storage disk, for example, `local_blob_storage`.
 In that case, the cache and temporary data will share the same space, and the disk cache can be evicted to create temporary data.
 
 <Note>
-Only one option can be used to configure temporary data storage: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+`tmp_path` is not used if `temporary_data_in_cache` is set.
 </Note>
+
+If the cache has no space for the temporary data of a query, the query fails with the `NOT_ENOUGH_SPACE` error.
+To avoid that, set [`tmp_policy`](/reference/settings/server-settings/settings/tmp#tmp_policy) as well, for example, with a disk in object storage.
+A temporary file is then written to the cache while the cache, and the filesystem of the cache, have space for it, and the rest of the file is written to the volume of the policy.
+The space of the cache for temporary data is limited by the `max_size` of the cache, so [`min_free_disk_space_for_temporary_data`](/reference/settings/session-settings/min-free#min_free_disk_space_for_temporary_data) is checked only on the volume of the policy, when the file starts its part there.
+The profile events `ExternalProcessingFilesFallbackFromCache` and `ExternalProcessingCompressedBytesFallbackFromCache` show how much temporary data did not fit in the cache.
 
 **Example**
 
@@ -425,7 +432,7 @@ Both the cache for `local_disk`, and temporary data will be stored in `/tiny_loc
 <storage_configuration>
     <disks>
         <local_disk>
-            <type>local</type>
+            <type>local_blob_storage</type>
             <path>/local_disk/</path>
         </local_disk>
 
@@ -441,6 +448,50 @@ Both the cache for `local_disk`, and temporary data will be stored in `/tiny_loc
 </storage_configuration>
 
 <temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+</clickhouse>
+```
+
+**Example**
+
+Temporary data is stored in the cache `tiny_local_cache`, and the data that the cache has no space for is stored in the object storage of `s3_tmp`.
+
+```xml highlight={16-21,24-32,35-36}
+<clickhouse>
+<storage_configuration>
+    <disks>
+        <local_disk>
+            <type>local_blob_storage</type>
+            <path>/local_disk/</path>
+        </local_disk>
+
+        <tiny_local_cache>
+            <type>cache</type>
+            <disk>local_disk</disk>
+            <path>/tiny_local_cache/</path>
+            <max_size>10G</max_size>
+        </tiny_local_cache>
+
+        <s3_tmp>
+            <type>s3_plain</type>
+            <endpoint>https://s3.eu-west-1.amazonaws.com/bucket/tmp/server1/</endpoint>
+            <access_key_id>...</access_key_id>
+            <secret_access_key>...</secret_access_key>
+        </s3_tmp>
+    </disks>
+
+    <policies>
+        <tmp_in_s3>
+            <volumes>
+                <main>
+                    <disk>s3_tmp</disk>
+                </main>
+            </volumes>
+        </tmp_in_s3>
+    </policies>
+</storage_configuration>
+
+<temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+<tmp_policy>tmp_in_s3</tmp_policy>
 </clickhouse>
 ```
 )", 0) \
@@ -1946,7 +1997,7 @@ Note that configuration files that are loaded separately from the main server co
 Path on the local filesystem to store temporary data for processing large queries.
 
 <Note>
-- Only one option can be used to configure temporary data storage: tmp_path, tmp_policy, temporary_data_in_cache.
+- `tmp_path` is not used if `tmp_policy` or `temporary_data_in_cache` is set.
 - The trailing slash is mandatory.
 </Note>
 
@@ -3922,7 +3973,8 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
 namespace
 {
 
-using ChangeableSettingsMap = std::unordered_map<String, std::pair<String, ServerSettings::ChangeableWithoutRestart>>;
+/// The live value is empty for a setting whose component is not built in, so its configured value is shown.
+using ChangeableSettingsMap = std::unordered_map<String, std::pair<std::optional<String>, ServerSettings::ChangeableWithoutRestart>>;
 
 /// When the server configuration file is periodically re-loaded from disk, the server components (e.g. memory tracking) are updated
 /// with new the setting values but the settings themselves are not stored between re-loads. As a result, if one wants to know the
@@ -4087,10 +4139,15 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
 #if USE_GPU
             {"gpu_expression_kernel_cache_size", {std::to_string(context->getGPUKernelCacheLimits().first), ChangeableWithoutRestart::Yes}},
             {"gpu_expression_kernel_cache_elements_size", {std::to_string(context->getGPUKernelCacheLimits().second), ChangeableWithoutRestart::Yes}},
+#else
+            {"gpu_expression_kernel_cache_size", {std::nullopt, ChangeableWithoutRestart::Yes}},
+            {"gpu_expression_kernel_cache_elements_size", {std::nullopt, ChangeableWithoutRestart::Yes}},
 #endif
 #if ENABLE_DISTRIBUTED_CACHE
             {"distributed_cache_write_pool_size",
              {std::to_string(WriteBufferFromDistributedCache::getBackgroundWritePoolSize()), ChangeableWithoutRestart::Yes}},
+#else
+            {"distributed_cache_write_pool_size", {std::nullopt, ChangeableWithoutRestart::Yes}},
 #endif
             {"max_io_thread_pool_size",
              {getIOThreadPool().isInitialized() ? std::to_string(getIOThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
@@ -4271,9 +4328,10 @@ void ServerSettings::dumpToSystemServerSettingsColumns(ServerSettingColumnsParam
 
         const auto & changeable_settings_it = changeable_settings.find(setting_name);
         const bool is_changeable = (changeable_settings_it != changeable_settings.end());
+        const bool has_live_value = is_changeable && changeable_settings_it->second.first.has_value();
 
         res_columns[0]->insert(setting_path.empty() ? setting_name : setting_path);
-        res_columns[1]->insert(is_changeable ? changeable_settings_it->second.first : setting.getValueString(/* show_secrets */ true));
+        res_columns[1]->insert(has_live_value ? *changeable_settings_it->second.first : setting.getValueString(/* show_secrets */ true));
         res_columns[2]->insert(setting.getDefaultValueString(/* show_secrets */ true));
         res_columns[3]->insert(setting.isValueChanged());
         res_columns[4]->insert(setting.getDescription());

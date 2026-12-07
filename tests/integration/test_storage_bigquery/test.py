@@ -1824,7 +1824,13 @@ def test_storage_read_api_same_result():
     # A table has the same content through both APIs: every type, NULLs, arrays, records (a NULL record
     # too), and GEOGRAPHY, which comes as WKT text in Arrow as well.
     storage_mock.reset()
-    for table in ("test_types", "test_nested_rec", "test_geo", "test_paging"):
+    for table in (
+        "test_types",
+        "test_nested_rec",
+        "test_geo",
+        "test_paging",
+        "test_datetime",
+    ):
         query = f"SELECT * FROM {bq_storage(table)} ORDER BY i FORMAT TSV"
         assert node.query(query, settings=STORAGE_READ) == node.query(query), table
 
@@ -1985,6 +1991,68 @@ def test_storage_read_api_pushdown():
     node.query("DROP TABLE bq_storage_collation")
     mock_reset()
     storage_mock.reset()
+
+
+def test_storage_read_api_datetime_time_zone():
+    # A DATETIME is a civil time: a column declared with another time zone than UTC has the same values
+    # through both read methods, in an array and in a record too, and for the local times that a change of
+    # the offset skips or repeats.
+    storage_mock.reset()
+    engine = bq_storage("test_datetime").replace("bigquery(", "BigQuery(", 1)
+    query = "SELECT * FROM bq_storage_datetime_tz ORDER BY i FORMAT TSV"
+    for zone in ("Asia/Tokyo", "America/New_York"):
+        t = f"DateTime64(6, '{zone}')"
+        node.query("DROP TABLE IF EXISTS bq_storage_datetime_tz")
+        node.query(
+            f"CREATE TABLE bq_storage_datetime_tz (i Int64, dt Nullable({t}), dts Array({t}), "
+            f"rec Tuple(dt Nullable({t}), req {t})) ENGINE = {engine}"
+        )
+        assert node.query(query, settings=STORAGE_READ) == node.query(query), zone
+
+    # Without a time zone in the type, the values are civil times in the time zone of the session that reads
+    # them, whatever time zone the table was created in.
+    t = "DateTime64(6)"
+    session = {"session_timezone": "Asia/Tokyo"}
+    for created_in in ({}, {"session_timezone": "UTC"}):
+        node.query("DROP TABLE IF EXISTS bq_storage_datetime_tz")
+        node.query(
+            f"CREATE TABLE bq_storage_datetime_tz (i Int64, dt Nullable({t}), dts Array({t}), "
+            f"rec Tuple(dt Nullable({t}), req {t})) ENGINE = {engine}",
+            settings=created_in,
+        )
+        assert node.query(query, settings=dict(STORAGE_READ, **session)) == node.query(
+            query, settings=session
+        ), created_in
+
+    # The literal of a DATETIME is the civil time in the time zone of the column, and it is sent only for a
+    # time zone with a fixed offset (Etc/GMT-9 is UTC+9). Asia/Tokyo had DST in 1948-1951, so ClickHouse
+    # filters by itself.
+    engine = bq_storage("test_filters").replace("bigquery(", "BigQuery(", 1)
+    literal = "`dt` = DATETIME '2024-01-01 05:00:00.000065'"
+    for type_, session, restriction in (
+        ("DateTime64(6, 'Etc/GMT-9')", {}, literal),
+        ("DateTime64(6, 'Asia/Tokyo')", {}, ""),
+        ("DateTime64(6)", {"session_timezone": "Etc/GMT-9"}, literal),
+    ):
+        node.query("DROP TABLE IF EXISTS bq_storage_datetime_tz")
+        node.query(
+            f"CREATE TABLE bq_storage_datetime_tz (i Int64, dt Nullable({type_})) ENGINE = {engine}"
+        )
+        query = (
+            "SELECT i, dt FROM bq_storage_datetime_tz WHERE i IN (62, 65) ORDER BY i"
+        )
+        expected = "62\t2024-01-01 02:00:00.000062\n65\t2024-01-01 05:00:00.000065\n"
+        assert node.query(query, settings=session) == expected, type_
+        assert (
+            node.query(query, settings=dict(STORAGE_READ, **session)) == expected
+        ), type_
+        query = "SELECT i FROM bq_storage_datetime_tz WHERE dt = '2024-01-01 05:00:00.000065'"
+        assert node.query(query, settings=session) == "65\n", type_
+        assert (
+            node.query(query, settings=dict(STORAGE_READ, **session)) == "65\n"
+        ), type_
+        assert storage_mock.create_requests[-1]["row_restriction"] == restriction, type_
+    node.query("DROP TABLE bq_storage_datetime_tz")
 
 
 def test_storage_read_api_streams():

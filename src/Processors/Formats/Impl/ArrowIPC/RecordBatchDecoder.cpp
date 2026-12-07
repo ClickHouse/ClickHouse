@@ -717,7 +717,7 @@ std::optional<IColumn::Filter> emptyInvisibleSlots(
 }
 
 std::optional<InvisibleRowsMask> RecordBatchDecoder::buildOffsetsChildInvisibleMask(
-    size_t rows, Int64 base, Int64 prev, const PaddedPODArray<UInt64> & offsets, const InvisibleRowsMask * invisible_rows) const
+    size_t rows, Int64 base, Int64 prev, PaddedSpan<const UInt64> offsets, const InvisibleRowsMask * invisible_rows) const
 {
     const size_t child_rows = peekNodeRows();
     const bool has_unreferenced_rows = static_cast<size_t>(base) > 0 || static_cast<size_t>(prev) < child_rows;
