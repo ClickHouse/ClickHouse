@@ -480,17 +480,61 @@ HANDLE makeInheritable(HANDLE handle)
     return res;
 }
 
+/// Creates the job that the program runs in.
+///
+/// If this process is terminated, the job is closed, and the program is terminated as well, as if it were
+/// the same process.
+///
+/// The program takes its memory limit from the job that it is in (see `getWindowsJobObjectMemoryLimit` in
+/// base/base/getMemoryAmount.cpp), and it can only ask about the innermost one, which is this new job. So
+/// if this process is in a job with a memory limit, e.g. the job of a container, the new job repeats that
+/// limit: the program sees what it sees when it is run directly. It does not change what is allowed,
+/// because the outer job applies its limit to the processes of the new one as well.
+HANDLE createJob()
+{
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job)
+    {
+        fail(L"create a job object");
+        return nullptr;
+    }
+
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+    /// It fails if this process is not in a job, which is the usual case.
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION outer_limits{};
+    if (QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &outer_limits, sizeof(outer_limits), nullptr))
+    {
+        if (outer_limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY)
+        {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            limits.JobMemoryLimit = outer_limits.JobMemoryLimit;
+        }
+        if (outer_limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY)
+        {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            limits.ProcessMemoryLimit = outer_limits.ProcessMemoryLimit;
+        }
+    }
+
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+    {
+        fail(L"set the limits of a job object");
+        CloseHandle(job);
+        return nullptr;
+    }
+
+    return job;
+}
+
 /// Runs the program with the command line of this process and waits for it.
 bool run(const std::wstring & path, DWORD & exit_code)
 {
-    /// If this process is terminated, the program is terminated as well, as if it were the same process.
-    HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    if (job)
-    {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
-    }
+    /// It is never closed: the program is terminated when it is.
+    HANDLE job = createJob();
+    if (!job)
+        return false;
 
     SetConsoleCtrlHandler(handleConsoleEvent, TRUE);
 
@@ -508,8 +552,12 @@ bool run(const std::wstring & path, DWORD & exit_code)
     if (!CreateProcessW(path.c_str(), command_line.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED, nullptr, nullptr, &startup_info, &process))
         return fail(L"run '" + path + L"'");
 
-    if (job)
-        AssignProcessToJobObject(job, process.hProcess);
+    if (!AssignProcessToJobObject(job, process.hProcess))
+    {
+        fail(L"put '" + path + L"' into a job object");
+        TerminateProcess(process.hProcess, 1);
+        return false;
+    }
     program_process.store(process.hProcess);
     ResumeThread(process.hThread);
     CloseHandle(process.hThread);

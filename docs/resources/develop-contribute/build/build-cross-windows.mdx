@@ -126,9 +126,9 @@ The first run of the self-extracting executable has been tried on the same syste
 with arguments, the standard input and the exit code passed through; from a path with spaces
 and non-ASCII characters; by name through `PATH`; four processes started from the same file
 at once; the decompressor killed while the program runs; Ctrl+C during the first run; the
-console closed during the first run (on two of the three systems); a truncated and a damaged
-file, which are reported and left as they are; and `clickhouse.exe local` used interactively in
-a pseudo console.
+console closed during the first run (on two of the three systems); the first run inside a job
+with a memory limit; a truncated and a damaged file, which are reported and left as they are;
+and `clickhouse.exe local` used interactively in a pseudo console.
 
 ## Current state {#current-state}
 
@@ -243,9 +243,12 @@ one for POSIX relies on two things that Windows doesn't have:
 
 - There is no `exec`. The decompressor starts the program as a child process with its own
   command line and standard handles, waits for it, and returns its exit code. The child is in a
-  job object, so it is terminated together with the decompressor. Console events are left to the
-  program: the decompressor ignores Ctrl+C, and when the console is closed, it waits for the
-  program, which has the same time to finish as when it is run directly.
+  job object, so it is terminated together with the decompressor. The program asks its job for
+  the memory limit, and it can only ask the innermost one, so if the decompressor is itself in a
+  job with a memory limit, such as the job of a container, the new job repeats that limit.
+  Console events are left to the program: the decompressor ignores Ctrl+C, and when the console
+  is closed, it waits for the program, which has the same time to finish as when it is run
+  directly.
 - The file of a running program can be renamed, but it can't be deleted or overwritten. The
   decompressor writes the program to `clickhouse.exe.decompressed`, renames its own file to
   `clickhouse.exe.compressed`, and renames the program to `clickhouse.exe`. The file
@@ -260,8 +263,8 @@ one for POSIX relies on two things that Windows doesn't have:
 All of it happens on the first run only. If several processes are started from the same file
 at once, one of them decompresses it, and the others wait and then run the program.
 
-There is no stripped variant of the Windows binary. It has no debug info, and about 100 MB of
-its 420 MB is the symbol table.
+There is no stripped variant of the Windows binary. It has no debug info, and about a quarter
+of it is the symbol table.
 
 ## CI {#ci}
 
@@ -274,7 +277,7 @@ installs `mingw-w64`.
 The job publishes `clickhouse.exe` as an artifact, linked from its CI report. It is a
 self-extracting executable, as for the other platforms (see
 [The self-extracting executable](#the-self-extracting-executable)), so that it can be
-downloaded to a Windows machine and run there: about 90 MB instead of 420 MB.
+downloaded to a Windows machine and run there: about 90 MB instead of 440 MB.
 Nothing else in CI uses it. The binary of the latest commit in `master` is also available at a
 fixed address, like the binaries of the other platforms:
 
