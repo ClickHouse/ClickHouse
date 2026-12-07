@@ -48,7 +48,9 @@ private:
     bool initialized = false;
     std::unique_ptr<MergeTreeReaderStream> stream;
     /// Read since the last `registerReadRanges`, see `CompressedReadBufferBase::setRangesReadSink`.
-    ReadRangesRegistry::FileRanges ranges_read;
+    CompressedBlockRanges ranges_read;
+    /// Of `read_ranges_registry`, looked up at the first flush.
+    ReadRangesRegistry::ReadRanges * read_ranges = nullptr;
 };
 
 }

@@ -5,13 +5,12 @@
 #include <Common/Stopwatch.h>
 
 #include <atomic>
-#include <Common/ListWithMemoryTracking.h>
+#include <list>
 #include <memory>
 #include <span>
 #include <vector>
 #include <Processors/ProcessorsProfileLogInfo.h>
 #include <Processors/IProcessor_fwd.h>
-#include <Processors/QueryPlan/PlanStepIndex.h>
 #include <fmt/format.h>
 
 class EventCounter;
@@ -24,10 +23,14 @@ class IQueryPlanStep;
 class ISpillable;
 
 struct StorageLimits;
-using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
+using StorageLimitsList = std::list<StorageLimits>;
 
 class RowsBeforeStepCounter;
 using RowsBeforeStepCounterPtr = std::shared_ptr<RowsBeforeStepCounter>;
+
+class IProcessor;
+using ProcessorPtr = std::shared_ptr<IProcessor>;
+using Processors = std::list<ProcessorPtr>;
 
 class StepWallClock;
 
@@ -250,12 +253,8 @@ public:
     /** You must call this method if 'prepare' returned UpdatePipeline.
       * This method cannot access any port, but it can create new ports for current processor.
       *
-      * Method should fill `update` with new already connected processors or disconnected finished processors.
-      * All added processors must be connected only to each other or current processor.
-      *
-      * Append a new processor to `update.to_add` before connecting it. Every allocation may throw, and if the
-      * method throws, the executor keeps the processors in `update.to_add` alive, because the ports of the
-      * current processor and of the other new processors may point at them.
+      * Method should return set of new already connected processors or disconnected finished processors.
+      * All returned processors must be connected only to each other or current processor.
       *
       * Method can't move data from/to port or perform calculations.
       * 'prepare' should be called again after this operation.
@@ -265,7 +264,7 @@ public:
         Processors to_add;
         Processors to_remove;
     };
-    virtual void updatePipeline(PipelineUpdate & update);
+    virtual PipelineUpdate updatePipeline();
 
     /// Why the processor is being cancelled, chosen by the caller of cancel.
     enum class CancelReason : uint8_t
@@ -333,8 +332,7 @@ public:
     void inheritQueryPlanStepFromParent(const IProcessor & parent, size_t group);
 
     const IQueryPlanStep * getQueryPlanStep() const { return query_plan_step; }
-    /// `IQueryPlanStep::getStepIndex` of the step, or `PlanStepIndex::NONE` if there is none.
-    [[nodiscard]] UInt64 getQueryPlanStepIndex() const { return query_plan_step_index; }
+    const String & getStepUniqID() const { return step_uniq_id; }
     size_t getQueryPlanStepGroup() const { return query_plan_step_group; }
     const String & getPlanStepName() const { return plan_step_name; }
     const String & getPlanStepDescription() const { return plan_step_description; }
@@ -391,13 +389,6 @@ public:
     /// You should zero internal counters in the call, in order to make in idempotent.
     virtual std::optional<ReadProgress> getReadProgress() { return std::nullopt; }
 
-    /// Whether the processor is a source that may not end by itself, such as a `STREAM` subscription, a full
-    /// scan of `system.numbers` or a recursive CTE: it may produce data until its consumers stop reading. An
-    /// operator that returns rows only at the end of its input, such as a spilled `DISTINCT`, might never
-    /// return any over such a source. A source that reads stored data, a file or a remote server reports
-    /// false: that data ends unless whatever provides it never stops, which the source cannot tell.
-    virtual bool isUnboundedSource() const { return false; }
-
     /// Set rows_before_limit counter for current processor.
     /// This counter is used to calculate the number of rows right before any filtration of LimitTransform.
     virtual void setRowsBeforeLimitCounter(RowsBeforeStepCounterPtr /* counter */) { }
@@ -444,7 +435,9 @@ private:
     size_t stream_number = NO_STREAM;
 
     const IQueryPlanStep * query_plan_step = nullptr;
-    UInt64 query_plan_step_index = PlanStepIndex::NONE;
+    String step_uniq_id;
+    /// One plus `IQueryPlanStep::getStepIndex` of `query_plan_step`, or 0 without a step.
+    size_t query_plan_step_id = 0;
     size_t query_plan_step_group = 0;
     StepWallClock * query_plan_step_wall_clock_ptr = nullptr;
 

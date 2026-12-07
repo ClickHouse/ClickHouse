@@ -92,8 +92,7 @@ namespace
 }
 
 
-AccessRights ContextAccess::addImplicitAccessRights(
-    const AccessRights & access, const AccessControl & access_control, bool limited_by_authentication_grants)
+AccessRights ContextAccess::addImplicitAccessRights(const AccessRights & access, const AccessControl & access_control)
 {
     AccessFlags max_flags;
 
@@ -196,8 +195,7 @@ AccessRights ContextAccess::addImplicitAccessRights(
     res.modifyFlags(modifier);
 
     /// If "select_from_system_db_requires_grant" is enabled we provide implicit grants only for a few tables in the system database.
-    /// So does a session limited by the GRANTS clause: the query logs there show the queries made with the user's other credentials.
-    if (access_control.doesSelectFromSystemDatabaseRequireGrant() || limited_by_authentication_grants)
+    if (access_control.doesSelectFromSystemDatabaseRequireGrant())
     {
         static constexpr std::string_view always_accessible_tables[] = {
             /// Constant tables
@@ -243,9 +241,7 @@ AccessRights ContextAccess::addImplicitAccessRights(
         /// granted implicitly to everyone - but only while the feature is enabled and the name is actually
         /// backed by `StorageSystemUserQueryLog`. When it is disabled, the name can back a regular table
         /// (or the raw query log via `query_log.table = user_query_log`), which must not become world-readable.
-        /// A session limited by the GRANTS clause does not get it: the records include the queries
-        /// made with the other authentication methods of the user.
-        if (access_control.isUserQueryLogEnabled() && !limited_by_authentication_grants)
+        if (access_control.isUserQueryLogEnabled())
             res.grant(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "user_query_log");
 
         if (max_flags.contains(AccessType::SHOW_USERS))
@@ -521,8 +517,7 @@ void ContextAccess::calculateAccessRights() const
         mixed_access.makeIntersection(AccessRights{*params.authentication_grants});
 
     access = std::make_shared<AccessRights>(std::move(mixed_access));
-    access_with_implicit
-        = std::make_shared<AccessRights>(addImplicitAccessRights(*access, *access_control, params.authentication_grants != nullptr));
+    access_with_implicit = std::make_shared<AccessRights>(addImplicitAccessRights(*access, *access_control));
 
     if (trace_log)
     {

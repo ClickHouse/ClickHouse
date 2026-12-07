@@ -1,7 +1,0 @@
-zstd_base	505160
-lz4_base	522240
-zstd_checksum_mismatch	CANNOT_DECOMPRESS
-zstd_decodes_fewer_bytes_than_declared	INCORRECT_DATA
-lz4_output_overruns_declared	INCORRECT_DATA
-lz4_bad_match_offset	CANNOT_DECOMPRESS
-lz4_decodes_fewer_bytes_than_declared	INCORRECT_DATA

@@ -339,35 +339,6 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         }
     }
 
-    /// Calls `f(row)` for the rows of [row_begin, row_end) whose position `emplaceKey` has not found since `resetCache`.
-    /// For the other rows `emplaceKey` returns the cached result, which is never inserted.
-    template <typename F>
-    ALWAYS_INLINE void forEachRowOfNewPosition(size_t row_begin, size_t row_end, F && f)
-    {
-        const auto for_each_row = [&]<typename Index>(const PaddedPODArray<Index> & indexes)
-        {
-            const Index * index_data = indexes.data();
-            const VisitValue * visited = visit_cache.data();
-            for (size_t row = row_begin; row < row_end; ++row)
-            {
-                if (visited[index_data[row]] != VisitValue::Found) [[unlikely]]
-                {
-                    f(row);
-                    visited = visit_cache.data();
-                }
-            }
-        };
-
-        switch (size_of_index_type)
-        {
-            case sizeof(UInt8): for_each_row(assert_cast<const ColumnUInt8 &>(*positions).getData()); return;
-            case sizeof(UInt16): for_each_row(assert_cast<const ColumnUInt16 &>(*positions).getData()); return;
-            case sizeof(UInt32): for_each_row(assert_cast<const ColumnUInt32 &>(*positions).getData()); return;
-            case sizeof(UInt64): for_each_row(assert_cast<const ColumnUInt64 &>(*positions).getData()); return;
-            default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type for low cardinality column.");
-        }
-    }
-
     ALWAYS_INLINE bool isNullAt(size_t i)
     {
         if (!is_nullable)
@@ -865,7 +836,7 @@ struct HashMethodSerialized
 
         size_t l2_size = getL2CacheSize();
         // Calculate the average row size.
-        size_t avg_row_size = total_size / std::max(row_sizes.size(), 1uz);
+        size_t avg_row_size = total_size / std::max(row_sizes.size(), 1UL);
         // Use batch serialization only if total size fits in 4x L2 cache and average row size is small.
         return total_size <= 4 * l2_size && avg_row_size < 128;
     }

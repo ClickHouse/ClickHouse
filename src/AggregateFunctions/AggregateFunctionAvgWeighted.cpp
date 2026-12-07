@@ -208,8 +208,7 @@ bool allowTypes(const DataTypePtr& left, const DataTypePtr& right) noexcept
 
     constexpr auto allow = [](WhichDataType t)
     {
-        /// The 512-bit integers are not supported: the function has a kernel for every pair of the types of its arguments.
-        return (t.isInt() || t.isUInt() || t.isNativeFloat()) && !t.isInt512() && !t.isUInt512();
+        return t.isInt() || t.isUInt() || t.isNativeFloat();
     };
 
     return allow(l_dt) && allow(r_dt);
