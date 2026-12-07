@@ -417,19 +417,24 @@ void HTTPHandler::processQuery(
     /// This is checked only after `customizeQueryParam` has had a chance to claim the parameter, so
     /// that a query parameter (`param_<name>`) or a parameter declared by a handler whose name
     /// happens to end with one of these suffixes is not discarded as the metadata of an external table.
-    auto is_external_table_metadata = [&] (const String & name)
+    /// Returns the name of the external table that the parameter would describe, or an empty string.
+    auto get_external_table_of_metadata = [&] (const String & name) -> String
     {
         if (!has_external_data)
-            return false;
+            return {};
 
         static const Names reserved_param_suffixes = {"_format", "_types", "_structure", "_decompress", "_disable_checksum"};
         for (const String & suffix : reserved_param_suffixes)
         {
             if (endsWith(name, suffix))
-                return !access_control.isSettingNameAllowed(name);
+            {
+                if (access_control.isSettingNameAllowed(name))
+                    return {};
+                return name.substr(0, name.size() - suffix.size());
+            }
         }
 
-        return false;
+        return {};
     };
 
     auto is_known_setting = [&](const String & name) -> bool
@@ -451,6 +456,11 @@ void HTTPHandler::processQuery(
     /// from unrecognized ones.
     std::vector<String> url_filters_from_params;
     std::vector<std::pair<String, String>> deferred_unrecognized_params;
+    /// Parameters that look like the metadata of an external table: (name, value, name of the table).
+    /// Which external tables the request uploads is known only after its body is parsed, so whether
+    /// such a parameter is really metadata, or an unrecognized parameter (e.g. a filter on a column
+    /// named `codec_decompress`), is decided after that.
+    std::vector<std::tuple<String, String, String>> possible_external_table_metadata;
 
     /// Settings can be overridden in the query.
     SettingsChanges settings_changes;
@@ -460,8 +470,11 @@ void HTTPHandler::processQuery(
             continue;
         if (customizeQueryParam(query_parameters, key, value))
             continue;
-        if (is_external_table_metadata(key))
+        if (String table = get_external_table_of_metadata(key); !table.empty())
+        {
+            possible_external_table_metadata.emplace_back(key, value, std::move(table));
             continue;
+        }
         /// `filter` is a construction setting, but the HTTP interface allows multiple `?filter=`
         /// parameters combined with AND, so collect them here rather than letting the single-valued
         /// `is_known_setting` path apply only the last one. This runs after `customizeQueryParam`, so
@@ -1060,6 +1073,24 @@ void HTTPHandler::processQuery(
     /// because memory_profiler_sample_probability/memory_profiler_step are not applied yet,
     /// they will be applied in ProcessList::insert() from executeQuery() itself.
     const auto & raw_query = getQuery(request, params, context, *in_post_maybe_compressed);
+
+    /// The external tables are loaded now. A parameter that only looks like the metadata of an
+    /// external table, while no external table of that name was uploaded, is an unrecognized
+    /// parameter: treat it as a filter when that is enabled. Otherwise it is ignored, as before.
+    if (!possible_external_table_metadata.empty() && settings[Setting::http_allow_filters_as_unrecognized_url_parameters])
+    {
+        const Tables external_tables = context->getExternalTables();
+        for (const auto & [key, value, table] : possible_external_table_metadata)
+        {
+            if (external_tables.contains(table))
+                continue;
+            if (runs_with_sql_security)
+                rejectRequestInput(key);
+            String f = parseURLParameterAsFilter(key, value);
+            if (!f.empty())
+                url_filters_from_unrecognized.push_back(f);
+        }
+    }
 
     /// Combine all HTTP filter sources into the `filter` setting. The query-construction settings
     /// (`select`/`filter`/`order`/`sort`/`page`) are applied by the engine in `executeQuery`, on the
