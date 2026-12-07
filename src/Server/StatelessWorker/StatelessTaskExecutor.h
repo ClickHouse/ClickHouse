@@ -51,9 +51,9 @@ public:
         /// Error code of a failed or failing task, 0 otherwise.
         int error_code = 0;
         /// Log lines drained on this poll together with the loss counters; set only when the task
-        /// collects logs (see `startTask`).
+        /// collects logs (see `setupTask`).
         std::optional<TaskLogsPayload> logs;
-        /// What the coordinator asked to collect at `start`; empty for an unknown task id.
+        /// What the coordinator asked to collect at `start_tasks`; empty for an unknown task id.
         TaskCollectors collectors;
     };
 
@@ -72,8 +72,6 @@ public:
         UInt64 count TSA_GUARDED_BY(mutex) = 0;
     };
 
-    /// Ignores a task cancelled before its start arrived.
-    Result startTask(const String & unique_task_id, DistributedQueryTaskDescription task, const String & unique_temp_file_path, const TaskCollectors & collectors);
     /// Starts the tasks of a `start_tasks` batch of the query `unique_query_id`, skipping those cancelled before their start or
     /// already started. A task that cannot be scheduled fails the call; the tasks scheduled before it keep running.
     /// Returns false for a query with no task on this worker when `max_queries` queries have tasks here.
@@ -149,7 +147,7 @@ private:
         std::shared_ptr<LogsQueueSlot> logs_queue = std::make_shared<LogsQueueSlot>();
         /// Lines handed to status replies so far.
         std::shared_ptr<ForwardedLogsCounter> forwarded_logs = std::make_shared<ForwardedLogsCounter>();
-        /// The query of a task started by `startTasks`, which keys its `WorkerQueryController`; empty for `startTask`.
+        /// The query of the task, which keys its `WorkerQueryController`.
         String unique_query_id;
         /// Set under `tasks_mutex` by a `forget` that came while the task was running.
         bool forget_when_ended = false;
