@@ -75,9 +75,13 @@ with Client(host, port) as admin, Client(host, port, user, "password") as client
     print(admin.fetch(f"{database}.parquet_topic", 0, 0)[0] == INVALID_TOPIC_EXCEPTION)
 EOF
 
+# The other users see all rows, even if `users_without_row_policies_can_read_rows` is disabled (as in the fast test):
+# the permissive policy for them is created before the restrictive one and dropped after it.
 $CLICKHOUSE_CLIENT -q "
     GRANT SELECT ON default.__consumer_offsets TO ${USER_NAME};
     DROP ROW POLICY IF EXISTS ${POLICY_NAME} ON default.__consumer_offsets;
+    DROP ROW POLICY IF EXISTS ${POLICY_NAME}_others ON default.__consumer_offsets;
+    CREATE ROW POLICY ${POLICY_NAME}_others ON default.__consumer_offsets USING 1 TO ALL EXCEPT ${USER_NAME};
     CREATE ROW POLICY ${POLICY_NAME} ON default.__consumer_offsets USING group_id = '${CLICKHOUSE_DATABASE}_visible' TO ${USER_NAME};
 "
 
@@ -117,5 +121,6 @@ EOF
 
 $CLICKHOUSE_CLIENT -q "
     DROP ROW POLICY ${POLICY_NAME} ON default.__consumer_offsets;
+    DROP ROW POLICY ${POLICY_NAME}_others ON default.__consumer_offsets;
     DROP USER ${USER_NAME};
 "
