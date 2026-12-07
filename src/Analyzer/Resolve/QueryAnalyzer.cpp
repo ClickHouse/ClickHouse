@@ -2689,6 +2689,29 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(
                 auto table_identifier_lookup = IdentifierLookup{matcher_node_typed.getQualifiedIdentifier(), IdentifierLookupContext::TABLE_EXPRESSION};
                 auto * table_probe_scope = scope.context->getSettingsRef()[Setting::table_alias_hides_original_name]
                     ? expression_scope : &scope;
+                /// A local alias or lambda argument can contain columns from an outer table. The
+                /// column source then identifies that outer scope, but the qualifier was bound
+                /// locally and must compete only with tables in its binding scope.
+                if (table_probe_scope != &scope
+                    && (expression_identifier_resolve_result.isResolvedFromAliases()
+                        || expression_identifier_resolve_result.isResolvedFromExpressionArguments()))
+                {
+                    const auto & qualifier = matcher_node_typed.getQualifiedIdentifier().front();
+                    for (auto * candidate_scope = &scope; candidate_scope && candidate_scope != expression_scope;
+                         candidate_scope = candidate_scope->parent_scope)
+                    {
+                        bool binds_argument = expression_identifier_resolve_result.isResolvedFromExpressionArguments()
+                            && candidate_scope->expression_argument_name_to_node.contains(qualifier)
+                            && !candidate_scope->hidden_expression_arguments.contains(qualifier);
+                        bool binds_alias = expression_identifier_resolve_result.isResolvedFromAliases()
+                            && candidate_scope->aliases.alias_name_to_expression_node.contains(qualifier);
+                        if (binds_argument || binds_alias)
+                        {
+                            table_probe_scope = candidate_scope;
+                            break;
+                        }
+                    }
+                }
                 prefer_table_expression = tryResolveIdentifier(table_identifier_lookup, *table_probe_scope, identifier_resolve_settings).resolved_identifier != nullptr;
             }
 
