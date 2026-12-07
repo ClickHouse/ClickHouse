@@ -2202,7 +2202,10 @@ def test_show_create_replaced_table(started_cluster):
             f"http://localhost:{started_cluster.iceberg_rest_catalog_port}/v1/namespaces/{namespace}/tables/{column}"
         )
         response.raise_for_status()
-        responses.append(response.json())
+        load_table = response.json()
+        # The catalog has complete metadata, but ClickHouse cannot read its file pointer.
+        load_table["metadata-location"] = f"{load_table['metadata']['location']}/metadata/v99999.metadata.json"
+        responses.append(load_table)
 
     # Each `LoadTable` resolves a different table, making a repeated lookup observable.
     port = 8182
@@ -2225,6 +2228,14 @@ def test_show_create_replaced_table(started_cluster):
             assert f"PARTITION BY {column}\n" in definition
             assert f"ORDER BY {column}\n" in definition
             assert f"http://minio1:9001/warehouse-rest/{namespace}/{location}/" in definition
+        row = json.loads(node.query(
+            "SELECT engine, engine_full, create_table_query FROM system.tables "
+            f"WHERE database = '{database}' AND name = 'ns.replace' "
+            "SETTINGS show_data_lake_catalogs_in_system_tables = 1 FORMAT JSONEachRow"
+        ))
+        assert row["engine"] == "IcebergS3"
+        assert f"/{namespace}/new_data/" in row["engine_full"]
+        assert "ORDER BY after" in row["create_table_query"]
     finally:
         node.query(f"DROP DATABASE IF EXISTS {database}")
         node.exec_in_container(["pkill", "-f", "^python3 /tmp/replacement_catalog.py"])
@@ -2860,7 +2871,7 @@ def test_system_tables_metadata_unresolvable_does_not_abort_scan(started_cluster
     node.query(f"DROP DATABASE IF EXISTS {CATALOG_NAME}")
 
 
-def test_system_tables_lazy_metadata_access_failure_does_not_abort_scan(started_cluster):
+def test_show_create_uses_catalog_metadata_without_storage_access(started_cluster):
     node = started_cluster.instances["node1"]
     catalog = load_catalog_impl(started_cluster)
     namespace = f"show_definition_isolation_{uuid.uuid4().hex}"
@@ -2896,17 +2907,20 @@ def test_system_tables_lazy_metadata_access_failure_does_not_abort_scan(started_
             broken = rows_by_database[broken_database]
             assert healthy["create_table_query"].startswith("CREATE TABLE")
             assert healthy["engine_full"]
-            # A nonempty engine proves the iterator returned a storage; rendering fails later.
             assert broken["engine"]
-            assert broken["create_table_query"] == ""
-            assert broken["engine_full"] == ""
-            assert broken["as_select"] == ""
-            error = node.query_and_get_error(
+            assert "PARTITION BY icebergDay(datetime)" in broken["create_table_query"]
+            assert "ORDER BY symbol" in broken["create_table_query"]
+            assert broken["engine_full"] == healthy["engine_full"]
+            definition = node.query(
                 f"SHOW CREATE TABLE {broken_database}.`{namespace}.keys`",
                 settings=settings,
             )
-            assert "S3_ERROR" in error
-            assert "ACCESS_DENIED" in error
+            assert "PARTITION BY icebergDay(datetime)" in definition
+            assert "ORDER BY symbol" in definition
+        # Reading data still requires valid backing-storage credentials.
+        error = node.query_and_get_error(f"SELECT * FROM {broken_database}.`{namespace}.keys`")
+        assert "S3_ERROR" in error
+        assert "ACCESS_DENIED" in error
     finally:
         node.query(f"DROP DATABASE IF EXISTS {broken_database}")
         node.query(f"DROP DATABASE IF EXISTS {healthy_database}")

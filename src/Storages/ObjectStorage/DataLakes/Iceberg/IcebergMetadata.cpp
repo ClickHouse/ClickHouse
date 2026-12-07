@@ -2227,9 +2227,19 @@ IcebergMetadata::CurrentTableDefinition IcebergMetadata::getCurrentTableDefiniti
     auto metadata_object = getMetadataJSONObject(
         latest.path, object_storage, persistent_components.metadata_cache, local_context, log,
         latest.compression_method, persistent_components.table_uuid);
-    auto schema_id = parseTableSchema(metadata_object, *persistent_components.schema_processor);
+    return getCurrentTableDefinition(
+        metadata_object, local_context, (*data_lake_settings)[DataLakeStorageSetting::iceberg_timezone_for_timestamptz].value);
+}
+
+IcebergMetadata::CurrentTableDefinition IcebergMetadata::getCurrentTableDefinition(
+    const Poco::JSON::Object::Ptr & metadata_object, ContextPtr local_context, const String & timezone_for_timestamptz)
+{
+    validateTableMetadata(*metadata_object, "Iceberg table definition");
+    IcebergSchemaProcessor::checkTableSchemas(*metadata_object);
+    IcebergSchemaProcessor schema_processor(local_context->getSettingsRef()[Setting::allow_geo_types_in_iceberg], timezone_for_timestamptz);
+    auto schema_id = parseTableSchema(metadata_object, schema_processor);
     CurrentTableDefinition result;
-    result.columns = *persistent_components.schema_processor->getClickHouseTableSchemaById(schema_id);
+    result.columns = *schema_processor.getClickHouseTableSchemaById(schema_id);
     auto partition_by = getPartitionKeyASTFromMetadata(metadata_object);
     auto order_by = getSortingKeyASTFromMetadata(metadata_object);
     result.keys_representable = partition_by.has_value() && order_by.has_value();

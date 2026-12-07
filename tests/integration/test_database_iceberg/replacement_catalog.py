@@ -3,7 +3,7 @@
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 
 class Catalog(HTTPServer):
@@ -15,11 +15,17 @@ class Catalog(HTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        path = urlparse(self.path).path
+        uri = urlparse(self.path)
+        path = uri.path
         if path == "/":
             payload = b"OK"
         elif path == "/v1/config":
             payload = json.dumps({"defaults": {}, "overrides": {}}).encode()
+        elif path == "/v1/namespaces":
+            namespaces = [] if parse_qs(uri.query).get("parent") else [["ns"]]
+            payload = json.dumps({"namespaces": namespaces}).encode()
+        elif path == "/v1/namespaces/ns/tables":
+            payload = json.dumps({"identifiers": [{"namespace": ["ns"], "name": "replace"}]}).encode()
         elif path == "/v1/namespaces/ns/tables/replace":
             response = self.server.responses[min(self.server.loads, len(self.server.responses) - 1)]
             self.server.loads += 1

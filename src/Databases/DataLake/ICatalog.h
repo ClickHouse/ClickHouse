@@ -63,6 +63,8 @@ enum class DataLakeTableFormat : uint8_t
 struct DataLakeSpecificProperties
 {
     std::string iceberg_metadata_file_location;
+    /// Complete metadata supplied by the catalog in this response, when available.
+    Poco::JSON::Object::Ptr iceberg_metadata = nullptr;
 };
 
 /// A class representing table metadata,

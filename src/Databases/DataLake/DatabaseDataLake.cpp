@@ -1549,10 +1549,9 @@ StoragePtr DatabaseDataLake::createTableFromMetadata(
         if (!metadata_location.empty())
         {
             metadata_location = table_metadata.getMetadataLocation(metadata_location);
+            (*storage_settings)[DB::DataLakeStorageSetting::iceberg_metadata_file_path] = metadata_location;
+            explicit_metadata_location = metadata_location;
         }
-
-        (*storage_settings)[DB::DataLakeStorageSetting::iceberg_metadata_file_path] = metadata_location;
-        explicit_metadata_location = metadata_location;
     }
 
     const auto catalog_uuid = table_metadata.getTableUUID();
@@ -2266,12 +2265,19 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     auto columns = getTableSchema(*catalog, table_metadata, settings);
     if (table_metadata.isDefaultReadableTable() && catalog->getTableFormat(table_metadata) == DataLake::DataLakeTableFormat::ICEBERG)
     {
-        /// Use the same catalog response for the location, metadata pointer, and credentials.
-        /// A second lookup could resolve a replacement table with the same name.
-        auto table = createTableFromMetadata(
-            name, context_, table_metadata, catalog, settings_version,
-            /* lightweight */ false, /* ignore_if_not_iceberg */ false, /* use_stateful_tables */ false, /* allow_cluster_storage */ false);
-        auto definition = getIcebergMetadata(table, context_)->getCurrentTableDefinition(context_);
+        /// A complete catalog response needs no object-storage access. Both paths use the same
+        /// resolved table for its location and definition, even if the catalog name is replaced.
+        auto definition = [&]
+        {
+            if (auto properties = table_metadata.getDataLakeSpecificProperties(); properties && properties->iceberg_metadata)
+                return IcebergMetadata::getCurrentTableDefinition(
+                    properties->iceberg_metadata, context_, settings[DatabaseDataLakeSetting::iceberg_timezone_for_timestamptz]);
+
+            auto table = createTableFromMetadata(
+                name, context_, table_metadata, catalog, settings_version,
+                /* lightweight */ false, /* ignore_if_not_iceberg */ false, /* use_stateful_tables */ false, /* allow_cluster_storage */ false);
+            return getIcebergMetadata(table, context_)->getCurrentTableDefinition(context_);
+        }();
         columns = std::move(definition.columns);
         if (definition.keys_representable)
         {

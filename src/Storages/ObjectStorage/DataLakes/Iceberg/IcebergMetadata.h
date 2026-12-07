@@ -97,6 +97,10 @@ public:
     /// Current schema and default keys from one metadata file, independent of historical read settings.
     CurrentTableDefinition getCurrentTableDefinition(ContextPtr local_context) const;
 
+    /// Interpret a complete catalog response without accessing object storage.
+    static CurrentTableDefinition getCurrentTableDefinition(
+        const Poco::JSON::Object::Ptr & metadata_object, ContextPtr local_context, const String & timezone_for_timestamptz);
+
     std::optional<DataLakeTableStateSnapshot> getTableStateSnapshot(ContextPtr local_context) const override;
     std::unique_ptr<StorageInMemoryMetadata> buildStorageMetadataFromState(const DataLakeTableStateSnapshot &, ContextPtr local_context) const override;
     SettingsChanges getSettingsToResolveState(const DataLakeTableStateSnapshot & state) const override;
