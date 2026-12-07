@@ -31,6 +31,7 @@ public:
     virtual ~IBackup() = default;
 
     /// Name of the backup.
+    //virtual const String & getName() const = 0;
     virtual const String & getNameForLogging() const = 0;
 
     enum class OpenMode : uint8_t
@@ -184,9 +185,6 @@ public:
 
     /// Try to remove all files copied to the backup. Could be used after setIsCorrupted().
     virtual bool tryRemoveAllFiles() noexcept = 0;
-
-    /// Try to remove the lock file of a backup which wrote nothing else. Could be used after setIsCorrupted().
-    virtual bool tryRemoveLockFileIfNothingWritten() noexcept = 0;
 };
 
 using BackupPtr = std::shared_ptr<const IBackup>;

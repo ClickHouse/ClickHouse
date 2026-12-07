@@ -9,29 +9,12 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-#if USE_EMBEDDED_COMPILER
-/// The code of the JIT of `DivideFloatingImpl`. It is not in the method of the struct, which is a function for every pair of types
-/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
-static NO_INLINE llvm::Value * compileDivideFloating(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool /*is_signed*/)
-{
-    if (left->getType()->isIntegerTy())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "DivideFloatingImpl expected a floating-point type");
-    return b.CreateFDiv(left, right);
-}
-#endif
-
 template <typename A, typename B>
 struct DivideFloatingImpl
 {
     using ResultType = typename NumberTraits::ResultOfFloatingPointDivision<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
-    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
-    static constexpr bool has_left_constant_loop = true;
-    static constexpr bool has_right_constant_loop = true;
-
-    /// Documentation-only — see `PlusImpl::signature_documentation`.
-    static constexpr auto signature_documentation = "(Any, Any) -> Any";
 
     template <typename Result = ResultType>
     static NO_SANITIZE_UNDEFINED Result apply(A a [[maybe_unused]], B b [[maybe_unused]])
@@ -42,9 +25,11 @@ struct DivideFloatingImpl
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = true;
 
-    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
+    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
     {
-        return compileDivideFloating(b, left, right, is_signed);
+        if (left->getType()->isIntegerTy())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "DivideFloatingImpl expected a floating-point type");
+        return b.CreateFDiv(left, right);
     }
 #endif
 };
@@ -52,8 +37,6 @@ struct DivideFloatingImpl
 template <typename A, typename B>
 struct DivideFloatingOrNullImpl : DivideFloatingImpl<A, B>
 {
-    /// Unlike in `divide`, a constant left argument is rare, so there is no loop for it: see `NumericKernels`.
-    static constexpr bool has_left_constant_loop = false;
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = false;
 #endif
@@ -67,9 +50,7 @@ using FunctionDivideLegacy = BinaryArithmeticOverloadResolver<DivideFloatingImpl
 class FunctionDivideExactBase final : public IFunctionBase
 {
 public:
-    FunctionDivideExactBase(FunctionBasePtr implementation_, bool allow_constant_folding_)
-        : implementation(std::move(implementation_))
-        , allow_constant_folding(allow_constant_folding_)
+    explicit FunctionDivideExactBase(FunctionBasePtr implementation_) : implementation(std::move(implementation_))
     {
     }
 
@@ -102,7 +83,7 @@ public:
 
     bool isSuitableForConstantFolding() const override
     {
-        return allow_constant_folding && implementation->isSuitableForConstantFolding();
+        return implementation->isSuitableForConstantFolding();
     }
     ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
     {
@@ -142,7 +123,6 @@ public:
 
 private:
     FunctionBasePtr implementation;
-    bool allow_constant_folding;
 };
 
 class FunctionDivideExact final : public IFunctionOverloadResolver
@@ -178,12 +158,7 @@ public:
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &) const override
     {
-        /// Keep a potentially throwing integer division as an expression until execution.
-        /// Folding it while resolving an unselected `if`, `multiIf`, or `CASE` branch defeats
-        /// short-circuit evaluation. Valid constant pairs remain foldable, while a selected or
-        /// top-level invalid pair still throws at execution.
-        return std::make_shared<FunctionDivideExactBase>(
-            delegate(arguments)->build(arguments), !constantExactIntegerDivisionCanThrow(arguments));
+        return std::make_shared<FunctionDivideExactBase>(delegate(arguments)->build(arguments));
     }
 
 private:
