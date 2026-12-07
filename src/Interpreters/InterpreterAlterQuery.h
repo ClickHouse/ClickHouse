@@ -57,8 +57,8 @@ public:
         const StoragePtr & storage,
         const ContextPtr & context_);
 
-    /// The expressions of an `UPDATE` (`ALTER TABLE ... UPDATE` or `UPDATE ... SET`) that copy table data into the
-    /// updated columns: the right-hand sides of the assignments and the predicate. Empty for the lightweight-delete form.
+    /// The expressions of an `UPDATE` (`ALTER TABLE ... UPDATE` or `UPDATE ... SET`) that read table data: the
+    /// right-hand sides of the assignments and the predicate. Only the predicate for the lightweight-delete form.
     static ASTs getUpdateExpressionsReadingTable(
         const IAST & assignments, IAST * predicate, RowExistsColumnKind row_exists_column_kind);
 
@@ -82,7 +82,8 @@ private:
 
     /// Adds `SELECT` on the columns read by the expressions of `command` that are evaluated over the table data:
     /// a column declaration of `ADD COLUMN` / `MODIFY COLUMN` (e.g. `public ALIAS secret`), the assignments and
-    /// predicate of `UPDATE` (e.g. `UPDATE public = secret`), and `MODIFY TTL` (e.g. `GROUP BY id SET public = any(secret)`).
+    /// predicate of `UPDATE` (e.g. `UPDATE public = secret`), the predicate of `DELETE` (e.g. `DELETE WHERE secret = 'x'`),
+    /// and `MODIFY TTL` (e.g. `GROUP BY id SET public = any(secret)`).
     void addRequiredSelectAccessForCommandExpressions(
         AccessRightsElements & required_access,
         const ASTAlterCommand & command,

@@ -32,12 +32,15 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
@@ -993,17 +996,44 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
         required_access.emplace_back(AccessType::SET_DEFINER, definer_name);
 }
 
+/** Replaces the identifiers that name a table, not a column, with `NULL`, so that `RequiredSourceColumnsVisitor`, which
+  * runs on the AST as written, does not take them for columns: the right-hand side of `IN` (`x IN t`, `x IN db.t`)
+  * and the first argument of `dictGet` / `joinGet`. If such an identifier does resolve to a column, the function
+  * requires a constant there and the query fails, so no column data is read through it.
+  */
+static void removeIdentifiersNamingTables(ASTPtr & ast)
+{
+    if (auto * function = ast->as<ASTFunction>(); function && function->arguments)
+    {
+        auto & arguments = function->arguments->children;
+        std::optional<size_t> table_argument;
+        if (functionIsInOrGlobalInOperator(function->name) && arguments.size() == 2)
+            table_argument = 1;
+        else if ((functionIsDictGet(function->name) || functionIsJoinGet(function->name)) && !arguments.empty())
+            table_argument = 0;
+
+        if (table_argument && arguments[*table_argument]->as<ASTIdentifier>())
+            arguments[*table_argument] = make_intrusive<ASTLiteral>(Field());
+    }
+
+    for (auto & child : ast->children)
+        removeIdentifiersNamingTables(child);
+}
+
 /** Adds `SELECT` on every table column that `expressions` read. Used for the expressions of an `ALTER` that are
   * evaluated over the data of the table on behalf of the user, but not by a `SELECT` that would check them:
   *  - the `DEFAULT`, `MATERIALIZED`, `ALIAS` or `EPHEMERAL` expression and the `TTL` of a column are stored in the
   *    table metadata and later evaluated for every reader: a `SELECT` of an `ALIAS` column is authorized by the
   *    grant on the alias name alone (see `collectReferencedColumnNames`);
   *  - the assignments and the predicate of `UPDATE` write the values they read into the updated columns;
+  *  - the predicate of `DELETE` decides which rows disappear, so whoever can read the remaining rows learns it;
   *  - the table `TTL` deletes or moves rows by its condition and `GROUP BY ... SET` writes aggregates into columns.
   * Evaluating such an expression is therefore an act of reading every column it references.
   *
   * Names are taken from the statement as written: a name that does not resolve to a column of the current
   * metadata (a column added or renamed by the same statement) is still checked, which fails closed.
+  * The identifiers that name a table or a dictionary rather than a column (`x IN t`, `dictGet(d, ...)`) are not
+  * columns of this table; reading those objects is checked when the expression is analyzed.
   * SQL user-defined functions are already expanded by `executeToTable` before the access check.
   */
 void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
@@ -1016,8 +1046,13 @@ void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
 {
     RequiredSourceColumnsVisitor::Data data;
     for (const auto & expression : expressions)
-        if (expression)
-            RequiredSourceColumnsVisitor(data).visit(expression);
+    {
+        if (!expression)
+            continue;
+        ASTPtr copy = expression->clone();
+        removeIdentifiersNamingTables(copy);
+        RequiredSourceColumnsVisitor(data).visit(copy);
+    }
 
     const NameSet referenced = data.requiredColumns();
     if (referenced.empty())
@@ -1041,10 +1076,10 @@ void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
 ASTs InterpreterAlterQuery::getUpdateExpressionsReadingTable(
     const IAST & assignments, IAST * predicate, RowExistsColumnKind row_exists_column_kind)
 {
-    /// The lightweight-delete form `_row_exists = 0` (what `DELETE FROM` is rewritten to) only deletes rows, as
-    /// `ALTER DELETE` does, and is authorized the same way. Any other assignment copies what it reads into a column,
-    /// and the predicate decides which rows get the values. As for the `ALTER UPDATE` right, the form counts as a
-    /// delete only when `_row_exists` is known to be the hidden marker.
+    /// The lightweight-delete form `_row_exists = 0` (what `DELETE FROM` is rewritten to) reads nothing but its
+    /// constant. Any other assignment copies what it reads into a column. As for the `ALTER UPDATE` right, the form
+    /// counts as a delete only when `_row_exists` is known to be the hidden marker. The predicate decides which rows
+    /// get the values or disappear, so it is read in both cases.
     ASTs expressions;
     for (const ASTPtr & assignment_ast : assignments.children)
     {
@@ -1053,7 +1088,7 @@ ASTs InterpreterAlterQuery::getUpdateExpressionsReadingTable(
             continue;
         expressions.push_back(assignment.expression());
     }
-    if (!expressions.empty() && predicate)
+    if (predicate)
         expressions.push_back(predicate->ptr());
     return expressions;
 }
@@ -1079,6 +1114,12 @@ void InterpreterAlterQuery::addRequiredSelectAccessForCommandExpressions(
         case ASTAlterCommand::UPDATE:
         {
             expressions = getUpdateExpressionsReadingTable(*command.update_assignments, command.predicate, row_exists_column_kind);
+            break;
+        }
+        case ASTAlterCommand::DELETE:
+        {
+            if (command.predicate)
+                expressions = {command.predicate->ptr()};
             break;
         }
         case ASTAlterCommand::MODIFY_TTL:

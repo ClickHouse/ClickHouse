@@ -1,0 +1,15 @@
+-- denied: DELETE by a column without SELECT
+-- data unchanged
+1	public_1
+2	public_2
+3	public_3
+4	public_4
+-- allowed: a table on the right side of IN
+1	public_1
+2	public_2
+3	updated_lw
+4	public_4
+1	public_1
+2	public_2
+-- allowed after GRANT SELECT(secret)
+2	public_2
