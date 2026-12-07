@@ -304,3 +304,48 @@ def test_archive_syntax_disabled_for_cluster_user(started_cluster):
         )
         == expected
     )
+
+
+def test_archive_syntax_enabled_for_cluster_user(started_cluster):
+    # A plain file whose name has the archive form.
+    for instance in started_cluster.instances.values():
+        instance.exec_in_container(
+            [
+                "bash",
+                "-c",
+                "printf 'c,3\\n' > '/var/lib/clickhouse/user_files/literal_archive_syntax.zip :: member.csv'",
+            ]
+        )
+
+    node = started_cluster.instances["s0_0_0"]
+    query = "SELECT * FROM {} 'CSV', 's String, i UInt32') ORDER BY i"
+    expected = "c\t3\n"
+    # The initiator reads the path as a plain file because of its session setting, not a SETTINGS clause.
+    no_archive_syntax = {"allow_archive_path_syntax": 0}
+    assert (
+        node.query(
+            query.format("file('literal_archive_syntax.zip :: member.csv',"),
+            settings=no_archive_syntax,
+        )
+        == expected
+    )
+    for path in (
+        "literal_archive_syntax.zip :: member.csv",
+        "literal_archive_syntax*.zip :: member.csv",
+    ):
+        assert (
+            node.query(
+                query.format(f"fileCluster('my_cluster', '{path}',"),
+                settings=no_archive_syntax,
+            )
+            == expected
+        )
+        # The user of this cluster cannot disable the archive syntax.
+        error = node.query_and_get_error(
+            query.format(f"fileCluster('archive_syntax_cluster', '{path}',"),
+            settings=no_archive_syntax,
+        )
+        assert (
+            "SETTING_CONSTRAINT_VIOLATION" in error
+            and "allow_archive_path_syntax" in error
+        )

@@ -8,6 +8,14 @@
                 </allow_archive_path_syntax>
             </constraints>
         </const_no_archive_syntax>
+        <const_archive_syntax>
+            <allow_archive_path_syntax>1</allow_archive_path_syntax>
+            <constraints>
+                <allow_archive_path_syntax>
+                    <const/>
+                </allow_archive_path_syntax>
+            </constraints>
+        </const_archive_syntax>
         <old_compatibility>
             <compatibility>24.4</compatibility>
         </old_compatibility>
@@ -24,6 +32,13 @@
                 <ip>::/0</ip>
             </networks>
         </no_archive_syntax>
+        <archive_syntax>
+            <password></password>
+            <profile>const_archive_syntax</profile>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+        </archive_syntax>
         <old_compatibility>
             <password></password>
             <profile>old_compatibility</profile>
