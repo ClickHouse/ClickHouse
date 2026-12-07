@@ -841,12 +841,11 @@ private:
 
     static bool isContainerType(const DataTypePtr & type) { return isTuple(type) || isArray(type) || isMap(type); }
 
-    /// Whether two members of containers are compared in their common type, which is what `=` compares them in.
+    /// Whether `=` compares these two members of containers in their common type.
     static bool compareInCommonType(const DataTypePtr & lhs, const DataTypePtr & rhs)
     {
         auto is_number = [](const DataTypePtr & type) { return isInteger(type) || isFloat(type) || isDecimal(type) || isEnum(type); };
-        /// `=` compares date and time values of two different types in their common type, and values of one type
-        /// (e.g. `DateTime64` of two scales) as they are.
+        /// `=` compares two different date and time types in their common type, and one type (e.g. `DateTime64` of two scales) as is.
         auto is_date_or_time = [](const DataTypePtr & type) { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type); };
         return (is_number(lhs) && is_number(rhs) && !(isEnum(lhs) && isEnum(rhs)))
             || (is_date_or_time(lhs) && is_date_or_time(rhs) && lhs->getTypeId() != rhs->getTypeId())
@@ -854,7 +853,7 @@ private:
     }
 
     /// The types to cast the elements of a constant array and the needle to, for their `Field`s to compare as `=` does.
-    /// Decimals keep their scale in `Decimal256`, or `Decimal512` when either is one, as in `executeDecimals`: a common decimal type can overflow.
+    /// Decimals keep their scale, widened as in `executeDecimals`: their common type can overflow.
     static std::pair<DataTypePtr, DataTypePtr> getTypesToCompareAsFields(const DataTypePtr & lhs_type, const DataTypePtr & rhs_type)
     {
         if (lhs_type->equals(*rhs_type))
@@ -892,7 +891,6 @@ private:
                 lhs_elements.push_back(std::move(lhs_element));
                 rhs_elements.push_back(std::move(rhs_element));
             }
-            /// Each side keeps its names, so a cast to it is positional.
             auto rebuild = [](const DataTypeTuple & tuple, const DataTypes & elements) -> DataTypePtr
             {
                 if (tuple.hasExplicitNames())
@@ -928,9 +926,8 @@ private:
         return {lhs_type, rhs_type};
     }
 
-    /// A constant array is compared by `Field`s, and the members of two container `Field`s are equal only when they
-    /// have the same `Field` type: a `Date` member counts days and a `DateTime` one seconds, `Int8` is carried as `Int64`
-    /// and `UInt8` as `UInt64`.
+    /// A constant array is compared by `Field`s, and container `Field`s are equal only when their members have the same `Field` type:
+    /// a `Date` member counts days and a `DateTime` one seconds, `Int8` is carried as `Int64` and `UInt8` as `UInt64`.
     [[nodiscard]] ColumnPtr executeContainersInConstant(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
         if (!isColumnConst(*arguments[0].column))
@@ -1639,8 +1636,8 @@ private:
             const auto & value = (*item_arg)[0];
             if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
             {
-                /// The array is sorted by the numeric values of the enum, which is not the order of the names, and a
-                /// container cast to compare its `Field`s may not keep its order: search them linearly.
+                /// The array is sorted by the numeric values of the enum, which is not the order of the names.
+                /// A container cast to compare its `Field`s may not keep the order either.
                 if (enum_type
                     || isContainerType(removeNullable(assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType()))
                     || isColumnNullableOrLowCardinalityNullable(
