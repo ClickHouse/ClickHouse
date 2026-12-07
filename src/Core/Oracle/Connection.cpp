@@ -609,7 +609,6 @@ void Transport::waitForData()
 #endif
 
         const int timeout_ms = static_cast<int>(std::min<Int64>(remaining_ms, std::numeric_limits<int>::max()));
-        const size_t num_fds = can_cancel ? 2 : 1;
 
 #if defined(OS_WINDOWS)
         /// On Windows a `WakeupFd` is a loopback socket pair (see `WakeupFd.h`), so both are sockets and `WSAPoll`
@@ -619,7 +618,7 @@ void Transport::waitForData()
             {.fd = static_cast<SOCKET>(static_cast<unsigned int>(wakeup.fd())), .events = POLLIN, .revents = 0},
         };
 
-        const int res = WSAPoll(fds, static_cast<ULONG>(num_fds), timeout_ms);
+        const int res = WSAPoll(fds, can_cancel ? 2 : 1, timeout_ms);
         if (res == SOCKET_ERROR)
             throw Exception(ErrorCodes::CANNOT_POLL,
                 "Cannot poll the socket of the Oracle server {} (WSAPoll), error code: {}", peer_description, WSAGetLastError());
@@ -629,7 +628,8 @@ void Transport::waitForData()
             {.fd = wakeup.fd(), .events = POLLIN, .revents = 0},
         };
 
-        const int res = ::poll(fds, num_fds, timeout_ms);
+        /// The count is not kept in a variable: its type, `nfds_t`, has 32 bits on macOS and FreeBSD and 64 bits on Linux.
+        const int res = ::poll(fds, can_cancel ? 2 : 1, timeout_ms);
         if (res < 0)
         {
             if (errno == EINTR)
