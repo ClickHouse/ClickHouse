@@ -86,7 +86,7 @@ void validatePathProperties(const Poco::JSON::Object & metadata)
 void validateNamespaceLocation(const IcebergRESTCatalogWarehouse & warehouse, const std::map<String, String> & properties)
 {
     if (const auto it = properties.find("location"); it != properties.end())
-        warehouse.validateLocation(it->second);
+        warehouse.validateNamespaceLocation(it->second);
 }
 
 /// Codec suffix inside a metadata file name: `v1-<uuid>.gz.metadata.json`. The spec spells gzip as `gz`.
@@ -99,20 +99,6 @@ String getMetadataCompressionSuffix(CompressionMethod compression_method)
 String firstMetadataLocation(const String & location, const String & uuid, CompressionMethod compression_method)
 {
     return fmt::format("{}/metadata/v1-{}{}.metadata.json", location, uuid, getMetadataCompressionSuffix(compression_method));
-}
-
-/// `<namespace location or warehouse base>/<namespace path>/<name>-<uuid>`.
-String tableLocation(
-    const IcebergRESTCatalogWarehouse & warehouse,
-    const IcebergNamespaceName & ns,
-    const std::map<String, String> & namespace_properties,
-    const String & name,
-    const String & uuid)
-{
-    /// The uuid suffix keeps a dropped and recreated table away from the old files.
-    if (const auto it = namespace_properties.find("location"); it != namespace_properties.end())
-        return fmt::format("{}/{}-{}", stripTrailingSlashes(it->second), name, uuid);
-    return fmt::format("{}/{}/{}-{}", warehouse.base_location, fmt::join(ns, "/"), name, uuid);
 }
 
 IcebergNamespaceName splitNamespace(const String & value)
@@ -470,6 +456,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleExternalRequestImpl(
             return handleLoadNamespace(routed);
         case IcebergRESTOperation::NamespaceExists:
             return handleNamespaceExists(routed);
+        case IcebergRESTOperation::DropNamespace:
+            return handleDropNamespace(routed);
         case IcebergRESTOperation::UpdateNamespaceProperties:
             return handleUpdateNamespaceProperties(routed);
         case IcebergRESTOperation::ListTables:
@@ -669,13 +657,12 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateNamespace(const Route
 IcebergRESTResponse IcebergRESTCatalogService::handleLoadNamespace(const RoutedRequest & request) const
 {
     const auto ns = request.namespaceFromURL();
-    /// The properties double as the existence check.
-    const auto properties = request.warehouse.getNamespaceProperties(ns);
-    if (!properties)
+    const auto namespace_state = request.warehouse.getNamespace(ns);
+    if (!namespace_state)
         return makeNoSuchNamespaceError(ns);
 
     Poco::JSON::Object properties_json;
-    for (const auto & [key, value] : *properties)
+    for (const auto & [key, value] : namespace_state->properties)
         properties_json.set(key, value);
 
     Poco::JSON::Object result;
@@ -691,6 +678,25 @@ IcebergRESTResponse IcebergRESTCatalogService::handleNamespaceExists(const Route
         return makeNoSuchNamespaceError(ns);
 
     return makeNoContent();
+}
+
+IcebergRESTResponse IcebergRESTCatalogService::handleDropNamespace(const RoutedRequest & request) const
+{
+    checkDDLAllowed(request.user_context, "drop namespace");
+
+    using DropNamespaceResult = IcebergRESTCatalogWarehouse::DropNamespaceResult;
+    const auto ns = request.namespaceFromURL();
+    switch (request.warehouse.dropNamespace(ns))
+    {
+        case DropNamespaceResult::Dropped:
+            LOG_INFO(log, "Dropped namespace {}", joinNamespace(ns));
+            return makeNoContent();
+        case DropNamespaceResult::NamespaceMissing:
+            return makeNoSuchNamespaceError(ns);
+        case DropNamespaceResult::NotEmpty:
+            return makeConflictError("NamespaceNotEmptyException", fmt::format("Namespace {} is not empty", joinNamespace(ns)));
+    }
+    UNREACHABLE();
 }
 
 IcebergRESTResponse IcebergRESTCatalogService::handleUpdateNamespaceProperties(const RoutedRequest & request) const
@@ -774,10 +780,10 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
 {
     checkDDLAllowed(request.user_context, "create table");
 
-    /// The properties double as the existence check.
+    /// Uuid goes to `createTable`, so table lands in this namespace and not in one re-created under same name.
     const auto ns = request.namespaceFromURL();
-    const auto namespace_properties = request.warehouse.getNamespaceProperties(ns);
-    if (!namespace_properties)
+    const auto namespace_state = request.warehouse.getNamespace(ns);
+    if (!namespace_state)
         return makeNoSuchNamespaceError(ns);
 
     const auto uuid = toString(UUIDHelpers::generateV4());
@@ -806,12 +812,12 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
             if (!json->get("location").isString())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "'location' must be a string");
             location = stripTrailingSlashes(json->getValue<String>("location"));
-            request.warehouse.validateLocation(location);
+            request.warehouse.validateTableLocation(location, uuid);
         }
         /// Otherwise the catalog builds it from the namespace location or the warehouse base location.
         else
         {
-            location = tableLocation(request.warehouse, ns, *namespace_properties, name, uuid);
+            location = request.warehouse.assignTableLocation(namespace_state->properties, uuid);
         }
 
         std::map<String, String> properties;
@@ -855,7 +861,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
     }
 
     using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
-    const auto outcome = writeAndRegisterTable(request.warehouse, ns, name, pointer, location, metadata, compression_method);
+    const auto outcome = writeAndRegisterTable(request.warehouse, ns, namespace_state->uuid, name, pointer, location, metadata, compression_method);
     const auto created = outcome.result;
     if (created == CreateTableResult::TableExists)
     {
@@ -984,8 +990,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
 {
     checkDDLAllowed(request.user_context, "create table");
 
-    const auto namespace_properties = request.warehouse.getNamespaceProperties(ns);
-    if (!namespace_properties)
+    /// Uuid goes to `createTable`, so registration fails if namespace is dropped after this read.
+    const auto namespace_state = request.warehouse.getNamespace(ns);
+    if (!namespace_state)
         return makeNoSuchNamespaceError(ns);
 
     Poco::JSON::Object::Ptr metadata;
@@ -1001,9 +1008,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
         compression_method = getMetadataCompressionMethod(*metadata);
         pointer.uuid = getString(*metadata, Iceberg::f_table_uuid);
 
-        /// The client sends the location. It may be one the client picked at stage time, so the catalog cannot rebuild it.
-        /// The overlap check at registration keeps it away from other tables.
-        request.warehouse.validateLocation(location);
+        /// Client sends location back. It is the directory that catalog assigned at stage time, or one that client picked.
+        /// Overlap check at registration keeps a client-picked one away from other tables.
+        request.warehouse.validateTableLocation(location, pointer.uuid);
 
         /// The table uuid is the same on each retry. A fresh file name lets a retry succeed after a failed attempt left a file behind.
         pointer.metadata_location = firstMetadataLocation(location, toString(UUIDHelpers::generateV4()), compression_method);
@@ -1024,7 +1031,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
     std::optional<IcebergRESTCatalogWarehouse::CreateTableOutcome> outcome;
     try
     {
-        outcome = writeAndRegisterTable(request.warehouse, ns, table, pointer, location, metadata, compression_method);
+        outcome = writeAndRegisterTable(request.warehouse, ns, namespace_state->uuid, table, pointer, location, metadata, compression_method);
     }
     catch (const zkutil::KeeperException & e)
     {
@@ -1151,6 +1158,7 @@ Poco::JSON::Object::Ptr IcebergRESTCatalogService::readTableMetadata(
 IcebergRESTCatalogWarehouse::CreateTableOutcome IcebergRESTCatalogService::writeAndRegisterTable(
     const IcebergRESTCatalogWarehouse & warehouse,
     const IcebergNamespaceName & ns,
+    const String & namespace_uuid,
     const String & table,
     const IcebergTablePointer & pointer,
     const String & location,
@@ -1173,7 +1181,7 @@ IcebergRESTCatalogWarehouse::CreateTableOutcome IcebergRESTCatalogService::write
 
     /// A Keeper exception (timeout, session loss) leaves the file. The node may exist, so deleting could leave a dangling pointer.
     using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
-    const auto outcome = warehouse.createTable(ns, table, pointer, location);
+    const auto outcome = warehouse.createTable(ns, namespace_uuid, table, pointer, location);
     if (outcome.result != CreateTableResult::Created)
     {
         /// TODO: Make this removal best effort, as in `commitPreparedTables`. A failed removal must not replace the response.
