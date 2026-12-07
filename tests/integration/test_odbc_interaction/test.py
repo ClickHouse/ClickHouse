@@ -1110,6 +1110,7 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
         for query, message in [
             ("SELECT x AS id, y SHUTDOWN FROM t1", "must write every alias with AS"),
             ("SELECT [''''] = 1 AS id, y AS value FROM t1", "cannot contain square brackets"),
+            ("SELECT x AS id, y AS value FROM t1", "cannot contain whitespace other than ASCII"),
             ("SELECT x AS id, y AS value FROM t1 QUALIFY EXEC(''''DROP TABLE t1'''')", "can contain only standard SQL keywords"),
             ("SELECT x AS id, y AS value FROM t1 PREWHERE EXEC(''''DROP TABLE t1'''')", "can contain only standard SQL keywords"),
             ("SELECT x AS id, y DIV EXEC(''''DROP TABLE t1'''') AS value FROM t1", "can contain only standard SQL keywords"),

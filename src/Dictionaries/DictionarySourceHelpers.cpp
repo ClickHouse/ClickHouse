@@ -25,6 +25,8 @@
 
 #include <boost/algorithm/string/predicate.hpp>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -229,6 +231,15 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
             throw Exception(
                 ErrorCodes::INCORRECT_QUERY,
                 "{} cannot contain curly braces, because the ODBC driver may read them as an escape sequence: at position {}",
+                description,
+                positionInQuery(query, token.begin));
+
+        /// ClickHouse reads Unicode spaces, such as U+00A0, as whitespace, and the database may read them as a part of a word.
+        if (token.type == TokenType::Whitespace
+            && std::ranges::any_of(std::string_view(token.begin, token.size()), [](char c) { return static_cast<unsigned char>(c) >= 0x80; }))
+            throw Exception(
+                ErrorCodes::INCORRECT_QUERY,
+                "{} cannot contain whitespace other than ASCII, because the database may read it differently: at position {}",
                 description,
                 positionInQuery(query, token.begin));
 

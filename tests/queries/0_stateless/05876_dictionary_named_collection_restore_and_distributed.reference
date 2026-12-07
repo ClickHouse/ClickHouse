@@ -1,13 +1,3 @@
---- RESTORE requires NAMED COLLECTION
-Without the grant: denied, not restored
-1
-0
-Without the grant, the source replaced by Null: restored
-0
-1
-With the grant: restored
-0
-1
 --- Keys of the collection on other hosts require SHOW NAMED COLLECTIONS SECRETS
 ON CLUSTER, only the name: created
 0

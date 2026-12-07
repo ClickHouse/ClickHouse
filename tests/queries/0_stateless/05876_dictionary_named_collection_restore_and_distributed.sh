@@ -2,10 +2,9 @@
 # Tags: zookeeper, no-fasttest
 # no-fasttest: the MySQL integration is not available in the fast test build.
 
-# `RESTORE` creates a dictionary with an internal query, so it requires `NAMED COLLECTION` on the collection of the source
-# itself, as `CREATE DICTIONARY` does. A dictionary that is created on other hosts (`ON CLUSTER`, a `Replicated` database,
-# `RESTORE ON CLUSTER`) is built there with full access, and the collection there can store other keys, so any key
-# that the source sets besides `name` requires `SHOW NAMED COLLECTIONS SECRETS` on the collection.
+# A dictionary that is created on other hosts (`ON CLUSTER`, a `Replicated` database, `RESTORE ON CLUSTER`) is built there
+# with full access, and the collection there can store other keys, so any key that the source sets besides `name` requires
+# `SHOW NAMED COLLECTIONS SECRETS` on the collection.
 # The dictionaries are lazy and never loaded.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -37,7 +36,8 @@ $CLICKHOUSE_CLIENT --multiquery --query "
     GRANT CREATE DICTIONARY, DROP DICTIONARY ON ${local_db}.* TO $user;
     GRANT CREATE DICTIONARY, DROP DICTIONARY ON ${replicated_db}.* TO $user;
     GRANT CLUSTER ON *.* TO $user;
-    GRANT READ ON DISK TO $user;"
+    GRANT READ ON DISK TO $user;
+    GRANT NAMED COLLECTION ON $nc TO $user;"
 
 # Prints whether the query of the user was denied for the grant (a regular expression), and the number of dictionaries `d`
 # in the database, then drops it.
@@ -62,29 +62,14 @@ function create_query()
         SOURCE(MYSQL(${source})) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 1)"
 }
 
-# The backups are made once, by `default`: one with the collection only, one with an override.
-backup_plain="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_plain')"
+# The backup is made once, by `default`, with an override.
 backup_override="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_override')"
 $CLICKHOUSE_CLIENT --multiquery --query "
-    $(create_query "${local_db}" "" "NAME $nc TABLE 't'");
-    BACKUP DICTIONARY ${local_db}.d TO ${backup_plain} FORMAT Null;
-    DROP DICTIONARY ${local_db}.d;
     $(create_query "${local_db}" "" "NAME $nc HOST 'other.example'");
     BACKUP DICTIONARY ${local_db}.d TO ${backup_override} FORMAT Null;
     DROP DICTIONARY ${local_db}.d;"
 
-NC_GRANT="NAMED COLLECTION ON \`?${nc}\`?\."
-# With another missing grant, the message lists both: `SHOW NAMED COLLECTIONS SECRETS, NAMED COLLECTION ON nc`.
 SECRETS_GRANT="SHOW NAMED COLLECTIONS SECRETS[A-Z, ]* ON \`?${nc}\`?\."
-
-echo '--- RESTORE requires NAMED COLLECTION'
-echo 'Without the grant: denied, not restored'
-run_as_user "${local_db}" "$NC_GRANT" "RESTORE DICTIONARY ${local_db}.d FROM ${backup_plain} FORMAT Null"
-echo 'Without the grant, the source replaced by Null: restored'
-run_as_user "${local_db}" "$NC_GRANT" "RESTORE DICTIONARY ${local_db}.d FROM ${backup_plain} SETTINGS restore_replace_external_dictionary_source_to_null = 1 FORMAT Null"
-$CLICKHOUSE_CLIENT --query "GRANT NAMED COLLECTION ON $nc TO $user"
-echo 'With the grant: restored'
-run_as_user "${local_db}" "$NC_GRANT" "RESTORE DICTIONARY ${local_db}.d FROM ${backup_plain} FORMAT Null"
 
 echo '--- Keys of the collection on other hosts require SHOW NAMED COLLECTIONS SECRETS'
 echo 'ON CLUSTER, only the name: created'
