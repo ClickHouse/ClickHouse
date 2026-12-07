@@ -17,6 +17,15 @@ QueryJoinSpillBudget::QueryJoinSpillBudget(size_t budget_bytes_, size_t own_thre
 {
 }
 
+QueryJoinSpillBudget::QueryJoinSpillBudget(std::shared_ptr<QueryJoinSpillBudget> join_budget_, size_t num_streams_, size_t total_streams_)
+    : join_budget(std::move(join_budget_))
+    , num_streams(std::max<size_t>(1, num_streams_))
+    , total_streams(std::max<size_t>(num_streams, total_streams_))
+    , budget_bytes(join_budget->budget_bytes)
+    , own_threshold_bytes(join_budget->own_threshold_bytes)
+{
+}
+
 QueryJoinSpillBudget::~QueryJoinSpillBudget()
 {
     leave();
@@ -24,6 +33,12 @@ QueryJoinSpillBudget::~QueryJoinSpillBudget()
 
 size_t QueryJoinSpillBudget::getShareWhenOverBudget()
 {
+    if (join_budget)
+    {
+        const size_t share = join_budget->getShareWhenOverBudget();
+        return share ? std::max<size_t>(1, share / total_streams * num_streams) : 0;
+    }
+
     std::call_once(joined, [this]
     {
         group = CurrentThread::getGroup();
@@ -49,6 +64,9 @@ size_t QueryJoinSpillBudget::getShareWhenOverBudget()
 
 void QueryJoinSpillBudget::leave()
 {
+    if (join_budget)
+        return;
+
     /// A join that leaves before its first insert must not be counted by a later call.
     std::call_once(joined, [] {});
     if (counted.exchange(false, std::memory_order_acq_rel))
@@ -57,6 +75,9 @@ void QueryJoinSpillBudget::leave()
 
 String QueryJoinSpillBudget::describe() const
 {
+    if (join_budget)
+        return fmt::format("{}, a shard of {} of {} streams", join_budget->describe(), num_streams, total_streams);
+
     if (!counted.load(std::memory_order_acquire))
         return fmt::format("budget {}", ReadableSize(budget_bytes));
 
