@@ -163,6 +163,8 @@ namespace
             {"nats_url", "nats_server_list"},
             {"rabbitmq_host_port", "rabbitmq_address"},
             {"http_method", "method"},
+            /// The `HTTP` dictionary source requests `url` + `endpoint`, so each of them changes where the stored credentials are sent.
+            {"url", "endpoint"},
             {"compression_method", "compression"},
             {"storage_account_url", "connection_string"},
             {"user", "credentials.user"},
@@ -347,11 +349,20 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         }
 
         const auto & [key, value] = *value_override;
+        const auto value_string = fieldToString(std::get<Field>(value));
         /// Marked before the value is written: the mark remembers the stored value the override
         /// replaces, so consumers can tell an override that drops a collection-provided value
         /// from one that never had anything to drop (see `StorageMySQL::getSSLParams`).
         collection_copy->markQueryOverridden(key);
-        collection_copy->setOrUpdate<String>(key, fieldToString(std::get<Field>(value)), {});
+        collection_copy->setOrUpdate<String>(key, value_string, {});
+
+        /// The definition of a table keeps the value an expression had when the table was created.
+        if (dependent_table_id)
+        {
+            auto & value_ast = (*it)->as<ASTFunction &>().arguments->children[1];
+            if (!value_ast->as<ASTLiteral>() && !value_ast->as<ASTIdentifier>())
+                value_ast = make_intrusive<ASTLiteral>(value_string);
+        }
     }
 
     if (dependent_table_id)
@@ -361,7 +372,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
 }
 
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context)
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context, bool register_dependency)
 {
     auto collection_name = config.getString(config_prefix + ".name", "");
     if (collection_name.empty())
@@ -390,6 +401,9 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         collection_copy->setOrUpdate<String>(key, config.getString(config_prefix + '.' + key), {});
     }
 
+    if (!register_dependency)
+        return collection_copy;
+
     /// Register the dictionary that uses this named collection as a dependency,
     /// so that DROP NAMED COLLECTION is blocked while the dictionary exists.
     /// config_prefix is "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse"),
@@ -416,7 +430,7 @@ SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot)
 {
     return {
         .positional_secret_slots = {password_slot},
-        .secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"},
+        .secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "ssl_key_passphrase", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"},
         /// A first identifier is a named collection or an identifier host (`mysql(localhost, ...)`). Too few
         /// arguments to reach the password slot make it no valid explicit form, so the extra positionals are
         /// invalid overrides of a collection (`MySQL(creds, 'password')`), logged before validation: hide them.

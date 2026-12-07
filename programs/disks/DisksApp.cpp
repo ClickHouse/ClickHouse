@@ -1,8 +1,9 @@
+#include <base/pathToString.h>
 #include <DisksApp.h>
 #include <Client/ClientBase.h>
 #include <Client/ReplxxLineReader.h>
 #include <Common/Exception.h>
-#include <Common/ErrnoException.h>
+#include <Common/getUserHomePath.h>
 #include <Common/SignalHandlers.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/filesystemHelpers.h>
@@ -49,7 +50,7 @@ namespace ErrorCodes
 
 LineReader::Patterns DisksApp::query_extenders = {"\\"};
 LineReader::Patterns DisksApp::query_delimiters = {""};
-String DisksApp::word_break_characters = " \t\v\f\a\b\r\n";
+[[clang::no_destroy]] String DisksApp::word_break_characters = " \t\v\f\a\b\r\n";
 
 CommandPtr DisksApp::getCommandByName(const String & command) const
 {
@@ -209,7 +210,7 @@ bool DisksApp::processQueryText(const String & text)
     {
         return true;
     }
-    if (exit_strings.contains(text))
+    if (isExitString(text))
         return false;
     CommandPtr command;
 
@@ -277,8 +278,13 @@ void DisksApp::runInteractiveReplxx()
         .word_break_characters = word_break_characters,
         .highlighter = {},
     };
-    ReplxxLineReader lr(std::move(reader_options));
-    lr.enableBracketedPaste();
+    /// See `ReplxxLineReader::canRenderTo`.
+    std::unique_ptr<LineReader> lr;
+    if (ReplxxLineReader::canRenderTo(STDOUT_FILENO))
+        lr = std::make_unique<ReplxxLineReader>(std::move(reader_options));
+    else
+        lr = std::make_unique<LineReader>(history_file, /* multiline */ false, query_extenders, query_delimiters);
+    lr->enableBracketedPaste();
 
     while (true)
     {
@@ -286,7 +292,7 @@ void DisksApp::runInteractiveReplxx()
         String prompt = "\x1b[1;34m" + disk_with_path.getDisk()->getName() + "\x1b[0m:" + "\x1b[1;31m" + disk_with_path.getCurrentPath()
             + "\x1b[0m$ ";
 
-        auto input = lr.readLine(prompt, "\x1b[1;31m:-] \x1b[0m");
+        auto input = lr->readLine(prompt, "\x1b[1;31m:-] \x1b[0m");
         if (input.empty())
             break;
 
@@ -329,7 +335,9 @@ void DisksApp::registerCommands()
     command_descriptions.emplace("link", makeCommandLink());
     command_descriptions.emplace("write", makeCommandWrite());
     command_descriptions.emplace("read", makeCommandRead());
+#if !defined(OS_WINDOWS)
     command_descriptions.emplace("sed", makeCommandSed());
+#endif
     command_descriptions.emplace("read-bitmap", makeCommandReadBitmap());
     command_descriptions.emplace("mkdir", makeCommandMkDir());
     command_descriptions.emplace("switch-disk", makeCommandSwitchDisk());
@@ -427,27 +435,11 @@ String DisksApp::getCommandLineWithAliases(CommandPtr command) const
 
 void DisksApp::initializeHistoryFile()
 {
-    String home_path;
-    const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
-    if (home_path_cstr)
-        home_path = home_path_cstr;
+    const String home_path = getUserHomePath();
     if (config().has("history-file"))
         history_file = config().getString("history-file");
     else
         history_file = home_path + "/.disks-file-history";
-
-    if (!history_file.empty() && !fs::exists(history_file))
-    {
-        try
-        {
-            FS::createFile(history_file);
-        }
-        catch (const ErrnoException & e)
-        {
-            if (e.getErrno() != EEXIST)
-                throw;
-        }
-    }
 
     history_max_entries = config().getUInt("history-max-entries", 1000000);
 }
@@ -489,7 +481,7 @@ int DisksApp::main(const std::vector<String> & /*args*/)
         try
         {
             ConfigProcessor config_processor(config_path, false, false);
-            ConfigProcessor::setConfigPath(fs::path(config_path).parent_path());
+            ConfigProcessor::setConfigPath(pathToGenericString(pathFromString(config_path).parent_path()));
             auto loaded_config = config_processor.loadConfig();
             config().add(loaded_config.configuration.duplicate(), false, false);
         }
@@ -518,7 +510,7 @@ int DisksApp::main(const std::vector<String> & /*args*/)
         auto log_path = config().getString("logger.clickhouse-disks", "/var/log/clickhouse-server/clickhouse-disks.log");
 
         log_file = new Poco::FileChannel;
-        log_file->setProperty(Poco::FileChannel::PROP_PATH, fs::weakly_canonical(log_path));
+        log_file->setProperty(Poco::FileChannel::PROP_PATH, pathToGenericString(fs::weakly_canonical(pathFromString(log_path))));
         log_file->setProperty(Poco::FileChannel::PROP_ROTATION, "100M");
         log_file->setProperty(Poco::FileChannel::PROP_ARCHIVE, "number");
         log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, "false");
@@ -555,7 +547,9 @@ int DisksApp::main(const std::vector<String> & /*args*/)
     global_context->makeGlobalContext();
     global_context->setApplicationType(Context::ApplicationType::DISKS);
 
-    /// Print stacktrace in case of crash
+#if !defined(OS_WINDOWS)
+    /// Print stacktrace in case of crash. Windows reports a fault through Structured Exception
+    /// Handling rather than a signal, so there is no handler to install and no pipe to drain.
     {
         HandledSignals::instance().setupTerminateHandler();
         HandledSignals::instance().setupCommonDeadlySignalHandlers();
@@ -572,6 +566,7 @@ int DisksApp::main(const std::vector<String> & /*args*/)
         signal_listener_thread.start(*signal_listener);
 #endif
     }
+#endif
 
     if (config().has("macros"))
         global_context->setMacros(std::make_unique<Macros>(config(), "macros", &logger()));
@@ -607,11 +602,13 @@ DisksApp::~DisksApp()
 
     try
     {
+#if !defined(OS_WINDOWS)
 #if defined(OS_HAS_SIGNAL_HANDLERS)
         writeSignalIDtoSignalPipe(SignalListener::StopThread);
         signal_listener_thread.join();
 #endif
         HandledSignals::instance().reset();
+#endif
     }
     catch (...)
     {

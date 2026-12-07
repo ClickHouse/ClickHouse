@@ -28,7 +28,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/System/StorageSystemIcebergHistory.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
-#include <Storages/System/extractTableNameFilter.h>
+#include <Storages/System/extractTablesFilter.h>
 #include <Storages/VirtualColumnUtils.h>
 
 #if USE_AVRO
@@ -101,6 +101,8 @@ void StorageSystemIcebergHistory::fillData(
 
     auto try_add_history_record = [&](const String & database_name, const String & table_name, StoragePtr & storage)
     {
+        IcebergMetadata::IcebergHistory iceberg_history_items;
+
         /// Unfortunately this try/catch is unavoidable. Iceberg tables can be broken in arbitrary way, it's impossible
         /// to handle properly all possible errors which we can get when attempting to read metadata of iceberg table
         try
@@ -119,44 +121,51 @@ void StorageSystemIcebergHistory::fillData(
             if (auto iceberg_metadata = std::dynamic_pointer_cast<IcebergMetadata>(object_storage->getExternalMetadata(context_copy));
                 iceberg_metadata)
             {
-                IcebergMetadata::IcebergHistory iceberg_history_items = iceberg_metadata->getHistory(context_copy);
-
-                for (auto & iceberg_history_item : iceberg_history_items)
-                {
-                    size_t column_index = 0;
-                    res_columns[column_index++]->insert(database_name);
-                    res_columns[column_index++]->insert(table_name);
-                    res_columns[column_index++]->insert(iceberg_history_item.made_current_at);
-                    res_columns[column_index++]->insert(iceberg_history_item.snapshot_id);
-                    res_columns[column_index++]->insert(iceberg_history_item.parent_id);
-                    res_columns[column_index++]->insert(iceberg_history_item.is_current_ancestor);
-
-                    if (!iceberg_history_item.snapshot_summary)
-                    {
-                        res_columns[column_index++]->insert(Int8(-1));
-                        res_columns[column_index++]->insertDefault();
-                    }
-                    else
-                    {
-                        const auto & snapshot_summary = iceberg_history_item.snapshot_summary;
-                        res_columns[column_index++]->insert(snapshot_summary->getOperation());
-                        res_columns[column_index++]->insert(snapshot_summary->toMap());
-                    }
-                }
+                iceberg_history_items = iceberg_metadata->getHistory(context_copy);
             }
         }
         catch (...)
         {
             tryLogCurrentException(log, fmt::format("Ignoring broken table {}.{}", database_name, table_name));
+            return;
+        }
+
+        /// Not under the catch: a failed insert must fail the query instead of leaving the columns with different sizes.
+        for (auto & iceberg_history_item : iceberg_history_items)
+        {
+            size_t column_index = 0;
+            res_columns[column_index++]->insert(database_name);
+            res_columns[column_index++]->insert(table_name);
+            res_columns[column_index++]->insert(iceberg_history_item.made_current_at);
+            res_columns[column_index++]->insert(iceberg_history_item.snapshot_id);
+            res_columns[column_index++]->insert(iceberg_history_item.parent_id);
+            res_columns[column_index++]->insert(iceberg_history_item.is_current_ancestor);
+
+            if (!iceberg_history_item.snapshot_summary)
+            {
+                res_columns[column_index++]->insert(Int8(-1));
+                res_columns[column_index++]->insertDefault();
+            }
+            else
+            {
+                const auto & snapshot_summary = iceberg_history_item.snapshot_summary;
+                res_columns[column_index++]->insert(snapshot_summary->getOperation());
+                res_columns[column_index++]->insert(snapshot_summary->toMap());
+            }
         }
     };
 
     auto filter_databases = [&]()
     {
         const auto & catalog = DatabaseCatalog::instance();
+        /// The block filter below only sees `database`, so it cannot use a condition that names the
+        /// database together with the table, such as `(database, table) IN ((db, t))`; the extraction
+        /// reads that shape too, and shortlists the databases first.
+        const auto database_name_filter = extractNameFilter(predicate, "database", context_copy);
         MutableColumnPtr database_column = ColumnString::create();
         for (const auto & [name, db] : catalog.getDatabases({.with_datalake_catalogs = true, .with_remote_databases = false}))
-            database_column->insert(name);
+            if (!database_name_filter || database_name_filter(name))
+                database_column->insert(name);
 
         Block databases_block{
             {std::move(database_column), std::make_shared<DataTypeString>(), "database"},
@@ -170,7 +179,7 @@ void StorageSystemIcebergHistory::fillData(
         auto filtered_databases_block = filter_databases();
         const auto & filtered_databases = assert_cast<const ColumnString &>(*filtered_databases_block.getByName("database").column);
 
-        const TablesFilter tables_filter = extractTableNameFilter(predicate, "table");
+        const TablesFilter tables_filter = extractTablesFilter(predicate, "table", context_copy);
 
         MutableColumnPtr database_column = ColumnString::create();
         MutableColumnPtr table_column = ColumnString::create();

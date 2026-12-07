@@ -40,6 +40,7 @@ ColumnsDescription StorageSystemProcesses::getColumnsDescription()
         {"initial_port", std::make_shared<DataTypeUInt16>(), "Client port from which the initial query in the same query chain was launched."},
 
         {"interface", getReportedClientInterfaceEnum(), "The interface which was used to send the query, as reported by the client. `Unknown` if the reported interface is not one this server recognizes."},
+        {"tls_sni", std::make_shared<DataTypeString>(), "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. It shows which host name the client used to address the server. For a distributed query, it is the value of the initial query. Empty if the connection was not secure or the client sent no SNI."},
 
         {"os_user", std::make_shared<DataTypeString>(), "Operating system username who runs clickhouse-client."},
         {"client_hostname", std::make_shared<DataTypeString>(), "Hostname of the client machine where the clickhouse-client or another TCP client is run."},
@@ -51,6 +52,7 @@ ColumnsDescription StorageSystemProcesses::getColumnsDescription()
         {"client_version_patch", std::make_shared<DataTypeUInt64>(), "Patch component of the clickhouse-client or another TCP client version."},
 
         {"http_method", getClientHTTPMethodEnum(), "HTTP method that initiated the query. `UNKNOWN` if the query did not arrive over HTTP, or if the reported method is not one this server recognizes."},
+        {"http_host", std::make_shared<DataTypeString>(), "HTTP header `Host` passed in the HTTP query. It shows which host name (and, possibly, port) the client used to address the server. Empty if the query did not arrive over HTTP."},
         {"http_user_agent", std::make_shared<DataTypeString>(), "HTTP header UserAgent passed in the HTTP query."},
         {"http_referer", std::make_shared<DataTypeString>(), "HTTP header Referer passed in the HTTP query (contains an absolute or partial address of the page making the query)."},
         {"forwarded_for", std::make_shared<DataTypeString>(), "HTTP header X-Forwarded-For passed in the HTTP query."},
@@ -68,6 +70,7 @@ ColumnsDescription StorageSystemProcesses::getColumnsDescription()
         {"written_bytes", std::make_shared<DataTypeUInt64>(), "The amount of bytes written to the storage."},
         {"memory_usage", std::make_shared<DataTypeInt64>(), "Amount of RAM the query uses. It might not include some types of dedicated memory"},
         {"peak_memory_usage", std::make_shared<DataTypeInt64>(), "The current peak of memory usage."},
+        {"spillable_memory_bytes", std::make_shared<DataTypeInt64>(), "The current spillable memory."},
         {"query", std::make_shared<DataTypeString>(), "The query text. For INSERT, it does not include the data to insert."},
         {"normalized_query_hash", std::make_shared<DataTypeUInt64>(), "A numeric hash value, such as it is identical for queries differ only by values of literals."},
         {"query_kind", std::make_shared<DataTypeString>(), "The type of the query - SELECT, INSERT, etc."},
@@ -114,6 +117,7 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i++]->insert(process.client_info.initial_address->port());
 
         res_columns[i++]->insert(reportedClientInterfaceEnumValue(process.client_info.interface));
+        res_columns[i++]->insert(process.client_info.tls_sni);
 
         res_columns[i++]->insert(process.client_info.os_user);
         res_columns[i++]->insert(process.client_info.getClientHostName());
@@ -125,6 +129,7 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i++]->insert(process.client_info.client_version_patch);
 
         res_columns[i++]->insert(reportedClientHTTPMethodEnumValue(process.client_info.http_method));
+        res_columns[i++]->insert(process.client_info.http_host);
         res_columns[i++]->insert(process.client_info.http_user_agent);
         res_columns[i++]->insert(process.client_info.http_referer);
         res_columns[i++]->insert(process.client_info.forwarded_for);
@@ -142,6 +147,7 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i++]->insert(process.written_bytes);
         res_columns[i++]->insert(process.memory_usage);
         res_columns[i++]->insert(process.peak_memory_usage);
+        res_columns[i++]->insert(process.spillable_memory_bytes);
         res_columns[i++]->insert(process.query);
         res_columns[i++]->insert(process.normalized_query_hash);
         res_columns[i++]->insert(magic_enum::enum_name(process.query_kind));
