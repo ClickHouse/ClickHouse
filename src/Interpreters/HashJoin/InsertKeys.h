@@ -294,10 +294,11 @@ BuildResult HashJoinTable::insertTyped(
             rows.key_columns.at(0)->size());
 
     const bool prefetches = JoinBuild::insertPrefetches<KeyGetter>(settings.enable_software_prefetch, map);
-    /// Each slot insert of a parallel build reads about one row in `slots.size()` of the block, so it packs the keys one by one.
+    /// Each slot insert of a parallel build reads about one row in `slots.size()` of the block, and a prefetch over scattered
+    /// rows reads keys far ahead of the row it inserts, so both pack the keys one by one.
     if constexpr (!std::is_same_v<ColumnsHashing::SparseState<KeyGetter>, KeyGetter>)
     {
-        if (per_slot.size() > 1)
+        if (per_slot.size() > 1 || (prefetches && !rows.selector.isContinuousRange()))
         {
             auto key_getter = createJoinKeyGetter<ColumnsHashing::SparseState<KeyGetter>, is_asof_join>(
                 rows.key_columns, key_sizes, {}, {.skips_rows = true});

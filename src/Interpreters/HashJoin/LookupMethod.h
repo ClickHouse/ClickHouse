@@ -82,7 +82,15 @@ NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args, bool pr
 {
     const JoinOnKeyColumns & keys = args.keys();
     const ScatteredBlock::Selector::Range call_rows{args.call_rows.first, args.call_rows.first + args.call_rows.size};
-    const ColumnsHashing::RowRange rows = joinKeyRows<KeyGetter>(keys.null_map, keys.join_mask_column, call_rows, prefetches);
+    ColumnsHashing::RowRange rows = joinKeyRows<KeyGetter>(keys.null_map, keys.join_mask_column, call_rows, prefetches);
+    if (args.rows.rows)
+    {
+        /// A disjunct searched by row lists is searched by row lists only. A prefetch over a list reads keys far ahead of the
+        /// row it looks up, so the keys are packed one by one.
+        rows.skips_rows = true;
+        if constexpr (requires { KeyGetter::packs_in_chunks; })
+            rows.asks_few_rows = rows.asks_few_rows || (KeyGetter::packs_in_chunks && prefetches);
+    }
     return std::make_shared<KeyGetter>(
         createJoinKeyGetter<KeyGetter, is_asof_join>(keys.key_columns, args.table.keySizes(), args.table.keyRange(), rows));
 }
