@@ -281,7 +281,6 @@ std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & funct
         auto key_literal = evaluateConstantExpressionOrIdentifierAsLiteral(children[0], context);
         auto value_literal = evaluateConstantExpressionOrIdentifierAsLiteral(children[1], context);
 
-        /// The definition of a table keeps the value an expression had when the table was created.
         if (!children[1]->as<ASTLiteral>() && !children[1]->as<ASTIdentifier>())
             children[1] = value_literal;
 
