@@ -7005,8 +7005,20 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         /// The text of a key of these types has no dots, so a key is the part of the name up to the first
                         /// dot, and the name and the names under it can be resolved only if that part parses as a key
                         /// (`key_label` is no key of a `Map(UInt64, ...)`, and neither is anything under it). The keys of
-                        /// other types may contain dots (`key_127.0.0.1` of a `Map(IPv4, ...)`), so any name is assumed.
-                        WhichDataType which(map->getKeyType());
+                        /// an `Enum` are its names, which may contain dots, but can be listed. The keys of other types may
+                        /// contain dots (`key_127.0.0.1` of a `Map(IPv4, ...)`), so any name is assumed.
+                        DataTypePtr key_type = removeLowCardinalityAndNullable(map->getKeyType());
+                        auto may_be_key_name = [&](const String & key_name)
+                        {
+                            String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + key_name;
+                            return subcolumn_name == rest || subcolumn_name.starts_with(String(rest) + ".")
+                                || rest.starts_with(subcolumn_name + ".");
+                        };
+                        if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(key_type.get()))
+                            return std::ranges::any_of(enum8->getValues(), [&](const auto & value) { return may_be_key_name(value.first); });
+                        if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(key_type.get()))
+                            return std::ranges::any_of(enum16->getValues(), [&](const auto & value) { return may_be_key_name(value.first); });
+                        WhichDataType which(key_type);
                         if (!which.isInteger() && !which.isUUID() && !which.isDate() && !which.isDate32())
                             return true;
                         std::string_view key = rest.substr(DataTypeMap::KEY_SUBCOLUMN_PREFIX.size());
@@ -7111,9 +7123,23 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 std::vector<String> result;
                 auto add = [&](const String & subcolumn_name, const DataTypePtr & subcolumn_type)
                 {
-                    if (!subcolumn_name.empty() && subcolumn_name != subcolumn && !subcolumn.starts_with(subcolumn_name + ".")
-                        && !subcolumn_name.starts_with(subcolumn + "."))
-                        return;
+                    /// The keys of a `Map` at `subcolumn_name` are the names `subcolumn_name.key_...`, so it matters only if
+                    /// it lies under `subcolumn`, or `subcolumn` is such a name, its prefix, or a name under it.
+                    if (!subcolumn_name.starts_with(subcolumn + "."))
+                    {
+                        std::string_view rest = subcolumn;
+                        if (!subcolumn_name.empty())
+                        {
+                            if (subcolumn_name == subcolumn)
+                                rest = {};
+                            else if (subcolumn.starts_with(subcolumn_name + "."))
+                                rest = rest.substr(subcolumn_name.size() + 1);
+                            else
+                                return;
+                        }
+                        if (!rest.empty() && !rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
+                            return;
+                    }
                     const IDataType * unwrapped = subcolumn_type.get();
                     while (true)
                     {
