@@ -157,6 +157,11 @@ ALWAYS_INLINE UInt8 * emitLastLiterals(UInt8 * d, const UInt8 * literals, size_t
   * instructions in every step otherwise). MSan checks everything that is given to an `asm`, so it is not done under MSan.
   *
   * The result is the same address in both cases, so the output of the compressor does not depend on this.
+  *
+  * The offset of the last match can be larger than the distance from the start of the window to `position`:
+  * the window has been moved since that match. The subtraction below wraps around then, on purpose: the result
+  * is larger than every value of the table, so the candidate is the one of the table, and it is in the window.
+  *
   * Measured on columns of sequential and of monotonic `UInt64` (the data of `tests/performance/codecs_int_insert.xml`):
   * the compressor is 1.43 and 1.52 times faster on Graviton 4, 1.41 and 1.42 times on a Xeon 8488C,
   * and 1.19 and 1.16 times on an EPYC 7R13. Five tables are 0.3 to 0.9% slower with it on Graviton 4;
@@ -164,7 +169,8 @@ ALWAYS_INLINE UInt8 * emitLastLiterals(UInt8 * d, const UInt8 * literals, size_t
   * The candidate of the first position of a step is used as the table gives it: with it included,
   * nothing was faster, and the tables were up to 1% slower.
   */
-ALWAYS_INLINE const UInt8 * candidateOfMatch(const UInt8 * base, size_t index, const UInt8 * position, size_t last_offset)
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW const UInt8 * candidateOfMatch(
+    const UInt8 * base, size_t index, const UInt8 * position, size_t last_offset)
 {
 #if !defined(MEMORY_SANITIZER)
     const UInt8 * independent = position - last_offset;
