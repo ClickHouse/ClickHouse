@@ -88,13 +88,10 @@ bool ZstdInflatingReadBuffer::nextImpl()
         {
             /// Return all decoded bytes before reporting an unfinished frame on the next refill.
             if (throw_on_truncated_input && !at_frame_boundary && output.pos == 0)
-            {
                 throw Exception(
                     ErrorCodes::ZSTD_DECODER_FAILED,
                     "ZSTD stream is truncated: unexpected end of input inside of a frame{}",
                     getExceptionEntryWithFileName(*in));
-            }
-            /// Keep draining buffered output even when unfinished frames are allowed.
             eof_flag = at_frame_boundary || (!throw_on_truncated_input && output.pos == 0);
             return !working_buffer.empty();
         }

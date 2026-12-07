@@ -17,8 +17,9 @@ namespace ErrorCodes
 class ZstdInflatingReadBuffer : public CompressedReadBufferWrapper
 {
 public:
-    /// If `throw_on_truncated_input_` is set, the end of the input inside of a frame is an exception.
-    /// Otherwise all decoded bytes are returned, allowing recovery of unfinished appendable frames.
+    /// Return all decoded bytes before checking for an unfinished frame at EOF.
+    /// If `throw_on_truncated_input_` is true, an unfinished frame raises an exception.
+    /// If false, accept unfinished frames to support recovery of appendable logs.
     explicit ZstdInflatingReadBuffer(
         std::unique_ptr<ReadBuffer> in_,
         size_t buf_size = DBMS_DEFAULT_BUFFER_SIZE,
