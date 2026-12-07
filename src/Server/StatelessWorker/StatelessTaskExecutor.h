@@ -138,7 +138,7 @@ private:
         std::shared_ptr<LogsQueueSlot> logs_queue = std::make_shared<LogsQueueSlot>();
         /// Lines handed to status replies so far.
         std::shared_ptr<ForwardedLogsCounter> forwarded_logs = std::make_shared<ForwardedLogsCounter>();
-        /// The query of a task started by `startTasks`, which keys its `WorkerQueryController`; empty for `startTask`.
+        /// The query of the task, which keys its `WorkerQueryController`.
         String unique_query_id;
         /// Set under `tasks_mutex` by a `forget` that came while the task was running.
         bool forget_when_ended = false;

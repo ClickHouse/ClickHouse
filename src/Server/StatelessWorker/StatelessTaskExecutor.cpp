@@ -513,14 +513,11 @@ bool StatelessTaskExecutor::eraseTaskLocked(const String & unique_task_id)
         return false;
 
     const String & unique_query_id = it->second->unique_query_id;
-    if (!unique_query_id.empty())
+    auto controller = query_controllers.find(unique_query_id);
+    if (controller != query_controllers.end() && controller->second->removeTask(unique_task_id))
     {
-        auto controller = query_controllers.find(unique_query_id);
-        if (controller != query_controllers.end() && controller->second->removeTask(unique_task_id))
-        {
-            LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Dropped the query controller of {}", unique_query_id);
-            query_controllers.erase(controller);
-        }
+        LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Dropped the query controller of {}", unique_query_id);
+        query_controllers.erase(controller);
     }
     tasks.erase(it);
     return true;
