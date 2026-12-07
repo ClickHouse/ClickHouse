@@ -138,6 +138,7 @@ struct QueryPlanOptimizationSettings
     bool top_k_through_array_join;
     bool min_max_from_files;
     bool remove_unused_columns;
+    bool remove_unused_subcolumns;
     bool enable_group_by_top_k_optimization;
     bool enable_group_by_top_k_dynamic_filtering;
     bool aggregation_having_prefilter;
@@ -191,6 +192,7 @@ struct QueryPlanOptimizationSettings
     bool optimize_aggregation_in_order_limit;
     bool correlated_subqueries_use_in_memory_buffer;
     bool push_limit_by_into_sort;
+    bool push_down_limit_below_limit_by;
 
     /// --- Third-pass optimizations (Processors/QueryPlan/QueryPlan.cpp)
     bool build_sets = true; /// this one doesn't have a corresponding setting
@@ -198,6 +200,7 @@ struct QueryPlanOptimizationSettings
     bool query_plan_join_shard_by_pk_ranges;
     bool query_plan_join_multiway_merge;
     bool join_seal_gated_reading;
+    bool query_plan_join_shard_by_partitions;
 
     bool enable_cascades_optimizer = false;
     bool cascades_aggregation_pushdown = true;
@@ -331,6 +334,7 @@ struct QueryPlanOptimizationSettings
     bool automatic_parallel_replicas_ignore_thresholds;
     size_t automatic_parallel_replicas_min_bytes_per_replica;
     float automatic_parallel_replicas_max_duplicated_read_ratio;
+    size_t automatic_parallel_replicas_max_counted_ranges;
     float automatic_parallel_replicas_statistics_drift_ratio;
     bool automatic_parallel_replicas_remember_boundary = true;
     UInt64 automatic_parallel_replicas_undecided_retry_after_executions = 0;

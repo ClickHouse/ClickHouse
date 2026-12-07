@@ -4,6 +4,7 @@
 #include <DataTypes/Serializations/SerializationVariantElement.h>
 #include <DataTypes/Serializations/SerializationVariantElementNullMap.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>
 
@@ -169,7 +170,7 @@ public:
     /// In some cases the text representation of a value can be deserialized
     /// into several types (for example, almost all text values can be deserialized
     /// into String type), so we uses some heuristics to determine the more optimal order.
-    static std::vector<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
+    static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
 
 private:
     friend SerializationVariantElement;
@@ -275,7 +276,7 @@ private:
     VariantTypes variant_types;
     VariantSerializations variant_serializations;
     std::vector<String> variant_names;
-    std::vector<size_t> deserialize_text_order;
+    VectorWithMemoryTracking<size_t> deserialize_text_order;
     /// Whether the MongoDB shell `ISODate("...")` wrapper may be a part of a JSON value of this `Variant`.
     bool allowsISODateWrapperInJSON(const FormatSettings & settings) const;
 

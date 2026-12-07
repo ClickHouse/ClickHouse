@@ -229,7 +229,7 @@ void assertStringCaseInsensitive(const char * s, ReadBuffer & buf)
 }
 
 
-bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRestSlow(const char * s, ReadBuffer & buf)
 {
     if (buf.eof() || *buf.position() != *s)
         return false;
@@ -238,7 +238,7 @@ bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & bu
     return true;
 }
 
-bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(const char * s, ReadBuffer & buf)
 {
     if (buf.eof())
         return false;
@@ -2419,13 +2419,8 @@ void saveUpToPosition(ReadBuffer & in, Memory<> & memory, char * current)
     in.position() = current;
 }
 
-bool loadAtPosition(ReadBuffer & in, Memory<> & memory, char * & current)
+bool loadAtPositionSlow(ReadBuffer & in, Memory<> & memory, char * & current)
 {
-    chassert(current <= in.buffer().end());
-
-    if (current < in.buffer().end())
-        return true;
-
     saveUpToPosition(in, memory, current);
 
     bool loaded_more = !in.eof();
@@ -2887,5 +2882,13 @@ void readDateTime64AsNumber(DateTime64 & x, UInt32 scale, ReadBuffer & buf) { re
 bool tryReadDateTime64AsNumber(DateTime64 & x, UInt32 scale, ReadBuffer & buf) { return readDateTime64AsNumberImpl<bool>(x, scale, buf); }
 void readDateTime64AsRawValue(DateTime64 & x, ReadBuffer & buf) { readDateTime64AsRawValueImpl<void>(x, buf); }
 bool tryReadDateTime64AsRawValue(DateTime64 & x, ReadBuffer & buf) { return readDateTime64AsRawValueImpl<bool>(x, buf); }
+
+bool isDateTimeText(std::string_view text)
+{
+    ReadBufferFromMemory buf(text);
+    DateTime64 value;
+    /// The scale does not change which text is accepted: extra fractional digits are skipped.
+    return tryReadDateTime64Text(value, /* scale */ 0, buf, DateLUT::instance("UTC")) && buf.eof();
+}
 
 }
