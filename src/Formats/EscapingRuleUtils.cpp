@@ -471,7 +471,7 @@ DataTypePtr getDefaultDataTypeForEscapingRule(FormatSettings::EscapingRule escap
     }
 }
 
-DataTypes getDefaultDataTypeForEscapingRules(const std::vector<FormatSettings::EscapingRule> & escaping_rules)
+DataTypes getDefaultDataTypeForEscapingRules(const VectorWithMemoryTracking<FormatSettings::EscapingRule> & escaping_rules)
 {
     DataTypes data_types;
     for (const auto & rule : escaping_rules)

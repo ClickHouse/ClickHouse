@@ -32,10 +32,13 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
+#include <Common/quoteString.h>
 #include <Common/re2.h>
+#include <Common/typeid_cast.h>
 
 #include <Poco/AccessExpireCache.h>
 #include <boost/algorithm/string/join.hpp>
+#include <base/pathToString.h>
 #include <filesystem>
 #include <mutex>
 
@@ -58,6 +61,7 @@ namespace ErrorCodes
     extern const int WRONG_PASSWORD;
     extern const int CANNOT_COMPILE_REGEXP;
     extern const int BAD_ARGUMENTS;
+    extern const int ACCESS_ENTITY_ALREADY_EXISTS;
 }
 
 namespace FailPoints
@@ -548,7 +552,7 @@ void AccessControl::addStoragesFromUserDirectoriesConfig(
         else if (type == UsersConfigAccessStorage::STORAGE_TYPE)
         {
             String path = config.getString(prefix + ".path");
-            if (std::filesystem::path{path}.is_relative() && std::filesystem::exists(config_dir + path))
+            if (pathFromString(path).is_relative() && std::filesystem::exists(pathFromString(config_dir + path)))
                 path = config_dir + path;
             bool allow_backup = config.getBool(prefix + ".allow_backup", false); /// We don't backup users.xml by default.
             addUsersConfigStorage(name, path, include_from_path, dbms_dir, get_zookeeper_function, allow_backup);
@@ -585,7 +589,7 @@ void AccessControl::addStoragesFromMainConfig(
     if (!disk_storage_dir.empty())
         addDiskStorage(DiskAccessStorage::STORAGE_TYPE, disk_storage_dir, /* readonly= */ false, /* allow_backup= */ true);
 
-    String config_dir = std::filesystem::path{config_path}.remove_filename().string();
+    String config_dir = pathToGenericString(pathFromString(config_path).remove_filename());
     String dbms_dir = config.getString("path", DBMS_DEFAULT_PATH);
     String include_from_path = config.getString("include_from", "");
     bool has_user_directories = config.has("user_directories");
@@ -598,7 +602,7 @@ void AccessControl::addStoragesFromMainConfig(
         if (!has_user_directories)
             users_config_path = config_path;
     }
-    else if (std::filesystem::path{users_config_path}.is_relative() && std::filesystem::exists(config_dir + users_config_path))
+    else if (pathFromString(users_config_path).is_relative() && std::filesystem::exists(pathFromString(config_dir + users_config_path)))
         users_config_path = config_dir + users_config_path;
 
     if (!users_config_path.empty())
@@ -617,6 +621,18 @@ void AccessControl::addStoragesFromMainConfig(
 
     if (has_user_directories)
         addStoragesFromUserDirectoriesConfig(config, "user_directories", config_dir, dbms_dir, include_from_path, get_zookeeper_function);
+
+    checkNoDottedNameCollisionsOfUsersConfig();
+}
+
+
+void AccessControl::checkNoDottedNameCollisionsOfUsersConfig() const
+{
+    for (const auto & storage : getStorages())
+    {
+        if (auto users_config_storage = typeid_cast<std::shared_ptr<const UsersConfigAccessStorage>>(storage))
+            users_config_storage->checkNoDottedNameCollisionsWithOtherStorages();
+    }
 }
 
 
@@ -671,10 +687,13 @@ bool AccessControl::insertUnlocked(
     bool throw_if_exists,
     UUID * conflicting_id)
 {
-    if (storage && !replace_if_exists && checkNameCollisionInOtherStorage(*storage, entity, throw_if_exists, conflicting_id))
+    auto storage_for_insertion = storage ? storage : getStorageForInsertion(entity);
+
+    /// The same name must not refer to entities in different storages, whether the storage is specified explicitly or not.
+    /// A replacement replaces only an entity of the destination storage, so it is refused too if another storage holds the name.
+    if (checkNameCollisionInOtherStorage(*storage_for_insertion, entity, throw_if_exists || replace_if_exists, conflicting_id))
         return false;
 
-    auto storage_for_insertion = storage ? storage : getStorageForInsertion(entity);
     auto existing_id = storage_for_insertion->find(entity->getType(), entity->getName());
 
     /// A name collision, and in particular a no-op `CREATE ... IF NOT EXISTS`, is not validated as an insertion.
@@ -873,6 +892,24 @@ void AccessControl::moveAccessEntities(
     try
     {
         std::lock_guard lock{access_entities_mutex};
+
+        /// The same name must not refer to entities in different storages, so a move is refused if any storage
+        /// other than the source one already holds the name (e.g. a user of the config with the same name).
+        /// This is checked before anything is removed from the source storage.
+        auto source_storage = getStorageByName(source_storage_name);
+        for (const auto & entity : source_storage->read(ids))
+        {
+            for (const auto & other_storage : getStorages())
+            {
+                if (other_storage == source_storage)
+                    continue;
+                if (other_storage->find(entity->getType(), entity->getName()))
+                    throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "{}: cannot move to {} because {} already exists in {}",
+                        entity->formatTypeWithName(), backQuote(destination_storage_name), entity->formatTypeWithName(),
+                        backQuote(other_storage->getStorageName()));
+            }
+        }
+
         if (isAnyFeatureTierRestricted(*this))
             checkFeatureTierForMoveUnlocked(ids, source_storage_name, destination_storage_name);
         MultipleAccessStorage::moveAccessEntities(ids, source_storage_name, destination_storage_name);

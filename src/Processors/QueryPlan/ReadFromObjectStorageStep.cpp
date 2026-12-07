@@ -500,7 +500,6 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     if (pipe.empty())
         pipe = Pipe(std::make_shared<NullSource>(std::make_shared<const Block>(info.source_header)));
 
-    size_t output_ports = pipe.numOutputPorts();
     const bool parallelize_output = context->getSettingsRef()[Setting::parallelize_output_from_storages];
     /// The format of a data lake configuration is only the format new files are written in, while
     /// the files of the snapshot that is read can have any format, and resizing after a reader
@@ -509,10 +508,16 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         ? FormatFactory::instance().checkParallelizeOutputAfterReadingForAnyFormat(context)
         : FormatFactory::instance().checkParallelizeOutputAfterReading(configuration->format, context);
     /// The buckets of a split object can be very uneven in rows, so resize even with as many sources as threads.
-    const bool is_split_object = deferred_object_split != nullptr;
-    if (parallelize_output && format_allows_parallelize && output_ports > 0
-        && (output_ports < resize_to || (is_split_object && output_ports > 1)))
+    if (parallelize_output && parallelize_output_after_reading && format_allows_parallelize && deferred_object_split
+        && pipe.numOutputPorts() > 1)
         pipe.resize(resize_to);
+    /// A table with a sorting key may be read in order, which needs each stream kept.
+    else if (parallelize_output && parallelize_output_after_reading && format_allows_parallelize)
+        resizeOutputAfterReading(
+            pipe,
+            resize_to,
+            /* keep_streams = */ need_only_count || storage_snapshot->metadata->hasSortingKey(),
+            build_settings.min_outstreams_per_resize_after_split);
 
     for (const auto & processor : pipe.getProcessors())
         processors.emplace_back(processor);
@@ -754,7 +759,8 @@ void ReadFromObjectStorageStep::createIterator()
 
                 RuntimeFilterIndexAnalysisDescriptors format_descriptors;
                 for (const auto & descriptor : join_runtime_filters_for_file_pruning)
-                    if (info.formatReturnsColumnUnchanged(descriptor.key_column_name, descriptor.key_column_type))
+                    if (const auto * key_column = descriptor.tryGetKeyColumn();
+                        key_column && info.formatReturnsColumnUnchanged(key_column->result_name, key_column->result_type))
                         format_descriptors.push_back(descriptor);
                 if (format_descriptors.size() == join_runtime_filters_for_file_pruning.size())
                     format_join_runtime_filter_predicate = join_runtime_filter_predicate;
@@ -954,8 +960,10 @@ bool ReadFromObjectStorageStep::isReadPinnedToListedGeneration() const
     /// `StoredObject::etag`, so a concurrent in-place overwrite after the object was listed goes
     /// unnoticed. A read is pinned to the listed generation when the backend issues it with the
     /// captured `ETag` and rejects a response whose `ETag` drifted from it, which is atomic with respect
-    /// to an overwrite: S3 with `s3_validate_etag_on_read` (see `ReadBufferFromS3`), and Azure with
-    /// `azure_validate_etag_on_read` (see `ReadBufferFromAzureBlobStorage`). The pin only takes effect
+    /// to an overwrite: S3 with `s3_validate_etag_on_read` (see `ReadBufferFromS3`), Azure with
+    /// `azure_validate_etag_on_read` (see `ReadBufferFromAzureBlobStorage`), and the native GCS
+    /// backend with `s3_validate_etag_on_read`, which sends every read request with
+    /// `IfGenerationMatch` on the captured object generation (see `ReadBufferFromGCS`). The pin only takes effect
     /// when the captured metadata actually carries a non-empty `ETag` (see `createReadBuffer`), and
     /// `GCS` accessed through the S3 API is documented to legitimately return objects without one -
     /// so a `GCS`-provider client is not considered pinned even with the setting on.
@@ -973,6 +981,8 @@ bool ReadFromObjectStorageStep::isReadPinnedToListedGeneration() const
         return s3_client && s3_client->getProviderType() != S3::ProviderType::GCS;
     }
 #endif
+    if (object_storage->getType() == ObjectStorageType::GCS)
+        return getContext()->getSettingsRef()[Setting::s3_validate_etag_on_read];
     return object_storage->getType() == ObjectStorageType::Azure
         && getContext()->getSettingsRef()[Setting::azure_validate_etag_on_read];
 }
