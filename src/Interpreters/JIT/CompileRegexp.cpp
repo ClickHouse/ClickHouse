@@ -994,7 +994,7 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
         {
             /// Only for the choice of the engine (see `MatchImpl`), so a case-insensitive pattern has none.
             std::string required_substring;
-            if (!case_insensitive && pattern.find("(?") == std::string::npos)
+            if (!case_insensitive && !pattern.contains("(?"))
             {
                 auto analysis = OptimizedRegularExpression::analyze(pattern);
                 if (analysis.alternatives.empty())

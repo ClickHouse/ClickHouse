@@ -155,10 +155,10 @@ std::optional<CodePointSet> classSet(re2::CharClass * cc)
     CodePointSet set;
     uint64_t non_ascii_count = 0;
     VectorWithMemoryTracking<std::pair<uint32_t, uint32_t>> non_ascii;
-    for (auto * it = cc->begin(); it != cc->end(); ++it)
+    for (const auto & range : *cc)
     {
-        const auto lo = static_cast<uint32_t>(it->lo);
-        const auto hi = static_cast<uint32_t>(it->hi);
+        const auto lo = static_cast<uint32_t>(range.lo);
+        const auto hi = static_cast<uint32_t>(range.hi);
         if (lo < 0x80)
             set.ascii.addRange(static_cast<uint8_t>(lo), static_cast<uint8_t>(std::min<uint32_t>(hi, 0x7F)));
         if (hi >= 0x80)
@@ -281,7 +281,7 @@ public:
     StreamId ones = 0;
     StreamId last = 0;
 
-    bool overflow() const { return program.ops.size() > MAX_OPS; }
+    [[nodiscard]] bool overflow() const { return program.ops.size() > MAX_OPS; }
 
     StreamId cls(const CharSet & set, uint8_t shift = 0)
     {
@@ -409,7 +409,7 @@ private:
     bool in_non_ascii = false;
 
     /// Zero in a block of ASCII bytes if the carries of `BitstreamProgram::non_ascii` are zero.
-    [[maybe_unused]] bool zeroOnAscii(StreamId id) const
+    [[nodiscard]] [[maybe_unused]] bool zeroOnAscii(StreamId id) const
     {
         const StreamOp & op = program.ops[id];
         /// A shifted class has bytes of the block before.
@@ -418,7 +418,7 @@ private:
         return std::find(program.non_ascii.begin(), program.non_ascii.end(), id) != program.non_ascii.end();
     }
 
-    [[maybe_unused]] bool availableToNonAscii(StreamId id) const
+    [[nodiscard]] [[maybe_unused]] bool availableToNonAscii(StreamId id) const
     {
         const auto kind = program.ops[id].kind;
         return kind == StreamOpKind::Class || kind == StreamOpKind::LastByte || zeroOnAscii(id);
