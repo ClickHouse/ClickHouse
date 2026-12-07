@@ -36,6 +36,9 @@ bool canUseTableForParallelReplicas(const TableNode & table_node, const ContextP
 /// Used for views with UNION ALL where each branch reads from a separate MergeTree table.
 const UnionNode * findTableUnionForParallelReplicas(const QueryTreeNodePtr & query_tree_node, const SelectQueryOptions & select_query_options);
 
+/// Whether the query or any of its subqueries sets `additional_table_filters`.
+bool queryTreeSetsAdditionalTableFilters(const IQueryTreeNode * query_tree_node);
+
 struct JoinTreeQueryPlan;
 
 class PlannerContext;

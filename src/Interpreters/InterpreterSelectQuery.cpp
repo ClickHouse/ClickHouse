@@ -881,11 +881,25 @@ InterpreterSelectQuery::InterpreterSelectQuery(
             && context->getClientInfo().distributed_depth == 0
             && context->canUseParallelReplicasCustomKeyForCluster(*context->getClusterForParallelReplicas()))
         {
-            /// The key is evaluated on the replicas on behalf of this user.
-            parallel_replicas_custom_key_ast_to_check
-                = parseCustomKeyForTable(settings[Setting::parallel_replicas_custom_key], *context);
+            /// The replicas match `additional_table_filters` against their own current database, so they can miss
+            /// a filter that matched here and return the rows it excludes. Read without parallel replicas, as the analyzer does.
+            if (!settings[Setting::additional_table_filters].value.empty())
+            {
+                if (settings[Setting::allow_experimental_parallel_reading_from_replicas] >= 2)
+                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "additional_table_filters is not supported with parallel replicas with a custom key");
 
-            context->setSetting("prefer_localhost_replica", Field(0));
+                LOG_DEBUG(log, "Disabling parallel replicas with a custom key to execute a query with additional_table_filters");
+                context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
+            }
+            else
+            {
+                /// The key is evaluated on the replicas on behalf of this user.
+                parallel_replicas_custom_key_ast_to_check
+                    = parseCustomKeyForTable(settings[Setting::parallel_replicas_custom_key], *context);
+
+                context->setSetting("prefer_localhost_replica", Field(0));
+            }
         }
     }
 
