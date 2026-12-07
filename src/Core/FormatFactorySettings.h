@@ -325,6 +325,8 @@ Min bytes required for local read (file) to do seek, instead of read with ignore
 Lets the Parquet reader skip gaps on S3 that cost more to read than a new request.
 
 The reader measures the time to first byte and the transfer rate of its own S3 requests. Their product is the number of bytes that take as long to transfer as a new request takes to start. When it is below `remote_read_min_bytes_for_seek`, it is used instead as the longest gap that is read through, with a minimum of 64 KiB.
+
+In that case the first read of a file's tail, which holds the footer, is also limited to this size. It is never cut below 128 KiB.
 )", 0, \
         {"26.12", false, true, "New setting: lower the Parquet read coalescing gap on S3 to the measured cost of a request."}) \
     DECLARE(Bool, input_format_parquet_enable_row_group_prefetch, true, R"(

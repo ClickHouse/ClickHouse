@@ -101,6 +101,8 @@ public:
     void readSync(char * to, size_t n, size_t offset);
 
     size_t getFileSize() const { return file_size; }
+    /// `default_size`, or less (at least 128 KiB) where a request was measured to cost fewer bytes.
+    size_t remoteFooterReadSize(size_t default_size) const;
     bool isLocalFile() const { return is_local_file; }
     bool isEntireFileInMemory() const { return read_mode == ReadMode::EntireFileIsInMemory; }
 

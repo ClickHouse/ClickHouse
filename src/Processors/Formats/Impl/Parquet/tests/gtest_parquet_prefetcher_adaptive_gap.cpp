@@ -203,4 +203,43 @@ TEST(ParquetPrefetcherAdaptiveGap, Inert)
     EXPECT_EQ(adaptiveGapReads() - before, 0u);
 }
 
+/// The first read of a remote file's tail is cut to the learned gap, but not below 128 KiB.
+TEST(ParquetPrefetcherAdaptiveGap, FooterReadSize)
+{
+    {
+        /// Nothing learned yet.
+        Fixture f;
+        f.init();
+        EXPECT_EQ(f.prefetcher.remoteFooterReadSize(2 * MiB), 2 * MiB);
+    }
+    {
+        Fixture f;
+        f.feedQuarterMiBGap();
+        f.init();
+        EXPECT_EQ(f.prefetcher.remoteFooterReadSize(2 * MiB), f.ext->remote_read_cost_model.breakEvenGap());
+        EXPECT_NEAR(static_cast<double>(f.prefetcher.remoteFooterReadSize(2 * MiB)), 0.001 * 256.0 * MiB, 1.0);
+        /// Never larger than the default.
+        EXPECT_EQ(f.prefetcher.remoteFooterReadSize(128 * KiB), 128 * KiB);
+    }
+    {
+        Fixture f;
+        feed(f.ext->remote_read_cost_model, 4, MiB, 0.001, 10.0 * MiB);
+        f.init();
+        EXPECT_EQ(f.prefetcher.remoteFooterReadSize(2 * MiB), 128 * KiB);
+    }
+    {
+        /// A learned gap of at least `min_bytes_for_seek` keeps the default.
+        Fixture f;
+        feed(f.ext->remote_read_cost_model, 4, MiB, 0.01, 800.0 * MiB);
+        f.init();
+        EXPECT_EQ(f.prefetcher.remoteFooterReadSize(2 * MiB), 2 * MiB);
+    }
+    {
+        Fixture f(/*setting=*/ false);
+        f.feedQuarterMiBGap();
+        f.init();
+        EXPECT_EQ(f.prefetcher.remoteFooterReadSize(2 * MiB), 2 * MiB);
+    }
+}
+
 #endif

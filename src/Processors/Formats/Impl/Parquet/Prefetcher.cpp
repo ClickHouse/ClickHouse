@@ -43,6 +43,7 @@ static bool gapAtLeast(size_t from, size_t to, size_t gap)
 }
 
 static constexpr size_t min_adaptive_gap = 64 << 10;
+static constexpr size_t min_footer_read_size = 128 << 10;
 
 void Prefetcher::init(
     ReadBuffer * reader_,
@@ -535,6 +536,14 @@ size_t Prefetcher::adaptiveGap() const
         return 0;
     gap = std::max(gap, min_adaptive_gap);
     return gap < min_bytes_for_seek ? gap : 0;
+}
+
+size_t Prefetcher::remoteFooterReadSize(size_t default_size) const
+{
+    const size_t gap = adaptiveGap();
+    if (gap == 0)
+        return default_size;
+    return std::min(default_size, std::max(gap, min_footer_read_size));
 }
 
 Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
