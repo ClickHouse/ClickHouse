@@ -107,7 +107,7 @@ public:
     std::optional<UInt64> totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
     std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const NamesAndTypesList & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
 
     void updateExternalDynamicMetadataIfExists(ContextPtr query_context) override;
 

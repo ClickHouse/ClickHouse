@@ -1,12 +1,22 @@
 #pragma once
 
 #include <Core/Field.h>
+#include <Core/NamesAndTypes.h>
 #include <Core/Types.h>
 
 #include <vector>
 
 namespace DB
 {
+
+struct MinMaxCountColumn
+{
+    NameAndTypePair column;
+    bool need_min = false;
+    bool need_max = false;
+};
+
+using MinMaxCountColumns = std::vector<MinMaxCountColumn>;
 
 struct ColumnMinMaxCount
 {

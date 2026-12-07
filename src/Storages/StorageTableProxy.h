@@ -241,7 +241,7 @@ public:
     }
 
     std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const NamesAndTypesList & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
     {
         std::lock_guard lock{nested_mutex};
         if (nested)

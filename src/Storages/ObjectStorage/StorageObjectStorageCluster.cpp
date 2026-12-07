@@ -437,7 +437,7 @@ std::optional<UInt64> StorageObjectStorageCluster::totalRowsInSnapshot(const Sto
 
 std::optional<MinMaxCountStatistics>
 StorageObjectStorageCluster::getMinMaxCountStatistics(
-    const NamesAndTypesList & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
+    const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
 {
     if (!configuration->isDataLakeConfiguration())
         return std::nullopt;

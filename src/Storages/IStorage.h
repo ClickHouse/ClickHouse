@@ -916,7 +916,7 @@ public:
     /// Exact `min`, `max` (both `Null` if there are no non-NULL values) and number of non-NULL values of each column,
     /// together with the number of rows, taken from the table metadata without reading the data.
     virtual std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const NamesAndTypesList & /*columns*/, const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr) const { return {}; }
+    getMinMaxCountStatistics(const MinMaxCountColumns & /*columns*/, const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr) const { return {}; }
 
     /// If it is possible to quickly determine exact number of bytes for the table on storage:
     /// - memory (approximated, resident)

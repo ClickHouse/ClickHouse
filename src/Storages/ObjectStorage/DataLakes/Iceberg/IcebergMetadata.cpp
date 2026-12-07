@@ -2204,27 +2204,33 @@ void mergeMinMaxCountStatistics(MinMaxCountStatistics & to, const MinMaxCountSta
         auto & to_column = to.columns[i];
         const auto & from_column = from.columns[i];
         to_column.non_null_rows += from_column.non_null_rows;
-        if (from_column.min.isNull())
-            continue;
-        if (to_column.min.isNull() || from_column.min < to_column.min)
+        if (!from_column.min.isNull() && (to_column.min.isNull() || from_column.min < to_column.min))
             to_column.min = from_column.min;
-        if (to_column.max.isNull() || to_column.max < from_column.max)
+        if (!from_column.max.isNull() && (to_column.max.isNull() || to_column.max < from_column.max))
             to_column.max = from_column.max;
     }
 }
 
+struct RequestedColumn
+{
+    Int32 field_id;
+    DataTypePtr type;
+    bool is_nullable;
+    bool need_min;
+    bool need_max;
+};
+
 std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
     const Iceberg::ManifestFileIterator::ManifestFileEntriesHandle & manifest_file,
     const IcebergSchemaProcessor & schema_processor,
-    const std::vector<Int32> & field_ids,
-    const DataTypes & types)
+    const std::vector<RequestedColumn> & requested_columns)
 {
     if (!manifest_file.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty()
         || !manifest_file.getFilesWithoutDeleted(FileContentType::POSITION_DELETE).empty())
         return {};
 
     MinMaxCountStatistics manifest_result;
-    manifest_result.columns.resize(field_ids.size());
+    manifest_result.columns.resize(requested_columns.size());
     for (const auto & entry : manifest_file.getFilesWithoutDeleted(FileContentType::DATA))
     {
         const auto & parsed_entry = *entry->parsed_entry;
@@ -2235,44 +2241,65 @@ std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
             continue;
 
         MinMaxCountStatistics file_result;
-        file_result.columns.resize(field_ids.size());
-        for (size_t i = 0; i < field_ids.size(); ++i)
+        file_result.columns.resize(requested_columns.size());
+        for (size_t i = 0; i < requested_columns.size(); ++i)
         {
-            auto file_column = schema_processor.tryGetFieldCharacteristics(entry->resolved_schema_id, field_ids[i]);
+            const auto & requested = requested_columns[i];
+            auto file_column = schema_processor.tryGetFieldCharacteristics(entry->resolved_schema_id, requested.field_id);
             if (!file_column)
                 return {};
 
-            auto file_type = removeNullable(file_column->type);
-            if (!file_type->equals(*types[i]) && !(WhichDataType(file_type).isInt32() && WhichDataType(types[i]).isInt64()))
-                return {};
-
             std::optional<Int64> nulls_count;
-            if (auto info_it = parsed_entry.columns_infos.find(field_ids[i]); info_it != parsed_entry.columns_infos.end())
+            if (auto info_it = parsed_entry.columns_infos.find(requested.field_id); info_it != parsed_entry.columns_infos.end())
                 nulls_count = info_it->second.nulls_count;
             if (!nulls_count && !file_column->type->isNullable())
                 nulls_count = 0;
+            if (!requested.is_nullable)
+            {
+                if ((requested.need_min || requested.need_max) && nulls_count != 0)
+                    return {};
+                nulls_count = 0;
+            }
             if (!nulls_count || *nulls_count < 0 || *nulls_count > parsed_entry.record_count)
                 return {};
 
             auto & column_result = file_result.columns[i];
             column_result.non_null_rows = parsed_entry.record_count - *nulls_count;
-            if (column_result.non_null_rows == 0)
+            if (column_result.non_null_rows == 0 || (!requested.need_min && !requested.need_max))
                 continue;
 
-            String lower;
-            String upper;
-            auto bounds_it = parsed_entry.value_bounds.find(field_ids[i]);
-            if (bounds_it == parsed_entry.value_bounds.end() || !bounds_it->second.first.tryGet(lower)
-                || !bounds_it->second.second.tryGet(upper))
+            auto file_type = removeNullable(file_column->type);
+            if (!file_type->equals(*requested.type) && !(WhichDataType(file_type).isInt32() && WhichDataType(requested.type).isInt64()))
                 return {};
 
-            auto lower_value = deserializeFieldFromBinaryRepr(lower, file_type, true, /*compensate_rounding=*/false);
-            auto upper_value = deserializeFieldFromBinaryRepr(upper, file_type, false, /*compensate_rounding=*/false);
-            if (!lower_value || !upper_value || *upper_value < *lower_value)
+            auto bounds_it = parsed_entry.value_bounds.find(requested.field_id);
+            if (bounds_it == parsed_entry.value_bounds.end())
                 return {};
 
-            column_result.min = std::move(*lower_value);
-            column_result.max = std::move(*upper_value);
+            auto decode_bound = [&](const Field & bound, bool is_lower_bound) -> std::optional<Field>
+            {
+                String serialized;
+                if (!bound.tryGet(serialized))
+                    return {};
+                return deserializeFieldFromBinaryRepr(serialized, file_type, is_lower_bound, /*compensate_rounding=*/false);
+            };
+
+            if (requested.need_min)
+            {
+                auto lower_value = decode_bound(bounds_it->second.first, true);
+                if (!lower_value)
+                    return {};
+                column_result.min = std::move(*lower_value);
+            }
+            if (requested.need_max)
+            {
+                auto upper_value = decode_bound(bounds_it->second.second, false);
+                if (!upper_value)
+                    return {};
+                column_result.max = std::move(*upper_value);
+            }
+            if (requested.need_min && requested.need_max && column_result.max < column_result.min)
+                return {};
         }
         mergeMinMaxCountStatistics(manifest_result, file_result);
     }
@@ -2283,7 +2310,7 @@ std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
 
 std::optional<MinMaxCountStatistics>
 IcebergMetadata::getMinMaxCountStatistics(
-    const NamesAndTypesList & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) const
+    const MinMaxCountColumns & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) const
 {
     IcebergDataSnapshotPtr actual_data_snapshot;
     TableStateSnapshot actual_table_state_snapshot;
@@ -2303,43 +2330,43 @@ IcebergMetadata::getMinMaxCountStatistics(
         return result;
     }
 
+    const auto & manifest_list_entries = actual_data_snapshot->manifest_list_entries;
+    for (const auto & manifest_list_entry : manifest_list_entries)
+        if (manifest_list_entry.content_type == ManifestFileContentType::DELETE)
+            return {};
+
     const Int32 schema_id = actual_table_state_snapshot.schema_id;
     const auto & schema_processor = *persistent_components.schema_processor;
     const auto table_schema = persistent_components.schema_processor->getClickHouseTableSchemaById(schema_id);
 
-    std::vector<Int32> field_ids;
-    DataTypes types;
-    for (const auto & column : columns)
+    struct ManifestStatisticsWorkersState
     {
-        auto table_column = table_schema->tryGetByName(column.name);
-        if (!table_column)
-            return {};
-
-        auto type = removeNullable(table_column->type);
-        if (!hasExactBoundsInManifest(*type) || !type->equals(*removeNullable(column.type)))
-            return {};
-
-        auto field_id = schema_processor.tryGetColumnIDByName(schema_id, column.name);
-        if (!field_id)
-            return {};
-
-        field_ids.push_back(*field_id);
-        types.push_back(std::move(type));
-    }
-
-    struct Walk
-    {
-        std::vector<Int32> field_ids;
-        DataTypes types;
+        std::vector<RequestedColumn> requested_columns;
         std::atomic<size_t> next_manifest = 0;
         std::atomic<bool> failed = false;
         VectorWithMemoryTracking<std::optional<MinMaxCountStatistics>> manifest_results;
     };
-    const auto & manifest_list_entries = actual_data_snapshot->manifest_list_entries;
-    auto walk = std::make_shared<Walk>();
-    walk->field_ids = std::move(field_ids);
-    walk->types = std::move(types);
-    walk->manifest_results.resize(manifest_list_entries.size());
+    auto workers_state = std::make_shared<ManifestStatisticsWorkersState>();
+
+    for (const auto & column : columns)
+    {
+        auto table_column = table_schema->tryGetByName(column.column.name);
+        if (!table_column)
+            return {};
+
+        const bool is_nullable = table_column->type->isNullable();
+        auto type = removeNullable(table_column->type);
+        if ((column.need_min || column.need_max) && (!hasExactBoundsInManifest(*type) || !type->equals(*removeNullable(column.column.type))))
+            return {};
+
+        auto field_id = schema_processor.tryGetColumnIDByName(schema_id, column.column.name);
+        if (!field_id)
+            return {};
+
+        workers_state->requested_columns.push_back(
+            {.field_id = *field_id, .type = std::move(type), .is_nullable = is_nullable, .need_min = column.need_min, .need_max = column.need_max});
+    }
+    workers_state->manifest_results.resize(manifest_list_entries.size());
 
     const size_t num_workers = std::min<size_t>(local_context->getSettingsRef()[Setting::max_threads], manifest_list_entries.size());
     {
@@ -2347,11 +2374,11 @@ IcebergMetadata::getMinMaxCountStatistics(
         runner.reserve(num_workers);
         for (size_t i = 0; i < num_workers; ++i)
             runner.enqueueAndKeepTrack(
-                [this, walk, actual_data_snapshot, local_context, schema_id, query_status = local_context->getProcessListElement()]
+                [this, workers_state, actual_data_snapshot, local_context, schema_id, query_status = local_context->getProcessListElement()]
                 {
                     const auto & entries = actual_data_snapshot->manifest_list_entries;
-                    for (size_t manifest = walk->next_manifest++; manifest < entries.size() && !walk->failed;
-                         manifest = walk->next_manifest++)
+                    for (size_t manifest = workers_state->next_manifest++; manifest < entries.size() && !workers_state->failed;
+                         manifest = workers_state->next_manifest++)
                     {
                         if (query_status)
                             query_status->checkTimeLimit();
@@ -2359,19 +2386,19 @@ IcebergMetadata::getMinMaxCountStatistics(
                         auto manifest_file = getManifestFileEntriesHandle(
                             object_storage, persistent_components, local_context, log, entries[manifest], schema_id,
                             actual_data_snapshot->legacy_schema_scope);
-                        auto & manifest_result = walk->manifest_results[manifest];
+                        auto & manifest_result = workers_state->manifest_results[manifest];
                         manifest_result = getManifestMinMaxCountStatistics(
-                            manifest_file, *persistent_components.schema_processor, walk->field_ids, walk->types);
+                            manifest_file, *persistent_components.schema_processor, workers_state->requested_columns);
                         if (!manifest_result)
-                            walk->failed = true;
+                            workers_state->failed = true;
                     }
                 });
         runner.waitForAllToFinishAndRethrowFirstError();
     }
 
-    if (walk->failed)
+    if (workers_state->failed)
         return {};
-    for (const auto & manifest_result : walk->manifest_results)
+    for (const auto & manifest_result : workers_state->manifest_results)
         mergeMinMaxCountStatistics(result, *manifest_result);
 
     ProfileEvents::increment(ProfileEvents::IcebergMinMaxOptimizationApplied);

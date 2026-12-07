@@ -841,7 +841,7 @@ bool applyTrivialMinMaxIfPossible(
     if (!canAnswerWholeTableAggregateFromMetadata(table_expression_node, query_context, /*needs_stored_values=*/ false))
         return false;
 
-    NamesAndTypesList columns;
+    MinMaxCountColumns columns;
     std::unordered_map<String, size_t> column_indexes;
     std::vector<std::optional<size_t>> aggregate_column_indexes;
     for (const auto & aggregate : aggregates)
@@ -874,7 +874,9 @@ bool applyTrivialMinMaxIfPossible(
 
         auto [it, inserted] = column_indexes.emplace(column_node->getColumnName(), columns.size());
         if (inserted)
-            columns.emplace_back(column_node->getColumnName(), function->getArgumentTypes().front());
+            columns.push_back({.column = {column_node->getColumnName(), function->getArgumentTypes().front()}});
+        columns[it->second].need_min |= name == "min";
+        columns[it->second].need_max |= name == "max";
         aggregate_column_indexes.emplace_back(it->second);
     }
 

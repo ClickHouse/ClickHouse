@@ -12,6 +12,9 @@
 9	-7	10
 9	-7	10
 1
+5	-70	2030-01-09 00:00:00.000009
+5	-70	2030-01-09 00:00:00.000009
+1
 --- not applied: String column, WHERE, GROUP BY, other aggregates ---
 a	i
 a	i

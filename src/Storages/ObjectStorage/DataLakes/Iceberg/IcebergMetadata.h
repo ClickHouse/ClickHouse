@@ -140,7 +140,7 @@ public:
     static bool supportsTotalBytes(ContextPtr, ObjectStorageType) { return true; }
     std::optional<size_t> totalBytes(ContextPtr Local_context) const override;
     std::optional<MinMaxCountStatistics> getMinMaxCountStatistics(
-        const NamesAndTypesList & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) const override;
+        const MinMaxCountColumns & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) const override;
 
     bool isDataSortedBySortingKey(StorageMetadataPtr storage_metadata_snapshot, ContextPtr context) const override;
 

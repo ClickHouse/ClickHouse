@@ -215,7 +215,7 @@ public:
     std::optional<UInt64> totalRows(ContextPtr query_context) const override { return getNested()->totalRows(query_context); }
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override { return getNested()->totalBytes(query_context); }
     std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const NamesAndTypesList & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
     {
         return getNested()->getMinMaxCountStatistics(columns, nullptr, query_context);
     }

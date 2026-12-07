@@ -333,7 +333,7 @@ public:
     }
 
     std::optional<MinMaxCountStatistics> getMinMaxCountStatistics(
-        const NamesAndTypesList & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) override
+        const MinMaxCountColumns & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) override
     {
         return getMetadata()->getMinMaxCountStatistics(columns, local_context, state);
     }

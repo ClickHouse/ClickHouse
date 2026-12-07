@@ -6267,7 +6267,7 @@ Possible values:
     DECLARE(Bool, optimize_trivial_min_max_query, true, R"(
 Enables or disables answering queries of the form `SELECT min(c), max(c), count(), count(c) FROM table` (without `WHERE`, `PREWHERE` and `GROUP BY`) from the table metadata, without reading the data.
 
-Currently supported for Iceberg tables, using the column bounds and null counts stored in the manifest files. The optimization is applied only when the snapshot has no delete files, every data file carries the statistics of the requested columns, and the columns are of the Iceberg types `int`, `long`, `date`, `time`, `timestamp`, `timestamptz`, `timestamp_ns` or `timestamptz_ns`. Bounds of other types are not exact in the manifests: `string` and `binary` bounds may be truncated, `decimal` bounds may be rounded, and `float` and `double` bounds do not account for `NaN`.
+Currently supported for Iceberg tables, using the column bounds and null counts stored in the manifest files. The optimization is applied only when the snapshot has no delete files and every data file carries the statistics of the requested columns: the null counts for `count(c)`, and also the bounds for `min(c)` and `max(c)`. `min` and `max` are supported only for the Iceberg types `int`, `long`, `date`, `time`, `timestamp`, `timestamptz`, `timestamp_ns` and `timestamptz_ns`. Bounds of other types are not exact in the manifests: `string` and `binary` bounds may be truncated, `decimal` bounds may be rounded, and `float` and `double` bounds do not account for `NaN`.
 
 Possible values:
 

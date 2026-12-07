@@ -47,6 +47,7 @@ echo '--- served from the manifests ---'
 check "${QUERY}"
 check "SELECT count(n) FROM ${TABLE}"
 check "SELECT max(i), min(i), max(i) + 1 FROM ${TABLE} HAVING min(i) < 0"
+check "SELECT count(s), min(l), max(ts) FROM ${TABLE}"
 
 echo '--- not applied: String column, WHERE, GROUP BY, other aggregates ---'
 check "SELECT min(s), max(s) FROM ${TABLE}"

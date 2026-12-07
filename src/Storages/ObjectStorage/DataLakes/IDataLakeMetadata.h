@@ -142,7 +142,7 @@ public:
     static bool supportsTotalBytes(ContextPtr, ObjectStorageType) { return false; }
     [[nodiscard]] virtual std::optional<size_t> totalBytes(ContextPtr) const { return {}; }
     [[nodiscard]] virtual std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const NamesAndTypesList &, ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) const { return {}; }
+    getMinMaxCountStatistics(const MinMaxCountColumns &, ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) const { return {}; }
 
     /// Data which we are going to read is sorted by sorting key specified in StorageMetadataPtr.
     /// For example in Iceberg it's a valid query to change sort_order for table, but older files will
