@@ -252,7 +252,7 @@ void insertStringsFromEither(
     ColumnString::Offsets & res_offsets,
     const ColumnString & src_true,
     const ColumnString & src_false,
-    const IColumn::Filter & condition)
+    IColumn::FilterView condition)
 {
     const size_t rows = condition.size();
     const UInt8 * condition_data = condition.data();
@@ -298,7 +298,7 @@ void insertStringsFromEither(
 }
 
 void ColumnString::insertFromEither(
-    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, const IColumn::Filter & condition)
+    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
 {
     const ColumnString & src_true = assert_cast<const ColumnString &>(src_true_);
     const ColumnString & src_false = assert_cast<const ColumnString &>(src_false_);
@@ -318,7 +318,7 @@ namespace
 
 /// `filterArraysImpl` and `filterArraysImplInPlace` size their copies from differences of `offsets`,
 /// so the last offset must match `chars` and the offsets must not decrease.
-void checkOffsetsBeforeFilter(const ColumnString::Offsets & offsets, size_t chars_size)
+void checkOffsetsBeforeFilter(ColumnString::OffsetsView offsets, size_t chars_size)
 {
     if (offsets.back() != chars_size)
         throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -337,7 +337,7 @@ void checkOffsetsBeforeFilter(const ColumnString::Offsets & offsets, size_t char
 
 }
 
-ColumnPtr ColumnString::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnString::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (offsets.empty())
         return ColumnString::create();
@@ -354,7 +354,7 @@ ColumnPtr ColumnString::filter(const Filter & filt, ssize_t result_size_hint) co
     return res;
 }
 
-void ColumnString::filter(const Filter & filt)
+void ColumnString::filter(FilterView filt)
 {
     if (offsets.empty())
         return;
@@ -364,7 +364,7 @@ void ColumnString::filter(const Filter & filt)
     filterArraysImplInPlace<UInt8>(chars, offsets, filt);
 }
 
-void ColumnString::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnString::expand(IColumn::FilterView mask, bool inverted)
 {
     auto & offsets_data = getOffsets();
     if (mask.size() < offsets_data.size())
@@ -394,7 +394,7 @@ void ColumnString::expand(const IColumn::Filter & mask, bool inverted)
 }
 
 
-ColumnPtr ColumnString::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnString::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -596,7 +596,7 @@ ColumnPtr ColumnString::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename Type>
-ColumnPtr ColumnString::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnString::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -754,7 +754,7 @@ void ColumnString::updatePermutationWithCollation(const Collator & collator, Per
             DefaultPartialSort());
 }
 
-size_t ColumnString::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnString::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -772,7 +772,7 @@ size_t ColumnString::estimateCardinalityInPermutedRange(const Permutation & perm
     return elements.size();
 }
 
-ColumnPtr ColumnString::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
 {
     size_t col_size = size();
     if (col_size != replicate_offsets.size())
@@ -1119,7 +1119,7 @@ bool ColumnString::hasOnlyTypeDefaults() const
 }
 
 ColumnPtr ColumnString::createWithOffsets(
-    const Offsets & positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+    OffsetsView positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     const size_t num_values = positions.size();
     if (num_values + shift != size())
