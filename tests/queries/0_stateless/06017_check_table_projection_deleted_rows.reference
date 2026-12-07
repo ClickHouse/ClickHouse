@@ -67,6 +67,8 @@ column with a nondeterministic default
 1
 1
 1
+projection with a nondeterministic query
+all_1_1_0_2	1	Projection p of part all_1_1_0_2 could not be verified: its query uses the nondeterministic function rand64
 replicated
 0
 p_count	4	1

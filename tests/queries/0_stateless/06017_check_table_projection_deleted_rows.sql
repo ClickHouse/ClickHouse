@@ -145,6 +145,26 @@ CHECK TABLE t_check_proj_default SETTINGS check_query_single_value_result = 1, c
 
 DROP TABLE t_check_proj_default;
 
+-- A projection with a nondeterministic query cannot be calculated again with the same result, so it is not verified.
+SELECT 'projection with a nondeterministic query';
+
+DROP TABLE IF EXISTS t_check_proj_rand;
+
+CREATE TABLE t_check_proj_rand
+(
+    k UInt64,
+    v UInt64,
+    PROJECTION p (SELECT k, v WHERE rand64() % 2 = 0 ORDER BY v)
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+
+INSERT INTO t_check_proj_rand SELECT number, number FROM numbers(1000);
+DELETE FROM t_check_proj_rand WHERE k = 0;
+CHECK TABLE t_check_proj_rand SETTINGS check_query_verify_projection_deleted_rows = 1;
+
+DROP TABLE t_check_proj_rand;
+
 -- The names of the parts of a `ReplicatedMergeTree` table depend on the block numbers it allocates, so they are not shown.
 SELECT 'replicated';
 

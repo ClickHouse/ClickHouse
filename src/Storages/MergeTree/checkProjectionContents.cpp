@@ -1,9 +1,12 @@
 #include <Storages/MergeTree/checkProjectionContents.h>
 
+#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Common/SipHash.h>
 #include <Core/Block.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/sortBlock.h>
+#include <Parsers/ASTFunction.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
@@ -182,6 +185,30 @@ QueryPipeline readPart(
         /*allow_remote_fs_prefetch=*/ false));
 }
 
+/// Returns the first function in the query of a projection which can return different results for the same arguments, for example
+/// `rand` or `now`. The projection part keeps the result of one calculation of such a query, and the check calculates another one.
+/// A function which is not found is treated as such too, because it is not known what it calculates.
+std::optional<String> findNondeterministicFunction(const IAST & ast, const ContextPtr & context)
+{
+    if (const auto * function = ast.as<ASTFunction>())
+    {
+        /// `lambda` and `untuple` are not registered in `FunctionFactory`, their arguments are visited below.
+        /// Aggregate functions are verified by their finalized values, see `ProjectionDigest`.
+        if (function->name != "lambda" && function->name != "untuple"
+            && !AggregateFunctionFactory::instance().isAggregateFunctionName(function->name))
+        {
+            auto builder = FunctionFactory::instance().tryGet(function->name, context);
+            if (!builder || !builder->isDeterministic())
+                return function->name;
+        }
+    }
+
+    for (const auto & child : ast.children)
+        if (auto name = findNondeterministicFunction(*child, context))
+            return name;
+    return {};
+}
+
 /// The columns of the projection which are compared: the ones that the projection part stores, calculated from the columns
 /// that the parent part stores. A column which a part does not store is filled by its default expression on every read,
 /// which can give different values (for example, `rand`). An empty optional means that the projection cannot be verified:
@@ -259,6 +286,14 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             if (it->second->getBrokenExceptionCode() == ErrorCodes::BROKEN_PROJECTION
                 && part->getProjectionPartDeletedRowsReason(*it->second).empty())
                 appendLine(result.error, it->second->getBrokenReason());
+            continue;
+        }
+
+        if (auto function = findNondeterministicFunction(*projection.query_ast, context))
+        {
+            appendLine(result.note, fmt::format(
+                "Projection {} of part {} could not be verified: its query uses the nondeterministic function {}",
+                projection.name, part->name, *function));
             continue;
         }
 
