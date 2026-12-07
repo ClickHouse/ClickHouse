@@ -2378,14 +2378,17 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::removeRecursive
     if (!normalizePath(path).empty())
         uncommitted_state.removeDirectory(path);
 
-    operations.addOperation(std::make_unique<MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation>(
+    auto operation = std::make_unique<MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation>(
         pathFromString(path),
         commit_snapshot,
         metadata_storage.object_storage,
         metadata_storage.layout,
         metadata_storage.metrics,
         metadata_storage.getTombstoneOwner(normalizePath(path)),
-        removed_objects));
+        removed_objects);
+    if (metadata_storage.getPathSharedWithOtherServers(normalizePath(path)))
+        operation->setConditionalOnStoredState(undo_fence);
+    operations.addOperation(std::move(operation));
 }
 
 void MetadataStorageFromPlainRewritableObjectStorageTransaction::createHardLink(const std::string & path_from, const std::string & path_to)

@@ -12879,6 +12879,29 @@ public:
     {
     }
 
+    /// The temporary directories that are left here (the `RESTORE` has failed) are on a storage that the table
+    /// shares with other servers under `leader_election`, and they are found by the names that this server gave them.
+    /// Once this server does not hold the lease of the leadership epoch that admitted the `RESTORE`, it does not know
+    /// what is under these names: the rename that publishes a restored part may have reached the object storage
+    /// without an answer, and the next leader may have loaded the part. So they are removed only while this server
+    /// holds the lease in that epoch, and otherwise they are left, as after a server that stopped in the middle of
+    /// the `RESTORE`: the leader removes old temporary directories.
+    ~RestoredPartsHolder()
+    {
+        if (!storage->hasLeaderElection() || storage->holdsLeaseOfEpoch(admission_epoch))
+            return;
+
+        for (auto & [part_name, temp_dir] : temp_part_dirs)
+        {
+            LOG_WARNING(
+                storage->log,
+                "Keeping the temporary directory {} of the part {}: this node does not hold the leader lease in the "
+                "epoch that admitted the RESTORE",
+                temp_dir.first->getRelativePath(), part_name);
+            temp_dir.first->keepInDestructor();
+        }
+    }
+
     BackupPtr getBackup() const { return backup; }
 
     UInt64 getAdmissionEpoch() const { return admission_epoch; }

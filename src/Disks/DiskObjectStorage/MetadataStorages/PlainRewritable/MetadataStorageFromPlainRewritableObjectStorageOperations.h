@@ -109,8 +109,10 @@ private:
     std::unordered_map<std::string, std::optional<DirectoryRemoteInfo>> from_tree_info;
     /// See `setFileListsToWrite`.
     UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write;
-    /// See `setUndoFence`.
+    /// See `setUndoFence` and `setUndoFenceOfRemoval`.
     UndoFence * undo_fence = nullptr;
+    /// See `setUndoFenceOfRemoval`.
+    bool is_move_of_removal = false;
     /// See `setConditionalOnStoredState`.
     bool conditional_on_stored_state = false;
     /// Whether `execute` has started a request that gives a directory its new name.
@@ -149,8 +151,19 @@ public:
     /// The fence of the transaction is told before the request that gives the directory itself its new name, which
     /// `execute` sends after the ones for its subdirectories (see `UndoFence::onDirectoryRename`). If that request
     /// fails, it is repeated until the directory has its new name (see `finishWithRetries`). Not for the move
-    /// that a removal makes: it gives a reserved name, under which no server takes a directory.
+    /// that a removal makes: see `setUndoFenceOfRemoval`.
     void setUndoFence(UndoFence & undo_fence_) { undo_fence = &undo_fence_; }
+
+    /// For the move that a removal makes under a path that this server shares with other servers (see
+    /// `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::setConditionalOnStoredState`). It gives a
+    /// reserved name, under which no server takes a directory, so the fence is not told of the rename, and the move
+    /// is reversed like any other change. The fence is told only if the object storage has a directory not as this
+    /// server knows it (`UndoFence::onStoredStateDiffers`).
+    void setUndoFenceOfRemoval(UndoFence & undo_fence_)
+    {
+        undo_fence = &undo_fence_;
+        is_move_of_removal = true;
+    }
 
     /// For a directory under a path that this server shares with other servers. This server checks that it may write
     /// under the path before it sends the rename, but the check says nothing about when the request reaches the
@@ -163,7 +176,10 @@ public:
     /// the earlier writer either is seen by that server or changes nothing.
     /// A rename that finds the directory under another path means that this server does not know what is stored, so
     /// the writers of the path are told to read it again (see `UndoFence::onStoredStateDiffers`).
-    /// Not for the move that a removal makes: the reserved name is not one that another server reads a directory under.
+    /// Also for the move that a removal makes. The reserved name is not one that another server reads a directory
+    /// under, but the directory may have another name in the object storage than this server knows, and then it is
+    /// not this server's to remove (see
+    /// `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::setConditionalOnStoredState`).
     void setConditionalOnStoredState() { conditional_on_stored_state = true; }
 
     void execute() override;
@@ -493,6 +509,8 @@ public:
     /// directories without these files. So it is for the paths where a directory that is being removed is not used
     /// again, which is the case for a `MergeTree` table: it renames a part before removing it, and removes it again
     /// when it finds it.
+    ///
+    /// Under such a path the removal must also be told that it is conditional, see `setConditionalOnStoredState`.
     MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation(
         std::filesystem::path path_,
         std::shared_ptr<FsSnapshot> fs_tree_,
@@ -501,6 +519,21 @@ public:
         std::shared_ptr<PlainRewritableMetrics> metrics_,
         std::string tombstone_owner_,
         StoredObjects & removed_objects_);
+
+    /// For a subtree under a path that this server shares with other servers. This server removes a directory by the
+    /// name that it has in its memory, and the directory may have another one in the object storage: a rename of this
+    /// server may have reached the object storage without an answer, after which another server has become the writer
+    /// and has taken the directory under its new name (a data part that a `RESTORE` has published, while this server
+    /// still has its temporary directory to clean up). Removing it would delete the files of a part of the other
+    /// server. So the move under the reserved name is a compare-and-swap, as a rename is (see
+    /// `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setConditionalOnStoredState`): if the object
+    /// storage has a directory of the subtree not as this server knows it, nothing is moved and nothing is deleted,
+    /// and the writers of the path are told to read it again (`UndoFence::onStoredStateDiffers`).
+    void setConditionalOnStoredState(UndoFence & undo_fence)
+    {
+        move_to_tmp_op->setUndoFenceOfRemoval(undo_fence);
+        move_to_tmp_op->setConditionalOnStoredState();
+    }
 
     void execute() override;
     void undo() override;

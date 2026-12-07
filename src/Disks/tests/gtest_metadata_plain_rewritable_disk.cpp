@@ -5156,6 +5156,97 @@ TEST_F(MetadataPlainRewritableDiskTest, FailedDirectoryRenameIsFinishedUnderPath
     EXPECT_FALSE(metadata->existsDirectory("table/part_3"));
 }
 
+/// A server removes a directory by the name that it has in its memory, and under a path shared with other servers the
+/// directory may have another name in the object storage: a rename of this server has reached the object storage
+/// without an answer, and another server has become the writer and has taken the directory under the new name (the
+/// part that a `RESTORE` has published, while this server still has its temporary directory to clean up). So the
+/// removal moves the directory under the reserved name only if its `prefix.path` object is the one that this server
+/// has read, with the directory as this server knows it. Otherwise it changes nothing and deletes no blob.
+TEST_F(MetadataPlainRewritableDiskTest, DirectoryRemovalUnderPathSharedWithOtherServers)
+{
+    thread_local_rng.seed(42);
+
+    const std::string key_prefix = "DirectoryRemovalUnderPathSharedWithOtherServers";
+    fs::remove_all("./" + key_prefix);
+    SCOPE_EXIT(fs::remove_all("./" + key_prefix));
+
+    auto object_storage = std::make_shared<LocalObjectStorageWithHookAfterRead>(
+        LocalObjectStorageSettings("test", "./" + key_prefix, /*read_only_=*/false));
+    std::shared_ptr<IMetadataStorage> metadata
+        = std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(object_storage, "", /*hard_links_enabled_=*/ false);
+    SCOPE_EXIT(object_storage->shutdown());
+    SCOPE_EXIT(metadata->shutdown());
+
+    auto writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+
+    /// Every directory has a file, and these are the blobs of the files.
+    std::vector<std::string> blobs;
+    {
+        auto tx = metadata->createTransaction();
+        for (const char * name : {"table/tmp_restore_1", "table/tmp_restore_2", "table/tmp_restore_3"})
+        {
+            const std::string directory = name;
+            tx->createDirectoryRecursive(directory);
+            blobs.push_back(tx->generateObjectKeyForPath(directory + "/f").serialize());
+            const size_t size = writeObject(object_storage, blobs.back(), "f");
+            tx->createMetadataFile(directory + "/f", {StoredObject("f", "f", size)});
+        }
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    /// Returns the code of the exception of the commit (zero if there was none) and whether the transaction was left
+    /// as it is.
+    auto remove = [&](const std::string & directory)
+    {
+        auto tx = metadata->createTransaction();
+        tx->removeRecursive(directory, /*should_remove_blob=*/nullptr);
+        int code = 0;
+        try
+        {
+            tx->commit(DB::NoCommitOptions{});
+        }
+        catch (const Exception & e)
+        {
+            code = e.code();
+        }
+        return std::pair(code, tx->hasAbandonedRollback());
+    };
+
+    /// Nobody else has written under the path: the directory is removed with its file.
+    const auto object_1 = createMetadataObjectPath(metadata, "table/tmp_restore_1");
+    EXPECT_EQ(remove("table/tmp_restore_1"), std::pair(0, false));
+    EXPECT_FALSE(object_storage->exists(StoredObject(object_1)));
+    EXPECT_FALSE(object_storage->exists(StoredObject(blobs[0])));
+    EXPECT_FALSE(metadata->existsDirectory("table/tmp_restore_1"));
+    EXPECT_FALSE(writer->abandoned_epoch);
+
+    /// The directory has another name in the object storage. This server finds it before it sends anything: it
+    /// changes nothing, and it is told that it does not know what is stored under the path.
+    const auto object_2 = createMetadataObjectPath(metadata, "table/tmp_restore_2");
+    writeObject(object_storage, object_2, "table/part_2/");
+    EXPECT_EQ(remove("table/tmp_restore_2"), std::pair(static_cast<int>(ErrorCodes::ABORTED), true));
+    EXPECT_EQ(readObject(object_storage, object_2), "table/part_2/");
+    EXPECT_TRUE(object_storage->exists(StoredObject(blobs[1])));
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+
+    /// The directory gets another name after this server has read the object: the object storage refuses the write.
+    writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+    const auto object_3 = createMetadataObjectPath(metadata, "table/tmp_restore_3");
+    object_storage->after_read_of = object_3;
+    object_storage->after_read = [&]
+    {
+        /// Once: the object is read again when the failed transaction is about to be reversed.
+        object_storage->after_read_of.clear();
+        writeObject(object_storage, object_3, "table/part_3/");
+    };
+    EXPECT_EQ(remove("table/tmp_restore_3"), std::pair(static_cast<int>(ErrorCodes::STALE_VERSION), true));
+    EXPECT_EQ(readObject(object_storage, object_3), "table/part_3/");
+    EXPECT_TRUE(object_storage->exists(StoredObject(blobs[2])));
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+}
+
 /// The `prefix.path` object of a directory with a list of files is rewritten when the list changes, and it has the name
 /// of the directory next to the list. So under a path shared with other servers this write is conditional in the same
 /// way as a rename: a write of a server that is not the writer any more, when it reaches the object storage late, would

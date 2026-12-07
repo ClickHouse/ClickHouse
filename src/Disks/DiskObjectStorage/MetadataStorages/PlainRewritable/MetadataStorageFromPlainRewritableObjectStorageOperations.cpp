@@ -666,7 +666,7 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
         }
 
         /// After the faults above, which fail before anything is sent: see `setUndoFence`.
-        const bool gives_directory_its_new_name = subdir.empty() || root_is_virtual;
+        const bool gives_directory_its_new_name = !is_move_of_removal && (subdir.empty() || root_is_virtual);
         if (undo_fence && gives_directory_its_new_name)
             undo_fence->onDirectoryRename();
         rename_attempted = true;
