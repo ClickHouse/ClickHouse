@@ -12,11 +12,18 @@ TEMP = "/tmp"
 LLVM_VERSION = "23"
 
 # The compiler and the linker are built from ClickHouse's fork of LLVM: the release branch of LLVM
-# with the fixes that are not in a release of LLVM. The first one is for the crash of the
-# `MergeFunctions` pass with `-mergefunc-use-aliases`
-# (https://github.com/ClickHouse/ClickHouse/issues/137457).
+# with the fixes that are not in a release of LLVM, in the branch `ClickHouse/toolchain-23.x`:
+# - the crash of the `MergeFunctions` pass with `-mergefunc-use-aliases`
+#   (https://github.com/ClickHouse/ClickHouse/issues/137457);
+# - the wrong result of `MemoryDependenceAnalysis` for a load with `!invariant.group`: with
+#   `-fstrict-vtable-pointers`, the second iteration of a loop that creates an object with
+#   a vtable in every iteration was deleted as unreachable
+#   (https://github.com/llvm/llvm-project/issues/247718).
+#
+# The commit is pinned instead of taking the tip of the branch: this job is cached by the digest
+# of this file, so the toolchain is rebuilt when `LLVM_COMMIT` changes, and only then.
 LLVM_REPO = "https://github.com/ClickHouse/llvm-project.git"
-LLVM_BRANCH = f"ClickHouse/toolchain-{LLVM_VERSION}.x"
+LLVM_COMMIT = "573aa61c19624881939876f515cd10e1c4da0f8a"
 LLVM_SOURCE_DIR = f"{TEMP}/llvm-project"
 NINJA_SOURCE_DIR = f"{TEMP}/ninja-src"
 NINJA_BUILD_DIR = f"{TEMP}/ninja-build"
@@ -293,8 +300,14 @@ def main():
         results.append(
             Result.from_commands_run(
                 name="Clone LLVM",
+                # A single commit is fetched by its hash, which `git clone` cannot do.
+                # The remote is named `origin` so that the version string of the compiler
+                # has the URL of the repository next to the commit.
                 command=[
-                    f"git clone --depth 1 --branch {LLVM_BRANCH} {LLVM_REPO} {LLVM_SOURCE_DIR}",
+                    f"git init --quiet {LLVM_SOURCE_DIR}",
+                    f"git -C {LLVM_SOURCE_DIR} remote add origin {LLVM_REPO}",
+                    f"git -C {LLVM_SOURCE_DIR} fetch --depth 1 origin {LLVM_COMMIT}",
+                    f"git -C {LLVM_SOURCE_DIR} checkout --quiet --detach FETCH_HEAD",
                     f"git -C {LLVM_SOURCE_DIR} log -1 --format='LLVM commit %H'",
                 ],
                 retries=3,
