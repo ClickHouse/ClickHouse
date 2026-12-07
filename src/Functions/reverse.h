@@ -73,9 +73,15 @@ struct ReverseImpl
             reverseBytes8(src, dst + size - sizeof(UInt64));
     }
 
+    /// The two views are taken by reference, although a view is normally passed by value.
+    /// The loop below has many short blocks with branches, and on x86-64 its speed depends on where the blocks are
+    /// relative to the 64-byte lines of code: `reverse` of strings of two bytes was one fifth slower when the loop
+    /// started 32 bytes further from the start of the function, with the same instructions. Views passed by value
+    /// take four registers instead of two, the code before the loop changes, and the loop moves. With references
+    /// the code of this function is the same as when it took references to the arrays.
     static void vector(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::CharsView & data,
+        const ColumnString::OffsetsView & offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -95,14 +101,8 @@ struct ReverseImpl
         UInt8 * dst = res_data.data();
         const ColumnString::Offset * offsets_data = offsets.data();
 
-        /// The blocks of this loop are aligned by 64 bytes, and not by 32 as the blocks of every loop are in our build.
-        /// With 32, a block starts in the first or in the second half of a 64-byte line of code, depending on the size
-        /// of the code before the loop, and from the second half it can cross the boundary of the line. The loop has many
-        /// short blocks with branches, and on x86-64 `reverse` of strings of two bytes was one fifth slower when
-        /// a block on their path crossed it. That happened twice when only the code before the loop had changed
-        /// (the way the arguments are passed).
         ColumnString::Offset prev_offset = 0;
-        [[clang::code_align(64)]] for (size_t i = 0; i < input_rows_count; ++i)
+        for (size_t i = 0; i < input_rows_count; ++i)
         {
             const ColumnString::Offset next_offset = offsets_data[i];
             const size_t size = next_offset - prev_offset;
