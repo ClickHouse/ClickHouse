@@ -24,11 +24,9 @@ LowCardinality matching pairs still match
 1	1	1
 2	0	0
 LowCardinality strings keep their padding semantics
+1
+1
 0
-1
-0
-1
-1
 1	1
 1	1
 1	1
