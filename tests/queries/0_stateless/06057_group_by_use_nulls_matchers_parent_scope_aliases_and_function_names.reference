@@ -1,0 +1,17 @@
+function-form APPLY of a lambda alias ignoring its input
+0
+0
+0
+0
+function-form APPLY of a lambda alias using its input
+callable alias of a parent scope
+0	2
+1	1
+SQL user defined function
+0	2
+1	1
+scalar alias with the name of a builtin function
+0
+0
+0
+1

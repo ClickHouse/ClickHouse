@@ -3978,7 +3978,34 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 }
                 else if (apply_transformer->getApplyTransformerType() == ApplyColumnTransformerType::FUNCTION)
                 {
-                    resolve_before_aggregation(/*depends_on_input=*/ true, [&]
+                    /** A function that is a lambda alias or a SQL user defined function may ignore its input as well,
+                      * as `f` in `WITH (y -> 0) AS f SELECT * APPLY f`. The input is its last argument.
+                      */
+                    bool function_may_depend_on_input = true;
+                    if (exception_before_aggregation)
+                    {
+                        const auto & apply_function = expression_node->as<FunctionNode &>();
+                        QueryTreeNodePtr function_lambda;
+                        if (!apply_function.isWindowCall())
+                        {
+                            function_lambda = tryResolveIdentifier({Identifier{apply_function.getFunctionName()}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
+                            if (!function_lambda)
+                            {
+                                if (auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(apply_function.getFunctionName()))
+                                    function_lambda = tryGetLambdaFromUserDefinedSQLFunctions(user_defined_function, scope.context);
+                            }
+                        }
+
+                        if (const auto * lambda_node = function_lambda ? function_lambda->as<LambdaNode>() : nullptr)
+                        {
+                            const auto & lambda_argument_names = lambda_node->getArguments().getNames();
+                            const size_t input_position = apply_function.getArguments().getNodes().size();
+                            if (input_position < lambda_argument_names.size())
+                                function_may_depend_on_input = lambdaBodyMayDependOnArgument(lambda_node->getExpression(), lambda_argument_names[input_position]);
+                        }
+                    }
+
+                    resolve_before_aggregation(function_may_depend_on_input, [&]
                     {
                         auto function_before_aggregation = expression_node->clone();
                         function_before_aggregation->as<FunctionNode &>().getArguments().getNodes().push_back(node_before_aggregation);
@@ -10010,18 +10037,40 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
               * An identifier inside a lambda is followed as well, although it can be shadowed by an argument of the lambda:
               * an excess alias only makes the check more conservative.
               */
+            /** The aliases of the parent scopes are followed as well, as `cond` in
+              * `WITH (x -> identity(* REPLACE (1 AS c))) AS cond SELECT * FROM (SELECT ... WHERE cond(1) GROUP BY c)`.
+              * A function name refers only to a lambda alias or to a SQL user defined function, and never to an expression alias:
+              * `abs(1)` calls the builtin function even with `WITH ... AS abs`.
+              */
             std::unordered_set<const IQueryTreeNode *> processed_alias_expressions;
-            auto process_alias = [&](const std::string & alias_name)
+            auto process_alias = [&](const std::string & alias_name, bool is_function_name)
             {
-                auto alias_it = scope.aliases.alias_name_to_expression_node.find(alias_name);
-                if (alias_it != scope.aliases.alias_name_to_expression_node.end() && alias_it->second
-                    && processed_alias_expressions.insert(alias_it->second.get()).second)
-                    nodes_to_process.push_back({alias_it->second.get(), false, true});
+                for (const auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
+                {
+                    if (!is_function_name)
+                    {
+                        auto alias_it = alias_scope->aliases.alias_name_to_expression_node.find(alias_name);
+                        if (alias_it != alias_scope->aliases.alias_name_to_expression_node.end() && alias_it->second
+                            && processed_alias_expressions.insert(alias_it->second.get()).second)
+                            nodes_to_process.push_back({alias_it->second.get(), false, true});
+                    }
 
-                auto lambda_alias_it = scope.aliases.alias_name_to_lambda_node.find(alias_name);
-                if (lambda_alias_it != scope.aliases.alias_name_to_lambda_node.end() && lambda_alias_it->second
-                    && processed_alias_expressions.insert(lambda_alias_it->second.get()).second)
-                    nodes_to_process.push_back({lambda_alias_it->second.get(), false, true});
+                    auto lambda_alias_it = alias_scope->aliases.alias_name_to_lambda_node.find(alias_name);
+                    if (lambda_alias_it != alias_scope->aliases.alias_name_to_lambda_node.end() && lambda_alias_it->second
+                        && processed_alias_expressions.insert(lambda_alias_it->second.get()).second)
+                        nodes_to_process.push_back({lambda_alias_it->second.get(), false, true});
+                }
+
+                if (is_function_name)
+                {
+                    if (auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(alias_name))
+                    {
+                        /// The lambda is cached by `tryGetLambdaFromUserDefinedSQLFunctions`, so the pointer stays valid.
+                        auto user_defined_lambda = tryGetLambdaFromUserDefinedSQLFunctions(user_defined_function, scope.context);
+                        if (user_defined_lambda && processed_alias_expressions.insert(user_defined_lambda.get()).second)
+                            nodes_to_process.push_back({user_defined_lambda.get(), false, true});
+                    }
+                }
             };
             /** The matchers of a named window are expanded together with the projection expressions that refer to it,
               * as `w` in `count() OVER w ... WINDOW w AS (PARTITION BY * REPLACE (1 AS c))`, including the windows it inherits
@@ -10053,12 +10102,12 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
                 if (const auto * identifier_node = node->as<IdentifierNode>(); identifier_node && is_inside_matcher
                     && !identifier_node->getIdentifier().empty())
-                    process_alias(identifier_node->getIdentifier().front());
+                    process_alias(identifier_node->getIdentifier().front(), /*is_function_name=*/ false);
 
                 if (const auto * function_node = node->as<FunctionNode>())
                 {
                     if (is_inside_matcher)
-                        process_alias(function_node->getFunctionName());
+                        process_alias(function_node->getFunctionName(), /*is_function_name=*/ true);
 
                     if (function_node->hasWindow())
                     {
