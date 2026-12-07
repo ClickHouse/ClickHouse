@@ -517,6 +517,23 @@ void addFunctionCalls(const IAST & node, std::set<String> & calls)
 
 /// What a stored CREATE of an object names. It reads literals and identifiers only and evaluates nothing, so it
 /// over-approximates.
+/// The values of `collection` with the `key = value` overrides among `arguments`, where a computed one is unknown.
+std::map<String, std::optional<String>> collectionValuesWithOverrides(
+    const CollectionValues & collection_values, const String & collection, const ASTs & arguments)
+{
+    std::map<String, std::optional<String>> values;
+    if (auto it = collection_values.find(collection); it != collection_values.end())
+        values = it->second;
+    for (const auto & argument : arguments)
+    {
+        const auto * equals = argument->as<ASTFunction>();
+        if (equals && equals->name == "equals" && equals->arguments && equals->arguments->children.size() == 2)
+            if (const auto key = plainName(*equals->arguments->children[0]))
+                values[*key] = plainName(*equals->arguments->children[1]);
+    }
+    return values;
+}
+
 struct NamedObjects
 {
     /// The objects it may read when it is created.
@@ -591,20 +608,9 @@ private:
 
     bool isCollection(const String & name) const { return collections && collections->contains(name); }
 
-    /// The values of `collection` with the `key = value` overrides among `arguments`, where a computed one is unknown.
     std::map<String, std::optional<String>> collectionValues(const String & collection, const ASTs & arguments) const
     {
-        std::map<String, std::optional<String>> values;
-        if (auto it = collection_values.find(collection); it != collection_values.end())
-            values = it->second;
-        for (const auto & argument : arguments)
-        {
-            const auto * equals = argument->as<ASTFunction>();
-            if (equals && equals->name == "equals" && equals->arguments && equals->arguments->children.size() == 2)
-                if (const auto key = plainName(*equals->arguments->children[0]))
-                    values[*key] = plainName(*equals->arguments->children[1]);
-        }
-        return values;
+        return collectionValuesWithOverrides(collection_values, collection, arguments);
     }
 
     /// A table function or an engine passed a named collection reads the tables that the `DEFAULT` expressions of its
@@ -1531,6 +1537,34 @@ void dumpDatabaseSchema(
         }
     }
 
+    /// The named collections, whose tables can be any, and their values that name a table.
+    std::optional<std::set<String>> collections;
+    CollectionValues collection_values;
+    try
+    {
+        std::set<String> names;
+        const String collections_query = "SELECT name, mapFilter((k, v) -> k IN ('db', 'database', 'table', 'query', 'where', "
+            "'structure'), collection) FROM system.named_collections";
+        for (const auto & row : fetch(collections_query))
+        {
+            const auto & name = row[0].safeGet<String>();
+            names.insert(name);
+            for (const auto & entry : row[1].safeGet<Map>())
+            {
+                const auto & pair = entry.safeGet<Tuple>();
+                const auto & value = pair[1].safeGet<String>();
+                collection_values[name][pair[0].safeGet<String>()] = value == "[HIDDEN]" ? std::nullopt : std::optional<String>(value);
+            }
+        }
+        collections = std::move(names);
+    }
+    catch (const Exception & e)
+    {
+        /// Denied only under `select_from_system_db_requires_grant`; otherwise the table lists the collections the user may see.
+        if (e.code() != ErrorCodes::ACCESS_DENIED)
+            throw;
+    }
+
     /// A table of an `Overlay`, a `Remote` or a `Cluster` database is its sources' table of that name. The dump reads no addresses
     /// or clusters, so a dumped `Remote` or `Cluster` source on any host orders the dump, like the database and table arguments of `remote`.
     auto read_sources = overlay_sources;
@@ -1538,10 +1572,28 @@ void dumpDatabaseSchema(
     {
         const auto & create = database_asts.at(db)->as<const ASTCreateQuery &>();
         const auto * engine = create.storage ? create.storage->engine : nullptr;
-        if (engine && (engine->name == "Remote" || engine->name == "RemoteSecure" || engine->name == "Cluster") && engine->arguments
-            && engine->arguments->children.size() >= 2)
-            if (const auto source = plainName(*engine->arguments->children[1]); source && dumped.contains(*source))
-                read_sources[db].insert(*source);
+        if (!engine || (engine->name != "Remote" && engine->name != "RemoteSecure" && engine->name != "Cluster") || !engine->arguments
+            || engine->arguments->children.empty())
+            continue;
+        const auto & arguments = engine->arguments->children;
+        std::optional<String> source;
+        if (const auto * identifier = arguments[0]->as<ASTIdentifier>(); identifier && collections && collections->contains(identifier->name()))
+        {
+            /// `Remote(collection[, key = value...])` reads the database the collection names, see `DatabaseRemote`.
+            const auto values = collectionValuesWithOverrides(collection_values, identifier->name(), arguments);
+            auto it = values.find("database");
+            if (it == values.end())
+                it = values.find("db");
+            source = it == values.end() ? std::optional<String>("default") : it->second;
+            if (!source)
+                err << "Warning: database " << backQuoteIfNeed(db) << " reads the database of named collection "
+                    << backQuoteIfNeed(identifier->name()) << ", which this session cannot see, so the tables it reads may be "
+                    << "created after their readers; re-run with a session allowed to see secrets to order them.\n";
+        }
+        else if (arguments.size() >= 2)
+            source = plainName(*arguments[1]);
+        if (source && dumped.contains(*source))
+            read_sources[db].insert(*source);
     }
 
     VectorWithMemoryTracking<SchemaObject> objects;
@@ -1602,34 +1654,6 @@ void dumpDatabaseSchema(
         auto it = inner_owner.find(name);
         return it == inner_owner.end() ? name : it->second.owner;
     };
-
-    /// The named collections, whose tables can be any, and their values that name a table.
-    std::optional<std::set<String>> collections;
-    CollectionValues collection_values;
-    try
-    {
-        std::set<String> names;
-        const String collections_query = "SELECT name, mapFilter((k, v) -> k IN ('db', 'database', 'table', 'query', 'where', "
-            "'structure'), collection) FROM system.named_collections";
-        for (const auto & row : fetch(collections_query))
-        {
-            const auto & name = row[0].safeGet<String>();
-            names.insert(name);
-            for (const auto & entry : row[1].safeGet<Map>())
-            {
-                const auto & pair = entry.safeGet<Tuple>();
-                const auto & value = pair[1].safeGet<String>();
-                collection_values[name][pair[0].safeGet<String>()] = value == "[HIDDEN]" ? std::nullopt : std::optional<String>(value);
-            }
-        }
-        collections = std::move(names);
-    }
-    catch (const Exception & e)
-    {
-        /// Denied only under `select_from_system_db_requires_grant`; otherwise the table lists the collections the user may see.
-        if (e.code() != ErrorCodes::ACCESS_DENIED)
-            throw;
-    }
 
     /// What an object's own CREATE names, including through the server's columns, is an edge of the object that creates
     /// it on replay: a helper's edges move to its owner, and an edge to a helper goes to the helper's owner.

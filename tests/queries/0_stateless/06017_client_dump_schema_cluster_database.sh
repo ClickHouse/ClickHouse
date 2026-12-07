@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `clickhouse-client --dump-schema` creates the table of the source database of a `Cluster` database before an object
-# reading it through the `Cluster` database, like for a `Remote` database.
+# reading it through the `Cluster` database, like for a `Remote` database, also one given a named collection.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -23,3 +23,19 @@ $CLICKHOUSE_CLIENT --dump-schema="$dbs" > "$WORK/cluster.sql"
 heads "$WORK/cluster.sql"
 round_trip "$dbs"
 drop "${D}_a" "${D}_c" "${D}_z"
+
+# A `Remote` database given only a named collection reads the database that the collection names.
+run "
+CREATE NAMED COLLECTION ${D}_nc AS host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, database = '${D}_z';
+CREATE DATABASE ${D}_z;
+CREATE TABLE ${D}_z.t (x UInt8) ENGINE = Memory;
+CREATE DATABASE ${D}_p ENGINE = Remote(${D}_nc);
+CREATE DATABASE ${D}_a;
+CREATE MATERIALIZED VIEW ${D}_a.mv ENGINE = Memory AS SELECT x FROM ${D}_p.t;
+"
+dbs="${D}_a,${D}_p,${D}_z"
+$CLICKHOUSE_CLIENT --dump-schema="$dbs" > "$WORK/remote.sql" 2>/dev/null
+heads "$WORK/remote.sql"
+round_trip "$dbs"
+drop "${D}_a" "${D}_p" "${D}_z"
+run "DROP NAMED COLLECTION ${D}_nc"
