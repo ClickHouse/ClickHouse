@@ -35,8 +35,9 @@ public:
 
     InputPort & getSealInput() { return inputs.front(); }
 
-    /// Whether `port` is the seal input of a gated read. The seal is a signal of the join that gates
-    /// the read, not data of the query, so the row counts of steps leave it out.
+    /// Whether `port` carries only the seal to gated reads: the seal input of a gated read, or the input of
+    /// the `CopyTransform` that copies the seal to the gated read of every stream. The seal is a signal of
+    /// the join that gates the read, not data of the query, so the row counts of steps leave it out.
     static bool isSealInput(const InputPort & port);
 
     std::optional<ReadProgress> getReadProgress() override;

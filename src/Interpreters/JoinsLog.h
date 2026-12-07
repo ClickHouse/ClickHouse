@@ -78,6 +78,7 @@ struct JoinsLogElement
     std::optional<UInt64> probe_rows;
     std::optional<UInt64> probe_matched_rows;
     UInt64 output_rows{};
+    std::optional<UInt64> matched_output_rows;
     std::optional<UInt64> probe_time_us;
 
     std::optional<UInt64> estimated_probe_rows;

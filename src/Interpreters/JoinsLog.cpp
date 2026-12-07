@@ -21,6 +21,7 @@
 #include <Processors/Port.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/PlanStepIndex.h>
+#include <Processors/QueryPlan/Profiling/Analysis/JoinStatsAnalyzer.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Processors/Transforms/BuildRuntimeFilterTransform.h>
@@ -207,6 +208,7 @@ ColumnsDescription JoinsLogElement::getColumnsDescription()
         {"probe_rows", nullable_uint64, "Rows of the probe side that the join processed."},
         {"probe_matched_rows", nullable_uint64, "Rows of the probe side that matched a build row. NULL where it is not counted without extra bookkeeping."},
         {"output_rows", std::make_shared<DataTypeUInt64>(), "Rows the join step produced."},
+        {"matched_output_rows", nullable_uint64, "Rows of `output_rows` that pair a probe row with a build row, as `EXPLAIN ANALYZE` counts them: without the rows an outer join outputs for the rows that matched nothing. NULL where the matched rows are not counted."},
         {"probe_time_us", nullable_uint64, "Time the threads of the query spent probing the join and emitting its result, in microseconds, summed over the threads. NULL when `log_processors_profiles` is disabled."},
 
         {"estimated_probe_rows", nullable_uint64, "The join order optimizer's estimate of `probe_rows`. NULL without an estimate."},
@@ -237,7 +239,7 @@ NamesAndAliases JoinsLogElement::getNamesAndAliases()
     {
         {"probe_hit_rate", nullable_float64, "probe_matched_rows / nullIf(probe_rows, 0)"},
         {"build_hit_rate", nullable_float64, "build_matched_rows / nullIf(build_rows, 0)"},
-        {"fanout", nullable_float64, "output_rows / nullIf(probe_matched_rows, 0)"},
+        {"fanout", nullable_float64, "matched_output_rows / nullIf(probe_matched_rows, 0)"},
     };
 }
 
@@ -290,6 +292,7 @@ void JoinsLogElement::appendToBlock(MutableColumns & columns) const
     columns[i++]->insert(toField(probe_rows));
     columns[i++]->insert(toField(probe_matched_rows));
     columns[i++]->insert(output_rows);
+    columns[i++]->insert(toField(matched_output_rows));
     columns[i++]->insert(toField(probe_time_us));
 
     columns[i++]->insert(toField(estimated_probe_rows));
@@ -520,10 +523,17 @@ JoinsLogElements JoinsLogCollector::collect(const Processors & processors, const
         }
 
         /// A join counts nothing unless the query runs with an analyze mode on, see `Context::enableJoinsLog`.
+        std::optional<StepAnalysisReport> report;
         if (table_join.collectAnalyzeStats())
-            fillFromReport(element, JoinStep::buildJoinAnalysisReport(*join, step_processors));
+        {
+            report = JoinStep::buildJoinAnalysisReport(*join, step_processors);
+            fillFromReport(element, *report);
+        }
 
         element.output_rows = countStepOutputRows(step_processors, registration.step_index);
+        /// The report names the physical sides, so the kind is the physical one too.
+        if (report)
+            element.matched_output_rows = joinMatchedOutputRows(*report, element.output_rows, table_join.kind(), table_join.strictness());
 
         if (processors_are_timed)
         {

@@ -12,12 +12,14 @@ SET enable_parallel_replicas = 0;
 DROP TABLE IF EXISTS joins_log_gate_probe;
 DROP TABLE IF EXISTS joins_log_gate_build;
 
-CREATE TABLE joins_log_gate_probe (k UInt64) ENGINE = MergeTree ORDER BY k AS SELECT number FROM numbers(1000);
+CREATE TABLE joins_log_gate_probe (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64 AS SELECT number FROM numbers(1000);
 CREATE TABLE joins_log_gate_build (k UInt64) ENGINE = MergeTree ORDER BY k AS SELECT number * 10 FROM numbers(100);
 
+-- Read by a pool of streams, the probe side copies the seal to the gated read of every stream.
 SELECT count() FROM joins_log_gate_probe AS p INNER JOIN joins_log_gate_build AS b ON p.k = b.k
 SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0,
-    enable_join_seal_gated_reading = 1, log_comment = '06057_seal_gated_reading';
+    enable_join_seal_gated_reading = 1, max_threads = 4, merge_tree_min_rows_for_concurrent_read = 1,
+    merge_tree_min_bytes_for_concurrent_read = 1, log_comment = '06057_seal_gated_reading';
 
 SELECT '-- explain analyze';
 SELECT extract(explain, 'actual ([0-9.]+)')
@@ -25,7 +27,18 @@ FROM
 (
     EXPLAIN ANALYZE SELECT count() FROM joins_log_gate_probe AS p INNER JOIN joins_log_gate_build AS b ON p.k = b.k
     SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0,
-        enable_join_seal_gated_reading = 1
+        enable_join_seal_gated_reading = 1, max_threads = 4, merge_tree_min_rows_for_concurrent_read = 1,
+        merge_tree_min_bytes_for_concurrent_read = 1
+)
+WHERE explain LIKE '%Output rows:%';
+
+-- Read by one stream, the seal goes to the gated read directly.
+SELECT extract(explain, 'actual ([0-9.]+)')
+FROM
+(
+    EXPLAIN ANALYZE SELECT count() FROM joins_log_gate_probe AS p INNER JOIN joins_log_gate_build AS b ON p.k = b.k
+    SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0,
+        enable_join_seal_gated_reading = 1, max_threads = 1
 )
 WHERE explain LIKE '%Output rows:%';
 
