@@ -3,7 +3,6 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
-#include <span>
 
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
@@ -32,6 +31,11 @@ struct AggregateFunctionTimeseriesVarianceTraits
     }
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`,
+    /// so samples sharing a timestamp collapse to one before they contribute to the moments.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
 
     /// Welford/Chan centered moments, as in `varPopStable`: no cancellation like in the naive `sum2 - sum * sum / n`
     /// formula, and `merge` is commutative and associative up to rounding. There is no `unmerge` because subtracting
@@ -87,11 +91,14 @@ struct AggregateFunctionTimeseriesVarianceTraits
         {
         }
 
-        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            for (const auto & [_, value] : samples)
-                summary.add(value);
+            bucket.forEachChunk([&summary](std::span<const Sample> samples)
+            {
+                for (const auto & sample : samples)
+                    summary.add(sample.second);
+            });
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -122,10 +129,6 @@ struct AggregateFunctionTimeseriesVarianceTraits
                 return variance;
         }
     };
-
-    /// The state keeps all samples in one sorted buffer with samples sharing a timestamp collapsed to one, and the
-    /// aggregator preaggregates each bucket's run of it into a `Summary`.
-    using Bucket = std::span<const typename Samples::Sample>;
 
     static constexpr UInt16 FORMAT_VERSION = 2;
 

@@ -1,12 +1,13 @@
--- timeSeriesRateToGrid, timeSeriesIncreaseToGrid and timeSeriesDeltaToGrid keep all samples of a state in one sorted buffer.
+-- timeSeriesRateToGrid, timeSeriesIncreaseToGrid, timeSeriesDeltaToGrid and the other functions working with raw samples keep
+-- all samples of a state together in sorted chunks, and each bucket is a range of consecutive samples of these chunks.
 -- Out-of-order adds, duplicate timestamps, merges and serialized states must give the same results as sorted unique input.
 
 SET enable_time_series_aggregate_functions = 1;
 
-DROP TABLE IF EXISTS ts_flat;
-CREATE TABLE ts_flat (k UInt32, ts DateTime64(3, 'UTC'), v Float64) ENGINE = MergeTree ORDER BY k;
+DROP TABLE IF EXISTS ts_raw;
+CREATE TABLE ts_raw (k UInt32, ts DateTime64(3, 'UTC'), v Float64) ENGINE = MergeTree ORDER BY k;
 -- 47 samples 7 seconds apart over [75, 397], a counter with resets.
-INSERT INTO ts_flat SELECT number, toDateTime64(75 + 7 * number, 3, 'UTC'), ((number * 3) % 50)::Float64 FROM numbers(47);
+INSERT INTO ts_raw SELECT number, toDateTime64(75 + 7 * number, 3, 'UTC'), ((number * 3) % 50)::Float64 FROM numbers(47);
 
 -- Window 60 has one bucket per step, window 50 splits every step, window 10 leaves gaps between the windows.
 SELECT 'baseline:';
@@ -14,16 +15,16 @@ SELECT
     timeSeriesRateToGrid(100, 400, 20, 60)(ts, v),
     timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v),
     timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v)
-FROM (SELECT * FROM ts_flat ORDER BY k)
+FROM (SELECT * FROM ts_raw ORDER BY k)
 SETTINGS max_threads = 1
 FORMAT Vertical;
 
 SELECT 'reversed rows (1 1 1):';
 SELECT
-    timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_flat),
-    timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) = (SELECT timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) FROM ts_flat),
-    timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) = (SELECT timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) FROM ts_flat)
-FROM (SELECT * FROM ts_flat ORDER BY k DESC)
+    timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_raw),
+    timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) = (SELECT timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) FROM ts_raw),
+    timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) = (SELECT timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) FROM ts_raw)
+FROM (SELECT * FROM ts_raw ORDER BY k DESC)
 SETTINGS max_threads = 1;
 
 SELECT 'reversed arrays (1 1 1):';
@@ -32,23 +33,23 @@ WITH
     arrayMap(n -> toDateTime64(75 + 7 * n, 3, 'UTC'), ks) AS rts,
     arrayMap(n -> ((n * 3) % 50)::Float64, ks) AS rv
 SELECT
-    timeSeriesRateToGrid(100, 400, 20, 60)(rts, rv) = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_flat),
-    timeSeriesIncreaseToGrid(100, 400, 20, 50)(rts, rv) = (SELECT timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) FROM ts_flat),
-    timeSeriesDeltaToGrid(100, 400, 20, 10)(rts, rv) = (SELECT timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) FROM ts_flat);
+    timeSeriesRateToGrid(100, 400, 20, 60)(rts, rv) = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_raw),
+    timeSeriesIncreaseToGrid(100, 400, 20, 50)(rts, rv) = (SELECT timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) FROM ts_raw),
+    timeSeriesDeltaToGrid(100, 400, 20, 10)(rts, rv) = (SELECT timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) FROM ts_raw);
 
 -- Every fifth sample arrives again later with a smaller value and with NaN; the larger real value must win.
 SELECT 'duplicate timestamps (1 1 1):';
 SELECT
-    timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_flat),
-    timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) = (SELECT timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) FROM ts_flat),
-    timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) = (SELECT timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) FROM ts_flat)
+    timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_raw),
+    timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) = (SELECT timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) FROM ts_raw),
+    timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) = (SELECT timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) FROM ts_raw)
 FROM
 (
     SELECT * FROM
     (
-        SELECT k, ts, v FROM ts_flat
-        UNION ALL SELECT k, ts, v - 1 FROM ts_flat WHERE k % 5 = 0
-        UNION ALL SELECT k, ts, nan FROM ts_flat WHERE k % 5 = 0
+        SELECT k, ts, v FROM ts_raw
+        UNION ALL SELECT k, ts, v - 1 FROM ts_raw WHERE k % 5 = 0
+        UNION ALL SELECT k, ts, nan FROM ts_raw WHERE k % 5 = 0
     )
     ORDER BY k % 3, k DESC
 )
@@ -57,14 +58,14 @@ SETTINGS max_threads = 1;
 -- Interleaved partial states need a real merge; halves in reverse order arrive out of order.
 SELECT 'merge of states (1 1 1 1):';
 SELECT
-    (SELECT timeSeriesRateToGridMerge(100, 400, 20, 60)(s) FROM (SELECT timeSeriesRateToGridState(100, 400, 20, 60)(ts, v) AS s FROM ts_flat GROUP BY k % 3))
-        = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_flat),
-    (SELECT timeSeriesIncreaseToGridMerge(100, 400, 20, 50)(s) FROM (SELECT timeSeriesIncreaseToGridState(100, 400, 20, 50)(ts, v) AS s FROM ts_flat GROUP BY k % 3))
-        = (SELECT timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) FROM ts_flat),
-    (SELECT timeSeriesDeltaToGridMerge(100, 400, 20, 10)(s) FROM (SELECT timeSeriesDeltaToGridState(100, 400, 20, 10)(ts, v) AS s FROM ts_flat GROUP BY k % 3))
-        = (SELECT timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) FROM ts_flat),
-    (SELECT timeSeriesRateToGridMerge(100, 400, 20, 60)(s) FROM (SELECT timeSeriesRateToGridState(100, 400, 20, 60)(ts, v) AS s FROM ts_flat GROUP BY k < 20 ORDER BY k < 20))
-        = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_flat)
+    (SELECT timeSeriesRateToGridMerge(100, 400, 20, 60)(s) FROM (SELECT timeSeriesRateToGridState(100, 400, 20, 60)(ts, v) AS s FROM ts_raw GROUP BY k % 3))
+        = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_raw),
+    (SELECT timeSeriesIncreaseToGridMerge(100, 400, 20, 50)(s) FROM (SELECT timeSeriesIncreaseToGridState(100, 400, 20, 50)(ts, v) AS s FROM ts_raw GROUP BY k % 3))
+        = (SELECT timeSeriesIncreaseToGrid(100, 400, 20, 50)(ts, v) FROM ts_raw),
+    (SELECT timeSeriesDeltaToGridMerge(100, 400, 20, 10)(s) FROM (SELECT timeSeriesDeltaToGridState(100, 400, 20, 10)(ts, v) AS s FROM ts_raw GROUP BY k % 3))
+        = (SELECT timeSeriesDeltaToGrid(100, 400, 20, 10)(ts, v) FROM ts_raw),
+    (SELECT timeSeriesRateToGridMerge(100, 400, 20, 60)(s) FROM (SELECT timeSeriesRateToGridState(100, 400, 20, 60)(ts, v) AS s FROM ts_raw GROUP BY k < 20 ORDER BY k < 20))
+        = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_raw)
 SETTINGS max_threads = 1;
 
 -- 2000 partial states merged newest first, in a shuffled order and interleaved must match one pass over the samples.
@@ -99,16 +100,16 @@ SETTINGS max_threads = 1;
 -- An unsorted state is written sorted and reads back to the same result.
 SELECT 'serialized unsorted state (1):';
 SELECT finalizeAggregation(CAST(CAST(s AS String) AS AggregateFunction(timeSeriesRateToGrid(100, 400, 20, 60), DateTime64(3, 'UTC'), Float64)))
-    = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_flat)
-FROM (SELECT timeSeriesRateToGridState(100, 400, 20, 60)(ts, v) AS s FROM (SELECT * FROM ts_flat ORDER BY k DESC) SETTINGS max_threads = 1);
+    = (SELECT timeSeriesRateToGrid(100, 400, 20, 60)(ts, v) FROM ts_raw)
+FROM (SELECT timeSeriesRateToGridState(100, 400, 20, 60)(ts, v) AS s FROM (SELECT * FROM ts_raw ORDER BY k DESC) SETTINGS max_threads = 1);
 
--- A state with more samples than are reserved before reading grows while it is read.
+-- A state with many samples is read chunk by chunk.
 SELECT 'serialized big state (1):';
 SELECT finalizeAggregation(CAST(CAST(timeSeriesRateToGridState(0, 70000, 1000, 1000)(toDateTime64(number, 3, 'UTC'), number::Float64) AS String) AS AggregateFunction(timeSeriesRateToGrid(0, 70000, 1000, 1000), DateTime64(3, 'UTC'), Float64)))
     = timeSeriesRateToGrid(0, 70000, 1000, 1000)(toDateTime64(number, 3, 'UTC'), number::Float64)
 FROM numbers(70000);
 
--- The same series sent again and again, with as many distinct timestamps as just below, at and just above a buffer capacity.
+-- The same series sent again and again, with as many distinct timestamps as just below, at and just above the size limit of a sorted chunk.
 SELECT 'repeated series (1 1 1):';
 SELECT
     (SELECT timeSeriesRateToGrid(1000, 5100, 1, 60)(toDateTime(1000 + number % 4095), toFloat64(number % 4095)) FROM numbers(4095 * 20))
@@ -142,26 +143,25 @@ FROM (SELECT CAST(timeSeriesRateToGridState(100, 400, 20, 10)(toDateTime64(100, 
 SELECT finalizeAggregation(CAST(substring(s, 1, 10) || unhex('FFFFFFFFFFFFFFFF') || substring(s, 19) AS AggregateFunction(timeSeriesRateToGrid(100, 400, 20, 10), DateTime64(3, 'UTC'), Float64)))
 FROM (SELECT CAST(timeSeriesRateToGridState(100, 400, 20, 10)(toDateTime64(100, 3, 'UTC'), 1.) AS String) AS s); -- { serverError CANNOT_READ_ALL_DATA }
 
--- A parallel GROUP BY moves the buffers of the merged thread states; more than 64 of them are copied instead.
-SELECT 'parallel GROUP BY (1 1 1 1 1 1):';
+-- A parallel GROUP BY merges the thread states of every key into one state; the merged states serialize like the single-threaded ones.
+SELECT 'parallel GROUP BY (1 1 1 1 1):';
 WITH
     (SELECT sum(cityHash64(c, r)) FROM (SELECT number % 10 AS c, timeSeriesRateToGrid(0, 100000, 100, 300)(toDateTime64(intDiv(number, 10), 3, 'UTC'), (number % 1000)::Float64) AS r FROM numbers(1000000) GROUP BY c) SETTINGS max_threads = 1) AS interleaved,
     (SELECT sum(cityHash64(c, r)) FROM (SELECT number % 3 AS c, timeSeriesDeltaToGrid(0, 5000, 10, 30)(toDateTime64(intDiv(number, 30) % 5000, 3, 'UTC'), ((number * 7) % 1000)::Float64) AS r FROM numbers(1000000) GROUP BY c) SETTINGS max_threads = 1) AS shared,
     (SELECT sum(cityHash64(c, r)) FROM (SELECT number % 10 AS c, timeSeriesIncreaseToGrid(0, 100000, 100, 300)(toDateTime64(cityHash64(number) % 100000, 3, 'UTC'), (number % 1000)::Float64) AS r FROM numbers(1000000) GROUP BY c) SETTINGS max_threads = 1) AS unsorted
 SELECT
     (SELECT sum(cityHash64(c, r)) FROM (SELECT number % 10 AS c, timeSeriesRateToGrid(0, 100000, 100, 300)(toDateTime64(intDiv(number, 10), 3, 'UTC'), (number % 1000)::Float64) AS r FROM numbers_mt(1000000) GROUP BY c) SETTINGS max_threads = 8, max_block_size = 1000) = interleaved,
-    (SELECT sum(cityHash64(c, r)) FROM (SELECT number % 10 AS c, timeSeriesRateToGrid(0, 100000, 100, 300)(toDateTime64(intDiv(number, 10), 3, 'UTC'), (number % 1000)::Float64) AS r FROM numbers_mt(1000000) GROUP BY c) SETTINGS max_threads = 70, max_block_size = 1000) = interleaved,
     (SELECT sum(cityHash64(c, r)) FROM (SELECT number % 3 AS c, timeSeriesDeltaToGrid(0, 5000, 10, 30)(toDateTime64(intDiv(number, 30) % 5000, 3, 'UTC'), ((number * 7) % 1000)::Float64) AS r FROM numbers_mt(1000000) GROUP BY c) SETTINGS max_threads = 8, max_block_size = 1000) = shared,
     (SELECT sum(cityHash64(c, r)) FROM (SELECT number % 10 AS c, timeSeriesIncreaseToGrid(0, 100000, 100, 300)(toDateTime64(cityHash64(number) % 100000, 3, 'UTC'), (number % 1000)::Float64) AS r FROM numbers_mt(1000000) GROUP BY c) SETTINGS max_threads = 8, max_block_size = 1000) = unsorted,
     (SELECT sum(cityHash64(c, finalizeAggregation(s))) FROM (SELECT number % 10 AS c, timeSeriesRateToGridState(0, 100000, 100, 300)(toDateTime64(intDiv(number, 10), 3, 'UTC'), (number % 1000)::Float64) AS s FROM numbers_mt(1000000) GROUP BY c) SETTINGS max_threads = 8, max_block_size = 1000) = interleaved,
     (SELECT sum(cityHash64(c, hex(CAST(s AS String)))) FROM (SELECT number % 3 AS c, timeSeriesDeltaToGridState(0, 5000, 10, 30)(toDateTime64(intDiv(number, 30) % 5000, 3, 'UTC'), ((number * 7) % 1000)::Float64) AS s FROM numbers_mt(1000000) GROUP BY c) SETTINGS max_threads = 8, max_block_size = 1000)
         = (SELECT sum(cityHash64(c, hex(CAST(s AS String)))) FROM (SELECT number % 3 AS c, timeSeriesDeltaToGridState(0, 5000, 10, 30)(toDateTime64(intDiv(number, 30) % 5000, 3, 'UTC'), ((number * 7) % 1000)::Float64) AS s FROM numbers(1000000) GROUP BY c) SETTINGS max_threads = 1);
 
--- Thread states made of many short sorted runs in descending order, which are merged when a buffer grows and when the states are read.
+-- Thread states made of many short sorted runs in descending order, which become chunks and are merged while a state grows and when the states are read.
 SELECT 'many sorted runs (1 1):';
 WITH (SELECT sum(cityHash64(c, r)) FROM (SELECT number % 2 AS c, timeSeriesRateToGrid(0, 300000, 1000, 3000)(toDateTime64(262144 - 64 * (intDiv(number, 64) + 1) + number % 64, 3, 'UTC'), (number % 1000)::Float64) AS r FROM numbers(262144) GROUP BY c) SETTINGS max_threads = 1) AS descending
 SELECT
     (SELECT sum(cityHash64(c, r)) FROM (SELECT number % 2 AS c, timeSeriesRateToGrid(0, 300000, 1000, 3000)(toDateTime64(262144 - 64 * (intDiv(number, 64) + 1) + number % 64, 3, 'UTC'), (number % 1000)::Float64) AS r FROM numbers_mt(262144) GROUP BY c) SETTINGS max_threads = 2, max_block_size = 131072) = descending,
     (SELECT sum(cityHash64(c, finalizeAggregation(s))) FROM (SELECT number % 2 AS c, timeSeriesRateToGridState(0, 300000, 1000, 3000)(toDateTime64(262144 - 64 * (intDiv(number, 64) + 1) + number % 64, 3, 'UTC'), (number % 1000)::Float64) AS s FROM numbers_mt(262144) GROUP BY c) SETTINGS max_threads = 2, max_block_size = 131072) = descending;
 
-DROP TABLE ts_flat;
+DROP TABLE ts_raw;

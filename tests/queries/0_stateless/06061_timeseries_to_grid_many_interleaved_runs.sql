@@ -1,5 +1,5 @@
--- 5000 series of 40 samples that alternate sample by sample in flat timeSeries*ToGrid states: long runs that merge only in short
--- stretches, which a growing buffer and a state that is read sort in place, and thread states that are read merge in pairs.
+-- 5000 sorted runs of 40 samples each, which interleave sample by sample in timeSeries*ToGrid states: the chunks made from them
+-- overlap everywhere and are merged while a state grows and when it is read, also after merging thread states.
 
 SET enable_time_series_aggregate_functions = 1;
 

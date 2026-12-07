@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <optional>
 #include <utility>
-#include <span>
 
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -37,8 +36,9 @@ struct AggregateFunctionTimeseriesQuantileToGridTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
-    /// The bucket stores raw samples: the timestamps are needed to collapse duplicate timestamps into one sample.
-    using Bucket = std::span<const typename Samples::Sample>;
+    /// The state keeps raw samples: the timestamps are needed to collapse duplicate timestamps into one sample.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
 
     /// The sorted values of the window, so every quantile is read from them without sorting.
     using Summary = AggregateFunctionTimeseriesSortedValues<ValueType>;
@@ -62,11 +62,15 @@ struct AggregateFunctionTimeseriesQuantileToGridTraits
         {
         }
 
-        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             VectorWithMemoryTracking<ValueType> values;
-            for (const auto & [_, value] : samples)
-                values.push_back(value);
+            values.reserve(bucket.size());
+            bucket.forEachChunk([&values](std::span<const Sample> samples)
+            {
+                for (const auto & sample : samples)
+                    values.push_back(sample.second);
+            });
 
             if (values.empty())
                 return;

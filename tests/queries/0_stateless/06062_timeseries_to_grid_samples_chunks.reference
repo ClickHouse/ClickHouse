@@ -1,0 +1,22 @@
+samples (125856):
+125856
+cases (96):
+96
+scalar add, one thread (96 96):
+96	96
+scalar add, parallel, small blocks (96 96):
+96	96
+addMany, one array per run (96 96):
+96	96
+addMany, one array per run, the last run first (96 96):
+96	96
+addMany, one array per case (96 96):
+96	96
+merge of partial states, ascending (96 96):
+96	96
+merge of partial states, descending (96 96):
+96	96
+serialization roundtrip (192 192):
+192	192
+remote() (96 96):
+96	96

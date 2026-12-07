@@ -11,7 +11,6 @@
 #include <Columns/ColumnNullable.h>
 
 #include <optional>
-#include <span>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
@@ -36,6 +35,10 @@ struct AggregateFunctionTimeseriesChangesTraits
     }
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
 
     /// Per-bucket summary for changes/resets and, once combined over a window, the window summary too: the first
     /// and last value, the sample count, and the transition count. `merge` adds a summary at the back of the window
@@ -97,19 +100,23 @@ struct AggregateFunctionTimeseriesChangesTraits
         /// not the two-stacks path which combines values out of time order.
         static_assert(decltype(sliding_sum)::is_invertible);
 
-        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
-            /// Preaggregate the bucket's samples (sorted by timestamp) into a per-bucket summary.
+            /// Preaggregate the bucket's samples (`forEachChunk` visits them in ascending timestamp order) into a per-bucket summary.
             Summary summary;
-            for (const auto & [_, value] : samples)
+            bucket.forEachChunk([&summary](std::span<const Sample> samples)
             {
-                if (summary.count == 0)
-                    summary.first_value = value;
-                else if (Summary::isCounted(summary.last_value, value))
-                    ++summary.changes;
-                summary.last_value = value;
-                ++summary.count;
-            }
+                for (const auto & sample : samples)
+                {
+                    const ValueType value = sample.second;
+                    if (summary.count == 0)
+                        summary.first_value = value;
+                    else if (Summary::isCounted(summary.last_value, value))
+                        ++summary.changes;
+                    summary.last_value = value;
+                    ++summary.count;
+                }
+            });
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -133,9 +140,6 @@ struct AggregateFunctionTimeseriesChangesTraits
             return combined.changes;
         }
     };
-
-    /// The state keeps all samples in one sorted buffer, and the aggregator preaggregates each bucket's run of it into a `Summary`.
-    using Bucket = std::span<const typename Samples::Sample>;
 
     static constexpr UInt16 FORMAT_VERSION = 5;
 };

@@ -8,7 +8,6 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
-#include <span>
 
 #include <DataTypes/DataTypesDecimal.h>
 #include <Columns/ColumnVector.h>
@@ -60,6 +59,10 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
     }
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
+
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
 
     /// Per-bucket regression data, kept as numerically stable centered moments (Welford's algorithm with Chan's
     /// parallel merge). `mean_x`/`mean_y` are the running means; `m2_x = sum of (x - mean_x)^2` and
@@ -154,12 +157,15 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
                 return TimestampType(base);
         }
 
-        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             /// Preaggregate the bucket's samples into centered moments; the accumulation is order-independent, so any iteration order would do.
             Summary summary;
-            for (const auto & [timestamp, value] : samples)
-                summary.add(timestamp, value, base);
+            bucket.forEachChunk([&summary, this](std::span<const Sample> samples)
+            {
+                for (const auto & [timestamp, value] : samples)
+                    summary.add(timestamp, value, base);
+            });
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -215,9 +221,6 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
             }
         }
     };
-
-    /// The state keeps all samples in one sorted buffer, and the aggregator preaggregates each bucket's run of it into a `Summary`.
-    using Bucket = std::span<const typename Samples::Sample>;
 
     static constexpr UInt16 FORMAT_VERSION = 5;
 
