@@ -5,11 +5,13 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/WindowDescription.h>
 
 #include <Columns/IColumn.h>
 
 #include <Common/Arena.h>
+#include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <base/types.h>
@@ -17,6 +19,7 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <span>
 
 namespace DB
 {
@@ -169,6 +172,7 @@ public:
     AggregateWindowFunctionSliding(AggregateFunctionPtr function, Int64 min_frame_rows_)
         : min_frame_rows(min_frame_rows_)
         , state(function)
+        , batch_short_frames(!state.isState())
         , aggregation(function, ROWS_IN_CHUNK)
     {
     }
@@ -185,6 +189,16 @@ public:
     {
         for (Int64 from = 0; from < bounds.rows;)
         {
+            if (batch_short_frames)
+            {
+                const Int64 next = evaluateShortFrames(bounds, arguments, from, result);
+                if (next != from)
+                {
+                    from = next;
+                    continue;
+                }
+            }
+
             const Int64 to = findNextFrameChange(bounds, from, /*account_start=*/ true, /*account_end=*/ true);
             const Int64 frame_start = bounds.frame_start[from];
             const Int64 frame_end = bounds.frame_end[from];
@@ -219,11 +233,68 @@ public:
     }
 
 private:
+    /// Evaluates the rows from `from` on whose frame the per-row path would recompute, by one call of the aggregate function.
+    /// Returns the first row it did not evaluate.
+    Int64 evaluateShortFrames(const WindowBounds & bounds, const WindowArguments & arguments, Int64 from, IColumn & result)
+    {
+        /// The rows [block_first_row, block_end_row) are in one block of the arguments, row `r` at `r - block_offset` of `columns`.
+        std::span<const IColumn * const> columns;
+        Int64 block_first_row = 0;
+        Int64 block_end_row = 0;
+        Int64 block_offset = 0;
+        Int64 previous_start = covered_start;
+        UInt64 rows = 0;
+        Int64 row = from;
+        for (; row < bounds.rows; ++row)
+        {
+            const Int64 frame_start = bounds.frame_start[row];
+            const Int64 frame_end = bounds.frame_end[row];
+            if (frame_start == previous_start || frame_end <= frame_start || frame_end - frame_start >= min_frame_rows)
+                break;
+
+            if (row + 1 < bounds.rows && bounds.frame_start[row + 1] == frame_start && bounds.frame_end[row + 1] == frame_end)
+                break;
+
+            const UInt64 frame_rows = static_cast<UInt64>(frame_end - frame_start);
+            if (row == from)
+            {
+                const ArgumentsSegment segment = arguments.segment(frame_start, std::max(frame_end, bounds.frame_end[bounds.rows - 1]));
+                columns = segment.columns;
+                block_first_row = frame_start;
+                block_offset = frame_start - static_cast<Int64>(segment.row_begin);
+                block_end_row = block_offset + static_cast<Int64>(segment.row_end);
+            }
+            else if (rows + frame_rows > CancellationBudget::units_per_check)
+                break;
+
+            if (frame_start < block_first_row || frame_end > block_end_row)
+                break;
+
+            range_begins.push_back(static_cast<UInt64>(frame_start - block_offset));
+            range_ends.push_back(static_cast<UInt64>(frame_end - block_offset));
+            rows += frame_rows;
+            previous_start = frame_start;
+        }
+
+        if (row == from)
+            return from;
+
+        state.insertResultsOfRanges(columns, range_begins, range_ends, rows, result);
+        covered_start = bounds.frame_start[row - 1];
+        covered_end = bounds.frame_end[row - 1];
+        range_begins.clear();
+        range_ends.clear();
+        return row;
+    }
+
     const Int64 min_frame_rows;
     AggregationState state;
+    const bool batch_short_frames;
     SlidingAggregation aggregation;
     Int64 covered_start = 0;
     Int64 covered_end = 0;
+    PaddedPODArray<UInt64> range_begins;
+    PaddedPODArray<UInt64> range_ends;
 };
 
 }

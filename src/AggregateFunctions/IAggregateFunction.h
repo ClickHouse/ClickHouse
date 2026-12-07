@@ -569,6 +569,19 @@ public:
         IColumn & to,
         Arena * arena) const = 0;
 
+    /** For each i in [0, size): makes `place` a fresh state, adds the rows [row_begins[i], row_ends[i]) of `columns` to it
+      * with `addBatchSinglePlace`, and inserts the result into `to`. Only for functions with a trivial destructor:
+      * `place` holds a created state on entry and stays created, also after an exception.
+      */
+    virtual void insertResultsOfRanges(
+        const UInt64 * row_begins,
+        const UInt64 * row_ends,
+        size_t size,
+        AggregateDataPtr __restrict place,
+        const IColumn ** columns,
+        IColumn & to,
+        Arena * arena) const = 0;
+
     /** Destroy batch of aggregate places.
       */
     virtual void destroyBatch(
@@ -1030,6 +1043,25 @@ public:
                 static_cast<const Derived *>(this)->destroy(places[destroy_index] + place_offset);
 
             throw;
+        }
+    }
+
+    void insertResultsOfRanges(
+        const UInt64 * row_begins,
+        const UInt64 * row_ends,
+        size_t size,
+        AggregateDataPtr __restrict place,
+        const IColumn ** columns,
+        IColumn & to,
+        Arena * arena) const override
+    {
+        const auto * derived = static_cast<const Derived *>(this);
+        chassert(derived->hasTrivialDestructor());
+        for (size_t i = 0; i < size; ++i)
+        {
+            derived->create(place);
+            derived->addBatchSinglePlace(row_begins[i], row_ends[i], place, columns, arena, /*if_argument_pos=*/ -1);
+            derived->insertResultInto(place, to, arena);
         }
     }
 

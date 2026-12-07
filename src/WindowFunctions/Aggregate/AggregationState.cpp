@@ -7,6 +7,7 @@
 
 #include <Common/Arena.h>
 #include <Common/Exception.h>
+#include <Common/PODArray.h>
 
 namespace DB
 {
@@ -94,6 +95,16 @@ void AggregationState::insertResultInto(IColumn & result)
         function->insertMergeResultInto(place.data(), result, arena.get());
     else
         function->insertResultInto(place.data(), result, arena.get());
+}
+
+void AggregationState::insertResultsOfRanges(std::span<const IColumn * const> columns, const PaddedPODArray<UInt64> & row_begins,
+    const PaddedPODArray<UInt64> & row_ends, UInt64 rows, IColumn & result)
+{
+    throwIfNot(created);
+    chassert(!is_state && !arena && function->hasTrivialDestructor());
+    budget.chargeUnits(rows);
+    function->insertResultsOfRanges(row_begins.data(), row_ends.data(), row_begins.size(), place.data(),
+        const_cast<const IColumn **>(columns.data()), result, nullptr);
 }
 
 ConstAggregateDataPtr AggregationState::getData() const

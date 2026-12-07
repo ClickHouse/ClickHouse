@@ -30,3 +30,18 @@ series 5000 preceding 4999 following	140000	0	0	0
 series 5000 preceding 4999 following, default setting	140000	0	0	0
 floats, block size 7	2017	0	0	0	0	1	396	343	450
 floats, block size 65505	2017	0	0	0	0	1	396	343	450
+short frames, rows 1 preceding 1 following, block size 7	2017	0	0	0	0	0	0	0	0	0
+short frames, rows 1 preceding 1 following, block size 333	2017	0	0	0	0	0	0	0	0	0
+short frames, rows 1 preceding 1 following, block size 65505	2017	0	0	0	0	0	0	0	0	0
+short frames, rows 40 preceding 30 following, block size 7	2017	0	0	0	0	0	0	0	0	0
+short frames, rows 40 preceding 30 following, block size 333	2017	0	0	0	0	0	0	0	0	0
+short frames, rows 40 preceding 30 following, block size 65505	2017	0	0	0	0	0	0	0	0	0
+short frames, rows 5 following 400 following, block size 7	2017	0	0	0	0	0	0	0	0	0
+short frames, rows 5 following 400 following, block size 333	2017	0	0	0	0	0	0	0	0	0
+short frames, rows 5 following 400 following, block size 65505	2017	0	0	0	0	0	0	0	0	0
+short frames, rows 600 preceding 100 preceding, block size 7	2017	0	0	0	0	0	0	0	0	0
+short frames, rows 600 preceding 100 preceding, block size 333	2017	0	0	0	0	0	0	0	0	0
+short frames, rows 600 preceding 100 preceding, block size 65505	2017	0	0	0	0	0	0	0	0	0
+short frames, range 3 preceding 2 following, block size 7	2017	0	0	0	0	0	0	0
+short frames, range 3 preceding 2 following, block size 333	2017	0	0	0	0	0	0	0
+short frames, range 3 preceding 2 following, block size 65505	2017	0	0	0	0	0	0	0

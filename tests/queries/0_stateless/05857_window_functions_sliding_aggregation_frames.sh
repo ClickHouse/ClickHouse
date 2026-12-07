@@ -41,6 +41,7 @@ function check_rows()
 {
     local name=$1
     local frame=$2
+    local min_frame_rows=${3:-1}
     for block_size in 7 333 65505
     do
         echo "
@@ -59,7 +60,7 @@ function check_rows()
                 FROM t
                 WINDOW w AS (PARTITION BY p ORDER BY i $frame)
             )
-            SETTINGS max_block_size = $block_size, window_sliding_aggregation_min_frame_rows = 1;"
+            SETTINGS max_block_size = $block_size, window_sliding_aggregation_min_frame_rows = $min_frame_rows;"
     done
 }
 
@@ -68,6 +69,7 @@ function check_peers()
 {
     local name=$1
     local frame=$2
+    local min_frame_rows=${3:-1}
     for block_size in 7 333 65505
     do
         echo "
@@ -85,7 +87,7 @@ function check_peers()
                 FROM t
                 WINDOW w AS (PARTITION BY p ORDER BY k $frame)
             )
-            SETTINGS max_block_size = $block_size, window_sliding_aggregation_min_frame_rows = 1;"
+            SETTINGS max_block_size = $block_size, window_sliding_aggregation_min_frame_rows = $min_frame_rows;"
     done
 }
 
@@ -159,4 +161,10 @@ check_series 'series 5000 preceding 4999 following, default setting' 'ROWS BETWE
     'if(number < 5000, 0, number - 5000)' 'least(number + 4999, 139999)' 'max_block_size = 65505'
 
 check_floats
+
+check_rows 'short frames, rows 1 preceding 1 following' 'ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING' 1000
+check_rows 'short frames, rows 40 preceding 30 following' 'ROWS BETWEEN 40 PRECEDING AND 30 FOLLOWING' 1000
+check_rows 'short frames, rows 5 following 400 following' 'ROWS BETWEEN 5 FOLLOWING AND 400 FOLLOWING' 1000
+check_rows 'short frames, rows 600 preceding 100 preceding' 'ROWS BETWEEN 600 PRECEDING AND 100 PRECEDING' 1000
+check_peers 'short frames, range 3 preceding 2 following' 'RANGE BETWEEN 3 PRECEDING AND 2 FOLLOWING' 1000
 } | $CLICKHOUSE_CLIENT
