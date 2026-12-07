@@ -21,13 +21,13 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/SettingsChanges.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Poco/String.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
-#include <unordered_set>
 
 namespace DB
 {
@@ -133,9 +133,9 @@ bool isKeywordReservedBySQLServer(std::string_view word)
 /// word as a clause or an operator only with `ParserKeyword`, which takes a keyword from this list.
 bool isWordOfClickHouseKeyword(std::string_view word)
 {
-    static const std::unordered_set<String> words = []
+    static const UnorderedSetWithMemoryTracking<String> words = []
     {
-        std::unordered_set<String> res;
+        UnorderedSetWithMemoryTracking<String> res;
         for (const auto & keyword : getAllKeyWords())
         {
             size_t begin = 0;
