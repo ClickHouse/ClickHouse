@@ -348,26 +348,33 @@ bool lineSubstring(const GeometryView & line, Float64 from, Float64 to, Geometry
 
     /// The fractions are of the total length of the lines; every line takes its share of them.
     Float64 total = 0;
-    for (const Part & part : line.parts)
+    size_t last_nonzero_part = 0;
+    for (size_t i = 0; i < line.parts.size(); ++i)
     {
         checkInterrupt();
-        total += lineLength(part.points());
+        const Float64 length = lineLength(line.parts[i].points());
+        total += length;
+        if (length != 0)
+            last_nonzero_part = i;
     }
 
     result.type = GeometryType::MultiLineString;
     bool has_point = false;
     Point first_point;
     Float64 passed = 0;
-    for (const Part & part : line.parts)
+    for (size_t part_index = 0; part_index < line.parts.size(); ++part_index)
     {
         checkInterrupt();
+        const Part & part = line.parts[part_index];
         if (part.size == 0)
             continue;
 
         const PointsView points = part.points();
         const Float64 share = total == 0 ? 0 : lineLength(points) / total;
         const Float64 line_begin = passed;
-        const Float64 line_end = passed + share;
+        /// The sum of the rounded shares can be slightly less than 1, so the last line with a length ends exactly at 1:
+        /// otherwise the fraction 1 would miss every line.
+        const Float64 line_end = (total != 0 && part_index == last_nonzero_part) ? 1.0 : passed + share;
         passed = line_end;
 
         if (total != 0 && (to < line_begin || from > line_end))
