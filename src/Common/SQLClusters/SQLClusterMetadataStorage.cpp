@@ -15,14 +15,17 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Parsers/ParserSQLClusterQuery.h>
 #include <Parsers/parseQuery.h>
+#include <base/pathToString.h>
 #include <boost/algorithm/hex.hpp>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
+#include <Common/timespanFromSeconds.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 
 namespace fs = std::filesystem;
 
@@ -99,12 +102,12 @@ public:
 class SQLClusterMetadataStorage::LocalStorage : public ISQLClusterStorage, protected WithContext
 {
 protected:
-    std::string root_path;
+    fs::path root_path;
 
 public:
     LocalStorage(ContextPtr context_, const std::string & path_)
         : WithContext(context_)
-        , root_path(path_)
+        , root_path(pathFromString(path_))
     {
         if (fs::exists(root_path))
             cleanup();
@@ -124,12 +127,12 @@ public:
         {
             const auto & current_path = it->path();
             if (current_path.extension() == ".sql")
-                elements.push_back(it->path());
+                elements.push_back(pathToGenericString(it->path()));
             else
                 LOG_WARNING(
                     getLogger("SQLClusterLocalStorage"),
                     "Unexpected file {} in SQL cluster metadata directory",
-                    current_path.filename().string());
+                    pathToString(current_path.filename()));
         }
         return elements;
     }
@@ -141,7 +144,7 @@ public:
 
     [[nodiscard]] std::string read(const std::string & file_name) const override
     {
-        ReadBufferFromFile in(getPath(file_name));
+        ReadBufferFromFile in(pathToString(getPath(file_name)));
         std::string data;
         readStringUntilEOF(data, in);
         return readHook(data);
@@ -166,7 +169,7 @@ public:
 
         auto tmp_path = getPath(file_name + ".tmp");
         auto write_data = writeHook(data);
-        auto out = std::make_unique<WriteBufferFromFile>(tmp_path, write_data.size(), O_WRONLY | O_CREAT | O_EXCL);
+        auto out = std::make_unique<WriteBufferFromFile>(pathToString(tmp_path), write_data.size(), O_WRONLY | O_CREAT | O_EXCL);
 
         /// The temporary file is created exclusively, so a leftover of a failed write would make every retry
         /// fail until the server restarts. Remove it if anything below throws.
@@ -190,7 +193,7 @@ public:
             std::error_code ec;
             fs::remove(tmp_path, ec);
             if (ec)
-                LOG_WARNING(getLogger("SQLClusterLocalStorage"), "Cannot remove temporary file {}: {}", tmp_path, ec.message());
+                LOG_WARNING(getLogger("SQLClusterLocalStorage"), "Cannot remove temporary file {}: {}", pathToString(tmp_path), ec.message());
             throw;
         }
     }
@@ -216,19 +219,19 @@ public:
     }
 
 protected:
-    [[nodiscard]] std::string getPath(const std::string & file_name) const
+    [[nodiscard]] fs::path getPath(const std::string & file_name) const
     {
-        const auto file_name_as_path = fs::path(file_name);
+        const auto file_name_as_path = pathFromString(file_name);
         if (file_name_as_path.is_absolute())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Filename {} cannot be an absolute path", file_name);
 
-        return fs::path(root_path) / file_name_as_path;
+        return root_path / file_name_as_path;
     }
 
 private:
     void cleanup()
     {
-        std::vector<std::string> files_to_remove;
+        std::vector<fs::path> files_to_remove;
         for (fs::directory_iterator it{root_path}; it != fs::directory_iterator{}; ++it)
         {
             const auto & current_path = it->path();
@@ -295,7 +298,7 @@ public:
     bool waitUpdate(size_t timeout) override
     {
         auto component_guard = Coordination::setCurrentComponent("SQLClusterMetadataStorage::waitUpdate");
-        if (wait_event->tryWait(timeout))
+        if (wait_event->tryWait(toPocoMilliseconds(timeout)))
             return true;
 
         std::string res;
@@ -455,11 +458,12 @@ private:
 
     [[nodiscard]] std::string getPath(const std::string & file_name) const
     {
-        const auto file_name_as_path = fs::path(file_name);
-        if (file_name_as_path.is_absolute())
+        /// A znode path, not a filesystem path, so it is joined as a string: `std::filesystem` would use
+        /// the separator of the host (a backslash on Windows) and would not call a leading `/` absolute there.
+        if (file_name.starts_with('/'))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Filename {} cannot be an absolute path", file_name);
 
-        return fs::path(root_path) / file_name_as_path;
+        return zkutil::joinZooKeeperPath(root_path, file_name);
     }
 };
 
@@ -563,8 +567,20 @@ std::vector<String> SQLClusterMetadataStorage::listClusterNames() const
     std::vector<String> result;
     for (const auto & path : storage->list())
     {
-        if (path.ends_with(".sql"))
-            result.push_back(unescapeForFileName(fs::path(path).stem().string()));
+        if (!path.ends_with(".sql"))
+            continue;
+
+        /// `path` is separated by `/` in both storages: a file of `LocalStorage` read back generically,
+        /// or a child of the Keeper node of `ZooKeeperStorage`. So the name is cut out of the string rather
+        /// than with `std::filesystem`, which on Windows also splits at `\` and decodes the bytes
+        /// through the active code page.
+        std::string_view file_name = path;
+        if (const size_t last_slash = file_name.rfind('/'); last_slash != std::string_view::npos)
+            file_name.remove_prefix(last_slash + 1);
+        /// As in `std::filesystem::path::stem`, a leading dot does not start an extension.
+        if (const size_t last_dot = file_name.rfind('.'); last_dot != std::string_view::npos && last_dot != 0)
+            file_name = file_name.substr(0, last_dot);
+        result.push_back(unescapeForFileName(std::string(file_name)));
     }
     return result;
 }
@@ -679,7 +695,7 @@ std::unique_ptr<SQLClusterMetadataStorage> SQLClusterMetadataStorage::create(con
     {
         const auto path = config.getString(
             cluster_metadata_config_path + ".path",
-            std::filesystem::path(context_->getPath()) / "sql_clusters_metadata");
+            pathToGenericString(pathFromString(context_->getPath()) / "sql_clusters_metadata"));
 
         LOG_TRACE(getLogger("SQLClusterMetadataStorage"),
                   "Using local storage for SQL clusters at path: {}", path);
