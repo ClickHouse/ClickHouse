@@ -47,7 +47,6 @@
 
 namespace DB::CoordinationSetting
 {
-    extern const CoordinationSettingsUInt64 min_request_size_for_cache;
     extern const CoordinationSettingsInt64 snapshot_zstd_compression_level;
     extern const CoordinationSettingsUInt64 write_snapshot_version;
     extern const CoordinationSettingsUInt64 write_log_entry_version;
@@ -1184,7 +1183,7 @@ TEST_P(CoordinationTest, TestRequestBatchLogEntry)
     ///    session may be local.
     {
         SCOPED_TRACE("3. Batch owned by another server's dispatcher");
-        const size_t big_data_size = 2 * this->keeper_context->getCoordinationSettings()[CoordinationSetting::min_request_size_for_cache];
+        const size_t big_data_size = 100 * 1024;
         std::vector<KeeperRequestForSession> requests_3;
         requests_3.push_back(make_create(1, "/c", std::string(big_data_size, 'c')));
         /// Triggers session 2's watch from batch 1.
@@ -1342,7 +1341,7 @@ TEST_P(CoordinationTest, TestParsedBatchCacheIsPerLogEntry)
         auto follower = make_state_machine(follower_responses, follower_snapshots_queue);
         auto & follower_storage = follower->getStorageUnsafe();
 
-        const size_t big = 2 * this->keeper_context->getCoordinationSettings()[CoordinationSetting::min_request_size_for_cache];
+        const size_t big = 100 * 1024;
 
         const auto make_create_entry = [&](const std::string & path, const std::string & data, int64_t xid)
         {
@@ -1432,12 +1431,13 @@ TEST_P(CoordinationTest, TestParsedBatchCacheIsPerLogEntry)
         }
 
         {
-            SCOPED_TRACE("Entries smaller than min_request_size_for_cache are not cached");
+            SCOPED_TRACE("A small entry keeps its parsed batch too");
             auto small_entry = make_create_entry("/small", "small", 8);
             leader_pre_append(small_entry);
             pre_commit(*leader, 3, small_entry);
-            EXPECT_EQ(small_entry->user_data, nullptr);
+            EXPECT_NE(small_entry->user_data, nullptr);
             commit(*leader, 3, small_entry);
+            EXPECT_EQ(small_entry->user_data, nullptr);
             EXPECT_EQ(committedNodeData(storage, "/small"), "small");
         }
 

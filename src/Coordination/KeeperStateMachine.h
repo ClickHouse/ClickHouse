@@ -105,8 +105,8 @@ public:
     /// Lifetime of a parsed batch is:
     /// [preprocess/PreAppendLog -> commit]
     /// [preprocess/PreAppendLog -> rollback]
-    /// If `entry` is given and has at least `min_request_size_for_cache` bytes, the parsed batch is kept
-    /// in `entry->user_data` and returned by later parses of the same entry.
+    /// If `entry` is given, the parsed batch is kept in `entry->user_data` and returned by later
+    /// parses of the same entry.
     /// final - whether it's the final time we will fetch the batch so we can drop it from the entry
     /// serialization_version - which format/fields were parsed from the buffer so we can modify the buffer accordingly
     /// patched_fields_offset - where the leader-patched fields live: for batch entries it is
@@ -343,11 +343,6 @@ private:
     nuraft::ptr<nuraft::buffer> preCommitImpl(uint64_t log_idx, nuraft::buffer & data, nuraft::log_entry * entry);
     nuraft::ptr<nuraft::buffer> commitImpl(uint64_t log_idx, nuraft::buffer & data, nuraft::log_entry * entry);
     void rollbackImpl(uint64_t log_idx, nuraft::buffer & data, nuraft::log_entry * entry);
-
-    /// Whether the parsed batch of a log entry of this size is kept in the entry.
-    bool shouldCacheParsedEntry(size_t entry_size) const;
-
-    uint64_t min_request_size_to_cache{0};
 
     LoggerPtr log;
 

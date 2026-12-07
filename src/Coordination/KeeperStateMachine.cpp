@@ -80,7 +80,6 @@ namespace CoordinationSetting
 {
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
     extern const CoordinationSettingsMilliseconds dead_session_check_period_ms;
-    extern const CoordinationSettingsUInt64 min_request_size_for_cache;
     extern const CoordinationSettingsInt64 snapshot_zstd_compression_level;
     extern const CoordinationSettingsUInt64 snapshots_to_keep;
     extern const CoordinationSettingsUInt64 snapshot_transfer_chunk_size;
@@ -133,7 +132,6 @@ KeeperStateMachine::KeeperStateMachine(
     : commit_callback(commit_callback_)
     , response_callback(response_callback_)
     , snapshots_queue(snapshots_queue_)
-    , min_request_size_to_cache(keeper_context_->getCoordinationSettings()[CoordinationSetting::min_request_size_for_cache])
     , log(getLogger("KeeperStateMachine"))
     , read_pool(CurrentMetrics::KeeperAliveConnections, CurrentMetrics::KeeperAliveConnections, CurrentMetrics::KeeperAliveConnections, 100, 10000, 10000)
     , superdigest(superdigest_)
@@ -925,11 +923,6 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::serializeRequestInOldFormat(cons
     return write_buf.getBuffer();
 }
 
-bool KeeperStateMachine::shouldCacheParsedEntry(size_t entry_size) const
-{
-    return min_request_size_to_cache != 0 && entry_size >= min_request_size_to_cache;
-}
-
 KeeperRequestBatchPtr KeeperStateMachine::parseRequestInOldFormat(
     nuraft::buffer & data,
     bool final,
@@ -1012,9 +1005,8 @@ KeeperRequestBatchPtr KeeperStateMachine::parseRequestInOldFormat(
         *serialization_version = version;
 
     const int64_t xid = xid_helper.xid;
-    const bool should_cache = entry && shouldCacheParsedEntry(data.size());
 
-    if (should_cache && entry->user_data)
+    if (entry && entry->user_data)
     {
         auto batch = std::static_pointer_cast<KeeperRequestBatch>(entry->user_data);
         chassert(batch->requests.size() == 1);
@@ -1045,7 +1037,7 @@ KeeperRequestBatchPtr KeeperStateMachine::parseRequestInOldFormat(
     if (tracing_context)
         request_for_session.request->tracing_context = std::move(tracing_context);
 
-    if (should_cache && !final)
+    if (entry && !final)
         entry->user_data = batch;
 
     return batch;
@@ -1204,9 +1196,7 @@ KeeperRequestBatchPtr KeeperStateMachine::parseRequestBatch(
         batch.digest = digest;
     };
 
-    const bool should_cache = entry && shouldCacheParsedEntry(data.size());
-
-    if (should_cache && entry->user_data)
+    if (entry && entry->user_data)
     {
         auto batch = std::static_pointer_cast<KeeperRequestBatch>(entry->user_data);
         chassert(batch->requests.size() == request_count);
@@ -1272,7 +1262,7 @@ KeeperRequestBatchPtr KeeperStateMachine::parseRequestBatch(
 
     update_patched_fields(*batch);
 
-    if (should_cache && !final)
+    if (entry && !final)
         entry->user_data = batch;
 
     return batch;
