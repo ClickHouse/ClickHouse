@@ -92,14 +92,24 @@ DROP TABLE t_kql_start_end_of_dynamic;
 -- dates after 2106 and `enable_extended_results_for_datetime_functions`
 CREATE TABLE t_kql_start_end_of_far (d Date) ENGINE = Memory;
 INSERT INTO t_kql_start_end_of_far VALUES ('2110-06-15');
+CREATE TABLE t_kql_start_end_of_last_date (d Date) ENGINE = Memory;
+INSERT INTO t_kql_start_end_of_last_date VALUES ('2149-06-01');
+CREATE TABLE t_kql_start_end_of_last_datetime (dt DateTime('UTC')) ENGINE = Memory;
+INSERT INTO t_kql_start_end_of_last_datetime VALUES ('2106-02-01');
 
 SET dialect = 'kusto';
 
 t_kql_start_end_of_far | project startofmonth(d), startofyear(d), endofmonth(d);
 print startofmonth(datetime(2110-06-15)), endofyear(datetime(2110-06-15));
+-- the next period is past the range of the argument type
+t_kql_start_end_of_last_date | project endofmonth(d); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+t_kql_start_end_of_last_datetime | project endofmonth(dt); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+t_kql_start_end_of_last_datetime | project endofyear(dt); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SET enable_extended_results_for_datetime_functions = 1;
 print startofweek(datetime(2024-06-15)), startofmonth(datetime(2024-06-15)), endofyear(datetime(2024-06-15));
 
 SET dialect = 'clickhouse';
 
 DROP TABLE t_kql_start_end_of_far;
+DROP TABLE t_kql_start_end_of_last_date;
+DROP TABLE t_kql_start_end_of_last_datetime;

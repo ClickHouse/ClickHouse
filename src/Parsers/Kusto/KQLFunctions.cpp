@@ -92,9 +92,10 @@ ASTPtr toDateTime(const ASTPtr & argument)
 /// and `toStartOfYear` return a `Date`, so the period is stepped as a date, and `moment` is moved by whole
 /// days onto it and truncated to the day: this keeps the time zone of the argument, also one carried inside
 /// a `Dynamic` or `Variant` value, and keeps a `Date` a `Date`. A time of day missing on that day in a DST
-/// gap falls back to the day before, so it is moved one more day. The lambda keeps `moment` in the tree
-/// once, however deeply calls are nested; its parameter is named after the function for
-/// `defaultAggregateName` and `defaultGroupKeyName`.
+/// gap falls back to the day before, so it is moved one more day. A day outside the range of the argument
+/// type wraps around, so then it throws. The lambda keeps `moment` in the tree once, however deeply calls
+/// are nested; its parameter is named after the function for `defaultAggregateName` and
+/// `defaultGroupKeyName`.
 ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & moment, bool next_period)
 {
     if (name == "toStartOfDay")
@@ -106,6 +107,7 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
     const auto date = [&]
     {
         ASTPtr start = name == "toStartOfWeek" ? makeASTFunction(name, x(), lit(static_cast<UInt64>(0))) : makeASTFunction(name, x());
+        start = makeASTFunction("toDate32", start);
         return next_period ? ASTPtr(makeASTFunction("plus", start, makeASTFunction(interval, litI(1)))) : start;
     };
     const auto shifted = [&]
@@ -113,14 +115,24 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
         ASTPtr days = makeASTFunction("dateDiff", litS("day"), makeASTFunction("toDate32", x()), date());
         return ASTPtr(makeASTFunction("plus", x(), makeASTFunction("toIntervalDay", days)));
     };
-    ASTPtr in_gap = makeASTFunction("less", makeASTFunction("toDate32", shifted()), date());
-    ASTPtr day = makeASTFunction("plus", shifted(), makeASTFunction("toIntervalDay", in_gap));
+    const auto day = [&]
+    {
+        ASTPtr in_gap = makeASTFunction("less", makeASTFunction("toDate32", shifted()), date());
+        return ASTPtr(makeASTFunction("plus", shifted(), makeASTFunction("toIntervalDay", in_gap)));
+    };
+    ASTPtr out_of_range = makeASTFunction("notEquals", makeASTFunction("toDate32", day()), date());
+    if (next_period)
+        out_of_range = makeASTFunction("or", out_of_range, makeASTFunction("lessOrEquals", date(), makeASTFunction("toDate32", x())));
+    ASTPtr checked = makeASTFunction(
+        "plus",
+        day(),
+        makeASTFunction("toIntervalDay", makeASTFunction("throwIf", out_of_range, litS("The period boundary is out of range of the argument type"))));
     ASTPtr body = makeASTFunction(
         "if",
         makeASTFunction("isNull", x()),
         lit(Field()),
         makeASTFunction(
-            "toDateTime64", makeASTFunction("toStartOfInterval", day, makeASTFunction("toIntervalDay", litI(1))), lit(static_cast<UInt64>(7))));
+            "toDateTime64", makeASTFunction("toStartOfInterval", checked, makeASTFunction("toIntervalDay", litI(1))), lit(static_cast<UInt64>(7))));
     ASTPtr map = makeASTFunction(
         "arrayMap",
         makeASTFunction("lambda", makeASTFunction("tuple", x()), body),
