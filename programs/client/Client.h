@@ -83,6 +83,8 @@ private:
     /// endpoint twice.
     String announced_endpoint;
     bool preserve_announced_endpoint_for_retry = false;
+    /// Whether `connect` has run before: only a reconnect renews the OAuth token, the first connection uses the login's.
+    bool connected_before = false;
 
     String getHelpHeader() const;
     String getHelpFooter() const;

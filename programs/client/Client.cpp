@@ -1344,6 +1344,7 @@ void Client::connect()
     if (!preserve_announced_endpoint_for_retry)
         announced_endpoint.clear();
     preserve_announced_endpoint_for_retry = false;
+    SCOPE_EXIT({ connected_before = true; });
 
     String server_name;
     UInt64 server_version_major = 0;
@@ -1386,8 +1387,9 @@ void Client::connect()
 
 #if USE_JWT_CPP && USE_SSL
             connection_parameters.jwt_provider = jwt_provider;
-            /// The login token in the config can be expired by now, for example after `Ctrl+B`.
-            connection_parameters.refreshJWT();
+            /// The login token in the config can be expired by a reconnect, for example after `Ctrl+B`.
+            if (connected_before)
+                connection_parameters.refreshJWT();
 #endif
 
             /// Candidate endpoints for the connection, in the order of preference. Normally there is a
