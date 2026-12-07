@@ -8,13 +8,14 @@
 #include <Common/Allocator_fwd.h>
 #include <Common/Documentation.h>
 #include <Common/NamePrompter.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <boost/noncopyable.hpp>
 
 #include <functional>
 #include <memory>
-#include <set>
-#include <unordered_map>
 
 
 namespace DB
@@ -211,6 +212,10 @@ private:
         bool supports_reset_parser{false};
         bool prefers_large_blocks{false};
         bool is_tty_friendly{true}; /// If false, client will ask before output in the terminal.
+        /// If true, the format honors `FormatSettings::sanitize_data_for_terminal`: with it, nothing of
+        /// the data reaches the output as a control of a terminal, only the escape sequences of the
+        /// format itself do.
+        bool sanitizes_data_for_terminal{false};
         /// If true, the output can contain arbitrary bytes that are not guaranteed to be valid UTF-8 text
         /// (raw passthrough formats such as `RawBLOB`, `TSVRaw`, `LineAsString`). Such output cannot be
         /// embedded into a text framing format (see `IFramingFormat::requiresTextPayload`), even though the
@@ -227,8 +232,8 @@ private:
         Documentation documentation;
     };
 
-    using FormatsDictionary = std::unordered_map<String, Creators>;
-    using FileExtensionFormats = std::unordered_map<String, String>;
+    using FormatsDictionary = UnorderedMapWithMemoryTracking<String, Creators>;
+    using FileExtensionFormats = UnorderedMapWithMemoryTracking<String, String>;
 
     InputFormatPtr getInputImpl(
         const String & name,
@@ -377,7 +382,7 @@ public:
     /// `WithNames`/`WithNamesAndTypes` base format, in a deterministic order. The lowercased
     /// format name is always a part of the result, because format names are registered as
     /// extensions of the format itself.
-    [[nodiscard]] std::vector<String> getFileExtensionsForFormat(const String & format_name) const;
+    [[nodiscard]] VectorWithMemoryTracking<String> getFileExtensionsForFormat(const String & format_name) const;
     String getFormatFromFileName(String file_name);
     std::optional<String> tryGetFormatFromFileName(String file_name);
     String getFormatFromFileDescriptor(int fd);
@@ -390,6 +395,7 @@ public:
     void markOutputFormatSupportsParallelFormatting(const String & name);
     void markOutputFormatPrefersLargeBlocks(const String & name);
     void markOutputFormatNotTTYFriendly(const String & name);
+    void markOutputFormatSanitizesDataForTerminal(const String & name);
     void markOutputFormatMayProduceRawBytes(const String & name);
     void registerOutputFormatMayProduceRawBytesChecker(const String & name, MayProduceRawBytesChecker checker);
 
@@ -408,6 +414,7 @@ public:
     [[nodiscard]] bool checkIfFormatHasAnySchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatPrefersLargeBlocks(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatIsTTYFriendly(const String & name) const;
+    [[nodiscard]] bool checkIfOutputFormatSanitizesDataForTerminal(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const;
     /// Whether reading `name` will seek instead of consuming the input from the start. A
     /// random-access format reads its footer at the tail first, but only while it is allowed to
@@ -430,7 +437,7 @@ public:
         return dict;
     }
 
-    [[nodiscard]] std::vector<String> getAllInputFormats() const;
+    [[nodiscard]] VectorWithMemoryTracking<String> getAllInputFormats() const;
 
     [[nodiscard]] bool isInputFormat(const String & name) const;
     [[nodiscard]] bool isOutputFormat(const String & name) const;
@@ -450,13 +457,13 @@ private:
     FileExtensionFormats file_extension_formats;
     /// Lowercased format name -> all extensions registered for it (including the ones with
     /// used_for_format_inference = false, which are absent from file_extension_formats).
-    std::unordered_map<String, std::set<String>> format_file_extensions;
+    UnorderedMapWithMemoryTracking<String, SetWithMemoryTracking<String>> format_file_extensions;
     /// Lowercased alias -> lowercased canonical format name, see registerFormatAlias.
-    std::unordered_map<String, String> format_aliases;
+    UnorderedMapWithMemoryTracking<String, String> format_aliases;
     /// The reverse of format_aliases: lowercased canonical format name -> all of its aliases.
     /// Every spelling of a format is a format of its own and carries its own name as a file
     /// extension, so the lookup has to walk the aliases in both directions.
-    std::unordered_map<String, std::set<String>> format_alias_groups;
+    UnorderedMapWithMemoryTracking<String, SetWithMemoryTracking<String>> format_alias_groups;
 
     [[nodiscard]] const Creators & getCreators(const String & name) const;
     Creators & getOrCreateCreators(const String & name);

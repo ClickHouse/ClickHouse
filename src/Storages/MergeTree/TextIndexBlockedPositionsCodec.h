@@ -37,7 +37,7 @@ struct TokenPostingsInfo;
 class TextIndexBlockedPositionsCodec
 {
 public:
-    /// Posting ranks per block. Persisted in the text index header as `positions_block_size`; only this value is supported yet.
+    /// Posting ranks per block, persisted in the header as `positions_block_size`. The only supported value.
     static constexpr size_t BLOCK_SIZE = 128;
     /// Fits `MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS` documents with one UInt32 position each plus 6 bytes of headers.
     static constexpr size_t MAX_EMBEDDED_BYTES = 32;
