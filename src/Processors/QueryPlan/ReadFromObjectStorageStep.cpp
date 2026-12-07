@@ -551,7 +551,8 @@ std::shared_ptr<DeferredObjectSplit> ReadFromObjectStorageStep::tryDeferSplitSin
 
     /// The bucket readers reuse the footer read at the split, so they must read the generation of the object it describes,
     /// which only a read pinned to the listed `ETag` guarantees (see `isReadPinnedToListedGeneration`).
-    if (!isReadPinnedToListedGeneration())
+    /// Native GCS authorizes each read with a request of its own (see `authorizeObjectRead`), which every bucket would repeat.
+    if (!isReadPinnedToListedGeneration() || object_storage->getType() == ObjectStorageType::GCS)
         return nullptr;
 
     /// The buckets deliver rows in no particular order and are read by seeking.
