@@ -205,7 +205,6 @@ public:
         const StorageID & storage_id);
 
     /// No object storage engine removes rows in `OPTIMIZE`, so the modifiers that ask for it are refused.
-    /// Shared with `StorageObjectStorageCluster`.
     static void checkOptimizeModifiers(bool deduplicate, bool cleanup, const String & engine_name);
 
     /// True when the target commits the refresh cursor atomically with the data (Iceberg on a CAS catalog),
