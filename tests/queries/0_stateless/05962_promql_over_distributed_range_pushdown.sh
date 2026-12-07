@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, shard
+# Tags: long, no-parallel, no-fasttest, shard
 # no-parallel: uses the global shard_0 / shard_1 databases of test_cluster_two_shards_different_databases.
 # no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+# long: eight TimeSeries tables and many PromQL queries take about 150 s under ASan.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
