@@ -107,6 +107,12 @@ constexpr UInt64 IVF_COARSE_LEVEL_MIN_LEAVES = 8192;
 
 const std::set<String> ivf_distance_functions = {"L2Distance", "cosineDistance"};
 
+/// length(vec) = dimensions, the expression of the constraint IVF_DIMENSIONS_CONSTRAINT.
+ASTPtr makeIvfDimensionsCheck(const String & vector_column, UInt64 dimensions)
+{
+    return makeASTOperator("equals", makeASTFunction("length", make_intrusive<ASTIdentifier>(vector_column)), make_intrusive<ASTLiteral>(dimensions));
+}
+
 Field getLiteralArgument(const ASTPtr & ast, size_t position)
 {
     const auto * literal = ast->as<ASTLiteral>();
@@ -410,9 +416,7 @@ void addIvfClusterIdColumn(ASTCreateQuery & create)
     auto constraint = make_intrusive<ASTConstraintDeclaration>();
     constraint->name = IVF_DIMENSIONS_CONSTRAINT;
     constraint->type = ASTConstraintDeclaration::Type::CHECK;
-    constraint->set(constraint->expr, makeASTOperator("equals",
-        makeASTFunction("length", make_intrusive<ASTIdentifier>(arguments.vector_column)),
-        make_intrusive<ASTLiteral>(arguments.dimensions)));
+    constraint->set(constraint->expr, makeIvfDimensionsCheck(arguments.vector_column, arguments.dimensions));
     if (!create.columns_list->constraints)
         create.columns_list->set(create.columns_list->constraints, make_intrusive<ASTExpressionList>());
     create.columns_list->constraints->children.push_back(constraint);
@@ -575,6 +579,18 @@ void checkIvfOrganizationForTable(
                 "Vector column {} of ClusteredVectorMergeTree can not have a TTL", backQuoteIfNeed(arguments.vector_column));
         if (metadata.hasAnyGroupByTTL())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GROUP BY TTL is not supported for ClusteredVectorMergeTree tables");
+
+        /// Precomputed cluster ids bypass the check of the vector length in __ivfAssign, so the constraint must stay.
+        const auto expected_check_hash = makeIvfDimensionsCheck(arguments.vector_column, arguments.dimensions)->getTreeHash(/*ignore_aliases=*/ true);
+        const auto & constraints = metadata.getConstraints().getConstraints();
+        if (std::none_of(constraints.begin(), constraints.end(), [&](const ASTPtr & constraint)
+            {
+                const auto & declaration = constraint->as<const ASTConstraintDeclaration &>();
+                return declaration.name == IVF_DIMENSIONS_CONSTRAINT && declaration.type == ASTConstraintDeclaration::Type::CHECK
+                    && declaration.expr && declaration.expr->getTreeHash(/*ignore_aliases=*/ true) == expected_check_hash;
+            }))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Constraint {} of ClusteredVectorMergeTree can not be dropped or changed", backQuoteIfNeed(IVF_DIMENSIONS_CONSTRAINT));
 
         const auto cluster_id_default = metadata.getColumns().getDefault(arguments.cluster_id_column);
         if (!cluster_id_default || cluster_id_default->kind != ColumnDefaultKind::Materialized

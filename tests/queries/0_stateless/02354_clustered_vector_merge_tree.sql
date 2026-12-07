@@ -165,6 +165,7 @@ ALTER TABLE tab MODIFY COLUMN vec Array(Float32) TTL toDateTime(id) + INTERVAL 1
 ALTER TABLE tab MODIFY TTL toDateTime(id) + INTERVAL 1 DAY GROUP BY cid SET vec = any(vec); -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE tab CLEAR COLUMN vec; -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE tab CLEAR COLUMN vec IN PARTITION tuple(); -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE tab DROP CONSTRAINT _ivf_dimensions; -- { serverError NOT_IMPLEMENTED }
 CREATE TABLE tab_vec_default (id UInt64, vec Array(Float32) MATERIALIZED [0, 0])
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
 CREATE TABLE tab_vec_ttl (id UInt64, vec Array(Float32) TTL toDateTime(id) + INTERVAL 1 DAY)
