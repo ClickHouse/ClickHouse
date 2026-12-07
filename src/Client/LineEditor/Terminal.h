@@ -1,14 +1,17 @@
 #pragma once
 
-#include <Common/PipeFDs.h>
 #include <base/types.h>
 
 #include <optional>
 #include <string>
 #include <string_view>
 
+#if !defined(OS_WINDOWS)
+#include <Common/PipeFDs.h>
+
 #include <signal.h>
 #include <termios.h>
+#endif
 
 namespace DB::LineEditor
 {
@@ -22,6 +25,12 @@ namespace DB::LineEditor
 ///
 /// The input is read one byte at a time and is never buffered: the code around the editor also reads
 /// from the same descriptor, and checks it for pending input with `poll`.
+///
+/// On Windows the terminal is a console: the descriptors are the ones of its input buffer and of its screen buffer.
+/// The console is asked to work as a terminal does (`ENABLE_VIRTUAL_TERMINAL_INPUT` for the keys,
+/// `ENABLE_VIRTUAL_TERMINAL_PROCESSING`, which the program sets at startup, and `DISABLE_NEWLINE_AUTO_RETURN`
+/// for the output), so everything here except the reading of the input and the mode is the same code.
+/// The input of a console is a queue of records, and they are taken from it one at a time as well.
 class Terminal
 {
 public:
@@ -33,6 +42,10 @@ public:
 
     [[nodiscard]] bool isInputInteractive() const;
     [[nodiscard]] bool isOutputInteractive() const;
+
+    /// Whether a line can be edited on this terminal: it understands the control sequences that the line is drawn
+    /// with, and gives the keys one by one. If not, a line is read the way the terminal itself lets to enter it.
+    [[nodiscard]] bool supportsEditing() const;
 
     /// Switches the terminal to the mode where every key press is delivered at once, without an echo
     /// and without the processing of `Ctrl-C` and the like. Returns false if it is not possible.
@@ -106,36 +119,66 @@ public:
     /// Makes this terminal receive the notifications about a change of the window size (`SIGWINCH`).
     /// A signal belongs to the process, so it is for the terminal of the process, and only one terminal
     /// may have it. The others find out about a new size when they draw the line the next time.
+    /// A console of Windows tells about it in its input, so there is nothing to install there.
     void installWindowChangeHandler();
 
+#if defined(OS_WINDOWS)
+    /// Reads a line that the console itself has let to enter and to edit, when the line is not edited here.
+    /// A narrow read of a console does not give UTF-8, even with the input code page set to it: on older
+    /// versions of Windows 10 the characters outside of ASCII come as zero bytes, so `std::getline` on
+    /// `std::cin` is not a way to read it. The characters are taken as UTF-16 and converted (`platformRead`).
+    /// Returns false at the end of the input.
+    bool readLineFromConsole(std::string & line);
+#endif
+
 private:
+#if !defined(OS_WINDOWS)
     int readByte(int timeout_ms);
+#endif
     std::optional<char32_t> readControlSequence(char32_t modifiers);
     std::optional<char32_t> readSingleShiftSequence(char32_t modifiers);
     void flushFrame();
+    [[nodiscard]] bool writeOutput(std::string_view data) const;
 
     const int in_fd;
     const int out_fd;
     const int err_fd;
 
+#if defined(OS_WINDOWS)
+    /// The modes of the input buffer of the console: the one it had, and the one it has while a line is edited.
+    UInt32 original_mode = 0;
+    UInt32 raw_mode = 0;
+    /// The same for its screen buffer.
+    UInt32 original_output_mode = 0;
+    UInt32 raw_output_mode = 0;
+
+    /// A record of the input says how many times its key was pressed: the presses that are not returned yet.
+    char32_t repeated_character = 0;
+    size_t repeated_character_count = 0;
+    /// The first half of a character that the console gives in two records.
+    char32_t pending_high_surrogate = 0;
+    /// The size of the window has changed, as a record of the input that was read on the way to a key has told.
+    bool window_change_pending = false;
+#else
     struct termios original_mode {};
     struct termios raw_mode {};
-    bool raw_mode_enabled = false;
-
-    int escape_delay_ms = 0;
 
     /// The bytes of a UTF-8 sequence that is not read to its end yet.
     UInt8 pending_sequence[4] {};
     size_t pending_sequence_size = 0;
     size_t pending_sequence_expected_size = 0;
 
-    std::string frame;
-    size_t frame_depth = 0;
-    bool write_failed = false;
-
     LazyPipeFDs window_change_pipe;
     bool window_change_handler_installed = false;
     struct sigaction original_window_change_action {};
+#endif
+    bool raw_mode_enabled = false;
+
+    int escape_delay_ms = 0;
+
+    std::string frame;
+    size_t frame_depth = 0;
+    bool write_failed = false;
 };
 
 }

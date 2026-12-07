@@ -7,11 +7,23 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <iterator>
 
+#include <strings.h>
+
+#if defined(OS_WINDOWS)
+#include <IO/PlatformFileIO.h>
+
+#include <io.h>
+#include <Poco/UnWindows.h>
+#else
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -23,12 +35,79 @@ namespace ErrorCodes
     extern const int CANNOT_SET_SIGNAL_HANDLER;
 }
 }
+#endif
 
 namespace DB::LineEditor
 {
 
 namespace
 {
+
+/// The terminals that do not understand the control sequences.
+bool isUnsupportedTerminal()
+{
+    const char * term = std::getenv("TERM"); // NOLINT(concurrency-mt-unsafe)
+    if (!term)
+        return false;
+    for (const char * unsupported : {"dumb", "cons25", "emacs"})
+        if (0 == strcasecmp(term, unsupported))
+            return true;
+    return false;
+}
+
+#if defined(OS_WINDOWS)
+
+/// The handle of a descriptor, or `INVALID_HANDLE_VALUE`.
+HANDLE toHandle(int fd)
+{
+    return reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+}
+
+/// Whether the descriptor is of a console. `isatty` does not tell it: it is true for every character device, such as `NUL`.
+bool isConsole(int fd)
+{
+    auto * handle = toHandle(fd);
+    DWORD mode = 0;
+    return handle != INVALID_HANDLE_VALUE && GetConsoleMode(handle, &mode);
+}
+
+bool writeAll(int fd, const char * data, size_t size)
+{
+    while (size > 0)
+    {
+        const Int64 written = platformWrite(fd, data, size);
+        if (written <= 0)
+            return false;
+        data += written;
+        size -= static_cast<size_t>(written);
+    }
+    return true;
+}
+
+/// Whether a record of the input of a console is a key press that gives a character. Most of the records are not:
+/// the releases of the keys, the keys that only modify the other ones, the changes of the focus and of the window size.
+bool hasCharacter(const INPUT_RECORD & record)
+{
+    if (record.EventType != KEY_EVENT)
+        return false;
+    const KEY_EVENT_RECORD & key = record.Event.KeyEvent;
+    if (key.uChar.UnicodeChar == 0)
+        return false;
+    /// A character that is entered by its code, with `Alt` and the digits, comes when `Alt` is released.
+    /// The console also gives a pasted character this way when no key of the keyboard layout has it.
+    return key.bKeyDown || key.wVirtualKeyCode == VK_MENU;
+}
+
+/// How long to wait for the input: until the deadline, or as long as it takes.
+DWORD timeUntil(std::chrono::steady_clock::time_point deadline, bool has_deadline)
+{
+    if (!has_deadline)
+        return INFINITE;
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+    return static_cast<DWORD>(std::max<Int64>(left, 0));
+}
+
+#else
 
 constexpr int READY_EVENTS = POLLIN | POLLHUP | POLLERR | POLLNVAL;
 
@@ -71,6 +150,8 @@ bool writeAll(int fd, const char * data, size_t size)
     }
     return true;
 }
+
+#endif
 
 /// The modifiers of a key that a control sequence has as a parameter: one plus the sum of
 /// 1 for `Shift`, 2 for `Alt`, 4 for `Ctrl`, and 8 for `Meta`.
@@ -148,14 +229,18 @@ Terminal::Terminal(int in_fd_, int out_fd_, int err_fd_)
 
 Terminal::~Terminal()
 {
+#if !defined(OS_WINDOWS)
     if (window_change_handler_installed)
     {
         sigaction(SIGWINCH, &original_window_change_action, nullptr);
         int expected = window_change_pipe.fds_rw[1];
         window_change_notification_fd.compare_exchange_strong(expected, -1);
     }
+#endif
     disableRawMode();
 }
+
+#if !defined(OS_WINDOWS)
 
 bool Terminal::isInputInteractive() const
 {
@@ -165,6 +250,11 @@ bool Terminal::isInputInteractive() const
 bool Terminal::isOutputInteractive() const
 {
     return isatty(out_fd);
+}
+
+bool Terminal::supportsEditing() const
+{
+    return !isUnsupportedTerminal();
 }
 
 bool Terminal::enableRawMode()
@@ -217,6 +307,8 @@ void Terminal::reapplyRawMode()
         tcsetattr(in_fd, TCSADRAIN, &raw_mode);
 }
 
+#endif
+
 void Terminal::write(std::string_view data)
 {
     if (frame_depth > 0)
@@ -226,8 +318,29 @@ void Terminal::write(std::string_view data)
     }
     if (write_failed)
         return;
-    if (!writeAll(out_fd, data.data(), data.size()))
+    if (!writeOutput(data))
         write_failed = true;
+}
+
+bool Terminal::writeOutput(std::string_view data) const
+{
+#if defined(OS_WINDOWS)
+    /// While a line is edited, a line feed does not return the carriage (see `enableRawMode`), so a carriage return
+    /// is added here. On POSIX the driver of the terminal does it.
+    if (raw_mode_enabled && data.contains('\n'))
+    {
+        std::string converted;
+        converted.reserve(data.size() + 16);
+        for (char c : data)
+        {
+            if (c == '\n')
+                converted.push_back('\r');
+            converted.push_back(c);
+        }
+        return writeAll(out_fd, converted.data(), converted.size());
+    }
+#endif
+    return writeAll(out_fd, data.data(), data.size());
 }
 
 void Terminal::write(std::u32string_view text)
@@ -279,10 +392,12 @@ void Terminal::flushFrame()
 
     frame.insert(0, begin_synchronized_update);
     frame.append(end_synchronized_update);
-    if (!write_failed && !writeAll(out_fd, frame.data(), frame.size()))
+    if (!write_failed && !writeOutput(frame))
         write_failed = true;
     frame.clear();
 }
+
+#if !defined(OS_WINDOWS)
 
 int Terminal::getScreenColumns() const
 {
@@ -300,6 +415,8 @@ int Terminal::getScreenRows() const
         return 24;
     return size.ws_row;
 }
+
+#endif
 
 void Terminal::jumpCursor(int column, int row_offset)
 {
@@ -344,6 +461,8 @@ void Terminal::beep() const
     const char bell = '\a';
     writeAll(err_fd, &bell, 1);
 }
+
+#if !defined(OS_WINDOWS)
 
 Terminal::Event Terminal::waitForInput(int timeout_ms)
 {
@@ -452,6 +571,8 @@ std::optional<char32_t> Terminal::readCharacter(int timeout_ms)
         return decodeUTF8(std::string_view(reinterpret_cast<const char *>(pending_sequence), pending_sequence_expected_size))[0];
     }
 }
+
+#endif
 
 std::optional<char32_t> Terminal::readKey()
 {
@@ -612,6 +733,8 @@ std::u32string Terminal::readVerbatim()
     return res;
 }
 
+#if !defined(OS_WINDOWS)
+
 void Terminal::installWindowChangeHandler()
 {
     if (window_change_handler_installed)
@@ -636,5 +759,237 @@ void Terminal::installWindowChangeHandler()
     if (raw_mode_enabled)
         window_change_notification_fd.store(window_change_pipe.fds_rw[1]);
 }
+
+#else
+
+/// The same for a console of Windows.
+
+bool Terminal::isInputInteractive() const
+{
+    return isConsole(in_fd);
+}
+
+bool Terminal::isOutputInteractive() const
+{
+    return isConsole(out_fd);
+}
+
+bool Terminal::supportsEditing() const
+{
+    if (isUnsupportedTerminal())
+        return false;
+
+    /// The line is drawn with control sequences on the screen buffer of the console, whose window gives the size:
+    /// an output that is redirected is not it. The program asks every console it writes to at startup to interpret
+    /// the control sequences, and a console that is too old for it shows them as text.
+    auto * output = toHandle(out_fd);
+    DWORD output_mode = 0;
+    if (output == INVALID_HANDLE_VALUE || !GetConsoleMode(output, &output_mode) || !(output_mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+        return false;
+
+    /// The same for the keys: they are read as the control sequences of a terminal. The only way to find out
+    /// whether the console can do it is to ask for it.
+    auto * input = toHandle(in_fd);
+    DWORD input_mode = 0;
+    if (input == INVALID_HANDLE_VALUE || !GetConsoleMode(input, &input_mode))
+        return false;
+    if (input_mode & ENABLE_VIRTUAL_TERMINAL_INPUT)
+        return true;
+    if (!SetConsoleMode(input, input_mode | ENABLE_VIRTUAL_TERMINAL_INPUT))
+        return false;
+    SetConsoleMode(input, input_mode);
+    return true;
+}
+
+bool Terminal::enableRawMode()
+{
+    if (raw_mode_enabled)
+        return true;
+
+    auto * input = toHandle(in_fd);
+    DWORD mode = 0;
+    if (input == INVALID_HANDLE_VALUE || !GetConsoleMode(input, &mode))
+        return false;
+
+    original_mode = mode;
+    /// The console does not edit the line and does not show what is typed; `Ctrl-C` is a key like the others
+    /// and not a console control event; the arrows and the other special keys come as the same control sequences
+    /// as from a terminal; a change of the window size comes as a record of the input.
+    raw_mode = (mode & ~static_cast<DWORD>(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT))
+        | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT;
+
+    /// The output. A terminal does not move the cursor to the next row right after the last column is filled:
+    /// it waits for the next character, and the calculation of what is where on the screen relies on it.
+    /// A console does the same only with `DISABLE_NEWLINE_AUTO_RETURN` (the newer ones do it whenever they interpret
+    /// control sequences, the older ones move the cursor at once without it). The same flag makes a line feed
+    /// not return the carriage, which is why `writeOutput` adds a carriage return.
+    auto * output = toHandle(out_fd);
+    DWORD output_mode = 0;
+    if (output == INVALID_HANDLE_VALUE || !GetConsoleMode(output, &output_mode))
+        return false;
+    original_output_mode = output_mode;
+    raw_output_mode = output_mode | ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT
+        | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN;
+
+    if (!SetConsoleMode(input, raw_mode))
+        return false;
+    if (!SetConsoleMode(output, raw_output_mode))
+    {
+        SetConsoleMode(input, original_mode);
+        return false;
+    }
+    raw_mode_enabled = true;
+    return true;
+}
+
+void Terminal::disableRawMode()
+{
+    if (!raw_mode_enabled)
+        return;
+
+    SetConsoleMode(toHandle(out_fd), original_output_mode);
+    SetConsoleMode(toHandle(in_fd), original_mode);
+    raw_mode_enabled = false;
+}
+
+void Terminal::reapplyRawMode()
+{
+    if (!raw_mode_enabled)
+        return;
+
+    SetConsoleMode(toHandle(in_fd), raw_mode);
+    SetConsoleMode(toHandle(out_fd), raw_output_mode);
+}
+
+int Terminal::getScreenColumns() const
+{
+    /// The window, not the screen buffer: the buffer also has what has scrolled out of the window.
+    CONSOLE_SCREEN_BUFFER_INFO info {};
+    if (!GetConsoleScreenBufferInfo(toHandle(out_fd), &info) || info.srWindow.Right < info.srWindow.Left)
+        return 80;
+    return info.srWindow.Right - info.srWindow.Left + 1;
+}
+
+int Terminal::getScreenRows() const
+{
+    CONSOLE_SCREEN_BUFFER_INFO info {};
+    if (!GetConsoleScreenBufferInfo(toHandle(out_fd), &info) || info.srWindow.Bottom < info.srWindow.Top)
+        return 24;
+    return info.srWindow.Bottom - info.srWindow.Top + 1;
+}
+
+Terminal::Event Terminal::waitForInput(int timeout_ms)
+{
+    auto * handle = toHandle(in_fd);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout_ms, 0));
+
+    while (true)
+    {
+        if (window_change_pending)
+        {
+            window_change_pending = false;
+            return Event::Resize;
+        }
+        if (repeated_character_count > 0)
+            return Event::Input;
+
+        const DWORD waited = WaitForSingleObject(handle, timeUntil(deadline, timeout_ms > 0));
+        if (waited == WAIT_TIMEOUT)
+            return Event::Timeout;
+        /// The read that follows reports what is wrong with the input.
+        if (waited != WAIT_OBJECT_0)
+            return Event::Input;
+
+        /// The console is ready when it has any record. The ones that are not keys are taken out of the queue here,
+        /// so that it is a key that the caller is told about.
+        INPUT_RECORD record {};
+        DWORD count = 0;
+        if (!PeekConsoleInputW(handle, &record, 1, &count))
+            return Event::Input;
+        if (count == 0)
+            continue;
+        if (hasCharacter(record))
+            return Event::Input;
+        if (!ReadConsoleInputW(handle, &record, 1, &count))
+            return Event::Input;
+        if (count == 1 && record.EventType == WINDOW_BUFFER_SIZE_EVENT)
+            return Event::Resize;
+    }
+}
+
+/// A console gives characters, not bytes: UTF-16, a record of the input for every code unit.
+std::optional<char32_t> Terminal::readCharacter(int timeout_ms)
+{
+    auto * handle = toHandle(in_fd);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout_ms, 0));
+
+    while (true)
+    {
+        if (repeated_character_count > 0)
+        {
+            --repeated_character_count;
+            return repeated_character;
+        }
+
+        /// Without a limit of time, a read waits for the input itself.
+        if (timeout_ms >= 0 && WaitForSingleObject(handle, timeUntil(deadline, true)) != WAIT_OBJECT_0)
+            return std::nullopt;
+
+        INPUT_RECORD record {};
+        DWORD count = 0;
+        if (!ReadConsoleInputW(handle, &record, 1, &count) || count == 0)
+            return std::nullopt;
+
+        if (record.EventType == WINDOW_BUFFER_SIZE_EVENT)
+        {
+            /// It is not lost: `waitForInput` tells about it the next time.
+            window_change_pending = true;
+            continue;
+        }
+        if (!hasCharacter(record))
+            continue;
+
+        const KEY_EVENT_RECORD & key = record.Event.KeyEvent;
+        char32_t character = key.uChar.UnicodeChar;
+        if (character >= 0xD800 && character < 0xDC00)
+        {
+            pending_high_surrogate = character;
+            continue;
+        }
+        if (character >= 0xDC00 && character < 0xE000)
+        {
+            /// The second half of a character without the first one.
+            if (pending_high_surrogate == 0)
+                continue;
+            character = 0x10000 + ((pending_high_surrogate - 0xD800) << 10) + (character - 0xDC00);
+        }
+        pending_high_surrogate = 0;
+
+        repeated_character = character;
+        repeated_character_count = std::max<size_t>(key.wRepeatCount, 1) - 1;
+        return character;
+    }
+}
+
+bool Terminal::readLineFromConsole(std::string & line)
+{
+    line.clear();
+    while (true)
+    {
+        char c = 0;
+        if (platformRead(in_fd, &c, 1) <= 0)
+            return !line.empty();
+        if (c == '\n')
+            return true;
+        line.push_back(c);
+    }
+}
+
+void Terminal::installWindowChangeHandler()
+{
+    /// A console tells about a change of the window size in its input: see `waitForInput`.
+}
+
+#endif
 
 }

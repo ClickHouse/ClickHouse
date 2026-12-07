@@ -12,9 +12,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
-#include <istream>
-
-#include <strings.h>
+#include <iostream>
 
 namespace DB::LineEditor
 {
@@ -55,18 +53,6 @@ constexpr std::u32string_view end_of_search_prompt = U"': ";
 Int64 nowMicroseconds()
 {
     return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
-/// The terminals that do not understand the control sequences.
-bool isUnsupportedTerminal()
-{
-    const char * term = std::getenv("TERM"); // NOLINT(concurrency-mt-unsafe)
-    if (!term)
-        return false;
-    for (const char * unsupported : {"dumb", "cons25", "emacs"})
-        if (0 == strcasecmp(term, unsupported))
-            return true;
-    return false;
 }
 
 /// A text of a hint or of a completion comes from the outside, and goes to the terminal:
@@ -429,6 +415,18 @@ void Editor::setPrompt(const std::string & prompt_text)
 
 InputResult Editor::readFromStream(std::string & line)
 {
+#if defined(OS_WINDOWS)
+    /// The input of the process that is a console is not read through the stream: see `readLineFromConsole`.
+    if (&input_stream == &std::cin && terminal.isInputInteractive())
+    {
+        if (!terminal.readLineFromConsole(line))
+            return InputResult::EndOfInput;
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+            line.pop_back();
+        return InputResult::Line;
+    }
+#endif
+
     std::getline(input_stream, line);
     /// The last line of the input may have no line feed.
     if (input_stream.fail() && line.empty())
@@ -452,7 +450,7 @@ InputResult Editor::readLine(const std::string & prompt_text, std::string & line
     }
     input_was_interactive = true;
 
-    if (isUnsupportedTerminal())
+    if (!terminal.supportsEditing())
     {
         terminal.write(std::string_view(prompt_text));
         const InputResult result = readFromStream(line);
@@ -1616,11 +1614,14 @@ ActionResult Editor::verbatimInsert(char32_t)
 
 ActionResult Editor::suspend(char32_t)
 {
+    /// A process of Windows is not stopped and continued by the one that has started it: the key does nothing there.
+#if !defined(OS_WINDOWS)
     if (0 != raise(SIGSTOP))
         return ActionResult::Continue;
     /// The process is continued. The shell could have changed the mode of the terminal in the meantime.
     terminal.reapplyRawMode();
     prompt.write(terminal);
+#endif
     return ActionResult::Continue;
 }
 

@@ -7,6 +7,8 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
+#include <base/pathToString.h>
+#include <base/time.h>
 
 #include <fmt/format.h>
 
@@ -187,7 +189,8 @@ void History::save(const std::string & path)
     for (const Entry & entry : entries)
         records.push_back(Record{entry.timestamp, entry.text});
 
-    if (std::filesystem::exists(path))
+    /// The path is UTF-8, which on Windows is not what a path made of a narrow string is taken for.
+    if (std::filesystem::exists(pathFromString(path)))
         readRecords(path, records);
     sortAndRemoveDuplicates(records);
     trimRecords(records, max_size);
@@ -195,7 +198,11 @@ void History::save(const std::string & path)
     {
         /// The history can have something that is not for the eyes of the other users.
         WriteBufferFromFile out(path, DBMS_DEFAULT_BUFFER_SIZE, O_WRONLY | O_TRUNC | O_CREAT | O_CLOEXEC, {}, S_IRUSR | S_IWUSR);
+#if !defined(OS_WINDOWS)
+        /// On Windows the access to a file is not a matter of its mode: the file is in the profile of the user,
+        /// which the other users cannot read.
         ::chmod(path.c_str(), S_IRUSR | S_IWUSR);
+#endif
 
         std::string line;
         for (Record & record : records)
