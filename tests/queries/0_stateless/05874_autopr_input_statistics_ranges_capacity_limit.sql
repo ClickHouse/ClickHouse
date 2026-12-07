@@ -34,7 +34,7 @@ INSERT INTO t_autopr_ranges_capacity_parts SELECT number, toString(number) FROM 
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
-SET automatic_parallel_replicas_min_bytes_per_replica = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 1;
 -- The runs must select the same granules, see `05332_autopr_min_bytes_per_replica_events`.
 SET use_query_condition_cache = 0;
 -- The filter is written as `PREWHERE`: under `parallel_replicas_plan_based = 1`, a filter that `optimize_move_to_prewhere`

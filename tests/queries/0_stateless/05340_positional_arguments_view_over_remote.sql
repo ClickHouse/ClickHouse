@@ -107,7 +107,7 @@ WITH RECURSIVE r AS ((SELECT 5 AS c, k FROM t_pos ORDER BY ALL LIMIT 1) UNION AL
 SELECT * FROM r ORDER BY k
 SETTINGS enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel_replicas_local_plan = 1,
     parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'parallel_replicas',
-    automatic_parallel_replicas_min_bytes_per_replica = 0, enable_positional_arguments = 1,
+    automatic_parallel_replicas_min_bytes_per_replica = 1, enable_positional_arguments = 1,
     automatic_parallel_replicas_remember_boundary = 0, log_comment = '05340_recursive_cte_auto_parallel_replicas';
 SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['AutomaticParallelReplicasProbePlansBuilt'] > 0

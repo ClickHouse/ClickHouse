@@ -26,7 +26,7 @@ SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=1, parallel_rep
 SET max_threads=4;
 -- Don't let the min-bytes gate reject the reads before AutoPR looks at them, and keep every round of
 -- index analysis visible rather than served from the condition cache.
-SET automatic_parallel_replicas_min_bytes_per_replica=0, use_query_condition_cache=0;
+SET automatic_parallel_replicas_min_bytes_per_replica=1, use_query_condition_cache=0;
 
 -- Warm the statistics cache: the run that follows is the one that gets as far as pricing the switch.
 SELECT sum(length(URL)) FROM t_autopr_set_root_hits

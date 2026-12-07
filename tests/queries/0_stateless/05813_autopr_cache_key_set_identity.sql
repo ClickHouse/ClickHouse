@@ -14,7 +14,7 @@ SET parallel_replicas_local_plan = 1;
 SET parallel_replicas_for_non_replicated_merge_tree = 1;
 SET max_parallel_replicas = 3;
 SET cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
-SET automatic_parallel_replicas_min_bytes_per_replica = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 1;
 
 -- The set is computed in an expression, not used as a filter: a filter keys its predicate separately.
 SELECT sum(v IN (1, 2, 3)) FROM t_set_key SETTINGS log_comment = '05813_set_a';

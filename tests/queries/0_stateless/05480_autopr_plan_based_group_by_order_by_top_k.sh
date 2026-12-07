@@ -21,7 +21,7 @@ CREATE TABLE t_05480 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY v;
 INSERT INTO t_05480 SELECT intHash64(number) % 100000, number FROM numbers(1000000);
 
 SET parallel_replicas_plan_based = 1, parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3,
-    automatic_parallel_replicas_min_bytes_per_replica = 0,
+    automatic_parallel_replicas_min_bytes_per_replica = 1,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
 SET enable_analyzer = 1, query_plan_enable_optimizations = 1, enable_group_by_top_k_optimization = 1,
     max_rows_to_group_by = 0, exact_rows_before_limit = 0, query_plan_max_limit_for_top_k_optimization = 1000;

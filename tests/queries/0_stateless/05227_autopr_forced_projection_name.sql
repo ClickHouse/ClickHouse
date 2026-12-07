@@ -13,7 +13,7 @@ INSERT INTO t_autopr_forced_projection SELECT number, number FROM numbers(100000
 
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel_replicas_local_plan = 1,
     parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3,
-    automatic_parallel_replicas_min_bytes_per_replica = 0,
+    automatic_parallel_replicas_min_bytes_per_replica = 1,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
 -- `clickhouse-test` randomizes `optimize_use_projections`, and both forcing settings are gated on it
 -- (`QueryPlanOptimizationSettings.cpp`: `force_projection_name` is left empty when projections are

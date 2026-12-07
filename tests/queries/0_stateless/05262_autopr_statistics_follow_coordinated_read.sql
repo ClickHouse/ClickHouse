@@ -12,6 +12,10 @@
 -- the coordinated table does not change, so neither should the statistics. Before the fix the forced-swap
 -- run measured the other table instead, and the two disagreed.
 
+-- The reads here have fewer tasks than there are threads on the replicas, and the test is about what happens once
+-- the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t_coord_big;
 DROP TABLE IF EXISTS t_coord_small;
 DROP TABLE IF EXISTS t_coord_baseline;
