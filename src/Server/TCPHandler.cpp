@@ -1938,7 +1938,9 @@ void TCPHandler::processTablesStatusRequest()
 
         TableStatus status;
         /// The initiator asks about this table by name, so a lazily loaded replica is loaded to report its delay.
-        if (auto * replicated_table = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load).get())
+        /// A table function is not executed for that: it can take as long as its remote source answers,
+        /// and the initiator asks while it connects, before every query to the table.
+        if (auto * replicated_table = castStorage<StorageReplicatedMergeTree>(resolveStorageProxyLoading(table), DeferredTable::Skip).get())
         {
             status.is_replicated = true;
             status.absolute_delay = static_cast<UInt32>(replicated_table->getAbsoluteDelay());
@@ -2251,6 +2253,12 @@ std::unique_ptr<Session> TCPHandler::makeSession()
     res->setClientVersion(client_version_major, client_version_minor, client_version_patch, client_tcp_protocol_version);
     res->setConnectionClientVersion(client_version_major, client_version_minor, client_version_patch, client_tcp_protocol_version);
     res->setClientInterface(interface);
+
+#if USE_SSL
+    /// A session is made after the first packet of the connection is read, so the TLS handshake has been done.
+    if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket().impl()))
+        res->setTLSServerNameIndication(secure_socket->getServerNameIndication());
+#endif
 
     return res;
 }
@@ -2747,6 +2755,22 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         /// compatibility decisions below would wrongly downgrade, and a second distributed hop
         /// would trip the zero-version check in `RemoteQueryExecutor` during a rolling upgrade.
         client_info.setClientVersionFromConnectionIfUnknown();
+
+        /// `http_host` and `tls_sni` tell under which host name the initial query addressed the cluster.
+        if (client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
+        {
+            /// This server is the one that received the initial query, so it knows them itself,
+            /// and what the client reported is not used.
+            const auto & session_client_info = session->getClientInfo();
+            client_info.http_host = session_client_info.http_host;
+            client_info.tls_sni = session_client_info.tls_sni;
+        }
+        else if (client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
+        {
+            /// The initiator is too old to forward them. The SNI of this connection is the one
+            /// of the initiator, not of the client of the initial query.
+            client_info.tls_sni.clear();
+        }
     }
 
     /// Per query settings are also passed via TCP.

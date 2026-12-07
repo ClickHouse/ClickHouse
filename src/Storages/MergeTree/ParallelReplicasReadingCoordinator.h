@@ -34,6 +34,10 @@ public:
     /// "pending" state waiting for the unavailable replica to send the announcement.
     void markReplicaAsUnavailable(size_t replica_number);
 
+    /// The same for a replica that has not been given ranges to read: its share is not lost. Returns false, and leaves
+    /// the replica as it is, if it has been given some.
+    bool markReplicaAsUnavailableIfUnused(size_t replica_number);
+
     /// needed to report total rows to read
     void setProgressCallback(ProgressCallback callback);
 
@@ -55,6 +59,9 @@ public:
 
 private:
     ParallelReadResponse handleRequestImpl(ParallelReadRequest request);
+
+    /// `markReplicaAsUnavailable` with `mutex` held.
+    void markReplicaAsUnavailableLocked(size_t replica_number);
 
     bool isReadingCompleted() const;
     std::shared_ptr<ImplInterface> getCoordinator(const String & stream_id) const;

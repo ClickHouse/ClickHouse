@@ -1497,9 +1497,23 @@ ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequestImpl(Paral
 
 void ParallelReplicasReadingCoordinator::markReplicaAsUnavailable(size_t replica_number)
 {
-    ProfileEvents::increment(ProfileEvents::ParallelReplicasUnavailableCount);
-
     std::lock_guard lock(mutex);
+    markReplicaAsUnavailableLocked(replica_number);
+}
+
+bool ParallelReplicasReadingCoordinator::markReplicaAsUnavailableIfUnused(size_t replica_number)
+{
+    std::lock_guard lock(mutex);
+    if (replicas_used.contains(replica_number))
+        return false;
+
+    markReplicaAsUnavailableLocked(replica_number);
+    return true;
+}
+
+void ParallelReplicasReadingCoordinator::markReplicaAsUnavailableLocked(size_t replica_number)
+{
+    ProfileEvents::increment(ProfileEvents::ParallelReplicasUnavailableCount);
 
     auto [_, inserted] = unavailable_replicas.insert(replica_number);
     if (!inserted)

@@ -41,6 +41,7 @@
 
 #include <Common/FieldVisitorToString.h>
 #include <Common/logger_useful.h>
+#include <Common/NamePrompter.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -105,6 +106,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool aggregate_functions_null_for_empty;
+    extern const SettingsBool implicit_merge_of_aggregate_function_states;
     extern const SettingsBool analyzer_compatibility_allow_non_aggregate_in_having;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
     extern const SettingsBool analyzer_compatibility_allow_cte_redefinition;
@@ -408,9 +410,13 @@ QueryAnalyzer::QueryAnalyzer(
     bool positional_arguments_already_resolved_,
     StoragePtr replaced_storage_,
     bool view_source_in_subqueries_,
-    bool allow_compound_table_identifier_qualification_)
+    bool allow_compound_table_identifier_qualification_,
+    std::optional<Names> identifier_typo_hint_columns_,
+    const NamesAndTypesList * typo_correction_columns_)
     : identifier_resolver(node_to_projection_name)
     , only_analyze(only_analyze_)
+    , identifier_typo_hint_columns(std::move(identifier_typo_hint_columns_))
+    , typo_correction_columns(typo_correction_columns_)
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
     , replaced_storage(std::move(replaced_storage_))
     , view_source_in_subqueries(view_source_in_subqueries_)
@@ -958,7 +964,10 @@ void QueryAnalyzer::replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_
 
         auto * constant_node = (*node_to_replace)->as<ConstantNode>();
 
+        /// Only integer literals are positions. A `Bool` constant also materializes as a `UInt64` `Field`.
         if (!constant_node
+            || !isNativeInteger(constant_node->getResultType())
+            || isBool(constant_node->getResultType())
             || (constant_node->getValue().getType() != Field::Types::UInt64
                 && constant_node->getValue().getType() != Field::Types::Int64))
             continue;
@@ -1334,11 +1343,25 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
         result_aggregate_function_name = settings[Setting::count_distinct_implementation];
         result_aggregate_function_name += "If";
     }
-    else if (aggregate_function_name_lowercase.ends_with("ifdistinct"))
+    else
     {
-        /// Replace aggregateFunctionIfDistinct into aggregateFunctionDistinctIf to make execution more optimal
-        size_t prefix_length = result_aggregate_function_name.size() - strlen("ifdistinct");
-        result_aggregate_function_name = result_aggregate_function_name.substr(0, prefix_length) + "DistinctIf";
+        /// A function called with a state of itself as the single argument merges the states: `sum(state)` is `sumMerge(state)`,
+        /// and `sumIf(state, cond)` is `sumMergeIf(state, cond)`. It is decided by the name written in the query, and the rest
+        /// is done for the name with the combinator, so the result is the same as if the combinator was written in the query.
+        /// The node gets the name of the created function, so the passes, the shards of a distributed query and
+        /// the repeated analysis see the name with the combinator, for which nothing is done here.
+        /// `count(DISTINCT state)` above is another function, not `count` with the -Distinct combinator.
+        if (settings[Setting::implicit_merge_of_aggregate_function_states])
+            if (auto name_with_merge
+                = AggregateFunctionFactory::instance().tryGetNameWithMergeOfStates(aggregate_function_name, action, argument_types))
+                result_aggregate_function_name = std::move(*name_with_merge);
+
+        if (Poco::toLower(result_aggregate_function_name).ends_with("ifdistinct"))
+        {
+            /// Replace aggregateFunctionIfDistinct into aggregateFunctionDistinctIf to make execution more optimal
+            size_t prefix_length = result_aggregate_function_name.size() - strlen("ifdistinct");
+            result_aggregate_function_name = result_aggregate_function_name.substr(0, prefix_length) + "DistinctIf";
+        }
     }
 
     /// Drop -Distinct when duplicates do not change the result, so there is no need to build a set of distinct values.
@@ -1355,10 +1378,13 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
             if (!result_aggregate_function_name.ends_with(suffix))
                 continue;
 
-            size_t nested_name_size = result_aggregate_function_name.size() - suffix.size();
-            auto properties = AggregateFunctionFactory::instance().tryGetProperties(result_aggregate_function_name.substr(0, nested_name_size), action);
+            /// The properties of the function without -Distinct. They depend on the arguments for the function `merge`:
+            /// `mergeDistinct(state)` is rewritten as `uniqMergeDistinct(state)` for a state of `uniq`.
+            String name_without_distinct = result_aggregate_function_name;
+            name_without_distinct.erase(result_aggregate_function_name.size() - suffix.size(), strlen("Distinct"));
+            auto properties = AggregateFunctionFactory::instance().tryGetProperties(name_without_distinct, action, argument_types);
             if (properties && properties->ignores_identical_values)
-                result_aggregate_function_name.erase(nested_name_size, strlen("Distinct"));
+                result_aggregate_function_name = std::move(name_without_distinct);
             break;
         }
     }
@@ -1380,7 +1406,9 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
         && std::ranges::none_of(suffixes_to_replace, is_already_rewritten);
     if (need_add_or_null)
     {
-        auto properties = AggregateFunctionFactory::instance().tryGetProperties(result_aggregate_function_name, action);
+        /// The properties depend on the arguments for the function `merge`: `merge(state)` is rewritten as `countMerge(state)`
+        /// for a state of `count`, and as `sumMerge(state)` for a state of `sum`.
+        auto properties = AggregateFunctionFactory::instance().tryGetProperties(result_aggregate_function_name, action, argument_types);
         if (!properties || !properties->returns_default_when_only_null)
             result_aggregate_function_name += "OrNull";
     }
@@ -1392,7 +1420,8 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
       */
     if (result_aggregate_function_name.ends_with("OrNull"))
     {
-        auto function_properies = AggregateFunctionFactory::instance().tryGetProperties(result_aggregate_function_name, action);
+        auto function_properies
+            = AggregateFunctionFactory::instance().tryGetProperties(result_aggregate_function_name, action, argument_types);
         if (function_properies && !function_properies->returns_default_when_only_null)
         {
             size_t function_name_size = result_aggregate_function_name.size();
@@ -1411,6 +1440,10 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
                 if ((suffix == "MergeState" || suffix == "Merge") && isStateOf(argument_types, base_name, action, parameters))
                     break;
 
+                /// The function `merge` consumes states as the -Merge combinator: `mergeStateOrNull` is `sumMergeStateOrNull`.
+                if (suffix == "State" && base_name == "merge")
+                    break;
+
                 result_aggregate_function_name = std::move(base_name);
                 result_aggregate_function_name += "OrNull";
                 result_aggregate_function_name += suffix_string_value;
@@ -1419,6 +1452,16 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
             }
         }
     }
+
+    /// The function can become a function of the state only after it is rewritten above: `count(DISTINCT state)` is
+    /// `uniqExact(state)`, and `any(state)` is `anyOrNull(state)` with `aggregate_functions_null_for_empty`.
+    /// The states are merged in this case as well: the function is resolved again by its new name (see above),
+    /// which is the name written in the query then, and the result must not differ.
+    /// The name with the combinator is rewritten the same way as if it was written in the query.
+    if (settings[Setting::implicit_merge_of_aggregate_function_states])
+        if (auto name_with_merge
+            = AggregateFunctionFactory::instance().tryGetNameWithMergeOfStates(result_aggregate_function_name, action, argument_types))
+            return rewriteAggregateFunctionNameIfNeeded(*name_with_merge, action, argument_types, parameters, context);
 
     return result_aggregate_function_name;
 }
@@ -4534,7 +4577,32 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                     allow_table_expression,
                     valid_identifiers);
 
+                if (typo_correction_columns)
+                {
+                    for (const auto & column : *typo_correction_columns)
+                    {
+                        Identifier column_identifier(column.name);
+                        if (unresolved_identifier.getPartsSize() == column_identifier.getPartsSize())
+                            valid_identifiers.insert(column_identifier);
+
+                        TypoCorrection::collectCompoundExpressionValidIdentifiers(
+                            unresolved_identifier, column.type, column_identifier, valid_identifiers);
+                    }
+                }
+
                 auto hints = TypoCorrection::collectIdentifierTypoHints(unresolved_identifier, valid_identifiers);
+
+                /// The caller may accept only a part of the columns the expression is resolved over,
+                /// in which case suggesting any other one sends the user down a dead end: the name
+                /// would resolve and then be rejected by that caller's own check.
+                if (identifier_typo_hint_columns)
+                {
+                    VectorWithMemoryTracking<String> prompting_strings;
+                    prompting_strings.reserve(identifier_typo_hint_columns->size());
+                    for (const auto & name : *identifier_typo_hint_columns)
+                        prompting_strings.push_back(name);
+                    hints = NamePrompter<2>::getHints(unresolved_identifier.getFullName(), prompting_strings);
+                }
 
                 std::string from_clause_hint;
                 if (auto * query_node = scope.scope_node->as<QueryNode>())
