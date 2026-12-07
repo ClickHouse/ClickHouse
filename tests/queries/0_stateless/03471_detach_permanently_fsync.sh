@@ -24,18 +24,21 @@ dir_sync() {
         LIMIT 1"
 }
 
-$CLICKHOUSE_CLIENT -q "CREATE TABLE tbl (id UInt64) ENGINE = MergeTree ORDER BY id"
+# The `db disk` CI jobs keep database metadata on an object storage, which does not sync directories.
+DB="${CLICKHOUSE_DATABASE}_1"
+$CLICKHOUSE_CLIENT -q "CREATE DATABASE $DB ENGINE = Atomic SETTINGS disk = 'default'"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE $DB.tbl (id UInt64) ENGINE = MergeTree ORDER BY id"
 
 qid_detach="detach-${CLICKHOUSE_DATABASE}"
 qid_attach="attach-${CLICKHOUSE_DATABASE}"
-$CLICKHOUSE_CLIENT --query_id "$qid_detach" --fsync_metadata 1 -q "DETACH TABLE tbl PERMANENTLY"
-$CLICKHOUSE_CLIENT --query_id "$qid_attach" --fsync_metadata 1 -q "ATTACH TABLE tbl"
+$CLICKHOUSE_CLIENT --query_id "$qid_detach" --fsync_metadata 1 -q "DETACH TABLE $DB.tbl PERMANENTLY"
+$CLICKHOUSE_CLIENT --query_id "$qid_attach" --fsync_metadata 1 -q "ATTACH TABLE $DB.tbl"
 
 # fsync_metadata = 0 must not fsync the directory, for both the marker create and remove sides.
 qid_detach_off="detach-off-${CLICKHOUSE_DATABASE}"
 qid_attach_off="attach-off-${CLICKHOUSE_DATABASE}"
-$CLICKHOUSE_CLIENT --query_id "$qid_detach_off" --fsync_metadata 0 -q "DETACH TABLE tbl PERMANENTLY"
-$CLICKHOUSE_CLIENT --query_id "$qid_attach_off" --fsync_metadata 0 -q "ATTACH TABLE tbl"
+$CLICKHOUSE_CLIENT --query_id "$qid_detach_off" --fsync_metadata 0 -q "DETACH TABLE $DB.tbl PERMANENTLY"
+$CLICKHOUSE_CLIENT --query_id "$qid_attach_off" --fsync_metadata 0 -q "ATTACH TABLE $DB.tbl"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 
@@ -48,4 +51,4 @@ echo "DirectorySync = $(dir_sync "$qid_detach_off")"
 echo -n "attach, fsync_metadata=0: "
 echo "DirectorySync = $(dir_sync "$qid_attach_off")"
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE tbl"
+$CLICKHOUSE_CLIENT -q "DROP DATABASE $DB"
