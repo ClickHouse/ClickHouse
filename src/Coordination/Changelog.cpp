@@ -4542,7 +4542,6 @@ void Changelog::compact(uint64_t up_to_log_index)
 
     entry_storage.cleanUpTo(up_to_log_index + 1);
 
-    /// Entries up to up_to_log_index are covered by the snapshot.
     if (first_unwritten_index)
         first_unwritten_index = std::max(*first_unwritten_index, up_to_log_index + 1);
 
