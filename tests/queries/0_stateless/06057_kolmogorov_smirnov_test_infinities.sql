@@ -38,6 +38,21 @@ FROM values('v Float64, g UInt8',
     (-inf, 1), (0, 1), (inf, 1), (nan, 1),
     (-inf, 0), (-inf, 0), (0, 0), (0, 0), (inf, 0), (inf, 0), (nan, 0));
 
+-- The second sample repeats the first 11 times, so 1/3 and 11/33 must cancel exactly.
+SELECT
+    kolmogorovSmirnovTest('two-sided', 'exact')(v, g),
+    kolmogorovSmirnovTest('two-sided', 'asymptotic')(v, g),
+    kolmogorovSmirnovTest('less', 'asymptotic')(v, g),
+    kolmogorovSmirnovTest('greater', 'asymptotic')(v, g)
+FROM (SELECT arrayJoin([-inf, 0., inf]) AS v, number > 0 AS g FROM numbers(12));
+
+SELECT
+    kolmogorovSmirnovTest('two-sided', 'exact')(v, g),
+    kolmogorovSmirnovTest('two-sided', 'asymptotic')(v, g),
+    kolmogorovSmirnovTest('less', 'asymptotic')(v, g),
+    kolmogorovSmirnovTest('greater', 'asymptotic')(v, g)
+FROM (SELECT arrayJoin([-10., 0., 10.]) AS v, number > 0 AS g FROM numbers(12));
+
 -- Different distributions with a repeated -inf: x = {-inf, 5}, y = {-inf, -inf, -inf, -inf, 5, 6}.
 -- F1 - F2 is -1/6 at -inf and 1/6 at 5, so the statistic is 1/6 for every alternative.
 SELECT

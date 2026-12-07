@@ -43,6 +43,7 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         ::sort(x.begin(), x.end());
         ::sort(y.begin(), y.end());
 
+        /// F1 - F2 is 0 below the smallest and above the largest value, so both extrema start at 0.
         Float64 max_s = 0;
         Float64 min_s = 0;
         Float64 now_s = 0;
@@ -52,8 +53,6 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         UInt64 n1 = x.size();
         UInt64 n2 = y.size();
 
-        const Float64 n1_d = 1. / static_cast<Float64>(n1);
-        const Float64 n2_d = 1. / static_cast<Float64>(n2);
         const Float64 tol = 1e-7;
 
         // reference: https://en.wikipedia.org/wiki/Kolmogorov%E2%80%93Smirnov_test
@@ -64,12 +63,10 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
             {
                 if (x[pos_x] < y[pos_y])
                 {
-                    now_s += n1_d;
                     ++pos_x;
                 }
                 else
                 {
-                    now_s -= n2_d;
                     ++pos_y;
                 }
             }
@@ -78,20 +75,17 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
                 pos_tmp = pos_x + 1;
                 while (pos_tmp < x.size() && unlikely(x[pos_tmp] == x[pos_x] || fabs(x[pos_tmp] - x[pos_x]) <= tol))
                     pos_tmp++;
-                now_s += n1_d * static_cast<Float64>(pos_tmp - pos_x);
                 pos_x = pos_tmp;
                 pos_tmp = pos_y + 1;
                 while (pos_tmp < y.size() && unlikely(y[pos_tmp] == y[pos_y] || fabs(y[pos_tmp] - y[pos_y]) <= tol))
                     pos_tmp++;
-                now_s -= n2_d * static_cast<Float64>(pos_tmp - pos_y);
                 pos_y = pos_tmp;
             }
+            /// From the counts, so equal proportions cancel exactly.
+            now_s = static_cast<Float64>(pos_x) / static_cast<Float64>(n1) - static_cast<Float64>(pos_y) / static_cast<Float64>(n2);
             max_s = std::max(max_s, now_s);
             min_s = std::min(min_s, now_s);
         }
-        now_s += n1_d * static_cast<Float64>(x.size() - pos_x) - n2_d * static_cast<Float64>(y.size() - pos_y);
-        min_s = std::min(min_s, now_s);
-        max_s = std::max(max_s, now_s);
 
         Float64 d = 0;
         if (alternative == Alternative::TwoSided)
