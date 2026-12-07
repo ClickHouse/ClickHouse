@@ -4,6 +4,9 @@
 
 # A backup is user input. A key in the data file of the backup must not reach Keeper nodes outside of the data node of the table.
 
+# In this branch `BACKUP` to S3 logs a warning about `s3_disable_checksum` when `max_backup_bandwidth` is set (it is set in the test config).
+CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=error
+
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
