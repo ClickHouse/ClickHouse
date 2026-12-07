@@ -13,6 +13,11 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+/// Older sysroots (e.g. the one of the FIPS builds) do not define it. The number is the same on all architectures.
+#ifndef SYS_pidfd_open
+#    define SYS_pidfd_open 434
+#endif
+
 /// Some descriptors are created with the `syscall` function, because libc has no function for the
 /// system call: `pidfd_open` in `waitForPid`, `perf_event_open` in `ThreadProfileEvents`. With the
 /// randomized file descriptors of the bundled musl (see `Common/KernelFileDescriptor.h`), `syscall`
