@@ -1221,6 +1221,7 @@ You can pass a lambda function to it as the first argument.
     FunctionDocumentation::Description description_mapSort = R"(
 Sorts the elements of a map in ascending order.
 If the func function is specified, the sorting order is determined by the result of the func function applied to the keys and values of the map.
+Elements for which `func` returns equal values keep their order in the map.
 )";
     FunctionDocumentation::Syntax syntax_mapSort = "mapSort([func,] map)";
     FunctionDocumentation::Arguments arguments_mapSort = {
@@ -1244,6 +1245,7 @@ If the func function is specified, the sorting order is determined by the result
     FunctionDocumentation::Description description_mapReverseSort = R"(
 Sorts the elements of a map in descending order.
 If the func function is specified, the sorting order is determined by the result of the func function applied to the keys and values of the map.
+Elements for which `func` returns equal values keep their order in the map.
 )";
     FunctionDocumentation::Syntax syntax_mapReverseSort = "mapReverseSort([func,] map)";
     FunctionDocumentation::Arguments arguments_mapReverseSort = {

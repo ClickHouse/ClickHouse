@@ -363,7 +363,7 @@ If a lambda function `f` is specified, sorting order is determined by the result
 the lambda applied to each element of the array.
 If the lambda accepts multiple arguments, the `arraySort` function is passed several
 arrays that the arguments of `f` will correspond to.
-If `f` returns equal values for different elements, they keep their order in the array.
+If `f` returns equal values for unequal elements, they keep their order in the array.
 
 If the array to sort contains `-Inf`, `NULL`, `NaN`, or `Inf` they will be sorted in the following order:
 
@@ -397,11 +397,11 @@ it returns an array sorted according to the logic of the provided lambda functio
 
     description = R"(
 Sorts the elements of an array in descending order.
-If a function `f` is specified, the provided array is sorted according to the result
-of the function applied to the elements of the array, and then the sorted array is reversed.
+If a function `f` is specified, the provided array is sorted in descending order of the result
+of the function applied to the elements of the array.
 If `f` accepts multiple arguments, the `arrayReverseSort` function is passed several arrays that
 the arguments of `func` will correspond to.
-If `f` returns equal values for different elements, they keep their order in the array.
+If `f` returns equal values for unequal elements, they keep their order in the array.
 
 If the array to sort contains `-Inf`, `NULL`, `NaN`, or `Inf` they will be sorted in the following order:
 
@@ -415,7 +415,7 @@ If the array to sort contains `-Inf`, `NULL`, `NaN`, or `Inf` they will be sorte
     syntax = "arrayReverseSort([f,] arr [, arr1, ... ,arrN])";
     returned_value = {R"(
 Returns the array `x` sorted in descending order if no lambda function is provided, otherwise
-it returns an array sorted according to the logic of the provided lambda function, and then reversed. [`Array(T)`](/reference/data-types/array).
+it returns an array sorted in descending order of the results of the provided lambda function. [`Array(T)`](/reference/data-types/array).
     )"};
     examples = {
         {"Example 1", "SELECT arrayReverseSort((x, y) -> y, [4, 3, 5], ['a', 'b', 'c']) AS res;", "[5,3,4]"},
