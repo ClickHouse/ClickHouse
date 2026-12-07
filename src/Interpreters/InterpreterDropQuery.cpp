@@ -316,6 +316,16 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             else
                 table->checkTableCanBeDetached();
 
+            /// ATTACH TABLE is not supported for these tables (see InterpreterCreateQuery::createTable), so a table detached by
+            /// itself could not be attached again. DETACH DATABASE works: its tables are loaded again by ATTACH DATABASE.
+            /// The tables of DETACH DATABASE come here with queries of their own, so the original query tells them apart.
+            if (current_query_ptr->as<const ASTDropQuery &>().table && !table->isDictionary())
+            {
+                const auto metadata = table->getInMemoryMetadataPtr(context_, /*bypass_metadata_cache=*/ false);
+                if (metadata->hasIvfOrganization())
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DETACH TABLE is not supported for ClusteredVectorMergeTree tables");
+            }
+
             bool check_ref_deps = false;
             bool check_loading_deps = false;
             if (query.permanently)

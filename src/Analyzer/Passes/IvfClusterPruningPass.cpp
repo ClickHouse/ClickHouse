@@ -196,11 +196,15 @@ bool isCountOfRows(const QueryTreeNodePtr & node, bool allow_zero)
 
 /// The rewrite reads only the rows of the nearest clusters, which approximates the first rows of the order. The query must therefore
 /// return the first rows of the order and nothing that depends on the other rows: no aggregation, window functions, DISTINCT,
-/// LIMIT BY or INTERPOLATE, and a LIMIT (and OFFSET) which counts rows from the start.
+/// LIMIT BY, WITH FILL or INTERPOLATE, and a LIMIT (and OFFSET) which counts rows from the start, without AFTER or UNTIL.
 bool isNearestRowsQuery(const QueryNode & query_node)
 {
-    if (!query_node.hasOrderBy() || !query_node.hasLimit() || query_node.isLimitWithTies() || query_node.hasLimitAfter())
+    if (!query_node.hasOrderBy() || !query_node.hasLimit() || query_node.isLimitWithTies() || query_node.hasLimitAfter()
+        || query_node.hasLimitUntil())
         return false;
+    for (const auto & sort_node : query_node.getOrderBy().getNodes())
+        if (sort_node->as<const SortNode &>().withFill())
+            return false;
     if (!isCountOfRows(query_node.getLimit(), /*allow_zero=*/ false))
         return false;
     if (query_node.hasOffset() && !isCountOfRows(query_node.getOffset(), /*allow_zero=*/ true))

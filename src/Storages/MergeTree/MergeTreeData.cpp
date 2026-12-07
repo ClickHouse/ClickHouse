@@ -1913,7 +1913,8 @@ void MergeTreeData::checkProperties(
             new_metadata,
             new_primary_key,
             /*check_samples_table=*/ !is_stored_definition && is_create,
-            getStorageID().getDatabaseName(),
+            /*check_cluster_id_expression=*/ !is_stored_definition,
+            getStorageID(),
             local_context ? local_context : getContext());
     }
 

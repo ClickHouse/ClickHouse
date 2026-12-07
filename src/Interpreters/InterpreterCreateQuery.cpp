@@ -2562,6 +2562,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         getContext()->setSetting("cast_ipv4_ipv6_default_on_conversion_error", 1);
     }
 
+    /// ATTACH TABLE (with the stored or a full definition) would take the table without creating or checking its hidden objects,
+    /// whose names also depend on the database. Stored tables are loaded by their database, not by this query.
+    if (create.attach && isIvfOrganizedCreateQuery(create))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ATTACH TABLE is not supported for ClusteredVectorMergeTree tables");
+
     /// Both a definition supplied to this interpreter directly (RESTORE re-parses one from a backup)
     /// and one the branch above re-parsed from stored metadata arrive un-normalized: parsing fills
     /// only `list_of_modes`, and the analyzer rejects `union_mode == UNION_DEFAULT`.

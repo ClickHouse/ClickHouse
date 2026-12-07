@@ -6,8 +6,7 @@ Query-construction settings
 1
 Centroids which can not assign vectors
 0
-TRUNCATE ALL TABLES keeps the centroids, also of a detached table
-4
+TRUNCATE ALL TABLES keeps the centroids
 4
 4
 Limit on the number of tables

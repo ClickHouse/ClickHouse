@@ -5,6 +5,6 @@ Materialized view
 2
 Partitions between tables
 0
-RENAME DATABASE
+RENAME DATABASE, DETACH TABLE and ATTACH TABLE
 1
 UNDROP

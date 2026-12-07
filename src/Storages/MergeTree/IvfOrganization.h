@@ -64,7 +64,8 @@ void checkIvfOrganizationForTable(
     const StorageInMemoryMetadata & metadata,
     const KeyDescription & primary_key,
     bool check_samples_table,
-    const String & current_database,
+    bool check_cluster_id_expression,
+    const StorageID & table_id,
     ContextPtr context);
 
 /// Whether the query replays the DDL of another replica in the Shared Catalog (ClickHouse Cloud).

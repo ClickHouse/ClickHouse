@@ -1024,12 +1024,12 @@ and the coarse level.
 
 - Only databases with the `Atomic` engine are supported.
 - Not supported: `Replicated` databases, replicated tables (there is no `ReplicatedClusteredVectorMergeTree` engine), temporary tables, `CREATE OR REPLACE TABLE`, `REPLACE TABLE`, `CREATE TABLE ... AS SELECT`, `CREATE TABLE ... AS other_table` and `CREATE TABLE ... CLONE AS`.
-- The engine arguments cannot be changed with `ALTER TABLE`. The vector and cluster id columns cannot be dropped, renamed or changed to unsupported types.
+- The engine arguments cannot be changed with `ALTER TABLE`. The vector and cluster id columns cannot be dropped, renamed or changed to unsupported types, and the cluster id column keeps its expression `MATERIALIZED __ivfAssign(vec, 'table')`.
 - `ClusteredVectorMergeTree` has no merging mode of its own; it cannot be combined with `ReplacingMergeTree`, `SummingMergeTree` and the other engines of the family. `UNIQUE KEY` is not supported.
 - An IVF table can be renamed or exchanged with `EXCHANGE TABLES` within its database, for example to replace it by a re-indexed copy. It cannot be moved to another database, and its database cannot be renamed.
 - If the server stops during `CREATE TABLE`, the table is not created. After an abnormal termination, the internal objects of the table may remain.
 - Cluster ids supplied by `INSERT` are not checked against the centroids.
-- Not supported yet: `BACKUP` and `RESTORE` of IVF tables (the backup of a table would not contain its centroids), `UNDROP TABLE`, and `ClusteredVectorMergeTree` as the engine of the inner table of a materialized view (a materialized view with `TO` an IVF table works).
+- Not supported yet: `BACKUP` and `RESTORE` of IVF tables (the backup of a table would not contain its centroids), `UNDROP TABLE`, `DETACH TABLE` and `ATTACH TABLE` (`DETACH DATABASE` and `ATTACH DATABASE` work), and `ClusteredVectorMergeTree` as the engine of the inner table of a materialized view (a materialized view with `TO` an IVF table works).
 
 ### References {#references}
 

@@ -32,5 +32,5 @@ The vector and cluster id columns can not be dropped, renamed or changed to unsu
 CREATE TABLE default.tab (`id` UInt64, `vec` Array(BFloat16), `cid` UInt64 MATERIALIZED __ivfAssign(vec, \'default.<centroids dictionary>\'), `extra` String, CONSTRAINT _ivf_dimensions CHECK length(vec) = 2) ENGINE = ClusteredVectorMergeTree(vec, \'L2Distance\', 2, samples = \'samples\', clustering = hierarchicalKMeans(4), target_cluster_size = 1000) ORDER BY (cid, id)
 Table stays usable after the samples table is dropped
 20000
-Previously created tables are attached without the experimental setting
+The cluster id column keeps its expression
 20000

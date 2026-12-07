@@ -33,14 +33,10 @@ CREATE TABLE tab_large (id UInt64, vec Array(Float32))
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples_large', clustering = groupArray(2)) ORDER BY id FORMAT Null; -- { serverError INCORRECT_DATA }
 EXISTS TABLE tab_large;
 
-SELECT 'TRUNCATE ALL TABLES keeps the centroids, also of a detached table';
+SELECT 'TRUNCATE ALL TABLES keeps the centroids';
 -- The centroids of tab and tab_filter, in their hidden centroids tables.
 SELECT count() FROM merge(currentDatabase(), '^_ivf_quantizer_');
 TRUNCATE ALL TABLES FROM {CLICKHOUSE_DATABASE:Identifier};
-SELECT count() FROM merge(currentDatabase(), '^_ivf_quantizer_');
-DETACH TABLE tab_filter;
-TRUNCATE ALL TABLES FROM {CLICKHOUSE_DATABASE:Identifier};
-ATTACH TABLE tab_filter;
 SELECT count() FROM merge(currentDatabase(), '^_ivf_quantizer_');
 
 SELECT 'Limit on the number of tables';

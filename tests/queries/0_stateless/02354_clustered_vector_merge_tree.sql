@@ -149,15 +149,13 @@ SELECT replaceRegexpAll(replaceRegexpAll(create_table_query, '_ivf_centroids_dic
 SELECT 'Table stays usable after the samples table is dropped';
 DROP VIEW samples_view;
 DROP TABLE samples;
-DETACH TABLE tab;
-ATTACH TABLE tab;
 ALTER TABLE tab MODIFY SETTING max_parts_to_merge_at_once = 10;
 SELECT count() FROM tab;
 
-SELECT 'Previously created tables are attached without the experimental setting';
-SET allow_experimental_clustered_vector_merge_tree = 0;
-DETACH TABLE tab;
-ATTACH TABLE tab;
+SELECT 'The cluster id column keeps its expression';
+ALTER TABLE tab MODIFY COLUMN cid MATERIALIZED toUInt64(0); -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE tab MODIFY COLUMN cid DEFAULT __ivfAssign(vec, 'tab'); -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE tab MODIFY COLUMN cid MATERIALIZED __ivfAssign(vec, 'tab');
 SELECT count() FROM tab;
 
 DROP TABLE tab;

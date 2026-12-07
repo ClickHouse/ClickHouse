@@ -3,7 +3,7 @@
 
 -- Tests that the IVF rewrite (reading only the nearest clusters) applies only to queries which return the first rows of the order:
 -- queries whose result depends on other rows (a negative or fractional LIMIT or OFFSET, window functions, aggregation, DISTINCT,
--- LIMIT BY, WITH TIES) read all rows, and so do queries whose reference vector reads a column (e.g. of an outer query) or calls a
+-- LIMIT BY, WITH TIES, LIMIT ... UNTIL, WITH FILL) read all rows, and so do queries whose reference vector reads a column (e.g. of an outer query) or calls a
 -- function whose result differs between queries (the nearest clusters are found by another query), or whose ORDER BY measures the
 -- distance of a vector column of another table (e.g. of an outer query). Limits on the result of the query
 -- do not apply to the nearest clusters.
@@ -33,6 +33,8 @@ SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 0.5);
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 3 OFFSET -1);
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1 WITH TIES);
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 100 UNTIL id = 4);
+SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, [0., 0.]) WITH FILL FROM 0 TO 5 STEP 1 LIMIT 3);
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id, count() OVER () FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1);
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT id, count() FROM tab GROUP BY id, vec ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1);
 SELECT countIf(explain LIKE '%element set%') FROM (EXPLAIN indexes = 1 SELECT DISTINCT id, vec FROM tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 1);

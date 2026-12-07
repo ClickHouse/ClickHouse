@@ -504,13 +504,38 @@ std::pair<StoragePtr, AggregateFunctionPtr> getClusteringFunction(
 
 }
 
+namespace
+{
+
+/// Whether the expression of the cluster id column is the one the engine generates: __ivfAssign over the vector column with this
+/// table, by its name or by the name of its centroids dictionary (rewriteIvfSelfReferences replaces the first by the second).
+bool isIvfClusterIdExpression(const ASTPtr & expression, const String & vector_column, const StorageID & table_id)
+{
+    const auto * function = expression ? expression->as<ASTFunction>() : nullptr;
+    if (!function || function->name != "__ivfAssign" || !function->arguments || function->arguments->children.size() != 2)
+        return false;
+    const auto * vector = function->arguments->children[0]->as<ASTIdentifier>();
+    const auto * literal = function->arguments->children[1]->as<ASTLiteral>();
+    if (!vector || vector->name() != vector_column || !literal || literal->value.getType() != Field::Types::String)
+        return false;
+    const String & reference = literal->value.safeGet<String>();
+    if (table_id.uuid != UUIDHelpers::Nil && reference == getIvfCentroidsDictionaryID(table_id).getFullNameNotQuoted())
+        return true;
+    const auto name = QualifiedTableName::tryParseFromString(reference);
+    return name && name->table == table_id.getTableName() && (name->database.empty() || name->database == table_id.getDatabaseName());
+}
+
+}
+
 void checkIvfOrganizationForTable(
     const StorageInMemoryMetadata & metadata,
     const KeyDescription & primary_key,
     bool check_samples_table,
-    const String & current_database,
+    bool check_cluster_id_expression,
+    const StorageID & table_id,
     ContextPtr context)
 {
+    const String & current_database = table_id.getDatabaseName();
     const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
 
     /// The vector column is Array(Float32|Float64|BFloat16).
@@ -529,6 +554,18 @@ void checkIvfOrganizationForTable(
         throw Exception(ErrorCodes::ILLEGAL_COLUMN,
             "Cluster id column {} of ClusteredVectorMergeTree must be of type UInt64, got {}",
             backQuoteIfNeed(arguments.cluster_id_column), cluster_id_column->type->getName());
+
+    /// The search prunes by the clusters of the centroids table, so the cluster id must be assigned with them. Checked when the
+    /// definition changes (CREATE, ALTER), not when a stored definition is loaded.
+    if (check_cluster_id_expression)
+    {
+        const auto cluster_id_default = metadata.getColumns().getDefault(arguments.cluster_id_column);
+        if (!cluster_id_default || cluster_id_default->kind != ColumnDefaultKind::Materialized
+            || !isIvfClusterIdExpression(cluster_id_default->expression, arguments.vector_column, table_id))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Cluster id column {} of ClusteredVectorMergeTree must be MATERIALIZED __ivfAssign({}, '<this table>'), other expressions "
+                "are not supported", backQuoteIfNeed(arguments.cluster_id_column), backQuoteIfNeed(arguments.vector_column));
+    }
 
     /// cid IN (...) prunes only through the primary index.
     const auto & primary_key_columns = primary_key.column_names;
