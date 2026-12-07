@@ -2296,7 +2296,7 @@ void Context::setTemporaryStoragePath(const String & path, size_t max_size)
     shared->temporary_volume_legacy = volume;
 }
 
-VolumePtr Context::getVolumeForTemporaryData(const String & policy_name) const
+void Context::setTemporaryStoragePolicy(const String & policy_name, size_t max_size)
 {
     StoragePolicyPtr tmp_policy;
     {
@@ -2325,13 +2325,6 @@ VolumePtr Context::getVolumeForTemporaryData(const String & policy_name) const
         setupTmpPath(shared->log, disk);
     }
 
-    return volume;
-}
-
-void Context::setTemporaryStoragePolicy(const String & policy_name, size_t max_size)
-{
-    VolumePtr volume = getVolumeForTemporaryData(policy_name);
-
     std::lock_guard lock(shared->mutex);
 
     if (shared->root_temp_data_on_disk)
@@ -2356,15 +2349,11 @@ void Context::setTemporaryStorageInDistributedCache([[maybe_unused]] size_t max_
 #endif
 }
 
-void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name)
+void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size)
 {
     auto disk_ptr = getDisk(cache_disk_name);
     if (!disk_ptr)
         throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "Disk '{}' is not found", cache_disk_name);
-
-    VolumePtr fallback_volume;
-    if (!fallback_policy_name.empty())
-        fallback_volume = getVolumeForTemporaryData(fallback_policy_name);
 
     std::lock_guard lock(shared->mutex);
     if (shared->root_temp_data_on_disk)
@@ -2381,16 +2370,7 @@ void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t 
 
     TemporaryDataOnDiskSettings temporary_data_on_disk_settings;
     temporary_data_on_disk_settings.max_size_on_disk = max_size;
-    if (fallback_volume)
-    {
-        LOG_DEBUG(shared->log, "Using the volume of policy '{}' for the temporary files that the file cache has no space for", fallback_policy_name);
-        shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(
-            std::move(temporary_data_on_disk_settings), file_cache.get(), fallback_volume);
-    }
-    else
-    {
-        shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), file_cache.get());
-    }
+    shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), file_cache.get());
     shared->temporary_volume_legacy = volume;
 }
 

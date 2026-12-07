@@ -3583,10 +3583,14 @@ try
 #endif
 
     const auto & cache_disk_name = server_settings[ServerSetting::temporary_data_in_cache].value;
-    const auto & tmp_policy_name = server_settings[ServerSetting::tmp_policy].value;
 
     /// Storage with temporary data for processing of heavy queries.
-    if (!cache_disk_name.empty())
+    if (!server_settings[ServerSetting::tmp_policy].value.empty())
+    {
+        global_context->setTemporaryStoragePolicy(
+            server_settings[ServerSetting::tmp_policy], server_settings[ServerSetting::max_temporary_data_on_disk_size]);
+    }
+    else if (!cache_disk_name.empty())
     {
         /// When cache is used as a temporary data storage with load_metadata_asynchronously
         /// the cache might not be fully ready when setTemporaryStorageInCache() is called
@@ -3605,13 +3609,8 @@ try
                     cache_name);
             }
         }
-        /// With `tmp_policy`, the temporary data that the cache has no space for is written to the volume of the policy.
         global_context->setTemporaryStorageInCache(
-            cache_disk_name, server_settings[ServerSetting::max_temporary_data_on_disk_size], tmp_policy_name);
-    }
-    else if (!tmp_policy_name.empty())
-    {
-        global_context->setTemporaryStoragePolicy(tmp_policy_name, server_settings[ServerSetting::max_temporary_data_on_disk_size]);
+            server_settings[ServerSetting::temporary_data_in_cache], server_settings[ServerSetting::max_temporary_data_on_disk_size]);
     }
     else
     {
