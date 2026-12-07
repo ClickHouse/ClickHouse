@@ -1238,6 +1238,33 @@ private:
         bool all_keys_are_const,
         MemoryTracker * local_memory_tracker) const;
 
+    /// Stages a frozen block without the frozen kernel when every row misses: the probe is bypassed and the
+    /// tails are closed. Only for a key-only aggregation or a lone `count` by a fixed-width key without a
+    /// slot for the `NULL` key, whose rows then do nothing but stage. The block gets the records of an
+    /// `AdaptiveRunCombiner` and the counters of the closed-tails pass of `combineRowMisses` (see
+    /// `AdaptiveBypassedRunCombiner`). It runs outside the kernels because measurements showed that a branch
+    /// to it inside `combineRowMisses` slows their loops. Returns whether it staged the block.
+    bool tryStageFrozenBlockDirectly(
+        const Columns & columns,
+        size_t row_begin,
+        size_t row_end,
+        AggregatedDataVariants & result,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveAggregationProducer & adaptive,
+        bool all_keys_are_const) const;
+
+    template <typename LocalMethod, typename SharedMethod>
+    bool tryStageFrozenBlockDirectlyImpl(
+        LocalMethod & local_method,
+        std::type_identity<SharedMethod>,
+        const Columns & columns,
+        size_t row_begin,
+        size_t row_end,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveAggregationProducer & adaptive) const;
+
     template <typename LocalMethod, typename SharedMethod>
     requires MapAggregationMethod<LocalMethod>
     void executeFrozenImpl(
