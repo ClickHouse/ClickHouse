@@ -16,6 +16,7 @@
 #include <base/types.h>
 
 #include <atomic>
+#include <chrono>
 #include <exception>
 #include <future>
 #include <memory>
@@ -57,10 +58,16 @@ public:
     /// Marks the tasks of a batch as sent; false, and nothing marked, once `cancel` has started, so the batch is not sent.
     bool markSent(const Strings & task_ids);
 
-    /// Tears down the query's tasks on their workers when the query ends, once: a task never sent is dropped, the sent tasks
-    /// that have not ended are cancelled and waited for, and every worker that got a batch forgets the query's tasks. Each worker
-    /// is torn down in parallel and without the lock, so that the pollers can exit. It can run on the killed query's own thread,
-    /// so its requests skip the query cancellation check.
+    /// Records that the query is open under `token` on the worker with a lease of `lease_ms` (0: it does not expire); false once
+    /// `cancel` started, and then the caller cleans the query up there itself.
+    [[nodiscard]] bool addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms);
+
+    [[nodiscard]] bool cancelStarted();
+
+    /// Tears down the query on its workers when it ends, once: a task never sent is dropped, the query is cancelled where sent
+    /// tasks have not ended and they are waited for, and every worker the query was opened on cleans it up. Each worker is torn
+    /// down in parallel and without the lock, so that the pollers can exit. It can run on the killed query's own thread, so its
+    /// requests skip the query cancellation check.
     void cancel();
 
     /// Applies a status of the task: forwards its progress and logs, records its failure, keeps the status for `cancel`, stops
@@ -77,6 +84,8 @@ private:
         Cancelled,
         Failed,
         UnknownTask,
+        /// The worker no longer knows the query: it restarted, or the query expired there.
+        QueryLost,
     };
 
     /// Throws on a status this coordinator does not know.
@@ -111,14 +120,24 @@ private:
     void stopPolling(const String & endpoint_uri);
 
     /// Cancels the query on one worker if it has unfinished `tasks`, waits a bounded time for them to end, since their last
-    /// statuses carry their failures and their last logs, and forgets every task sent there (`task_ids`): the worker drops a
-    /// task that is still running when it ends.
-    void tearDownWorker(const String & endpoint_uri, VectorWithMemoryTracking<RunningTaskInfo> tasks) noexcept;
+    /// statuses carry their failures and their last logs, and cleans the query up there: the worker drops a task that is still
+    /// running when it ends.
+    void tearDownWorker(const String & endpoint_uri, const String & token, VectorWithMemoryTracking<RunningTaskInfo> tasks) noexcept;
 
     /// How long the teardown waits for the tasks of one worker to end, for their last statuses.
     static constexpr Int64 TEARDOWN_WAIT_MS = 3000;
 
-    void tryForgetQueryTasks(const String & endpoint_uri) noexcept;
+    void tryCleanupQuery(const String & endpoint_uri, const String & token) noexcept;
+
+    /// The token the query is open under on the worker, empty if it was not opened there.
+    String workerToken(const String & endpoint_uri);
+
+    /// A request under the token reached the worker, which renewed the query's lease.
+    void markRenewed(const String & endpoint_uri);
+
+    /// Renews the query on each worker not heard from for a third of its lease: a worker with no running task gets no status
+    /// polls. Fails the query when a worker no longer knows it.
+    void renewIdleWorkers();
 
     void setTaskFinished(const String & stage_name);
 
@@ -154,6 +173,14 @@ private:
     };
     /// Every registered task by its unique id, kept until the query ends.
     UnorderedMapWithMemoryTracking<String, RegisteredTask> registered_tasks TSA_GUARDED_BY(lock);
+    struct OpenedWorker
+    {
+        String token;
+        UInt64 lease_ms = 0;
+        std::chrono::steady_clock::time_point renewed_at;
+    };
+    /// The workers the query is open on, by endpoint.
+    UnorderedMapWithMemoryTracking<String, OpenedWorker> opened_workers TSA_GUARDED_BY(lock);
     /// Per task: where the next batch should start and how many worker drops were already reported.
     /// Kept after the task ends, so a late poll reads as "nothing new".
     struct WorkerLogCursor

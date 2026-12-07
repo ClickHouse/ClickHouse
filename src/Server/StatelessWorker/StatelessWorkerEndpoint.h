@@ -2,6 +2,7 @@
 
 #include <Interpreters/InterserverIOHandler.h>
 #include <boost/noncopyable.hpp>
+#include <base/types.h>
 
 namespace DB
 {
@@ -12,7 +13,7 @@ class StatelessTaskExecutor;
 class StatelessWorkerEndpoint final : public InterserverIOEndpoint, private boost::noncopyable
 {
 public:
-    explicit StatelessWorkerEndpoint(size_t max_queries);
+    StatelessWorkerEndpoint(size_t max_queries, UInt64 query_lease_ms);
     ~StatelessWorkerEndpoint() override;
 
     std::string getId(const std::string & path) const override;

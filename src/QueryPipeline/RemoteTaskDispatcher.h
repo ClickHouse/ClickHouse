@@ -50,6 +50,8 @@ private:
         /// empty, so every batch has a sender and the next one goes only after the worker scheduled the previous one. The worker
         /// then starts its stages in the walk's order, consumers before their streaming producers.
         bool send_in_flight TSA_GUARDED_BY(mutex) = false;
+        /// The token the query is open under on the worker; set by the sender that opened it.
+        std::optional<String> token TSA_GUARDED_BY(mutex);
     };
 
     /// Appends each worker's part of the stage to that worker's last queued batch, or one batch per task when batching is off.
@@ -65,8 +67,14 @@ private:
     /// Clears the flag to enable new thread to send tasks over the same worker queue
     std::optional<DistributedQueryTaskBatch> takeNextBatch(WorkerSendQueue & queue);
 
-    /// Sends the batches of one worker in order until its queue is empty.
+    /// Sends the batches of one worker in order until its queue is empty, opening the query there before the first one.
     void sendQueuedBatches(WorkerIndex worker, const std::shared_ptr<WorkerSendQueue> & queue);
+
+    /// The token the query is open under on `worker`, opening it on the first call; nullopt once the teardown started.
+    std::optional<String> openOnWorker(WorkerIndex worker, WorkerSendQueue & queue);
+
+    /// Clears the queue and lets the next flush start a sender.
+    static void stopSending(WorkerSendQueue & queue);
 
     const UUID unique_query_id;
     const String initial_query_id;

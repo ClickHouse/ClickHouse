@@ -1,10 +1,11 @@
 #pragma once
 
 #include <Common/CurrentMetrics.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <base/types.h>
 
+#include <chrono>
 #include <memory>
-#include <unordered_set>
 
 namespace CurrentMetrics
 {
@@ -14,28 +15,51 @@ namespace CurrentMetrics
 namespace DB
 {
 
-/// The tasks of one distributed query on this worker. Guarded by the owner's mutex (`StatelessTaskExecutor::tasks_mutex`).
+/// One distributed query opened on this worker under one token (`open_query`); it holds one of the worker's `max_queries`
+/// slots until it is dropped. Guarded by the owner's mutex (`StatelessTaskExecutor::tasks_mutex`).
 class WorkerQueryController
 {
 public:
-    explicit WorkerQueryController(String unique_query_id_) : unique_query_id(std::move(unique_query_id_)) {}
+    /// `lease_ms_`: how long the query stays open without a renewal; 0: it does not expire.
+    WorkerQueryController(String unique_query_id_, UInt64 lease_ms_)
+        : unique_query_id(std::move(unique_query_id_))
+        , lease_ms(lease_ms_)
+    {
+        renew();
+    }
 
     [[nodiscard]] const String & getUniqueQueryId() const { return unique_query_id; }
+    [[nodiscard]] UInt64 getLeaseMs() const { return lease_ms; }
 
-    void addTask(const String & unique_task_id) { task_ids.insert(unique_task_id); }
+    /// False when the task was started under this token before, also when it was forgotten since.
+    bool addTask(const String & unique_task_id) { return task_ids.insert(unique_task_id).second; }
+    void removeTask(const String & unique_task_id) { task_ids.erase(unique_task_id); }
+    /// Every task started under the token.
+    [[nodiscard]] const UnorderedSetWithMemoryTracking<String> & getTaskIds() const { return task_ids; }
 
-    [[nodiscard]] const std::unordered_set<String> & getTaskIds() const { return task_ids; }
+    /// Whether a start is accepted: an expired query counts as closed already, before the expiry loop closes it.
+    [[nodiscard]] bool acceptsTasks(std::chrono::steady_clock::time_point now) const { return open && !expired(now); }
+    [[nodiscard]] bool isOpen() const { return open; }
+    void close() { open = false; }
+    [[nodiscard]] bool expired(std::chrono::steady_clock::time_point now) const { return lease_ms != 0 && now >= expires_at; }
 
-    /// Returns true when it was the query's last task on this worker.
-    bool removeTask(const String & unique_task_id)
+    void renew()
     {
-        task_ids.erase(unique_task_id);
-        return task_ids.empty();
+        if (open && lease_ms != 0)
+            expires_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(lease_ms);
     }
+
+    /// Set by the cleanup or the expiry: the controller is dropped once none of its tasks is left.
+    [[nodiscard]] bool isReleased() const { return released; }
+    void release() { released = true; }
 
 private:
     const String unique_query_id;
-    std::unordered_set<String> task_ids;
+    const UInt64 lease_ms;
+    bool open = true;
+    bool released = false;
+    std::chrono::steady_clock::time_point expires_at;
+    UnorderedSetWithMemoryTracking<String> task_ids;
     CurrentMetrics::Increment metric_increment{CurrentMetrics::StatelessWorkerQueryControllers};
 };
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A distributed query that ends, normally or by a kill, ends its tasks on the workers and drops its query controllers there,
-# with one request per worker for each of the polls, the cancel and the forget.
+# with one request per worker for each of the polls, the cancel and the cleanup.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -15,7 +15,7 @@ RECENT="event_date >= yesterday() AND event_time >= now() - INTERVAL 300 SECOND"
 # Prints the query controllers created and dropped for the distributed query with the unique id `$1`.
 function controller_counts()
 {
-    echo "countIf(message LIKE 'Created the query controller of %') AS controllers_created,
+    echo "countIf(message LIKE 'Opened query % under token %') AS controllers_created,
         countIf(message LIKE 'Dropped the query controller of %') AS controllers_dropped
         FROM $TEXT_LOG AND position(message, '$1') > 0"
 }
@@ -52,23 +52,23 @@ wait_for "SELECT count() = 0 FROM system.processes WHERE initial_query_id = '$KI
 wait_for "SELECT controllers_created > 0 AND controllers_dropped = controllers_created FROM (SELECT $(controller_counts "$KILLED_UID"))"
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
 
-echo "-- finished: a query with persisted exchanges runs its tasks in three waves, keeps one query controller for all of them and"
-echo "-- drops it at its end (both worker addresses of the test cluster are this server, so one controller); the result equals local."
-echo "-- It polls the workers, cancels nothing and sends one forget_tasks per worker address at its end."
+echo "-- finished: a query with persisted exchanges runs its tasks in three waves, keeps its query controllers for all of them and"
+echo "-- drops them at its end (one per worker address, both addresses of the test cluster are this server); the result equals"
+echo "-- local. It polls the workers, cancels nothing and sends one cleanup_query per worker address at its end."
 $CLICKHOUSE_CLIENT --query "
     SELECT ProfileEvents['DistributedPlanRemoteTasks'] AS tasks, ProfileEvents['DistributedPlanHostsUsed'] AS workers,
         (SELECT controllers_created FROM (SELECT $(controller_counts "$FINISHED_UID"))) AS controllers_created,
         (SELECT controllers_dropped FROM (SELECT $(controller_counts "$FINISHED_UID"))) AS controllers_dropped,
         $([[ $FINISHED_RESULT == "$EXPECTED" ]] && echo 1 || echo 0) AS result_same,
         ProfileEvents['DistributedPlanTaskStatusRequests'] > 0 AS polled,
-        ProfileEvents['DistributedPlanTaskCancelRequests'] AS cancel_requests,
-        ProfileEvents['DistributedPlanTaskForgetRequests'] AS forget_requests
+        ProfileEvents['DistributedPlanQueryCancelRequests'] AS cancel_requests,
+        ProfileEvents['DistributedPlanQueryCleanupRequests'] AS cleanup_requests
     FROM system.query_log WHERE $RECENT AND current_database = currentDatabase() AND query_id = '$FINISHED_ID' AND type = 'QueryFinish'
     SETTINGS output_format_pretty_row_numbers = 0
     FORMAT PrettyCompactMonoBlock"
 echo "-- killed: the kill ends the query's tasks (some readers end on their own before it, so only that some end after it is"
-echo "-- shown), none of the tasks that end after the kill reports a success, and the query controller is dropped. Each worker"
-echo "-- address gets at most one cancel_tasks (none if its tasks had all ended) and one forget_tasks."
+echo "-- shown), none of the tasks that end after the kill reports a success, and the query controllers are dropped. Each worker"
+echo "-- address gets at most one cancel_query (none if its tasks had all ended) and one cleanup_query."
 $CLICKHOUSE_CLIENT --query "
     SELECT ProfileEvents['DistributedPlanRemoteTasks'] AS tasks, ProfileEvents['DistributedPlanHostsUsed'] AS workers,
         (SELECT count() > 0 FROM system.query_log WHERE $RECENT AND query_id != '$KILLED_ID' AND type != 'QueryStart'
@@ -78,8 +78,8 @@ $CLICKHOUSE_CLIENT --query "
         (SELECT controllers_created FROM (SELECT $(controller_counts "$KILLED_UID"))) AS controllers_created,
         (SELECT controllers_dropped FROM (SELECT $(controller_counts "$KILLED_UID"))) AS controllers_dropped,
         ProfileEvents['DistributedPlanTaskStatusRequests'] > 0 AS polled,
-        ProfileEvents['DistributedPlanTaskCancelRequests'] <= ProfileEvents['DistributedPlanHostsUsed'] AS cancels_at_most_one_per_worker,
-        ProfileEvents['DistributedPlanTaskForgetRequests'] AS forget_requests
+        ProfileEvents['DistributedPlanQueryCancelRequests'] <= ProfileEvents['DistributedPlanHostsUsed'] AS cancels_at_most_one_per_worker,
+        ProfileEvents['DistributedPlanQueryCleanupRequests'] AS cleanup_requests
     FROM system.query_log WHERE $RECENT AND current_database = currentDatabase() AND query_id = '$KILLED_ID' AND type != 'QueryStart'
     SETTINGS output_format_pretty_row_numbers = 0
     FORMAT PrettyCompactMonoBlock"

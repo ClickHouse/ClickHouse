@@ -23,17 +23,19 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int FAULT_INJECTED;
 }
 
 namespace FailPoints
 {
     extern const char stateless_worker_pause_before_start_task[];
+    extern const char stateless_worker_open_query_reply_lost[];
 }
 
-StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_queries)
+StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_queries, UInt64 query_lease_ms)
     : endpoint_name("stateless_worker/")
     , log(Poco::Logger::getShared("StatelessWorkerEndpoint"))
-    , task_runner(std::make_shared<StatelessTaskExecutor>(max_queries))
+    , task_runner(std::make_shared<StatelessTaskExecutor>(max_queries, query_lease_ms))
 {
 }
 
@@ -370,16 +372,40 @@ bool makeTaskStatusReply(StatelessTaskExecutor::TaskStatus status, DistributedQu
 void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
 {
     auto operation = params.get("operation");
-    if (operation == "cancel_tasks" || operation == "forget_tasks")
+    if (operation == "open_query")
     {
         auto unique_query_id = params.get("query_id");
+        body->ignoreAll();
+        body.reset();
+        const auto opened = task_runner->openQuery(unique_query_id);
+        if (!opened)
+        {
+            /// The coordinator reads 429 as a busy server (`RECEIVED_ERROR_TOO_MANY_REQUESTS`).
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_TOO_MANY_REQUESTS);
+            writeString("The stateless worker runs `stateless_worker_server.max_queries` queries already", out);
+            return;
+        }
+        fiu_do_on(FailPoints::stateless_worker_open_query_reply_lost,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of the reply to opening query {}", unique_query_id);
+        });
+        writeStringBinary(opened->token, out);
+        writeVarUInt(opened->lease_ms, out);
+        return;
+    }
+    if (operation == "cancel_query" || operation == "cleanup_query" || operation == "renew_query")
+    {
+        auto unique_query_id = params.get("query_id");
+        auto token = params.get("token");
         /// Read the rest of the body, otherwise the keep-alive connection is closed.
         body->ignoreAll();
         body.reset();
-        if (operation == "cancel_tasks")
-            task_runner->cancelQuery(unique_query_id);
+        if (operation == "cancel_query")
+            task_runner->cancelQuery(unique_query_id, token);
+        else if (operation == "cleanup_query")
+            task_runner->cleanupQuery(unique_query_id, token);
         else
-            task_runner->forgetQuery(unique_query_id);
+            writeString(task_runner->renewQuery(unique_query_id, token) ? "Renewed" : "Unknown query", out);
         return;
     }
     if (operation == "get_statuses")
@@ -389,11 +415,24 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         body->ignoreAll();
         body.reset();
 
+        std::vector<DistributedQueryTaskStatusEntry> entries(task_ids.size());
+        /// A poll that names its query renews it, and learns when the worker lost it.
+        if (params.has("token") && !task_runner->renewQuery(params.get("query_id"), params.get("token")))
+        {
+            for (size_t i = 0; i < task_ids.size(); ++i)
+            {
+                entries[i].task_id = task_ids[i];
+                entries[i].status.status = "Query lost";
+                entries[i].status.error_message = "The stateless worker does not know the query any more: it restarted, or the query expired";
+            }
+            writeTaskStatuses(entries, out);
+            return;
+        }
+
         UInt64 wait_milliseconds = 0;
         if (params.has("wait_for_ms"))
             wait_milliseconds = parse<UInt64>(params.get("wait_for_ms"));
         auto statuses = task_runner->getStatuses(task_ids, wait_milliseconds);
-        std::vector<DistributedQueryTaskStatusEntry> entries(statuses.size());
         for (size_t i = 0; i < statuses.size(); ++i)
         {
             entries[i].task_id = task_ids[i];
@@ -407,6 +446,7 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
     if (operation == "start_tasks")
     {
         auto unique_query_id = params.get("query_id");
+        auto token = params.get("token");
         auto unique_temp_file_path = params.get("temp_path");
         TaskCollectors collectors;
         if (params.has("collect"))
@@ -421,11 +461,12 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         /// Holds a start that is on the wire, so a cancel can overtake it.
         FailPointInjection::pauseFailPoint(FailPoints::stateless_worker_pause_before_start_task);
 
-        if (!task_runner->startTasks(unique_query_id, std::move(batch), unique_temp_file_path, collectors))
+        /// TODO AI made this decision: a start under an unknown or closed token is answered with 409.
+        if (task_runner->startTasks(unique_query_id, token, std::move(batch), unique_temp_file_path, collectors)
+            == StatelessTaskExecutor::StartResult::QueryNotOpen)
         {
-            /// The coordinator reads 429 as a busy server (`RECEIVED_ERROR_TOO_MANY_REQUESTS`).
-            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_TOO_MANY_REQUESTS);
-            writeString("The stateless worker runs `stateless_worker_server.max_queries` queries already", out);
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT);
+            writeString(fmt::format("The query {} is not open on this stateless worker", unique_query_id), out);
         }
         return;
     }

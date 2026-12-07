@@ -25,8 +25,9 @@ namespace CurrentMetrics
 
 namespace ProfileEvents
 {
-    extern const Event DistributedPlanTaskCancelRequests;
-    extern const Event DistributedPlanTaskForgetRequests;
+    extern const Event DistributedPlanQueryCancelRequests;
+    extern const Event DistributedPlanQueryCleanupRequests;
+    extern const Event DistributedPlanQueryRenewRequests;
     extern const Event DistributedPlanTaskStatusRequests;
 }
 
@@ -124,6 +125,7 @@ void RemoteTaskTracker::startPolling(const String & stage_name, const String & t
 bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms)
 {
     LOG_TRACE(logger, "Waiting for stage {} to finish", stage_name);
+    renewIdleWorkers();
 
     std::shared_future<void> finished;
     {
@@ -159,6 +161,70 @@ bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UI
     return stage_finished;
 }
 
+bool RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms)
+{
+    std::lock_guard g(lock);
+    if (cancel_started)
+        return false;
+    opened_workers[endpoint_uri] = OpenedWorker{.token = token, .lease_ms = lease_ms, .renewed_at = std::chrono::steady_clock::now()};
+    return true;
+}
+
+bool RemoteTaskTracker::cancelStarted()
+{
+    std::lock_guard g(lock);
+    return cancel_started;
+}
+
+String RemoteTaskTracker::workerToken(const String & endpoint_uri)
+{
+    std::lock_guard g(lock);
+    auto it = opened_workers.find(endpoint_uri);
+    return it == opened_workers.end() ? String{} : it->second.token;
+}
+
+void RemoteTaskTracker::markRenewed(const String & endpoint_uri)
+{
+    std::lock_guard g(lock);
+    if (auto it = opened_workers.find(endpoint_uri); it != opened_workers.end())
+        it->second.renewed_at = std::chrono::steady_clock::now();
+}
+
+/// TODO AI made this decision: idle workers are renewed from `waitForStage`, after a third of their lease without a request.
+void RemoteTaskTracker::renewIdleWorkers()
+{
+    VectorWithMemoryTracking<std::pair<String, String>> to_renew;
+    {
+        std::lock_guard g(lock);
+        if (cancel_started)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        for (const auto & [endpoint_uri, worker] : opened_workers)
+        {
+            if (worker.lease_ms != 0 && now - worker.renewed_at >= std::chrono::milliseconds(worker.lease_ms / 3))
+                to_renew.emplace_back(endpoint_uri, worker.token);
+        }
+    }
+    for (const auto & [endpoint_uri, token] : to_renew)
+    {
+        ProfileEvents::increment(ProfileEvents::DistributedPlanQueryRenewRequests);
+        bool known = true;
+        try
+        {
+            known = renewQuery(endpoint_uri, unique_query_id, token, context);
+            markRenewed(endpoint_uri);
+        }
+        catch (...)
+        {
+            /// The status polls and the next renewal tell whether the worker is gone.
+            tryLogCurrentException(logger, fmt::format("Renewing query {} on {}", unique_query_id, endpoint_uri), LogsLevel::warning);
+        }
+        if (!known)
+            recordFailure(std::make_exception_ptr(Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
+                "The stateless worker {} does not know query {} any more: it restarted, or the query expired", endpoint_uri, unique_query_id)));
+    }
+}
+
 bool RemoteTaskTracker::markSent(const Strings & task_ids)
 {
     std::lock_guard g(lock);
@@ -179,19 +245,23 @@ void RemoteTaskTracker::cancel()
     ThreadPool teardown_pool(CurrentMetrics::TaskTrackerThreads, CurrentMetrics::TaskTrackerThreadsActive, CurrentMetrics::TaskTrackerThreadsScheduled,
         workers_count, /*max_free_threads=*/ 0, /*queue_size=*/ 0);
     MapWithMemoryTracking<String, VectorWithMemoryTracking<RunningTaskInfo>> unfinished_tasks_by_worker;
+    MapWithMemoryTracking<String, String> worker_tokens;
     {
         std::lock_guard g(lock);
         if (cancel_started)
             return;
         /// Copied before `cancel_started` is set, so a failed allocation leaves the teardown to a later call.
+        /// Every worker the query was opened on gets an entry, also when all its tasks have ended.
+        for (const auto & [endpoint_uri, worker] : opened_workers)
+        {
+            worker_tokens.emplace(endpoint_uri, worker.token);
+            unfinished_tasks_by_worker[endpoint_uri];
+        }
+        /// A sent task's worker was opened before the task was marked sent.
         for (const auto & [_, task] : registered_tasks)
         {
-            if (!task.sent)
-                continue;
-            /// Every worker that got a batch gets an entry, also when all its tasks have ended.
-            auto & unfinished = unfinished_tasks_by_worker[task.info.endpoint_uri];
-            if (!task.hasEnded())
-                unfinished.push_back(task.info);
+            if (task.sent && !task.hasEnded())
+                unfinished_tasks_by_worker[task.info.endpoint_uri].push_back(task.info);
         }
         cancel_started = true;
         for (auto & [_, worker] : polled_workers)
@@ -202,10 +272,10 @@ void RemoteTaskTracker::cancel()
     {
         try
         {
-            teardown_pool.scheduleOrThrow([this, endpoint_uri, worker_tasks = std::move(unfinished)] mutable
+            teardown_pool.scheduleOrThrow([this, endpoint_uri, token = worker_tokens.at(endpoint_uri), worker_tasks = std::move(unfinished)] mutable
             {
                 ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
-                tearDownWorker(endpoint_uri, std::move(worker_tasks));
+                tearDownWorker(endpoint_uri, token, std::move(worker_tasks));
             });
         }
         catch (...)
@@ -333,7 +403,8 @@ void RemoteTaskTracker::pollWorker(const String & endpoint_uri)
             for (const auto & task : tasks)
                 task_ids.push_back(task.info.task_id);
             ProfileEvents::increment(ProfileEvents::DistributedPlanTaskStatusRequests);
-            auto statuses = getTaskStatuses(endpoint_uri, task_ids, /*wait_for_ms=*/ 300, context);
+            auto statuses = getTaskStatuses(endpoint_uri, task_ids, /*wait_for_ms=*/ 300, context, unique_query_id, workerToken(endpoint_uri));
+            markRenewed(endpoint_uri);
 
             for (size_t i = 0; i < tasks.size(); ++i)
                 applyTaskUpdate(tasks[i].info.task_id, std::move(statuses[i].status));
@@ -395,18 +466,18 @@ void RemoteTaskTracker::stopPolling(const String & endpoint_uri)
     polled_workers[endpoint_uri].polling = false;
 }
 
-void RemoteTaskTracker::tearDownWorker(const String & endpoint_uri, VectorWithMemoryTracking<RunningTaskInfo> tasks) noexcept
+void RemoteTaskTracker::tearDownWorker(const String & endpoint_uri, const String & token, VectorWithMemoryTracking<RunningTaskInfo> tasks) noexcept
 {
     if (!tasks.empty())
     {
         try
         {
-            ProfileEvents::increment(ProfileEvents::DistributedPlanTaskCancelRequests);
-            cancelQueryTasks(endpoint_uri, unique_query_id, context);
+            ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCancelRequests);
+            cancelQuery(endpoint_uri, unique_query_id, token, context);
         }
         catch (...)
         {
-            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("cancelQueryTasks on {}", endpoint_uri));
+            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("cancelQuery on {}", endpoint_uri));
         }
     }
 
@@ -422,7 +493,8 @@ void RemoteTaskTracker::tearDownWorker(const String & endpoint_uri, VectorWithMe
             for (const auto & task : tasks)
                 unfinished_ids.push_back(task.task_id);
             ProfileEvents::increment(ProfileEvents::DistributedPlanTaskStatusRequests);
-            auto statuses = getTaskStatuses(endpoint_uri, unfinished_ids, static_cast<UInt32>(std::min<Int64>(left_ms, 300)), context, /*for_cleanup=*/ true);
+            auto statuses = getTaskStatuses(endpoint_uri, unfinished_ids, static_cast<UInt32>(std::min<Int64>(left_ms, 300)), context,
+                unique_query_id, token, /*for_cleanup=*/ true);
 
             VectorWithMemoryTracking<RunningTaskInfo> running;
             for (size_t i = 0; i < tasks.size(); ++i)
@@ -459,19 +531,19 @@ void RemoteTaskTracker::tearDownWorker(const String & endpoint_uri, VectorWithMe
     for (const auto & task : tasks)
         LOG_WARNING(logger, "Task {} on {} did not reach a terminal state after cancellation; the worker drops it when it ends",
             task.task_id, endpoint_uri);
-    tryForgetQueryTasks(endpoint_uri);
+    tryCleanupQuery(endpoint_uri, token);
 }
 
-void RemoteTaskTracker::tryForgetQueryTasks(const String & endpoint_uri) noexcept
+void RemoteTaskTracker::tryCleanupQuery(const String & endpoint_uri, const String & token) noexcept
 {
     try
     {
-        ProfileEvents::increment(ProfileEvents::DistributedPlanTaskForgetRequests);
-        forgetQueryTasks(endpoint_uri, unique_query_id, context);
+        ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCleanupRequests);
+        cleanupQuery(endpoint_uri, unique_query_id, token, context);
     }
     catch (...)
     {
-        tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("forgetQueryTasks on {}", endpoint_uri));
+        tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("cleanupQuery on {}", endpoint_uri));
     }
 }
 
@@ -489,6 +561,8 @@ RemoteTaskTracker::WorkerTaskStatus RemoteTaskTracker::parseWorkerTaskStatus(con
         return WorkerTaskStatus::Failed;
     if (status == "Unknown task")
         return WorkerTaskStatus::UnknownTask;
+    if (status == "Query lost")
+        return WorkerTaskStatus::QueryLost;
     throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown status '{}' of a task from a stateless worker", status);
 }
 
@@ -503,6 +577,7 @@ bool RemoteTaskTracker::isStatusEnded(WorkerTaskStatus status)
         case WorkerTaskStatus::Cancelled:
         case WorkerTaskStatus::Failed:
         case WorkerTaskStatus::UnknownTask:
+        case WorkerTaskStatus::QueryLost:
             return true;
     }
     UNREACHABLE();
