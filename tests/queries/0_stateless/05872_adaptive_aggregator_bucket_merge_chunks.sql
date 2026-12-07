@@ -131,6 +131,19 @@ SELECT 'repeated keys', round(sum(1 / blockSize())) BETWEEN 16 AND 32
 FROM (SELECT number % 200000 AS k FROM numbers(1000000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'repeated keys';
 
+-- A source also sends on what holds an output stream's share of the claims, so a small result still fans out:
+-- with 4 threads, 20000 keys of 200000 rows merge in 4 claims of 5000 rows, which stay 4 chunks also when one
+-- source takes several of them.
+SELECT 'fan-out', count(), sum(cityHash64(*))
+FROM (SELECT intDiv(number, 10) AS k FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 0, max_threads = 4;
+SELECT 'fan-out', count(), sum(cityHash64(*))
+FROM (SELECT intDiv(number, 10) AS k FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, max_threads = 4;
+SELECT 'fan-out', round(sum(1 / blockSize()))
+FROM (SELECT intDiv(number, 10) AS k FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, max_threads = 4, log_comment = 'fan-out';
+
 -- With 1 thread an output stream's share is a whole block, so the chunks join until the next one would pass 4
 -- MiB: 200000 keys of 200 bytes merge in claims of 2 buckets, whose chunks of about 1560 rows join into 11
 -- chunks of at most about 18800 rows, far below the 65409 rows of a block.
@@ -226,7 +239,8 @@ SELECT log_comment, ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 AS froz
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('unique keys', 'aggregates', 'string keys', 'states', 'wide states', 'uniq states', 'wide keys',
-        'frozen wide keys', 'one thread', 'repeated keys', 'one thread wide', 'one stream', 'state column', 'dynamic')
+        'frozen wide keys', 'one thread', 'repeated keys', 'fan-out', 'one thread wide', 'one stream', 'state column',
+        'dynamic')
 ORDER BY log_comment;
 
 SELECT log_comment, ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 AS froze,
