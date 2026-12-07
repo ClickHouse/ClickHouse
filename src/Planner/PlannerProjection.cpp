@@ -11,6 +11,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/SelectQueryOptions.h>
@@ -290,10 +291,8 @@ QueryPlan ProjectionPlanner::buildPlanForSource(Block source)
     return plan;
 }
 
-QueryPlan ProjectionPlanner::buildPlanForNormalProjection(Block source)
+ActionsDAG ProjectionPlanner::buildStoredExpressionsActions()
 {
-    auto plan = buildPlanForSource(std::move(source));
-
     QueryTreeNodes stored_expressions;
     collectExpressionsBeforeWindow(query_tree->as<QueryNode &>().getProjectionNode(), stored_expressions);
     auto projection_dag = buildActions(stored_expressions);
@@ -308,6 +307,44 @@ QueryPlan ProjectionPlanner::buildPlanForNormalProjection(Block source)
             stored_columns.emplace_back(calculateActionNodeName(expression, *planner_context), std::move(stored_name));
     }
     projection_dag.project(stored_columns);
+    return projection_dag;
+}
+
+ColumnsWithTypeAndName ProjectionPlanner::getStoredColumnsOfNormalProjection()
+{
+    return buildStoredExpressionsActions().getResultColumns();
+}
+
+ColumnsWithTypeAndName ProjectionPlanner::getStoredColumnsOfAggregateProjection()
+{
+    ActionsDAG::NodeRawConstPtrs stored_keys;
+    auto actions_dag = buildBeforeAggregationActions(stored_keys);
+
+    ColumnsWithTypeAndName columns;
+    for (const auto * key : stored_keys)
+        columns.emplace_back(nullptr, key->result_type, key->result_name);
+
+    /// the type of a state, as the aggregation without the final step gives it
+    for (const auto & aggregate : aggregates)
+    {
+        DataTypes argument_types;
+        for (const auto & argument_name : aggregate.argument_names)
+            argument_types.push_back(actions_dag.findInOutputs(argument_name).result_type);
+
+        columns.emplace_back(
+            nullptr,
+            std::make_shared<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters),
+            aggregate.column_name);
+    }
+
+    return columns;
+}
+
+QueryPlan ProjectionPlanner::buildPlanForNormalProjection(Block source)
+{
+    auto plan = buildPlanForSource(std::move(source));
+
+    auto projection_dag = buildStoredExpressionsActions();
     /// the projection stores only the columns of its SELECT
     projection_dag.appendInputsForUnusedColumns(*plan.getCurrentHeader());
     plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(projection_dag)));

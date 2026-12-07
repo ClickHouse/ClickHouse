@@ -463,8 +463,10 @@ ProjectionQueryAnalysis analyzeProjectionQuery(
     else if (!result.has_aggregation)
     {
         /// The part stores the results of the expressions of `SELECT`, as the calculation of the projection gives them.
+        /// Only the names, the types and the constants are needed, so no function is called here: a function
+        /// of a stored query may need what the creation or the loading of a table does not have, such as a user.
         ProjectionPlanner planner(query_ast, ColumnsDescription(source_header.getNamesAndTypesList()), context);
-        auto header = planner.buildPlanForNormalProjection(source_header).getCurrentHeader();
+        auto columns = planner.getStoredColumnsOfNormalProjection();
 
         std::unordered_map<String, size_t> positions;
         for (const auto & column : syntax_result->required_source_columns)
@@ -473,7 +475,6 @@ ProjectionQueryAnalysis analyzeProjectionQuery(
             collectExpressionPositions(select_query.where(), positions);
         collectExpressionPositions(select_query.select(), positions);
 
-        auto columns = header->getColumnsWithTypeAndName();
         auto position_of = [&](const ColumnWithTypeAndName & column)
         {
             auto it = positions.find(column.name);
@@ -488,19 +489,20 @@ ProjectionQueryAnalysis analyzeProjectionQuery(
     else
     {
         /// The part stores the keys and the states of the aggregate functions, as the calculation of the projection gives them.
+        /// No function is called here either.
         ProjectionPlanner planner(query_ast, ColumnsDescription(source_header.getNamesAndTypesList()), context);
-        auto header = planner.buildPlanForAggregateProjection(source_header).getCurrentHeader();
+        Block header(planner.getStoredColumnsOfAggregateProjection());
 
         for (const auto & key_name : aggregation_key_names)
         {
-            const auto & key = header->getByName(key_name);
+            const auto & key = header.getByName(key_name);
             result.aggregation_keys.emplace_back(key.name, key.type);
             result.sample_block.insert({nullptr, key.type, key.name});
         }
 
         for (const auto & aggregate_ast : syntax_result->aggregates)
         {
-            const auto & aggregate = header->getByName(aggregate_ast->getColumnName());
+            const auto & aggregate = header.getByName(aggregate_ast->getColumnName());
             result.sample_block.insert({nullptr, aggregate.type, aggregate.name});
         }
     }

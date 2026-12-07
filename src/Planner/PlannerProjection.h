@@ -33,6 +33,14 @@ public:
     /// stored_keys gets the keys under the names that the part stores, they are not outputs of the actions
     ActionsDAG buildBeforeAggregationActions(ActionsDAG::NodeRawConstPtrs & stored_keys);
 
+    /// the columns that a part of a normal projection stores, under the names that the part stores
+    /// a constant has its column and the other columns have none: this calculates nothing
+    ColumnsWithTypeAndName getStoredColumnsOfNormalProjection();
+
+    /// the columns that a part of an aggregate projection stores: the keys, then the states of the aggregate functions
+    /// the columns have only types: this calculates nothing
+    ColumnsWithTypeAndName getStoredColumnsOfAggregateProjection();
+
     /// the plan that calculates a normal projection with WHERE from a block of the source columns
     /// the plan does not sort the rows: the writer of the part sorts them by the sorting key of the projection
     QueryPlan buildPlanForNormalProjection(Block source);
@@ -46,6 +54,9 @@ private:
 
     /// calculates the aggregation keys and the aggregate function arguments
     ActionsDAG buildKeysAndArgumentsActions();
+
+    /// calculates the expressions that a part of a normal projection stores, the outputs have the names that the part stores
+    ActionsDAG buildStoredExpressionsActions();
 
     /// the first steps of both plans: reads the block under the identifiers of the columns and applies WHERE
     QueryPlan buildPlanForSource(Block source);
