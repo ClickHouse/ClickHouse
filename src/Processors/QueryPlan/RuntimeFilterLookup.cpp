@@ -477,13 +477,14 @@ void forEachColumnHashBatch(const IColumn & original_column, UInt64 seed, Proces
 
 using DenseBitsetKeyDataTypes = TypeList<DataTypeUInt8, DataTypeUInt16, DataTypeInt8, DataTypeInt16>;
 
-/// Calls `op` with the keys of `column`, which must be a column of `type` or of `Nullable(type)`, and with the NULL map
-/// of the keys, null if they have none.
+/// Calls `op` with the keys of `column`, which must be a column of `type`, and with their NULL map (null if they have none).
 template <typename Op>
 void visitDenseBitsetKeys(const DataTypePtr & type, const ColumnPtr & column, Op && op)
 {
-    const auto internals = getColumnInternals(column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
-    const bool visited = castTypeToEither(DenseBitsetKeyDataTypes{}, type.get(), [&](const auto & data_type)
+    const ColumnPtr full_column = column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    const auto internals = getColumnInternals(full_column);
+    const auto key_type = removeNullable(type);
+    const bool visited = castTypeToEither(DenseBitsetKeyDataTypes{}, key_type.get(), [&](const auto & data_type)
     {
         const auto * typed_column = typeid_cast<const typename std::decay_t<decltype(data_type)>::ColumnType *>(internals.keys);
         if (!typed_column)
@@ -734,7 +735,9 @@ bool ApproximateSetRuntimeFilter::isDataTypeSupported(const DataTypePtr & data_t
 {
     /// A `Nullable` key is hashed by its nested value, see `getColumnInternals`.
     /// `LowCardinality` is stripped first because it reports a contiguous value unconditionally.
-    return removeNullable(removeLowCardinality(data_type))->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
+    const auto without_low_cardinality = removeLowCardinality(data_type);
+    const auto key_type = removeNullable(without_low_cardinality);
+    return key_type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
 }
 
 ApproximateSetRuntimeFilter::ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UInt64 bloom_filter_hash_functions_, Layout layout)
@@ -761,7 +764,10 @@ void ApproximateSetRuntimeFilter::insertIntoBloomFilter(const ColumnPtr & values
                     *keys.keys,
                     BLOOM_FILTER_SEED,
                     [&](UInt64 * hashes, size_t count, size_t start_row)
-                    { filter.insertHashes(hashes, keepHashesOfNonNullRows(hashes, count, start_row, keys.null_map)); },
+                    {
+                        const size_t kept = keepHashesOfNonNullRows(hashes, count, start_row, keys.null_map);
+                        filter.insertHashes(hashes, kept);
+                    },
                     first_row);
             },
             [&](BloomFilter & filter)
@@ -770,7 +776,10 @@ void ApproximateSetRuntimeFilter::insertIntoBloomFilter(const ColumnPtr & values
                     *keys.keys,
                     filter.getSeed(),
                     [&](BloomFilterHashPair * hash_pairs, size_t count, size_t start_row)
-                    { filter.addHashPairs(hash_pairs, keepHashesOfNonNullRows(hash_pairs, count, start_row, keys.null_map)); },
+                    {
+                        const size_t kept = keepHashesOfNonNullRows(hash_pairs, count, start_row, keys.null_map);
+                        filter.addHashPairs(hash_pairs, kept);
+                    },
                     first_row);
             },
         },
@@ -933,20 +942,21 @@ ApproximateSetRuntimeFilter ApproximateSetRuntimeFilter::deserialize(ReadBuffer 
 bool DenseBitsetRuntimeFilter::isDataTypeSupported(const DataTypePtr & data_type)
 {
     /// A `Nullable` key keeps the bits of its non-NULL values, see `getColumnInternals`.
-    return castTypeToEither(DenseBitsetKeyDataTypes{}, removeNullable(data_type).get(), [](const auto &) { return true; });
+    const auto key_type = removeNullable(data_type);
+    return castTypeToEither(DenseBitsetKeyDataTypes{}, key_type.get(), [](const auto &) { return true; });
 }
 
 DenseBitsetRuntimeFilter::DenseBitsetRuntimeFilter(const DataTypePtr & filter_column_target_type_)
     : filter_column_target_type(filter_column_target_type_)
-    , key_type(removeNullable(filter_column_target_type_))
-    , words((1ULL << (8 * key_type->getSizeOfValueInMemory())) / 64, 0)
 {
     chassert(isDataTypeSupported(filter_column_target_type));
+    const auto key_type = removeNullable(filter_column_target_type);
+    words.assign((1ULL << (8 * key_type->getSizeOfValueInMemory())) / 64, 0);
 }
 
 void DenseBitsetRuntimeFilter::insert(const ColumnPtr & values, size_t first_row)
 {
-    visitDenseBitsetKeys(key_type, values, [&](const auto & keys, ConstNullMapPtr null_map)
+    visitDenseBitsetKeys(filter_column_target_type, values, [&](const auto & keys, ConstNullMapPtr null_map)
     {
         for (size_t row = first_row; row < keys.size(); ++row)
         {
@@ -970,7 +980,7 @@ ColumnPtr DenseBitsetRuntimeFilter::find(const ColumnWithTypeAndName & values, s
     auto result = ColumnUInt8::create(values.column->size());
     auto & result_data = result->getData();
     size_t passed = 0;
-    visitDenseBitsetKeys(key_type, values.column, [&](const auto & keys, ConstNullMapPtr null_map)
+    visitDenseBitsetKeys(filter_column_target_type, values.column, [&](const auto & keys, ConstNullMapPtr null_map)
     {
         for (size_t row = 0; row < keys.size(); ++row)
         {
@@ -988,6 +998,7 @@ ColumnPtr DenseBitsetRuntimeFilter::find(const ColumnWithTypeAndName & values, s
 ColumnPtr DenseBitsetRuntimeFilter::getValuesColumn() const
 {
     ColumnPtr result;
+    const auto key_type = removeNullable(filter_column_target_type);
     castTypeToEither(DenseBitsetKeyDataTypes{}, key_type.get(), [&](const auto & data_type)
     {
         using DataType = std::decay_t<decltype(data_type)>;
