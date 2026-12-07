@@ -319,11 +319,13 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             /// ATTACH TABLE is not supported for these tables (see InterpreterCreateQuery::createTable), so a table detached by
             /// itself could not be attached again. DETACH DATABASE works: its tables are loaded again by ATTACH DATABASE.
             /// The tables of DETACH DATABASE come here with queries of their own, so the original query tells them apart.
+            /// The engine is found in the stored CREATE query, as for DROP below: the metadata of a lazily loaded table does not
+            /// have the organization yet, and the metadata of an alias is the metadata of its target.
             if (current_query_ptr->as<const ASTDropQuery &>().table && !table->isDictionary())
             {
-                const auto metadata = table->getInMemoryMetadataPtr(context_, /*bypass_metadata_cache=*/ false);
-                if (metadata->hasIvfOrganization())
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DETACH TABLE is not supported for ClusteredVectorMergeTree tables");
+                if (auto create_query = database->tryGetCreateTableQuery(table_id.table_name, context_))
+                    if (const auto * create = create_query->as<ASTCreateQuery>(); create && isIvfOrganizedCreateQuery(*create))
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DETACH TABLE is not supported for ClusteredVectorMergeTree tables");
             }
 
             bool check_ref_deps = false;

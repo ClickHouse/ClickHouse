@@ -51,7 +51,8 @@ ALTER TABLE plain ATTACH PARTITION tuple() FROM tab; -- { serverError NOT_IMPLEM
 SELECT count() FROM tab_other;
 
 SELECT 'RENAME DATABASE, DETACH TABLE and ATTACH TABLE';
-CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+-- The database loads its tables lazily, so a table may not be loaded yet when it is detached.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic SETTINGS lazy_load_tables = 1;
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.samples (vec Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.samples VALUES ([0, 0]), ([100, 100]);
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab (id UInt64, vec Array(Float32))
@@ -61,6 +62,9 @@ DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab; -- { serverError NOT_IMPLEM
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab; -- { serverError NOT_IMPLEMENTED }
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab2 (id UInt64, vec Array(Float32))
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
+-- An alias of the table is detached as usual.
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.alias ENGINE = Alias('tab');
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.alias;
 -- The tables of a database are loaded by the database, also without the samples table and the experimental setting.
 DROP TABLE {CLICKHOUSE_DATABASE_1:Identifier}.samples;
 DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
@@ -68,6 +72,9 @@ SET allow_experimental_clustered_vector_merge_tree = 0;
 ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.tab (id, vec) VALUES (1, [0, 0]);
 SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.tab;
+DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab; -- { serverError NOT_IMPLEMENTED }
 SET allow_experimental_clustered_vector_merge_tree = 1;
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 
