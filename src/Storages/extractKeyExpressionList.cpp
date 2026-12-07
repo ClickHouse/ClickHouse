@@ -83,7 +83,6 @@ namespace DB
         for (const auto & child : ast.children)
             checkExpressionDoesntContainMatchers(*child);
     }
-    }
 
     ASTPtr extractKeyExpressionList(const ASTPtr & node)
     {
