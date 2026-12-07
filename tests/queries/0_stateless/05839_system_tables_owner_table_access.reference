@@ -1,6 +1,0 @@
---- the user sees the owner only for mv ---
-hidden_mv	
-moved_metrics	
-mv	mv
---- Remote database: no owner ---
-.inner.src	

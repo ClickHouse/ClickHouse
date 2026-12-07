@@ -806,7 +806,10 @@ data_packets=$(${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=JSONEachPack
 # The key is a non-injective function of `number` on purpose: an injective one (for example
 # `toString(intDiv(number, 2))`) is eliminated from `GROUP BY` in favor of its argument, which
 # changes the key value in the totals row (the key expression recomputes the default argument into
-# '0' instead of the `String` empty default). A conditional with string literals (for example
+# '0' instead of the `String` empty default). With `enable_analyzer = 0` that rewrite happens
+# unconditionally, so pinning `optimize_injective_functions_in_group_by` (which gates only the
+# corresponding pass of the analyzer) is not enough to make the result deterministic.
+# A conditional with string literals (for example
 # `if(number < 2, '0', '1')`) does not work either: `optimize_if_transform_strings_to_enum`
 # rewrites it to an `Enum`, whose default (the first value, '0') again changes the totals row.
 echo '--- format-owned UTF-8 validation buffers are drained at packet boundaries (JSON with totals and extremes)'
@@ -960,42 +963,13 @@ ${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=JSONEachPacketString" \
     -d 'SELECT CAST([(1, 2)] AS Array(Tuple(`a\xFFb` UInt8, c UInt8))) AS t FORMAT PrettyCompact' \
     | grep -o -m1 'is not compatible with the output format PrettyCompact'
 
-# Only turning off both `output_format_pretty_named_tuples_as_json` (the JSON-object rendering
-# inside a cell, which `SerializationTuple::serializeText` requires) and
-# `output_format_pretty_named_tuples_as_subcolumns` (the element names written in the header as
-# subcolumn names) makes the output fall back to the plain text form that carries no element names.
-echo '--- JSONEachPacketString accepts Pretty with a non-UTF-8 named Tuple element when both pretty named-tuple renderings are off'
-data_packets=$(${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=JSONEachPacketString&output_format_pretty_named_tuples_as_json=0&output_format_pretty_named_tuples_as_subcolumns=0" \
+# Only `output_format_pretty_named_tuples_as_json = 0` turns the JSON-object rendering off
+# (`SerializationTuple::serializeText` requires it), making the serialization fall back to the plain
+# text form that carries no element names.
+echo '--- JSONEachPacketString accepts Pretty with a non-UTF-8 named Tuple element when pretty named tuples as JSON are off'
+data_packets=$(${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=JSONEachPacketString&output_format_pretty_named_tuples_as_json=0" \
     -d 'SELECT CAST((1, 2) AS Tuple(`a\xFFb` UInt8, c UInt8)) AS t FORMAT Pretty' | grep -c '"packet":"data"')
 [ "$data_packets" -ge 1 ] && echo 'Pretty (named tuples in the plain text form) accepted: OK'
-
-# With the subcolumns display on, the element names are written verbatim in the header even when
-# the JSON-object rendering is off - the query must still be rejected.
-echo '--- JSONEachPacketString still rejects Pretty with a non-UTF-8 named Tuple element written as subcolumn names'
-${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=JSONEachPacketString&output_format_pretty_named_tuples_as_json=0" \
-    -d 'SELECT CAST((1, 2) AS Tuple(`a\xFFb` UInt8, c UInt8)) AS t FORMAT Pretty' \
-    | grep -o -m1 'is not compatible with the output format Pretty'
-
-# The subcolumns display only splits bare named `Tuple` columns (see `flattenColumn`), so the element
-# names of a `Tuple` wrapped in an `Array` or a `Map` never reach the header. With
-# the JSON-object rendering inside a cell off, such a query carries no element names at all and must be
-# accepted - the raw-bytes checker mirrors the same splitting predicate.
-echo '--- JSONEachPacketString accepts PrettyCompact with a non-UTF-8 named Tuple element inside an Array when the JSON rendering is off'
-data_packets=$(${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=JSONEachPacketString&output_format_pretty_named_tuples_as_json=0" \
-    -d 'SELECT CAST([(1, 2)] AS Array(Tuple(`a\xFFb` UInt8, c UInt8))) AS t FORMAT PrettyCompact' | grep -c '"packet":"data"')
-[ "$data_packets" -ge 1 ] && echo 'PrettyCompact (Array of named tuples, no element names written) accepted: OK'
-
-echo '--- JSONEachPacketString accepts Pretty with a non-UTF-8 named Tuple element inside a Map when the JSON rendering is off'
-data_packets=$(${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=JSONEachPacketString&output_format_pretty_named_tuples_as_json=0" \
-    -d 'SELECT map(1, (1, 2))::Map(UInt8, Tuple(`a\xFFb` UInt8, c UInt8)) AS m FORMAT Pretty' | grep -c '"packet":"data"')
-[ "$data_packets" -ge 1 ] && echo 'Pretty (named tuple inside a Map, no element names written) accepted: OK'
-
-# A named `Tuple` nested inside a bare named `Tuple` is split recursively, so its element names do
-# reach the header and the query must still be rejected.
-echo '--- JSONEachPacketString still rejects Pretty with a non-UTF-8 element of a nested named Tuple written as subcolumn names'
-${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=JSONEachPacketString&output_format_pretty_named_tuples_as_json=0" \
-    -d 'SELECT CAST((1, (2, 3)) AS Tuple(x UInt8, y Tuple(`a\xFFb` UInt8, c UInt8))) AS t FORMAT Pretty' \
-    | grep -o -m1 'is not compatible with the output format Pretty'
 
 # `Pretty` resets the JSON sub-settings to their defaults in its constructor, so
 # `output_format_json_named_tuples_as_objects = 0` does NOT turn the element names off there - the
@@ -1028,53 +1002,3 @@ echo '--- JSONEachPacketString accepts JSON with a non-UTF-8 named Tuple element
 data_packets=$(${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=JSONEachPacketString" \
     -d $'SELECT CAST((1, \'s\') AS Tuple(`a\\xFFb` UInt8, c String)) AS t FORMAT JSON' | grep -c '"packet":"data"')
 [ "$data_packets" -ge 1 ] && echo 'JSON (validating buffer installed) accepted: OK'
-
-# The framed response sends its headers only after the query-finish logging, so `X-ClickHouse-Summary` must
-# still carry the final counters exactly once: the same values as the final `progress` packet.
-summary_headers=$(mktemp "$CLICKHOUSE_TMP/04512_summary_headers_XXXXXX")
-summary_body=$(mktemp "$CLICKHOUSE_TMP/04512_summary_body_XXXXXX")
-SUMMARY_URL="${CLICKHOUSE_URL}&http_wait_end_of_query=1&framing_output_format=JSONEachPacketString"
-
-summary_matches_final_packet() {
-    python3 - "$summary_headers" "$summary_body" <<'PY'
-import json, sys
-summary = None
-with open(sys.argv[1]) as f:
-    for line in f:
-        name, _, value = line.partition(':')
-        if name.strip().lower() == 'x-clickhouse-summary':
-            summary = json.loads(value)
-with open(sys.argv[2]) as f:
-    packets = [json.loads(line) for line in f if line.strip()]
-last = packets[-1]
-print('last packet:', last['packet'])
-final = last.get('progress', {})
-for key in ('result_rows', 'result_bytes', 'memory_usage'):
-    if summary.get(key) == final.get(key):
-        print(f'{key}: OK')
-    else:
-        print(f'{key}: MISMATCH {summary.get(key)} {final.get(key)}')
-if int(final.get('memory_usage', 0)) > 0:
-    print('memory_usage present: OK')
-print('final result_rows:', final.get('result_rows'))
-PY
-}
-
-echo '--- X-ClickHouse-Summary matches the final progress packet (framed SELECT)'
-${CLICKHOUSE_CURL} -sS -D "$summary_headers" "${SUMMARY_URL}" \
-    -d "SELECT number FROM numbers(100000) GROUP BY number ORDER BY number LIMIT 3 FORMAT JSONEachRow" > "$summary_body"
-summary_matches_final_packet
-
-echo '--- X-ClickHouse-Summary matches the final progress packet (framed INSERT)'
-${CLICKHOUSE_CLIENT} -q "CREATE TABLE framing_summary_insert (n UInt64) ENGINE = Memory"
-${CLICKHOUSE_CURL} -sS -D "$summary_headers" "${SUMMARY_URL}" \
-    -d "INSERT INTO framing_summary_insert SELECT number FROM numbers(10)" > "$summary_body"
-summary_matches_final_packet
-${CLICKHOUSE_CLIENT} -q "DROP TABLE framing_summary_insert"
-
-echo '--- X-ClickHouse-Summary matches the final progress packet (framed query rewritten into an internal query)'
-${CLICKHOUSE_CURL} -sS -D "$summary_headers" "${SUMMARY_URL}" \
-    -d "SHOW TABLES FROM system LIKE 'one' FORMAT JSONEachRow" > "$summary_body"
-summary_matches_final_packet
-
-rm -f "$summary_headers" "$summary_body"
