@@ -163,8 +163,9 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
         {"pending", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
             "For `allocation_queue` nodes only. The current number of pending resource allocations in this node."
         },
-        {"scheduler_algorithm", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
-            "For `request_queue` nodes only. Effective leaf scheduling algorithm: fifo, fair, las or priority."
+        {"scheduler", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+            "For `request_queue` nodes only. Effective leaf scheduling algorithm (`fifo`, `fair`, `las` or `priority`), corresponding to the workload `scheduler` setting. "
+            "For QuerySlot resources the effective algorithm is `fifo` even if the workload sets a different algorithm."
         },
     };
 }
@@ -221,7 +222,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         Field soft_limit;
         Field rejects;
         Field pending;
-        Field scheduler_algorithm;
+        Field scheduler;
 
         if (auto * ptr = dynamic_cast<ITimeSharedNode *>(node))
         {
@@ -288,7 +289,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         }
 
         if (auto * ptr = dynamic_cast<RequestQueue *>(node))
-            scheduler_algorithm = String(schedulerAlgorithmName(ptr->getScheduler()));
+            scheduler = String(schedulerAlgorithmName(ptr->getScheduler()));
 
         res_columns[i++]->insert(is_active);
         res_columns[i++]->insert(active_children);
@@ -329,7 +330,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i++]->insert(soft_limit);
         res_columns[i++]->insert(rejects);
         res_columns[i++]->insert(pending);
-        res_columns[i++]->insert(scheduler_algorithm);
+        res_columns[i++]->insert(scheduler);
     });
 }
 
