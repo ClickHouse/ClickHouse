@@ -5,6 +5,7 @@
 #include <Core/Names.h>
 #include <Core/ResultColumnOrigin.h>
 #include <Formats/FormatSettingsEnums.h>
+#include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 #include <base/unit.h>
 
@@ -367,6 +368,7 @@ struct FormatSettings : FormatSettingsEnums
         bool skip_columns_with_unsupported_types_in_schema_inference = false;
         bool case_insensitive_column_matching = false;
         bool filter_push_down = true;
+        bool skip_prewhere_for_matching_row_groups = true;
         bool bloom_filter_push_down = true;
         size_t dictionary_filter_push_down = 1024 * 1024;
         size_t footer_read_size = 0;
@@ -513,6 +515,8 @@ struct FormatSettings : FormatSettingsEnums
         std::string format_schema_path;
         bool is_server = false;
         std::string output_format_schema;
+        /// Runs the schema query of `format_schema_source = 'query'` when the thread has no user.
+        ContextPtr definer_context;
     } schema{};
 
     struct

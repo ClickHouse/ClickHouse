@@ -25,7 +25,7 @@
 
 #include <filesystem>
 
-#include <lzma.h>
+#include <IO/LZMA/LZMA.h>
 
 #if defined(OS_DARWIN)
 #include <Common/MachO.h>
@@ -583,47 +583,12 @@ bool searchAndCollectCompactSymbols(const Elf & elf, SymbolIndex::Data & data)
 
 bool decompressGNUDebugData(const Elf::Section & section, std::vector<char> & decompressed)
 {
-    if (section.size() < 2 * LZMA_STREAM_HEADER_SIZE)
-        return false;
-
-    const auto * compressed = reinterpret_cast<const uint8_t *>(section.begin());
-    const size_t footer_offset = section.size() - LZMA_STREAM_HEADER_SIZE;
+    const auto * compressed = reinterpret_cast<const UInt8 *>(section.begin());
 
     /// The xz footer locates the Index, which records the uncompressed size
     /// across all blocks in this single stream.
-    lzma_stream_flags footer_flags{};
-    if (lzma_stream_footer_decode(&footer_flags, compressed + footer_offset) != LZMA_OK
-        || footer_flags.version != 0
-        || footer_flags.backward_size < LZMA_BACKWARD_SIZE_MIN
-        || !std::in_range<size_t>(footer_flags.backward_size))
-        return false;
-
-    const size_t index_size = static_cast<size_t>(footer_flags.backward_size);
-    if (index_size > footer_offset - LZMA_STREAM_HEADER_SIZE)
-        return false;
-
-    constexpr uint64_t memory_limit = 500ULL << 20;
-    uint64_t index_memory_limit = memory_limit;
-    lzma_index * index = nullptr;
-    size_t index_position = 0;
-    const lzma_ret index_result = lzma_index_buffer_decode(
-        &index,
-        &index_memory_limit,
-        nullptr,
-        compressed + footer_offset - index_size,
-        &index_position,
-        index_size);
-
-    if (index_result != LZMA_OK)
-        return false;
-
-    const lzma_vli uncompressed_size = lzma_index_uncompressed_size(index);
-    const bool valid_index = index_position == index_size
-        && lzma_index_size(index) == footer_flags.backward_size
-        && std::in_range<size_t>(uncompressed_size);
-    lzma_index_end(index, nullptr);
-
-    if (!valid_index)
+    UInt64 uncompressed_size = 0;
+    if (!LZMA::getStreamUncompressedSize(compressed, section.size(), uncompressed_size) || !std::in_range<size_t>(uncompressed_size))
         return false;
 
     constexpr size_t max_expansion_ratio = 1024;
@@ -637,26 +602,26 @@ bool decompressGNUDebugData(const Elf::Section & section, std::vector<char> & de
 
     decompressed.resize(decompressed_size);
 
-    uint64_t decoder_memory_limit = memory_limit;
-    size_t input_position = 0;
-    size_t output_position = 0;
-    const lzma_ret result = lzma_stream_buffer_decode(
-        &decoder_memory_limit,
-        LZMA_CONCATENATED,
-        nullptr,
-        compressed,
-        &input_position,
-        section.size(),
-        reinterpret_cast<uint8_t *>(decompressed.data()),
-        &output_position,
-        decompressed.size());
-
-    if (result != LZMA_OK || input_position != section.size())
+    constexpr UInt64 memory_limit = 500ULL << 20;
+    LZMA::Status status = LZMA::Status::Ok;
+    LZMA::CoderPtr decoder = LZMA::createStreamDecoder(memory_limit, LZMA::DECODER_CONCATENATED, status);
+    if (!decoder)
         return false;
 
-    if (output_position < decompressed.size())
+    /// Everything is in memory, so the whole section is decompressed with one call.
+    const UInt8 * input_pos = compressed;
+    const UInt8 * const input_end = compressed + section.size();
+    UInt8 * const output_begin = reinterpret_cast<UInt8 *>(decompressed.data());
+    UInt8 * output_pos = output_begin;
+    status = decoder->code(input_pos, input_end, output_pos, output_begin + decompressed.size(), LZMA::Action::Finish);
+
+    if (status != LZMA::Status::StreamEnd || input_pos != input_end)
+        return false;
+
+    const size_t output_size = static_cast<size_t>(output_pos - output_begin);
+    if (output_size < decompressed.size())
     {
-        decompressed.resize(output_position);
+        decompressed.resize(output_size);
         decompressed.shrink_to_fit();
     }
 
