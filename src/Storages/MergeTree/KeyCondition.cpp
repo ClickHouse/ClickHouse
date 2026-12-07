@@ -5810,6 +5810,24 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
+static bool hasAlignedFloatAndDecimalElements(const DataTypePtr & left, const DataTypePtr & right)
+{
+    const auto left_type = removeLowCardinalityAndNullable(left);
+    const auto right_type = removeLowCardinalityAndNullable(right);
+    if ((isFloat(left_type) && isColumnedAsDecimal(right_type)) || (isColumnedAsDecimal(left_type) && isFloat(right_type)))
+        return true;
+
+    const auto * left_tuple = typeid_cast<const DataTypeTuple *>(left_type.get());
+    const auto * right_tuple = typeid_cast<const DataTypeTuple *>(right_type.get());
+    if (!left_tuple || !right_tuple || left_tuple->getElements().size() != right_tuple->getElements().size())
+        return false;
+
+    for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
+        if (hasAlignedFloatAndDecimalElements(left_tuple->getElement(i), right_tuple->getElement(i)))
+            return true;
+    return false;
+}
+
 void KeyCondition::extractBinaryComparisonAtoms(
     const RPNBuilderFunctionTreeNode & func,
     const BuildInfo & info,
@@ -5916,10 +5934,17 @@ void KeyCondition::extractBinaryComparisonAtoms(
         normalized_func_name = reversed;
     }
 
+    const auto key_type = removeLowCardinalityAndNullable(key_arg.getDAGNode()->result_type);
+    const auto constant_type = removeLowCardinalityAndNullable(constant.type);
+
+    /// Tuple comparisons promote mixed decimal and float elements to Float64 at each position.
+    /// Casting the whole constant to the key type can round those elements and change the comparison.
+    if (isTuple(key_type) && hasAlignedFloatAndDecimalElements(key_type, constant_type))
+        return;
+
     /// Row comparisons between `Decimal` and floating-point values promote both operands to `Float64`.
     /// Normalize the constant before key transforms can round it to the key type.
-    if (isDecimal(removeLowCardinalityAndNullable(constant.type))
-        && isFloat(removeLowCardinalityAndNullable(key_arg.getDAGNode()->result_type)))
+    if (isDecimal(constant_type) && isFloat(key_type))
     {
         const auto comparison_type = std::make_shared<DataTypeFloat64>();
         /// A `ColumnConst` wrapper can have zero rows in the filter DAG.
