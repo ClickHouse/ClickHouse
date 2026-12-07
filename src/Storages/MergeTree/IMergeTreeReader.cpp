@@ -26,7 +26,6 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
-#include <DataTypes/DataTypeObject.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
