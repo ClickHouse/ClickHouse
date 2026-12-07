@@ -14,6 +14,7 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/Context.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <base/isSharedPtrUnique.h>
 #include <Common/PoolId.h>
@@ -754,14 +755,9 @@ void DatabaseAtomic::tryCreateMetadataSymlink()
     }
 }
 
-void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new_name)
+Strings DatabaseAtomic::checkTablesCanBeRenamedUnlocked(
+    ContextPtr query_context, const String & new_name, const DatabaseAtomic * exchanged_database) const
 {
-    auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::renameDatabase");
-    /// CREATE, ATTACH, DROP, DETACH and RENAME DATABASE must hold DDLGuard
-    createDirectories();
-    waitDatabaseStarted();
-    std::lock_guard lock(mutex);
-
     /// A longer database name leaves less room for the table name in the dropped-metadata file
     /// name metadata_dropped/{db}.{table}.{uuid}.sql, so a rename can leave a table that cannot
     /// be dropped. Detached tables are checked too, because ATTACH does not re-check the length.
@@ -770,7 +766,7 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
     for (const auto & detached_table : snapshot_detached_tables)
         checkTableNameLengthUnlocked(new_name, detached_table.first, getContext());
 
-    /// The `renameInMemory` loop below only notifies the storages, it does not ask them whether the new
+    /// The `renameInMemory` loop only notifies the storages, it does not ask them whether the new
     /// database name is acceptable. Detached tables are not asked: no storage object exists for them here.
     for (const auto & table : tables)
         table.second->checkTableCanBeRenamedByDatabaseRename(new_name);
@@ -779,29 +775,43 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
     bool check_loading_deps = !check_ref_deps && query_context->getSettingsRef()[Setting::check_table_dependencies];
     if (check_ref_deps || check_loading_deps)
     {
-        for (auto & table : tables)
-            DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed({database_name, table.first}, check_ref_deps, check_loading_deps);
+        /// A name that the exchanged database has too stays occupied, as in `EXCHANGE TABLES`. Its mutex is locked by the caller.
+        for (const auto & table : tables)
+            if (!exchanged_database || !TSA_SUPPRESS_WARNING_FOR_READ(exchanged_database->tables).contains(table.first))
+                DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed({database_name, table.first}, check_ref_deps, check_loading_deps);
     }
 
-    /// The rename re-keys every table of the database under the new name in the server-wide dependency
-    /// graph, which can close a cycle - the simplest case being a table `db.t = Alias(<new name>, t)`,
-    /// accepted at `CREATE` because the target database did not exist yet and thus becoming a
-    /// self-reference. Refuse such a rename before anything is modified, the same way `RENAME TABLE`
-    /// refuses it for a single table. The check is done here, under `mutex` and the exclusive database
-    /// DDL lock held by the caller, so that it sees exactly the set of tables that is about to be
-    /// re-keyed below: no table can be created, attached or dropped in between.
     Strings table_names;
     table_names.reserve(tables.size());
     for (const auto & table : tables)
         table_names.push_back(table.first);
-    DatabaseCatalog::instance().checkDatabaseCanBeRenamedWithNoCyclicDependencies(database_name, new_name, table_names);
+    return table_names;
+}
 
-    /// Lets a test hold the rename between the dependency check and the catalog rewrite, to prove
-    /// that a concurrent `CREATE TABLE` cannot slip a new table into the database at this point, and
-    /// that a concurrent `CREATE TABLE` in another database cannot close a cycle that this check missed.
-    FailPointInjection::pauseFailPoint(FailPoints::rename_database_after_dependency_check);
+void DatabaseAtomic::renameInMemoryUnlocked(const String & new_name)
+{
+    database_name = new_name;
 
+    onDatabaseRenamed();
 
+    for (auto & table : tables)
+    {
+        auto table_id = table.second->getStorageID();
+        table_id.database_name = database_name;
+        table.second->renameInMemory(table_id);
+    }
+
+    for (auto & [detached_table_name, snapshot] : snapshot_detached_tables)
+    {
+        snapshot.database = database_name;
+    }
+
+    path_to_metadata_symlink = DatabaseCatalog::getMetadataDirPath(new_name);
+    path_to_table_symlinks = DatabaseCatalog::getDataDirPath(new_name) / "";
+}
+
+void DatabaseAtomic::tryRemoveMetadataSymlink()
+{
     try
     {
         auto db_disk = getDisk();
@@ -812,54 +822,145 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
     {
         LOG_WARNING(log, getCurrentExceptionMessageAndPattern(/* with_stacktrace */ true));
     }
+}
+
+void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new_name)
+{
+    auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::renameDatabase");
+    /// CREATE, ATTACH, DROP, DETACH and RENAME DATABASE must hold DDLGuard
+    createDirectories();
+    waitDatabaseStarted();
+    std::lock_guard lock(mutex);
+    Strings table_names = checkTablesCanBeRenamedUnlocked(query_context, new_name, nullptr);
+
+    /// The rename re-keys every table of the database under the new name in the server-wide dependency
+    /// graph, which can close a cycle - the simplest case being a table `db.t = Alias(<new name>, t)`,
+    /// accepted at `CREATE` because the target database did not exist yet and thus becoming a
+    /// self-reference. Refuse such a rename before anything is modified, the same way `RENAME TABLE`
+    /// refuses it for a single table. The check is done here, under `mutex` and the exclusive database
+    /// DDL lock held by the caller, so that it sees exactly the set of tables that is about to be
+    /// re-keyed below: no table can be created, attached or dropped in between.
+    DatabaseCatalog::instance().checkDatabaseCanBeRenamedWithNoCyclicDependencies(database_name, new_name, table_names);
+
+    /// Lets a test hold the rename between the dependency check and the catalog rewrite, to prove
+    /// that a concurrent `CREATE TABLE` cannot slip a new table into the database at this point, and
+    /// that a concurrent `CREATE TABLE` in another database cannot close a cycle that this check missed.
+    FailPointInjection::pauseFailPoint(FailPoints::rename_database_after_dependency_check);
+
+    tryRemoveMetadataSymlink();
 
     auto old_metadata_file_path = DatabaseCatalog::getMetadataFilePath(database_name);
     auto new_metadata_file_path = DatabaseCatalog::getMetadataFilePath(new_name);
     auto default_db_disk = getContext()->getDatabaseDisk();
     default_db_disk->moveFile(pathToGenericString(old_metadata_file_path), pathToGenericString(new_metadata_file_path));
 
-    String old_path_to_table_symlinks;
-
+    /// `updateDatabaseName` repeats the cycle check under the same lock as the rewrite, because DDL in
+    /// other databases is not excluded by our locks and may have added a dependency edge since the
+    /// check above. If it refuses the rename, the catalog is untouched; put the metadata file back.
+    try
     {
-        /// `updateDatabaseName` repeats the cycle check under the same lock as the rewrite, because DDL in
-        /// other databases is not excluded by our locks and may have added a dependency edge since the
-        /// check above. If it refuses the rename, the catalog is untouched; put the metadata file back.
-        try
-        {
-            DatabaseCatalog::instance().updateDatabaseName(database_name, new_name, table_names);
-        }
-        catch (...)
-        {
-            default_db_disk->moveFile(pathToGenericString(new_metadata_file_path), pathToGenericString(old_metadata_file_path));
-            tryCreateMetadataSymlink();
-            throw;
-        }
-        database_name = new_name;
-
-        onDatabaseRenamed();
-
-        for (auto & table : tables)
-        {
-            auto table_id = table.second->getStorageID();
-            table_id.database_name = database_name;
-            table.second->renameInMemory(table_id);
-        }
-
-        for (auto & [detached_table_name, snapshot] : snapshot_detached_tables)
-        {
-            snapshot.database = database_name;
-        }
-
-        path_to_metadata_symlink = DatabaseCatalog::getMetadataDirPath(new_name);
-        old_path_to_table_symlinks = pathToGenericString(path_to_table_symlinks);
-        path_to_table_symlinks = DatabaseCatalog::getDataDirPath(new_name) / "";
+        DatabaseCatalog::instance().updateDatabaseName(database_name, new_name, table_names);
     }
+    catch (...)
+    {
+        default_db_disk->moveFile(pathToGenericString(new_metadata_file_path), pathToGenericString(old_metadata_file_path));
+        tryCreateMetadataSymlink();
+        throw;
+    }
+
+    auto old_path_to_table_symlinks = pathToGenericString(path_to_table_symlinks);
+    renameInMemoryUnlocked(new_name);
 
     auto db_disk = getDisk();
     if (db_disk->isSymlinkSupported())
     {
         db_disk->moveDirectory(old_path_to_table_symlinks, pathToGenericString(path_to_table_symlinks));
         tryCreateMetadataSymlink();
+    }
+}
+
+void DatabaseAtomic::exchangeDatabase(ContextPtr query_context, IDatabase & other_database)
+{
+    auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::exchangeDatabase");
+
+    if (!typeidEquals(typeid(*this), typeid(other_database)))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Exchanging databases of different engines is not supported");
+    auto & other = static_cast<DatabaseAtomic &>(other_database);
+
+    std::string message;
+    if (!supportsAtomicRename(&message))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXCHANGE DATABASES is not supported because exchanging files is not supported by the OS ({})", message);
+
+    auto db_disk = getDisk();
+    if (db_disk != other.getDisk())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Exchanging databases stored on different disks is not supported");
+
+    createDirectories();
+    other.createDirectories();
+    waitDatabaseStarted();
+    other.waitDatabaseStarted();
+
+    /// A table that is not loaded cannot tell whether it can be exchanged, see `checkTableCanBeRenamedByDatabaseRename`.
+    /// The caller holds the exclusive DDL locks of both databases, so no table is added after this.
+    for (const auto * database : {this, &other})
+        for (auto it = database->getTablesIterator(query_context, {}, /*skip_not_loaded=*/ false); it->isValid(); it->next())
+            resolveStorageProxyLoading(it->table());
+
+    std::scoped_lock lock(mutex, other.mutex);
+
+    /// The same checks as in `renameDatabase`, with the same locks held by the caller for both databases.
+    String name = database_name;
+    String other_name = other.database_name;
+    DatabaseCatalog::DatabaseRenames renames{
+        {name, other_name, checkTablesCanBeRenamedUnlocked(query_context, other_name, &other)},
+        {other_name, name, other.checkTablesCanBeRenamedUnlocked(query_context, name, this)}};
+    DatabaseCatalog::instance().checkDatabasesCanBeRenamedWithNoCyclicDependencies(renames);
+
+    /// The metadata files do not contain the database names, so exchanging them is the whole persistent change.
+    auto metadata_file_path = pathToGenericString(DatabaseCatalog::getMetadataFilePath(name));
+    auto other_metadata_file_path = pathToGenericString(DatabaseCatalog::getMetadataFilePath(other_name));
+    auto default_db_disk = getContext()->getDatabaseDisk();
+    /// The symlinks are for introspection only. They are created again below.
+    tryRemoveMetadataSymlink();
+    other.tryRemoveMetadataSymlink();
+    try
+    {
+        default_db_disk->renameExchange(metadata_file_path, other_metadata_file_path);
+
+        /// `renameDatabases` repeats the cycle check. If it refuses, the catalog is untouched. Put the metadata files back.
+        try
+        {
+            DatabaseCatalog::instance().renameDatabases(renames);
+        }
+        catch (...)
+        {
+            default_db_disk->renameExchange(metadata_file_path, other_metadata_file_path);
+            throw;
+        }
+    }
+    catch (...)
+    {
+        tryCreateMetadataSymlink();
+        other.tryCreateMetadataSymlink();
+        throw;
+    }
+
+    renameInMemoryUnlocked(other_name);
+    other.renameInMemoryUnlocked(name);
+
+    if (db_disk->isSymlinkSupported())
+    {
+        /// The exchange is done. The symlinks are for convenience only.
+        try
+        {
+            db_disk->renameExchange(pathToGenericString(path_to_table_symlinks), pathToGenericString(other.path_to_table_symlinks));
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Cannot exchange the directories with symlinks to tables");
+        }
+        tryCreateMetadataSymlink();
+        other.tryCreateMetadataSymlink();
     }
 }
 

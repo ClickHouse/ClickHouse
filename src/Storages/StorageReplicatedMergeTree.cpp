@@ -8143,6 +8143,16 @@ void StorageReplicatedMergeTree::checkTableCanBeRenamed(const StorageID & new_na
                         "and restart server or reattach the table.");
 }
 
+void StorageReplicatedMergeTree::checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const
+{
+    /// The name is in use only in `EXCHANGE DATABASES`. A table of the other database may own the path this table would get.
+    if (zookeeper_info.depends_on_database_name && DatabaseCatalog::instance().isDatabaseExist(new_database_name))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot exchange the database of Replicated table {} with {}, because zookeeper_path or replica name of the table "
+            "contains implicit 'database' macro. The table would use another path in ZooKeeper after it is loaded again",
+            getStorageID().getNameForLogs(), backQuoteIfNeed(new_database_name));
+}
+
 void StorageReplicatedMergeTree::rename(const String & new_path_to_table_data, const StorageID & new_table_id)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::rename");

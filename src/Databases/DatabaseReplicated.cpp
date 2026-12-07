@@ -120,6 +120,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int NOT_IMPLEMENTED;
+    extern const int UNFINISHED;
     extern const int INCORRECT_QUERY;
     extern const int ALL_CONNECTION_TRIES_FAILED;
     extern const int NO_ACTIVE_REPLICAS;
@@ -216,6 +217,7 @@ DatabaseReplicated::DatabaseReplicated(
     const String & zookeeper_path_,
     const String & shard_name_,
     const String & replica_name_,
+    bool arguments_depend_on_database_name_,
     DatabaseReplicatedSettings db_settings_,
     ContextPtr context_)
     : DatabaseAtomic(name_, metadata_path_, uuid, "DatabaseReplicated (" + name_ + ")", context_)
@@ -224,6 +226,7 @@ DatabaseReplicated::DatabaseReplicated(
     , shard_name(shard_name_)
     , replica_name(replica_name_)
     , replica_path(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", getFullReplicaName(shard_name, replica_name)))
+    , arguments_depend_on_database_name(arguments_depend_on_database_name_)
     , db_settings(std::move(db_settings_))
     , tables_metadata_digest(0)
 {
@@ -2710,6 +2713,49 @@ void DatabaseReplicated::renameDatabase(ContextPtr query_context, const String &
     getZooKeeper()->set(zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME), getDatabaseName());
 }
 
+void DatabaseReplicated::exchangeDatabase(ContextPtr query_context, IDatabase & other_database)
+{
+    auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::exchangeDatabase");
+
+    auto * other = typeid_cast<DatabaseReplicated *>(&other_database);
+    if (!other)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Exchanging databases of different engines is not supported");
+
+    /// The arguments of the engine are expanded on every load of the database, with the name it has by then.
+    if (arguments_depend_on_database_name || other->arguments_depend_on_database_name)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot exchange Replicated databases whose engine arguments contain the macro {{database}}");
+
+    {
+        /// The DDL workers apply the replication logs by the names of the databases. There is no wait for them,
+        /// because the caller holds the locks that the entries of the logs need.
+        std::unique_lock replay_lock{replay_mutex, std::try_to_lock};
+        std::unique_lock other_replay_lock{other->replay_mutex, std::try_to_lock};
+        if (!replay_lock || !other_replay_lock)
+            throw Exception(ErrorCodes::UNFINISHED,
+                "Cannot exchange databases {} and {}, because one of them is applying its replication log. Try again later",
+                backQuoteIfNeed(getDatabaseName()), backQuoteIfNeed(other->getDatabaseName()));
+
+        DatabaseAtomic::exchangeDatabase(query_context, other_database);
+    }
+
+    tryUpdateDatabaseNameInZooKeeper();
+    other->tryUpdateDatabaseNameInZooKeeper();
+}
+
+void DatabaseReplicated::tryUpdateDatabaseNameInZooKeeper() const
+{
+    /// The node is for introspection only, and it is also written when the database is loaded.
+    try
+    {
+        getZooKeeper()->set(zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME), getDatabaseName());
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot write the new name of the database to ZooKeeper");
+    }
+}
+
 void DatabaseReplicated::onDatabaseRenamed()
 {
     setClusterLocked(nullptr, false /* all_groups */);
@@ -3336,6 +3382,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
             zookeeper_path,
             shard_name,
             replica_name,
+            info.expanded_database,
             std::move(database_replicated_settings), args.context);
     };
     factory.registerDatabase("Replicated", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true, .supports_settings = true, .has_builtin_setting_fn = DatabaseReplicatedSettings::hasBuiltin}, Documentation{

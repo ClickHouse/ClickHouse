@@ -144,6 +144,9 @@ public:
     DDLGuardPtr getDDLGuardForStorage(const StoragePtr & storage, const Poco::Timespan & timeout);
     /// Get an object that protects the database from concurrent DDL queries all tables in the database
     std::unique_lock<SharedMutex> getExclusiveDDLGuardForDatabase(const String & database);
+    /// The same for two databases. Does not hold the lock of one database while it waits for the other.
+    std::pair<std::unique_lock<SharedMutex>, std::unique_lock<SharedMutex>> getExclusiveDDLGuardsForDatabases(
+        const String & first_database, const String & second_database) TSA_NO_THREAD_SAFETY_ANALYSIS;
 
     /// We need special synchronization between DROP/DETACH DATABASE and SYSTEM RESTART REPLICA
     /// because IStorage::flushAndPrepareForShutdown cannot be protected by DDLGuard (and a race with IStorage::startup is possible)
@@ -160,6 +163,18 @@ public:
     void attachDatabase(const String & database_name, const DatabasePtr & database);
     DatabasePtr detachDatabase(ContextPtr local_context, const String & database_name, bool drop = false, bool check_empty = true);
     void updateDatabaseName(const String & old_name, const String & new_name, const Strings & tables_in_database);
+
+    /// A database getting a new name, with the tables that are re-keyed under it.
+    struct DatabaseRename
+    {
+        String old_name;
+        String new_name;
+        Strings tables;
+    };
+    using DatabaseRenames = std::vector<DatabaseRename>;
+
+    /// Renames the databases in one step. A new name may be the old name of another database of the list.
+    void renameDatabases(const DatabaseRenames & renames);
 
     /// database_name must be not empty
     DatabasePtr getDatabase(std::string_view database_name) const;
@@ -273,6 +288,7 @@ public:
     void checkTableCanBeRenamedWithNoCyclicDependencies(const StorageID & from_table_id, const StorageID & to_table_id);
     void checkTablesCanBeExchangedWithNoCyclicDependencies(const StorageID & table_id_1, const StorageID & table_id_2);
     void checkDatabaseCanBeRenamedWithNoCyclicDependencies(const String & old_database_name, const String & new_database_name, const Strings & tables_in_database);
+    void checkDatabasesCanBeRenamedWithNoCyclicDependencies(const DatabaseRenames & renames);
 
     struct TableMarkedAsDropped
     {
@@ -310,8 +326,7 @@ private:
 
     explicit DatabaseCatalog(ContextMutablePtr global_context_);
     void assertDatabaseDoesntExistUnlocked(const String & database_name) const TSA_REQUIRES(databases_mutex);
-    void checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
-        const String & old_database_name, const String & new_database_name, const Strings & tables_in_database) const TSA_REQUIRES(databases_mutex);
+    void checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(const DatabaseRenames & renames) const TSA_REQUIRES(databases_mutex);
 
     /// Waits on the table lock at most `table_lock_timeout`, single attempt on the database lock.
     /// Always returns a guard, check `ownsTableLock` for the outcome.

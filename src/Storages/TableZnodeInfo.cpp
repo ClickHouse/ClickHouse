@@ -291,6 +291,7 @@ TableZnodeInfo TableZnodeInfo::resolve(
         res.renaming_restrictions = RenamingRestrictions::DO_NOT_ALLOW;
     else if (info.expanded_uuid || replica_info.expanded_uuid)
         res.renaming_restrictions = RenamingRestrictions::ALLOW_PRESERVING_UUID;
+    res.depends_on_database_name = info.expanded_database || replica_info.expanded_database;
 
     res.zookeeper_name = zkutil::extractZooKeeperName(res.full_path);
     res.path = zkutil::extractZooKeeperPath(res.full_path, /* check_starts_with_slash */ isFreshDefinition(mode), getLogger(table_id.getNameForLogs()));

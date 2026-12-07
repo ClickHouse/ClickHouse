@@ -1,0 +1,12 @@
+-- no grants
+(ACCESS_DENIED)
+-- the grants of RENAME DATABASE a TO b
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+-- the grants of RENAME DATABASE b TO a without one of them
+(ACCESS_DENIED)
+-- all grants
+OK
+a
+OK
+a
