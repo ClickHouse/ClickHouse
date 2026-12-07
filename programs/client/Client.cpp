@@ -537,8 +537,11 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
                             cleanup_error = std::current_exception();
                     }
                 };
+#if !defined(OS_WINDOWS)
+                /// Neither signal exists on Windows, so neither was ignored on the way in.
                 restore_signal(SIGPIPE, "SIGPIPE");
                 restore_signal(SIGQUIT, "SIGQUIT");
+#endif
                 pager_signals_changed = false;
 
                 try
@@ -562,11 +565,13 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
         {
             if (!pager.empty())
             {
+#if !defined(OS_WINDOWS)
                 if (SIG_ERR == signal(SIGPIPE, SIG_IGN))
                     throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGPIPE");
                 pager_signals_changed = true;
                 if (SIG_ERR == signal(SIGQUIT, SIG_IGN))
                     throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGQUIT");
+#endif
 
                 ShellCommand::Config config(pager);
                 config.pipe_stdin_only = true;

@@ -52,6 +52,7 @@ namespace ErrorCodes
     extern const int CANNOT_SEEK_THROUGH_FILE;
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -127,7 +128,11 @@ private:
         std::streamsize written = 0;
         while (written < size)
         {
+#if defined(OS_WINDOWS)
+            const auto result = ::write(fd, data + written, static_cast<unsigned int>(size - written));
+#else
             const ssize_t result = ::write(fd, data + written, static_cast<size_t>(size - written));
+#endif
             if (result > 0)
             {
                 written += result;
@@ -209,6 +214,10 @@ class SecureTemporaryFile
 public:
     explicit SecureTemporaryFile(std::string_view suffix)
     {
+#if defined(OS_WINDOWS)
+        /// The Windows CRT has neither `mkstemps` nor `fcntl`, see `ReplxxLineReader`.
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Background jobs are not implemented on Windows");
+#else
         file_path = Poco::Path(Poco::Path::temp(), "clickhouse-client-background-XXXXXX-" + String(suffix)).toString();
 
         /// mkstemps preserves the suffix, which is useful while diagnosing
@@ -245,6 +254,7 @@ public:
             throw ErrnoException(ErrorCodes::CANNOT_CREATE_FILE, "Cannot unlink background-query spool {}", file_path);
         file_path.clear();
         initialized = true;
+#endif
     }
 
     ~SecureTemporaryFile()
