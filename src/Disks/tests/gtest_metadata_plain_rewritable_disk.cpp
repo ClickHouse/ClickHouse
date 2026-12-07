@@ -5027,6 +5027,100 @@ TEST_F(MetadataPlainRewritableDiskTest, DirectoryRenameUnderPathSharedWithOtherS
     EXPECT_FALSE(metadata->existsDirectory("table/part_3"));
 }
 
+/// The `prefix.path` object of a directory with a list of files is rewritten when the list changes, and it has the name
+/// of the directory next to the list. So under a path shared with other servers this write is conditional in the same
+/// way as a rename: a write of a server that is not the writer any more, when it reaches the object storage late, would
+/// give the directory the name that it had for that server (a data part that the new writer has attached would be the
+/// directory of an unfinished `ATTACH` again).
+TEST_F(MetadataPlainRewritableDiskTest, FileListRewriteUnderPathSharedWithOtherServers)
+{
+    thread_local_rng.seed(42);
+
+    const std::string key_prefix = "FileListRewriteUnderPathSharedWithOtherServers";
+    fs::remove_all("./" + key_prefix);
+    SCOPE_EXIT(fs::remove_all("./" + key_prefix));
+
+    auto object_storage = std::make_shared<LocalObjectStorageWithHookAfterRead>(
+        LocalObjectStorageSettings("test", "./" + key_prefix, /*read_only_=*/false));
+    std::shared_ptr<IMetadataStorage> metadata
+        = std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(object_storage, "", /*hard_links_enabled_=*/ true);
+    SCOPE_EXIT(object_storage->shutdown());
+    SCOPE_EXIT(metadata->shutdown());
+
+    auto writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("table/source");
+        tx->createDirectoryRecursive("table/attaching_1");
+        tx->createDirectoryRecursive("table/attaching_2");
+        tx->createDirectoryRecursive("table/attaching_3");
+        const size_t size = writeObject(object_storage, tx->generateObjectKeyForPath("table/source/f").serialize(), "f");
+        tx->createMetadataFile("table/source/f", {StoredObject("f", "f", size)});
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    /// A hard link adds a file to the list of the directory. Returns the code of the exception of the commit (zero if
+    /// there was none) and whether the transaction was left as it is.
+    auto link = [&](const std::string & to)
+    {
+        auto tx = metadata->createTransaction();
+        tx->createHardLink("table/source/f", to);
+        int code = 0;
+        try
+        {
+            tx->commit(DB::NoCommitOptions{});
+        }
+        catch (const Exception & e)
+        {
+            code = e.code();
+        }
+        return std::pair(code, tx->hasAbandonedRollback());
+    };
+
+    /// Nobody else has written under the path: the list is rewritten, also the second time, when the object is the
+    /// one that this server has written.
+    const auto object_1 = createMetadataObjectPath(metadata, "table/attaching_1");
+    EXPECT_EQ(link("table/attaching_1/f"), std::pair(0, false));
+    EXPECT_EQ(link("table/attaching_1/g"), std::pair(0, false));
+    {
+        const auto prefix_path = parsePrefixPath(readObject(object_storage, object_1));
+        EXPECT_EQ(prefix_path.logical_path, "table/attaching_1/");
+        EXPECT_EQ(prefix_path.files.size(), 2u);
+    }
+    EXPECT_FALSE(writer->abandoned_epoch);
+
+    /// Another server has become the writer and has given the directory another name. This server finds it before it
+    /// sends anything: it changes nothing, and it is told that it does not know what is stored under the path.
+    const auto object_2 = createMetadataObjectPath(metadata, "table/attaching_2");
+    writeObject(object_storage, object_2, "table/part_2/");
+    EXPECT_EQ(link("table/attaching_2/f"), std::pair(static_cast<int>(ErrorCodes::ABORTED), true));
+    EXPECT_EQ(readObject(object_storage, object_2), "table/part_2/");
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+    EXPECT_FALSE(metadata->existsFile("table/attaching_2/f"));
+
+    /// The other server does it after this server has read the object: the object storage refuses the write, and the
+    /// directory keeps the name that the other server has given.
+    writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+    const auto object_3 = createMetadataObjectPath(metadata, "table/attaching_3");
+    size_t writes_of_other_server = 0;
+    object_storage->after_read_of = object_3;
+    object_storage->after_read = [&]
+    {
+        /// Once: the object is read again when the failed transaction is about to be reversed.
+        object_storage->after_read_of.clear();
+        writeObject(object_storage, object_3, "table/part_3/");
+        ++writes_of_other_server;
+    };
+    EXPECT_EQ(link("table/attaching_3/f"), std::pair(static_cast<int>(ErrorCodes::STALE_VERSION), true));
+    EXPECT_EQ(writes_of_other_server, 1);
+    EXPECT_EQ(readObject(object_storage, object_3), "table/part_3/");
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+    EXPECT_FALSE(metadata->existsFile("table/attaching_3/f"));
+}
+
 /// A server that deletes what an unfinished removal has left keeps the blobs that are linked from the files that it has
 /// listed. When another server writes to the storage, that listing is not a state of the storage at one moment: it may
 /// lack a directory with a link (created after the directories were listed) while its source is already removed. So a

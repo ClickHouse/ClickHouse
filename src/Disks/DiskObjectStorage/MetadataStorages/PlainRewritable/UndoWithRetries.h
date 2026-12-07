@@ -8,6 +8,7 @@
 #include <boost/noncopyable.hpp>
 
 #include <functional>
+#include <string>
 #include <string_view>
 
 namespace DB
@@ -52,6 +53,16 @@ public:
     /// Remembers the writer with its epoch as of now.
     void add(SharedPathWriterPtr writer);
 
+    /// Remembers a path, shared with other servers, that the transaction changes something under.
+    void addSharedPath(std::string path);
+
+    /// The fence of the transaction that this thread commits (see `Scope`), if the directory is under one of the
+    /// paths, shared with other servers, that the transaction changes. Null otherwise.
+    /// The operations of the transaction ask it to tell whether what they write to the object storage has to be
+    /// conditional on what is stored there (see
+    /// `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setConditionalOnStoredState`).
+    static UndoFence * getOfCurrentTransactionForSharedDirectory(std::string_view normalized_directory);
+
     /// The transaction is about to send the first request that gives a directory another name.
     /// Does nothing if the transaction changes no path that is shared with other servers.
     void onDirectoryRename();
@@ -94,6 +105,7 @@ private:
     };
 
     VectorWithMemoryTracking<Entry> entries;
+    VectorWithMemoryTracking<std::string> shared_paths;
     bool renamed_directory = false;
     bool stored_state_differs = false;
     bool refused = false;

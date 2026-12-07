@@ -1974,7 +1974,11 @@ void MetadataStorageFromPlainRewritableObjectStorage::addWritersOfSharedPaths(co
         for (const auto & path : paths)
         {
             const auto * shared_path = findInnermostSharedPath(path);
-            if (shared_path && shared_path->writer && std::ranges::find(writers, shared_path->writer) == writers.end())
+            if (!shared_path)
+                continue;
+
+            fence.addSharedPath(shared_path->path);
+            if (shared_path->writer && std::ranges::find(writers, shared_path->writer) == writers.end())
                 writers.push_back(shared_path->writer);
         }
     }

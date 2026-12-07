@@ -49,6 +49,28 @@ void UndoFence::add(SharedPathWriterPtr writer)
     entries.push_back(Entry{.writer = std::move(writer), .epoch = epoch});
 }
 
+void UndoFence::addSharedPath(std::string path)
+{
+    if (std::ranges::find(shared_paths, path) == shared_paths.end())
+        shared_paths.push_back(std::move(path));
+}
+
+UndoFence * UndoFence::getOfCurrentTransactionForSharedDirectory(std::string_view normalized_directory)
+{
+    if (!current_undo_fence)
+        return nullptr;
+
+    for (const auto & prefix : current_undo_fence->shared_paths)
+    {
+        if (prefix.empty()
+            || (normalized_directory.starts_with(prefix)
+                && (normalized_directory.size() == prefix.size() || normalized_directory[prefix.size()] == '/')))
+            return current_undo_fence;
+    }
+
+    return nullptr;
+}
+
 void UndoFence::onDirectoryRename()
 {
     if (!entries.empty())

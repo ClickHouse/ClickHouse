@@ -322,6 +322,7 @@ namespace DB
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_finalize) \
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_metadata) \
     PAUSEABLE(plain_object_storage_pause_before_conditional_directory_rename) \
+    PAUSEABLE(plain_object_storage_pause_before_conditional_file_list_write) \
     REGULAR(plain_object_storage_fail_on_finalize) \
     ONCE(plain_object_storage_fail_after_copy_on_file_move) \
     REGULAR(zero_copy_unlock_zk_fail_before_op) \

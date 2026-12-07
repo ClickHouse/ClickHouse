@@ -53,6 +53,7 @@ namespace FailPoints
     extern const char plain_object_storage_pause_before_remove_recursive_finalize[];
     extern const char plain_object_storage_pause_before_remove_recursive_metadata[];
     extern const char plain_object_storage_pause_before_conditional_directory_rename[];
+    extern const char plain_object_storage_pause_before_conditional_file_list_write[];
     extern const char plain_object_storage_fail_on_finalize[];
 }
 
@@ -130,6 +131,31 @@ void removeTombstoneMarker(
 namespace
 {
 
+/// What a `prefix.path` object has, and the ETag that a write has to give to replace exactly that object.
+struct StoredDirectoryMetadata
+{
+    PrefixPathContents contents;
+    std::string etag;
+};
+
+/// The contents and the ETag come from one request, so a write with the ETag replaces the object only if it is the
+/// one whose contents the caller has checked.
+StoredDirectoryMetadata readDirectoryMetadataWithETag(IObjectStorage & object_storage, const std::string & metadata_object_key)
+{
+    auto read_settings = getReadSettings();
+    read_settings.useForSmallRemoteRead(1024);
+
+    auto stored = object_storage.readSmallObjectAndGetObjectMetadata(StoredObject(metadata_object_key), read_settings, MAX_SIZE_OF_DIRECTORY_METADATA);
+    if (stored.metadata.etag.empty())
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot change a directory under a path shared with other servers: "
+            "the object storage did not return the ETag of the object '{}'",
+            metadata_object_key);
+
+    return {.contents = parsePrefixPath(stored.data), .etag = std::move(stored.metadata.etag)};
+}
+
 /// The logical path of a directory as it is written to `prefix.path`.
 std::string getLogicalDirectoryPath(const NormalizedPath & directory)
 {
@@ -139,6 +165,13 @@ std::string getLogicalDirectoryPath(const NormalizedPath & directory)
 }
 
 /// Rewrites the `prefix.path` object of a directory with the given contents.
+///
+/// Under a path that this server shares with other servers, the object is replaced only if it is the one that this
+/// server has read, with the directory under the name that this server knows, as for a rename of the directory (see
+/// `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setConditionalOnStoredState`). The object has the
+/// name of the directory next to the list of its files, so a request that reaches the object storage after another
+/// server has started to write there would otherwise give the directory the name that it had for this server: a data
+/// part that the other server has attached would be a directory of an unfinished `ATTACH` again.
 void writeDirectoryMetadata(
     IObjectStorage & object_storage,
     const PlainRewritableLayout & layout,
@@ -153,12 +186,38 @@ void writeDirectoryMetadata(
         metadata_object_key,
         info.has_explicit_file_list ? info.files.size() : 0);
 
+    auto write_settings = getWriteSettings();
+
+    if (auto * undo_fence = UndoFence::getOfCurrentTransactionForSharedDirectory(pathToGenericString(directory)))
+    {
+        const auto logical_path = getLogicalDirectoryPath(directory);
+        const auto stored = readDirectoryMetadataWithETag(object_storage, metadata_object_key);
+
+        if (normalizePath(stored.contents.logical_path) != normalizePath(logical_path))
+        {
+            /// Repeating the write would find the same: this server has to read the object storage again.
+            undo_fence->onStoredStateDiffers();
+
+            throw Exception(
+                ErrorCodes::ABORTED,
+                "Not going to rewrite the list of files of the directory '{}': the object '{}' has it as '{}', "
+                "so another server has changed it under a path that this server shares with other servers",
+                logical_path,
+                metadata_object_key,
+                stored.contents.logical_path);
+        }
+
+        write_settings.object_storage_write_if_match = stored.etag;
+
+        FailPointInjection::pauseFailPoint(FailPoints::plain_object_storage_pause_before_conditional_file_list_write);
+    }
+
     auto buf = object_storage.writeObject(
         StoredObject(metadata_object_key, pathToGenericString(directory)),
         WriteMode::Rewrite,
         /*object_attributes*/ std::nullopt,
         /*buf_size*/ 128,
-        /*settings*/ getWriteSettings());
+        /*settings*/ write_settings);
 
     writeString(serializePrefixPath(getLogicalDirectoryPath(directory), info), *buf);
     buf->finalize();
@@ -393,20 +452,9 @@ std::unique_ptr<WriteBufferFromFileBase> MetadataStorageFromPlainObjectStorageMo
     {
         chassert(expected_logical_path.value().ends_with('/'));
 
-        auto read_settings = getReadSettings();
-        read_settings.useForSmallRemoteRead(1024);
-
-        /// The contents and the ETag come from one request, so the write below replaces the object only if it is
-        /// the one that is checked here.
-        auto stored = object_storage->readSmallObjectAndGetObjectMetadata(metadata_object, read_settings, MAX_SIZE_OF_DIRECTORY_METADATA);
-        if (stored.metadata.etag.empty())
-            throw Exception(
-                ErrorCodes::NOT_IMPLEMENTED,
-                "Cannot rename a directory under a path shared with other servers: "
-                "the object storage did not return the ETag of the object '{}'",
-                metadata_object_key);
-
-        const auto parsed = parsePrefixPath(stored.data);
+        /// The write below replaces the object only if it is the one that is checked here.
+        const auto stored = readDirectoryMetadataWithETag(*object_storage, metadata_object_key);
+        const auto & parsed = stored.contents;
         if (normalizePath(parsed.logical_path) != normalizePath(expected_logical_path.value())
             || parsed.has_explicit_file_list != remote_info.has_explicit_file_list)
         {
@@ -425,7 +473,7 @@ std::unique_ptr<WriteBufferFromFileBase> MetadataStorageFromPlainObjectStorageMo
                 parsed.has_explicit_file_list);
         }
 
-        write_settings.object_storage_write_if_match = stored.metadata.etag;
+        write_settings.object_storage_write_if_match = stored.etag;
 
         FailPointInjection::pauseFailPoint(FailPoints::plain_object_storage_pause_before_conditional_directory_rename);
     }
