@@ -238,7 +238,7 @@ private:
 
     /// Throws `ReadInterruptedException` for a read that is cancelled or whose query reached its soft time limit; the
     /// deadline exits call it first.
-    static void throwIfInterrupted(const CancellationPtr & cancellation, std::exception_ptr exception);
+    static void throwIfInterrupted(const CancellationPtr & cancellation, std::exception_ptr exception, bool check_query_cancellation);
 
     /// Whether the code that reads from this buffer has cancelled the read, see doWithRetries.
     bool isReadCancelled() const;

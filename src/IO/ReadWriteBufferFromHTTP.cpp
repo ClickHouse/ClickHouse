@@ -433,7 +433,7 @@ void ReadWriteBufferFromHTTP::doWithRetries(std::function<void()> && callable,
 
     auto throw_deadline_exceeded = [&]
     {
-        throwIfInterrupted(cancellation, exception);
+        throwIfInterrupted(cancellation, exception, check_query_cancellation);
         throwDeadlineExceeded(initial_uri, error_message);
     };
 
@@ -651,9 +651,10 @@ void ReadWriteBufferFromHTTP::throwDeadlineExceeded(const Poco::URI & uri, const
 }
 
 
-void ReadWriteBufferFromHTTP::throwIfInterrupted(const CancellationPtr & cancellation, std::exception_ptr exception)
+void ReadWriteBufferFromHTTP::throwIfInterrupted(
+    const CancellationPtr & cancellation, std::exception_ptr exception, bool check_query_cancellation)
 {
-    const bool soft_time_limit_reached = isQueryTimeLimitReached() && cancellation;
+    const bool soft_time_limit_reached = isQueryTimeLimitReached(check_query_cancellation) && cancellation;
     if (soft_time_limit_reached)
         cancellation->cancel(true);
 
@@ -1212,7 +1213,7 @@ ReadWriteBufferFromHTTPPtr BuilderRWBufferFromHTTP::createWithBearerToken(
     /// Proxy discovery can make a request of its own.
     if (deadline && std::chrono::steady_clock::now() >= *deadline)
     {
-        ReadWriteBufferFromHTTP::throwIfInterrupted(cancellation, nullptr);
+        ReadWriteBufferFromHTTP::throwIfInterrupted(cancellation, nullptr, check_query_cancellation);
         ReadWriteBufferFromHTTP::throwDeadlineExceeded(uri, {});
     }
 
