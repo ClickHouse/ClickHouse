@@ -2,7 +2,7 @@
 
 #include <atomic>
 
-#include <Storages/StorageWithCommonVirtualColumns.h>
+#include <Storages/IStorage.h>
 #include <Interpreters/IExternalLoaderConfigRepository.h>
 #include <base/scope_guard.h>
 
@@ -14,7 +14,7 @@ struct DictionaryStructure;
 class TableFunctionDictionary;
 class IDictionary;
 
-class StorageDictionary final : public StorageWithCommonVirtualColumns, public WithContext
+class StorageDictionary final : public IStorage, public WithContext
 {
 friend class TableFunctionDictionary;
 
@@ -60,12 +60,23 @@ public:
 
     std::string getName() const override { return "Dictionary"; }
 
-    static VirtualColumnsDescription createVirtuals();
-
     ~StorageDictionary() override;
 
     void checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const override;
     void checkTableCanBeDetached() const override;
+
+    Pipe read(
+        const Names & column_names,
+        const StorageSnapshotPtr & /*storage_snapshot*/,
+        SelectQueryInfo & /*query_info*/,
+        ContextPtr local_context,
+        QueryProcessingStage::Enum /*processed_stage*/,
+        size_t max_block_size,
+        size_t threads) override;
+
+    /// FIXME: processing after reading from dictionaries are not parallelized due to some bug:
+    /// count() can return wrong result, see test_dictionaries_redis/test_long.py::test_redis_dict_long
+    bool parallelizeOutputAfterReading(ContextPtr) const override { return false; }
 
     /// Loads the dictionary after checking that the user of `query_context` may read it, see `checkDictionaryAccess`.
     [[nodiscard]] std::shared_ptr<const IDictionary> getDictionary(const ContextPtr & query_context) const;
@@ -78,7 +89,6 @@ public:
 
     bool isDictionary() const override { return true; }
     bool supportsTruncate() const override { return false; }
-    bool supportsColumnsWithDynamicStructure() const override { return true; }
     void shutdown(bool is_drop) override;
     void startup() override;
 
@@ -86,7 +96,7 @@ public:
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr /* context */) const override;
 
-    void alter(const AlterCommands & params, ContextPtr alter_context, AlterLockHolder &, DDLGuardPtr &) override;
+    void alter(const AlterCommands & params, ContextPtr alter_context, AlterLockHolder &) override;
 
     LoadablesConfigurationPtr getConfiguration() const;
 
@@ -102,16 +112,6 @@ private:
     scope_guard remove_repository_callback;
 
     void removeDictionaryConfigurationFromRepository();
-
-    void readImpl(
-        QueryPlan & query_plan,
-        const Names & column_names,
-        const StorageSnapshotPtr & storage_snapshot,
-        SelectQueryInfo & query_info,
-        ContextPtr local_context,
-        QueryProcessingStage::Enum processed_stage,
-        size_t max_block_size,
-        size_t num_streams) override;
 };
 
 }

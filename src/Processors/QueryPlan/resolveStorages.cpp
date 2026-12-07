@@ -1,4 +1,3 @@
-#include <Processors/QueryPlan/resolveStorages.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromTableStep.h>
 #include <Processors/QueryPlan/ReadFromTableFunctionStep.h>
@@ -22,17 +21,15 @@
 #include <Parsers/parseQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTSampleRatio.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 
-#include <Storages/IStorage.h>
+#include <Storages/StorageMerge.h>
 #include <Planner/Utils.h>
 #include <Core/Settings.h>
 
 #include <stack>
-#include <Common/StackWithMemoryTracking.h>
 
 namespace DB
 {
@@ -75,9 +72,7 @@ Identifier parseTableIdentifier(const std::string & str, const ContextPtr & cont
 
 std::shared_ptr<TableNode> resolveTable(const Identifier & identifier, const ContextPtr & context)
 {
-    /// The plan names a resolved table: `db`.`table` is read as written, not as a table path in the current database.
-    auto resolve_result = IdentifierResolver::tryResolveTableIdentifier(
-        identifier, context, /*allow_compound_table_identifier_qualification=*/ false);
+    auto resolve_result = IdentifierResolver::tryResolveTableIdentifier(identifier, context);
     if (!resolve_result)
         throw Exception(ErrorCodes::UNKNOWN_TABLE, "Unknown table {}", identifier.getFullName());
 
@@ -139,8 +134,6 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
     StorageSnapshotPtr snapshot;
     SelectQueryInfo select_query_info;
     ASTPtr table_function_ast;
-    /// Set for the reads the planner checks `SELECT` for.
-    std::optional<StorageID> storage_id_to_check;
 
     if (reading_from_table)
     {
@@ -149,7 +142,6 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
 
         storage = table_node->getStorage();
         snapshot = table_node->getStorageSnapshot();
-        storage_id_to_check = table_node->getStorageID();
         select_query_info.table_expression_modifiers = reading_from_table->getTableExpressionModifiers();
     }
     else
@@ -180,28 +172,11 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         {
             storage = table_function_node->getStorage();
             snapshot = table_function_node->getStorageSnapshot();
-            /// Regular table functions are checked in `ITableFunction::execute`.
-            if (table_function_node->isParameterizedView())
-                storage_id_to_check = table_function_node->getStorageID();
-            /// Carry the resolved table-function subtree so that the aggregation hash-table-stats
-            /// cache key (see calculateHashTableCacheKeys) can tell different arguments apart. A
-            /// table-function storage has no UUID and its StorageID does not depend on the arguments
-            /// (any numbers(N) reads from `_table_function.numbers`), so without this the key would
-            /// hash only the storage name and e.g. numbers(1) and numbers(1e6) would collide after a
-            /// serialized-plan round-trip (distributed / serialize_query_plan). This mirrors the
-            /// analyzer read path, which sets table_expression in PlannerJoinTree.
-            /// FINAL / SAMPLE are serialized out-of-band from the AST (see ReadFromTableFunctionStep::serialize),
-            /// so the node parsed back from serialized_ast does not carry them; copy them onto the node so the
-            /// key also tells modifier-bearing reads apart.
-            if (auto modifiers = reading_from_table_function->getTableExpressionModifiers(); modifiers != TableExpressionModifiers{})
-                table_function_node->setTableExpressionModifiers(std::move(modifiers));
-            select_query_info.table_expression = static_pointer_cast<ITableExpressionNode>(query_tree_node);
         }
         else if (auto * table_node = query_tree_node->as<TableNode>())
         {
             storage = table_node->getStorage();
             snapshot = table_node->getStorageSnapshot();
-            storage_id_to_check = table_node->getStorageID();
         }
         else
             throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -212,18 +187,11 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         select_query_info.table_expression_modifiers = reading_from_table_function->getTableExpressionModifiers();
     }
 
-    if (select_query_info.table_expression_modifiers)
-        snapshot = snapshot->clone(extendMetadataWithModifiers(snapshot->metadata, *select_query_info.table_expression_modifiers), snapshot->data);
-
     auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
-    /// The `SelectQueryInfo` built above has no query: the step carries only a table name and the
-    /// table expression modifiers. Reads that need one get a `SELECT` over that table synthesized
-    /// and re-analyzed below; the rest read the storage directly.
-    const bool read_via_interpreter = storage->readRequiresAnalyzedQuery();
-
     ASTPtr query;
-    if (read_via_interpreter)
+    bool is_storage_merge = typeid_cast<const StorageMerge *>(storage.get());
+    if (storage->isRemote() || is_storage_merge)
     {
         auto table_expression = make_intrusive<ASTTableExpression>();
         if (table_function_ast)
@@ -240,49 +208,18 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
             table_expression->database_and_table_name = std::move(table_identifier);
         }
 
-        /// Restore FINAL / SAMPLE onto the reconstructed table expression: they are serialized separately
-        /// from the table name / table function AST (see ReadFromTableStep::serialize and
-        /// ReadFromTableFunctionStep::serialize), and this AST is all InterpreterSelectQueryAnalyzer sees,
-        /// so without this the modifiers would be silently dropped from the read.
-        if (select_query_info.table_expression_modifiers)
-        {
-            const auto & modifiers = *select_query_info.table_expression_modifiers;
-            table_expression->final = modifiers.hasFinal();
-            if (modifiers.hasSampleSizeRatio())
-            {
-                table_expression->sample_size = make_intrusive<ASTSampleRatio>(*modifiers.getSampleSizeRatio());
-                table_expression->children.push_back(table_expression->sample_size);
-            }
-            if (modifiers.hasSampleOffsetRatio())
-            {
-                table_expression->sample_offset = make_intrusive<ASTSampleRatio>(*modifiers.getSampleOffsetRatio());
-                table_expression->children.push_back(table_expression->sample_offset);
-            }
-        }
-
         query = makeASTForReadingColumns(column_names, std::move(table_expression));
         // std::cerr << query->dumpTree() << std::endl;
     }
 
     QueryPlan reading_plan;
-    if (read_via_interpreter)
+    if (storage->isRemote() || is_storage_merge)
     {
         SelectQueryOptions options(QueryProcessingStage::FetchColumns);
         options.ignore_rename_columns = true;
-        /// The synthesized query names a resolved table: it is read as written, like in `resolveTable`. A table function is user-written.
-        ContextPtr analysis_context = context;
-        if (reading_from_table)
-        {
-            auto as_written_context = Context::createCopy(context);
-            as_written_context->setAllowCompoundTableIdentifierQualification(false);
-            analysis_context = std::move(as_written_context);
-        }
-
-        InterpreterSelectQueryAnalyzer interpreter(wrapWithUnion(std::move(query)), analysis_context, options);
+        InterpreterSelectQueryAnalyzer interpreter(wrapWithUnion(std::move(query)), context, options);
         reading_plan = std::move(interpreter).extractQueryPlan();
         reading_plan.addInterpreterContext(context);
-        if (analysis_context != context)
-            reading_plan.addInterpreterContext(analysis_context);
     }
     else
     {
@@ -299,10 +236,6 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", use_parallel_replicas);
 
-        /// A direct read bypasses the planner, which checks `SELECT` on the columns.
-        if (storage_id_to_check)
-            checkAccessRights(storage, *storage_id_to_check, snapshot, column_names, context);
-
         storage->read(
             reading_plan,
             column_names,
@@ -314,16 +247,9 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
             context->getSettingsRef()[Setting::max_threads]
         );
 
-        /// Reads of a serialized plan bypass the planner, which records what a read accesses.
-        if (context->hasQueryContext())
-            context->getQueryContext()->addQueryAccessInfo(storage->getStorageID(), column_names);
-
         /// Preserve the mutable_context for the lifetime of query execution
         /// because source processors (e.g., StorageKeeperMapSource) may hold weak_ptr to it
         reading_plan.addInterpreterContext(mutable_context);
-        /// The reading step keeps this copy and consults `make_distributed_plan` in it when it builds its
-        /// IN sets, so a fallback of the plan has to be able to turn the setting off here as well.
-        reading_plan.addDistributedPlanDecisionContext(mutable_context);
     }
 
     if (!reading_plan.isInitialized())
@@ -356,7 +282,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
 
 void QueryPlan::resolveStorages(const ContextPtr & context)
 {
-    StackWithMemoryTracking<QueryPlan::Node *> stack;
+    std::stack<QueryPlan::Node *> stack;
     stack.push(getRootNode());
     while (!stack.empty())
     {
@@ -366,13 +292,7 @@ void QueryPlan::resolveStorages(const ContextPtr & context)
         if (const auto * delayed_creating_sets = typeid_cast<const DelayedCreatingSetsStep *>(node->step.get()))
         {
             for (const auto & set : delayed_creating_sets->getSets())
-            {
-                auto * set_plan = set->getQueryPlan();
-                set_plan->resolveStorages(context);
-                /// The set-source plan is kept aside, so the contexts its resolved reads captured must be handed to
-                /// this plan for a fallback to reach them, as the planner does for the set sources it builds.
-                takeContextsFrom(*set_plan);
-            }
+                set->getQueryPlan()->resolveStorages(context);
         }
 
         for (auto * child : node->children)

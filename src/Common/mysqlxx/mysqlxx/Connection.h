@@ -15,7 +15,8 @@
 
 /// Disable LOAD DATA LOCAL INFILE because it is insecure
 #define MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE false
-/// See https://dev.mysql.com/doc/c-api/5.7/en/c-api-auto-reconnect.html
+/// Ignored: the library never reconnects by itself, because a session it opens would skip the checks of
+/// `Connection::connect`. A lost connection is opened again with `connect` by `Pool`.
 /// NOLINTEND(modernize-macro-to-enum)
 #define MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT true
 
@@ -81,9 +82,7 @@ public:
         unsigned timeout = MYSQLXX_DEFAULT_TIMEOUT,
         unsigned rw_timeout = MYSQLXX_DEFAULT_RW_TIMEOUT,
         bool enable_local_infile = MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE,
-        bool opt_reconnect = MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT,
-        bool enable_compression = false,
-        const char * ssl_key_passphrase = "");
+        bool opt_reconnect = MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT);
 
     /// Creates connection. Can be used if Poco::Util::Application is using.
     /// All settings will be got from config_name section of configuration.
@@ -104,9 +103,7 @@ public:
         unsigned timeout = MYSQLXX_DEFAULT_TIMEOUT,
         unsigned rw_timeout = MYSQLXX_DEFAULT_RW_TIMEOUT,
         bool enable_local_infile = MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE,
-        bool opt_reconnect = MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT,
-        bool enable_compression = false,
-        const char * ssl_key_passphrase = "");
+        bool opt_reconnect = MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT);
 
     void connect(const std::string & config_name)
     {
@@ -121,10 +118,8 @@ public:
         std::string ssl_ca = cfg.getString(config_name + ".ssl_ca", "");
         std::string ssl_cert = cfg.getString(config_name + ".ssl_cert", "");
         std::string ssl_key = cfg.getString(config_name + ".ssl_key", "");
-        std::string ssl_key_passphrase = cfg.getString(config_name + ".ssl_key_passphrase", "");
         bool enable_local_infile = cfg.getBool(config_name + ".enable_local_infile", MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE);
         bool opt_reconnect = cfg.getBool(config_name + ".opt_reconnect", MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT);
-        bool enable_compression = cfg.getBool(config_name + ".enable_compression", false);
 
         unsigned timeout =
             cfg.getInt(config_name + ".connect_timeout",
@@ -149,18 +144,16 @@ public:
                 timeout,
                 rw_timeout,
                 enable_local_infile,
-                opt_reconnect,
-                enable_compression,
-                ssl_key_passphrase.c_str());
+                opt_reconnect);
     }
 
     /// If MySQL connection was established.
-    [[nodiscard]] bool connected() const;
+    bool connected() const;
 
     /// Disconnect from MySQL.
     void disconnect();
 
-    /// Tries to reconnect if connection was lost. Is true if connection is established after call.
+    /// Checks that the connection is alive. Does not reconnect: a lost connection is opened again with `connect`.
     bool ping();
 
     /// Creates query. It can be set with query string or later.
