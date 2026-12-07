@@ -987,34 +987,24 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
         return {};
 
     bool compiled_here = false;
-    std::shared_ptr<CompiledRegexpBitstreamHolder> holder;
-    try
+    auto [entry, _] = compiled_expression_cache->getOrSet(key, [&]() -> std::shared_ptr<CompiledExpressionCacheEntry>
     {
-        auto [entry, _] = compiled_expression_cache->getOrSet(key, [&]() -> std::shared_ptr<CompiledExpressionCacheEntry>
+        /// Only for the choice of the engine (see `MatchImpl`), so a case-insensitive pattern has none.
+        std::string required_substring;
+        if (!case_insensitive && !pattern.contains("(?"))
         {
-            /// Only for the choice of the engine (see `MatchImpl`), so a case-insensitive pattern has none.
-            std::string required_substring;
-            if (!case_insensitive && !pattern.contains("(?"))
-            {
-                auto analysis = OptimizedRegularExpression::analyze(pattern);
-                if (analysis.alternatives.empty())
-                    required_substring = std::move(analysis.required_substring);
-            }
-            auto compiled = compileBitstreamMatcher(*program, std::move(required_substring));
-            compiled_here = true;
-            return compiled;
-        });
-        holder = std::static_pointer_cast<CompiledRegexpBitstreamHolder>(entry);
-    }
-    catch (...)
-    {
-        tryLogCurrentException(getLogger("CompileRegexp"), "Failed to JIT-compile a regular expression to bit streams, falling back");
-        return {};
-    }
+            auto analysis = OptimizedRegularExpression::analyze(pattern);
+            if (analysis.alternatives.empty())
+                required_substring = std::move(analysis.required_substring);
+        }
+        auto compiled = compileBitstreamMatcher(*program, std::move(required_substring));
+        compiled_here = true;
+        return compiled;
+    });
 
     if (compiled_here)
         ProfileEvents::increment(ProfileEvents::CompileRegexpFunction);
-    return make_result(std::move(holder));
+    return make_result(std::static_pointer_cast<CompiledRegexpBitstreamHolder>(entry));
 }
 
 void matchRegexpBitstream(
