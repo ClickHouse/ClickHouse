@@ -15,7 +15,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultColumns.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultType.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/maybeRepeatNodeResult.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/repeatExpressionResult.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/pushDownLabelMatchers.h>
 
 
@@ -124,7 +124,14 @@ namespace
 
     SQLQueryPiece visitNode(const Node * node, ConverterContext & context)
     {
-        return maybeRepeatNodeResult(node, visitNodeImpl(node, context), context);
+        auto piece = visitNodeImpl(node, context);
+        chassert(piece.node == node);
+
+        const auto * repeat_range = context.node_range_getter.tryGetRepeatRange(node);
+        if (!repeat_range)
+            return piece;
+
+        return repeatExpressionResult(std::move(piece), *repeat_range, context);
     }
 }
 

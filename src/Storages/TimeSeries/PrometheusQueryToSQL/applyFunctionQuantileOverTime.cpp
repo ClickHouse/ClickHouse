@@ -29,7 +29,7 @@ SQLQueryPiece applyFunctionQuantileOverTime(
     checkArgumentType(function_node, arguments, 0, ResultType::SCALAR, context);
     checkArgumentType(function_node, arguments, 1, ResultType::RANGE_VECTOR, context);
 
-    auto node_range = context.node_range_getter.get(function_node);
+    auto node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 

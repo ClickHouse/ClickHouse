@@ -70,7 +70,7 @@ namespace
             return std::move(expression);
         }
 
-        auto node_range = context.node_range_getter.get(offset_node);
+        auto node_range = context.node_range_getter.getEvaluationRange(offset_node);
         if (node_range.empty())
             return SQLQueryPiece{offset_node, offset_node->result_type, StoreMethod::EMPTY};
 
@@ -97,8 +97,7 @@ namespace
             case StoreMethod::SCALAR_GRID:
             case StoreMethod::VECTOR_GRID:
             {
-                /// The `Offset` node is in a step-invariant subtree, evaluated at its first step only and repeated by
-                /// `maybeRepeatNodeResult`, so its range is a single step too.
+                /// The `Offset` node is in a step-invariant subtree, evaluated at its first step only, so its range is a single step too.
                 expression.start_time = node_range.start_time;
                 expression.end_time = node_range.end_time;
                 expression.step = node_range.step;

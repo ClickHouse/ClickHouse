@@ -17,15 +17,19 @@ public:
     NodeEvaluationRangeGetter(std::shared_ptr<const PrometheusQueryTree> promql_tree_,
                               const PrometheusQueryEvaluationSettings & settings_);
 
-    /// Returns the evaluation range for a specific node of a PrometheusQueryTree.
-    const NodeEvaluationRange & get(const Node * node) const;
+    /// Returns the evaluation range for a specific node of a PrometheusQueryTree. For example, in the range query
+    /// `max_over_time(abs(x @ 100)[300s:100s])` from 1000 to 2000 with step 100, it's 1000 to 2000 with step 100 for
+    /// `max_over_time`, only 800 for the step-invariant `abs(x @ 100)`, the first step of the subquery (see `tryGetRepeatRange`),
+    /// and only 100 for `x`.
+    [[nodiscard]] const NodeEvaluationRange & getEvaluationRange(const Node * node) const;
 
-    /// Returns the evaluation range of the whole query.
-    const NodeEvaluationRange & getQueryRange() const { return query_range; }
+    /// Returns the evaluation range of the whole query: 1000 to 2000 with step 100 in the example above.
+    [[nodiscard]] const NodeEvaluationRange & getQueryRange() const { return query_range; }
 
     /// Returns the range the result of `node` is repeated over if `node` is the root of a step-invariant subtree, whose own
-    /// range (see `get`) is the first step only. Returns nullptr for other nodes.
-    const NodeEvaluationRange * tryGetNodeRepeatRange(const Node * node) const;
+    /// range (see `getEvaluationRange`) is the first step only. Returns nullptr for other nodes. In the example above, it's
+    /// 800 to 2000 with step 100 for `abs(x @ 100)`: the grid of the subquery, not of the query.
+    [[nodiscard]] const NodeEvaluationRange * tryGetRepeatRange(const Node * node) const;
 
 private:
     void visitNode(const Node * node, const NodeEvaluationRange & range,
@@ -49,8 +53,8 @@ private:
     DurationType instant_selector_window{};
     DurationType default_subquery_step{};
 
-    UnorderedMapWithMemoryTracking<const Node *, NodeEvaluationRange> map;
-    UnorderedMapWithMemoryTracking<const Node *, NodeEvaluationRange> node_result_repeat_range_map;
+    UnorderedMapWithMemoryTracking<const Node *, NodeEvaluationRange> evaluation_ranges;
+    UnorderedMapWithMemoryTracking<const Node *, NodeEvaluationRange> repeat_ranges;
 };
 
 }

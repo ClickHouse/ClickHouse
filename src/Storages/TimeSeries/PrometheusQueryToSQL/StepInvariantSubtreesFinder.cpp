@@ -3,6 +3,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/tryGetInstantSelector.h>
 
 #include <algorithm>
 
@@ -10,6 +11,8 @@ namespace DB::PrometheusQueryToSQL
 {
 namespace
 {
+/// Whether a call of `function_name` can vary with the evaluation time even if all its arguments are step-invariant, e.g.
+/// `time` or `predict_linear`.
 bool isAtModifierUnsafe(std::string_view function_name)
 {
     /// No query context functions (`step`, `range`, `start`, `end`): `fromQueryContextFunction` computes them from the range
@@ -30,26 +33,26 @@ bool isAtModifierUnsafe(std::string_view function_name)
     return std::ranges::contains(unsafe_functions, function_name);
 }
 
-bool isTimestampOfFixedSelector(const PrometheusQueryTree::Function & function)
+/// Whether `function` is `timestamp` of a step-invariant instant selector, e.g. `timestamp(x @ 100)`, but not
+/// `timestamp(abs(x @ 100))`.
+bool isTimestampOfFixedSelector(
+    const PrometheusQueryTree::Function & function, const VectorWithMemoryTracking<bool> & is_child_step_invariant)
 {
     if ((function.function_name != "timestamp") || (function.getArguments().size() != 1))
         return false;
 
-    const auto * argument = function.getArguments().front();
-    if (argument->node_type != NodeType::Offset)
-        return false;
-
-    const auto & offset = static_cast<const PrometheusQueryTree::Offset &>(*argument);
-    return offset.hasAtModifier() && (offset.getExpression()->node_type == NodeType::InstantSelector);
+    /// `applyFunctionTimestamp` returns the samples' own timestamps only for an argument that `tryGetInstantSelector` accepts.
+    return is_child_step_invariant.front() && tryGetInstantSelector(function.getArguments().front());
 }
 
-bool isStepInvariant(const Node * node, const VectorWithMemoryTracking<bool> & children)
+/// Whether `node` is step-invariant, given whether each of its children is.
+bool isStepInvariant(const Node * node, const VectorWithMemoryTracking<bool> & is_child_step_invariant)
 {
     const auto all_children_step_invariant = [&]()
     {
-        for (const auto is_child_step_invariant : children)
+        for (const auto is_step_invariant : is_child_step_invariant)
         {
-            if (!is_child_step_invariant)
+            if (!is_step_invariant)
                 return false;
         }
 
@@ -65,9 +68,11 @@ bool isStepInvariant(const Node * node, const VectorWithMemoryTracking<bool> & c
         case NodeType::InstantSelector:
         case NodeType::RangeSelector:
         case NodeType::Subquery:
+            /// Their window ends at the evaluation time and moves with it, even for a subquery of a step-invariant expression.
             return false;
 
         case NodeType::Offset:
+            /// The child is a selector or a subquery (see above): only a fixed @ makes its window the same at every step.
             return static_cast<const PrometheusQueryTree::Offset &>(*node).hasAtModifier();
 
         case NodeType::UnaryOperator:
@@ -77,17 +82,21 @@ bool isStepInvariant(const Node * node, const VectorWithMemoryTracking<bool> & c
         case NodeType::AggregationOperator:
             /// The parameter doesn't count, as in Prometheus: it's evaluated with the rest of the step-invariant subtree at the first
             /// step, so `topk(scalar(k), v @ t)` reads `k` once. The converter checks the arguments later, so there may be none here.
-            return !children.empty() && children.back();
+            /// The vector argument is the last one for every valid query.
+            return !is_child_step_invariant.empty() && is_child_step_invariant.back();
 
         case NodeType::Function:
         {
             const auto & function = static_cast<const PrometheusQueryTree::Function &>(*node);
-            return isTimestampOfFixedSelector(function)
+            /// `timestamp` is unsafe because a computed vector carries the evaluation time as its timestamp, but a selector's
+            /// samples keep their own, and with a fixed @ they are the same samples at every step.
+            return isTimestampOfFixedSelector(function, is_child_step_invariant)
                 || (!isAtModifierUnsafe(function.function_name) && all_children_step_invariant());
         }
     }
 }
 
+/// Whether the result of a step-invariant `node` can be evaluated once and repeated, so `node` can be a root.
 bool canBeRepeated(const Node * node)
 {
     /// A literal is already a constant, and a range vector is read by its function, which handles the frozen window itself.

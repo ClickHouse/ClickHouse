@@ -15,7 +15,7 @@ struct ConverterContext;
 /// For example, `rate(v[5m] @ 1600000000)[1h:10m]` evaluated at 1700003600 is a
 /// subquery with six steps at 1700000600, 1700001200, ..., 1700003600, and each of them gets the rate calculated over
 /// the same window (1599999700, 1600000000], not over a window ending at the step's own timestamp.
-/// The functions below give the translators of the range functions that frozen window, and `maybeRepeatNodeResult` repeats
+/// The functions below give the translators of the range functions that frozen window, and `repeatExpressionResult` repeats
 /// the result of such a function (see `StepInvariantSubtreesFinder`). The exception is `predict_linear`:
 /// its result depends on the evaluation time, so PromQL evaluates it at every step even with a fixed @ (see
 /// AtModifierUnsafeFunctions in Prometheus); its translator uses the frozen window but shifts the prediction per step.
@@ -37,9 +37,4 @@ void checkNoTimeVaryingArgumentWithFixedAt(
 /// or its own evaluation range shifted back by an offset, because an offset keeps the timestamps of the samples.
 NodeEvaluationRange getRangeAggregationRange(
     const SQLQueryPiece & range_argument, const NodeEvaluationRange & node_range, ConverterContext & context);
-
-/// Repeats the single value aggregated on a fixed @ grid over the `result_grid_size` points of the outer query grid.
-ASTPtr repeatFixedAtResultOverGrid(
-    ASTPtr && aggregate_values, const NodeEvaluationRange & aggregation_range, size_t result_grid_size);
-
 }

@@ -220,7 +220,7 @@ SQLQueryPiece applyFunctionOverRange(
     const auto * impl_info = getImplInfo(function_name);
     chassert(impl_info);
 
-    auto node_range = context.node_range_getter.get(node);
+    auto node_range = context.node_range_getter.getEvaluationRange(node);
     if (node_range.empty())
         return SQLQueryPiece{node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 

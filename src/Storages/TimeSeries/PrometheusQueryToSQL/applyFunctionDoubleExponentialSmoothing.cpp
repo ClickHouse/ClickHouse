@@ -23,7 +23,7 @@ SQLQueryPiece applyFunctionDoubleExponentialSmoothing(
     checkArgumentType(function_node, arguments, 1, ResultType::SCALAR, context);
     checkArgumentType(function_node, arguments, 2, ResultType::SCALAR, context);
 
-    auto node_range = context.node_range_getter.get(function_node);
+    auto node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 

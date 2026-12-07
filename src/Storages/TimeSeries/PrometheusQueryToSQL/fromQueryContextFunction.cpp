@@ -16,7 +16,7 @@ SQLQueryPiece fromQueryContextFunction(
 
     checkNumberOfArguments(function_node, arguments, 0);
 
-    const auto & node_range = context.node_range_getter.get(function_node);
+    const auto & node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, ResultType::SCALAR, StoreMethod::EMPTY};
 
