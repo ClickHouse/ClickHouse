@@ -1019,8 +1019,8 @@ MSSQL::ConnectionPoolPtr StorageMSSQL::createConnectionPool(const Configuration 
     parameters.user = configuration.username;
     parameters.password = configuration.password;
     parameters.trust_server_certificate = settings[MSSQLSetting::trust_server_certificate];
-    parameters.connect_timeout = Poco::Timespan(static_cast<Int64>(settings[MSSQLSetting::connect_timeout].value), 0);
-    parameters.read_write_timeout = Poco::Timespan(static_cast<Int64>(settings[MSSQLSetting::read_write_timeout].value), 0);
+    parameters.connect_timeout = Poco::Timespan(static_cast<long>(settings[MSSQLSetting::connect_timeout].value), 0);
+    parameters.read_write_timeout = Poco::Timespan(static_cast<long>(settings[MSSQLSetting::read_write_timeout].value), 0);
 
     const String & encrypt = settings[MSSQLSetting::encrypt];
     if (encrypt == "mandatory")
