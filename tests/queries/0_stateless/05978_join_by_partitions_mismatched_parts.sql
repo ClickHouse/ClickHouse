@@ -7,7 +7,6 @@ SET enable_analyzer = 1;
 SET max_threads = 4;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SET query_plan_join_shard_by_pk_ranges = 0;
-SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 SET join_algorithm = 'hash';
 
 DROP TABLE IF EXISTS jbp_l;

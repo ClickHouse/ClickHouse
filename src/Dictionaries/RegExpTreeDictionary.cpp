@@ -690,8 +690,8 @@ struct MatchContext
 };
 
 UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
-    const ColumnString::Chars & keys_data,
-    const ColumnString::Offsets & keys_offsets,
+    ColumnString::CharsView keys_data,
+    ColumnString::OffsetsView keys_offsets,
     const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
     DefaultMapOrFilter default_or_filter,
     std::optional<size_t> collect_values_limit) const
