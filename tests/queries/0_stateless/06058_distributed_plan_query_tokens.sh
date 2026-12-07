@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-parallel
 # no-fasttest: the test enables failpoints.
-# no-parallel: the failpoints lose the reply to the next `open_query`, shorten the lease of new queries and expire every query
-# open on the server.
+# no-parallel: the failpoints lose the reply to the next `open_query`, shorten the lease of new queries, expire every query
+# open on the server and lose the `cancel_query` requests of the next teardown.
 #
 # A distributed query opens itself on each worker before its first batch there (`open_query`, which returns a new token and
 # the lease on every call), keeps it open by its status polls and, on a worker that gets none, by `renew_query`, and its
-# teardown cleans it up on every worker it was opened on (`cleanup_query`). A query not renewed within its lease is cancelled
-# and dropped by the worker. The tables show the requests of the coordinator next to what the workers logged.
+# teardown cleans it up on every worker it was opened on (`cleanup_query`), which also cancels the tasks still running there.
+# A query not renewed within its lease is cancelled and dropped by the worker. The tables show the requests of the
+# coordinator next to what the workers logged.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -17,14 +18,16 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 function cleanup()
 {
-    for failpoint in stateless_worker_open_query_reply_lost stateless_worker_short_query_lease stateless_worker_expire_queries
+    for failpoint in stateless_worker_open_query_reply_lost stateless_worker_short_query_lease stateless_worker_expire_queries \
+        distributed_plan_cancel_query_lost
     do
         $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $failpoint" 2>/dev/null || true
     done
 }
 trap cleanup EXIT
 
-$CLICKHOUSE_CLIENT --query "CREATE TABLE t_query_tokens (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY v"
+# Small granules: a reader sees a cancellation between two of them, and its `sleepEachRow` runs over a whole granule.
+$CLICKHOUSE_CLIENT --query "CREATE TABLE t_query_tokens (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1000"
 $CLICKHOUSE_CLIENT --query "INSERT INTO t_query_tokens SELECT number % 1000, number FROM numbers(100000)"
 
 AGGREGATION="SELECT count(), sum(c) FROM (SELECT k, count() AS c FROM t_query_tokens GROUP BY k)"
@@ -111,3 +114,24 @@ echo "-- renewed_while_waiting: with a lease of 3 s the query is renewed (renewe
 echo "-- the leases end while the readers run, so the workers cancel the tasks (worker_expired = opens) and the query fails"
 echo "-- (result_same = 0)."
 print_token_cases renewed_while_waiting expired_while_running
+
+# The teardown's `cancel_query` requests are lost, so the slow readers still run when `cleanup_query` arrives.
+LOST_ID="${CASE_RUN}_cancel_lost"
+$CLICKHOUSE_CLIENT --query_id "$LOST_ID" --query "SELECT count() FROM t_query_tokens WHERE sleepEachRow(0.001) = 0
+    SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 4" > /dev/null 2>&1 &
+CLIENT_PID=$!
+wait_for_running_tasks "$LOST_ID" > /dev/null
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT distributed_plan_cancel_query_lost"
+$CLICKHOUSE_CLIENT --query "KILL QUERY WHERE query_id = '$LOST_ID' ASYNC" > /dev/null
+wait $CLIENT_PID
+LOST_LINES="SELECT countIf(message LIKE 'Opened query %') AS opened,
+        countIf(message LIKE 'Cancelled the % tasks of query %') AS cancelled,
+        countIf(message LIKE 'Cleaned up query %' AND message NOT LIKE '%: 0 tasks still running') AS cleaned_up_while_running,
+        countIf(message LIKE 'The last task of query % has ended after its cleanup') AS ended_after_cleanup
+    FROM $TEXT_LOG AND message LIKE '%uery $(unique_id_of "$LOST_ID") under token %'"
+wait_for "SELECT opened > 0 AND ended_after_cleanup = opened FROM ($LOST_LINES)" > /dev/null
+
+echo "-- cancel_query_lost: no worker gets cancel_query (cancelled = 0), so the readers still run at the cleanup on every worker"
+echo "-- (cleaned_up_while_running = opened); the cleanup cancels them, and each worker drops the query once they have ended"
+echo "-- (ended_after_cleanup = opened)."
+$CLICKHOUSE_CLIENT --query "$LOST_LINES SETTINGS output_format_pretty_row_numbers = 0 FORMAT PrettyCompactMonoBlock"

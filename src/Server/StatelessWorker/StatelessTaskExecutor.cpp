@@ -226,7 +226,7 @@ bool StatelessTaskExecutor::renewQuery(const String & unique_query_id, const Str
 StatelessTaskExecutor::QueryEntry * StatelessTaskExecutor::findQueryLocked(const String & unique_query_id, const String & token)
 {
     auto it = queries.find(token);
-    if (it == queries.end() || it->second.unique_query_id != unique_query_id)
+    if (it == queries.end() || it->second.released || it->second.unique_query_id != unique_query_id)
         return nullptr;
     return &it->second;
 }
@@ -517,7 +517,7 @@ void StatelessTaskExecutor::cancelQuery(const String & unique_query_id, const St
     LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelled the {} tasks of query {} under token {}", cancelled, unique_query_id, token);
 }
 
-/// TODO AI made this decision: a task still running at the cleanup stays in `tasks` until it is forgotten or the worker shuts down.
+/// TODO AI made this decision: the cleanup also cancels, so the tasks stop when the coordinator's `cancel_query` did not arrive.
 void StatelessTaskExecutor::cleanupQuery(const String & unique_query_id, const String & token)
 {
     std::lock_guard lock(tasks_mutex);
@@ -527,8 +527,11 @@ void StatelessTaskExecutor::cleanupQuery(const String & unique_query_id, const S
         LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaning up query {}: token {} is unknown", unique_query_id, token);
         return;
     }
+    closeQueryLocked(*query);
+    query->released = true;
     const size_t running = dropEndedTasksLocked(*query);
-    queries.erase(token);
+    if (running == 0)
+        queries.erase(token);
     LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaned up query {} under token {}: {} tasks still running", unique_query_id, token, running);
 }
 
@@ -542,6 +545,18 @@ void StatelessTaskExecutor::expireQueries()
     for (auto it = queries.begin(); it != queries.end();)
     {
         auto & [token, query] = *it;
+        if (query.released)
+        {
+            if (dropEndedTasksLocked(query) != 0)
+            {
+                ++it;
+                continue;
+            }
+            LOG_DEBUG(getLogger("StatelessTaskExecutor"), "The last task of query {} under token {} has ended after its cleanup",
+                query.unique_query_id, token);
+            it = queries.erase(it);
+            continue;
+        }
         if (!expire_all && now < query.expires_at)
         {
             ++it;

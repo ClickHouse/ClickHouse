@@ -39,7 +39,7 @@ bool renewQuery(const String & endpoint_uri, const String & unique_query_id, con
 /// Closes `token` to new starts and cancels its tasks on the worker.
 void cancelQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);
 
-/// Drops `token` and its ended tasks on the worker.
+/// Closes `token` on the worker, cancels its tasks and drops them, a running one once it ends.
 void cleanupQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);
 
 void forgetTask(const String & endpoint_uri, const String & task_id, const ContextPtr & context);

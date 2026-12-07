@@ -101,7 +101,7 @@ public:
     TaskStatus getStatus(const String & task_id, UInt64 wait_milliseconds);
     /// Closes the token to new starts and cancels its tasks; an unknown token is ignored.
     void cancelQuery(const String & unique_query_id, const String & token);
-    /// Drops the token with its ended tasks; a task still running stays until shutdown. An unknown token is ignored.
+    /// Closes the token, cancels its tasks still running and drops it once they have ended; an unknown token is ignored.
     void cleanupQuery(const String & unique_query_id, const String & token);
     Result forgetTask(const String & task_id);
 
@@ -176,6 +176,8 @@ private:
     {
         String unique_query_id;
         bool open = true;
+        /// Cleaned up by the coordinator: unknown to requests, and dropped once its tasks have ended.
+        bool released = false;
         /// Renewed by every request under the token while it is open.
         std::chrono::steady_clock::time_point expires_at = std::chrono::steady_clock::time_point::max();
         UInt64 lease_ms = 0;
@@ -183,7 +185,7 @@ private:
         UnorderedSetWithMemoryTracking<String> task_ids;
     };
 
-    /// The entry of `token` if it belongs to `unique_query_id`, nullptr otherwise.
+    /// The entry of `token` if it belongs to `unique_query_id` and is not released, nullptr otherwise.
     QueryEntry * findQueryLocked(const String & unique_query_id, const String & token) TSA_REQUIRES(tasks_mutex);
 
     static void renewLocked(QueryEntry & query);
@@ -194,7 +196,7 @@ private:
     /// Drops the ended tasks of the query; returns how many are still running.
     size_t dropEndedTasksLocked(const QueryEntry & query) TSA_REQUIRES(tasks_mutex);
 
-    /// Cancels the queries whose lease expired and drops the expired ones whose tasks have all ended.
+    /// Cancels the queries whose lease expired, and drops the expired and the released ones whose tasks have all ended.
     void expireQueries();
 
     const UInt64 query_lease_ms;

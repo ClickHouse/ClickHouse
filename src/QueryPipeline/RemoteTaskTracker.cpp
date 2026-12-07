@@ -40,6 +40,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char distributed_plan_status_check_reenqueue_fault[];
+    extern const char distributed_plan_cancel_query_lost[];
 }
 
 RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, Int64 max_in_flight_requests_, ContextPtr context_,
@@ -226,6 +227,9 @@ void RemoteTaskTracker::cancel()
         for (auto & [_, stage] : all_stages)
             stage->tasks_to_check.clear();
     }
+
+    /// Models `cancel_query` requests that do not reach the workers: only the cleanup stops their tasks.
+    fiu_do_on(FailPoints::distributed_plan_cancel_query_lost, { tasks_to_cancel.clear(); });
 
     UnorderedSetWithMemoryTracking<String> workers_to_cancel;
     for (const auto & task : tasks_to_cancel)
