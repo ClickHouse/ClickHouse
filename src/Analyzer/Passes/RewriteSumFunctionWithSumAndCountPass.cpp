@@ -103,7 +103,6 @@ public:
         lhs->getArguments().getNodes().push_back(argument);
         resolveAggregateFunctionNodeByName(*lhs, lhs->getFunctionName());
 
-        /// For `a Int64`, `sum(a + 1.)` adds in `Float64`, but `sum(a)` overflows `Int64`.
         if (!adds_like_sum(lhs->getResultType()))
         {
             argument = createCastFunction(argument, column_type->isNullable() ? makeNullable(sum_type) : sum_type, getContext());
