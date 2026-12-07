@@ -248,12 +248,14 @@ Pipe ReadFromParallelReplicasStep::createPipeForSingeReplica(
             add_agg_info = !agg->getFinal();
     }
 
-    /// The split never lifts through `TotalsHavingStep`: the totals of the split aggregation are computed on the
-    /// initiator, above the merge. So a fragment has totals only in a part that every replica reads whole, e.g. the
-    /// broadcast side of a join with `WITH TOTALS`, every replica sends the same totals, and uniting the pipes keeps
-    /// the first of them (`Pipe::unitePipes`).
+    /// The fragment is what lies below the `ParallelReplicasSplitStep`, which is moved up the plan but never above a
+    /// `TotalsHavingStep`. So when an aggregation is divided between the replicas and the initiator, its totals are
+    /// computed on the initiator, after the merge, and a fragment has totals only in a part that every replica reads
+    /// whole, e.g. the broadcast side of a join with `WITH TOTALS`. Every replica then computes the same totals.
+    /// With a local plan (`exclude_pool_index`), the local branch runs this fragment too and produces those totals,
+    /// so the ones the replicas send are not used: the totals of the result have that single source.
     bool add_totals = false;
-    if (const auto * root = query_plan->getRootNode())
+    if (const auto * root = query_plan->getRootNode(); root && !exclude_pool_index.has_value())
     {
         VectorWithMemoryTracking<const QueryPlan::Node *> stack{root};
         while (!stack.empty() && !add_totals)

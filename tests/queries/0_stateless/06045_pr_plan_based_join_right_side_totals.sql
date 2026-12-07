@@ -49,5 +49,27 @@ LEFT JOIN (SELECT item_id, count() AS cnt FROM t_06045_m GROUP BY item_id WITH T
 ORDER BY ALL
 SETTINGS parallel_replicas_local_plan = 1, query_plan_join_swap_table = 'false';
 
+SELECT '-----';
+
+-- Without a local plan the totals of the result come from the replicas (`RemoteTotals`). With it, the local branch
+-- runs the same fragment and computes them (`TotalsHavingTransform`), and the totals the replicas send are not used.
+SELECT * FROM (SELECT item_id FROM t_06045) AS l
+LEFT JOIN (SELECT item_id FROM t_06045 GROUP BY item_id WITH TOTALS ORDER BY item_id) AS r ON l.item_id = r.item_id
+FORMAT Null SETTINGS parallel_replicas_local_plan = 0, log_processors_profiles = 1, log_comment = '06045_totals_without_local_plan';
+SELECT * FROM (SELECT item_id FROM t_06045) AS l
+LEFT JOIN (SELECT item_id FROM t_06045 GROUP BY item_id WITH TOTALS ORDER BY item_id) AS r ON l.item_id = r.item_id
+FORMAT Null SETTINGS parallel_replicas_local_plan = 1, log_processors_profiles = 1, log_comment = '06045_totals_with_local_plan';
+
+SYSTEM FLUSH LOGS query_log, processors_profile_log;
+
+SELECT q.log_comment, countIf(p.name = 'RemoteTotals') > 0 AS totals_from_replicas,
+    countIf(p.name = 'TotalsHavingTransform') > 0 AS totals_from_local_branch
+FROM system.query_log AS q LEFT JOIN system.processors_profile_log AS p ON p.query_id = q.query_id
+WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND q.type = 'QueryFinish' AND q.is_initial_query
+    AND startsWith(q.log_comment, '06045_totals_')
+    AND p.event_date >= yesterday()
+GROUP BY q.log_comment
+ORDER BY q.log_comment;
+
 DROP TABLE t_06045_m;
 DROP TABLE t_06045;
