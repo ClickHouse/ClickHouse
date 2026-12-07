@@ -6,6 +6,7 @@
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
@@ -434,6 +435,14 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         if (prefix.size() == limit_by_step->getColumns().size())
             limit_by_step->applyOrder(prefix);
 
+        /// `LIMIT BY` never breaks global order: the steps above may rely on it, so a spilling `LIMIT BY` has to
+        /// restore the order after the spill (see `LimitByStep::preserveInputOrder`). An empty description
+        /// carries no order to preserve. An order that the planner recorded for the `ORDER BY` of the query
+        /// is kept: this description lacks the columns that the steps below drop, so restoring by it alone
+        /// could break the requested order, while restoring the recorded order also keeps this one.
+        if (!properties->sort_description.empty() && !limit_by_step->preservesInputOrder())
+            limit_by_step->preserveInputOrder(properties->sort_description);
+
         return std::move(*properties);
     }
 
@@ -469,6 +478,25 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         properties->equivalences = {};
         if (transforming->getDataStreamTraits().preserves_sorting)
             return std::move(*properties);
+
+        /// Propagate the leading keys that `FillingStep` keeps sorted. Collated keys stay in: consumers that need
+        /// equal values to be adjacent (`DISTINCT`, `LIMIT BY`) drop them themselves.
+        if (const auto * filling_step = typeid_cast<const FillingStep *>(transforming))
+        {
+            const auto & filling_description = filling_step->getSortDescription();
+            const size_t preserved = std::min(filling_step->getPreservedSortPrefixSize(), properties->sort_description.size());
+
+            SortDescription prefix;
+            for (size_t i = 0; i < preserved; ++i)
+            {
+                if (properties->sort_description[i].column_name != filling_description[i].column_name)
+                    break;
+                prefix.push_back(properties->sort_description[i]);
+            }
+
+            if (!prefix.empty())
+                return {std::move(prefix), properties->sort_scope};
+        }
     }
 
     if (auto * union_step = typeid_cast<UnionStep *>(parent->step.get()))
