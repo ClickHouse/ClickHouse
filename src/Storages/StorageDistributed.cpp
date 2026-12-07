@@ -1270,7 +1270,7 @@ void StorageDistributed::read(
 }
 
 
-SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
+SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool async_insert)
 {
     checkLocalShardAccess(AccessType::INSERT, local_context);
 
@@ -1317,8 +1317,18 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
     else
         columns_to_send = metadata_snapshot->getSampleBlockNonMaterialized().getNames();
 
+    ContextPtr sink_context = local_context;
+    /// A flush that waits for the shards must not let them queue the rows: their flush may need
+    /// the worker held by this flush or by another flush waiting for this server.
+    if (insert_sync && async_insert)
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("async_insert", false);
+        sink_context = std::move(context_copy);
+    }
+
     /// DistributedSink will not own cluster, but will own ConnectionPools of the cluster
-    return std::make_shared<DistributedSink>(local_context, *this, metadata_snapshot, cluster, insert_sync, timeout, columns_to_send);
+    return std::make_shared<DistributedSink>(sink_context, *this, metadata_snapshot, cluster, insert_sync, timeout, columns_to_send);
 }
 
 
