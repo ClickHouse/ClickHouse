@@ -417,7 +417,7 @@ public:
     [[nodiscard]] size_t capacity() const { return column->capacity(); }
     ColumnAttributeValue<Value> operator[](size_t index) const { return {*column, index}; }
     [[nodiscard]] const IColumn & getColumn() const { return *column; }
-    void filter(const IColumn::Filter & mask, size_t result_size) { column = IColumn::mutate(column->filter(mask, result_size)); }
+    void filter(IColumn::FilterView mask, size_t result_size) { column = IColumn::mutate(column->filter(mask, result_size)); }
     /// A `Null` still takes a row to keep row numbers aligned; nullability is tracked by the layout.
     void insert(const Field & value)
     {
@@ -799,14 +799,14 @@ private:
 /// Deserialize columns from keys array using dictionary structure
 MutableColumns deserializeColumnsFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end);
 
 /// Deserialize columns with type and name from keys array using dictionary structure
 ColumnsWithTypeAndName deserializeColumnsWithTypeAndNameFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end);
 

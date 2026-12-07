@@ -223,7 +223,7 @@ concept MatcherType = std::same_as<Matcher, HasAnyTokensMatcher> || std::same_as
 
 /// Execute on Array(String) or Array(FixedString) column
 void searchOnArray(
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const StringColumnType auto & input_string,
     const ColumnNullable * null_map,
     PaddedPODArray<UInt8> & col_result,
