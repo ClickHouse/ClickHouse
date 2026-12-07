@@ -122,8 +122,8 @@ public:
 
 private:
     void fuzzVector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString & col_res,
         size_t input_rows_count) const
     {

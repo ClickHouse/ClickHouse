@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# no-fasttest: needs the libraries for zip archives and Avro.
+# no-fasttest: needs the library for Avro.
 
 # The third-party libraries that are written against zlib get its API from ClickHouse (see `src/IO/Deflate/compat`).
-# This test checks two of them against the reference implementation of zlib from the standard library of Python:
-# minizip-ng, which reads zip archives, and Boost.Iostreams, which Avro uses for its `deflate` codec.
+# This test checks DEFLATE against the reference implementation of zlib from the standard library of Python:
+# in zip archives, which ClickHouse reads without third-party libraries, and in Avro files,
+# whose `deflate` codec uses the API of zlib through Boost.Iostreams.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
