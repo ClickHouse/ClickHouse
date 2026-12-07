@@ -544,7 +544,7 @@ SubstraitExpressionConverter::convertProjection(const ActionsDAG & dag, const Bl
     {
         /// Pure pass-through or rename.
         for (size_t i = 0; i < sources.size(); ++i)
-            out.schema.append(output_header.getByPosition(i).name, input_schema.columns[i].type);
+            out.schema.append(output_header.getByPosition(i).name, input_schema[i].type);
         out.rel = std::move(child);
         return out;
     }
@@ -567,7 +567,7 @@ SubstraitExpressionConverter::convertProjection(const ActionsDAG & dag, const Bl
         else
         {
             expression = makeColumnReference(sources[i].passthrough_position);
-            type = input_schema.columns[sources[i].passthrough_position].type;
+            type = input_schema[sources[i].passthrough_position].type;
         }
         *project->add_expressions() = std::move(expression);
 
@@ -631,7 +631,7 @@ SubstraitExpressionConverter::convertNodeImpl(const ActionsDAG::Node & node)
             ConvertedExpression out;
             out.node = &node;
             out.expression = makeColumnReference(*position);
-            out.type = input_schema.columns[*position].type;
+            out.type = input_schema[*position].type;
             return out;
         }
         case ActionsDAG::ActionType::COLUMN: return constant_to_literal(); /// ColumnConst

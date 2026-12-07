@@ -292,21 +292,21 @@ bool sortReachesOutput(const IQueryPlanStep & step, bool any_child_sorted)
 void checkSchemaMirrorsHeader(const SubstraitSchema & schema, const IQueryPlanStep & step)
 {
     const auto & header = *step.getOutputHeader();
-    if (!std::ranges::equal(schema.columns, header, {}, &SubstraitColumn::name, &ColumnWithTypeAndName::name))
+    if (!std::ranges::equal(schema, header, {}, &SubstraitColumn::name, &ColumnWithTypeAndName::name))
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Step {} converted to Substrait with columns {}, but its header has {}",
             step.getName(),
-            fmt::join(schema.columns | std::views::transform(&SubstraitColumn::name), ", "),
+            fmt::join(schema | std::views::transform(&SubstraitColumn::name), ", "),
             header.dumpNames());
 
     for (size_t i = 0; i < schema.size(); ++i)
-        if (isNullableOrLowCardinalityNullable(header.getByPosition(i).type) && !isSubstraitTypeNullable(schema.columns[i].type))
+        if (isNullableOrLowCardinalityNullable(header.getByPosition(i).type) && !isSubstraitTypeNullable(schema[i].type))
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Step {} converted to Substrait with a required column {}, but it is Nullable in ClickHouse",
                 step.getName(),
-                schema.columns[i].name);
+                schema[i].name);
 }
 
 }
@@ -418,7 +418,7 @@ substrait::Plan SubstraitPlanSerializer::takePlan(const QueryPlan::Node & root)
 
     auto * root_rel = plan.add_relations()->mutable_root();
     root_rel->mutable_input()->Swap(&state.rel);
-    for (const auto & column : state.schema.columns)
+    for (const auto & column : state.schema)
         root_rel->add_names(column.name);
 
     extensions.declareUsedIn(plan);
@@ -521,7 +521,7 @@ SubstraitResult<SubstraitPlanSerializer::NodeState> SubstraitPlanSerializer::con
     auto * base_schema = read_rel->mutable_base_schema();
     auto * struct_type = base_schema->mutable_struct_();
     struct_type->set_nullability(substraitNullabilityOf(false));
-    for (const auto & column : out.schema.columns)
+    for (const auto & column : out.schema)
     {
         base_schema->add_names(column.name);
         *struct_type->add_types() = column.type;
@@ -607,7 +607,7 @@ SubstraitPlanSerializer::convertAggregation(const AggregatingStep & aggregating,
             return blocked(fmt::format("grouping key {} is not present in the child schema", params.keys[i]));
         *aggregate->add_grouping_expressions() = makeColumnReference(*position);
         grouping->add_expression_references(static_cast<UInt32>(i));
-        out.schema.append(params.keys[i], child.schema.columns[*position].type);
+        out.schema.append(params.keys[i], child.schema[*position].type);
     }
 
     for (const auto & description : params.aggregates)
@@ -620,7 +620,7 @@ SubstraitPlanSerializer::convertAggregation(const AggregatingStep & aggregating,
             if (!position)
                 return blocked(fmt::format("aggregate argument {} is not present in the child schema", argument));
             argument_positions.push_back(*position);
-            argument_types.push_back(child.schema.columns[*position].type);
+            argument_types.push_back(child.schema[*position].type);
         }
 
         auto mapping = mapAggregateFunction(description, argument_types, !params.keys.empty(), extensions);
@@ -679,7 +679,7 @@ SubstraitResult<SubstraitPlanSerializer::NodeState> SubstraitPlanSerializer::con
         const bool nulls_last = column.nulls_direction == column.direction;
 
         /// Substrait leaves NaN placement to the consumer. A leading `is_nan` key puts it between the values and NULL, as in ClickHouse.
-        const auto & key_type = child.schema.columns[*position].type;
+        const auto & key_type = child.schema[*position].type;
         if (isSubstraitFloatShort(substraitTypeShortName(key_type, extensions)))
         {
             auto * nan_field = sort->add_sorts();
@@ -751,8 +751,8 @@ SubstraitPlanSerializer::convertUnion(const VectorWithMemoryTracking<NodeState *
         if (schema.size() != first_schema.size())
             return blocked("UNION inputs have different widths");
         for (size_t j = 0; j < schema.size(); ++j)
-            if (!substraitTypesIdentical(schema.columns[j].type, first_schema.columns[j].type))
-                return blocked(fmt::format("UNION input types differ in column {}", first_schema.columns[j].name));
+            if (!substraitTypesIdentical(schema[j].type, first_schema[j].type))
+                return blocked(fmt::format("UNION input types differ in column {}", first_schema[j].name));
     }
 
     auto * set = out.rel.mutable_set();
@@ -780,7 +780,7 @@ SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, NodeStat
     /// DISTINCT over a subset of columns keeps arbitrary values of the others, which has no Substrait equivalent.
     /// TODO: come up with semantically honest translation.
     NameSet distinct_columns(distinct.getColumnNames().begin(), distinct.getColumnNames().end());
-    for (const auto & column : child.schema.columns)
+    for (const auto & column : child.schema)
         if (!distinct_columns.contains(column.name))
             return blocked(fmt::format("DISTINCT does not cover column {}", column.name));
 

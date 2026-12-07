@@ -96,10 +96,9 @@ struct SubstraitColumn
 /// The columns a converted subtree produces, in order. The Substrait-side mirror of the step's output header.
 /// Parents use it to resolve names into positions. ClickHouse references columns by name, Substrait by position.
 /// A type here is what the conversion emitted, which is not always derivable from the ClickHouse type.
-struct SubstraitSchema
+class SubstraitSchema
 {
-    VectorWithMemoryTracking<SubstraitColumn> columns;
-
+public:
     /// On duplicate names, gives the first position.
     [[nodiscard]] std::optional<size_t> positionByName(const String & name) const
     {
@@ -109,6 +108,9 @@ struct SubstraitSchema
     }
 
     [[nodiscard]] size_t size() const { return columns.size(); }
+    [[nodiscard]] const SubstraitColumn & operator[](size_t position) const { return columns[position]; }
+    [[nodiscard]] auto begin() const { return columns.begin(); }
+    [[nodiscard]] auto end() const { return columns.end(); }
 
     void append(String name, substrait::Type type)
     {
@@ -118,11 +120,12 @@ struct SubstraitSchema
 
     void appendAll(const SubstraitSchema & other)
     {
-        for (const auto & column : other.columns)
+        for (const auto & column : other)
             append(column.name, column.type);
     }
 
 private:
+    VectorWithMemoryTracking<SubstraitColumn> columns;
     UnorderedMapWithMemoryTracking<String, size_t> positions;
 };
 
