@@ -80,7 +80,8 @@ SELECT 'limit', 65505, toString((SELECT groupUniqArray(10)(s), groupUniqArray(10
 SELECT 'limit', 1000, toString((SELECT groupUniqArray(10)(fs) FROM t_lc)) = toString((SELECT groupUniqArray(10)(fs) FROM t_plain))
     SETTINGS max_block_size = 1000, enable_parallel_replicas = 0;
 
--- A full exact set of uniqCombined turns into HLL on any insert, also of a repeated value: a LowCardinality column must give the same result.
+-- A LowCardinality column adds each value once and must give the result of the plain column: a full exact
+-- set of uniqCombined stays exact on a repeated value.
 SELECT 'uniqCombined 4096',
     (SELECT uniqCombined(s), uniqCombined64(s) FROM (SELECT toLowCardinality(toString(number % 4096)) AS s FROM numbers(12288)))
     = (SELECT uniqCombined(s), uniqCombined64(s) FROM (SELECT toString(number % 4096) AS s FROM numbers(12288)))

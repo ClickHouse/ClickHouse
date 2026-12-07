@@ -105,10 +105,12 @@ public:
         }
         else if (container_type == details::ContainerType::MEDIUM)
         {
+            /// A full set turns into `HyperLogLogCounter` only on a new value, so a repeated value never
+            /// changes the state, and the count stays exact while the set holds every value.
             auto & container = getContainer<Medium>();
             if (container.size() < medium_set_size_max)
                 container.insert(value);
-            else
+            else if (!container.has(value))
             {
                 toLarge();
                 getContainer<Large>().insert(value);
@@ -147,12 +149,6 @@ public:
             {
                 auto & container = getContainer<Medium>();
 
-                if (container.size() >= medium_set_size_max)
-                {
-                    toLarge();
-                    continue;
-                }
-
                 size_t max_unique_values = std::min(n - i, medium_set_size_max - container.size());
                 size_t batch_end = i + max_unique_values;
 
@@ -162,15 +158,16 @@ public:
                     container.insert(values[i]);
                 }
 
+                /// A full set turns into `HyperLogLogCounter` only on a new value, as in `insert`.
                 for (; i < n; ++i)
                 {
-                    if (container.size() >= medium_set_size_max)
+                    if (container.size() < medium_set_size_max)
+                        container.insert(values[i]);
+                    else if (!container.has(values[i]))
                     {
                         toLarge();
                         break;
                     }
-
-                    container.insert(values[i]);
                 }
             }
             else if (container_type == details::ContainerType::LARGE)
@@ -205,8 +202,8 @@ public:
         /// This is common, as merging into an empty state happens in `-Merge`, `AggregatingSortedTransform`
         /// and squashing of aggregate function columns.
         /// The result is the same, because `HyperLogLogCounter` does not depend on the order of insertion.
-        /// Medium sets are not copied: the layout of a hash table depends on the order of insertion,
-        /// and so does, through the order of iteration, when a later merge converts it to `HyperLogLogCounter`.
+        /// Medium sets are not copied: a hash table is written in the order of its layout, which depends on
+        /// the order of insertion, so a copy would change the bytes of the merged state.
         if (rhs_container_type == details::ContainerType::LARGE && container_type != details::ContainerType::LARGE)
         {
             toLarge(std::make_unique<Large>(rhs.getContainer<Large>()));
