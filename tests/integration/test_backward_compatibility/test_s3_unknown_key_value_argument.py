@@ -6,7 +6,7 @@ from helpers.config_cluster import minio_secret_key
 cluster = ClickHouseCluster(__file__)
 
 # A released version that ignores an unknown key-value argument of the S3 parser. The definitions are stored
-# there, then the server restarts on the current binary, which rejects such a key only in a new definition.
+# there, then the server restarts on the current binary, which rejects such a key only in a new or restored definition.
 node = cluster.add_instance(
     "node",
     main_configs=["configs/backups.xml"],
@@ -76,7 +76,11 @@ def test_stored_unknown_key_value_argument(started_cluster):
     check_tables(tables)
 
     node.query("DROP TABLE t_as SYNC")
-    node.query("RESTORE TABLE t_as FROM File('s3_unknown_key_value_argument')")
+    # `RESTORE` checks a definition like `CREATE`, so the stored key needs the setting.
+    restore = "RESTORE TABLE t_as FROM File('s3_unknown_key_value_argument')"
+    error = node.query_and_get_error(restore)
+    assert "Unexpected key-value argument `foo_bar`" in error and "(BAD_ARGUMENTS)" in error, error
+    node.query(restore, settings={"throw_on_unknown_storage_setting": 0})
     check_tables(tables)
 
     # The stored key is still masked.
