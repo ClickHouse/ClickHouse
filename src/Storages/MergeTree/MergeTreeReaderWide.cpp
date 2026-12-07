@@ -10,6 +10,7 @@
 #include <Storages/MergeTree/DeserializationPrefixesCache.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeDataPartWide.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Common/escapeForFileName.h>
 #include <Common/FailPoint.h>
@@ -32,6 +33,11 @@ namespace DB
 namespace FailPoints
 {
     extern const char columns_cache_reader_pause_before_later_range[];
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsNonZeroUInt64 object_shared_data_max_paths_in_statistics;
 }
 
 namespace
@@ -1294,6 +1300,7 @@ void MergeTreeReaderWide::deserializePrefix(
 
         ISerialization::DeserializeBinaryBulkSettings deserialize_settings;
         deserialize_settings.read_statistics = true;
+        deserialize_settings.object_shared_data_max_paths_in_statistics = (*storage_settings)[MergeTreeSetting::object_shared_data_max_paths_in_statistics];
         deserialize_settings.prefixes_prefetch_callback = prefixes_prefetch_callback;
         deserialize_settings.data_part_type = MergeTreeDataPartType::Wide;
         deserialize_settings.prefixes_deserialization_thread_pool = settings.use_prefixes_deserialization_thread_pool ? &getMergeTreePrefixesDeserializationThreadPool().get() : nullptr;

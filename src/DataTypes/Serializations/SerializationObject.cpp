@@ -11,6 +11,7 @@
 #include <unordered_set>
 
 #include <Columns/ColumnObject.h>
+#include <Columns/ObjectSharedDataPathsStatistics.h>
 #include <Core/Defines.h>
 #include <Core/MergeTreeSerializationEnums.h>
 #include <DataTypes/DataTypeObject.h>
@@ -166,10 +167,12 @@ struct SerializeBinaryBulkStateObject: public ISerialization::SerializeBinaryBul
     /// The shared typed paths go into the typed shared data only inside data parts.
     bool use_typed_shared_data = false;
     ISerialization::SerializeBinaryBulkStatePtr typed_shared_data_state;
-    /// Paths statistics.
+    /// Dynamic paths statistics.
     ColumnObject::Statistics statistics;
     /// If true, statistics will be recalculated during serialization.
     bool recalculate_statistics = false;
+    /// Counts the shared data paths when statistics are recalculated.
+    std::optional<ObjectSharedDataPathsCounter> shared_data_paths_counter;
 
     /// For flattened serialization only. string_views reference path data inside the Object column
     /// (shared data paths and dynamic paths map keys), which stays alive during serialization.
@@ -297,7 +300,7 @@ void SerializationObject::enumerateStreams(EnumerateStreamsSettings & settings, 
             {
                 shared_data_serialization_version = SerializationObjectSharedData::SerializationVersion(settings.object_shared_data_serialization_version);
                 /// Avoid creating buckets in shared data for Wide part if shared data is empty.
-                if (settings.data_part_type != MergeTreeDataPartType::Wide || !column_object->getOrCalculateStatistics()->shared_data_paths_statistics.empty())
+                if (settings.data_part_type != MergeTreeDataPartType::Wide || column_object->hasSharedDataPathsStatistics())
                     num_buckets = settings.object_shared_data_buckets;
             }
 
@@ -412,7 +415,8 @@ void SerializationObject::serializeBinaryBulkStatePrefix(
     for (const auto & path : object_state->sorted_dynamic_paths)
         writeStringBinary(path, *stream);
 
-    const auto & statistics = column_object.getOrCalculateStatistics();
+    const size_t max_shared_data_paths
+        = settings.object_shared_data_max_paths_in_statistics.value_or(ColumnObject::Statistics::DEFAULT_MAX_SHARED_DATA_PATHS);
 
     SerializationObjectSharedData::SerializationVersion shared_data_serialization_version(SerializationObjectSharedData::SerializationVersion::MAP);
     size_t shared_data_buckets = 1;
@@ -428,7 +432,7 @@ void SerializationObject::serializeBinaryBulkStatePrefix(
             || shared_data_serialization_version.value == SerializationObjectSharedData::SerializationVersion::ADVANCED_CHUNKED)
         {
             /// Avoid creating buckets for Wide part if shared data is empty.
-            if (settings.data_part_type != MergeTreeDataPartType::Wide || !statistics->shared_data_paths_statistics.empty())
+            if (settings.data_part_type != MergeTreeDataPartType::Wide || column_object.hasSharedDataPathsStatistics())
                 shared_data_buckets = settings.object_shared_data_buckets;
 
             writeVarUInt(shared_data_buckets, *stream);
@@ -438,6 +442,17 @@ void SerializationObject::serializeBinaryBulkStatePrefix(
     /// Write statistics in prefix if needed.
     if (settings.write_statistics == SerializeBinaryBulkSettings::StatisticsMode::PREFIX)
     {
+        const auto statistics = column_object.getOrCalculateStatistics(max_shared_data_paths);
+        /// Statistics taken from the sources have more paths than the limit if it was lowered since they were built.
+        const auto * shared_data_paths_statistics = &statistics->shared_data_paths_statistics;
+        ColumnObject::Statistics::SharedDataPathsStatistics trimmed_shared_data_paths_statistics;
+        if (shared_data_paths_statistics->size() > max_shared_data_paths)
+        {
+            trimmed_shared_data_paths_statistics = *shared_data_paths_statistics;
+            keepMostFrequentSharedDataPaths(trimmed_shared_data_paths_statistics, max_shared_data_paths);
+            shared_data_paths_statistics = &trimmed_shared_data_paths_statistics;
+        }
+
         /// First, write statistics for dynamic paths.
 
         /// In V3 serialization write flag that statistics is not empty.
@@ -455,8 +470,8 @@ void SerializationObject::serializeBinaryBulkStatePrefix(
         }
 
         /// Second, write statistics for paths in shared data.
-        writeVarUInt(statistics->shared_data_paths_statistics.size(), *stream);
-        for (const auto & [path, size] : statistics->shared_data_paths_statistics)
+        writeVarUInt(shared_data_paths_statistics->size(), *stream);
+        for (const auto & [path, size] : *shared_data_paths_statistics)
         {
             writeStringBinary(path, *stream);
             writeVarUInt(size, *stream);
@@ -487,6 +502,7 @@ void SerializationObject::serializeBinaryBulkStatePrefix(
     else if (settings.write_statistics == SerializeBinaryBulkSettings::StatisticsMode::SUFFIX)
     {
         object_state->recalculate_statistics = true;
+        object_state->shared_data_paths_counter.emplace(max_shared_data_paths);
     }
 
     settings.path.push_back(Substream::ObjectData);
@@ -834,6 +850,8 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationObject::deserializeOb
                 if (has_statistics)
                 {
                     ColumnObject::Statistics statistics;
+                    statistics.max_shared_data_paths
+                        = settings.object_shared_data_max_paths_in_statistics.value_or(ColumnObject::Statistics::DEFAULT_MAX_SHARED_DATA_PATHS);
                     statistics.dynamic_paths_statistics.reserve(structure_state->sorted_dynamic_paths->size());
                     /// First, read dynamic paths statistics.
                     for (const auto & path : *structure_state->sorted_dynamic_paths)
@@ -975,13 +993,7 @@ void SerializationObject::serializeBinaryBulkWithMultipleStreams(
         size_t start = shared_data_offsets[static_cast<ssize_t>(offset) - 1];
         size_t end = limit == 0 || offset + limit > shared_data_offsets.size() ? shared_data_paths->size() : shared_data_offsets[static_cast<ssize_t>(offset + limit) - 1];
         for (size_t i = start; i != end; ++i)
-        {
-            auto path = shared_data_paths->getDataAt(i);
-            if (auto it = object_state->statistics.shared_data_paths_statistics.find(path); it != object_state->statistics.shared_data_paths_statistics.end())
-                ++it->second;
-            else if (object_state->statistics.shared_data_paths_statistics.size() < ColumnObject::Statistics::MAX_SHARED_DATA_STATISTICS_SIZE)
-                object_state->statistics.shared_data_paths_statistics.emplace(path, 1);
-        }
+            object_state->shared_data_paths_counter->add(shared_data_paths->getDataAt(i));
     }
     settings.path.pop_back();
 
@@ -1022,8 +1034,11 @@ void SerializationObject::serializeBinaryBulkStateSuffix(
             writeVarUInt(object_state->statistics.dynamic_paths_statistics[path], *stream);
 
         /// Second, write shared data paths statistics.
-        writeVarUInt(object_state->statistics.shared_data_paths_statistics.size(), *stream);
-        for (const auto & [path, size] : object_state->statistics.shared_data_paths_statistics)
+        const auto shared_data_paths_statistics = object_state->shared_data_paths_counter
+            ? object_state->shared_data_paths_counter->getMostFrequentPaths()
+            : ColumnObject::Statistics::SharedDataPathsStatistics{};
+        writeVarUInt(shared_data_paths_statistics.size(), *stream);
+        for (const auto & [path, size] : shared_data_paths_statistics)
         {
             writeStringBinary(path, *stream);
             writeVarUInt(size, *stream);

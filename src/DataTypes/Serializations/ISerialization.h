@@ -326,6 +326,8 @@ public:
         size_t object_shared_data_buckets = 1;
         /// Target number of rows per chunk in ADVANCED_CHUNKED Object shared data serialization.
         size_t object_shared_data_target_chunk_rows = 8192;
+        /// The maximum number of shared data paths in the written statistics of Object, a default if not set.
+        std::optional<size_t> object_shared_data_max_paths_in_statistics;
         /// The maximum number of buckets that can be used for Map type with "with_buckets" serialization.
         size_t max_buckets_in_map = 1;
         /// Strategy for choosing the number of buckets in Map type with "with_buckets" serialization.
@@ -382,6 +384,8 @@ public:
 
         /// Whether the stream contains statistics for `Dynamic`, `JSON`, and `Map`.
         bool read_statistics = false;
+        /// The maximum number of shared data paths in the statistics of Object that the reader's table uses, a default if not set.
+        std::optional<size_t> object_shared_data_max_paths_in_statistics;
 
         /// Callback that should be called when new dynamic subcolumns are discovered during prefix deserialization.
         StreamCallback dynamic_subcolumns_callback;

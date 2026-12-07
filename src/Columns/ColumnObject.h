@@ -21,13 +21,17 @@ class ColumnObject final : public COWHelper<IColumnHelper<ColumnObject>, ColumnO
 public:
     struct Statistics
     {
+        using SharedDataPathsStatistics = UnorderedMapWithMemoryTracking<String, size_t, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>;
+
+        /// The limit of `shared_data_paths_statistics` when nothing sets one.
+        static constexpr size_t DEFAULT_MAX_SHARED_DATA_PATHS = 10000;
+
         /// Statistics for dynamic paths: (path) -> (total number of not-null values).
         UnorderedMapWithMemoryTracking<String, size_t> dynamic_paths_statistics;
-        /// Statistics for paths in shared data: (path) -> (total number of not-null values).
-        /// We don't store statistics for all paths in shared data but only for some subset of them
-        /// (is 10000 a good limit? It should not be expensive to store 10000 paths per part)
-        static const size_t MAX_SHARED_DATA_STATISTICS_SIZE = 10000;
-        UnorderedMapWithMemoryTracking<String, size_t, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal> shared_data_paths_statistics;
+        /// Statistics for the most frequent paths in shared data: (path) -> (total number of not-null values).
+        SharedDataPathsStatistics shared_data_paths_statistics;
+        /// The limit on the number of paths in `shared_data_paths_statistics` these statistics were built under.
+        size_t max_shared_data_paths = DEFAULT_MAX_SHARED_DATA_PATHS;
     };
 
     using StatisticsPtr = std::shared_ptr<const Statistics>;
@@ -229,7 +233,10 @@ public:
     const SetWithMemoryTracking<std::string_view> & getSortedDynamicPaths() const { return sorted_dynamic_paths; }
 
     const StatisticsPtr & getStatistics() const { return statistics; }
-    StatisticsPtr getOrCalculateStatistics() const;
+    /// Calculated statistics keep at most `max_shared_data_paths` shared data paths, `DEFAULT_MAX_SHARED_DATA_PATHS` if not set.
+    StatisticsPtr getOrCalculateStatistics(std::optional<size_t> max_shared_data_paths = {}) const;
+    /// Whether the statistics have shared data paths, without calculating them.
+    bool hasSharedDataPathsStatistics() const;
     bool hasStatistics() const override { return true; }
     void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
 
