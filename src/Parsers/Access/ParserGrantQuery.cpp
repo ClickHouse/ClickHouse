@@ -295,7 +295,7 @@ You can grant multiple privileges to multiple accounts in one query. The query `
 
 ## GRANT in ClickHouse Cloud {#grant-in-clickhouse-cloud}
 
-Everything else on this page applies to both ClickHouse Cloud and self-managed ClickHouse. The differences in ClickHouse Cloud are:
+Everything else on this page applies to both ClickHouse Cloud and self-managed ClickHouse. The [differences in ClickHouse Cloud](/products/cloud/guides/cloud-compatibility) that affect `GRANT` are:
 
 - The [`ALL`](#all) and [`TABLE ENGINE`](#table-engine) privileges are not supported. `GRANT ALL` and `GRANT TABLE ENGINE` fail for every user, including `default`.
 - Access to certain system tables, such as `system.zookeeper`, is restricted for security reasons.
