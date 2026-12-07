@@ -1,13 +1,15 @@
 -- Tags: long
 -- With `hash_join_layout = 'parallel'` and `enable_robin_hood_hash_for_joins = 1`, a part of the hash table switches to the
--- Robin Hood mode past 32768 keys. Each right table puts 34000 keys into part 42 and a few hundred into each other part, so
--- only part 42 is in the Robin Hood mode. Hash joins must return the same with `enable_amac_in_hash_join` `on` and `off`,
--- and use AMAC with `on`. Left rows `x % 4` = 0, 1, 2, 3 probe present and absent keys of part 42, then present and absent
--- keys of the other parts.
+-- Robin Hood mode past 32768 keys. Each right table puts about 34000 keys into part 42 and about 400 (`UInt64`) or 1200
+-- (`String`) into each other part, so only part 42 is in the Robin Hood mode. Hash joins must return the same with
+-- `enable_amac_in_hash_join` `on` and `off`, and use AMAC with `on`. Left rows `x % 4` = 0, 1, 2, 3 probe present and
+-- absent keys of part 42, then present and absent keys of the other parts.
 --
 -- The part is hash bits 24-31. A String key shorter than 8 bytes hashes to the low 32 bits of its `cityHash64`. A UInt64
 -- key hashes with CRC32C, which is affine over GF(2): 58 is in part 42, and so is 58 XOR any combination of the vectors in
--- `kernel`, which leave hash bits 24-31 unchanged. Even combinations are in the right table, odd ones are not.
+-- `kernel`, which leave hash bits 24-31 unchanged. Bit `i` of the index adds `kernel[i + 1]`. Right-table keys have even
+-- indexes, absent left keys odd ones. The index is pseudo-random: with a sequential index, the keys of part 42 would all
+-- have different home cells, and few lookups would walk past their home cell.
 
 SET join_algorithm = 'hash', hash_join_layout = 'parallel', enable_robin_hood_hash_for_joins = 1, join_use_nulls = 0;
 SET enable_join_fixed_hash_table_conversion = 0, enable_packed_string_keys_in_hash_join = 0, collect_hash_table_stats_during_joins = 0;
@@ -56,7 +58,7 @@ INSERT INTO ls (x, k) SELECT * FROM (
     UNION ALL SELECT 4 * intDiv(number, 150) + 3, toString(number + 300000) AS k FROM numbers(300000) WHERE number % 150 = 0 AND {{ part }} != 42)
 ORDER BY x SETTINGS max_block_size = 10000;
 
--- `ANY` and `RIGHT ANY` checksums hash only columns invariant across duplicate matches so thread scheduling cannot change them.
+-- `ANY` and `ASOF` checksums hash only columns invariant across duplicate matches so thread scheduling cannot change them.
 {% set joins = [
     ('LEFT ANY', 'LEFT ANY JOIN $r AS r ON l.k = r.k', 'sum(cityHash64(l.x, r.k))'),
     ('LEFT ANY Nullable', 'LEFT ANY JOIN $r AS r ON l.kn = r.k', 'sum(cityHash64(l.x, r.k))'),

@@ -650,7 +650,7 @@ struct SortedLookupVectorBase
 
     // This needs to be synchronized internally. Returns nullptr when there is no match.
     virtual const RowRef * findAsof(const IColumn &, size_t) = 0;
-    /// Prefetches what `findAsof` reads first. Valid before the first `findAsof` sorts the entries: they are sorted in place.
+    /// Prefetches what `findAsof` reads first. Also valid before the first `findAsof`: its sort keeps the entries in place.
     virtual void prefetchSearch() const = 0;
 };
 

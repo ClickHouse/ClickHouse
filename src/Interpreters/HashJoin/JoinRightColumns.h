@@ -19,9 +19,9 @@ namespace DB::JoinProbe
   *  - With several disjuncts or an additional filter, each batch of left rows takes two steps. The key search looks up the
   *    keys of the rows in each ON disjunct and records what it found. It depends on the key type and the map, never on the
   *    join kind. The match step then does what the join kind does with what was found, the used flags included.
-  * For one disjunct, eligible lookups can finish out of order in the AMAC ring. With an additional filter, the key
-  * search writes match words at their left-row positions. Without one, the pass can also emit rows in completion order
-  * or use `AmacPostPass.cpp` to restore left-row order.
+  * With one disjunct, the lookups may run in the AMAC ring (`amacRun`) and finish out of order. The key search of a join
+  * with an additional filter still writes each match word at the position of its left row. The pass keeps left-row order
+  * unless the join allows reordering (`MatchLayout`).
   * The row limit (`max_joined_block_size_rows`) can stop a call of `runProbe`; the next call goes on with the rest of the
   * block. `probeBlock` picks the functions and `runProbe` runs them. The key search is in `FindKeys.h`; the pass, the match
   * steps, `selectFunctions` and `probeBlock` are in `JoinRightColumnsImpl.h`.
@@ -38,7 +38,8 @@ template <bool add_missing>
 size_t replicateAmacMatches(JoinRightColumnsData & data);
 template <bool keeps_rows_without_match>
 size_t compactAmacMatches(JoinRightColumnsData & data);
-/// Reorders `words` in place and resets `matched` when `matched[0..rows)` is a permutation of `[0, rows)`.
+/// `matched[0..rows)` must be a permutation of `[0, rows)`, and `words[j]` the word of row `matched[j]`. Moves each word
+/// to the position of its row and sets `matched[j] = j`.
 void putAmacRowsInOrder(UInt64 * matched, MatchWord * words, size_t rows);
 
 /// Appends right rows of `word` not in `known_rows`, and adds them to `known_rows` unless `is_last_disjunct`.
@@ -52,7 +53,8 @@ size_t addFoundRowAllWithFlagPerRow(
     PODArray<UInt64> & new_known_rows);
 
 /// Fills `LeftBlockState::selected_rows` and `row_replicate_offset` with key-matching pairs of the batch up to the row
-/// limit, and adds their count to `added_rows`. Returns the additional filter column for those pairs.
+/// limit, and adds their count to `added_rows`. Returns the additional filter column for those pairs. In
+/// `AddedColumns::match_stats`, marks the right row of each pair that passes the filter.
 ColumnPtr evaluateAdditionalFilter(JoinRightColumnsData & data);
 
 using Tables = std::span<const std::unique_ptr<HashJoinTable>>;

@@ -153,7 +153,7 @@ void insertKey(MutableColumns & columns, const KeyLayout & layout, std::string_v
 
 void HashJoinTable::freezeForProbing()
 {
-    bool walkable = false;
+    amac_support = AmacSupport::Unsupported;
     auto finish_fill = [&]<typename Table>(const std::shared_ptr<Table> & table)
     {
         if (!table)
@@ -163,19 +163,16 @@ void HashJoinTable::freezeForProbing()
             table->restoreMinMaxOptimization();
         else
         {
-            static_assert(Table::NUM_BUCKETS <= 1uz << DEFAULT_BITS_FOR_BUCKET);
-            walkable = true;
-            has_robin_hood_buckets = table->robin_hood_buckets != Table::RobinHoodBuckets::None;
+            static_assert(Table::NUM_BUCKETS <= NUM_HASH_TABLE_BUCKETS);
             for (size_t i = 0; i < Table::NUM_BUCKETS; ++i)
                 bucket_is_robin_hood[i] = table->isRobinHood(i);
+            has_robin_hood_buckets = std::ranges::contains(bucket_is_robin_hood, true);
+            /// The AMAC lookup replaces the prefetching of the ordinary lookup, so it takes over at the same table size.
+            amac_support
+                = table->getBufferSizeInBytes() > getMinBytesForPrefetchInJoin() ? AmacSupport::LargeTable : AmacSupport::SmallTable;
         }
     };
     std::visit([&](auto & maps_) { maps_.visit(key_type, finish_fill); }, maps);
-    /// The AMAC lookup replaces the prefetching of the ordinary lookup, so it takes over at the same table size.
-    if (walkable)
-        amac_support = bufferBytes() > getMinBytesForPrefetchInJoin() ? AmacSupport::LargeTable : AmacSupport::SmallTable;
-    else
-        amac_support = AmacSupport::Unsupported;
 }
 
 size_t HashJoinTable::bufferBytes() const

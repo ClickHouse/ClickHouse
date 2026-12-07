@@ -554,7 +554,7 @@ private:
     };
     AmacSupport amac_support = AmacSupport::Unsupported;
     bool has_robin_hood_buckets = false;
-    std::array<bool, 1uz << DEFAULT_BITS_FOR_BUCKET> bucket_is_robin_hood{};
+    std::array<bool, NUM_HASH_TABLE_BUCKETS> bucket_is_robin_hood{};
 };
 
 }

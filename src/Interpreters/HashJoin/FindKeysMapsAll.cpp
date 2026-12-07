@@ -14,17 +14,17 @@ template FindKeysFn selectFindKeys<HashJoin::MapsAll, PrefetchingLookup>(HashJoi
 namespace
 {
 
-template <HashJoin::Type TYPE, bool robin_hood, bool fast_path, bool key_offsets>
+template <HashJoin::Type TYPE, bool robin_hood, bool fast_path, bool records_key_offsets>
 void findMixedKeys(const FindKeysArgs & args)
 {
     using Maps = HashJoin::MapsAll;
     MatchWord * const words = args.words;
-    size_t * const offsets = args.key_offsets;
+    size_t * const key_offsets = args.key_offsets;
     const auto on_row = [&](size_t i, size_t, const auto & result) ALWAYS_INLINE
     {
         words[i] = matchWordOf<Maps>(result);
-        if constexpr (key_offsets)
-            offsets[i] = result.isFound() ? result.getOffset() : 0;
+        if constexpr (records_key_offsets)
+            key_offsets[i] = result.isFound() ? result.getOffset() : 0;
     };
 
     AmacLookup<robin_hood>::template run<TYPE, Maps, fast_path>(args, on_row);
@@ -32,8 +32,6 @@ void findMixedKeys(const FindKeysArgs & args)
 
 using SearchBatch = void (*)(const FindKeysArgs &);
 
-/// Counts candidates once each ring batch fills `batch.words`. `runProbe` reuses any words past the limit.
-/// Loops at `max_amac_batch_rows` here so the ring's size cap does not split filter evaluation.
 NO_INLINE size_t searchMixedBatches(const FindKeysArgs & args, SearchBatch search_range)
 {
     size_t done = 0;
@@ -60,25 +58,25 @@ NO_INLINE size_t searchMixedBatches(const FindKeysArgs & args, SearchBatch searc
     return done;
 }
 
-template <HashJoin::Type TYPE, bool robin_hood, bool fast_path, bool key_offsets>
+template <HashJoin::Type TYPE, bool robin_hood, bool fast_path, bool records_key_offsets>
 size_t findMixedKeysUpToRowLimit(const FindKeysArgs & args)
 {
-    return searchMixedBatches(args, &findMixedKeys<TYPE, robin_hood, fast_path, key_offsets>);
+    return searchMixedBatches(args, &findMixedKeys<TYPE, robin_hood, fast_path, records_key_offsets>);
 }
 
 }
 
-FindKeysFn selectMixedAmacKeys(HashJoin::Type key_type, bool robin_hood, bool fast_path, bool key_offsets)
+FindKeysFn selectMixedAmacKeys(HashJoin::Type key_type, bool robin_hood, bool fast_path, bool records_key_offsets)
 {
     const auto select = [&]<HashJoin::Type TYPE, bool robin>() -> FindKeysFn
     {
         if constexpr (AmacLookup<robin>::template supports<TYPE, HashJoin::MapsAll>)
         {
             if (fast_path)
-                return key_offsets ? &findMixedKeysUpToRowLimit<TYPE, robin, true, true>
-                                   : &findMixedKeysUpToRowLimit<TYPE, robin, true, false>;
-            return key_offsets ? &findMixedKeysUpToRowLimit<TYPE, robin, false, true>
-                               : &findMixedKeysUpToRowLimit<TYPE, robin, false, false>;
+                return records_key_offsets ? &findMixedKeysUpToRowLimit<TYPE, robin, true, true>
+                                           : &findMixedKeysUpToRowLimit<TYPE, robin, true, false>;
+            return records_key_offsets ? &findMixedKeysUpToRowLimit<TYPE, robin, false, true>
+                                       : &findMixedKeysUpToRowLimit<TYPE, robin, false, false>;
         }
         return nullptr;
     };

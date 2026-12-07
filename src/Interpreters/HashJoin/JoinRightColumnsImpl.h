@@ -12,14 +12,15 @@
 #include <Common/ProfileEvents.h>
 
 #include <limits>
+#include <type_traits>
 
-/// The single pass and the match steps of the hash join probe, `selectFunctions` and `probeBlock`. Only
-/// `HashJoinMethodsImpl.h` includes it, so only the files that instantiate the methods of a join kind compile it.
 namespace ProfileEvents
 {
 extern const Event JoinProbeAmacRows;
 }
 
+/// The single pass and the match steps of the hash join probe, `selectFunctions` and `probeBlock`. Only
+/// `HashJoinMethodsImpl.h` includes it, so only the files that instantiate the methods of a join kind compile it.
 namespace DB
 {
 namespace ErrorCodes
@@ -891,6 +892,8 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
 
     const size_t num_disjuncts = tables.size();
     const bool need_filter = added.need_filter;
+    const bool use_amac = num_disjuncts == 1 && rows && tables.front()->shouldUseAmacLookup(added.amac_mode);
+    const bool robin_hood = use_amac && tables.front()->hasRobinHoodBuckets();
     Functions functions;
     /// A template, so that it is instantiated only where it is called. An ASOF join never calls it, so its file does not
     /// instantiate `selectFindKeys` for `MapsAsof`.
@@ -906,9 +909,10 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
             functions.add_matches = &addMatchesWithAdditionalFilter<Rules>;
             /// The filter runs once per batch, so the batches have no cap of their own.
             functions.max_batch_rows = std::numeric_limits<size_t>::max();
-            if (num_disjuncts == 1 && rows && tables.front()->shouldUseAmacLookup(added.amac_mode))
-                functions.find_keys_first
-                    = selectMixedAmacKeys(key_type, tables.front()->hasRobinHoodBuckets(), fast_path, functions.records_key_offsets);
+            /// The key search of the first disjunct stops once the pairs it found reach the row limit: a later disjunct
+            /// only adds pairs.
+            if (use_amac)
+                functions.find_keys_first = selectMixedAmacKeys(key_type, robin_hood, fast_path, functions.records_key_offsets);
             if (!functions.find_keys_first)
                 functions.find_keys_first = select_find_keys(
                     functions.records_key_offsets ? FindKeysMode::WordsAndKeyOffsetsUpToRowLimit : FindKeysMode::WordsUpToRowLimit);
@@ -941,9 +945,8 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     }
 
     using Handling = typename Rules::Handling;
-    if (rows && tables.front()->shouldUseAmacLookup(added.amac_mode))
+    if (use_amac)
     {
-        const bool robin_hood = tables.front()->hasRobinHoodBuckets();
         constexpr bool mark_only = Handling::on_match == OnMatch::NoOutput && !Handling::add_missing && !Handling::keeps_rows_without_match;
         constexpr bool fixed = Handling::add_missing && !Handling::need_replication
             && (Handling::on_match == OnMatch::FirstRowOfKey || Handling::on_match == OnMatch::AsofRow);

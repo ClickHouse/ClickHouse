@@ -121,16 +121,8 @@ public:
         size_t prefix; /// `bucket_cells_prefix` of the bucket
     };
 
-    enum class RobinHoodBuckets : uint8_t
-    {
-        None,
-        All,
-        Mixed,
-    };
-
     /// Set by `computeBucketPrefix`; invalidated by any insert.
     DB::VectorWithMemoryTracking<BucketCells> bucket_cells;
-    RobinHoodBuckets robin_hood_buckets = RobinHoodBuckets::None;
 
 
     TwoLevelHashTable() = default;
@@ -462,28 +454,20 @@ public:
         return res;
     }
 
-    /// Fills `bucket_cells_prefix` (for `offsetInternal`), `bucket_cells`, and `robin_hood_buckets`.
+    /// Fills `bucket_cells_prefix` (for `offsetInternal`) and `bucket_cells`.
     /// Call it after the last insert and before reading them, never concurrently with readers.
     void computeBucketPrefix()
     {
         bucket_cells_prefix.assign(NUM_BUCKETS, 0);
         bucket_cells.resize(NUM_BUCKETS);
         size_t run = 0;
-        size_t num_robin_hood_buckets = 0;
         for (UInt32 i = 0; i < NUM_BUCKETS; ++i)
         {
             const size_t cells = impls[i].getBufferSizeInCells();
             bucket_cells_prefix[i] = run;
             bucket_cells[i] = {.cells = impls[i].buf, .cells_end = impls[i].buf + cells, .mask = cells - 1, .prefix = run};
-            num_robin_hood_buckets += impls[i].isRobinHood();
             run += cells;
         }
-        if (num_robin_hood_buckets == 0)
-            robin_hood_buckets = RobinHoodBuckets::None;
-        else if (num_robin_hood_buckets == NUM_BUCKETS)
-            robin_hood_buckets = RobinHoodBuckets::All;
-        else
-            robin_hood_buckets = RobinHoodBuckets::Mixed;
     }
 
     /// Whether bucket `bucket` is in the Robin Hood mode.

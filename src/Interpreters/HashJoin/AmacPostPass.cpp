@@ -93,7 +93,8 @@ size_t compactAmacMatches(JoinRightColumnsData & data)
     return rows;
 }
 
-/// Permutes in place along cycles of `matched`; each swap fixes `matched[row]`, so at most `rows` swaps run.
+/// Permutes `words` in place, one cycle of `matched` at a time. Each swap puts one word in its final place, so at most
+/// `rows` swaps run.
 void putAmacRowsInOrder(UInt64 * matched, MatchWord * words, size_t rows)
 {
     for (size_t j = 0; j < rows; ++j)

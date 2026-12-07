@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Interpreters/HashJoin/AmacRing.h>
 #include <Interpreters/HashJoin/LookupMethod.h>
 #include <base/arithmeticOverflow.h>
 #include <Common/Arena.h>
@@ -8,6 +7,7 @@
 #include <Common/HashTable/HashTableKeyHolder.h>
 
 #include <array>
+#include <bit>
 #include <concepts>
 #include <limits>
 #include <type_traits>
@@ -83,6 +83,66 @@ struct AmacNotFound
 /// A ring slot stores its position in a search batch in a `UInt16`.
 constexpr size_t max_amac_batch_rows = 1uz << 16;
 
+/// AMAC (asynchronous memory access chaining): each visit of an in-flight row takes one memory-dependent step and prefetches the next.
+/// The size matches the cache misses one core can keep in flight. CPUs do not report that limit, so one constant serves every CPU.
+constexpr size_t amac_ring_size = 32;
+static_assert(amac_ring_size <= 64, "`amacRun` keeps active slots in a 64-bit mask");
+
+enum class AmacStepResult : UInt8
+{
+    Advance,
+    Done,
+};
+
+/// `start` fills a slot, or returns `false` if it handled the row synchronously.
+/// `amacRun` copies `policy_arg`, so `Policy` must write outputs through pointers or references.
+template <typename Policy>
+void amacRun(Policy & policy_arg, size_t rows)
+{
+    /// A local copy keeps `Policy` fields in registers. Pointer stores in `start` or `step` could otherwise alias `policy_arg`.
+    Policy policy = policy_arg;
+
+    typename Policy::Ring ring{};
+    size_t next = 0;
+    UInt64 active = 0;
+
+    auto refill = [&](size_t s, size_t & next_row) ALWAYS_INLINE -> bool
+    {
+        while (next_row < rows)
+        {
+            const size_t row = next_row++;
+            if (policy.start(ring, s, row))
+                return true;
+        }
+        return false;
+    };
+
+    for (size_t s = 0; s < amac_ring_size && refill(s, next); ++s)
+        active |= UInt64{1} << s;
+
+    /// `refill` leaves a slot inactive only after exhausting the input, so every slot is active when each pass starts.
+    while (next < rows)
+    {
+        for (size_t s = 0; s < amac_ring_size; ++s)
+        {
+            if (policy.step(ring, s) == AmacStepResult::Advance)
+                continue;
+            if (!refill(s, next))
+                active &= ~(UInt64{1} << s);
+        }
+    }
+
+    while (active)
+    {
+        for (UInt64 mask = active; mask; mask &= mask - 1)
+        {
+            const size_t s = std::countr_zero(mask);
+            if (policy.step(ring, s) == AmacStepResult::Done)
+                active &= ~(UInt64{1} << s);
+        }
+    }
+}
+
 template <typename KeyGetter, typename Map, bool robin_hood, bool fast_path, typename OnRow, bool prefetch_used_flags>
 struct AmacFindPolicy
 {
@@ -124,9 +184,9 @@ struct AmacFindPolicy
         alignas(64) std::array<StoredKey, amac_ring_size> key{};
         [[no_unique_address]] RingArray<0, store_hash, size_t> hash{};
         [[no_unique_address]] RingArray<1, !one_bucket, UInt8> bucket{};
-        /// A slot in a bucket that is not in the Robin Hood mode starts so far below zero that its distance never turns
-        /// positive, so the Robin Hood miss rule never fires for it.
-        [[no_unique_address]] RingArray<2, !one_bucket && robin_hood, Int32> distance{};
+        /// A slot in a bucket outside the Robin Hood mode starts at `INT32_MIN`. Its distance stays negative, so the Robin
+        /// Hood miss rule never fires for it.
+        [[no_unique_address]] RingArray<2, robin_hood, Int32> distance{};
         /// A nonzero offset identifies the cell whose used flag we prefetched.
         [[no_unique_address]] RingArray<3, prefetch_used_flags && !prefetch_asof, size_t> pending_offset{};
         [[no_unique_address]] RingArray<4, prefetch_asof, AsofStage> stage{};
@@ -146,7 +206,7 @@ struct AmacFindPolicy
     Arena & pool;
     OnRow on_row;
     const UInt8 * used_flags = nullptr;
-    const bool * bucket_is_robin_hood = nullptr; /// indexed by the bucket number
+    const bool * bucket_is_robin_hood = nullptr;
 
     [[nodiscard]] ALWAYS_INLINE const Bucket & bucketAt(size_t bucket [[maybe_unused]]) const
     {
@@ -332,8 +392,8 @@ concept AmacWalkableMap = requires(const Map & map)
     { map.bucket_cells.data() } -> std::same_as<const typename Map::BucketCells *>;
 };
 
-/// Requires a frozen table that has buckets in the Robin Hood mode if and only if `robin_hood`, and at most
-/// `max_amac_batch_rows` contiguous rows.
+/// Requires a frozen table and at most `max_amac_batch_rows` contiguous rows. `robin_hood` must be true exactly when some
+/// bucket of the table is in the Robin Hood mode.
 template <bool robin_hood, bool prefetch_used_flags = false>
 struct AmacLookup
 {
@@ -370,7 +430,7 @@ struct AmacLookup
         chassert(!args.rows.rows);
         const Map & map = args.table.mapOf<TYPE, Maps>();
         chassert(map.bucket_cells.size() == Map::NUM_BUCKETS, "The table was not frozen");
-        chassert((map.robin_hood_buckets != Map::RobinHoodBuckets::None) == robin_hood);
+        chassert(args.table.hasRobinHoodBuckets() == robin_hood);
 
         const size_t size = args.rows.size;
         chassert(size <= max_amac_batch_rows);
@@ -402,4 +462,8 @@ struct AmacLookup
         [[clang::always_inline]] amacRun(policy, size);
     }
 };
+
+/// Returns the key search of `MapsAll` through `AmacLookup` for a range of rows, or null if `AmacLookup` does not support
+/// `key_type`. The search stops after the search batch in which the right rows of the found keys reach `max_output_rows`.
+FindKeysFn selectMixedAmacKeys(HashJoin::Type key_type, bool robin_hood, bool fast_path, bool records_key_offsets);
 }

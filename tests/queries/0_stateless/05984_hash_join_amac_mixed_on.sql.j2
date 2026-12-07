@@ -15,16 +15,16 @@ SET enable_amac_in_hash_join = '{{ mode }}';
 {% for kind in ['LEFT ALL', 'INNER ANY', 'RIGHT ALL', 'FULL ALL'] %}
 INSERT INTO results SELECT '{{ kind }}', count(), sum(cityHash64(l.x, r.k, r.v))
 FROM l {{ kind }} JOIN r ON l.k = r.k AND l.s = r.s AND l.x % 5 > r.v % 3
-SETTINGS log_comment = 'amac mixed|{{ mode }}|sparse';
+SETTINGS log_comment = 'amac mixed|{{ mode }}';
 {% endfor %}
 -- Compare the output row sequence as well as the count.
 INSERT INTO results SELECT 'ordered', count(), sipHash64(groupArray((l.x, r.v)))
 FROM l LEFT ALL JOIN r ON intHash64(l.k) = intHash64(r.k) AND l.x % 5 > r.v % 3
-SETTINGS log_comment = 'amac mixed|{{ mode }}|dense';
+SETTINGS log_comment = 'amac mixed|{{ mode }}';
 -- With `max_joined_block_size_rows = 0`, one probe call processes all 66001 rows past 2^16 rows.
 INSERT INTO results SELECT 'unlimited', count(), sum(cityHash64(l.x, r.v))
 FROM l FULL ALL JOIN r ON l.s = r.s AND l.k = r.k AND l.x % 5 > r.v % 3
-SETTINGS max_joined_block_size_rows = 0, joined_block_split_single_row = 0, log_comment = 'amac mixed|{{ mode }}|sparse';
+SETTINGS max_joined_block_size_rows = 0, joined_block_split_single_row = 0, log_comment = 'amac mixed|{{ mode }}';
 {% endfor %}
 
 SELECT name, count(), uniqExact((rows, checksum)), any(rows) FROM results GROUP BY name ORDER BY name;
