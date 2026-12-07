@@ -12,11 +12,12 @@ $CLICKHOUSE_CLIENT -q "
     INSERT INTO t_explicit_setting VALUES (1), (2), (3);
 "
 
-# `max_partitions_to_read = -1` overrides the table setting.
-$CLICKHOUSE_CLIENT --max_partitions_to_read=-1 -q "SELECT 'client option', count() FROM t_explicit_setting"
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&max_partitions_to_read=-1" --data-binary "SELECT 'HTTP parameter', count() FROM t_explicit_setting"
-$CLICKHOUSE_CLIENT -q "SELECT 'remote', count() FROM remote('127.0.0.2', currentDatabase(), t_explicit_setting) SETTINGS max_partitions_to_read = -1"
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM t_explicit_setting" 2>&1 | grep -o -m1 'TOO_MANY_PARTITIONS'
+# `max_partitions_to_read = -1` overrides the table setting. Not `count()`: the trivial count and the implicit
+# count projection answer it without reading the parts, so the partition limit is never checked.
+$CLICKHOUSE_CLIENT --max_partitions_to_read=-1 -q "SELECT 'client option', length(groupArray(k)) FROM t_explicit_setting"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&max_partitions_to_read=-1" --data-binary "SELECT 'HTTP parameter', length(groupArray(k)) FROM t_explicit_setting"
+$CLICKHOUSE_CLIENT -q "SELECT 'remote', length(groupArray(k)) FROM remote('127.0.0.2', currentDatabase(), t_explicit_setting) SETTINGS max_partitions_to_read = -1"
+$CLICKHOUSE_CLIENT -q "SELECT length(groupArray(k)) FROM t_explicit_setting" 2>&1 | grep -o -m1 'TOO_MANY_PARTITIONS'
 
 # An explicit `skip_unavailable_shards = 0` reaches the second hop, where a table function sets it to 1. Port 1 is unused.
 $CLICKHOUSE_CLIENT --skip_unavailable_shards=0 --prefer_localhost_replica=0 -q "
