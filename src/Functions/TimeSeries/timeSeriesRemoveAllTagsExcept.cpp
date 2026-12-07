@@ -105,7 +105,7 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
         )",
         R"(
 ┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)─┐
-│     1 │            2 │ [('env','dev')]                     │
+│     1 │            2 │ {'env':'dev'}                       │
 └───────┴──────────────┴─────────────────────────────────────┘
         )"
     }
