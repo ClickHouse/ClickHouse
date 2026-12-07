@@ -651,7 +651,7 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
             });
 
             ClusterFunctionReadTaskResponses responses;
-            for (auto & task : task_distributor->getNextTasks(number_of_current_replica, max_tasks, &stop_waiting))
+            for (auto & task : task_distributor->getNextTasks(number_of_current_replica, max_tasks, stop_waiting))
                 responses.push_back(std::make_shared<ClusterFunctionReadTaskResponse>(std::move(task), local_context));
             return responses;
         });

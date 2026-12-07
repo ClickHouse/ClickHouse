@@ -56,7 +56,7 @@ StorageObjectStorageStableTaskDistributor::StorageObjectStorageStableTaskDistrib
 {
 }
 
-ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getNextTask(size_t number_of_current_replica, const std::atomic_bool * stop_waiting)
+ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getNextTask(size_t number_of_current_replica, const std::atomic_bool & stop_waiting)
 {
     LOG_TRACE(log, "Received request from replica {} looking for a file", number_of_current_replica);
 
@@ -73,7 +73,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getNextTask(size_t numb
 }
 
 ObjectInfos StorageObjectStorageStableTaskDistributor::getNextTasks(
-    size_t number_of_current_replica, size_t max_tasks, const std::atomic_bool * stop_waiting)
+    size_t number_of_current_replica, size_t max_tasks, const std::atomic_bool & stop_waiting)
 {
     ObjectInfos tasks;
     auto first_task = getNextTask(number_of_current_replica, stop_waiting);
@@ -83,7 +83,7 @@ ObjectInfos StorageObjectStorageStableTaskDistributor::getNextTasks(
     tasks.push_back(std::move(first_task));
     while (tasks.size() < max_tasks)
     {
-        if ((stop_waiting && *stop_waiting) || (query_status && !query_status->checkTimeLimit()))
+        if (stop_waiting || (query_status && !query_status->checkTimeLimit()))
             break;
 
         auto task = getPreQueuedFile(number_of_current_replica);
@@ -242,7 +242,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getMatchingFileFromIter
     return {};
 }
 
-ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getAnyUnprocessedFile(size_t number_of_current_replica, const std::atomic_bool * stop_waiting)
+ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getAnyUnprocessedFile(size_t number_of_current_replica, const std::atomic_bool & stop_waiting)
 {
     std::unique_lock lock(mutex);
 
@@ -348,7 +348,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getAnyUnprocessedFile(s
         if (!should_wait)
             break;
 
-        if ((query_status && !query_status->checkTimeLimit()) || (stop_waiting && *stop_waiting))
+        if ((query_status && !query_status->checkTimeLimit()) || stop_waiting)
             break;
 
         replica_seen_cv.wait_until(lock, std::min(*stealing_allowed_since, std::chrono::steady_clock::now() + cancellation_check_interval));

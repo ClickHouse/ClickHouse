@@ -18,6 +18,8 @@ namespace DB::ErrorCodes
 
 namespace
 {
+    const std::atomic_bool no_stop_waiting = false;
+
     class TestIterator : public IObjectIterator
     {
     public:
@@ -93,7 +95,7 @@ namespace
     {
         for (size_t i = 0; i < n; ++i)
         {
-            ObjectInfoPtr object = distributor.getNextTask(replica_id);
+            ObjectInfoPtr object = distributor.getNextTask(replica_id, no_stop_waiting);
             if (!object)
                 return false;
             auto path = object->getPath();
@@ -110,7 +112,7 @@ namespace
     {
         for (size_t i = 0; i < n; ++i)
         {
-            ObjectInfoPtr object = distributor.getNextTask(replica_id);
+            ObjectInfoPtr object = distributor.getNextTask(replica_id, no_stop_waiting);
             if (!object)
                 return false;
             read_source_indices.emplace_back(object->relative_path_with_metadata.read_source_index);
@@ -389,7 +391,7 @@ TEST(RendezvousHashing, WaitsForOwnerBeforeTakingItsFiles)
     ASSERT_TRUE(extractNForReplica(distributor, stolen_paths, 0, 4));
     ASSERT_GE(std::chrono::steady_clock::now() - start, wait_for_owner);
     ASSERT_TRUE(checkHead(stolen_paths, {0, 2, 3, 4}));
-    ASSERT_EQ(distributor.getNextTask(0), nullptr);
+    ASSERT_EQ(distributor.getNextTask(0, no_stop_waiting), nullptr);
 }
 
 TEST(RendezvousHashing, GivesQueuedFilesWhileIteratorIsBlocked)
@@ -403,10 +405,10 @@ TEST(RendezvousHashing, GivesQueuedFilesWhileIteratorIsBlocked)
     ASSERT_TRUE(extractNForReplica(distributor, paths, 0, 6));
     ASSERT_TRUE(checkHead(paths, {1, 5, 6, 7, 8, 9}));
 
-    auto blocked = std::async(std::launch::async, [&distributor] { return distributor.getNextTask(0); });
+    auto blocked = std::async(std::launch::async, [&distributor] { return distributor.getNextTask(0, no_stop_waiting); });
     const auto blocked_status = blocked.wait_for(std::chrono::milliseconds(100));
 
-    auto queued = std::async(std::launch::async, [&distributor] { return distributor.getNextTask(1); });
+    auto queued = std::async(std::launch::async, [&distributor] { return distributor.getNextTask(1, no_stop_waiting); });
     const auto queued_status = queued.wait_for(std::chrono::seconds(30));
     release.set_value();
 
@@ -448,11 +450,11 @@ TEST(RendezvousHashing, WaitsForOwnerWithHugeWait)
         ASSERT_TRUE(checkHead(paths, {1, 5, 6, 7, 8, 9}));
 
         /// Replica 0 has no files left: it waits for replica 1 instead of taking its files.
-        auto stolen = std::async(std::launch::async, [&distributor] { return distributor.getNextTask(0); });
+        auto stolen = std::async(std::launch::async, [&distributor] { return distributor.getNextTask(0, no_stop_waiting); });
         ASSERT_EQ(stolen.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
 
         /// Replica 1 asks for a task, which ends the wait.
-        ASSERT_NE(distributor.getNextTask(1), nullptr);
+        ASSERT_NE(distributor.getNextTask(1, no_stop_waiting), nullptr);
         ASSERT_NE(stolen.get(), nullptr);
     }
 }
@@ -533,7 +535,7 @@ TEST(RendezvousHashing, DoesNotTakeFilesOfConnectedReplicasWithBalancedWork)
 
     /// Replica 0 has no files left, and the other replicas have the same amount of work,
     /// so replica 0 doesn't take their files, and they remain in the caches of their replicas.
-    ASSERT_EQ(distributor.getNextTask(0), nullptr);
+    ASSERT_EQ(distributor.getNextTask(0, no_stop_waiting), nullptr);
 
     /// The other replicas take their files in turns.
     std::vector<std::string> paths;
@@ -545,7 +547,7 @@ TEST(RendezvousHashing, DoesNotTakeFilesOfConnectedReplicasWithBalancedWork)
     ASSERT_TRUE(checkHead(paths, {2, 4, 5, 7, 8, 9}));
 
     for (size_t replica = 0; replica < 4; ++replica)
-        ASSERT_EQ(distributor.getNextTask(replica), nullptr);
+        ASSERT_EQ(distributor.getNextTask(replica, no_stop_waiting), nullptr);
 }
 
 TEST(RendezvousHashing, TakesFilesOfConnectedReplicaWithMuchMoreWork)
@@ -580,7 +582,7 @@ TEST(RendezvousHashing, DoesNotDeduplicateRepeatedArchiveEntryName)
     StorageObjectStorageStableTaskDistributor distributor(iterator, std::move(replicas), false);
 
     std::set<std::pair<std::string, std::optional<size_t>>> actual;
-    while (auto object = distributor.getNextTask(0))
+    while (auto object = distributor.getNextTask(0, no_stop_waiting))
         actual.emplace(object->getPath(), object->archive_entry_index);
 
     ASSERT_EQ(
@@ -594,7 +596,7 @@ TEST(RendezvousHashing, BatchStopsWhenStopWaiting)
     StorageObjectStorageStableTaskDistributor distributor(makeIterator(), {"replica0"}, false);
 
     std::atomic_bool stop_waiting = true;
-    ASSERT_EQ(distributor.getNextTasks(0, 10, &stop_waiting).size(), 1);
+    ASSERT_EQ(distributor.getNextTasks(0, 10, stop_waiting).size(), 1);
 }
 
 TEST(RelativePathWithMetadata, FileNameKeepsObjectKeyByDefault)
