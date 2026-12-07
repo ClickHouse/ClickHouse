@@ -48,7 +48,18 @@ String resolveDefaultDependencyToStorage(const String & required_name, const Col
     return storage_name;
 }
 
-/// Whether the expression contains no function known to be non-deterministic (e.g. `rand64`, `now`).
+/// Functions whose determinism is decided by an argument, and is therefore not known from the name
+/// alone: the aggregate function named by the first argument (`groupArraySample` without a seed) may
+/// be non-deterministic, while the overload resolver reports the function as deterministic.
+bool isDeterminismDecidedByArguments(const String & function_name)
+{
+    static const NameSet functions{"arrayReduce", "arrayReduceInRanges", "initializeAggregation"};
+    return functions.contains(function_name);
+}
+
+/// Whether the expression contains only functions known to be deterministic. A function whose
+/// determinism depends on its arguments (`arrayReduce`), or a function that is not found by name
+/// (an executable user-defined function), is conservatively treated as non-deterministic.
 bool hasOnlyDeterministicFunctions(const ASTPtr & expression, const ContextPtr & context)
 {
     if (!expression)
@@ -56,9 +67,16 @@ bool hasOnlyDeterministicFunctions(const ASTPtr & expression, const ContextPtr &
 
     if (const auto * function = expression->as<ASTFunction>())
     {
-        /// Only the name: resolving it does not touch the dictionary for `dictGet` and the like.
-        if (auto resolver = FunctionFactory::instance().tryGet(function->name, context); resolver && !resolver->isDeterministic())
-            return false;
+        if (function->name != "lambda")
+        {
+            if (isDeterminismDecidedByArguments(function->name))
+                return false;
+
+            /// Only the name: resolving it does not touch the dictionary for `dictGet` and the like.
+            auto resolver = FunctionFactory::instance().tryGet(function->name, context);
+            if (!resolver || !resolver->isDeterministic())
+                return false;
+        }
     }
 
     for (const auto & child : expression->children)
@@ -195,6 +213,13 @@ bool isStoredMaterializedColumnRecomputable(
 
     if (metadata.getStorageColumnsRequiredForKeys().contains(column_name))
         return false;
+
+    /// A stored value may be combined from several rows by an earlier `TTL ... GROUP BY ... SET`,
+    /// and the rows it was combined from are gone.
+    for (const auto & ttl : metadata.getGroupByTTLs())
+        for (const auto & set_part : ttl.set_parts)
+            if (set_part.column_name == column_name)
+                return false;
 
     switch (merging_params.mode)
     {
