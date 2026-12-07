@@ -835,9 +835,12 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
             auto enabled_roles = access_control.getEnabledRolesInfo(user->granted_roles.findGranted(user->default_roles), {});
             auto enabled_profiles = access_control.getEnabledSettingsInfo(
                 *user_id, user->settings, enabled_roles->enabled_roles, enabled_roles->settings_from_enabled_roles);
+            String profile_database;
             for (const auto & change : enabled_profiles->settings)
-                if (change.name == "database" && !change.value.safeGet<String>().empty())
-                    return change.value.safeGet<String>();
+                if (change.name == "database")
+                    profile_database = change.value.safeGet<String>();
+            if (!profile_database.empty())
+                return profile_database;
         }
         return local_context->getGlobalContext()->getCurrentDatabase();
     };
