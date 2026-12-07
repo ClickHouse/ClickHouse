@@ -14,6 +14,7 @@
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/CommonParsers.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
@@ -26,6 +27,7 @@
 #include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace DB
 {
@@ -123,6 +125,44 @@ bool isKeywordReservedBySQLServer(std::string_view word)
         "WHERE", "WITH"};
     for (const auto keyword : keywords)
         if (boost::iequals(word, keyword))
+            return true;
+    return false;
+}
+
+/// Whether the word is a ClickHouse keyword or a word of a keyword of several words, such as `BY` in `ORDER BY`. The parser reads a
+/// word as a clause or an operator only with `ParserKeyword`, which takes a keyword from this list.
+bool isWordOfClickHouseKeyword(std::string_view word)
+{
+    static const std::unordered_set<String> words = []
+    {
+        std::unordered_set<String> res;
+        for (const auto & keyword : getAllKeyWords())
+        {
+            size_t begin = 0;
+            while (begin < keyword.size())
+            {
+                size_t end = keyword.find(' ', begin);
+                if (end == String::npos)
+                    end = keyword.size();
+                if (end > begin)
+                    res.emplace(Poco::toUpper(keyword.substr(begin, end - begin)));
+                begin = end + 1;
+            }
+        }
+        return res;
+    }();
+    return words.contains(Poco::toUpper(String(word)));
+}
+
+/// The functions whose first argument is a unit written as a bare word, as in `DATEADD(day, 1, d)` or `EXTRACT(YEAR FROM d)`.
+/// The parser reads the unit as a part of the function, so it is not a name of the query.
+bool isFunctionWithUnitArgument(std::string_view name)
+{
+    static constexpr std::string_view functions[] = {
+        "dateadd", "date_add", "timestampadd", "timestamp_add", "datesub", "date_sub", "timestampsub", "timestamp_sub",
+        "datediff", "date_diff", "timestampdiff", "timestamp_diff", "datepart", "date_part", "extract"};
+    for (const auto function : functions)
+        if (boost::iequals(name, function))
             return true;
     return false;
 }
@@ -253,6 +293,8 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
     /// The other bare words and quoted identifiers, how many times each, separately for the names of functions.
     UnorderedMapWithMemoryTracking<String, size_t> written_words;
     UnorderedMapWithMemoryTracking<String, size_t> written_function_names;
+    /// The words written as a unit, such as `day` in `DATEADD(day, 1, d)`, how many times each. They are counted in `written_words` too.
+    UnorderedMapWithMemoryTracking<String, size_t> written_units;
     for (size_t i = 0; i < tokens.size(); ++i)
     {
         const Token & token = tokens[i];
@@ -271,13 +313,25 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
             && boost::iequals(std::string_view(tokens[i - 1].begin, tokens[i - 1].size()), "AS");
         const bool function_name = token.type == TokenType::BareWord && i + 1 < tokens.size()
             && tokens[i + 1].type == TokenType::OpeningRoundBracket;
+        /// A unit, such as `day` in `DATEADD(day, 1, d)`: the first argument of such a function, followed by `,` or `FROM`.
+        /// Both ClickHouse and the database read it as an argument, which is never an alias, because no expression is before it.
+        const bool unit = token.type == TokenType::BareWord && i >= 2
+            && tokens[i - 1].type == TokenType::OpeningRoundBracket && tokens[i - 2].type == TokenType::BareWord
+            && isFunctionWithUnitArgument(std::string_view(tokens[i - 2].begin, tokens[i - 2].size())) && i + 1 < tokens.size()
+            && (tokens[i + 1].type == TokenType::Comma
+                || (tokens[i + 1].type == TokenType::BareWord
+                    && boost::iequals(std::string_view(tokens[i + 1].begin, tokens[i + 1].size()), "FROM")));
 
         if (after_as)
             ++names_written_after_as[String(text)];
         else if (function_name)
             ++written_function_names[Poco::toLower(String(text))];
         else
+        {
             ++written_words[String(text)];
+            if (unit)
+                ++written_units[String(text)];
+        }
     }
 
     const ASTPtr ast = parseDictionaryQueryAsSelect(query, description, "Only SELECT query can be used as a dictionary source");
@@ -301,18 +355,32 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
     /// `FROM t QUALIFY EXEC('...')`, `SELECT 1 AS id, 2 DIV EXEC('...')`. So the words that are not names of the query must
     /// be keywords reserved by SQL Server, which it never reads as an alias. The names of the query are counted with how
     /// many times each is written, so a column named as a keyword does not hide the keyword. The names of functions made
-    /// from operators are not counted: `ilike` in `x ilike y` is the name of the function and a keyword.
+    /// from operators are not counted: `ilike` in `x ilike y` is the name of the function and a keyword. A word before `(` that is
+    /// not a ClickHouse keyword is the name of a function for ClickHouse, even if the parser renames the function, such as `TRIM`
+    /// to `trimBoth`, so it is not an alias for the database either. A word written only as a unit is accepted if it is not a name:
+    /// the parser reads a unit as a part of the function, but reads a word that is not a unit as an identifier, which would
+    /// otherwise hide the same word written as a keyword elsewhere, as in `DATEDIFF(QUALIFY, x, x) ... QUALIFY EXEC('...')`.
     UnorderedMapWithMemoryTracking<String, size_t> names;
     UnorderedMapWithMemoryTracking<String, size_t> function_names;
     countNames(*ast, names, function_names);
 
-    const auto check_words = [&](const UnorderedMapWithMemoryTracking<String, size_t> & words, const UnorderedMapWithMemoryTracking<String, size_t> & query_names)
+    const auto check_words = [&](const UnorderedMapWithMemoryTracking<String, size_t> & words,
+                                 const UnorderedMapWithMemoryTracking<String, size_t> & query_names,
+                                 bool are_function_names)
     {
         for (const auto & [word, count] : words)
         {
             const auto it = query_names.find(word);
             if (it != query_names.end() && it->second >= count)
                 continue;
+            if (are_function_names && !isWordOfClickHouseKeyword(word))
+                continue;
+            if (!are_function_names && it == query_names.end())
+            {
+                const auto unit_it = written_units.find(word);
+                if (unit_it != written_units.end() && unit_it->second == count)
+                    continue;
+            }
             if (!isKeywordReservedBySQLServer(word))
                 throw Exception(
                     ErrorCodes::INCORRECT_QUERY,
@@ -321,8 +389,8 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
                     description);
         }
     };
-    check_words(written_words, names);
-    check_words(written_function_names, function_names);
+    check_words(written_words, names, /* are_function_names = */ false);
+    check_words(written_function_names, function_names, /* are_function_names = */ true);
 }
 
 /// For simple key

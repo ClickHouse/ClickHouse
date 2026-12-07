@@ -1117,6 +1117,11 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
             # A column named as the keyword does not hide it, and neither does the name of the function made from `ilike`.
             ("SELECT QUALIFY AS id, y AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
             ("SELECT 1 AS id, y ilike (EXEC(''DROP TABLE t1'')) AS value FROM t1", "can contain only standard SQL keywords"),
+            # A keyword before `(` is not the name of a function.
+            ("SELECT x AS id, y AS value FROM t1 QUALIFY(EXEC(''DROP TABLE t1''))", "can contain only standard SQL keywords"),
+            # A word in the place of a unit that is not a unit is a column, which does not hide the keyword either.
+            ("SELECT extract(QUALIFY, ''a'') AS id, y AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            ("SELECT x AS id, DATEDIFF(QUALIFY, x, x) AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
         ]:
             create(query)
             error = node1.query_and_get_error("SYSTEM RELOAD DICTIONARY odbc_dict_select")
@@ -1125,8 +1130,19 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
         for query in [
             "SELECT x AS id, y AS value FROM t1",
             "SELECT t1.x AS id, max(y) AS value FROM t1 WHERE x IS NOT NULL AND y LIKE ''%'' GROUP BY t1.x ORDER BY id DESC",
+            # The parser renames `TRIM` to `trimBoth`.
+            "SELECT x AS id, TRIM(y) AS value FROM t1",
         ]:
             create(query)
             node1.query("SYSTEM RELOAD DICTIONARY odbc_dict_select")
+
+        # Functions of SQL Server with a unit written as a word pass the check. SQLite does not have them, so the load fails there.
+        for query in [
+            "SELECT x AS id, DATEADD(day, 1, y) AS value FROM t1",
+            "SELECT x AS id, EXTRACT(YEAR FROM y) AS value FROM t1",
+        ]:
+            create(query)
+            error = node1.query_and_get_error("SYSTEM RELOAD DICTIONARY odbc_dict_select")
+            assert "INCORRECT_QUERY" not in error, error
     finally:
         node1.query("DROP DICTIONARY IF EXISTS odbc_dict_select")
