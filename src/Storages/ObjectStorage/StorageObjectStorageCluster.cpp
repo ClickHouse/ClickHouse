@@ -264,6 +264,18 @@ SinkToStoragePtr StorageObjectStorageCluster::write(
         getPartitionedWriteAccessCheck());
 }
 
+StorageWriteSessionPtr StorageObjectStorageCluster::beginWrite(
+    const ASTPtr & query,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr local_context,
+    bool async_insert)
+{
+    if (auto session = StorageObjectStorage::createWriteSession(
+            configuration, object_storage, getStorageID(), format_settings, catalog, metadata_snapshot, local_context))
+        return session;
+    return IStorage::beginWrite(query, metadata_snapshot, local_context, async_insert);
+}
+
 bool StorageObjectStorageCluster::supportsParallelInsert() const
 {
     if (configuration->isDataLakeConfiguration())
@@ -276,6 +288,25 @@ bool StorageObjectStorageCluster::supportsDelete() const
     if (configuration->isDataLakeConfiguration())
         configuration->lazyInitializeIfNeeded(object_storage, CurrentThread::tryGetQueryContext());
     return configuration->supportsDelete();
+}
+
+bool StorageObjectStorageCluster::supportsTruncate() const
+{
+    return configuration->supportsTruncate();
+}
+
+void StorageObjectStorageCluster::truncate(
+    const ASTPtr & /* query */,
+    const StorageMetadataPtr & /* metadata_snapshot */,
+    ContextPtr local_context,
+    TableExclusiveLockHolder & /* table_holder */)
+{
+    if (!configuration->supportsTruncate())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Truncate is not supported by storage {}", getName());
+
+    /// The table is created lazily. Load its metadata before use.
+    configuration->update(object_storage, local_context);
+    configuration->getExternalMetadata()->truncate(local_context, catalog, getStorageID());
 }
 
 bool StorageObjectStorageCluster::optimize(

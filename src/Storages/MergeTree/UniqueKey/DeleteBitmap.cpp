@@ -12,7 +12,7 @@
 
 #include <roaring/roaring.hh>
 #include <roaring/roaring64map.hh>
-#include <zlib.h>
+#include <IO/Deflate/Checksums.h>
 
 #include <algorithm>
 #include <cstring>
@@ -47,11 +47,10 @@ namespace
     /// CRC over (magic, version, body_size, body); the trailing crc itself is not covered.
     UInt32 computeCRC32(const char * header, size_t header_size, const char * body, size_t body_size)
     {
-        uLong crc = crc32(0L, Z_NULL, 0);
-        crc = crc32(crc, reinterpret_cast<const Bytef *>(header), static_cast<uInt>(header_size));
+        UInt32 crc = Deflate::crc32(0, header, header_size);
         if (body_size)
-            crc = crc32(crc, reinterpret_cast<const Bytef *>(body), static_cast<uInt>(body_size));
-        return static_cast<UInt32>(crc);
+            crc = Deflate::crc32(crc, body, body_size);
+        return crc;
     }
 
     /// Pack/unpack a UInt32 to/from a little-endian byte sequence. The

@@ -14,7 +14,7 @@ The job therefore generates them and sets `AVRO_REQUIRE_FIXTURES=1`, which turns
 The tests run in the `dev` profile (overflow checks and debug assertions on, as in the Debug builds)
 and in `release` (as the optimized builds are compiled). The `#[ignore]`d exhaustive test is not run.
 Offline, with the vendored crates of `contrib/rust_vendor`, the same way the server build resolves them.
-Cargo loads the whole `contrib/rust-contrib-workspace`, so the submodules behind its other members' path dependencies
+Cargo loads the whole workspace of `contrib/Cargo.toml`, so the submodules behind its other members' path dependencies
 (`contrib/pcodec`, `contrib/wasmtime`) are checked out too.
 
 Miri is not part of this job.
@@ -45,13 +45,29 @@ SUBMODULES = "contrib/rust_vendor contrib/pcodec contrib/wasmtime contrib/delta-
 
 # The cargo configuration that `contrib/corrosion-cmake/config.toml.in` writes for the server
 # build, reduced to what resolving the workspace needs: the vendored crates in place of crates.io.
-# It lives in `CARGO_HOME` rather than in `contrib/rust-contrib-workspace/.cargo`, so that it leaves the checkout
+# It lives in `CARGO_HOME` rather than in `contrib/.cargo`, so that it leaves the checkout
 # alone and still applies to the nested `cargo build` of `c_abi.rs`, which `--config` would not reach.
 CARGO_CONFIG = f"""\
 [source.vendored-sources]
 directory = "{current_directory}/contrib/rust_vendor"
 
 [source.crates-io]
+replace-with = "vendored-sources"
+
+# The forks that `[patch.crates-io]` of `contrib/Cargo.toml` takes from git.
+[source."git+https://github.com/ClickHouse/arrow-rs?branch=ClickHouse/60.2.0"]
+git = "https://github.com/ClickHouse/arrow-rs"
+branch = "ClickHouse/60.2.0"
+replace-with = "vendored-sources"
+
+[source."git+https://github.com/ClickHouse/ipnet?branch=ClickHouse/2.12.2"]
+git = "https://github.com/ClickHouse/ipnet"
+branch = "ClickHouse/2.12.2"
+replace-with = "vendored-sources"
+
+[source."git+https://github.com/ClickHouse/crc-fast-rust?branch=ClickHouse/1.10.0"]
+git = "https://github.com/ClickHouse/crc-fast-rust"
+branch = "ClickHouse/1.10.0"
 replace-with = "vendored-sources"
 
 # The git dependencies of `chdig`, another member of the workspace.
@@ -82,7 +98,7 @@ def remove_fixtures():
 
 
 def cargo_test(profile_args):
-    manifest_path = shlex.quote(f"{current_directory}/contrib/rust-contrib-workspace/Cargo.toml")
+    manifest_path = shlex.quote(f"{current_directory}/contrib/Cargo.toml")
     return f"cargo test -p _ch_rust_avro --offline --locked {profile_args} --manifest-path {manifest_path}"
 
 
@@ -106,7 +122,7 @@ def main():
         Result.from_commands_run(
             name="Checkout Vendored Crates",
             command=[
-                # Cargo loads every member of `contrib/rust-contrib-workspace`, so the submodules behind the path
+                # Cargo loads every member of the workspace of `contrib/Cargo.toml`, so the submodules behind the path
                 # dependencies of the other members (`pco`, `wasmtime`, `delta_kernel_ffi`, `chdig`) must be present as well.
                 f"{GIT} submodule sync -- {SUBMODULES}",
                 f"{GIT} submodule update --init --depth 1 --single-branch -- {SUBMODULES}",
