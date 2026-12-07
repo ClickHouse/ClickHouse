@@ -32,7 +32,7 @@ doc_type: 'reference'
 | `clickhouseGKESharedVPCFirewallRole`                                   | ファイアウォールルールの作成、変更、削除。`clickhouse-management` ではなく、BYOC プロジェクトの GKE サービスエージェントに付与されます。                                            | ホストプロジェクト                                                                                  | ホストネットワーク内の GKE クラスターとそのロードバランサー用のファイアウォールルール      |
 | `roles/container.hostServiceAgentUser` および `roles/compute.networkUser` | 共有VPC 用の標準 GKE ロール。GKE サービスエージェントと Google APIs サービスエージェントに付与されます。`clickhouse-management` にも `roles/compute.networkUser` が付与されます。 | `roles/container.hostServiceAgentUser`: ホストプロジェクト。`roles/compute.networkUser`: ノードサブネットのみ。 | 共有VPC に対する GKE の標準要件                               |
 
-ロールの正確な定義については、[Terraform モジュール](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/gcp/roles.tf)を参照してください。
+ロールの正確な定義については、[Terraform モジュール](https://github.com/ClickHouse/terraform-google-byoc-onboarding/blob/main/roles.tf)を参照してください。
 
 ## コントローラーによって作成される追加の service account {#additional-service-accounts-created-by-the-controller}
 

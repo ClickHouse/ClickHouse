@@ -7,42 +7,42 @@
       "versionId": "0eec7c7447848988c0199a96db7a629f1a0b3a67b41472281057aa9e984a0286",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-07T16:40:39.145Z",
+          "updatedAt": "2026-12-07T17:11:25.528Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-07T16:40:39.034Z",
+          "updatedAt": "2026-12-07T17:11:25.312Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ja": {
-          "updatedAt": "2026-12-07T16:40:38.918Z",
+          "updatedAt": "2026-12-07T17:11:25.085Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "fr": {
-          "updatedAt": "2026-12-07T16:40:39.254Z",
+          "updatedAt": "2026-12-07T17:11:25.744Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "es": {
-          "updatedAt": "2026-12-07T16:40:38.856Z",
+          "updatedAt": "2026-12-07T17:11:24.930Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ar": {
-          "updatedAt": "2026-12-07T16:40:39.200Z",
+          "updatedAt": "2026-12-07T17:11:25.637Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ru": {
-          "updatedAt": "2026-12-07T16:40:39.090Z",
+          "updatedAt": "2026-12-07T17:11:25.420Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ko": {
-          "updatedAt": "2026-12-07T16:40:38.979Z",
+          "updatedAt": "2026-12-07T17:11:25.200Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         }
@@ -36909,47 +36909,47 @@
     },
     {
       "fileId": "c3319fa14b2c95534db438bf784e1259c7ab999ff1430b79f5f8f4fba1abfcb9",
-      "versionId": "0c86335e3fd07e29941dfb94c72abd854ea9602a0e91b1f74f4dcaf1f31257c0",
+      "versionId": "cffbc2ca332c0923aa0c136e84901bde8bf1a29695e7855c40045c15becc5e1a",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.917Z",
-          "fileName": "es/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "89fdf6d1ea328300c2868d90335f4053c9b183f7f13f2e5dfc86f0445c8680e1"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.917Z",
-          "fileName": "ja/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "9a8f9acc20187d8d6fbb223050621e2c5ed695d642c71778f928da8cfe47b2df"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.917Z",
-          "fileName": "ko/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "48e0f7ad87e5c99a4b2e1e5512ebf1d8186046660b54ef4693f0387f15832b0b"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.918Z",
-          "fileName": "pt-BR/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "f3934a468bf113892e1581c5e471ecfb7b2e3c449e53047d495d1d9b27be6fe1"
+        "zh": {
+          "updatedAt": "2026-12-07T17:11:33.914Z",
+          "fileName": "zh/integrations/clickpipes/mongodb/index.mdx",
+          "postProcessHash": "5282e8ed74d1ba1620086339d4eaf7dc78fff0fd36c54c275baef42f48645cef"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:07.918Z",
+          "updatedAt": "2026-12-07T17:11:33.914Z",
           "fileName": "ru/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "43dbee017af2ec6502cb4fddfef637f747ac3a017027a2dbdb8cd887834c3f6d"
+          "postProcessHash": "3aa1c1f8e71dcda8d3046ae246dba50216a0c51b9f50683a1647cfba55794017"
         },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.918Z",
-          "fileName": "zh/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "188972dec3b7287e5f924f47ef2ad05db6fd175b0fdc3b87746cffdac0f07b1e"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:07.918Z",
-          "fileName": "ar/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "41c4b50244248fc0d83f4ae195644851d8f976a877e1485104c4c9be44f41da4"
+        "es": {
+          "updatedAt": "2026-12-07T17:11:33.915Z",
+          "fileName": "es/integrations/clickpipes/mongodb/index.mdx",
+          "postProcessHash": "a4bce58a3234fc3ceb4434e0b91fc26eb39d15097627e77d770e6dfeaa68fc40"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.919Z",
+          "updatedAt": "2026-12-07T17:11:33.915Z",
           "fileName": "fr/integrations/clickpipes/mongodb/index.mdx",
-          "postProcessHash": "c8b95240bdc38be82ece3f856a23ab817eb506d35d6d600575673a2e28c08ebc"
+          "postProcessHash": "db10b9e727a2c3a52436451e019989b05c3d489baf8353a56dd950207aab6b98"
+        },
+        "ja": {
+          "updatedAt": "2026-12-07T17:11:33.918Z",
+          "fileName": "ja/integrations/clickpipes/mongodb/index.mdx",
+          "postProcessHash": "8840049c65c004a769ee24fbd51c3a8f3dbe5623f18a353cc794bb1da95f4467"
+        },
+        "ko": {
+          "updatedAt": "2026-12-07T17:11:33.920Z",
+          "fileName": "ko/integrations/clickpipes/mongodb/index.mdx",
+          "postProcessHash": "c0e47f774a7af25edfce5ffdd25965c88b029d42dce1b6e3cfcfb3edc31d46bb"
+        },
+        "ar": {
+          "updatedAt": "2026-12-07T17:11:33.921Z",
+          "fileName": "ar/integrations/clickpipes/mongodb/index.mdx",
+          "postProcessHash": "c484abb2e180bb2d40f0128e6137b354ecea3a7e35b63dc413ce98c29fd21549"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-07T17:11:33.922Z",
+          "fileName": "pt-BR/integrations/clickpipes/mongodb/index.mdx",
+          "postProcessHash": "555ce4bf65a8751c85da4f6e26ccf20879fb61d06a8bd06fe3c0e79bfbe1b419"
         }
       },
       "fileName": "integrations/clickpipes/mongodb/index.mdx"
@@ -37478,47 +37478,47 @@
     },
     {
       "fileId": "5e87d5d5eff916e6a8292b8941a46bf3a07ad14eba0ceb1a472da59debe3c4f2",
-      "versionId": "7020d0ad89254d4c832b6516ac89b9d00232107d06c257f42956e776466faeea",
+      "versionId": "7310981879705cb67847068f845771794e76f4dd7656b1097b369facad3f4639",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:07.929Z",
-          "fileName": "es/integrations/clickpipes/mysql/index.mdx",
-          "postProcessHash": "eb49ad8582798387bb42da1aebb6e9b1b404b1c07d3967ea863bf62d636951c4"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.929Z",
-          "fileName": "ja/integrations/clickpipes/mysql/index.mdx",
-          "postProcessHash": "3339fbebde53745bc4e7c67a6bc96eb138a481f9a9664fac80d27270ad2f7b9b"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:07.930Z",
-          "fileName": "ko/integrations/clickpipes/mysql/index.mdx",
-          "postProcessHash": "fc1e90490fbc76e7f690d60308725e9920ea933ab6862f111691a7c6de310930"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.930Z",
-          "fileName": "pt-BR/integrations/clickpipes/mysql/index.mdx",
-          "postProcessHash": "7f27a8f5808c25248f1dabdfd115f9fc6145ee02497e4e09096441446d92cce2"
+        "ar": {
+          "updatedAt": "2026-12-07T17:11:33.915Z",
+          "fileName": "ar/integrations/clickpipes/mysql/index.mdx",
+          "postProcessHash": "d65282ed22adf883e8b0403b2c27fe142e52097ade1c869276cbda94557da2c5"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:07.930Z",
+          "updatedAt": "2026-12-07T17:11:33.918Z",
           "fileName": "ru/integrations/clickpipes/mysql/index.mdx",
-          "postProcessHash": "db9ca15b3f75fa434aeda24c1231054fd9d1ed2a85fd5ae5846f4f6d2f8cd64c"
+          "postProcessHash": "6d4590a5dfe0b98b77bc5aa5bcbe8c79a38f349afb5db325aeedde770096c993"
         },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:07.930Z",
-          "fileName": "zh/integrations/clickpipes/mysql/index.mdx",
-          "postProcessHash": "b19ff59fc021f540a85338200feaff0365b115fd6e7be8138f0dd49f30263d88"
+        "ja": {
+          "updatedAt": "2026-12-07T17:11:33.919Z",
+          "fileName": "ja/integrations/clickpipes/mysql/index.mdx",
+          "postProcessHash": "0f0b050164ccf151db0d57c1ff2eb76f67116f725396891901352a4ed9b71546"
         },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:07.930Z",
-          "fileName": "ar/integrations/clickpipes/mysql/index.mdx",
-          "postProcessHash": "e7df675a2340c24b03bb8bb29a749f75a1a59d15651a18125e283f5fb8e1bf60"
+        "pt-BR": {
+          "updatedAt": "2026-12-07T17:11:33.919Z",
+          "fileName": "pt-BR/integrations/clickpipes/mysql/index.mdx",
+          "postProcessHash": "47bd3215affb6078bd0ac89977af50af2a7fc99ad8598f15047a8ee546f0bfe1"
+        },
+        "es": {
+          "updatedAt": "2026-12-07T17:11:33.919Z",
+          "fileName": "es/integrations/clickpipes/mysql/index.mdx",
+          "postProcessHash": "40204b99a3a1f601e2155a3890129f87afc6ca14d1ec3a563a190d94fef4e1f7"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:07.931Z",
+          "updatedAt": "2026-12-07T17:11:33.919Z",
           "fileName": "fr/integrations/clickpipes/mysql/index.mdx",
-          "postProcessHash": "ac1c7a6356cdfe5bc49ae2bdbd02c39479a3856306f7f99c89538ca653464ff7"
+          "postProcessHash": "72d688f9961329c0946ef6968f608e95bfcd0028bd1ef10b9200b3654ccf1da2"
+        },
+        "ko": {
+          "updatedAt": "2026-12-07T17:11:33.922Z",
+          "fileName": "ko/integrations/clickpipes/mysql/index.mdx",
+          "postProcessHash": "56c9de1cc4178c57c4d783de5019a45e00e80378a2d63d14ea4036569d20099b"
+        },
+        "zh": {
+          "updatedAt": "2026-12-07T17:11:33.923Z",
+          "fileName": "zh/integrations/clickpipes/mysql/index.mdx",
+          "postProcessHash": "8f89d7df7cc54266ffe5783c92acead347a5111dc568b70e43bd02c008af3858"
         }
       },
       "fileName": "integrations/clickpipes/mysql/index.mdx"
@@ -42021,94 +42021,94 @@
     },
     {
       "fileId": "fd1fdeaf129852c165f53a273938117d1e841876b897cfb6eb29a1975fdddd13",
-      "versionId": "2a1f058ebb7c2d7255ee2367bed53e82dcdf2f5c436a7fe86853f96f1069ffb9",
+      "versionId": "2e6a9ae9ece59a078cd6e9435238c4e11a4129dd4ed6435260fea50d3db28303",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.059Z",
-          "fileName": "pt-BR/products/bring-your-own-cloud/onboarding/customization-aws.mdx",
-          "postProcessHash": "1ab86f1a455d74961a4ed08a38b83e33f2bcbefced08fb2c7b93fdb0418f0727"
-        },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.067Z",
+          "updatedAt": "2026-12-07T17:11:33.918Z",
           "fileName": "zh/products/bring-your-own-cloud/onboarding/customization-aws.mdx",
-          "postProcessHash": "6b0fa016d089843a2335d6ddab9335cb508026b37c22b2869d9f73813fca1c98"
+          "postProcessHash": "92cc0de8db5fe3560719b263336d5057035363d2598b29b9af46ded8d4e95675"
         },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:39.079Z",
-          "fileName": "ko/products/bring-your-own-cloud/onboarding/customization-aws.mdx",
-          "postProcessHash": "9ee88ea2647bb7319858bbb8a39539be5e7fcd19811678a7c6ea7a77d32fd1e0"
+        "pt-BR": {
+          "updatedAt": "2026-12-07T17:11:33.921Z",
+          "fileName": "pt-BR/products/bring-your-own-cloud/onboarding/customization-aws.mdx",
+          "postProcessHash": "8f772dc800b3cbd9f81b12758d6c0a1fd62a1f11c8d3f808ab9251dc6b4b75e6"
         },
         "es": {
-          "updatedAt": "2026-11-25T16:59:39.163Z",
+          "updatedAt": "2026-12-07T17:11:33.921Z",
           "fileName": "es/products/bring-your-own-cloud/onboarding/customization-aws.mdx",
-          "postProcessHash": "62eb8a53b90a9fb75332ab5510845b2244febc75d32e37554156e138d38dc294"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.164Z",
-          "fileName": "ja/products/bring-your-own-cloud/onboarding/customization-aws.mdx",
-          "postProcessHash": "1f3a08b1c64f29f09e02e9ca170ac1eea25f292d6c334eae576f02295bce9fb8"
+          "postProcessHash": "ab6d1949d493d14eacc6841894a2da3f49f15e3de75d3c52c5589ff86fbdb1d4"
         },
         "ru": {
-          "updatedAt": "2026-11-25T16:59:39.178Z",
+          "updatedAt": "2026-12-07T17:11:33.923Z",
           "fileName": "ru/products/bring-your-own-cloud/onboarding/customization-aws.mdx",
-          "postProcessHash": "96a5b5a1422997689201cffba8421e378c85ba11f3b5361410de411fdab94e10"
+          "postProcessHash": "460ef3b1ceb70f67aee35f8ff0fdf0ef09cbca20be20fb774424e851dd1ed954"
         },
         "fr": {
-          "updatedAt": "2026-11-25T16:59:39.270Z",
+          "updatedAt": "2026-12-07T17:11:33.923Z",
           "fileName": "fr/products/bring-your-own-cloud/onboarding/customization-aws.mdx",
-          "postProcessHash": "ba342cb705fa5da6d9fcdad4bb90ecf2ad4642c692a5be02882a695f2333a3ad"
+          "postProcessHash": "a172a163045d426ac41c4058424607d2357e9002f4f3a2b7f3293b19114b8220"
+        },
+        "ja": {
+          "updatedAt": "2026-12-07T17:11:33.925Z",
+          "fileName": "ja/products/bring-your-own-cloud/onboarding/customization-aws.mdx",
+          "postProcessHash": "2ba07c985383ee969aa46f7b01c32e117a5d2b51710cf26bd91c8a5d3e614e8a"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.282Z",
+          "updatedAt": "2026-12-07T17:11:33.925Z",
           "fileName": "ar/products/bring-your-own-cloud/onboarding/customization-aws.mdx",
-          "postProcessHash": "3556a5cfefd54ee2c6450e05556567c9a17fd13ab285b56372603220c7eeb8a0"
+          "postProcessHash": "a0b93292b959b7931aaadc9926aa092f3340f9df768fba9228ef2496a4ef322a"
+        },
+        "ko": {
+          "updatedAt": "2026-12-07T17:11:33.926Z",
+          "fileName": "ko/products/bring-your-own-cloud/onboarding/customization-aws.mdx",
+          "postProcessHash": "1a0967e8eb7bd5f91d02d6af26614f5dfe7794f3b40585d0b520ef211209558e"
         }
       },
       "fileName": "products/bring-your-own-cloud/onboarding/customization-aws.mdx"
     },
     {
       "fileId": "041e686a701f7ecc39b0a7f55d05cb7dc8bfba651d53543de79641da83207083",
-      "versionId": "f76b87d644cbef6e126182cb0fee7b82eb3d923f54ce5310b72c532179f74168",
+      "versionId": "587b6988f004d88feef54673ff8f57bdb3a3830807675902497f48c569f90ab9",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:08.101Z",
-          "fileName": "es/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
-          "postProcessHash": "4798eb606b68d04a85bf3a785929bc4194ba6269535586c2cbe5b6c25aec7c27"
+        "zh": {
+          "updatedAt": "2026-12-07T17:11:33.923Z",
+          "fileName": "zh/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
+          "postProcessHash": "650297dbdf6fbe764d54ae298d25e92fb346eb88015856352286739888a7a303"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:08.101Z",
+          "updatedAt": "2026-12-07T17:11:33.924Z",
           "fileName": "ja/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
-          "postProcessHash": "6813eafa192df8e0c2c1ebb0127e148b00855ddab21e1beb4c13e279236f160a"
+          "postProcessHash": "7df1dc633255f9498e624cd93d8ce5ec116bc907580fdd52f520034c3767c688"
         },
         "ko": {
-          "updatedAt": "2026-11-17T19:23:08.101Z",
+          "updatedAt": "2026-12-07T17:11:33.926Z",
           "fileName": "ko/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
-          "postProcessHash": "f7f6e5e8e15eaaa11d988284544b2ff782fcf8a676701f40d12f170731f76061"
+          "postProcessHash": "0b685f083e2bf07ef170ef5abb6cf59225fcb56edd99ea9d7fa628d4fba31efc"
         },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:08.101Z",
-          "fileName": "pt-BR/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
-          "postProcessHash": "5be908cf89733e3a8d0cbd61a144c80306b4b3247d156c5763cfd726153749e5"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:08.102Z",
-          "fileName": "ru/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
-          "postProcessHash": "dd2e7e66b3e3d5ba455a6c39862dfc069ee5098061e9c1a51242ba3e2f543e45"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:08.102Z",
-          "fileName": "zh/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
-          "postProcessHash": "87568f8bb8974c46c87f6e16d493958adf2fd64b34f55e74537d9786a78b4253"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:08.102Z",
-          "fileName": "ar/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
-          "postProcessHash": "e4dad4d555ef979a9b07b712194a5c3b259a7a20b25e17b1b39f61785fff1ce7"
+        "es": {
+          "updatedAt": "2026-12-07T17:11:33.926Z",
+          "fileName": "es/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
+          "postProcessHash": "5b2b31ccda2d0dcd4209bba527d40ecc233f07a3feee182e486fa14b46069a17"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:08.102Z",
+          "updatedAt": "2026-12-07T17:11:33.926Z",
           "fileName": "fr/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
-          "postProcessHash": "6f5e204bd7288afa2e1cff0affff3ff4d9347b947b30db092746835bb7a8b1fa"
+          "postProcessHash": "ebc632247c703d6455b95647568c624214b973ee6200c014c83c470636d633ad"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-07T17:11:33.927Z",
+          "fileName": "pt-BR/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
+          "postProcessHash": "96be80fcc5b39b401f9454acac3b14202d9e9a427a010db08439ed57f9938736"
+        },
+        "ru": {
+          "updatedAt": "2026-12-07T17:11:33.927Z",
+          "fileName": "ru/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
+          "postProcessHash": "b49c808b503276b21a3a0d97d9bdf39682891101b76e2e45b37e2b1968f069ec"
+        },
+        "ar": {
+          "updatedAt": "2026-12-07T17:11:33.928Z",
+          "fileName": "ar/products/bring-your-own-cloud/onboarding/customization-gcp.mdx",
+          "postProcessHash": "0991a2714d1091ed5cbec84e6ca585ab3319fdb4effffdab4b3fa6952034424f"
         }
       },
       "fileName": "products/bring-your-own-cloud/onboarding/customization-gcp.mdx"
@@ -42304,47 +42304,47 @@
     },
     {
       "fileId": "87b0a4465dd2680ba1d5f5a4a5377ee18650b7469faa860e0bd32908e4148f1f",
-      "versionId": "5aceef19326362dfbb8fa01546060e1dcab2b8a9688f1715f1e511b221403b4d",
+      "versionId": "bbca831da487371689cd1cafc9fd3af103b6c3bed754feb0dd602d07719789cb",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:08.109Z",
-          "fileName": "es/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "d24c40ff7099f6e1588ed4d2da6b10c447aaf03e0d0c1ea462b69fb9b945b044"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:08.109Z",
-          "fileName": "ja/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "fcf27bd57a5b1c5e8b440fd76e3cdf2c1ac0f5704f37aaa9a11eed67939a66f0"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:08.109Z",
-          "fileName": "ko/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "a2f3226e2d308a752dd0afb57bd8c259fd2cc1b2d37a3ab239d2a34e69719026"
+        "ru": {
+          "updatedAt": "2026-12-07T17:11:33.913Z",
+          "fileName": "ru/products/bring-your-own-cloud/onboarding/standard.mdx",
+          "postProcessHash": "b3c612f3e42b76aa7a620afbe585bb4d1934cf2a0e1ba8ffbdba9757341dcbd5"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:08.109Z",
+          "updatedAt": "2026-12-07T17:11:33.913Z",
           "fileName": "pt-BR/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "a8e1f297dd748b1ca24b878417791b620356940079864d767964234dcf719e79"
+          "postProcessHash": "f0598f328a86e76992d017338571bb0f7968c08dc7a9f0c1a20e78661ec0fde9"
         },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:08.110Z",
-          "fileName": "ru/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "46792a17d2ff29a96ce3d52d2fdfc441e9dcccb1d949e2a3a6d662b666b75c88"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:08.110Z",
-          "fileName": "zh/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "1e6a029f53c6d992fbb00d1c3532dffcbebd8ed97870bc8bf642382037806e0d"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:08.110Z",
-          "fileName": "ar/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "00d506731a0085ddc025b5403b9c465220305e8ea85590e2e9c9315d6084b15e"
+        "es": {
+          "updatedAt": "2026-12-07T17:11:33.914Z",
+          "fileName": "es/products/bring-your-own-cloud/onboarding/standard.mdx",
+          "postProcessHash": "de6a47e2bad7c9a9adb4e5dc06cd733e8ce0be18769a398b0cafc787f103d9f9"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:08.110Z",
+          "updatedAt": "2026-12-07T17:11:33.916Z",
           "fileName": "fr/products/bring-your-own-cloud/onboarding/standard.mdx",
-          "postProcessHash": "386c395ff9e76d62baa549536fd65300905678bc72d3ef25535f2d52779af2f7"
+          "postProcessHash": "e19ba437961c730270fbb62e10e193b2c17c0ac2d9615a2a351cd3d680bb0f49"
+        },
+        "ja": {
+          "updatedAt": "2026-12-07T17:11:33.917Z",
+          "fileName": "ja/products/bring-your-own-cloud/onboarding/standard.mdx",
+          "postProcessHash": "6118ee89008571b4cfda17b3e06a69580c472e52a88d0956e88b19a4fd6b07e0"
+        },
+        "ar": {
+          "updatedAt": "2026-12-07T17:11:33.920Z",
+          "fileName": "ar/products/bring-your-own-cloud/onboarding/standard.mdx",
+          "postProcessHash": "274c41080e6f5dbd10a6a101e77c6cc5c08693617b9740ec20b5822addf64471"
+        },
+        "zh": {
+          "updatedAt": "2026-12-07T17:11:33.922Z",
+          "fileName": "zh/products/bring-your-own-cloud/onboarding/standard.mdx",
+          "postProcessHash": "e2b3a8669933d7d51ff3fad8a4398a9a4f16d517f10bc4d8f5e17b6b58e95718"
+        },
+        "ko": {
+          "updatedAt": "2026-12-07T17:11:33.923Z",
+          "fileName": "ko/products/bring-your-own-cloud/onboarding/standard.mdx",
+          "postProcessHash": "727a932c3439b5122da21a6d1e2b7b5aa6501377bebe65c6e18a84138ad77b4e"
         }
       },
       "fileName": "products/bring-your-own-cloud/onboarding/standard.mdx"
@@ -42685,47 +42685,47 @@
     },
     {
       "fileId": "f29c0362e0561c91613b9a5dc93f764f6a0e4a7022daea669498791fdf4ef59f",
-      "versionId": "adf3fea1cbb1670076ab0f48b9b9360b362b749be5554ac0da69cd9d1a62217f",
+      "versionId": "6a431fcdc752198e2342b819d731bbb93be8cafff7ab6e338402fa18fb22ccb2",
       "translations": {
+        "ru": {
+          "updatedAt": "2026-12-07T17:11:33.924Z",
+          "fileName": "ru/products/bring-your-own-cloud/reference/faq.mdx",
+          "postProcessHash": "9e1e86a0df277258c432b34ac3b6096c1918e2c000f5bea45b3ae788b01c306e"
+        },
         "zh": {
-          "updatedAt": "2026-12-03T11:17:53.954Z",
+          "updatedAt": "2026-12-07T17:11:33.926Z",
           "fileName": "zh/products/bring-your-own-cloud/reference/faq.mdx",
-          "postProcessHash": "0ab32a191a6e4ea30a7b174dc31d412e171224a1ca5922ec7016f52e6317fc73"
+          "postProcessHash": "3a627f1256ccf86c654f82c12489870ff6e7af54fda488ce1416784b33018110"
         },
         "es": {
-          "updatedAt": "2026-12-03T11:17:53.959Z",
+          "updatedAt": "2026-12-07T17:11:33.927Z",
           "fileName": "es/products/bring-your-own-cloud/reference/faq.mdx",
-          "postProcessHash": "65ef6da6ff0776e3a46d3752371c7c9ecd00b530e3e045880859bda71883a50a"
-        },
-        "ru": {
-          "updatedAt": "2026-12-03T11:17:53.960Z",
-          "fileName": "ru/products/bring-your-own-cloud/reference/faq.mdx",
-          "postProcessHash": "4bdc93158accc76e2e3b26989e4f26157b68f51218a6e67e5c724f08cada816c"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-03T11:17:53.961Z",
-          "fileName": "pt-BR/products/bring-your-own-cloud/reference/faq.mdx",
-          "postProcessHash": "6179df623d9a668c47924da06eafb053d11d46cce3bbaec5961a9c6adcffd98e"
-        },
-        "ja": {
-          "updatedAt": "2026-12-03T11:17:53.961Z",
-          "fileName": "ja/products/bring-your-own-cloud/reference/faq.mdx",
-          "postProcessHash": "2257b55f88945f712cfd3abec0dfa5d8d1d277910594e85323aaaddda2c9ff9a"
-        },
-        "fr": {
-          "updatedAt": "2026-12-03T11:17:53.962Z",
-          "fileName": "fr/products/bring-your-own-cloud/reference/faq.mdx",
-          "postProcessHash": "51c8dfea7a61c9965b11f29041b160f4443cb2b336b0caadc9271db0f23bd69c"
-        },
-        "ko": {
-          "updatedAt": "2026-12-03T11:17:53.962Z",
-          "fileName": "ko/products/bring-your-own-cloud/reference/faq.mdx",
-          "postProcessHash": "da874145153ec40e4070ff4daa03cd9fab731847ff9754db437ed79be0572b70"
+          "postProcessHash": "45fcfa5e461a9d077f76f924d20c16c641d41d23dee6fa549fa42e4c48523f58"
         },
         "ar": {
-          "updatedAt": "2026-12-03T11:17:53.964Z",
+          "updatedAt": "2026-12-07T17:11:33.927Z",
           "fileName": "ar/products/bring-your-own-cloud/reference/faq.mdx",
-          "postProcessHash": "c52d9a652faabea7727544b9c3e0d71a9fc239a3445203c7ed89d08328a8a08c"
+          "postProcessHash": "6a7047c729f5193d2a56b96749ecf479f3a2b2fa1971b3abc2dd199470f235c0"
+        },
+        "fr": {
+          "updatedAt": "2026-12-07T17:11:33.928Z",
+          "fileName": "fr/products/bring-your-own-cloud/reference/faq.mdx",
+          "postProcessHash": "e15e8c177c9aca2e5fac15a7b5b55c00d58a5934afbd4689b2c73d60294e8ad5"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-07T17:11:33.928Z",
+          "fileName": "pt-BR/products/bring-your-own-cloud/reference/faq.mdx",
+          "postProcessHash": "446ee7ca50ff972ac24873c66ae53cefd53ff193b183d94fd7663396e96e9851"
+        },
+        "ja": {
+          "updatedAt": "2026-12-07T17:11:33.928Z",
+          "fileName": "ja/products/bring-your-own-cloud/reference/faq.mdx",
+          "postProcessHash": "3861a5d7b17ed5ab7a187fa9b90afaedd66ba8a9d4e5b4727cbebbfb071fa3d7"
+        },
+        "ko": {
+          "updatedAt": "2026-12-07T17:11:33.929Z",
+          "fileName": "ko/products/bring-your-own-cloud/reference/faq.mdx",
+          "postProcessHash": "17236f456660e2d4bfc96b7fbc29c2f6347498d8c02eee9d7831cfd330acdf78"
         }
       },
       "fileName": "products/bring-your-own-cloud/reference/faq.mdx"
@@ -42826,47 +42826,47 @@
     },
     {
       "fileId": "09397bfde0a41b4ac24d802790d2cdff0c2dfefc2de2b57b95f57da2bbda8dea",
-      "versionId": "4fbfa06b76903903c07e98ea7d528c7cd26992f277ab8cc9944fab96e49af10e",
+      "versionId": "316252e9316cc3886ec15cc98a74a117a0fd69d23f8e7c3cc191b61bbb1039b8",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.162Z",
-          "fileName": "ru/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "45c8dbf905161ee5b5a93cb163f054b4f509dc0d1ded3c1705f042f7c8542aa7"
+        "fr": {
+          "updatedAt": "2026-12-07T17:11:33.915Z",
+          "fileName": "fr/products/bring-your-own-cloud/reference/privilege.mdx",
+          "postProcessHash": "0d777c2f4b9d4733b5a167647ddfe39cac9ad710931a03dd93dbdf9aad355015"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.168Z",
+          "updatedAt": "2026-12-07T17:11:33.916Z",
           "fileName": "zh/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "332d7e4ae706876f61e00b42d005ae42c8fc9e4c2dbec95edb4c592329dd1a9e"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.182Z",
-          "fileName": "ja/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "ada6d34016299afbacfad896d304e5a01a5b2c5c5db367d4f5fc883eef202cba"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.265Z",
-          "fileName": "es/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "b1c974823b828453bb5d2e653149b8abc3213812e83ea55aa0ee80f13d0ed214"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.273Z",
-          "fileName": "fr/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "9af92d9f9ddb758346e5d10d93fc54385045fac1dcd70d8a40231b8f2ddf05fe"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.614Z",
-          "fileName": "ar/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "b832874cec51f054675579f20519c74c1fecdfef3a2e2d0b7f8330a59eacf27b"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.734Z",
-          "fileName": "pt-BR/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "5fdcdff21feffc99615c0274ddf8232faae1bcb6156abd5103ad49041434c28f"
+          "postProcessHash": "a1c912d1bd47b0ba16541b95393aee37118d5cf1df668b1f83866b320cdc1d5f"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.821Z",
+          "updatedAt": "2026-12-07T17:11:33.916Z",
           "fileName": "ko/products/bring-your-own-cloud/reference/privilege.mdx",
-          "postProcessHash": "82455aed80569d689d16d256500b0a52fe9897c804333852cd5efd41d61f988f"
+          "postProcessHash": "0098ff2b908fd3576b638096a91a6c6955ab089cc5afe06b64e62c1a57f99f76"
+        },
+        "ru": {
+          "updatedAt": "2026-12-07T17:11:33.917Z",
+          "fileName": "ru/products/bring-your-own-cloud/reference/privilege.mdx",
+          "postProcessHash": "8f6a4b14277d8dfbd32cf896fe32a63163d696e53bc0a51d2f502682350b7e0e"
+        },
+        "ar": {
+          "updatedAt": "2026-12-07T17:11:33.917Z",
+          "fileName": "ar/products/bring-your-own-cloud/reference/privilege.mdx",
+          "postProcessHash": "a92180ea6e9a4706309e7df69b4759d138c106fa925a0c8efcc4b649e0e1ca94"
+        },
+        "es": {
+          "updatedAt": "2026-12-07T17:11:33.917Z",
+          "fileName": "es/products/bring-your-own-cloud/reference/privilege.mdx",
+          "postProcessHash": "92f16fe750ba64aa89952c133d4914fc78d0ef1315947b958981199ca1a3f71f"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-07T17:11:33.918Z",
+          "fileName": "pt-BR/products/bring-your-own-cloud/reference/privilege.mdx",
+          "postProcessHash": "e730fb6de2eb132ddfb4fe3aaff1fe97734dfe4028d7b8553ca3415ad541d34a"
+        },
+        "ja": {
+          "updatedAt": "2026-12-07T17:11:33.925Z",
+          "fileName": "ja/products/bring-your-own-cloud/reference/privilege.mdx",
+          "postProcessHash": "4e3c203b090f2d00f0563762d10dedf48bd1cb73cad62a7cb95037906f22bc8d"
         }
       },
       "fileName": "products/bring-your-own-cloud/reference/privilege.mdx"
@@ -151649,47 +151649,47 @@
     },
     {
       "fileId": "4dc7502bc5e160d4c5010b1165ba315e225d5e36fd6787d4c44aa3407a13b038",
-      "versionId": "a5fd223bdd339d8fb6e758d0366465d3857392bce5cb6c9854b99716358fe8eb",
+      "versionId": "9c63472cbd1addb156b86f6fb198bffa7b9faf943e5383c40820a0727fb30e72",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:38.927Z",
-          "fileName": "ja/products/bring-your-own-cloud/reference/privilege-aws.mdx",
-          "postProcessHash": "23f1557294a20fbaacd9a5c607b4872c98775ff7453531e0e04b46a9d1fde9f7"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.171Z",
-          "fileName": "pt-BR/products/bring-your-own-cloud/reference/privilege-aws.mdx",
-          "postProcessHash": "a2af7b486a629dd917a54c5628f6c3d7502f804bd55811a4a32efa87d81d8169"
+        "ru": {
+          "updatedAt": "2026-12-07T17:11:33.916Z",
+          "fileName": "ru/products/bring-your-own-cloud/reference/privilege-aws.mdx",
+          "postProcessHash": "276f43f5cf603fe49e5c588ddbd8a8fe23a963ef7178214f72a4bd4b14449166"
         },
         "es": {
-          "updatedAt": "2026-11-25T16:59:39.178Z",
+          "updatedAt": "2026-12-07T17:11:33.917Z",
           "fileName": "es/products/bring-your-own-cloud/reference/privilege-aws.mdx",
-          "postProcessHash": "17f6f57f17842d82ac37a4d2bdcef72431d7f4d07912540d76e89ee3c4b2b40b"
+          "postProcessHash": "7fd51d2c153a7044da82fe308e3159378dc21af0acdfc98aff0b5e71ec8a2b3b"
+        },
+        "ja": {
+          "updatedAt": "2026-12-07T17:11:33.919Z",
+          "fileName": "ja/products/bring-your-own-cloud/reference/privilege-aws.mdx",
+          "postProcessHash": "ba4e97ad143fe8401977c3eb1d11d9536645eb31ebc8bc04d5424dc576f585c3"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.268Z",
+          "updatedAt": "2026-12-07T17:11:33.920Z",
           "fileName": "ar/products/bring-your-own-cloud/reference/privilege-aws.mdx",
-          "postProcessHash": "b5c73f3378d18436d72f6a5b94ec01c6155861d9b3f34637d3a4d631c1ba72f1"
-        },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:39.279Z",
-          "fileName": "ko/products/bring-your-own-cloud/reference/privilege-aws.mdx",
-          "postProcessHash": "20a735601a1164a71007a72147b513d842cedb389501511ac52baf51402adf7d"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.641Z",
-          "fileName": "ru/products/bring-your-own-cloud/reference/privilege-aws.mdx",
-          "postProcessHash": "e2cbd6158924ee637dc9dfe1f3d1145f0c74d6a7ad26346594cc3462eb882442"
+          "postProcessHash": "1658cb66af1c61c72a797ff3a71033776d6e4d5d1deacedd8bf61d621a9fad9f"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.758Z",
+          "updatedAt": "2026-12-07T17:11:33.921Z",
           "fileName": "zh/products/bring-your-own-cloud/reference/privilege-aws.mdx",
-          "postProcessHash": "4e82a5513e25f07c83511fbb44c86012c1642e25a848383459fd9b80b1094d29"
+          "postProcessHash": "0663f064ff134f678803dded24514b8af3d4a8f49e0261d513124c671f06e34c"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-07T17:11:33.921Z",
+          "fileName": "pt-BR/products/bring-your-own-cloud/reference/privilege-aws.mdx",
+          "postProcessHash": "b5d388ac0c0a3099792e608d230ffe854205f4735cd067a2f547a9277fbc711b"
         },
         "fr": {
-          "updatedAt": "2026-11-25T16:59:39.819Z",
+          "updatedAt": "2026-12-07T17:11:33.922Z",
           "fileName": "fr/products/bring-your-own-cloud/reference/privilege-aws.mdx",
-          "postProcessHash": "8c6a77313ca6ab9c501379599bc6f5b195bd5c79c81daa3570052feee696a993"
+          "postProcessHash": "f3009278373242025d2c0e4c21339ea95e0bba069db39cf95156c8ba791a20f7"
+        },
+        "ko": {
+          "updatedAt": "2026-12-07T17:11:33.924Z",
+          "fileName": "ko/products/bring-your-own-cloud/reference/privilege-aws.mdx",
+          "postProcessHash": "a6da4d0fa4e86cac4db019aff10c80def017ed5590909133c003823e9dcf12b9"
         }
       },
       "fileName": "products/bring-your-own-cloud/reference/privilege-aws.mdx"
@@ -151978,47 +151978,47 @@
     },
     {
       "fileId": "cd6859fc24f368a4629540590eda942f9eb7c7d4f03bd09070969322a20c6dec",
-      "versionId": "2acc9c7651d693fb32826c546cfb63b46baef99c93681bd1fed7fa8c70f5e981",
+      "versionId": "7b20a721d70eaef70fda9f892bb67794ffaa87c23e8ca77cfe355e1290f929f3",
       "translations": {
-        "zh": {
-          "updatedAt": "2026-11-30T09:57:44.295Z",
-          "fileName": "zh/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
-          "postProcessHash": "20f19bf5e5652daa2507fe09bc5be5a0b498f4976f4cb5583b828a3b4056b090"
-        },
-        "fr": {
-          "updatedAt": "2026-11-30T09:57:44.296Z",
-          "fileName": "fr/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
-          "postProcessHash": "bc558033785425e22d83573cf341260f440b56fbf2700999941d3870c9dc8d8b"
-        },
-        "es": {
-          "updatedAt": "2026-11-30T09:57:44.296Z",
-          "fileName": "es/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
-          "postProcessHash": "ebd6de2ef26830580f07da23721053bb5046f00a611c4c1bfb077824dc174e08"
-        },
-        "ja": {
-          "updatedAt": "2026-11-30T09:57:44.297Z",
-          "fileName": "ja/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
-          "postProcessHash": "70e448a2675323e7449e12fa94755f64b0d3836cadcce95cd3d9e6fe4d89b1df"
-        },
         "ko": {
-          "updatedAt": "2026-11-30T09:57:44.300Z",
+          "updatedAt": "2026-12-07T17:11:33.916Z",
           "fileName": "ko/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
-          "postProcessHash": "83fcd62cb12eb88b243124f2c3660bf653210649b3758e41d675b0234cebea5a"
+          "postProcessHash": "ee6f4b288ed6a5e02035f7d3f40c8cb18d1b835b23efe3de92c9b39df109d049"
         },
         "ru": {
-          "updatedAt": "2026-11-30T09:57:44.300Z",
+          "updatedAt": "2026-12-07T17:11:33.918Z",
           "fileName": "ru/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
-          "postProcessHash": "7150945ac85177befd3461ba6207da3c99a1cab3102fce2ab493da078d2d9aba"
+          "postProcessHash": "bd50de5b84751b45e2ced91ecdd91114c7699a8943a482618238b5489ecc12ba"
         },
-        "ar": {
-          "updatedAt": "2026-11-30T09:57:44.301Z",
-          "fileName": "ar/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
-          "postProcessHash": "2b43d7372134ecdfe3b5ec5375cb2ce8b5dede29de0855517167745e86a45e0a"
+        "ja": {
+          "updatedAt": "2026-12-07T17:11:33.919Z",
+          "fileName": "ja/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
+          "postProcessHash": "28a13b6fed026c8430b6186276515330e7791c613265e9afbcfaa46768fa8f07"
+        },
+        "zh": {
+          "updatedAt": "2026-12-07T17:11:33.920Z",
+          "fileName": "zh/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
+          "postProcessHash": "eab11992aaefd29d326cbb55b735429a625eff120f522e534dc13809d8103142"
+        },
+        "fr": {
+          "updatedAt": "2026-12-07T17:11:33.920Z",
+          "fileName": "fr/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
+          "postProcessHash": "4cd20d925cb57e7b75b2d23b1baa6144acfeced56fecffdfa6127c20b3e6b0f7"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-30T09:57:44.618Z",
+          "updatedAt": "2026-12-07T17:11:33.924Z",
           "fileName": "pt-BR/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
-          "postProcessHash": "8c25fe3a8cb712b4ca324b84f9b836f11f9abdf20f7eeb0e283df26539d0d855"
+          "postProcessHash": "c057edf41ad2f4ae5bcc28d18e586a5cfae4057c46dbdfaba76acde08ec8ef88"
+        },
+        "ar": {
+          "updatedAt": "2026-12-07T17:11:33.925Z",
+          "fileName": "ar/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
+          "postProcessHash": "2733376b7437ed8ff322dd3e8e95e48b5199355a3b4a5b59a76d69e4a3d70182"
+        },
+        "es": {
+          "updatedAt": "2026-12-07T17:11:33.925Z",
+          "fileName": "es/products/bring-your-own-cloud/reference/privilege-gcp.mdx",
+          "postProcessHash": "62c2c2a0ccdc783c665be72df0be81ff1bcc5587b281de622b4c3542d75c469f"
         }
       },
       "fileName": "products/bring-your-own-cloud/reference/privilege-gcp.mdx"

@@ -32,7 +32,7 @@ doc_type: 'reference'
 | `clickhouseGKESharedVPCFirewallRole`                                 | 방화벽 규칙 생성, 변경 및 삭제. `clickhouse-management`가 아닌 BYOC 프로젝트의 GKE 서비스 에이전트에 부여됩니다.                                                | 호스트 프로젝트                                                                                   | 호스트 네트워크에서 GKE 클러스터와 해당 로드 밸런서에 적용되는 방화벽 규칙      |
 | `roles/container.hostServiceAgentUser` 및 `roles/compute.networkUser` | 공유 VPC용 표준 GKE 역할입니다. GKE 서비스 에이전트와 Google APIs 서비스 에이전트에 부여됩니다. `clickhouse-management`에도 `roles/compute.networkUser`가 부여됩니다. | `roles/container.hostServiceAgentUser`: 호스트 프로젝트. `roles/compute.networkUser`: 노드 서브넷만 해당. | 공유 VPC에 대한 표준 GKE 요구 사항                          |
 
-정확한 역할 정의는 [Terraform 모듈](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/gcp/roles.tf)을 참조하십시오.
+정확한 역할 정의는 [Terraform 모듈](https://github.com/ClickHouse/terraform-google-byoc-onboarding/blob/main/roles.tf)을 참조하십시오.
 
 ## 컨트롤러가 생성하는 추가 서비스 계정 {#additional-service-accounts-created-by-the-controller}
 

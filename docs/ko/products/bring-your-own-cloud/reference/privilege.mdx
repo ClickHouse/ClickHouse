@@ -67,11 +67,11 @@ Bootstrap 서비스 계정인 `clickhouse-management`에는 다음 권한이 포
 
 ### 온보딩 서비스 주체 {#onboarding-service-principal}
 
-[Azure용 Terraform module](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/azure)을 통한 온보딩은 테넌트 간 인증에 관한 Azure 지침에 따라 테넌트에 다중 테넌트 애플리케이션을 Enterprise Application(서비스 주체)으로 프로비저닝합니다. 서비스 주체에는 대상 subscription 범위에서 최소 권한 원칙을 따르는 custom 역할이 할당되며, 다음 권한이 포함됩니다.
+[Azure용 Terraform module](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm)을 통한 온보딩은 테넌트 간 인증에 관한 Azure 지침에 따라 테넌트에 다중 테넌트 애플리케이션을 Enterprise Application(서비스 주체)으로 프로비저닝합니다. 서비스 주체에는 대상 subscription 범위에서 최소 권한 원칙을 따르는 custom 역할이 할당되며, 다음 권한이 포함됩니다.
 
 * **네트워킹**: BYOC 인프라가 호스팅되는 VNet, 서브넷, 공용 IP, NAT gateway, 네트워크 보안 그룹 및 DNS 영역을 관리합니다.
 * **클러스터**: AKS 클러스터와 노드 풀을 관리합니다.
-* **Storage**: ClickHouse 데이터, 백업 및 모니터링 데이터에 사용되는 스토리지 계정과 blob 컨테이너를 관리합니다.
+* **저장소**: ClickHouse 데이터, 백업 및 모니터링 데이터에 사용되는 저장소 계정과 blob 컨테이너를 관리합니다.
 * **아이덴티티**: subscription 내의 사용자 할당 관리형 아이덴티티와 해당 페더레이션 아이덴티티 자격 증명을 관리합니다.
 * **권한 부여**: custom 역할 정의와 역할 할당을 관리합니다. 모든 권한은 대상 subscription으로 범위가 제한되므로 이 역할은 다른 subscription이나 테넌트의 리소스에 접근할 수 없습니다.
 

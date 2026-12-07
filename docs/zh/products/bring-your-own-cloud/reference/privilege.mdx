@@ -67,13 +67,13 @@ doc_type: 'reference'
 
 ### Onboarding 服务主体 {#onboarding-service-principal}
 
-使用 [Azure Terraform 模块](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/azure) 进行 Onboarding 时，将遵循 Azure 的跨租户身份验证指南，在你的租户中将多租户应用程序预配为 Enterprise Application (服务主体) 。该服务主体会被授予作用域为目标订阅的最小权限自定义角色，包含以下权限：
+使用 [Azure Terraform 模块](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm) 进行 Onboarding 时，将遵循 Azure 的跨租户身份验证指南，在你的租户中将多租户应用程序预配为 Enterprise Application (服务主体) 。该服务主体会被授予作用域为目标订阅的最小权限自定义角色，包含以下权限：
 
 * **网络**：管理承载 BYOC 基础设施的 VNet、子网、公网 IP、NAT 网关、网络安全组和 DNS 区域。
 * **集群**：管理 AKS 集群和节点池。
 * **存储**：管理用于存储 ClickHouse 数据、备份和监控数据的存储账户及 Blob 容器。
 * **身份**：管理订阅中的用户分配托管标识及其联合身份凭据。
-* **授权**：管理自定义角色定义和角色分配。所有权限均限定在目标订阅范围内——该角色无法操作其他订阅或租户中的资源。
+* **授权**：管理自定义角色定义和角色分配。所有权限均限定在目标订阅作用域内——该角色无法操作其他订阅或租户中的资源。
 
 ### 控制器创建的其他托管标识 {#additional-managed-identities-created-by-the-controller}
 

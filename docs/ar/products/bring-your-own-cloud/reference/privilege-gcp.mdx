@@ -32,7 +32,7 @@ doc_type: 'reference'
 | `clickhouseGKESharedVPCFirewallRole`                                | إنشاء قواعد جدار الحماية وتعديلها وحذفها. يُمنح لوكيل خدمة GKE في مشروع BYOC الخاص بك، وليس لـ `clickhouse-management`.                          | المشروع المضيف                                                                                                 | قواعد جدار الحماية لعنقود GKE وموازنات الأحمال التابعة له في الشبكة المضيفة            |
 | `roles/container.hostServiceAgentUser` و`roles/compute.networkUser` | أدوار GKE القياسية لـ Shared VPC. تُمنح لوكيل خدمة GKE ووكيل خدمة Google APIs. كما يحصل `clickhouse-management` على `roles/compute.networkUser`. | `roles/container.hostServiceAgentUser`: المشروع المضيف. `roles/compute.networkUser`: الشبكة الفرعية للعقد فقط. | متطلبات GKE القياسية لـ Shared VPC                                                     |
 
-للاطلاع على التعريفات الدقيقة للأدوار، راجع [وحدة Terraform](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/gcp/roles.tf).
+للاطلاع على التعريفات الدقيقة للأدوار، راجع [وحدة Terraform](https://github.com/ClickHouse/terraform-google-byoc-onboarding/blob/main/roles.tf).
 
 ## حسابات الخدمة الإضافية التي تنشئها وحدة التحكم {#additional-service-accounts-created-by-the-controller}
 

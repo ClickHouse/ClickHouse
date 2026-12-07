@@ -28,27 +28,27 @@ doc_type: 'reference'
 | `ClickHouse-KMS-Policy` (可选，默认关闭)          | 读取密钥详细信息。为密钥创建授权。                                                                               | 仅限 ClickHouse BYOC AWS 账户中的 KMS 密钥                                                                                                                                                                                               | EKS 机密信息加密                                                                                                                     |
 | `ClickHouse-KMSTDE-Policy` (可选，默认关闭)       | 创建 KMS 密钥。查看密钥和密钥策略。启用密钥轮换。为密钥添加标签。不允许加密、解密、更改密钥策略或删除密钥。                                        | 带有标签 `clickhouse-byoc=true` 的密钥；只要密钥的密钥策略允许，该角色即可为任意密钥添加此标签                                                                                                                                                                      | 用于透明数据加密 (TDE) 的密钥                                                                                                             |
 
-如需查看完整的策略文档，请参阅 [Terraform 模块](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/aws/main.tf) 或 [CloudFormation 模板](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml)。
+如需查看完整的策略文档，请参阅 [Terraform 模块](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/blob/main/main.tf) 或 [CloudFormation 模板](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml)。
 
 ## 控制器创建的其他 IAM 角色 {#additional-iam-roles-created-by-the-controller}
 
 除了通过 CloudFormation 或 Terraform 创建的 `ClickHouseManagementRole` 之外，控制器还会为每个 BYOC 基础设施创建若干其他角色。
 每个角色的名称都以 `<infra>-<region>-` 为前缀。其中，`<infra>` 是您的 BYOC 基础设施名称，`<region>` 是 AWS 区域。
 
-| 角色                            | 权限                                                                                                                                        | 用途                                    |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| `data-plane-mgmt`             | 读取 EKS 信息。列出和删除 BYOC 桶中的对象，并为这些桶设置加密、版本控制和生命周期。读取负载均衡器和 Auto Scaling 组的信息。ClickHouse 管理服务使用您的外部 ID 代入此角色。                                 | ClickHouse 服务和集群的日常管理                 |
-| `k8s-control-plane`           | AWS 托管策略 `AmazonEKSClusterPolicy`、`AmazonEKSServicePolicy`、`AmazonEKSVPCResourceController`。仅 EKS 可以代入此角色。                                | EKS 集群角色                              |
-| `k8s-worker`                  | AWS 托管策略 `AmazonEKSWorkerNodePolicy`、`AmazonEKS_CNI_Policy`、`AmazonEC2ContainerRegistryReadOnly`。代入只读角色以拉取 ClickHouse 容器镜像。仅 EC2 可以代入此角色。 | 系统节点的节点角色                             |
-| `karpenter-node` (角色和实例配置文件)  | 与 `k8s-worker` 相同，另加 `AmazonSSMManagedInstanceCore`。仅 EC2 可以代入此角色。                                                                        | ClickHouse 服务器和 Keeper 节点的节点角色        |
-| `karpenter-controller`        | 启动和终止带有此集群标签的 EC2 实例。读取 BYOC 所在区域的 EC2 信息。仅允许传递 `karpenter-node` 角色。读取价格和 EKS AMI 参数。                                                     | Karpenter：为 ClickHouse 添加和移除节点        |
-| `cluster-autoscaler`          | 读取 Auto Scaling 组的信息。设置 Auto Scaling 组的所需容量并终止其中的实例。                                                                                      | 对系统节点组进行扩缩容                           |
-| `load-balancer-controller`    | AWS 发布的 AWS Load Balancer Controller 策略。更改负载均衡器和目标组时，相关资源必须带有任意集群的 `elbv2.k8s.aws/cluster` 标签。侦听器、规则、目标注册和标签相关操作不受范围限制。                   | 为您的服务端点创建网络负载均衡器                      |
-| `ebs-csi-driver`              | AWS 发布的 EBS CSI 驱动程序策略。删除卷和快照时，相关资源必须带有驱动程序标签。                                                                                            | 为 ClickHouse 和 Keeper 提供磁盘            |
-| `CH-S3-Role`                  | 允许执行所有 S3 操作，但仅限于 BYOC 共享桶和备份桶中的 ClickHouse 前缀下。代入您为 ClickHouse 访问 S3 而设置的角色。代入角色以向 ClickHouse 发送用量数据。                                    | ClickHouse 服务器 Pod 使用的身份，用于读写表数据和备份。  |
-| `thanos`                      | 列出、读取、写入和删除 BYOC 监控桶中的对象                                                                                                                  | 存储监控指标                                |
-| `state-exporter`              | 代入 ClickHouse 角色。无其他权限。                                                                                                                   | 向 ClickHouse 发送基础设施的健康状态              |
-| `clickhouse-scraper`          | 代入 ClickHouse 角色。无其他权限。                                                                                                                   | 向 ClickHouse 发送用于计费的用量数据              |
-| `kube-metric-forwarder-asc`   | 代入 ClickHouse 角色。无其他权限。                                                                                                                   | 向 ClickHouse 发送 Kubernetes 指标，用于自动扩缩容 |
+| 角色                           | 权限                                                                                                                                        | 用途                                    |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `data-plane-mgmt`            | 读取 EKS 信息。列出和删除 BYOC 桶中的对象，并为这些桶设置加密、版本控制和生命周期。读取负载均衡器和 Auto Scaling 组的信息。ClickHouse 管理服务使用您的外部 ID 代入此角色。                                 | ClickHouse 服务和集群的日常管理                 |
+| `k8s-control-plane`          | AWS 托管策略 `AmazonEKSClusterPolicy`、`AmazonEKSServicePolicy`、`AmazonEKSVPCResourceController`。仅 EKS 可以代入此角色。                                | EKS 集群角色                              |
+| `k8s-worker`                 | AWS 托管策略 `AmazonEKSWorkerNodePolicy`、`AmazonEKS_CNI_Policy`、`AmazonEC2ContainerRegistryReadOnly`。代入只读角色以拉取 ClickHouse 容器镜像。仅 EC2 可以代入此角色。 | 系统节点的节点角色                             |
+| `karpenter-node` (角色和实例配置文件) | 与 `k8s-worker` 相同，另加 `AmazonSSMManagedInstanceCore`。仅 EC2 可以代入此角色。                                                                        | ClickHouse 服务器和 Keeper 节点的节点角色        |
+| `karpenter-controller`       | 启动和终止带有此集群标签的 EC2 实例。读取 BYOC 所在区域的 EC2 信息。仅允许传递 `karpenter-node` 角色。读取价格和 EKS AMI 参数。                                                     | Karpenter：为 ClickHouse 添加和移除节点        |
+| `cluster-autoscaler`         | 读取 Auto Scaling 组的信息。设置 Auto Scaling 组的所需容量并终止其中的实例。                                                                                      | 对系统节点组进行扩缩容                           |
+| `load-balancer-controller`   | AWS 发布的 AWS Load Balancer Controller 策略。更改负载均衡器和目标组时，相关资源必须带有任意集群的 `elbv2.k8s.aws/cluster` 标签。侦听器、规则、目标注册和标签相关操作不受范围限制。                   | 为您的服务端点创建网络负载均衡器                      |
+| `ebs-csi-driver`             | AWS 发布的 EBS CSI 驱动程序策略。删除卷和快照时，相关资源必须带有驱动程序标签。                                                                                            | 为 ClickHouse 和 Keeper 提供磁盘            |
+| `CH-S3-Role`                 | 允许执行所有 S3 操作，但仅限于 BYOC 共享桶和备份桶中的 ClickHouse 前缀下。代入您为 ClickHouse 访问 S3 而设置的角色。代入角色以向 ClickHouse 发送用量数据。                                    | ClickHouse 服务器 Pod 使用的身份，用于读写表数据和备份。  |
+| `thanos`                     | 列出、读取、写入和删除 BYOC 监控桶中的对象                                                                                                                  | 存储监控指标                                |
+| `state-exporter`             | 代入 ClickHouse 角色。无其他权限。                                                                                                                   | 向 ClickHouse 发送基础设施的健康状态              |
+| `clickhouse-scraper`         | 代入 ClickHouse 角色。无其他权限。                                                                                                                   | 向 ClickHouse 发送用于计费的用量数据              |
+| `kube-metric-forwarder-asc`  | 代入 ClickHouse 角色。无其他权限。                                                                                                                   | 向 ClickHouse 发送 Kubernetes 指标，用于自动扩缩容 |
 
-有关具体的策略文档，请参阅 [Terraform 模块](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/aws-per-infra-iam/main.tf)。
+有关具体的策略文档，请参阅 [Terraform 模块](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/blob/main/modules/per-infra-iam/main.tf)。

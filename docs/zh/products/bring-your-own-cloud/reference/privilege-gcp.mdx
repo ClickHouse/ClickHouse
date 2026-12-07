@@ -32,7 +32,7 @@ doc_type: 'reference'
 | `clickhouseGKESharedVPCFirewallRole`                                 | 创建、修改和删除防火墙规则。授予您 BYOC 项目的 GKE 服务代理，而非 `clickhouse-management`。                                             | 宿主项目                                                                            | 宿主网络中 GKE 集群及其负载均衡器的防火墙规则                 |
 | `roles/container.hostServiceAgentUser` 和 `roles/compute.networkUser` | 共享 VPC 所需的标准 GKE 角色。授予 GKE 服务代理和 Google APIs 服务代理。`clickhouse-management` 也会获得 `roles/compute.networkUser`。 | `roles/container.hostServiceAgentUser`：宿主项目。`roles/compute.networkUser`：仅限节点子网。 | 共享 VPC 的标准 GKE 要求                         |
 
-如需了解确切的角色定义，请参阅 [Terraform 模块](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/gcp/roles.tf)。
+如需了解确切的角色定义，请参阅 [Terraform 模块](https://github.com/ClickHouse/terraform-google-byoc-onboarding/blob/main/roles.tf)。
 
 ## 控制器创建的其他服务账号 {#additional-service-accounts-created-by-the-controller}
 

@@ -67,7 +67,7 @@ O state exporter, que publica eventos de status de serviço e de backup no Click
 
 ### Principal de serviço de onboarding {#onboarding-service-principal}
 
-O onboarding com o [módulo do Terraform para Azure](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/azure) provisiona um aplicativo multilocatário como um Aplicativo Empresarial (principal de serviço) no seu tenant, seguindo as orientações do Azure para autenticação entre tenants. Ao principal de serviço é atribuída uma função personalizada com privilégios mínimos, limitada à assinatura de destino, com permissões para:
+O onboarding com o [módulo do Terraform para Azure](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm) provisiona um aplicativo multilocatário como um Aplicativo Empresarial (principal de serviço) no seu tenant, seguindo as orientações do Azure para autenticação entre tenants. Ao principal de serviço é atribuída uma função personalizada com privilégios mínimos, limitada à assinatura de destino, com permissões para:
 
 * **Rede**: Gerenciar a VNet, as sub-redes, os IPs públicos, os gateways NAT, os grupos de segurança de rede e as zonas DNS que hospedam sua infraestrutura BYOC.
 * **Cluster**: Gerenciar clusters AKS e node pools.

@@ -32,7 +32,7 @@ doc_type: 'reference'
 | `clickhouseGKESharedVPCFirewallRole`                                 | Создание, изменение и удаление правил межсетевого экрана. Назначается сервисному агенту GKE вашего проекта BYOC, а не `clickhouse-management`.                              | Хост-проект                                                                                             | Правила межсетевого экрана для кластера GKE и его load balancer в хост-сети |
 | `roles/container.hostServiceAgentUser` и `roles/compute.networkUser` | Стандартные роли GKE для Shared VPC. Назначаются сервисному агенту GKE и сервисному агенту Google APIs. `clickhouse-management` также получает `roles/compute.networkUser`. | `roles/container.hostServiceAgentUser`: хост-проект. `roles/compute.networkUser`: только подсеть узлов. | Стандартные требования GKE для Shared VPC                                   |
 
-Точные определения ролей см. в [модуле Terraform](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/gcp/roles.tf).
+Точные определения ролей см. в [модуле Terraform](https://github.com/ClickHouse/terraform-google-byoc-onboarding/blob/main/roles.tf).
 
 ## Дополнительные служебные учётные записи, создаваемые контроллером {#additional-service-accounts-created-by-the-controller}
 

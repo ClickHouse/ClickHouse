@@ -71,24 +71,25 @@ Si vous préférez utiliser un VPC existant pour déployer ClickHouse BYOC plut�
 
 #### Module Terraform {#terraform-module-aws}
 
-    Si vous préférez utiliser Terraform plutôt que CloudFormation, utilisez le module [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding) :
+    Si vous préférez utiliser Terraform plutôt que CloudFormation, utilisez le module [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) :
 
     ```hcl
     module "clickhouse_onboarding" {
-      source                        = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source                        = "ClickHouse/byoc-onboarding/aws"
+      version                       = "<version>"
       external_id                   = "<external-id-provided-by-clickhouse>"
       include_vpc_write_permissions = false
     }
     ```
 
-    Remplacez `<version>` par le tag le plus récent de la [page des releases](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) du module — utilisez toujours la dernière release.
+    Remplacez `<version>` par la version la plus récente disponible dans le [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) ou sur la [page des releases](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases) du module — utilisez toujours la dernière release.
 
     Le module génère `clickhouse_management_role_arn`. Dans le flux standard, vous n’avez rien à faire avec cette valeur — l’onboarding se poursuit dans la console ClickHouse Cloud — mais conservez-la à portée de main : ClickHouse vous la demandera si votre configuration s’écarte des valeurs par défaut (par exemple, en cas de nom de rôle personnalisé coordonné).
 
     La valeur `external_id` est générée par la console ClickHouse Cloud et est partagée par toutes les infrastructures BYOC du même compte AWS. Consultez [ID externe AWS](/fr/products/bring-your-own-cloud/onboarding/standard#aws-external-id) pour en savoir plus, notamment sur l’espace réservé legacy `emptyid`.
 
     <Note>
-      Le module était auparavant distribué sous forme d’archive tar à l’adresse `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`. Cette URL reste disponible, mais est obsolète — utilisez le module GitHub ci-dessus.
+      Le module était auparavant distribué sous forme d’archive tar à l’adresse `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`. Cette URL reste disponible, mais est obsolète — utilisez le module du Terraform Registry ci-dessus.
     </Note>
   </Step>
 
@@ -148,21 +149,23 @@ Les deux modules ci-dessous utilisent l’`external_id` généré par la console
 
     ```hcl
     module "clickhouse_onboarding" {
-      source                        = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source                        = "ClickHouse/byoc-onboarding/aws"
+      version                       = "<version>"
       external_id                   = "<external-id-provided-by-clickhouse>"
       include_iam_write_permissions = false
     }
     ```
 
-    Remplacez `<version>` par le tag le plus récent de la [page des releases](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) du module — utilisez toujours la dernière release.
+    Remplacez `<version>` par la version la plus récente disponible dans le [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) ou sur la [page des releases](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases) du module — utilisez toujours la dernière release.
   </Step>
 
   <Step title="Créer les rôles IAM propres à chaque infrastructure" id="byo-iam-per-infra-roles">
-    Avant que chaque infrastructure BYOC soit provisionnée, créez les rôles IAM requis (rôles d’identité de pod EKS, rôle d’accès ClickHouse S3 et rôle de gestion du plan de données) avec le module par infrastructure [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding) :
+    Avant que chaque infrastructure BYOC soit provisionnée, créez les rôles IAM requis (rôles d’identité de pod EKS, rôle d’accès ClickHouse S3 et rôle de gestion du plan de données) avec le sous-module `per-infra-iam` de [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) :
 
     ```hcl
     module "clickhouse_per_infra_iam" {
-      source = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws-per-infra-iam?ref=<version>"
+      source  = "ClickHouse/byoc-onboarding/aws//modules/per-infra-iam"
+      version = "<version>"
 
       spoken_name = "<spoken-name-provided-by-clickhouse>"
       region      = "<aws-region-of-the-infrastructure>"
@@ -170,7 +173,7 @@ Les deux modules ci-dessous utilisent l’`external_id` généré par la console
     }
     ```
 
-    Remplacez `<version>` par le tag le plus récent de la [page des releases](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) du module — utilisez toujours la dernière release.
+    Remplacez `<version>` par la version la plus récente disponible dans le [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) ou sur la [page des releases](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases) du module — utilisez toujours la dernière release, ainsi que la même version que celle du module du rôle de gestion ci-dessus. Avant la `v3.0.0`, ce sous-module était publié sous le nom `modules/aws-per-infra-iam` dans [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding).
   </Step>
 
   <Step title="Maintenir à jour les rôles propres à chaque infrastructure" id="byo-iam-keep-up-to-date">

@@ -32,7 +32,7 @@ Si usa una [VPC compartida](/es/products/bring-your-own-cloud/onboarding/customi
 | `clickhouseGKESharedVPCFirewallRole`                                 | Crear, modificar y eliminar reglas de cortafuegos. Se asigna al agente de servicio de GKE de su proyecto de BYOC, no a `clickhouse-management`.                                                          | Proyecto host                                                                                                | Reglas de cortafuegos para el clúster de GKE y sus balanceadores de carga en la red del proyecto host |
 | `roles/container.hostServiceAgentUser` y `roles/compute.networkUser` | Roles estándar de GKE para una VPC compartida. Se asignan al agente de servicio de GKE y al agente de servicio de las API de Google. `clickhouse-management` también recibe `roles/compute.networkUser`. | `roles/container.hostServiceAgentUser`: proyecto host. `roles/compute.networkUser`: solo la subred de nodos. | Requisitos estándar de GKE para una VPC compartida                                                    |
 
-Para ver las definiciones exactas de los roles, consulte el [módulo de Terraform](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/gcp/roles.tf).
+Para ver las definiciones exactas de los roles, consulte el [módulo de Terraform](https://github.com/ClickHouse/terraform-google-byoc-onboarding/blob/main/roles.tf).
 
 ## Cuentas de servicio adicionales creadas por el controlador {#additional-service-accounts-created-by-the-controller}
 

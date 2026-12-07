@@ -32,7 +32,7 @@ Si vous utilisez un [Shared VPC](/fr/products/bring-your-own-cloud/onboarding/cu
 | `clickhouseGKESharedVPCFirewallRole`                                  | Créer, modifier et supprimer des règles de pare-feu. Attribué à l’agent de service GKE de votre projet BYOC, et non à `clickhouse-management`.                                          | Projet hôte                                                                                                           | Règles de pare-feu pour le cluster GKE et ses répartiteurs de charge dans le réseau hôte |
 | `roles/container.hostServiceAgentUser` et `roles/compute.networkUser` | Rôles GKE standard pour un Shared VPC. Attribués à l’agent de service GKE et à l’agent de service des API Google. `clickhouse-management` reçoit également `roles/compute.networkUser`. | `roles/container.hostServiceAgentUser` : projet hôte. `roles/compute.networkUser` : sous-réseau des nœuds uniquement. | Exigences GKE standard pour un Shared VPC                                                |
 
-Pour connaître la définition exacte des rôles, consultez le [module Terraform](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/gcp/roles.tf).
+Pour connaître la définition exacte des rôles, consultez le [module Terraform](https://github.com/ClickHouse/terraform-google-byoc-onboarding/blob/main/roles.tf).
 
 ## Comptes de service supplémentaires créés par le contrôleur {#additional-service-accounts-created-by-the-controller}
 

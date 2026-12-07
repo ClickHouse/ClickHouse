@@ -28,7 +28,7 @@ doc_type: 'reference'
 | `ClickHouse-KMS-Policy`(任意、デフォルトでは無効)          | キーの詳細を閲覧する。キーに対する許可を作成する。                                                                                                                                   | ClickHouse BYOC の AWS アカウント内の KMS キーのみ                                                                                                                                                                                                                         | EKS シークレットの暗号化                                                                                                                                        |
 | `ClickHouse-KMSTDE-Policy` (任意、デフォルトでは無効)      | KMS キーの作成、キーと Key Policy の閲覧、キーのローテーションの有効化、キーへのタグ付けが可能。暗号化、復号、Key Policy の変更、キーの削除は不可。                                                                     | タグ `clickhouse-byoc=true`(キーポリシーで許可されていれば、ロールはどのキーにもこのタグを付与可能)                                                                                                                                                                                                 | 透過的データ暗号化 (TDE) 用のキー                                                                                                                                  |
 
-ポリシードキュメントの詳細な内容については、[Terraform モジュール](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/aws/main.tf)または[CloudFormation テンプレート](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml)を参照してください。
+ポリシードキュメントの詳細な内容については、[Terraform モジュール](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/blob/main/main.tf)または[CloudFormation テンプレート](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml)を参照してください。
 
 ## コントローラーによって作成される追加の IAM ロール {#additional-iam-roles-created-by-the-controller}
 
@@ -51,4 +51,4 @@ CloudFormation または Terraform で作成される `ClickHouseManagementRole`
 | `clickhouse-scraper`                  | ClickHouse のロールの引き受け。その他のアクセス許可はありません。                                                                                                                                      | 課金用の使用量データを ClickHouse に送信します                            |
 | `kube-metric-forwarder-asc`           | ClickHouse のロールの引き受け。その他のアクセス許可はありません。                                                                                                                                      | 自動スケーリングのために Kubernetes メトリクスを ClickHouse に送信します         |
 
-ポリシードキュメントの詳細については、[Terraform モジュール](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/aws-per-infra-iam/main.tf)を参照してください。
+ポリシードキュメントの詳細については、[Terraform モジュール](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/blob/main/modules/per-infra-iam/main.tf)を参照してください。
