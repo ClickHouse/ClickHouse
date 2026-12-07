@@ -189,7 +189,7 @@ void LazyMaterializingRows::addPartsOfMainRead(const RangesInDataParts & parts, 
     }
 }
 
-void LazyMaterializingRows::filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes)
+void LazyMaterializingRows::filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes)
 {
     rows_in_parts.clear();
 
@@ -457,10 +457,6 @@ void LazyMaterializingTransform::prepareLazyChunk()
     UInt64 permute_ms = 0;
 
     Stopwatch total_watch;
-
-    // std::cerr << "LazyMaterializingTransform::prepareLazyChunk " << chunks.size() << " chunks\n";
-    // for (auto & chunk : chunks)
-    //     std::cerr << "Chunk with " << chunk.getNumRows() << " rows\n";
 
     lazy_chunk_prepared = true;
 
