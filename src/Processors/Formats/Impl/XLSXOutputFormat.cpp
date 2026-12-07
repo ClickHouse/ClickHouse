@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/Serializations/SerializationBool.h>
 #include <Formats/FormatFactory.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBuffer.h>
@@ -562,11 +563,16 @@ private:
     static ColumnKind getColumnKind(const DataTypePtr & type)
     {
         WhichDataType which(type);
-        if (isBool(type))
+        /// `Bool` is `UInt8` with a custom serialization that writes `true` and `false`. A type with another name can have it too,
+        /// like `SimpleAggregateFunction(any, Bool)`, so it is recognized by the serialization rather than by the name of the type.
+        const ISerialization * custom_serialization = type->getCustomSerialization();
+        if (which.isUInt8() && typeid_cast<const SerializationBool *>(custom_serialization))
             return ColumnKind::Bool;
-        if (which.isIntegerOrDecimal())
+        /// The value of a number cell is the text representation of the value. It is a number for the default serializations,
+        /// but a custom serialization can write anything, so a type with it is written as text.
+        if (which.isIntegerOrDecimal() && !custom_serialization)
             return ColumnKind::Number;
-        if (which.isFloat())
+        if (which.isFloat() && !custom_serialization)
             return ColumnKind::Float;
         if (which.isDate())
             return ColumnKind::Date;
