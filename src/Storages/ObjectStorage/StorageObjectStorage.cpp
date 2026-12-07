@@ -1244,6 +1244,8 @@ void StorageObjectStorage::dropTable(
     {
         const auto [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
         catalog->dropTable(namespace_name, table_name, drop_context->getSettingsRef()[Setting::iceberg_delete_data_on_drop]);
+        /// The catalog deletes the data of its table, whose location other tables of the catalog may share.
+        return;
     }
     configuration->drop(drop_context);
 }
