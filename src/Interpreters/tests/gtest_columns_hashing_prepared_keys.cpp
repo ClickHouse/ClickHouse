@@ -586,12 +586,12 @@ TEST(ColumnsHashingPreparedKeys, NullableSplitKeysHashAndBucketAsPackedKeys)
         }
         ASSERT_GT(data.getBufferSizeInBytes(), 2 * AggregatedDataWithNullableKeys128Split::initial_buffer_bytes);
 
-        const AggregatedDataWithNullableKeys128SplitTwoLevel two_level(data);
-        ASSERT_EQ(two_level.size(), data.size());
+        const auto two_level = std::make_unique<AggregatedDataWithNullableKeys128SplitTwoLevel>(data);
+        ASSERT_EQ(two_level->size(), data.size());
         for (size_t row = 0; row < num_split_rows; ++row)
         {
             const size_t bucket = AggregatedDataWithKeys256TwoLevel::getBucketFromHash(UInt256HashCRC32{}(packed_keys[row]));
-            ASSERT_TRUE(two_level.impls[bucket].find(split_keys[row]) != nullptr) << "row " << row;
+            ASSERT_TRUE(two_level->impls[bucket].find(split_keys[row]) != nullptr) << "row " << row;
         }
     }
 }
