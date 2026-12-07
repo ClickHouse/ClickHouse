@@ -4,6 +4,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/TransactionManager.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -281,8 +282,11 @@ struct DeleteStatement
     /// Returns the newly-dead rows committed.
     [[nodiscard]] size_t deleteInPartition(const String & partition_id) const
     {
+        CSN conflict_csn = 0;
         for (size_t attempt = 1;; ++attempt)
         {
+            /// The winner releases the guard before `latest_snapshot` loads its csn; a snapshot below it rescans the same rows.
+            TransactionManager::instance().waitForCSNLoaded(conflict_csn);
             auto uk_txn = beginUniqueKeyTransaction(query_context, "DELETE");
             const auto rows_by_part = findRowsInPartition(uk_txn.getTransaction(), partition_id);
             if (rows_by_part.empty())
@@ -294,7 +298,8 @@ struct DeleteStatement
             try
             {
                 return UniqueKeyTxnCommit::deleteRows(
-                    storage, {.transaction = uk_txn, .partition_id = partition_id, .rows_by_part = rows_by_part});
+                    storage,
+                    {.transaction = uk_txn, .partition_id = partition_id, .rows_by_part = rows_by_part, .out_conflict_csn = &conflict_csn});
             }
             catch (Exception & e)
             {

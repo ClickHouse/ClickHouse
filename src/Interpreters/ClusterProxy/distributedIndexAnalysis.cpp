@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/AsyncTaskExecutor.h>
 #include <Common/CurrentThread.h>
 #include <unordered_map>
 #include <Columns/ColumnArray.h>
@@ -224,8 +225,8 @@ public:
         , logger(getLogger("DistributedIndexAnalysis"))
         , settings(context->getSettingsRef())
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-        , use_hedged_requests(settings[Setting::use_hedged_requests])
-        , use_async_reading(settings[Setting::async_socket_for_remote])
+        , use_hedged_requests(can_resume_async_tasks_on_another_thread && settings[Setting::use_hedged_requests])
+        , use_async_reading(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote])
 #endif
     {
         auto cluster = context->getClusterForParallelReplicas();
