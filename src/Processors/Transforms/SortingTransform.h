@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include <Processors/IProcessor.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/SortDescription.h>
@@ -29,10 +31,12 @@ public:
     /// A nonzero `preferred_block_bytes` reduces the row limit using the average allocated row size.
     /// The byte target is approximate and keeps at least `MIN_BYTE_SIZED_BLOCK_ROWS` rows. Zero disables
     /// byte-based sizing. `group_limit` applies to `Mode::LimitGroupRows` and must be positive.
+    /// `max_reserved_rows` caps the rows the merged columns reserve, besides the input's and the block's limits;
+    /// 0 leaves them to grow as they are filled.
     MergeSorter(
         SharedHeader header, Chunks chunks_, const SortDescription & description,
         size_t max_merged_block_size_, UInt64 limit_, Mode mode_ = Mode::PreserveRows, size_t preferred_block_bytes = 0,
-        size_t group_limit_ = 1);
+        size_t group_limit_ = 1, size_t max_reserved_rows_ = std::numeric_limits<size_t>::max());
 
     /// Consumes at most `max_merged_block_size` rows. Duplicate-only progress returns columns with zero
     /// rows; an empty chunk marks completion. A nonzero `limit` counts emitted rows.
@@ -46,14 +50,15 @@ public:
     [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
 
     /// The bytes the first `rows` rows of the merge would occupy (`IColumn::byteSizeAt` of their columns), found
-    /// without copying them; `last_row` gets the last of them when set.
+    /// without copying them, and stops once more than `max_bytes` were found. `row_bytes`, one per chunk, keeps
+    /// the bytes of the chunk's rows from the first one as far as they were found, and is extended.
     static size_t byteSizeOfMergedRows(
-        const Block & header, const Chunks & chunks, const SortDescription & description, size_t rows,
-        Columns * last_row = nullptr);
-
-    /// Whether the first row of `chunk` ranks before the row of `row` (one row).
-    static bool firstRowRanksBefore(
-        const Block & header, const Columns & row, const Chunk & chunk, const SortDescription & description);
+        const Block & header,
+        const Chunks & chunks,
+        const SortDescription & description,
+        size_t rows,
+        VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> & row_bytes,
+        size_t max_bytes);
 
 private:
     Chunks chunks;
@@ -61,6 +66,7 @@ private:
     UInt64 limit;
     const Mode mode;
     const size_t group_limit;
+    const size_t max_reserved_rows;
     SortQueueVariants queue_variants;
     size_t total_merged_rows = 0;
     size_t total_input_rows = 0;

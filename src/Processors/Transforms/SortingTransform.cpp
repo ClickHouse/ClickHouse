@@ -5,7 +5,10 @@
 #include <limits>
 #include <type_traits>
 
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnString.h>
+#include <Columns/IColumn.h>
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
 #include <Common/Exception.h>
@@ -22,12 +25,14 @@ namespace ErrorCodes
 
 MergeSorter::MergeSorter(
     SharedHeader header, Chunks chunks_, const SortDescription & description,
-    size_t max_merged_block_size_, UInt64 limit_, Mode mode_, size_t preferred_block_bytes, size_t group_limit_)
+    size_t max_merged_block_size_, UInt64 limit_, Mode mode_, size_t preferred_block_bytes, size_t group_limit_,
+    size_t max_reserved_rows_)
     : chunks(std::move(chunks_))
     , max_merged_block_size(max_merged_block_size_)
     , limit(limit_)
     , mode(mode_)
     , group_limit(group_limit_)
+    , max_reserved_rows(max_reserved_rows_)
     , queue_variants(*header, description)
 {
     chassert(group_limit > 0);
@@ -172,8 +177,36 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
     return {.consumed_rows = row - first_row, .inserted_rows = inserted_rows};
 }
 
+namespace
+{
+    /// The bytes of a row of a column, as `IColumn::byteSizeAt` counts them. For an array of strings without a
+    /// call per nested string: that costs a scan of the array.
+    size_t bytesOfRow(const IColumn & column, size_t row)
+    {
+        if (const auto * array = checkAndGetColumn<ColumnArray>(&column))
+        {
+            if (const auto * strings = checkAndGetColumn<ColumnString>(&array->getData()))
+            {
+                const auto & offsets = array->getOffsets();
+                const auto & string_offsets = strings->getOffsets();
+                const size_t begin = row ? offsets[row - 1] : 0;
+                const size_t end = offsets[row];
+                /// The offset of each string, its bytes and its terminator.
+                return sizeof(ColumnArray::Offset) + (end - begin) * sizeof(ColumnString::Offset)
+                    + (end ? string_offsets[end - 1] : 0) - (begin ? string_offsets[begin - 1] : 0);
+            }
+        }
+        return column.byteSizeAt(row);
+    }
+}
+
 size_t MergeSorter::byteSizeOfMergedRows(
-    const Block & header, const Chunks & chunks, const SortDescription & description, size_t rows, Columns * last_row)
+    const Block & header,
+    const Chunks & chunks,
+    const SortDescription & description,
+    size_t rows,
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> & row_bytes,
+    size_t max_bytes)
 {
     /// Over copies of the chunks, as the merge converts their columns; the columns are shared.
     Chunks inputs;
@@ -192,35 +225,28 @@ size_t MergeSorter::byteSizeOfMergedRows(
             {
                 auto [current_ptr, batch_size] = queue.current();
                 const auto & current = *current_ptr;
-                const size_t batch_rows = std::min(batch_size, left);
+                const size_t batch_rows = std::min({batch_size, left, size_t(64)});
                 const size_t first_row = current->getRow();
-                for (size_t row = first_row; row < first_row + batch_rows; ++row)
-                    for (const auto * column : current->all_columns)
-                        bytes += column->byteSizeAt(row);
-                if (last_row && left == batch_rows)
+                /// The bytes of the chunk's rows from the first one, as far as found: each row is measured once.
+                /// Measured in steps, so that the lookup can stop as soon as the ratio is out of reach. The rows
+                /// measured before are found by their number.
+                auto & prefix = row_bytes[(*current_ptr).impl->order];
+                size_t sum = prefix.empty() ? 0 : prefix.back();
+                prefix.reserve(first_row + batch_rows);
+                for (size_t row = prefix.size(); row < first_row + batch_rows; ++row)
                 {
-                    last_row->clear();
                     for (const auto * column : current->all_columns)
-                        last_row->push_back(column->cut(first_row + batch_rows - 1, 1));
+                        sum += bytesOfRow(*column, row);
+                    prefix.push_back(sum);
                 }
+                bytes += prefix[first_row + batch_rows - 1] - (first_row ? prefix[first_row - 1] : 0);
+                if (bytes > max_bytes)
+                    return bytes;
                 left -= batch_rows;
                 queue.next(batch_rows);
             }
             return bytes;
         });
-}
-
-bool MergeSorter::firstRowRanksBefore(
-    const Block & header, const Columns & row, const Chunk & chunk, const SortDescription & description)
-{
-    Chunks inputs;
-    inputs.emplace_back(row, 1);
-    inputs.emplace_back(chunk.getColumns(), chunk.getNumRows());
-
-    MergeSorter sorter(std::make_shared<const Block>(header), std::move(inputs), description, 1, 1);
-
-    return sorter.queue_variants.callOnBatchVariant(
-        [&](auto & queue) { return queue.isValid() && (*queue.current().first).impl->order == 1; });
 }
 
 template <MergeSorter::Mode merge_mode, typename TSortingQueue>
@@ -231,7 +257,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
 
     /// Reserve the whole block: `MergeSortingTransform::remerge` keeps merged blocks and judges itself by their allocated bytes.
     /// Reserve at most one output block because reserved capacity counts toward tracked memory.
-    size_t size_to_reserve = std::min(total_input_rows, max_merged_block_size);
+    size_t size_to_reserve = std::min({total_input_rows, max_merged_block_size, max_reserved_rows});
     for (auto & column : merged_columns)
         column->reserve(size_to_reserve);
 
