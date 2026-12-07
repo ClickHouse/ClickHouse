@@ -2331,7 +2331,6 @@ void validateSubcolumnCodecCommand(
         command.codec, subcolumn.type, CodecValidationSettings(context->getSettingsRef()));
 }
 
-/// A secondary replay is exempt, like the fresh-definition check of `CREATE TABLE`.
 void checkQuantizedCodecIsSupported(const AlterCommand & command, const StoragePtr & table, const ContextPtr & context)
 {
     if (tryExtractQuantizedCodecParams(command.codec) && !table->supportsQuantizedCodec() && !isSecondaryDDLReplay(context))
