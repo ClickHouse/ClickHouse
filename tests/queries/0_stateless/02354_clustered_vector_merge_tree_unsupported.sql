@@ -78,8 +78,10 @@ SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.tab;
 DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier} SYNC;
 ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab; -- { serverError NOT_IMPLEMENTED }
--- Also RENAME DATABASE, while the table is not loaded yet.
+-- Also RENAME DATABASE and moving the table to another database, while the table is not loaded yet.
 RENAME DATABASE {CLICKHOUSE_DATABASE_1:Identifier} TO {CLICKHOUSE_DATABASE_2:Identifier} SETTINGS check_table_dependencies = 0; -- { serverError NOT_IMPLEMENTED }
+RENAME TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab TO {CLICKHOUSE_DATABASE:Identifier}.tab_moved SETTINGS check_table_dependencies = 0; -- { serverError NOT_IMPLEMENTED }
+EXCHANGE TABLES {CLICKHOUSE_DATABASE:Identifier}.plain AND {CLICKHOUSE_DATABASE_1:Identifier}.tab; -- { serverError NOT_IMPLEMENTED }
 SET allow_experimental_clustered_vector_merge_tree = 1;
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 

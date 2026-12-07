@@ -119,6 +119,22 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
 
     FailPointInjection::pauseFailPoint(FailPoints::rename_table_pause_after_locks);
 
+    /// The cluster id column of a ClusteredVectorMergeTree table refers to its centroids dictionary by a name qualified with the
+    /// database. The engine is found in the stored CREATE query: a table of a database with lazy_load_tables may not be loaded yet,
+    /// and the stand-in of such a table does not check the rename (see `MergeTreeData::checkTableCanBeRenamed`).
+    auto check_ivf_table_stays_in_database = [&](const String & database_name, const String & table_name, const String & new_database_name)
+    {
+        if (database_name == new_database_name)
+            return;
+        auto table_database = database_catalog.tryGetDatabase(database_name);
+        if (!table_database)
+            return;
+        if (auto create_query = table_database->tryGetCreateTableQuery(table_name, getContext()))
+            if (const auto * create = create_query->as<ASTCreateQuery>(); create && isIvfOrganizedCreateQuery(*create))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClusteredVectorMergeTree table {}.{} can not be moved to another database",
+                    backQuoteIfNeed(database_name), backQuoteIfNeed(table_name));
+    };
+
     for (const auto & elem : descriptions)
     {
         /// With the asynchronous loading of tables, a table is attached only by its load job, so wait
@@ -154,6 +170,10 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             exchange_tables = false;
             database_catalog.assertTableDoesntExist(StorageID(elem.to_database_name, elem.to_table_name), getContext());
         }
+
+        check_ivf_table_stays_in_database(elem.from_database_name, elem.from_table_name, elem.to_database_name);
+        if (exchange_tables)
+            check_ivf_table_stays_in_database(elem.to_database_name, elem.to_table_name, elem.from_database_name);
 
         StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(StorageID(elem.from_database_name, elem.from_table_name), getContext(), /*is_drop_database*/ false);
         if (exchange_tables)
