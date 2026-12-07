@@ -2916,6 +2916,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         checkFunctionNodeHasEmptyNullsAction(function_node);
         const bool use_null_as_unknown = scope.context->getSettingsRef()[Setting::in_null_as_unknown]
             && (function_name == "in" || function_name == "notIn");
+        if (scope.context->getSettingsRef()[Setting::in_null_as_unknown]
+            && (function_name == "globalIn" || function_name == "globalNotIn"))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Setting 'in_null_as_unknown' does not yet support global set membership");
+
         if (scope.context->getSettingsRef()[Setting::transform_null_in] && !use_null_as_unknown)
             function_name = getNullInFunctionName(function_name);
 
@@ -2929,11 +2934,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Correlated subqueries are not supported as IN function arguments yet, but found in expression: {}",
                 node->formatASTForErrorMessage());
-
-        if (scope.context->getSettingsRef()[Setting::in_null_as_unknown]
-            && (function_name == "globalIn" || function_name == "globalNotIn"))
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Setting 'in_null_as_unknown' does not yet support global set membership");
 
         if (use_null_as_unknown)
         {
