@@ -17,6 +17,7 @@
 #include <IO/S3/Credentials.h>
 
 #include <aws/core/Region.h>
+#include <aws/core/utils/ARN.h>
 #endif
 
 namespace DB
@@ -92,6 +93,15 @@ Poco::JSON::Object makeStatement(
     return statement;
 }
 
+/// Partition of `arn:<partition>:iam::<account>:role/<name>`, for example `aws`, `aws-cn` or `aws-us-gov`.
+String getPartition(const String & role_arn)
+{
+    const Aws::Utils::ARN arn{Aws::String(role_arn)};
+    if (!arn || arn.GetPartition().empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Role {} is not an ARN", role_arn);
+    return String(arn.GetPartition());
+}
+
 }
 
 /// Session policy has three `Allow` statements:
@@ -105,7 +115,7 @@ Poco::JSON::Object makeStatement(
 String CredentialVendor::buildSessionPolicy(const String & bucket, const String & key, VendedAccessLevel access) const
 {
     /// Bucket is in same partition as role.
-    const auto bucket_arn = fmt::format("arn:{}:s3:::{}", warehouse_role.getPartition(), bucket);
+    const auto bucket_arn = fmt::format("arn:{}:s3:::{}", getPartition(warehouse_role.role_arn), bucket);
     /// Namespace and table names can have any characters.
     const auto table_prefix = key.empty() ? String() : escapeForIAM(key) + "/";
     const auto table_objects_arn = fmt::format("{}/{}*", bucket_arn, table_prefix);

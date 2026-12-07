@@ -52,15 +52,6 @@ IcebergRESTCatalogS3Location IcebergRESTCatalogS3Location::parse(const String & 
     return {.bucket = location.substr(S3_SCHEME.size(), slash - S3_SCHEME.size()), .key = location.substr(slash + 1)};
 }
 
-String IcebergRESTCatalogWarehouseCredential::getPartition() const
-{
-    static constexpr std::string_view arn_prefix = "arn:";
-    const auto end = role_arn.find(':', arn_prefix.size());
-    if (!role_arn.starts_with(arn_prefix) || end == String::npos || end == arn_prefix.size())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Role {} is not an ARN", role_arn);
-    return role_arn.substr(arn_prefix.size(), end - arn_prefix.size());
-}
-
 String IcebergRESTCatalogWarehouseCredential::getSessionName() const
 {
     return role_session_name.empty() ? "ClickHouseSession" : role_session_name;

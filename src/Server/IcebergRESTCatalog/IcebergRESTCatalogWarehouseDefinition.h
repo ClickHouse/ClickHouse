@@ -26,9 +26,6 @@ struct IcebergRESTCatalogWarehouseCredential
     String external_id;
     String role_session_name;
 
-    /// Partition of `arn:<partition>:iam::<account>:role/<name>`, for example `aws`, `aws-cn` or `aws-us-gov`.
-    [[nodiscard]] String getPartition() const;
-
     /// `role_session_name`, or `ClickHouseSession` if it is empty. ClickHouse S3 clients use same default.
     [[nodiscard]] String getSessionName() const;
 
