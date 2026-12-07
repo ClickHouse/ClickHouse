@@ -2711,10 +2711,18 @@ std::optional<String> getNormalizedIndexColumnName(const IndexDescription & inde
     ASTPtr normalized = preprocessor.getIndexExpressionAST()->clone();
     /// `index.expression` is built by the Analyzer, which names a folded constant by its value, e.g. `toString(1_UInt8)`, while
     /// `foldConstantSubexpressions` looks the nodes up by the names of the AST, as `ExpressionAnalyzer` gives them.
-    ASTPtr index_ast = index.expression_list_ast->clone();
-    const auto context = Context::getGlobalContextInstance();
-    auto syntax = TreeRewriter(context).analyze(index_ast, index.expression->getRequiredColumnsWithTypes());
-    foldConstantSubexpressions(normalized, ExpressionAnalyzer(index_ast, syntax, context).getActionsDAG(true), {});
+    /// This runs when a table is loaded: an expression `ExpressionAnalyzer` cannot analyse is only not renamed.
+    try
+    {
+        ASTPtr index_ast = index.expression_list_ast->clone();
+        const auto context = Context::getGlobalContextInstance();
+        auto syntax = TreeRewriter(context).analyze(index_ast, index.expression->getRequiredColumnsWithTypes());
+        foldConstantSubexpressions(normalized, ExpressionAnalyzer(index_ast, syntax, context).getActionsDAG(true), {});
+    }
+    catch (const Exception &)
+    {
+        return {};
+    }
     normalizeColumnExpression(normalized);
 
     String name = normalized->getColumnName();
