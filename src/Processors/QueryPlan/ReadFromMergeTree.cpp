@@ -1270,7 +1270,8 @@ static void sortPipe(Pipe & pipe, const SortDescription & sort_description, cons
             tmp_data_on_disk ? sort_settings.max_bytes_in_block_before_external_sort / num_streams : 0,
             tmp_data_on_disk ? sort_settings.max_bytes_in_query_before_external_sort : 0,
             tmp_data_on_disk,
-            sort_settings.min_free_disk_space);
+            sort_settings.min_free_disk_space,
+            sort_settings.max_external_merge_fan_in);
     });
 }
 
