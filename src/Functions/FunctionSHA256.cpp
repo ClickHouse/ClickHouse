@@ -118,7 +118,7 @@ extern const int OPENSSL_ERROR;
 /// heavily skewed variable-length String batch (one long outlier among short rows) would cause
 /// finished SIMD lanes to spin up to `max_blocks`. Defined outside target-specific macros so
 /// preprocessor directives are never embedded inside macro arguments.
-[[maybe_unused]] bool sha256TryOpenSSLBatch(
+[[maybe_unused]] static bool sha256TryOpenSSLBatch(
     [[maybe_unused]] const uint8_t * const * inputs,
     [[maybe_unused]] const size_t * lengths,
     [[maybe_unused]] uint8_t * output,
@@ -1265,7 +1265,7 @@ static ALWAYS_INLINE void sha256NiHashOne(const uint8_t * data, size_t len, uint
 }
 
 /// Non-inline batch entry point used by unit tests (cannot call ALWAYS_INLINE target("sha") from default code).
-[[maybe_unused]] NO_INLINE void sha256NiComputeBatch(
+[[maybe_unused]] static NO_INLINE void sha256NiComputeBatch(
     const uint8_t * const inputs[], const size_t lengths[], uint8_t * output, size_t actual_count)
 {
     for (size_t j = 0; j < actual_count; ++j)
