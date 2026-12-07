@@ -368,13 +368,19 @@ bool astTraversal(ASTPtr &ast, ContextPtr context, std::vector<String> & applied
                     /// '1.25'` is substituted into an `ASTLiteral(DecimalField<...>)` (wrapped in a
                     /// `_CAST` that the matcher unwraps above), and capturing it here would let a
                     /// `REJECT` / `REWRITE` rule written for integers fire on a non-integer value.
+                    /// Every integer width has to be listed: a typed query parameter of a wide
+                    /// integer type is substituted as a literal of that width (`{p:UInt512}` gives
+                    /// a `UInt512` literal), and a width missing here would let a rule written
+                    /// with `{x:Int}` be bypassed by passing the value through that type.
                     if (auto* literal = match_node->as<ASTLiteral>();
                         literal && ((query_parameter_type == "String" && literal->value.getType() == Field::Types::Which::String)
                         || (query_parameter_type == "Int" && literal->value.getType() == Field::Types::Which::UInt128)
                         || (query_parameter_type == "Int" && literal->value.getType() == Field::Types::Which::UInt256)
+                        || (query_parameter_type == "Int" && literal->value.getType() == Field::Types::Which::UInt512)
                         || (query_parameter_type == "Int" && literal->value.getType() == Field::Types::Which::UInt64)
                         || (query_parameter_type == "Int" && literal->value.getType() == Field::Types::Which::Int128)
                         || (query_parameter_type == "Int" && literal->value.getType() == Field::Types::Which::Int256)
+                        || (query_parameter_type == "Int" && literal->value.getType() == Field::Types::Which::Int512)
                         || (query_parameter_type == "Int" && literal->value.getType() == Field::Types::Which::Int64)))
                     {
                         add_to_matching_map(literal->clone());
