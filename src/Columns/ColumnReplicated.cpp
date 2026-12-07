@@ -369,35 +369,48 @@ void ColumnReplicated::doInsertRangeFrom(const IColumn & src, size_t start, size
 
     if (const auto * src_replicated = typeid_cast<const ColumnReplicated *>(&src))
     {
-        /// Optimization for case when we insert the whole column (may happen in squashing).
-        if (start == 0 && length == src_replicated->size())
+        const bool whole_column = start == 0 && length == src_replicated->size();
+
+        /// The insertion reallocates the array of indexes of this column, and it replaces the column of indexes
+        /// when their type has to be widened. So if the column is inserted into itself,
+        /// the rows are read from a copy of its indexes.
+        MutableColumnPtr src_indexes_copy;
+        const IColumn * src_indexes = src_replicated->getIndexesColumn().get();
+        size_t src_start = start;
+        if (src_replicated == this)
         {
-            indexes.insertIndexesRangeWithShift(*src_replicated->getIndexesColumn(), start, length, nested_column->size(), nested_column->size() + src_replicated->getNestedColumn()->size());
+            src_indexes_copy = src_indexes->cloneEmpty();
+            src_indexes_copy->insertRangeFrom(*src_indexes, start, length);
+            src_indexes = src_indexes_copy.get();
+            src_start = 0;
+        }
+
+        /// Optimization for case when we insert the whole column (may happen in squashing).
+        if (whole_column)
+        {
+            indexes.insertIndexesRangeWithShift(*src_indexes, src_start, length, nested_column->size(), nested_column->size() + src_replicated->getNestedColumn()->size());
             nested_column->insertRangeFrom(*src_replicated->getNestedColumn(), 0, src_replicated->getNestedColumn()->size());
         }
         else
         {
             /// Use insertion_cache to avoid copying of values from source nested column if
             /// we already inserted them earlier and can use indexes of already inserted values.
-            /// The span of the source indexes is taken at every step: the source can be this column,
-            /// and then `insertIndex` reallocates the array it refers to.
-            auto insert_rows = [&]<typename IndexType>(const ColumnVector<IndexType> & src_indexes)
+            auto insert_rows = [&]<typename IndexType>(PaddedSpan<const IndexType> src_indexes_data)
             {
-                for (size_t i = start; i != start + length; ++i)
-                    indexes.insertIndex(getOrInsertSourceRow(*src_replicated, src_indexes.getData()[i]));
+                for (size_t i = src_start; i != src_start + length; ++i)
+                    indexes.insertIndex(getOrInsertSourceRow(*src_replicated, src_indexes_data[i]));
             };
 
-            const IColumn & src_indexes = *src_replicated->getIndexesColumn();
-            if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(&src_indexes))
-                insert_rows(*indexes_uint8);
-            else if (const auto * indexes_uint16 = typeid_cast<const ColumnUInt16 *>(&src_indexes))
-                insert_rows(*indexes_uint16);
-            else if (const auto * indexes_uint32 = typeid_cast<const ColumnUInt32 *>(&src_indexes))
-                insert_rows(*indexes_uint32);
-            else if (const auto * indexes_uint64 = typeid_cast<const ColumnUInt64 *>(&src_indexes))
-                insert_rows(*indexes_uint64);
+            if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(src_indexes))
+                insert_rows(indexes_uint8->getData());
+            else if (const auto * indexes_uint16 = typeid_cast<const ColumnUInt16 *>(src_indexes))
+                insert_rows(indexes_uint16->getData());
+            else if (const auto * indexes_uint32 = typeid_cast<const ColumnUInt32 *>(src_indexes))
+                insert_rows(indexes_uint32->getData());
+            else if (const auto * indexes_uint64 = typeid_cast<const ColumnUInt64 *>(src_indexes))
+                insert_rows(indexes_uint64->getData());
             else
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected indexes column type {} in ColumnReplicated", src_indexes.getName());
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected indexes column type {} in ColumnReplicated", src_indexes->getName());
         }
     }
     else
