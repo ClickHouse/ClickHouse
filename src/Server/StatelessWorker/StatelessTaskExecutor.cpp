@@ -499,7 +499,7 @@ size_t StatelessTaskExecutor::dropEndedTasksLocked(const QueryEntry & query)
         if (it->second->completion_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             ++running;
         else
-            tasks.erase(it);
+            eraseTaskLocked(task_id);
     }
     return running;
 }
