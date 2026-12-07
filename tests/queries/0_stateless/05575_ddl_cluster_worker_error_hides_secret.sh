@@ -87,3 +87,12 @@ $CLICKHOUSE_CLIENT --user "$READER" --password p --query "
     WHERE query_id = '${QUERY_ID}' AND event_date >= yesterday() AND event_time >= now() - 600
     SETTINGS enable_parallel_replicas = 0
 "
+# The worker logs the error status it publishes. It must not quote the secret either.
+$CLICKHOUSE_CLIENT --user "$READER" --password p --query "
+    SELECT 'worker_log',
+        countIf(position(message, '${CANARY}') > 0),
+        countIf(position(message, 'Cannot parse DDL task') > 0 AND position(message, '[HIDDEN]') > 0) > 0
+    FROM system.text_log
+    WHERE logger_name = 'DDLWorker' AND event_date >= yesterday() AND event_time >= now() - 600
+    SETTINGS enable_parallel_replicas = 0
+"

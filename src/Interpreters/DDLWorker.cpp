@@ -1,6 +1,7 @@
 
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
+#include <Common/HiddenSecret.h>
 #include <Common/QueryScope.h>
 #include <Core/ServerSettings.h>
 #include <Core/ServerUUID.h>
@@ -24,6 +25,7 @@
 #include <Parsers/ASTOptimizeQuery.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTQueryWithTableAndOutput.h>
+#include <Parsers/ASTSQLClusterQuery.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Storages/IStorage.h>
@@ -267,7 +269,14 @@ DDLTaskPtr DDLWorker::initAndCheckTask(const String & entry_name, String & out_r
 
     auto write_error_status = [&](const String & host_id, const ExecutionStatus & status, const String & reason)
     {
-        LOG_ERROR(log, "Cannot parse DDL task {}: {}. Will try to send error status: {}", entry_name, reason, status.message);
+        /// The error of `CREATE CLUSTER` or `ALTER CLUSTER` can quote `entry.query` with `secret` and `password`.
+        /// Keep it out of the server log; the initiator hides the same text in what it reports
+        /// (see `DDLOnClusterQueryStatusSource::publishedWorkerError`).
+        bool hide_message = task->query
+            && (task->query->as<ASTCreateSQLClusterQuery>() || task->query->as<ASTAlterSQLClusterQuery>())
+            && task->query->hasSecretParts();
+        LOG_ERROR(log, "Cannot parse DDL task {}: {}. Will try to send error status: {}",
+            entry_name, reason, hide_message ? String(HIDDEN_SECRET) : status.message);
         createStatusDirs(entry_path, zookeeper);
         zookeeper->tryCreate(zkutil::joinZooKeeperPath(entry_path, "finished", host_id), status.serializeText(), zkutil::CreateMode::Persistent);
     };
