@@ -13,6 +13,7 @@
 #include <base/bit_cast.h>
 #include <base/extended_types.h>
 #include <base/sort.h>
+#include <base/sanitizer_defs.h>
 
 #include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/TargetSpecific.h>
@@ -44,12 +45,12 @@ struct RadixSortFloatTransform
     /// Is it worth writing the result in memory, or is it better to do calculation every time again?
     static constexpr bool transform_is_simple = false;
 
-    static KeyBits forward(KeyBits x)
+    static KeyBits NO_SANITIZE_UNSIGNED_OVERFLOW forward(KeyBits x)
     {
         return static_cast<KeyBits>(x ^ ((-(x >> (sizeof(KeyBits) * 8 - 1))) | (KeyBits(1) << (sizeof(KeyBits) * 8 - 1))));
     }
 
-    static KeyBits backward(KeyBits x)
+    static KeyBits NO_SANITIZE_UNSIGNED_OVERFLOW backward(KeyBits x)
     {
         return x ^ (((x >> (sizeof(KeyBits) * 8 - 1)) - 1) | (KeyBits(1) << (sizeof(KeyBits) * 8 - 1)));
     }
@@ -200,7 +201,7 @@ private:
     static constexpr size_t PART_BITMASK = HISTOGRAM_SIZE - 1;
     static constexpr size_t KEY_BITS = sizeof(Key) * 8;
     static constexpr size_t NUM_PASSES = (KEY_BITS + (Traits::PART_SIZE_BITS - 1)) / Traits::PART_SIZE_BITS;
-    static constexpr size_t PREFETCH_DISTANCE = std::max(1UL, 64 / sizeof(Element) / 2);
+    static constexpr size_t PREFETCH_DISTANCE = std::max(1uz, 64 / sizeof(Element) / 2);
     static constexpr size_t UNROLL_DISTANCE = 512 / (8 * sizeof(Element));
 
     static KeyBits keyToBits(Key x) { return bit_cast<KeyBits>(x); }
@@ -590,7 +591,7 @@ private:
 
             return;
         }
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
         if (DB::isArchSupported(DB::TargetArch::GenuineIntel))
         {
             radixSortLSDInternal<DIRECT_WRITE_TO_DESTINATION, true>(arr, size, reverse, destination);
@@ -606,7 +607,7 @@ public:
       */
     static void executeLSD(Element * arr, size_t size)
     {
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
         if (DB::isArchSupported(DB::TargetArch::GenuineIntel))
         {
             radixSortLSDInternal<false, true>(arr, size, false, nullptr);
@@ -618,7 +619,7 @@ public:
 
     static void executeLSD(Element * arr, size_t size, bool reverse)
     {
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
         if (DB::isArchSupported(DB::TargetArch::GenuineIntel))
         {
             radixSortLSDInternal<false, true>(arr, size, reverse, nullptr);
@@ -636,7 +637,7 @@ public:
       */
     static void executeLSD(Element * arr, size_t size, bool reverse, Result * destination)
     {
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
         if (DB::isArchSupported(DB::TargetArch::GenuineIntel))
         {
             radixSortLSDInternal<true, true>(arr, size, reverse, destination);

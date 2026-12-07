@@ -6,6 +6,7 @@
 #include <Backups/IBackupCoordination.h>
 #include <Backups/BackupInfo.h>
 #include <Common/Logger_fwd.h>
+#include <Common/callOnce.h>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -111,6 +112,7 @@ public:
     void finalizeWriting() override;
     bool setIsCorrupted() noexcept override;
     bool tryRemoveAllFiles() noexcept override;
+    bool tryRemoveLockFileIfNothingWritten() noexcept override;
     void setOriginalEndpointAndNamespaceIfEmpty(const String & endpoint_, const String & namespace_) noexcept override;
 
 private:
@@ -157,6 +159,9 @@ private:
     /// Calculates and sets `compressed_size`.
     void setCompressedSize();
 
+    /// Throws if the destination is case-insensitive and two data files of the backup differ only in case.
+    void checkDataFileNamesDoNotCollideIgnoringCase();
+
     std::unique_ptr<ReadBufferFromFileBase>
     readFileImpl(const String & file_name, const SizeAndChecksum & size_and_checksum, bool read_encrypted) const;
 
@@ -176,8 +181,6 @@ private:
     String original_endpoint; /// endpoint of source disk, we need to write it to metafile to restore a snapshot.
     String original_namespace; /// namespace of source disk, we need to write it to metafile to restore a snapshot.
 
-    BackupDataFileNameGeneratorType data_file_name_generator = BackupDataFileNameGeneratorType::FirstFileName;
-    size_t data_file_name_prefix_length = 3;
     std::shared_ptr<IBackupCoordination> coordination;
 
     mutable std::mutex mutex;
@@ -185,6 +188,9 @@ private:
     using SizeAndChecksum = std::pair<UInt64, UInt128>;
     std::map<String /* file_name */, SizeAndChecksum> file_names TSA_GUARDED_BY(mutex); /// Should be ordered alphabetically, see listFiles(). For empty files we assume checksum = 0.
     std::map<SizeAndChecksum, BackupFileInfo> file_infos TSA_GUARDED_BY(mutex); /// Information about files. Without empty files.
+    /// Instead of `file_infos` when the backup is opened only for lookups (`CreateParams::for_file_lookups_only`): the sizes
+    /// and checksums of its files, sorted and without duplicates. Without empty files.
+    std::vector<SizeAndChecksum> sizes_and_checksums TSA_GUARDED_BY(mutex);
     /// object_key -> file name, only used by lightweight snapshot
     std::unordered_map<String, String> file_object_keys TSA_GUARDED_BY(mutex);
     std::unordered_map<String, BackupFileInfo> lightweight_snapshot_file_infos TSA_GUARDED_BY(mutex);
@@ -198,8 +204,10 @@ private:
     UInt64 size_of_entries = 0;
     UInt64 uncompressed_size = 0;
     UInt64 compressed_size = 0;
-    mutable size_t num_read_files = 0;
-    mutable UInt64 num_read_bytes = 0;
+    /// Progress totals for `system.backups` and `system.backup_log`. Atomic rather than guarded by `mutex`:
+    /// they are independent counters read only for reporting, so bumping them doesn't need the lock.
+    mutable std::atomic<size_t> num_read_files = 0;
+    mutable std::atomic<UInt64> num_read_bytes = 0;
     int version{};
     mutable std::optional<BackupInfo> base_backup_info;
     mutable std::shared_ptr<const IBackup> base_backup;
@@ -216,8 +224,10 @@ private:
 #endif
     String lock_file_contents;
     std::atomic<bool> lock_file_before_first_file_checked = false;
+    OnceFlag data_file_names_check_once;
 
     bool writing_finalized = false;
+    bool started_writing_metadata = false;
     bool corrupted = false;
     /// Outcome of the one own-lock cleanup a failed `open` performs; see `tryRemoveOwnLockFile`.
     std::optional<bool> own_lock_cleanup_result;

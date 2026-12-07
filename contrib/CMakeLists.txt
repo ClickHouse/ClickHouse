@@ -9,7 +9,13 @@ endif ()
 
 if (SANITIZE STREQUAL "undefined" OR SANITIZE STREQUAL "address,undefined")
     # 3rd-party libraries usually not intended to work with UBSan.
-    add_compile_options(-fno-sanitize=undefined)
+    # `unsigned-integer-overflow` is not a part of the `undefined` group and has to be listed
+    # separately. Header-only third-party code, which is compiled as a part of our own translation
+    # units and therefore is not affected by these options, is excluded in `tests/ubsan_ignorelist.txt`.
+    # Only C/C++ (and GNU-style ASM handled by clang) understand these; scope them away from other languages.
+    add_compile_options(
+        $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=undefined>
+        $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=unsigned-integer-overflow>)
 endif()
 
 set_property(DIRECTORY PROPERTY EXCLUDE_FROM_ALL 1)
@@ -55,7 +61,16 @@ if (USE_MUSL)
     add_contrib (libucontext-cmake libucontext)
 endif()
 add_contrib (abseil-cpp-cmake abseil-cpp)
-add_contrib (zlib-ng-cmake zlib-ng)
+
+# zlib is not a third-party library: DEFLATE and the zlib and gzip formats are implemented in `src/IO/Deflate`,
+# which also provides the C API of zlib (`zlib.h`) for the third-party libraries.
+# The code generators of this section link with it, so in the clang-tidy build `clickhouse_deflate` is compiled
+# with the original launchers as well: see `src/IO/Deflate/CMakeLists.txt`.
+add_library (_zlib INTERFACE)
+target_link_libraries (_zlib INTERFACE clickhouse_deflate)
+target_include_directories (_zlib SYSTEM BEFORE INTERFACE "${ClickHouse_SOURCE_DIR}/src/IO/Deflate/compat")
+add_library (ch_contrib::zlib ALIAS _zlib)
+
 add_contrib (google-protobuf-cmake google-protobuf)
 add_contrib (grpc-cmake grpc)
 # Declared here rather than in `arrow-cmake`, because `flatbuffers-cmake` below builds `flatc` only
@@ -69,6 +84,7 @@ option (ENABLE_PARQUET "Enable parquet" ${ENABLE_PARQUET_DEFAULT})
 add_contrib (flatbuffers-cmake flatbuffers) # builds `flatc`, which generates the Arrow IPC bindings
 add_contrib (compiler-rt-cmake llvm-project)
 add_contrib (libllvmlibc-cmake llvm-project)
+add_contrib (optimized-routines-cmake optimized-routines)
 add_contrib (llvm-project-cmake llvm-project)
 
 enable_dummy_launchers_if_needed()
@@ -91,31 +107,27 @@ add_contrib (consistent-hashing)
 add_contrib (zmij-cmake zmij)
 add_contrib (vectorscan-cmake vectorscan)
 add_contrib (jemalloc-cmake jemalloc)
-add_contrib (libcpuid-cmake libcpuid)
 add_contrib (libdivide-cmake)
 add_contrib (libmetrohash)
 add_contrib (lz4-cmake lz4)
-add_contrib (libdeflate-cmake libdeflate)
+add_contrib (gdeflate-cmake gdeflate)
 add_contrib (murmurhash)
 add_contrib (replxx-cmake replxx)
 add_contrib (capnproto-cmake capnproto)
 add_contrib (yaml-cpp-cmake yaml-cpp)
 add_contrib (re2-cmake re2)
-add_contrib (xz-cmake xz)
 add_contrib (brotli-cmake brotli)
 add_contrib (double-conversion-cmake double-conversion)
 add_contrib (croaring-cmake croaring)
 add_contrib (zstd-cmake zstd)
 add_contrib (zxc-cmake zxc)
 add_contrib (bzip2-cmake bzip2)
-add_contrib (minizip-ng-cmake minizip-ng)
 add_contrib (snappy-cmake snappy)
 add_contrib (thrift-cmake thrift)
 add_contrib (StringZilla-cmake StringZilla)
 add_contrib (heks-cmake heks)
-# parquet/arrow/orc
-add_contrib (xsimd-cmake xsimd) # required by arrow's SIMD codepaths
-add_contrib (arrow-cmake arrow) # requires: snappy, thrift, double-conversion, xsimd, flatbuffers
+# The definitions of the Parquet, Arrow and Arrow Flight formats; the Apache Arrow C++ library is not built.
+add_contrib (arrow-cmake arrow) # requires: thrift, flatbuffers, and google-protobuf with grpc for Arrow Flight
 add_contrib (avro-cmake avro) # requires: snappy
 add_contrib (openldap-cmake openldap)
 add_contrib (msgpack-c-cmake msgpack-c)
@@ -124,6 +136,30 @@ add_contrib (libarchive-cmake libarchive)
 add_contrib (corrosion-cmake corrosion)
 add_contrib (delta-kernel-rs-cmake delta-kernel-rs)
 add_contrib (chdig-cmake chdig)
+
+# Members of the cargo workspace in `rust-contrib-workspace`
+if (ENABLE_RUST AND OS_FREEBSD)
+    # Right nix/libc requires fspacectl and it had been added only since FreeBSD14.
+    # And since sysroot has older libraries you will got undefined reference for clickhouse binary.
+    #
+    # But likely everything should work without this syscall, however it is not
+    # possible right now to gently override libraries versions for dependencies,
+    # and forking rust modules is a little bit too much for this thing.
+    #
+    # You can take a look at the details in the following issue [1].
+    #
+    #   [1]: https://github.com/rust-lang/cargo/issues/5640
+    #
+    # Update 2024-04: Now prql also requires getrandom() via std::sys::pal::unix::rand::imp::getrandom_fill_bytes
+    message(STATUS "Rust build is disabled for FreeBSD because we use old sysroot files")
+elseif (ENABLE_RUST)
+    add_contrib (prql-cmake)
+    add_contrib (polyglot-cmake)
+    add_contrib (pcodec-cmake)
+    add_contrib (vortex-cmake)
+    add_contrib (wasmtime-cmake)
+    add_contrib (dwarf-cmake)
+endif()
 
 if (ENABLE_FUZZING)
     add_contrib (libprotobuf-mutator-cmake libprotobuf-mutator)
@@ -134,7 +170,6 @@ add_contrib (cityhash102)
 add_contrib (libfarmhash)
 add_contrib (icu-cmake icu)
 add_contrib (h3-cmake h3)
-add_contrib (mariadb-connector-c-cmake mariadb-connector-c)
 add_contrib (libfiu-cmake libfiu)
 
 if (ENABLE_TESTS)
@@ -165,20 +200,16 @@ add_contrib (simdjson-cmake simdjson)
 add_contrib (simdutf-cmake simdutf)
 add_contrib (rapidjson-cmake rapidjson)
 add_contrib (fastops-cmake fastops)
-add_contrib (libuv-cmake libuv)
 add_contrib (liburing-cmake liburing)
-add_contrib (amqpcpp-cmake AMQP-CPP) # requires: libuv
-add_contrib (cassandra-cmake cassandra) # requires: libuv
 add_contrib (azure-cmake azure)
 add_contrib (fmtlib-cmake fmtlib)
 add_contrib (krb5-cmake krb5)
 add_contrib (cyrus-sasl-cmake cyrus-sasl) # for krb5
-add_contrib (libgsasl-cmake libgsasl) # requires krb5
-add_contrib (librdkafka-cmake librdkafka) # requires: libgsasl
-add_contrib (nats-io-cmake nats-io)
-add_contrib (isa-l-cmake isa-l)
-add_contrib (libhdfs3-cmake libhdfs3) # requires: google-protobuf, krb5, isa-l
-add_contrib (hive-metastore-cmake hive-metastore) # requires: thrift, avro, arrow, libhdfs3
+add_contrib (librdkafka-cmake librdkafka)
+# The HDFS client is implemented in `src/Storages/ObjectStorage/HDFS/Client` and does not need third-party libraries
+# besides `krb5` for Kerberos.
+option(ENABLE_HDFS "Enable HDFS" ${ENABLE_LIBRARIES})
+add_contrib (hive-metastore-cmake hive-metastore) # requires: thrift, avro, arrow, HDFS
 add_contrib (cppkafka-cmake cppkafka)
 
 option(ENABLE_LIBPQXX "Enable PostgreSQL" ${ENABLE_LIBRARIES})
@@ -201,18 +232,11 @@ if (ENABLE_CHINESE_TOKENIZER)
     add_contrib (Jieba-CPP-cmake Jieba-CPP)
 endif()
 
-option(USE_MONGODB "Enable MongoDB support" ${ENABLE_LIBRARIES})
-if (USE_MONGODB)
-    add_contrib (mongo-c-driver-cmake mongo-c-driver) # requires: zlib
-    add_contrib (mongo-cxx-driver-cmake mongo-cxx-driver) # requires: libmongoc, libbson
-endif()
 
 add_contrib (libstemmer-c-cmake libstemmer_c)
 
 option(ENABLE_NLP "Enable NLP functions support" ${ENABLE_LIBRARIES})
 if (ENABLE_NLP)
-    add_contrib (wordnet-blast-cmake wordnet-blast)
-    add_contrib (lemmagen-c-cmake lemmagen-c)
     add_contrib (cld2-cmake cld2)
 endif()
 
@@ -250,8 +274,6 @@ endif ()
 
 add_contrib (xxHash-cmake xxHash)
 
-add_contrib (libbcrypt-cmake libbcrypt)
-
 if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
     add_contrib (google-benchmark-cmake google-benchmark)
 endif ()
@@ -265,7 +287,6 @@ add_contrib (antlr4-cpp-runtime-cmake antlr4-cpp-runtime)
 
 add_contrib(simdcomp-cmake simdcomp)
 
-add_contrib (numactl-cmake numactl)
 
 # Google Cloud Cpp
 if(ENABLE_LIBRARIES AND (OS_LINUX OR OS_DARWIN OR OS_FREEBSD) AND (ARCH_AMD64 OR (ARCH_AARCH64 AND NOT NO_ARMV81_OR_HIGHER)))
@@ -290,20 +311,14 @@ endif()
 
 add_contrib (jwt-cpp-cmake jwt-cpp)
 
-add_contrib (sha3iuf-cmake SHA3IUF)
-
 add_contrib (xgboost-cmake xgboost dmlc-core)
 
 add_contrib (ai-sdk-cpp-cmake ai-sdk-cpp)
 
 add_contrib (bech32)
 
-add_contrib (libcotp-cmake libcotp)
-
 add_contrib (sql-console-cmake sql-console)
 add_contrib (clickstack-cmake clickstack)
-
-add_contrib (ipcrypt2-cmake ipcrypt2)
 
 add_contrib (librseq-cmake librseq)
 add_contrib (silk-cmake silk)
@@ -326,6 +341,9 @@ add_contrib (librtcx-cmake librtcx)
 # No base folder: nvcomp is not vendored, see contrib/nvcomp-cmake/CMakeLists.txt.
 add_contrib (nvcomp-cmake)
 add_contrib (cudf-cmake cudf) # requires: everything above, plus flatbuffers, xxHash, zlib, zstd
+
+# Must come after every member of the Rust workspace.
+add_contrib (rust-contrib-workspace)
 
 # Put all targets defined here and in subdirectories under "contrib/<immediate-subdir>" folders in GUI-based IDEs.
 # Some of third-party projects may override CMAKE_FOLDER or FOLDER property of their targets, so they would not appear
