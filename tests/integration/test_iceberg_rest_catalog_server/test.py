@@ -2585,6 +2585,35 @@ def test_vended_credentials_need_header(started_cluster):
     assert_no_credentials(load_table(ns, "events"))
 
 
+def set_sts_failure(enabled):
+    response = requests.post(f"http://{sts.ip_address}/fail", params={"enabled": int(enabled)})
+    assert response.status_code == 200, response.text
+
+
+def assert_vending_failed(response):
+    assert_error_shape(response, "ServiceFailureException")
+    # The STS message can name the identity of the server, so the client does not get it.
+    assert response.json()["error"]["message"] == "Storage request failed"
+    assert_no_credentials(response.json())
+
+
+def test_vended_credentials_sts_failure(started_cluster):
+    ns = f"vended_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+
+    set_sts_failure(True)
+    try:
+        response = catalog_request("GET", tables_url(ns, "events"), headers=VENDING_HEADERS, expected_code=500)
+        assert_vending_failed(response)
+
+        # A failed create leaves no table behind.
+        assert_vending_failed(create_table(ns, "failed", headers=VENDING_HEADERS, expected_code=500))
+        assert not table_exists(ns, "failed")
+    finally:
+        set_sts_failure(False)
+
+
 def overwrite_metadata_file(metadata_location, metadata):
     data = json.dumps(metadata).encode()
     cluster.minio_client.put_object(BUCKET, metadata_key(metadata_location), io.BytesIO(data), len(data))
