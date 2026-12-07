@@ -27,6 +27,7 @@ public:
     bool allow_roles = true;      /// whether this set can contain names of roles
     bool id_mode = false;         /// whether this set keep UUIDs instead of names
     bool use_keyword_any = false; /// whether the keyword ANY should be used instead of the keyword ALL
+    bool quote_default = false;   /// whether a name `DEFAULT` must stay quoted: `SET ROLE DEFAULT` is a keyword
 
     bool empty() const { return (!names || names->children.empty()) && !current_user && !all; }
     bool hasQueryParameters() const
