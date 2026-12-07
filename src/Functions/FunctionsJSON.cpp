@@ -1133,7 +1133,7 @@ private:
         return object.findCaseInsensitive(key, element);
     }
 
-    static size_t calculateMaxSize(const ColumnString::Offsets & offsets)
+    static size_t calculateMaxSize(ColumnString::OffsetsView offsets)
     {
         size_t max_size = 0;
         for (size_t i = 0; i < offsets.size(); ++i)
