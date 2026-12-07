@@ -16,6 +16,7 @@
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <IO/CompressionMethod.h>
+#include <IO/ReadBufferFromString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -30,7 +31,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 #include <base/getThreadId.h>
 #include <base/types.h>
-#include <boost/algorithm/string/trim.hpp>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -481,7 +481,7 @@ bool tryWriteVersionHintFile(
         std::string version_hint_value;
         std::string etag;
         std::string write_if_none_match = "*";
-        Int32 old_version = 0;
+        Int32 old_version = -1;
 
         /// first, let's resolve an existing hint and the version it points to
         try
@@ -489,13 +489,30 @@ bool tryWriteVersionHintFile(
             if (object_storage->exists(object_info))
             {
                 auto [object_data, object_metadata] = object_storage->readSmallObjectAndGetObjectMetadata(object_info, context->getReadSettings(), MAX_HINT_FILE_SIZE);
-                version_hint_value = object_data;
-                boost::algorithm::trim(version_hint_value);
+                /// As the readers take it: `readString` stops at the first tab or line feed, and nothing is trimmed.
+                ReadBufferFromString object_data_buf(object_data);
+                readString(version_hint_value, object_data_buf);
                 etag = object_metadata.etag;
                 write_if_none_match.clear();
             }
             else if (!create)
                 return true;
+
+            /// A hint that names no version cannot be ahead of this commit, so it is overwritten.
+            if (auto target = metadataPointerTargetName(version_hint_value))
+            {
+                /// The name of a temporary file starts with a UUID, whose first group can be all digits.
+                auto version = isTemporaryMetadataFile(*target) ? std::nullopt : tryGetMetadataFileVersion(*target);
+                if (version)
+                    old_version = *version;
+                else
+                    LOG_WARNING(
+                        getLogger("IcebergWrites"),
+                        "Version hint {} holds '{}', which names no metadata file version, so it is overwritten with version {}",
+                        storage_version_hint_path,
+                        version_hint_value,
+                        metadata_file_info.version);
+            }
         }
         catch (...)
         {
@@ -504,22 +521,6 @@ bool tryWriteVersionHintFile(
             tryLogCurrentException(
                 getLogger("IcebergWrites"), fmt::format("Cannot read version hint {}", storage_version_hint_path), LogsLevel::warning);
             return false;
-        }
-
-        /// A hint that names no version cannot be ahead of this commit, so it is overwritten.
-        if (auto target = metadataPointerTargetName(version_hint_value))
-        {
-            /// The name of a temporary file starts with a UUID, whose first group can be all digits.
-            auto version = isTemporaryMetadataFile(*target) ? std::nullopt : tryGetMetadataFileVersion(*target);
-            if (version)
-                old_version = *version;
-            else
-                LOG_WARNING(
-                    getLogger("IcebergWrites"),
-                    "Version hint {} holds '{}', which names no metadata file version, so it is overwritten with version {}",
-                    storage_version_hint_path,
-                    version_hint_value,
-                    metadata_file_info.version);
         }
 
         /// second, let's check exit conditions on the hint's state

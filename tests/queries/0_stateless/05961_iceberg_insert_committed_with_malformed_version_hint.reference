@@ -11,3 +11,7 @@ ALTER succeeded
 hint length: 11000000
 hint: 7
 [3,4]
+INSERT succeeded
+hint: 99\nextra
+INSERT succeeded
+hint: 9

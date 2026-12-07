@@ -50,5 +50,15 @@ echo "hint length: $($CH --query "SELECT length(raw_blob) FROM file('${HINT}', R
 write_hint '7'
 check
 
+# The readers read the hint up to its first line feed, so this hint is ahead of the commit too.
+write_hint '99\nextra'
+$CH --send_logs_level=error --query "INSERT INTO ${TABLE} VALUES (5)" && echo "INSERT succeeded"
+echo "hint: $($CH --query "SELECT * FROM file('${HINT}', RawBLOB)")"
+
+# The readers do not trim the hint, so this one names no version.
+write_hint '99 '
+$CH --send_logs_level=error --query "INSERT INTO ${TABLE} VALUES (6)" && echo "INSERT succeeded"
+echo "hint: $($CH --query "SELECT * FROM file('${HINT}', RawBLOB)")"
+
 $CH --query "DROP TABLE ${TABLE}"
 rm -rf "${TABLE_PATH}"
