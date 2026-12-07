@@ -2836,8 +2836,17 @@ static BlockIO executeQueryImpl(
     /// The text of a server-formatted query (see `QueryFlags::parse_server_formatted_query_text`) is not bounded
     /// by `max_query_size` either, but the setting itself stays untouched.
     size_t max_query_size_for_query_text = (parse_without_limits || flags.parse_server_formatted_query_text) ? 0 : max_query_size;
-    size_t max_parser_depth_for_query_text = parse_without_limits ? 0 : settings[Setting::max_parser_depth];
-    size_t max_parser_backtracks_for_query_text = parse_without_limits ? 0 : settings[Setting::max_parser_backtracks];
+    /// The background run of a query that a rewrite rule rewrote at dispatch (see `RewrittenQueryOrigin`) parses
+    /// the text this server formatted from the result of the rule. The foreground run executes that result as
+    /// the AST it is and parses nothing again, so the parser depth and backtracks limits of the request never
+    /// apply to it there, and must not reject it here either. What bounds the result of a rule in both runs is
+    /// `max_ast_depth` / `max_ast_elements`, checked below on the parsed text. This is narrower than
+    /// `parse_server_formatted_query_text`, which a replayed distributed DDL entry sets as well: such an entry
+    /// is the text of a query that the initiator parsed under these limits.
+    const bool parse_result_of_rewrite_rule = flags.background && flags.rewritten_query_origin != nullptr;
+    size_t max_parser_depth_for_query_text = (parse_without_limits || parse_result_of_rewrite_rule) ? 0 : settings[Setting::max_parser_depth];
+    size_t max_parser_backtracks_for_query_text
+        = (parse_without_limits || parse_result_of_rewrite_rule) ? 0 : settings[Setting::max_parser_backtracks];
 
     /// A server-owned query text is also parsed as ClickHouse SQL regardless of the caller's `dialect`.
     /// The stored text is written by the server (a config-defined `predefined_query_handler`, or the
@@ -3323,10 +3332,11 @@ static BlockIO executeQueryImpl(
     }
     catch (...)
     {
-        /// The background run of a query rewritten at dispatch is given the rewritten text, and it
-        /// may fail before the submitted query's logging data is restored above (e.g. parsing it
-        /// can exceed `max_parser_depth`). Log the query as submitted, never the rewritten text:
-        /// the result template of the rule may contain secrets that regex masking does not hide.
+        /// The background run of a query rewritten at dispatch is given the rewritten text. That text
+        /// is formatted by the server and is parsed without the limits of the session, so parsing it is
+        /// not expected to fail. If it does fail, it does so before the submitted query's logging data
+        /// is restored above. Log the query as submitted, never the rewritten text: the result template
+        /// of the rule may contain secrets that regex masking does not hide.
         if (flags.rewritten_query_origin)
         {
             const auto & origin = *flags.rewritten_query_origin;

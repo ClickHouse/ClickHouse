@@ -1,0 +1,9 @@
+--- max_parser_depth=50
+42
+42
+--- max_parser_backtracks=20
+42
+42
+--- the result of the rule alone does not fit into the limits
+TOO_DEEP_AST
+TOO_SLOW_PARSING
