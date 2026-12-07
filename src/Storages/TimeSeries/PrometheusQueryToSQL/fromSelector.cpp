@@ -34,7 +34,7 @@ namespace
                                     ASTPtr series_filter = nullptr,
                                     ASTPtr selector_argument = nullptr)
     {
-        auto node_range = context.node_range_getter.get(node);
+        auto node_range = context.node_range_getter.getEvaluationRange(node);
         if (node_range.empty())
             return SQLQueryPiece{node, ResultType::RANGE_VECTOR, StoreMethod::EMPTY};
 
