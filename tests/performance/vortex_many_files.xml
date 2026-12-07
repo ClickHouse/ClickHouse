@@ -13,7 +13,7 @@
     </settings>
 
     <fill_query><![CDATA[
-        INSERT INTO FUNCTION file('test_vortex_many_files_{_partition_id}.vortex', Vortex, 'n UInt64')
+        INSERT INTO FUNCTION file('test_vortex_many_files_{{_partition_id}}.vortex', Vortex, 'n UInt64')
         PARTITION BY intDiv(n, 100)
         SELECT number AS n FROM numbers(200000)
         SETTINGS engine_file_truncate_on_insert = 1
