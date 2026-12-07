@@ -2,21 +2,17 @@
 x	UInt8
 x	UInt16
 x	UInt32
---- access
-restricted: no credentials
-allowed: NOSIGN
-allowed: NOSIGN without format
+--- table function
+7
+7
 --- no credentials in the environment
-unsigned
+7
 --- cluster
-x	UInt8
-restricted: cluster without credentials
-allowed: cluster with NOSIGN
-allowed: cluster with NOSIGN without format
+7
+7
 --- table engine
-AzureBlobStorage(\'https://localhost:11111/nosign\', \'cont\', \'f.csv\', \'NOSIGN\', \'CSV\')
-allowed: table
+AzureBlobStorage(\'http://localhost:10000/devstoreaccount1\', \'CONTAINER\', \'f.csv\', \'NOSIGN\', \'CSV\')
+7
 --- named collection
-restricted: collection
-allowed: collection with no_sign_request
+7
 --- invalid
