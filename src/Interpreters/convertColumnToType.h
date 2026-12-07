@@ -8,6 +8,8 @@ namespace DB
 {
 
 class ConstantValue;
+class DataTypeVariant;
+class Field;
 struct FormatSettings;
 
 /** Column-native counterpart of `convertFieldToType` (see `convertFieldToType.h` for the exact
@@ -44,6 +46,9 @@ struct FormatSettings;
   * Known limitation: a conversion whose `from` is itself a composite over the carrier - e.g.
   * `Array(Dynamic)` to `Array(String)` - is NOT faithful, because `convertFieldToType` converts the
   * elements of a composite with no element type at hand, so a per-element alternative is never reached.
+  *
+  * A materialization caller (`convert_inexact_floats`, not `strict`) storing a constant that is not a `Variant` or `Dynamic`
+  * into a `Variant` gets, in the alternative `variantAlternativeOfField` selects, the conversion to that alternative's type.
   */
 ColumnPtr convertColumnToTypeOrNull(
     const IColumn & value,
@@ -78,5 +83,12 @@ ColumnPtr convertColumnToTypeOrThrow(const IColumn & value, const DataTypePtr & 
 /// type (`CAST(1000 AS Dynamic)` -> `1000` of type `UInt16`); any other constant, or `NULL`, is returned unchanged. Used by
 /// consumers that dispatch on the type of a constant, since the container type alone does not say what the value is.
 ConstantValue resolveActiveAlternative(const ConstantValue & value);
+
+/// The global discriminator of the `Variant` alternative that holds `value`, the result of converting `source_value` of
+/// `source_type` to `type` for a materialization caller: the one `IColumn::insert` puts `value` in, else the one whose
+/// conversion produced it (a `Field` does not record it). `value` must not be NULL.
+UInt8 variantAlternativeOfField(
+    const Field & value, const Field & source_value, const IDataType * source_type, const DataTypeVariant & type,
+    const FormatSettings & format_settings);
 
 }

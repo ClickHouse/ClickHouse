@@ -45,6 +45,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ARGUMENT_OUT_OF_BOUND;
+    extern const int NOT_IMPLEMENTED;
     extern const int TYPE_MISMATCH;
 }
 
@@ -448,6 +449,20 @@ DataTypePtr resolveActiveAlternativeType(const IColumn & value, const DataTypePt
 
 }
 
+UInt8 variantAlternativeOfField(
+    const Field & value, const Field & source_value, const IDataType * source_type, const DataTypeVariant & type,
+    const FormatSettings & format_settings)
+{
+    auto column = type.createColumn();
+    if (column->tryInsert(value))
+        return assert_cast<const ColumnVariant &>(*column).globalDiscriminatorAt(0);
+    Field converted;
+    if (auto alternative = convertFieldToVariantAlternative(
+            source_value, type, source_type, format_settings, /*strict=*/false, /*convert_inexact_floats=*/true, converted))
+        return static_cast<UInt8>(*alternative);
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot insert field {} into column {}", fieldToString(value), type.getName());
+}
+
 ColumnPtr convertColumnToTypeOrNull(
     const IColumn & value,
     const DataTypePtr & from,
@@ -522,6 +537,21 @@ ColumnPtr convertColumnToTypeOrNull(
     /// An out-of-range timestamp would be stored truncated; see `dateTimeValueFitsStorage`.
     if (!dateTimeValueFitsStorage(converted, *to))
         return {};
+
+    /// A materialized `Variant` holds what a plain column of its alternative gets, see `variantAlternativeOfField`.
+    const auto * variant_type = typeid_cast<const DataTypeVariant *>(to.get());
+    if (variant_type && !strict && convert_inexact_floats && !isVariant(*from) && !isDynamic(*from)
+        && !variant_type->tryGetVariantDiscriminator(source->getName()))
+    {
+        const auto discriminator = variantAlternativeOfField(converted, field, source.get(), *variant_type, format_settings);
+        ColumnPtr alternative = convertColumnToTypeOrNull(
+            unwrapped, from, variant_type->getVariant(discriminator), format_settings, strict, convert_inexact_floats);
+        if (!alternative)
+            return {};
+        auto result = to->createColumn();
+        assert_cast<ColumnVariant &>(*result).insertIntoVariantFrom(discriminator, *alternative->convertToFullColumnIfConst(), 0);
+        return result;
+    }
 
     auto column = to->createColumn();
     column->insert(converted);

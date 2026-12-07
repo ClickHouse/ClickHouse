@@ -588,6 +588,40 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : std::make_shared<DataTypeUInt256>();
 }
 
+/// `from_type_hint` as an `Array`, `Tuple` or `Map`, through `Nullable` / `LowCardinality`, or null.
+template <typename CompositeType>
+const CompositeType * compositeSourceType(const IDataType * from_type_hint)
+{
+    const IDataType * hint = from_type_hint;
+    while (hint)
+    {
+        if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(hint))
+            hint = nullable_hint->getNestedType().get();
+        else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(hint))
+            hint = low_cardinality_hint->getDictionaryType().get();
+        else
+            break;
+    }
+    return hint ? typeid_cast<const CompositeType *>(hint) : nullptr;
+}
+
+/// The source type of an element of a composite constant, for a materialization caller (`convert_inexact_floats`, not
+/// `strict`) and an element of type `Time` / `Time64` or of a composite that may contain one, so that a typed element
+/// (`Date`, `DateTime64`, ...) is converted as for a plain column of that type instead of being read as a raw number.
+/// No hint for an element of its source's type: `equals` ignores `Bool`'s custom name, and the value would stay unconverted.
+const IDataType * compositeElementHint(const IDataType * element_hint, const IDataType & element_type, bool strict, bool convert_inexact_floats)
+{
+    if (strict || !convert_inexact_floats || !element_hint)
+        return nullptr;
+    const DataTypePtr target = removeNullable(removeLowCardinality(element_type.getPtr()));
+    if (removeNullable(removeLowCardinality(element_hint->getPtr()))->equals(*target))
+        return nullptr;
+    const WhichDataType which(*target);
+    if (which.isTime() || which.isTime64() || which.isArray() || which.isTuple() || which.isMap())
+        return element_hint;
+    return nullptr;
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -1170,11 +1204,14 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             size_t src_arr_size = src_arr.size();
 
             const auto & element_type = *(type_array->getNestedType());
+            const auto * array_source = compositeSourceType<DataTypeArray>(from_type_hint);
+            const IDataType * element_hint = compositeElementHint(
+                array_source ? array_source->getNestedType().get() : nullptr, element_type, strict, convert_inexact_floats);
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                res[i] = convertFieldToType(src_arr[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 /// Strict: a value that is not representable is not a NULL element.
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
                 {
@@ -1202,12 +1239,18 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     dst_tuple_size,
                     src_tuple_size);
 
+            const auto * tuple_source = compositeSourceType<DataTypeTuple>(from_type_hint);
+            if (tuple_source && tuple_source->getElements().size() != src_tuple_size)
+                tuple_source = nullptr;
+
             Tuple res(dst_tuple_size);
             bool have_unconvertible_element = false;
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                const IDataType * element_hint = compositeElementHint(
+                    tuple_source ? tuple_source->getElements()[i].get() : nullptr, element_type, strict, convert_inexact_floats);
+                res[i] = convertFieldToType(src_tuple[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
@@ -1383,6 +1426,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const auto & key_type = *type_map->getKeyType();
             const auto & value_type = *type_map->getValueType();
 
+            const auto * map_source = compositeSourceType<DataTypeMap>(from_type_hint);
+            const IDataType * key_hint = compositeElementHint(
+                map_source ? map_source->getKeyType().get() : nullptr, key_type, strict, convert_inexact_floats);
+            const IDataType * value_hint = compositeElementHint(
+                map_source ? map_source->getValueType().get() : nullptr, value_type, strict, convert_inexact_floats);
+
             const auto & map = src.safeGet<Map>();
             size_t map_size = map.size();
 
@@ -1399,12 +1448,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
                 Tuple updated_entry(2);
 
-                updated_entry[0] = convertFieldToType(key, key_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[0] = convertFieldToType(key, key_type, key_hint, format_settings, strict, convert_inexact_floats);
 
                 if (updated_entry[0].isNull() && (!canContainNull(key_type) || (strict && !key.isNull())))
                     have_unconvertible_element = true;
 
-                updated_entry[1] = convertFieldToType(value, value_type, nullptr, format_settings, strict, convert_inexact_floats);
+                updated_entry[1] = convertFieldToType(value, value_type, value_hint, format_settings, strict, convert_inexact_floats);
                 if (updated_entry[1].isNull() && (!canContainNull(value_type) || (strict && !value.isNull())))
                     have_unconvertible_element = true;
 
@@ -1462,22 +1511,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// exact alternative, so set membership stays consistent with the `=` operator. The
         /// lossy fallback therefore runs only when `strict` is false, and it only rounds floats
         /// when `convert_inexact_floats` was requested by the caller (the `values`/insert path).
-        for (const auto & variant : type_variant->getVariants())
-        {
-            auto res = tryConvertFieldToType(src, *variant, from_type_hint, format_settings, /*strict=*/true);
-            if (!res.isNull())
-                return res;
-        }
-
-        if (!strict)
-        {
-            for (const auto & variant : type_variant->getVariants())
-            {
-                auto res = tryConvertFieldToType(src, *variant, from_type_hint, format_settings, /*strict=*/false, convert_inexact_floats);
-                if (!res.isNull())
-                    return res;
-            }
-        }
+        Field res;
+        if (convertFieldToVariantAlternative(src, *type_variant, from_type_hint, format_settings, strict, convert_inexact_floats, res))
+            return res;
     }
     else if (isDynamic(type))
     {
@@ -1646,6 +1682,37 @@ Field tryConvertFieldToType(const Field & from_value, const IDataType & to_type,
     {
         return {};
     }
+}
+
+std::optional<size_t> convertFieldToVariantAlternative(
+    const Field & src, const DataTypeVariant & type, const IDataType * from_type_hint, const FormatSettings & format_settings,
+    bool strict, bool convert_inexact_floats, Field & result)
+{
+    const auto & variants = type.getVariants();
+    for (size_t i = 0; i < variants.size(); ++i)
+    {
+        Field res = tryConvertFieldToType(src, *variants[i], from_type_hint, format_settings, /*strict=*/true);
+        if (!res.isNull())
+        {
+            result = std::move(res);
+            return i;
+        }
+    }
+
+    if (!strict)
+    {
+        for (size_t i = 0; i < variants.size(); ++i)
+        {
+            Field res = tryConvertFieldToType(src, *variants[i], from_type_hint, format_settings, /*strict=*/false, convert_inexact_floats);
+            if (!res.isNull())
+            {
+                result = std::move(res);
+                return i;
+            }
+        }
+    }
+
+    return std::nullopt;
 }
 
 Field tryConvertFieldToTypeExact(const Field & from_value, const IDataType & to_type, const IDataType * from_type)
