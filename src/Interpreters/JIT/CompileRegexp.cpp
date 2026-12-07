@@ -184,8 +184,8 @@ public:
         b.SetInsertPoint(entry);
         if (!code_point_mode && program.matches_code_points)
         {
-            non_ascii_slot = b.CreateAlloca(b.getInt1Ty(), nullptr, "non_ascii");
-            b.CreateStore(b.getFalse(), non_ascii_slot);
+            non_ascii_slot = b.CreateAlloca(b.getInt32Ty(), nullptr, "non_ascii");
+            b.CreateStore(b.getInt32(0), non_ascii_slot);
         }
 
         /// `$` is handled as a trailing operation so that it participates in normal backtracking.
@@ -306,12 +306,15 @@ private:
     const Op * leading_quant_op = nullptr;
     llvm::Value * leading_run_end = nullptr;
 
-    /// Without `code_point_mode`, for a set with bytes >= 0x80: see `RegexpJITMatcher::READ_NON_ASCII`.
+    /// Without `code_point_mode`, an `i32`: not zero if a byte >= 0x80 was read, see `RegexpJITMatcher::READ_NON_ASCII`.
     llvm::AllocaInst * non_ascii_slot = nullptr;
 
-    void recordNonAscii(llvm::Value * read)
+    /// Ors `bits`, an `i32` or an `i1`, into `non_ascii_slot`.
+    void recordNonAscii(llvm::Value * bits)
     {
-        b.CreateStore(b.CreateOr(b.CreateLoad(b.getInt1Ty(), non_ascii_slot), read), non_ascii_slot);
+        if (bits->getType() != b.getInt32Ty())
+            bits = b.CreateZExt(bits, b.getInt32Ty());
+        b.CreateStore(b.CreateOr(b.CreateLoad(b.getInt32Ty(), non_ascii_slot), bits), non_ascii_slot);
     }
 
     void emitReturn(uint8_t result)
@@ -322,7 +325,8 @@ private:
             return;
         }
         b.CreateRet(b.CreateSelect(
-            b.CreateLoad(b.getInt1Ty(), non_ascii_slot), b.getInt8(result | RegexpJITMatcher::READ_NON_ASCII), b.getInt8(result)));
+            b.CreateICmpNE(b.CreateLoad(b.getInt32Ty(), non_ascii_slot), b.getInt32(0)),
+            b.getInt8(result | RegexpJITMatcher::READ_NON_ASCII), b.getInt8(result)));
     }
 
     llvm::PointerType * bytePtrTy() { return b.getInt8Ty()->getPointerTo(); }
@@ -558,11 +562,12 @@ private:
 
         b.SetInsertPoint(done_phi_block);
         if (record)
-            recordNonAscii(b.CreateICmpNE(high_end, b.getInt32(0)));
+            recordNonAscii(high_end);
         return run_end;
     }
 
     /// `emitConsumeRun` of a set with bytes >= 0x80 and few stops, with the tail of `emitConsumeCodePointRun`.
+    /// Records the bytes >= 0x80 of every vector it loads, see `non_ascii_slot`.
     llvm::Value * emitConsumeNonAsciiByteRun(llvm::Value * cursor, const CharSet & set, llvm::Value * scan_limit)
     {
         const std::vector<uint8_t> stops = listMembers(set, /* complement */ true);
@@ -584,21 +589,15 @@ private:
 
         b.SetInsertPoint(done);
         auto * run_end = b.CreatePHI(bytePtrTy(), 4);
-        /// Not zero if a byte of the run is >= 0x80.
-        auto * high_end = b.CreatePHI(i32, 4);
         b.SetInsertPoint(stopped);
-        /// The bytes from `p` that stop the run, and those >= 0x80, one bit per byte.
+        /// The bytes from `p` that stop the run, one bit per byte.
         auto * stop_mask = b.CreatePHI(i32, 2);
-        auto * high_mask = b.CreatePHI(i32, 2);
 
         b.SetInsertPoint(pre);
         b.CreateBr(loop);
         b.SetInsertPoint(loop);
         auto * p = b.CreatePHI(bytePtrTy(), 3);
         p->addIncoming(cursor, pre);
-        /// Not zero if a byte before `p` is >= 0x80.
-        auto * high = b.CreatePHI(i32, 3);
-        high->addIncoming(b.getInt32(0), pre);
         auto * remaining = ptrDiff(scan_limit, p);
         b.CreateCondBr(b.CreateICmpUGE(remaining, b.getInt64(16)), full, tail_check);
 
@@ -613,19 +612,20 @@ private:
             }
             return to_mask(stop_vec);
         };
-        auto high_bytes = [&](llvm::Value * vec) { return to_mask(b.CreateICmpSLT(vec, llvm::Constant::getNullValue(vec_type))); };
+        auto record_high_bytes = [&](llvm::Value * vec)
+        {
+            recordNonAscii(to_mask(b.CreateICmpSLT(vec, llvm::Constant::getNullValue(vec_type))));
+        };
 
         b.SetInsertPoint(full);
         auto * full_vec = b.CreateAlignedLoad(vec_type, p, llvm::Align(1));
+        record_high_bytes(full_vec);
         auto * full_stop = stop_bytes(full_vec);
-        auto * full_high = high_bytes(full_vec);
-        stop_mask->addIncoming(full_stop, full);
-        high_mask->addIncoming(full_high, full);
+        stop_mask->addIncoming(full_stop, b.GetInsertBlock());
         b.CreateCondBr(b.CreateICmpEQ(full_stop, b.getInt32(0)), full_next, stopped);
 
         b.SetInsertPoint(full_next);
         p->addIncoming(gepByte(p, 16), full_next);
-        high->addIncoming(b.CreateOr(high, full_high), full_next);
         b.CreateBr(loop);
 
         /// Fewer than 16 bytes are left: test the 16 that end at `scan_limit`, without the first `shift`.
@@ -637,42 +637,34 @@ private:
         b.SetInsertPoint(tail);
         auto * shift = b.CreateTrunc(b.CreateSub(b.getInt64(16), remaining), i32);
         auto * tail_vec = b.CreateAlignedLoad(vec_type, gepByte(scan_limit, -16), llvm::Align(1));
+        record_high_bytes(tail_vec);
         auto * tail_stop = b.CreateLShr(stop_bytes(tail_vec), shift);
-        auto * tail_high = b.CreateLShr(high_bytes(tail_vec), shift);
-        stop_mask->addIncoming(tail_stop, tail);
-        high_mask->addIncoming(tail_high, tail);
-        run_end->addIncoming(scan_limit, tail);
-        high_end->addIncoming(b.CreateOr(high, tail_high), tail);
+        stop_mask->addIncoming(tail_stop, b.GetInsertBlock());
+        run_end->addIncoming(scan_limit, b.GetInsertBlock());
         b.CreateCondBr(b.CreateICmpEQ(tail_stop, b.getInt32(0)), done, stopped);
 
         b.SetInsertPoint(stopped);
         auto * cttz = llvm::Intrinsic::getOrInsertDeclaration(&module, llvm::Intrinsic::cttz, {i32});
         auto * first = b.CreateCall(cttz, {stop_mask, b.getTrue()});
-        auto * before_stop = b.CreateSub(b.CreateShl(b.getInt32(1), first), b.getInt32(1));
         run_end->addIncoming(b.CreateInBoundsGEP(b.getInt8Ty(), p, b.CreateZExt(first, b.getInt64Ty())), stopped);
-        high_end->addIncoming(b.CreateOr(high, b.CreateAnd(high_mask, before_stop)), stopped);
         b.CreateBr(done);
 
         /// The row has fewer than 16 bytes.
         b.SetInsertPoint(scalar_step);
         run_end->addIncoming(p, scalar_step);
-        high_end->addIncoming(high, scalar_step);
         b.CreateCondBr(b.CreateICmpEQ(p, scan_limit), done, scalar_test);
 
         b.SetInsertPoint(scalar_test);
         auto * in_set = emitIsInSet(p, set_table);
-        auto * byte_high = b.CreateZExt(b.CreateICmpSLT(loadByte(p), b.getInt8(0)), i32);
-        run_end->addIncoming(p, scalar_test);
-        high_end->addIncoming(high, scalar_test);
+        recordNonAscii(b.CreateICmpSLT(loadByte(p), b.getInt8(0)));
+        run_end->addIncoming(p, b.GetInsertBlock());
         b.CreateCondBr(in_set, advance1, done);
 
         b.SetInsertPoint(advance1);
         p->addIncoming(gepByte(p, 1), advance1);
-        high->addIncoming(b.CreateOr(high, byte_high), advance1);
         b.CreateBr(loop);
 
         b.SetInsertPoint(done);
-        recordNonAscii(b.CreateICmpNE(high_end, b.getInt32(0)));
         return run_end;
     }
 

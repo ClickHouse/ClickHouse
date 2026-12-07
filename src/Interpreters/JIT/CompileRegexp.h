@@ -40,7 +40,7 @@ using JITRegexpMatcherFunc = uint8_t (*)(
 struct RegexpJITMatcher
 {
     static constexpr uint8_t MATCHED = 1;
-    /// A run of a set with bytes >= 0x80 (`.`, `[^a]`) went over such a byte, or skipped bytes as `.*` does.
+    /// A run of a set with bytes >= 0x80 (`.`, `[^a]`) loaded such a byte, also past its end, or `.*` skipped bytes.
     static constexpr uint8_t READ_NON_ASCII = 2;
 
     /// Matches bytes: RE2's result, unless `READ_NON_ASCII` on invalid UTF-8. Call it with `callJITFunction`.
