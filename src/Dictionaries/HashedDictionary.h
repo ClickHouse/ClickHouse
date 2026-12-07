@@ -35,6 +35,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/MaskOperations.h>
 
+#include <base/getL2CacheSize.h>
 #include <base/unaligned.h>
 
 #include <atomic>
@@ -385,6 +386,19 @@ private:
         return findValuesImpl<Collections, false>(collections, nullable_sets, keys_extractor, values, states, shards, null_keys);
     }
 
+    /// How many keys ahead the loops over simple keys prefetch the cells of large hash tables. The time of a loop
+    /// does not depend on it between 8 and 32: by then the cell is in the cache, and the keys ahead are still in the block.
+    static constexpr size_t large_hash_tables_prefetch_distance = 16;
+
+    /// Starts reading the cell where the lookup of the key begins.
+    /// `google::sparse_hash_map` has no cell at a known address to prefetch.
+    template <typename Container, typename Key>
+    static ALWAYS_INLINE void prefetchKey(const Container & container, const Key & key)
+    {
+        if constexpr (IsBuiltinHashTable<Container>)
+            container.prefetch(key);
+    }
+
     /// The outputs do not overlap with each other and with the hash maps, which `__restrict` tells to the compiler:
     /// otherwise it has to read everything again after every store through a pointer to `char`.
     template <typename Collections, bool sharded_>
@@ -419,6 +433,10 @@ private:
     size_t hierarchical_index_bytes_allocated = 0;
     std::atomic<size_t> element_count = 0;
     size_t bucket_count = 0;
+    /// The distance for `DictionaryKeysExtractor::forEachKeyWithPrefetch` in the lookups. It is zero, which is no prefetch,
+    /// while the hash tables of every attribute fit in the L2 cache: there a prefetch only adds instructions.
+    /// It is set once, after the load.
+    size_t lookup_prefetch_distance = 0;
     mutable std::atomic<size_t> query_count{0};
     mutable std::atomic<size_t> found_count{0};
 
@@ -696,13 +714,16 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
                 const auto * __restrict containers_data = no_attributes_containers.data();
                 size_t found = 0;
 
-                extractor.forEachKey([&](size_t requested_key_index, auto key)
-                {
-                    const auto & container = containers_data[getShard<sharded_>(key)];
-                    UInt8 has = container.find(key) != container.end();
-                    out_data[requested_key_index] = has;
-                    found += has;
-                });
+                extractor.forEachKeyWithPrefetch(
+                    lookup_prefetch_distance,
+                    [&](size_t requested_key_index, auto key)
+                    {
+                        const auto & container = containers_data[getShard<sharded_>(key)];
+                        UInt8 has = container.find(key) != container.end();
+                        out_data[requested_key_index] = has;
+                        found += has;
+                    },
+                    [&](auto key) ALWAYS_INLINE { prefetchKey(containers_data[getShard<sharded_>(key)], key); });
 
                 keys_found += found;
             }
@@ -749,23 +770,28 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
                 /// not clobber them: clang-23 with libc++ 23 reloads the key column, its data pointer and the
                 /// container vector, with their bounds checks, for every key (`hashed_dictionary_load_factor`,
                 /// +16% on AArch64). Hoist them by hand and read the keys through one pointer.
+                /// If the hash tables do not fit in the L2 cache, the loop prefetches the cells for the keys ahead and
+                /// does not rely on the window, see `lookup_prefetch_distance`.
                 UInt8 * __restrict out_data = out.data();
                 const auto * __restrict containers_data = containers.data();
                 const auto * __restrict nullable_sets_data = is_attribute_nullable ? attribute.is_nullable_sets->data() : nullptr;
                 size_t found = 0;
 
-                extractor.forEachKey([&](size_t requested_key_index, auto key)
-                {
-                    auto shard = getShard<sharded_>(key);
-                    const auto & container = containers_data[shard];
+                extractor.forEachKeyWithPrefetch(
+                    lookup_prefetch_distance,
+                    [&](size_t requested_key_index, auto key)
+                    {
+                        auto shard = getShard<sharded_>(key);
+                        const auto & container = containers_data[shard];
 
-                    UInt8 has = container.find(key) != container.end();
-                    if (nullable_sets_data && !has)
-                        has = nullable_sets_data[shard].find(key) != nullptr;
+                        UInt8 has = container.find(key) != container.end();
+                        if (nullable_sets_data && !has)
+                            has = nullable_sets_data[shard].find(key) != nullptr;
 
-                    out_data[requested_key_index] = has;
-                    found += has;
-                });
+                        out_data[requested_key_index] = has;
+                        found += has;
+                    },
+                    [&](auto key) ALWAYS_INLINE { prefetchKey(containers_data[getShard<sharded_>(key)], key); });
 
                 keys_found += found;
             }
@@ -1379,7 +1405,7 @@ size_t HashedDictionary<dictionary_key_type, sparse>::findValuesImpl(
     size_t keys_with_null = 0;
 
     /// The loop is memory-bound, see the comment in `hasKeys`: the fewer instructions per key, the better.
-    keys_extractor.forEachKey([&](size_t key_index, auto key) ALWAYS_INLINE
+    keys_extractor.forEachKeyWithPrefetch(lookup_prefetch_distance, [&](size_t key_index, auto key) ALWAYS_INLINE
     {
         auto shard = getShard<sharded_>(key);
 
@@ -1411,7 +1437,8 @@ size_t HashedDictionary<dictionary_key_type, sparse>::findValuesImpl(
             else
                 states[key_index] = DictionaryLookupState::not_found;
         }
-    });
+    },
+    [&](auto key) ALWAYS_INLINE { prefetchKey(attribute_containers[getShard<sharded_>(key)], key); });
 
     null_keys += keys_with_null;
     return keys_found;
@@ -1475,6 +1502,9 @@ void HashedDictionary<dictionary_key_type, sparse>::calculateBytesAllocated()
     size_t attributes_size = attributes.size();
     bytes_allocated += attributes_size * sizeof(attributes.front());
 
+    /// The largest size of the hash tables of an attribute, all its shards together: a lookup reads a random place of them.
+    size_t max_hash_tables_bytes = 0;
+
     for (size_t attribute_index = 0; attribute_index < attributes_size; ++attribute_index)
     {
         /// bucket_count should be a sum over all shards (CollectionsHolder),
@@ -1485,6 +1515,7 @@ void HashedDictionary<dictionary_key_type, sparse>::calculateBytesAllocated()
         ///
         /// While element_count is a sum over all shards, not over all attributes.
         bucket_count = 0;
+        size_t hash_tables_bytes = 0;
 
         getAttributeContainers(attribute_index, [&](const auto & containers)
         {
@@ -1492,9 +1523,12 @@ void HashedDictionary<dictionary_key_type, sparse>::calculateBytesAllocated()
             {
                 bytes_allocated += sizeof(container);
                 bytes_allocated += getBufferSizeInBytes(container);
+                hash_tables_bytes += getBufferSizeInBytes(container);
                 bucket_count += getBufferSizeInCells(container);
             }
         });
+
+        max_hash_tables_bytes = std::max(max_hash_tables_bytes, hash_tables_bytes);
 
         const auto & attribute = attributes[attribute_index];
 
@@ -1522,9 +1556,13 @@ void HashedDictionary<dictionary_key_type, sparse>::calculateBytesAllocated()
         {
             bytes_allocated += sizeof(container);
             bytes_allocated += getBufferSizeInBytes(container);
+            max_hash_tables_bytes += getBufferSizeInBytes(container);
             bucket_count += getBufferSizeInCells(container);
         }
     }
+
+    if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
+        lookup_prefetch_distance = max_hash_tables_bytes > getL2CacheSize() ? large_hash_tables_prefetch_distance : 0;
 
     if (update_field_loaded_block)
         bytes_allocated += update_field_loaded_block->allocatedBytes();
