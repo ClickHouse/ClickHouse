@@ -331,8 +331,8 @@ bool resolvePredicate(const ReadFromMergeTree & reading, const ColumnPredicate &
         if (query->getDirectReadMode() != TextIndexDirectReadMode::Exact)
             return false;
 
-        /// Phrase needs positions; pattern/LIKE needs a posting scan.
-        if (query->getSearchMode() == TextSearchMode::Phrase || !query->getPatterns().empty())
+        /// Pattern/LIKE needs a posting scan. An exact phrase is matched from the positions in the index.
+        if (!query->getPatterns().empty())
             return false;
 
         if (query->getTokens().empty())
@@ -351,6 +351,13 @@ bool hasPredicateType(const Predicate & predicate, Predicate::Type type)
         || std::ranges::any_of(predicate.children, [&](const Predicate & child) { return hasPredicateType(child, type); });
 }
 
+/// True if any query leaf of the predicate tree is an exact phrase.
+bool hasPhraseQuery(const Predicate & predicate)
+{
+    return (predicate.type == Predicate::Type::Query && predicate.query->getSearchMode() == TextSearchMode::Phrase)
+        || std::ranges::any_of(predicate.children, [&](const Predicate & child) { return hasPhraseQuery(child); });
+}
+
 std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & reading, const ColumnPredicate & column_predicate)
 {
     ResolvedQuery resolved;
@@ -364,6 +371,10 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
 
     /// In the `All` global mode, the analysis of a part fails all queries once one fails, which is right only for a conjunction.
     if ((has_not || hasPredicateType(resolved.predicate, Predicate::Type::Or)) && resolved.condition->getGlobalSearchMode() != TextSearchMode::Any)
+        return {};
+
+    /// A phrase is matched from the positions of one query, so it cannot be a leaf of a predicate tree.
+    if (resolved.predicate.type != Predicate::Type::Query && hasPhraseQuery(resolved.predicate))
         return {};
 
     /// Without lazy cursors over compressed postings, a predicate tree would read every posting list whole.
@@ -384,6 +395,16 @@ void formatPredicate(WriteBuffer & out, const Predicate & predicate, const IToke
 {
     if (predicate.type == Predicate::Type::Query)
     {
+        if (predicate.query->getSearchMode() == TextSearchMode::Phrase)
+        {
+            const auto & phrase_tokens = predicate.query->getPhraseTokens();
+            out << "phrase = [";
+            for (size_t i = 0; i < phrase_tokens.size(); ++i)
+                out << (i == 0 ? "" : ", ") << tokenizer.formatTokenForLogs(phrase_tokens[i]);
+            out << "]";
+            return;
+        }
+
         const auto & query_tokens = predicate.query->getTokens();
 
         if (query_tokens.size() == 1)
@@ -418,7 +439,8 @@ void formatPredicate(WriteBuffer & out, const Predicate & predicate, const IToke
     }
 }
 
-/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])".
+/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])"
+/// or "... (idx, phrase = ["alpha", "zeta"])".
 String makeStepDescription(const ResolvedQuery & resolved)
 {
     WriteBufferFromOwnString description;
