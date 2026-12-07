@@ -255,6 +255,35 @@ def test_archive_syntax_disabled_for_cluster_user(started_cluster):
             "SETTING_CONSTRAINT_VIOLATION" in error
             and "allow_archive_path_syntax" in error
         )
+    # Both parallel INSERT ... SELECT paths forward the same SELECT: the node refuses it and inserts nothing.
+    worker = started_cluster.instances["s0_1_0"]
+    worker.query("DROP TABLE IF EXISTS archive_syntax_local SYNC")
+    worker.query(
+        "CREATE TABLE archive_syntax_local (s String, i UInt32) ENGINE = MergeTree ORDER BY i"
+    )
+    node.query("DROP TABLE IF EXISTS archive_syntax_distributed SYNC")
+    node.query(
+        "CREATE TABLE archive_syntax_distributed (s String, i UInt32) "
+        "ENGINE = Distributed(no_archive_syntax_cluster, default, archive_syntax_local)"
+    )
+    for instance in (node, worker):
+        instance.query("DROP TABLE IF EXISTS archive_syntax_replicated SYNC")
+        instance.query(
+            "CREATE TABLE archive_syntax_replicated (s String, i UInt32) ENGINE = "
+            "ReplicatedMergeTree('/clickhouse/tables/archive_syntax_replicated', '{replica}') ORDER BY i"
+        )
+    for table in ("archive_syntax_distributed", "archive_syntax_replicated"):
+        error = node.query_and_get_error(
+            f"INSERT INTO {table} SELECT * FROM fileCluster('no_archive_syntax_cluster', "
+            "'archive_syntax.zip :: member.csv', 'CSV', 's String, i UInt32') "
+            "SETTINGS parallel_distributed_insert_select = 2"
+        )
+        assert (
+            "SETTING_CONSTRAINT_VIOLATION" in error
+            and "allow_archive_path_syntax" in error
+        )
+    assert worker.query("SELECT count() FROM archive_syntax_local") == "0\n"
+    assert worker.query("SELECT count() FROM archive_syntax_replicated") == "0\n"
     # Under compatibility 24.4 the node's default is 0, so a reset of the setting must not reach it.
     assert (
         node.query(
@@ -262,6 +291,16 @@ def test_archive_syntax_disabled_for_cluster_user(started_cluster):
                 "fileCluster('old_compatibility_cluster', 'archive_syntax.zip :: member.csv',"
             )
             + " SETTINGS allow_archive_path_syntax = DEFAULT"
+        )
+        == expected
+    )
+    # Nor may an earlier value of it in the same clause.
+    assert (
+        node.query(
+            query.format(
+                "fileCluster('old_compatibility_cluster', 'archive_syntax.zip :: member.csv',"
+            )
+            + " SETTINGS allow_archive_path_syntax = 0, allow_archive_path_syntax = 0, allow_archive_path_syntax = DEFAULT"
         )
         == expected
     )

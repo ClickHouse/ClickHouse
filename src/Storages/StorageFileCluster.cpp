@@ -155,9 +155,10 @@ void StorageFileCluster::updateQueryToSendIfNeeded(
             select.setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings_ast));
         }
         auto & settings_ast = select.settings()->as<ASTSetQuery &>();
-        /// A reset of it in the same clause is applied last and would give the node its own default.
+        /// Any other value or reset of it in the same clause would give the node another value.
         std::erase(settings_ast.default_settings, "allow_archive_path_syntax");
-        settings_ast.changes.setSetting("allow_archive_path_syntax", Field(true));
+        std::erase_if(settings_ast.changes, [](const SettingChange & change) { return change.name == "allow_archive_path_syntax"; });
+        settings_ast.changes.emplace_back("allow_archive_path_syntax", Field(true));
     }
 }
 
