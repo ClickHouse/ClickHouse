@@ -4566,6 +4566,165 @@ def test_kafka2_dead_letter_queue_commit_on_select(kafka_cluster):
     instance.query(f"DROP TABLE test.{kafka_table} SYNC")
 
 
+def server_memory_limit():
+    return int(
+        instance.query(
+            "SELECT value FROM system.server_settings WHERE name = 'max_server_memory_usage'"
+        ).strip()
+    )
+
+
+def profile_event(name):
+    return int(
+        instance.query(
+            f"SELECT sum(value) FROM system.events WHERE event = '{name}'"
+        ).strip()
+    )
+
+
+def error_count(name):
+    return int(
+        instance.query(
+            f"SELECT sum(value) FROM system.errors WHERE name = '{name}' AND NOT remote"
+        ).strip()
+    )
+
+
+@pytest.mark.parametrize("mode", ["stream", "dead_letter_queue"])
+def test_kafka2_memory_limit_error_is_not_a_bad_message(kafka_cluster, mode):
+    """A memory limit while parsing is a state of the server, not a property of the message: the
+    query fails instead of turning well-formed messages into errors, and the next batch of the
+    topic-partition is a retry that reads one message, which fits."""
+    suffix = k.random_string(6)
+    topic = f"test_kafka2_memory_{suffix}"
+    kafka_table = f"kafka_memory_{suffix}"
+    messages = 64
+
+    k.kafka_produce(
+        kafka_cluster,
+        topic,
+        [json.dumps({"key": i, "value": "x" * 512 * 1024}) for i in range(messages)],
+    )
+    instance.query(
+        k.generate_new_create_table_query(
+            kafka_table,
+            "key UInt64, value String",
+            topic_list=topic,
+            consumer_group=topic,
+            format="JSONEachRow",
+            settings={
+                "kafka_commit_on_select": 1,
+                "kafka_handle_error_mode": mode,
+                "kafka_max_block_size": messages,
+                "kafka_poll_max_batch_size": messages,
+            },
+        )
+    )
+
+    columns = "key, length(_error)" if mode == "stream" else "key, 0"
+    select = f"SELECT {columns} FROM test.{kafka_table}"
+    limited = f"{select} SETTINGS max_memory_usage = {16 * 1024 * 1024}"
+
+    error = instance.query_and_get_error(limited)
+    assert "MEMORY_LIMIT_EXCEEDED" in error, error
+    assert "while parsing Kafka message" in error, error
+
+    rows = TSV(instance.query(limited)).lines
+    assert len(rows) == 1, rows
+
+    retries = 50
+    while len(rows) < messages and retries > 0:
+        rows += TSV(instance.query(select)).lines
+        retries -= 1
+        time.sleep(0.5)
+
+    keys = sorted(int(row.split("\t")[0]) for row in rows)
+    assert keys == list(range(messages)), keys
+    assert all(row.split("\t")[1] == "0" for row in rows), rows
+    if mode == "dead_letter_queue":
+        instance.query("SYSTEM FLUSH LOGS dead_letter_queue")
+        assert (
+            instance.query(
+                f"SELECT count() FROM system.dead_letter_queue WHERE kafka_topic_name = '{topic}'"
+            ).strip()
+            == "0"
+        )
+
+    instance.query(f"DROP TABLE test.{kafka_table} SYNC")
+
+
+@pytest.mark.parametrize("mode", ["stream", "dead_letter_queue"])
+def test_kafka2_message_unreadable_alone_is_a_bad_message(kafka_cluster, mode):
+    """A message that cannot be read even alone does not stop the table: the error mode takes it in
+    the retry that reads it alone. It declares a 15 GiB string, under the hard limit of 16 GiB once
+    `format_binary_max_string_size` is disabled, and over the server memory limit."""
+    if server_memory_limit() >= 15 * 1024**3:
+        pytest.skip("the server memory limit fits the unreadable message")
+
+    suffix = k.random_string(6)
+    topic = f"test_kafka2_unreadable_{suffix}"
+    kafka_table = f"kafka_unreadable_{suffix}"
+    stream = mode == "stream"
+    good = 8
+
+    messages = [k.row_binary_message(i, b"v") for i in range(1, good + 1)]
+    messages.append(k.row_binary_message(0, b"", declared_size=15 * 1024**3))
+    messages += [k.row_binary_message(i, b"v") for i in range(good + 1, 2 * good + 1)]
+    k.kafka_produce(kafka_cluster, topic, messages)
+
+    create_kafka_table = k.generate_new_create_table_query(
+        kafka_table,
+        "key UInt64, value String",
+        topic_list=topic,
+        consumer_group=topic,
+        format="RowBinary",
+        settings={
+            "kafka_handle_error_mode": mode,
+            "kafka_max_block_size": 4,
+            "kafka_poll_max_batch_size": 2,
+            "format_binary_max_string_size": 0,
+        },
+    )
+    error_column = ", error String" if stream else ""
+    error_select = ", _error AS error" if stream else ""
+
+    failed_before = profile_event("KafkaMessagesFailed")
+    memory_errors_before = error_count("MEMORY_LIMIT_EXCEEDED")
+    instance.query(
+        f"""
+        CREATE TABLE test.dst (key UInt64, value String{error_column}) ENGINE = MergeTree ORDER BY key;
+
+        {create_kafka_table};
+
+        CREATE MATERIALIZED VIEW test.mv TO test.dst AS
+            SELECT key, value{error_select} FROM test.{kafka_table};
+        """
+    )
+
+    delivered = instance.query_with_retry(
+        "SELECT count() FROM test.dst WHERE value = 'v'",
+        retry_count=120,
+        sleep_time=1,
+        check_callback=lambda res: int(res.strip()) == 2 * good,
+    )
+    assert int(delivered.strip()) == 2 * good
+
+    if stream:
+        errors = instance.query("SELECT error FROM test.dst WHERE error != ''")
+    else:
+        instance.query("SYSTEM FLUSH LOGS dead_letter_queue")
+        errors = instance.query(
+            f"SELECT error FROM system.dead_letter_queue WHERE kafka_topic_name = '{topic}'"
+        )
+    errors = errors.strip().splitlines()
+    assert len(errors) == 1 and "memory limit exceeded" in errors[0], errors
+    assert profile_event("KafkaMessagesFailed") - failed_before == 1
+    # Once for the batch that is retried, once more when the message is read alone.
+    assert error_count("MEMORY_LIMIT_EXCEEDED") - memory_errors_before >= 2
+
+    instance.query(f"DROP TABLE test.mv SYNC; DROP TABLE test.{kafka_table} SYNC")
+
+
 def test_kafka_consumers_with_assignment_after_rebalance(kafka_cluster):
     suffix = k.random_string(6)
     topic_name = f"consumers_with_assignment_{suffix}"
