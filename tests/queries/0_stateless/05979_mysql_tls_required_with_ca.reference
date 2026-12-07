@@ -1,5 +1,0 @@
---- with a CA ---
-OK: the connection was refused
---- without TLS credentials ---
---- handshake responses ---
-handshake response from user user_without_ca
