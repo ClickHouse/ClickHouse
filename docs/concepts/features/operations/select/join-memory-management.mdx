@@ -51,7 +51,7 @@ The `ExternalJoinWritePart`, `ExternalJoinCompressedBytes`, and `ExternalJoinUnc
 
 ## Robin Hood mode under memory pressure {#robin-hood-mode-under-memory-pressure}
 
-A hash JOIN with a split hash table can stay in memory where it would otherwise spill to disk or fail with `MEMORY_LIMIT_EXCEEDED`. To do so, it fills the parts of its hash table more densely, in the Robin Hood mode. The result of the JOIN is the same. The [`enable_robin_hood_hash_under_memory_pressure`](/reference/settings/session-settings/enable#enable_robin_hood_hash_under_memory_pressure) setting controls this behavior and is enabled by default.
+Since version 26.12, a hash JOIN with a split hash table can stay in memory where it would otherwise spill to disk or fail with `MEMORY_LIMIT_EXCEEDED`. To do so, it fills the parts of its hash table more densely, in the Robin Hood mode. The result of the JOIN is the same. The [`enable_robin_hood_hash_under_memory_pressure`](/reference/settings/session-settings/enable#enable_robin_hood_hash_under_memory_pressure) setting controls this behavior and is enabled by default.
 
 It applies only when the hash table is split into parts, as described for the [`hash`](/concepts/features/operations/select/join-algorithms#hash) algorithm. A part normally grows when it is half full. In the Robin Hood mode, a part fills up to 90% before it grows, so the same memory holds about 1.8 times more keys. Lookups in this mode can be slower, so a part switches to it only under memory pressure.
 
@@ -67,7 +67,7 @@ Two profile events in the `ProfileEvents` column of [`system.query_log`](/refere
 - `JoinRobinHoodSwitchesOnMemoryPressure` counts how many times a part switched to the Robin Hood mode instead of growing. It also counts the parts that got their first size in this mode when the JOIN reserved its hash table in advance.
 - `JoinRobinHoodHalvedBuckets` counts the parts that were rebuilt in half their memory to avoid a spill.
 
-The [`enable_robin_hood_hash_for_joins`](/reference/settings/session-settings/enable#enable_robin_hood_hash_for_joins) setting switches every part to the Robin Hood mode once the part becomes large, regardless of memory pressure. A right table with more than about 8 million keys then takes up to two times less memory for its hash table. Lookups can be slower. This setting is disabled by default.
+The [`enable_robin_hood_hash_for_joins`](/reference/settings/session-settings/enable#enable_robin_hood_hash_for_joins) setting switches every part to the Robin Hood mode once the part becomes large, regardless of memory pressure. A right table with more than about 8 million keys then takes up to two times less memory for its hash table. Lookups can be slower. This setting is available since versions 26.10.15 and 26.11 and is disabled by default.
 
 When `enable_robin_hood_hash_for_joins` is enabled, `enable_robin_hood_hash_under_memory_pressure` has no effect. Under memory pressure, a JOIN with a smaller right table then spills to disk or fails, as it would without the Robin Hood mode. When both settings are disabled, the parts never use the Robin Hood mode.
 
