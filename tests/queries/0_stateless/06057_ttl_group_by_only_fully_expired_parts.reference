@@ -15,3 +15,5 @@ fully_expired_disabled_drop_parts
 merges	0
 other merges apply the rule too
 2	7	[3,4]
+expired before 1970
+1	7
