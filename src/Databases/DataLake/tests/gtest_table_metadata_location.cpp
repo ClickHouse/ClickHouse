@@ -57,4 +57,37 @@ TEST(TableMetadataLocation, S3WithEndpointMetadataOutsideTable)
         "lake/elsewhere/metadata/00001-abc.metadata.json");
 }
 
+/// The endpoint can already name the bucket. `getLocation` then does not add the bucket again, so the metadata
+/// location must not be compared with the location built from the endpoint.
+TEST(TableMetadataLocation, S3WithEndpointIncludingBucket)
+{
+    TableMetadata metadata;
+    metadata.withLocation();
+    metadata.setLocation("s3://lake/warehouse/t");
+    metadata.setEndpoint("http://minio:9000/lake");
+
+    EXPECT_EQ(metadata.getLocation(), "http://minio:9000/lake/warehouse/t/");
+    EXPECT_EQ(metadata.getMetadataLocation("s3://lake/warehouse/t/metadata/v1.metadata.json"), "metadata/v1.metadata.json");
+}
+
+TEST(TableMetadataLocation, S3WithEndpointIncludingBucketWithTrailingSlash)
+{
+    TableMetadata metadata;
+    metadata.withLocation();
+    metadata.setLocation("s3://lake/warehouse/t");
+    metadata.setEndpoint("http://minio:9000/lake/");
+
+    EXPECT_EQ(metadata.getMetadataLocation("s3://lake/warehouse/t/metadata/v1.metadata.json"), "metadata/v1.metadata.json");
+}
+
+TEST(TableMetadataLocation, S3WithVirtualHostedEndpoint)
+{
+    TableMetadata metadata;
+    metadata.withLocation();
+    metadata.setLocation("s3://lake/warehouse/t");
+    metadata.setEndpoint("http://lake.minio:9000");
+
+    EXPECT_EQ(metadata.getMetadataLocation("s3://lake/warehouse/t/metadata/v1.metadata.json"), "metadata/v1.metadata.json");
+}
+
 }

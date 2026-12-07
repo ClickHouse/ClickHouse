@@ -385,26 +385,17 @@ std::string TableMetadata::getMetadataLocation(const std::string & iceberg_metad
     std::string metadata_location = iceberg_metadata_file_location;
     if (!metadata_location.empty())
     {
-        std::string data_location = getLocation();
+        /// The metadata location never contains the endpoint, so compare it with the table location without the endpoint.
+        /// `getLocation` puts the endpoint in front ("http://host:port/bucket/path/") and does not repeat the bucket when the
+        /// endpoint already names it ("http://host:port/bucket"), so removing the endpoint from it does not always leave
+        /// "bucket/path/".
+        std::string data_location = (!endpoint.empty() && azure_account_with_suffix.empty())
+            ? (std::filesystem::path(location_without_path) / path / "").string()
+            : getLocation();
 
         // Use the actual storage type prefix (e.g., s3://, file://, etc.)
         removeStorageScheme(metadata_location, storage_type_str);
-        if (!removeStorageScheme(data_location, storage_type_str) && !endpoint.empty())
-        {
-            std::string_view normalized_endpoint = endpoint;
-            if (normalized_endpoint.ends_with('/'))
-                normalized_endpoint.remove_suffix(1);
-
-            if (data_location.starts_with(normalized_endpoint))
-            {
-                data_location.erase(0, normalized_endpoint.size());
-                /// `getLocation` joins the endpoint and the path with '/', e.g. "http://host:port/bucket/path/".
-                /// Without this, "/bucket/path/" never prefixes "bucket/path/metadata/..." (the metadata location
-                /// with its scheme removed), the metadata path stays absolute, and the table path is prepended to it again.
-                if (azure_account_with_suffix.empty() && data_location.starts_with('/'))
-                    data_location.erase(0, 1);
-            }
-        }
+        removeStorageScheme(data_location, storage_type_str);
 
         if (metadata_location.starts_with(data_location))
         {
