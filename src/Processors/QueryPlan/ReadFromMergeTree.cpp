@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -195,15 +196,49 @@ bool isNodeOverSortingKey(const ActionsDAG::Node * node, const NameSet & sorting
     return true;
 }
 
+/// Adds to `names` the inputs that the text search functions of the predicate read. Such a function takes the tokenizer
+/// and the preprocessor of a text index over the expression it reads only if the names match (see `TextIndexDAGReplacer`),
+/// so its result depends on the name.
+void addInputsOfTextSearchFunctions(const ActionsDAG::Node & predicate, NameSet & names)
+{
+    auto is_text_search_function = [](const ActionsDAG::Node & node)
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base)
+            return false;
+        const auto & name = node.function_base->getName();
+        return MergeTreeIndexConditionText::needApplyTokenizer(name) || MergeTreeIndexConditionText::needApplyPreprocessor(name)
+            || MergeTreeIndexConditionText::needApplyPostprocessor(name);
+    };
+
+    std::array<UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>, 2> visited;
+    StackWithMemoryTracking<std::pair<const ActionsDAG::Node *, bool>> stack;
+    stack.emplace(&predicate, false);
+    while (!stack.empty())
+    {
+        auto [node, in_text_search_function] = stack.top();
+        stack.pop();
+        if (!visited[in_text_search_function].insert(node).second)
+            continue;
+
+        if (in_text_search_function && node->type == ActionsDAG::ActionType::INPUT)
+            names.insert(node->result_name);
+
+        const bool in_text_search_function_below = in_text_search_function || is_text_search_function(*node);
+        for (const auto * child : node->children)
+            stack.emplace(child, in_text_search_function_below);
+    }
+}
+
 /// The indexes match the filter by column name, so a `JSON` subcolumn read with a redundant type hint, e.g.
 /// ``j.a.:`UInt32` `` for `j JSON(a UInt32)`, is renamed in the filter to its name without the hints (see
-/// `DataTypeObject::removeRedundantTypeHints`). The name is kept if a key or an index reads the subcolumn by it, or if
-/// the name without the hints is another column, such as `j.a` beside `j`.
+/// `DataTypeObject::removeRedundantTypeHints`). The name is kept if a key or an index reads the subcolumn by it, if
+/// the name without the hints is another column, such as `j.a` beside `j`, or if a text search function reads it.
 std::optional<ActionsDAG> buildIndexFilterWithoutRedundantTypeHints(const ActionsDAG & filter, const StorageInMemoryMetadata & metadata)
 {
     const auto & columns = metadata.getColumns();
+    const auto & predicate = *filter.getOutputs().front();
     UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> renamed_inputs;
-    std::optional<NameSet> names_read_by_indexes;
+    std::optional<NameSet> kept_names;
     for (const auto * input : filter.getInputs())
     {
         if (!input->result_name.contains(".:`") || renamed_inputs.contains(input->result_name))
@@ -222,25 +257,26 @@ std::optional<ActionsDAG> buildIndexFilterWithoutRedundantTypeHints(const Action
         if (!column || column->getNameInStorage() != subcolumn->getNameInStorage())
             continue;
 
-        if (!names_read_by_indexes)
+        if (!kept_names)
         {
-            names_read_by_indexes.emplace();
-            auto add = [&](const Names & names) { names_read_by_indexes->insert(names.begin(), names.end()); };
+            kept_names.emplace();
+            auto add = [&](const Names & names) { kept_names->insert(names.begin(), names.end()); };
             add(metadata.getColumnsRequiredForPartitionKey());
             add(metadata.getColumnsRequiredForSortingKey());
             add(metadata.getColumnsRequiredForPrimaryKey());
             for (const auto & index : metadata.getSecondaryIndices())
                 add(index.expression->getRequiredColumns());
+            addInputsOfTextSearchFunctions(predicate, *kept_names);
         }
 
-        if (!names_read_by_indexes->contains(input->result_name))
+        if (!kept_names->contains(input->result_name))
             renamed_inputs.emplace(input->result_name, ColumnWithTypeAndName{input->result_type, name});
     }
 
     if (renamed_inputs.empty())
         return {};
 
-    return ActionsDAG::buildFilterActionsDAG({filter.getOutputs().front()}, renamed_inputs);
+    return ActionsDAG::buildFilterActionsDAG({&predicate}, renamed_inputs);
 }
 
 /// `Graphite` FINAL rolls rows with different times into one row, so the indexes may prune only by the path,

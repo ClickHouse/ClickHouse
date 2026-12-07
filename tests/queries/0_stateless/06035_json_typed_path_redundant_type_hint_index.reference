@@ -77,6 +77,11 @@ ReadFromMergeTree (p)
 Name without the hint is another column
 1	99
 99	1
+Text search functions
+1
+1
+1
+1	0
 JOIN USING and ARRAY JOIN
 2
 1

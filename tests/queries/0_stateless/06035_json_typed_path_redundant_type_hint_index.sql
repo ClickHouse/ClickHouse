@@ -21,6 +21,7 @@ DROP TABLE IF EXISTS t_shadowed;
 DROP TABLE IF EXISTS t_join_left;
 DROP TABLE IF EXISTS t_join_right;
 DROP TABLE IF EXISTS t_array_join;
+DROP TABLE IF EXISTS t_text_search;
 
 CREATE TABLE events
 (
@@ -148,6 +149,22 @@ SELECT 'Name without the hint is another column';
 SELECT j.a.:`UInt32`, j.a FROM t_shadowed WHERE j.a.:`UInt32` = 1;
 SELECT j.a.:`UInt32`, j.a FROM t_shadowed WHERE j.a = 1;
 
+-- A text search function takes the tokenizer and the preprocessor of a text index only if it reads the expression of the
+-- index by its name, so with the hint it does not use the index, and its result does not change.
+CREATE TABLE t_text_search
+(
+    j JSON(s String),
+    INDEX idx j.s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(j.s))
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_text_search VALUES ('{"s":"Foo"}');
+
+SELECT 'Text search functions';
+SELECT count() FROM t_text_search WHERE hasAllTokens(j.s.:`String`, ['Foo']) SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_text_search WHERE hasAllTokens(j.s.:`String`, ['Foo']) SETTINGS use_skip_indexes = 1;
+SELECT count() FROM t_text_search WHERE hasAnyTokens(j.s.:`String`, ['Foo']) SETTINGS use_skip_indexes = 1;
+SELECT hasAllTokens(j.s.:`String`, ['Foo']), hasAllTokens(j.s, ['Foo']) FROM t_text_search;
+
 -- Only index analysis drops the hint: the query reads and resolves the name as written.
 CREATE TABLE t_join_left (j JSON(a UInt32)) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_join_right (j JSON(a UInt32)) ENGINE = MergeTree ORDER BY tuple();
@@ -180,3 +197,4 @@ DROP TABLE t_shadowed;
 DROP TABLE t_join_left;
 DROP TABLE t_join_right;
 DROP TABLE t_array_join;
+DROP TABLE t_text_search;
