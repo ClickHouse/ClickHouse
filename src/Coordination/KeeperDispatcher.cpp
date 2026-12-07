@@ -785,8 +785,12 @@ void KeeperDispatcher::clusterUpdateThread()
             {
                 const auto config = server->getKeeperStateMachine()->getClusterConfig();
                 const auto target_config = config ? config->get_server(priority->id) : nullptr;
-                if (target_config == nullptr
-                    || (update.priority_when_requested && target_config->get_priority() != *update.priority_when_requested))
+                if (target_config == nullptr)
+                {
+                    LOG_INFO(log, "Skipping {}: the server is not in the Raft configuration anymore", action);
+                    continue;
+                }
+                if (update.priority_when_requested && target_config->get_priority() != *update.priority_when_requested)
                 {
                     LOG_DEBUG(log, "Processing config update {}: done", action);
                     continue;
