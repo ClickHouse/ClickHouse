@@ -85,8 +85,8 @@ public:
         bool replays_existing_intent;
     };
 
-    using MessageSinkFunction
-        = std::function<bool(ReadBufferPtr, const MessageInfo &, bool /*has_more_polled_messages*/, bool /*stalled*/, bool /*replaying_intent*/)>;
+    using MessageSinkFunction = std::function<bool(
+        ReadBufferPtr, const MessageInfo &, bool /*has_more_polled_messages*/, bool /*stalled*/, bool /*replaying_intent*/, bool /*retry*/)>;
 
     /// Appended to the `is_active` data by replicas able to publish demand.
     static constexpr auto DEMAND_AWARE_SUFFIX = ":demand_aware";
@@ -139,6 +139,9 @@ public:
     /// Returns empty optional if polling it not possible or no messages were polled.
     /// Returns an OffsetGuard that rollbacks the offsets unless it is committed or deactivated.
     std::optional<OffsetGuard> poll(MessageSinkFunction & message_sink);
+
+    /// Only from the message sink of `poll`: until a batch is sealed, batches of that partition read one message or the intent.
+    void markCurrentPartitionForRetry() noexcept;
 
     using ConfigCreator = std::function<cppkafka::Configuration(IKafkaExceptionInfoSinkPtr)>;
     /// Returns true if a new consumer was created
@@ -197,6 +200,7 @@ private:
     // TODO: handle KafkaAssignedPartitions and KafkaConsumersWithAssignment metric when assigned_topic_partitions is modified
     TopicPartitions assigned_topic_partitions{};
     size_t poll_count = 0;
+    TopicPartitionSet partitions_to_retry;
 
     /// Protects access to the locks, because they are accessed simultaneously when statistics are collected
     mutable std::mutex topic_partition_locks_mutex;
