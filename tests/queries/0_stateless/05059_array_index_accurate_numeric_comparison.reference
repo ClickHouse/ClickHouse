@@ -27,6 +27,20 @@ LowCardinality strings keep their padding semantics
 0
 1
 0
+1
+1
+1	1
+1	1
+1	1
+0	0
+1	1
+1	1
+1	1
+1	1
+0	0
+0	0
+1	1
+1	1
 LowCardinality lossy casts outside the numeric domain
 0	0
 0	0

@@ -494,8 +494,8 @@ namespace
             const PaddedPODArray<In> & pod,
             ColumnString::Chars & out_data,
             ColumnString::Offsets & out_offsets,
-            const ColumnString::Chars & to_data,
-            const ColumnString::Offsets & to_offsets,
+            ColumnString::CharsView to_data,
+            ColumnString::OffsetsView to_offsets,
             const DefData & def_data,
             const DefOffs & def_offsets,
             size_t input_rows_count) const
@@ -688,12 +688,12 @@ namespace
         template <typename Table, typename DefData, typename DefOffs>
         void executeStringToStringHelper(
             const Table & table,
-            const ColumnString::Chars & data,
-            const ColumnString::Offsets & offsets,
+            ColumnString::CharsView data,
+            ColumnString::OffsetsView offsets,
             ColumnString::Chars & out_data,
             ColumnString::Offsets & out_offsets,
-            const ColumnString::Chars & to_data,
-            const ColumnString::Offsets & to_offsets,
+            ColumnString::CharsView to_data,
+            ColumnString::OffsetsView to_offsets,
             const DefData & def_data,
             const DefOffs & def_offsets,
             size_t input_rows_count) const
@@ -734,8 +734,8 @@ namespace
 
         template <typename T>
         bool executeStringToNum(
-            const ColumnString::Chars & data,
-            const ColumnString::Offsets & offsets,
+            ColumnString::CharsView data,
+            ColumnString::OffsetsView offsets,
             IColumn & column_result,
             const ColumnPtr default_non_const,
             size_t input_rows_count) const
@@ -764,8 +764,8 @@ namespace
         template <typename Table, typename Out, typename Def>
         void executeStringToNumHelper(
             const Table & table,
-            const ColumnString::Chars & data,
-            const ColumnString::Offsets & offsets,
+            ColumnString::CharsView data,
+            ColumnString::OffsetsView offsets,
             PaddedPODArray<Out> & out_pod,
             const PaddedPODArray<Out> & to_pod,
             const Def & def,
