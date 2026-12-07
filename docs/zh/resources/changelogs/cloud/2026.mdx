@@ -2,13 +2,43 @@
 slug: /whats-new/changelog/cloud
 sidebarTitle: '2026'
 title: '云服务更新日志 - 2026'
-description: 'ClickHouse 云服务更新日志，介绍每个 ClickHouse Cloud 版本的新增内容'
+description: 'ClickHouse Cloud 更新日志，介绍每个 ClickHouse Cloud 发行版中的新内容'
 doc_type: 'changelog'
 keywords: ['更新日志', '发行说明', '更新', '新功能', 'Cloud 变更']
 rss: true
 ---
 
-除本 ClickHouse 云服务更新日志外，另请参阅 [Cloud 兼容性](/zh/products/cloud/guides/cloud-compatibility)页面。
+除本 ClickHouse Cloud 更新日志外，另请参阅 [Cloud 兼容性](/zh/products/cloud/guides/cloud-compatibility) 页面。
+
+<Update label="2026-12-07">
+  本周，副本感知路由已面向符合条件的 ClickHouse Cloud 和 BYOC 部署正式可用，同时 ClickHouse Private 和 ClickHouse Government 新增了对 Everpure FlashBlade 的支持。Postgres 和 MySQL CDC ClickPipes 现已支持原生 JSON 类型映射。此外，我们还推出了一门关于在 ClickHouse 中使用 dbt 的全新点播课程。
+
+  ## 新功能 {#2026-12-07-new-features}
+
+  ### 副本感知路由现已正式可用 {#replica-aware-routing-is-now-generally-available}
+
+  [副本感知路由](/zh/products/cloud/features/infrastructure/replica-aware-routing) 现已面向符合条件的 ClickHouse Cloud 和 BYOC 部署正式可用。该功能通过 HTTP/HTTPS 或原生协议将相关请求路由到同一副本，有助于保持会话状态、复用副本本地缓存，并提供写后读一致性。
+
+  ### ClickHouse Private 和 ClickHouse Government 支持 Everpure FlashBlade {#everpure-flashblade-support-for-clickhouse-private-and-clickhouse-government}
+
+  Everpure FlashBlade 现已成为 [ClickHouse Private](/zh/products/cloud/guides/infrastructure/deployment-options/clickhouse-private#supported-configurations) 和 [ClickHouse Government](/zh/products/cloud/guides/infrastructure/deployment-options/clickhouse-government#supported-configurations) 正式可用的对象存储选项，与 MinIO AIStor 并列可选。已在使用 FlashBlade 的组织可直接将其用于本地 ClickHouse 部署，无需额外引入独立的存储平台。
+
+  ## ClickPipes {#2026-12-07-clickpipes}
+
+  ### Postgres 和 MySQL CDC ClickPipes 支持原生 JSON 映射 {#native-json-mapping-for-postgres-and-mysql-cdc-clickpipes}
+
+  Postgres 的 `json` 和 `jsonb` 源列，以及 MySQL/MariaDB 的 `JSON` 源列，现在可以复制为 ClickHouse 原生 `JSON` 类型，而不再是 `String`。这样您可以直接查询带类型的子列，无需反复从 JSON 字符串中提取值。可在 ClickPipes UI、OpenAPI 或 Terraform 中创建新管道时启用原生 JSON 映射；现有管道需重新创建。由于 ClickHouse `JSON` 的顶层只接受对象，标量值和数组值会被包装在 `_value` 下。详情请参阅 [Postgres](https://clickhouse.com/docs/integrations/clickpipes/postgres/faq#postgres-native-json) 和 [MySQL/MariaDB](https://clickhouse.com/docs/integrations/clickpipes/mysql/datatypes#native-json) 文档。
+
+  ## 集成 {#2026-12-07-integrations}
+
+  ### dbt Platform 上的 ClickHouse 进入公开测试版 {#clickhouse-on-dbt-platform-enters-public-beta}
+
+  dbt Platform 中的官方 ClickHouse 支持现已进入公开测试版。团队无需自行管理 adapter，即可基于 ClickHouse Cloud 构建和运行 dbt 转换。该集成基于全新的 v2 adapter 和 [ClickHouse ADBC 驱动程序](https://clickhouse.com/blog/introducing-the-clickhouse-adbc-driver) 构建，无需开启账户级功能标志即可在 dbt Platform 中找到 ClickHouse adapter。详见 [AWS re:Invent 公告](https://clickhouse.com/blog/aws-reinvent-2026)。
+
+  ### 全新点播课程：ClickHouse with dbt {#new-on-demand-course-clickhouse-with-dbt}
+
+  [ClickHouse with dbt](https://learn.clickhouse.com/clickhouse-with-dbt) 点播课程将教您如何在 ClickHouse 上构建、测试、编写文档并部署多层 dbt 项目。课程主题包括 Medallion 架构、物化方式、增量策略、物化视图、数据质量测试、schema 验证以及部署。
+</Update>
 
 <Update label="2026-11-30">
   本周，从 ClickHouse 到 Power BI 的数据通路更加快捷，ClickHouse 智能体也迎来全面更新。基于 Arrow Flight SQL 构建的全新 Power BI 连接器现已进入公开预览阶段，数据从 ClickHouse 到 Power BI 全程保持列式格式。ClickHouse 智能体新增了 ClickHouse 原生接口，可更轻松地在 Cloud 产品和组织之间切换，支持直接在对话中回答智能体提出的问题，更清晰地呈现并行智能体任务，并带来更流畅的日常聊天体验。
@@ -43,33 +73,33 @@ rss: true
 </Update>
 
 <Update label="2026-11-23">
-  本周发布的更新加强了对生产数据库的保护，改进了安全事件的沟通机制，并新增了一种 Claude 用量账单方式。
+  本周发布的更新加强了对生产环境数据库的保护，改进了安全事件的沟通机制，并新增了一种 Claude 用量的计费方式。
 
   ## 新功能 {#2026-11-23-new-features}
 
-  ### Managed Postgres 的删除保护 {#deletion-protection-for-managed-postgres}
+  ### Managed Postgres 删除保护 {#deletion-protection-for-managed-postgres}
 
-  现在可以在 [ClickHouse Managed Postgres](/zh/cloud/managed-postgres) 服务的 **Settings** 页面中或通过 OpenAPI 为其启用删除保护。启用保护后，在关闭保护之前，来自控制台或 API 的删除请求都会被拒绝并返回 `409`，从而防止误删生产数据库。只读副本暂不支持删除保护。
+  现在，您可以在 [ClickHouse Managed Postgres](/zh/cloud/managed-postgres) 服务的 **设置** 页面或通过 OpenAPI 为其启用删除保护。启用保护后，来自控制台或 API 的删除请求均会被拒绝并返回 `409`，直至关闭保护，从而防止误删生产环境数据库。只读副本暂不支持删除保护。
 
   ## 集成 {#2026-11-23-integrations}
 
-  ### 与 Anthropic Claude Platform 的关联账单 {#linked-billing-with-anthropics-claude-platform}
+  ### 与 Anthropic Claude Platform 关联计费 {#linked-billing-with-anthropics-claude-platform}
 
-  ClickHouse Cloud 组织现在可以在 **Organization settings → Claude organization** 下关联其 Claude Platform 组织。关联后，Anthropic 会将受支持的 ClickHouse Cloud 产品 (包括 [ClickHouse 智能体](/zh/agents/index)) 中的 Claude 用量直接计入该组织，并从现有的 Anthropic 承诺额度中扣除。您无需共享 API 密钥即可在 Claude 中批准关联，还可以设置每月支出上限 (可在 Claude Console 中修改) ，并可从任一方解除关联。已关联的组织可以使用 ClickHouse 目录中的 Claude 模型，包括 Opus 5.5 和 Haiku 5.5。此功能需主动开启，面向所有符合条件的组织开放；详情请参阅[与 Claude Platform 的关联账单](/zh/products/cloud/features/ai-ml/linked-billing-claude-platform)。
+  ClickHouse Cloud 组织现在可以在 **Organization settings → Claude organization** 下关联其 Claude Platform 组织。关联后，Anthropic 会将受支持的 ClickHouse Cloud 产品 (包括 [ClickHouse 智能体](/zh/agents/index)) 中产生的 Claude 用量直接计入该组织，并从现有的 Anthropic 承诺额度中扣除。您无需共享 API 密钥即可在 Claude 中批准关联，还可设置每月支出上限 (可在 Claude Console 中修改) ，并可从任意一方解除关联。已关联的组织可以使用 ClickHouse 模型目录中的 Claude 模型，包括 Opus 5.5 和 Haiku 5.5。此功能需主动开启，面向所有符合条件的组织开放；详情请参阅[与 Claude Platform 关联计费](/zh/products/cloud/features/ai-ml/linked-billing-claude-platform)。
 
   ## 安全 {#2026-11-23-security}
 
   ### 为组织指定安全联系人 {#designate-security-contacts-for-your-organization}
 
-  组织管理员现在最多可以指定三名安全联系人。一旦发生安全事件，ClickHouse 便能准确知道应联系贵组织中的哪些人员。此功能现已正式可用。
+  组织管理员现在最多可以指定三名安全联系人。一旦发生安全事件，ClickHouse 即可准确知道应联系贵组织中的哪些人员。此功能现已正式可用。
 </Update>
 
 <Update label="2026-11-16">
-  本周更新为云服务和支持会话新增了安全保障，并预览了更安全的凭证管理方式。此外，ClickHouse Observability 和 ClickHouse Managed Postgres 现已推出。
+  本周更新为云服务和支持会话新增了安全保障，并预览了更安全的凭证管理功能。此外，ClickHouse Observability 和 ClickHouse Managed Postgres 现已推出。
 
   ### 云服务的删除保护 {#deletion-protection-for-cloud-services}
 
-  现在可以为服务开启保护，防止其被意外删除。启用删除保护后，只有先关闭该设置才能删除服务，从而在执行破坏性操作前增加一道刻意的确认步骤。所有组织均可在 Cloud 控制台中或通过 OpenAPI 使用此设置。请参阅[删除保护](/zh/products/cloud/guides/deletion-protection)。
+  现在可以为服务开启保护，防止误删。启用删除保护后，必须先关闭该设置才能删除服务，从而在执行破坏性操作前增加一道主动确认步骤。所有组织均可在 Cloud 控制台中或通过 OpenAPI 使用该设置。请参阅[删除保护](/zh/products/cloud/guides/deletion-protection)。
 
   ### 限制对监控仪表板的访问 {#restrict-access-to-monitoring-dashboards}
 
@@ -77,11 +107,11 @@ rss: true
 
   ### 支持会话的查询脱敏 {#query-masking-for-support-sessions}
 
-  您可以为服务申请查询脱敏，以限制 ClickHouse 技术支持可查看的查询文本。启用脱敏后，技术支持在 `system.query_log` 中看到的是 `[REDACTED]`，`system.text_log` 中的敏感值也会被脱敏。访问未脱敏的日志需要您针对具体排查明确批准，并使用独立的可审计账户。查询脱敏默认关闭，适用于 ClickHouse `26.6.1-2397` 或更高版本、`26.8.1-548` 或更高版本、`26.10.2-15` 或更高版本以及 `26.11`；如需为服务启用，请联系技术支持。
+  您可以为服务申请查询脱敏，以限制 ClickHouse 技术支持可查看的查询文本。启用脱敏后，技术支持在 `system.query_log` 中看到的是 `[REDACTED]`，`system.text_log` 中的敏感值也会被脱敏。访问未脱敏的日志需要您针对具体调查明确批准，并使用单独的可审计账户。查询脱敏默认关闭，适用于 ClickHouse `26.6.1-2397` 或更高版本、`26.8.1-548` 或更高版本、`26.10.2-15` 或更高版本以及 `26.11`；如需为服务启用，请联系技术支持。
 
-  ### 安全命名集合进入公开测试版 {#secure-named-collections-entering-public-beta}
+  ### 安全命名集合即将进入公开测试版 {#secure-named-collections-entering-public-beta}
 
-  安全命名集合将于 2026 年 11 月随 ClickHouse `26.10` 在快速发布通道上进入公开测试版，面向所有 Cloud 提供商开放。借助该功能，您可以通过 `CREATE NAMED COLLECTION` 一次性加密存储 S3 密钥等凭证，之后按名称引用该集合即可，无需在查询中直接写入凭证。请参阅[命名集合](/zh/concepts/features/configuration/server-config/named-collections)。
+  安全命名集合将于 2026 年 11 月随 ClickHouse `26.10` 在所有 Cloud 提供商的快速发布通道中进入公开测试版。借助该功能，您可以使用 `CREATE NAMED COLLECTION` 一次性加密存储 S3 密钥等凭证，之后按名称引用该集合即可，无需在查询中写入凭证。请参阅[命名集合](/zh/concepts/features/configuration/server-config/named-collections)。
 </Update>
 
 <Update label="Nov 11, 2026">

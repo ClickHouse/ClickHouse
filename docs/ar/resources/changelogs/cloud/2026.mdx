@@ -2,13 +2,43 @@
 slug: /whats-new/changelog/cloud
 sidebarTitle: '2026'
 title: 'سجل تغييرات السحابة - 2026'
-description: 'سجل تغييرات ClickHouse Cloud الذي يستعرض الجديد في كل إصدار من ClickHouse Cloud'
+description: 'سجل تغييرات ClickHouse Cloud الذي يقدّم وصفًا للجديد في كل إصدار من إصدارات ClickHouse Cloud'
 doc_type: 'changelog'
 keywords: ['سجل التغييرات', 'ملاحظات الإصدار', 'التحديثات', 'ميزات جديدة', 'تغييرات السحابة']
 rss: true
 ---
 
 بالإضافة إلى سجل تغييرات ClickHouse Cloud هذا، يُرجى الاطلاع على صفحة [توافق Cloud](/ar/products/cloud/guides/cloud-compatibility).
+
+<Update label="2026-12-07">
+  يشهد هذا الأسبوع إتاحة التوجيه المراعي للنسخ المتماثلة عمومًا لعمليات نشر ClickHouse Cloud وBYOC المؤهلة، إضافةً إلى دعم Everpure FlashBlade في ClickHouse Private وClickHouse Government. كما أصبحت ClickPipes لالتقاط تغييرات البيانات (CDC) من Postgres وMySQL تدعم المطابقة الأصلية لنوع JSON، ونسلّط الضوء أيضًا على دورة تدريبية جديدة عند الطلب حول استخدام dbt مع ClickHouse.
+
+  ## ميزات جديدة {#2026-12-07-new-features}
+
+  ### التوجيه المراعي للنسخ المتماثلة متاح الآن عمومًا {#replica-aware-routing-is-now-generally-available}
+
+  أصبح [التوجيه المراعي للنسخ المتماثلة](/ar/products/cloud/features/infrastructure/replica-aware-routing) متاحًا الآن عمومًا لعمليات نشر ClickHouse Cloud وBYOC المؤهلة. إذ يوجّه الطلبات المترابطة إلى النسخة المتماثلة نفسها عبر HTTP/HTTPS أو البروتوكول الأصلي، مما يساعد على الحفاظ على حالة الجلسة، وإعادة استخدام ذاكرات التخزين المؤقت المحلية في النسخة المتماثلة، وضمان اتساق القراءة بعد الكتابة.
+
+  ### دعم Everpure FlashBlade في ClickHouse Private وClickHouse Government {#everpure-flashblade-support-for-clickhouse-private-and-clickhouse-government}
+
+  أصبح Everpure FlashBlade الآن خيارًا متاحًا عمومًا لتخزين الكائنات في [ClickHouse Private](/ar/products/cloud/guides/infrastructure/deployment-options/clickhouse-private#supported-configurations) و[ClickHouse Government](/ar/products/cloud/guides/infrastructure/deployment-options/clickhouse-government#supported-configurations)، إلى جانب MinIO AIStor. ويمكن للمؤسسات التي تستخدم FlashBlade بالفعل الاعتماد عليه في عمليات نشر ClickHouse المحلية دون الحاجة إلى إضافة منصة تخزين منفصلة.
+
+  ## ClickPipes {#2026-12-07-clickpipes}
+
+  ### المطابقة الأصلية لـ JSON في ClickPipes لالتقاط تغييرات البيانات (CDC) من Postgres وMySQL {#native-json-mapping-for-postgres-and-mysql-cdc-clickpipes}
+
+  يمكن الآن نسخ أعمدة المصدر من نوع `json` و`jsonb` في Postgres، ومن نوع `JSON` في MySQL/MariaDB، بوصفها `JSON` أصليًا في ClickHouse بدلًا من `String`. ويتيح لك ذلك الاستعلام مباشرةً عن الأعمدة الفرعية ذات الأنواع المحددة بدلًا من استخراج القيم من سلاسل JSON مرارًا وتكرارًا. فعّل المطابقة الأصلية لـ JSON عند إنشاء مسار استيعاب بيانات جديد عبر واجهة مستخدم ClickPipes أو OpenAPI أو Terraform؛ أما مسارات استيعاب البيانات الحالية فيجب إعادة إنشائها. ونظرًا لأن `JSON` في ClickHouse يقبل الكائنات في المستوى الأعلى فقط، تُغلَّف القيم المفردة والمصفوفات ضمن `_value`. راجع وثائق [Postgres](https://clickhouse.com/docs/integrations/clickpipes/postgres/faq#postgres-native-json) و[MySQL/MariaDB](https://clickhouse.com/docs/integrations/clickpipes/mysql/datatypes#native-json) لمزيد من التفاصيل.
+
+  ## التكاملات {#2026-12-07-integrations}
+
+  ### ClickHouse على dbt Platform يدخل مرحلة بيتا عامة {#clickhouse-on-dbt-platform-enters-public-beta}
+
+  أصبح الدعم الرسمي لـ ClickHouse في dbt Platform متاحًا الآن في مرحلة بيتا عامة. ويمكن للفرق بناء تحويلات dbt وتشغيلها على ClickHouse Cloud دون الحاجة إلى إدارة الـ adapter بنفسها. يعتمد هذا التكامل على adapter الجديد بالإصدار v2 و[مشغّل ClickHouse ADBC](https://clickhouse.com/blog/introducing-the-clickhouse-adbc-driver)، ويمكنك العثور على ClickHouse بوصفه adapter في dbt Platform دون الحاجة إلى تفعيل علامة ميزة على مستوى الحساب. راجع [إعلان AWS re:Invent](https://clickhouse.com/blog/aws-reinvent-2026).
+
+  ### دورة تدريبية جديدة عند الطلب: ClickHouse مع dbt {#new-on-demand-course-clickhouse-with-dbt}
+
+  تعلّمك الدورة التدريبية عند الطلب [ClickHouse with dbt](https://learn.clickhouse.com/clickhouse-with-dbt) كيفية بناء مشروع dbt متعدد الطبقات على ClickHouse واختباره وتوثيقه ونشره. وتشمل الموضوعات بنية Medallion، والتجسيدات (materializations)، والاستراتيجيات التزايدية، وطرق العرض المادية، واختبار جودة البيانات، والتحقق من صحة المخطط، والنشر.
+</Update>
 
 <Update label="2026-11-30">
   يحمل هذا الأسبوع مسارًا أسرع من ClickHouse إلى Power BI وتحديثًا شاملًا لـ ClickHouse Agents. أصبح موصل Power BI الجديد، المبني على Arrow Flight SQL، متاحًا الآن في معاينة عامة، وهو يحافظ على البيانات بتنسيق عمودي من ClickHouse وصولًا إلى Power BI. كما يحصل ClickHouse Agents على واجهة أصلية خاصة بـ ClickHouse، وتبديل أسهل بين منتجات Cloud والمؤسسات، وإجابات مضمّنة على أسئلة الوكيل، ورؤية أوضح لعمل الوكلاء المتوازي، وتجربة دردشة يومية أكثر سلاسة.
@@ -43,43 +73,43 @@ rss: true
 </Update>
 
 <Update label="2026-11-23">
-  تعزّز إصدارات هذا الأسبوع الضمانات الخاصة بقواعد بيانات الإنتاج، وتحسّن التواصل بشأن الحوادث الأمنية، وتضيف خيارًا جديدًا لفوترة استخدام Claude.
+  تعزز إصدارات هذا الأسبوع وسائل حماية قواعد البيانات في بيئة الإنتاج، وتحسّن التواصل بشأن الحوادث الأمنية، وتضيف خيارًا جديدًا لفوترة استخدام Claude.
 
   ## ميزات جديدة {#2026-11-23-new-features}
 
-  ### الحماية من الحذف لـ Managed Postgres {#deletion-protection-for-managed-postgres}
+  ### الحماية من الحذف في Managed Postgres {#deletion-protection-for-managed-postgres}
 
-  يمكنك الآن تفعيل الحماية من الحذف لخدمة [ClickHouse Managed Postgres](/ar/cloud/managed-postgres) من صفحة **Settings** الخاصة بها أو عبر OpenAPI. وطالما كانت الحماية مفعّلة، تُرفض طلبات الحذف الواردة من وحدة التحكم أو واجهة برمجة التطبيقات بالرمز `409` إلى أن تُعطَّل الحماية، مما يساعد على منع الحذف غير المقصود لقواعد بيانات الإنتاج. لا تتوفر الحماية من الحذف بعدُ للنسخ المتماثلة للقراءة.
+  يمكنك الآن تمكين الحماية من الحذف لخدمة [ClickHouse Managed Postgres](/ar/cloud/managed-postgres) من صفحة **Settings** الخاصة بها أو عبر OpenAPI. وطالما كانت الحماية مفعّلة، تُرفض طلبات الحذف الواردة من وحدة التحكم أو واجهة برمجة التطبيقات برمز `409` إلى أن تُعطَّل الحماية، مما يساعد على منع الحذف غير المقصود لقواعد البيانات في بيئة الإنتاج. ولا تتوفر الحماية من الحذف حتى الآن للنسخ المتماثلة للقراءة.
 
   ## التكاملات {#2026-11-23-integrations}
 
   ### الفوترة المرتبطة مع Claude Platform من Anthropic {#linked-billing-with-anthropics-claude-platform}
 
-  يمكن لمؤسسات ClickHouse Cloud الآن ربط مؤسستها في Claude Platform من خلال **Organization settings → Claude organization**. وبعد الربط، تُصدر Anthropic فواتير استخدام Claude في منتجات ClickHouse Cloud المدعومة، بما فيها [ClickHouse Agents](/ar/agents/index)، مباشرةً باسم تلك المؤسسة، وتُخصم من الالتزام القائم مع Anthropic. وتتم الموافقة على الربط من داخل Claude دون الحاجة إلى مشاركة مفتاح API، كما يمكنك تحديد حدٍّ شهري للإنفاق وتعديله لاحقًا في Claude Console، وإلغاء الربط من أي من الطرفين. ويمكن للمؤسسات المرتبطة استخدام نماذج Claude المتوفرة في كتالوج ClickHouse، بما في ذلك Opus 5.5 وHaiku 5.5. تتوفر هذه الميزة الاختيارية لجميع المؤسسات المؤهلة؛ راجع [الفوترة المرتبطة مع Claude Platform](/ar/products/cloud/features/ai-ml/linked-billing-claude-platform) لمزيد من التفاصيل.
+  يمكن لمؤسسات ClickHouse Cloud الآن ربط مؤسستها في Claude Platform من خلال **Organization settings → Claude organization**. وبمجرد الربط، تُصدر Anthropic فواتير استخدام Claude عبر منتجات ClickHouse Cloud المدعومة، بما في ذلك [ClickHouse Agents](/ar/agents/index)، مباشرةً إلى تلك المؤسسة، وتُخصم من التزامك القائم مع Anthropic. وتتم الموافقة على الربط في Claude دون الحاجة إلى مشاركة مفتاح API، ويمكنك تحديد حد شهري للإنفاق قابل للتعديل في Claude Console، وإلغاء الربط من أي من الطرفين. ويمكن للمؤسسات المرتبطة استخدام نماذج Claude المتوفرة في كتالوج ClickHouse، بما في ذلك Opus 5.5 وHaiku 5.5. تتوفر هذه الميزة الاختيارية لجميع المؤسسات المؤهلة؛ راجع [الفوترة المرتبطة مع Claude Platform](/ar/products/cloud/features/ai-ml/linked-billing-claude-platform) للاطلاع على التفاصيل.
 
   ## الأمان {#2026-11-23-security}
 
   ### تعيين جهات اتصال أمنية لمؤسستك {#designate-security-contacts-for-your-organization}
 
-  يمكن لمسؤولي المؤسسة الآن تعيين ما يصل إلى ثلاث جهات اتصال أمنية، حتى تعرف ClickHouse بدقة بمن تتواصل في مؤسستك في حال وقوع حادث أمني. هذه الميزة متاحة عمومًا.
+  يمكن لمسؤولي المؤسسة الآن تعيين ما يصل إلى ثلاث جهات اتصال أمنية، بحيث تعرف ClickHouse تمامًا بمن تتواصل في مؤسستك عند وقوع أي حادث أمني. هذه الميزة متاحة عمومًا.
 </Update>
 
 <Update label="2026-11-16">
-  تضيف تحديثات هذا الأسبوع ضمانات لخدمات Cloud وجلسات الدعم، وتقدّم معاينة لإدارة أكثر أمانًا لبيانات الاعتماد. كما أصبح كلٌّ من ClickHouse Observability وClickHouse Managed Postgres متاحًا الآن.
+  تضيف تحديثات هذا الأسبوع ضمانات للخدمات السحابية وجلسات الدعم، وتقدّم معاينة لإدارة أكثر أمانًا لبيانات الاعتماد. كما أصبح ClickHouse Observability وClickHouse Managed Postgres متاحين الآن.
 
-  ### الحماية من الحذف لخدمات Cloud {#deletion-protection-for-cloud-services}
+  ### الحماية من الحذف للخدمات السحابية {#deletion-protection-for-cloud-services}
 
-  يمكنك الآن حماية أي خدمة من الحذف غير المقصود. فطالما كانت الحماية من الحذف مفعّلة، يتعذّر حذف الخدمة إلى أن يُعطَّل هذا الإعداد، مما يضيف خطوة تأكيد متعمَّدة قبل أي عملية لا يمكن التراجع عنها. يتوفر هذا الإعداد لجميع المؤسسات في وحدة تحكم ClickHouse Cloud وعبر OpenAPI. راجع [الحماية من الحذف](/ar/products/cloud/guides/deletion-protection).
+  يمكنك الآن حماية أي خدمة من الحذف غير المقصود. فما دامت الحماية من الحذف مفعّلة، يتعذّر حذف الخدمة إلى أن يُوقف أحدهم هذا الإعداد، مما يضيف خطوة تأكيد مقصودة قبل تنفيذ أي عملية مُدمّرة. يتوفر هذا الإعداد في وحدة تحكم ClickHouse Cloud ومن خلال OpenAPI لجميع المؤسسات. راجع [الحماية من الحذف](/ar/products/cloud/guides/deletion-protection).
 
   ### تقييد الوصول إلى لوحات معلومات المراقبة {#restrict-access-to-monitoring-dashboards}
 
-  أصبح إذن **View monitoring** قابلًا للتهيئة الآن لكل دور في وحدة تحكم ClickHouse Cloud. ويمكن للمسؤولين تعطيله لمنع المستخدمين المُسنَد إليهم ذلك الدور من عرض لوحات معلومات المراقبة داخل وحدة التحكم، علمًا بأنه يظل مفعّلًا افتراضيًا.
+  أصبح بالإمكان الآن تهيئة صلاحية **View monitoring** لكل دور في وحدة تحكم ClickHouse Cloud. ويمكن للمسؤولين تعطيلها لمنع المستخدمين المُسنَد إليهم هذا الدور من عرض لوحات معلومات المراقبة داخل وحدة التحكم، علمًا بأنها تظل مفعّلة افتراضيًا.
 
   ### إخفاء الاستعلامات في جلسات الدعم {#query-masking-for-support-sessions}
 
-  يمكنك طلب تفعيل إخفاء الاستعلامات لخدمة ما للحد من نصوص الاستعلامات التي يطّلع عليها فريق دعم ClickHouse. فعند تفعيل الإخفاء، يرى فريق الدعم القيمة `[REDACTED]` في `system.query_log`، وتُخفى القيم الحساسة في `system.text_log`. ويتطلب الوصول إلى السجلات غير المخفية موافقتك الصريحة في إطار تحقيق محدد، ويتم عبر حساب منفصل قابل للتدقيق. يكون إخفاء الاستعلامات معطّلًا افتراضيًا، ويتوفر في ClickHouse `26.6.1-2397` أو أحدث، و`26.8.1-548` أو أحدث، و`26.10.2-15` أو أحدث، و`26.11`؛ تواصل مع الدعم لتفعيله لخدمة ما.
+  يمكنك طلب تفعيل إخفاء الاستعلامات لخدمة ما للحد من نصوص الاستعلامات التي يمكن لفريق الدعم في ClickHouse الاطلاع عليها. وعند تفعيل الإخفاء، يرى فريق الدعم `[REDACTED]` في `system.query_log`، وتُخفى القيم الحساسة في `system.text_log`. ويتطلب الوصول إلى السجلات غير المُخفاة موافقتك الصريحة لأغراض التحقيق، ويتم عبر حساب منفصل قابل للتدقيق. يكون إخفاء الاستعلامات معطّلًا افتراضيًا، ويتوفر في ClickHouse `26.6.1-2397` أو أحدث، و`26.8.1-548` أو أحدث، و`26.10.2-15` أو أحدث، و`26.11`؛ تواصل مع الدعم لتفعيله لخدمة ما.
 
-  ### المجموعات المسمّاة الآمنة تدخل مرحلة بيتا عامة {#secure-named-collections-entering-public-beta}
+  ### دخول المجموعات المسمّاة الآمنة مرحلة بيتا عامة {#secure-named-collections-entering-public-beta}
 
   ستدخل المجموعات المسمّاة الآمنة مرحلة بيتا عامة في نوفمبر 2026 مع ClickHouse `26.10` على قناة الإصدار السريع لدى جميع موفري Cloud. وتتيح لك تخزين بيانات الاعتماد، مثل مفاتيح S3، مشفّرةً مرة واحدة باستخدام `CREATE NAMED COLLECTION`، ثم الإشارة إلى المجموعة باسمها بدلًا من تضمين بيانات الاعتماد في الاستعلامات. راجع [المجموعات المسمّاة](/ar/concepts/features/configuration/server-config/named-collections).
 </Update>

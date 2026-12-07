@@ -7,42 +7,42 @@
       "versionId": "0eec7c7447848988c0199a96db7a629f1a0b3a67b41472281057aa9e984a0286",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-07T17:49:01.655Z",
+          "updatedAt": "2026-12-07T18:13:13.908Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-07T17:49:01.508Z",
+          "updatedAt": "2026-12-07T18:13:13.782Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ja": {
-          "updatedAt": "2026-12-07T17:49:01.340Z",
+          "updatedAt": "2026-12-07T18:13:13.649Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "fr": {
-          "updatedAt": "2026-12-07T17:49:01.800Z",
+          "updatedAt": "2026-12-07T18:13:14.031Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "es": {
-          "updatedAt": "2026-12-07T17:49:01.247Z",
+          "updatedAt": "2026-12-07T18:13:13.567Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ar": {
-          "updatedAt": "2026-12-07T17:49:01.728Z",
+          "updatedAt": "2026-12-07T18:13:13.971Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ru": {
-          "updatedAt": "2026-12-07T17:49:01.583Z",
+          "updatedAt": "2026-12-07T18:13:13.843Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ko": {
-          "updatedAt": "2026-12-07T17:49:01.422Z",
+          "updatedAt": "2026-12-07T18:13:13.722Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         }
@@ -68641,47 +68641,47 @@
     },
     {
       "fileId": "e54116367db0fa6f073e5c719d12585d4886ddb55636538dd5fcad6b994d3300",
-      "versionId": "c2b9beeec7854f441388eb1f96e50e7422d9996d50d9b240c12efe5aba9233c2",
+      "versionId": "e5f6bdd3393e94adb9cd31e2c79bc45ee1adece4a4a8abfe9b0b03b7c7c8a352",
       "translations": {
-        "fr": {
-          "updatedAt": "2026-11-30T19:21:38.000Z",
-          "fileName": "fr/resources/changelogs/cloud/2026.mdx",
-          "postProcessHash": "131f767ab54bfb9a1d463ba2484cffed1f1ba498413a3af7ba77036c11a59d45"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-30T19:21:38.000Z",
-          "fileName": "pt-BR/resources/changelogs/cloud/2026.mdx",
-          "postProcessHash": "412e134b7e78da856687bd1fc2021c66fe20f502a2216e4ac61fe55694e65fc9"
-        },
-        "ar": {
-          "updatedAt": "2026-11-30T19:21:38.001Z",
-          "fileName": "ar/resources/changelogs/cloud/2026.mdx",
-          "postProcessHash": "c6969d92a677c93efe9a3921a7f9d626884fc6f0255298cf494637de45974630"
+        "ru": {
+          "updatedAt": "2026-12-07T18:13:15.853Z",
+          "fileName": "ru/resources/changelogs/cloud/2026.mdx",
+          "postProcessHash": "ef701153e9466c6bdb7d1d80f78363b83db77e1b60a1e3d03b049b034065ec75"
         },
         "es": {
-          "updatedAt": "2026-11-30T19:21:38.002Z",
+          "updatedAt": "2026-12-07T18:13:15.854Z",
           "fileName": "es/resources/changelogs/cloud/2026.mdx",
-          "postProcessHash": "1feada57fb918005007693b94cd0be7a6dc92ded311a6df2ba763fe48aef008e"
+          "postProcessHash": "cf9e542e2bd6cd10e2df317e466b991340c5b586ab13d822301dbca07691accb"
         },
         "zh": {
-          "updatedAt": "2026-11-30T19:21:38.002Z",
+          "updatedAt": "2026-12-07T18:13:15.854Z",
           "fileName": "zh/resources/changelogs/cloud/2026.mdx",
-          "postProcessHash": "41817c0207c2e9ef7eb42f961afa78f5cf5a32b10723ef453041172b6504156f"
+          "postProcessHash": "23c3b55b662896fcf370bf3e6adefff6b97947d2532afcae4c4ca73c487e6cf8"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-07T18:13:15.855Z",
+          "fileName": "pt-BR/resources/changelogs/cloud/2026.mdx",
+          "postProcessHash": "6fb0eddf593750218c6502fd570f0b17e83c345ce49d84191511c5afd67825a1"
+        },
+        "fr": {
+          "updatedAt": "2026-12-07T18:13:15.855Z",
+          "fileName": "fr/resources/changelogs/cloud/2026.mdx",
+          "postProcessHash": "8afa35767023db09ad577e80d177fcbc7546022ff98f00e801518a10f865959f"
+        },
+        "ar": {
+          "updatedAt": "2026-12-07T18:13:15.855Z",
+          "fileName": "ar/resources/changelogs/cloud/2026.mdx",
+          "postProcessHash": "62421e58d60598e915bc13aeace7b9bf06a2ff3ea59c740525b01d64c2ac63bf"
         },
         "ko": {
-          "updatedAt": "2026-11-30T19:21:38.003Z",
+          "updatedAt": "2026-12-07T18:13:15.856Z",
           "fileName": "ko/resources/changelogs/cloud/2026.mdx",
-          "postProcessHash": "493d470efb564a9164d3961018546fcd8ce8ee67c39e2ae2774deeeb4a447853"
+          "postProcessHash": "be2542f1f60544f828ddeef634591739beb16ec951129097db997cf4ac0584b7"
         },
         "ja": {
-          "updatedAt": "2026-11-30T19:21:38.003Z",
+          "updatedAt": "2026-12-07T18:13:15.856Z",
           "fileName": "ja/resources/changelogs/cloud/2026.mdx",
-          "postProcessHash": "014d6cf69547eaadc8ba3fff8156619665f038d17d4cd4f026de1e128f1471f9"
-        },
-        "ru": {
-          "updatedAt": "2026-11-30T19:21:38.004Z",
-          "fileName": "ru/resources/changelogs/cloud/2026.mdx",
-          "postProcessHash": "f9973bb6beef39a8cd47f1b9b9f5ca7ea2adbe12ad13307e924368d3fd938f83"
+          "postProcessHash": "493841bc5f64326ff505711f783a36c34048ea66f31bc90763e7aa4a02d3c75a"
         }
       },
       "fileName": "resources/changelogs/cloud/2026.mdx"

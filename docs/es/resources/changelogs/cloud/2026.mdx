@@ -4,11 +4,41 @@ sidebarTitle: '2026'
 title: 'Registro de cambios de Cloud - 2026'
 description: 'Registro de cambios de ClickHouse Cloud con descripciones de las novedades de cada versión de ClickHouse Cloud'
 doc_type: 'changelog'
-keywords: ['registro de cambios', 'notas de la versión', 'actualizaciones', 'nuevas funcionalidades', 'cambios en Cloud']
+keywords: ['registro de cambios', 'notas de la versión', 'actualizaciones', 'nuevas características', 'cambios en cloud']
 rss: true
 ---
 
 Además de este registro de cambios de ClickHouse Cloud, consulte la página [Compatibilidad de Cloud](/es/products/cloud/guides/cloud-compatibility).
+
+<Update label="2026-12-07">
+  Esta semana llega la disponibilidad general del enrutamiento con reconocimiento de réplicas para las implementaciones elegibles de ClickHouse Cloud y BYOC, además de la compatibilidad con Everpure FlashBlade para ClickHouse Private y ClickHouse Government. Los ClickPipes de CDC de Postgres y MySQL ahora admiten la correspondencia nativa con el tipo JSON. También destacamos un nuevo curso bajo demanda sobre el uso de dbt con ClickHouse.
+
+  ## Nuevas características {#2026-12-07-new-features}
+
+  ### El enrutamiento con reconocimiento de réplicas ya está disponible de forma general {#replica-aware-routing-is-now-generally-available}
+
+  El [enrutamiento con reconocimiento de réplicas](/es/products/cloud/features/infrastructure/replica-aware-routing) ya está disponible de forma general para las implementaciones elegibles de ClickHouse Cloud y BYOC. Dirige las solicitudes relacionadas a la misma réplica a través de HTTP/HTTPS o del protocolo nativo, lo que permite conservar el estado de la sesión, reutilizar las cachés locales de la réplica y garantizar la consistencia de lectura tras escritura.
+
+  ### Compatibilidad con Everpure FlashBlade para ClickHouse Private y ClickHouse Government {#everpure-flashblade-support-for-clickhouse-private-and-clickhouse-government}
+
+  Everpure FlashBlade ya es una opción de almacenamiento de objetos disponible de forma general para [ClickHouse Private](/es/products/cloud/guides/infrastructure/deployment-options/clickhouse-private#supported-configurations) y [ClickHouse Government](/es/products/cloud/guides/infrastructure/deployment-options/clickhouse-government#supported-configurations), junto con MinIO AIStor. Las organizaciones que ya utilizan FlashBlade pueden aprovecharlo en sus implementaciones locales de ClickHouse sin necesidad de añadir otra plataforma de almacenamiento.
+
+  ## ClickPipes {#2026-12-07-clickpipes}
+
+  ### Correspondencia nativa con JSON para los ClickPipes de CDC de Postgres y MySQL {#native-json-mapping-for-postgres-and-mysql-cdc-clickpipes}
+
+  Las columnas de origen `json` y `jsonb` de Postgres, y `JSON` de MySQL/MariaDB, ahora pueden replicarse como `JSON` nativo de ClickHouse en lugar de `String`. Esto le permite consultar directamente subcolumnas tipadas, en lugar de tener que extraer valores una y otra vez de cadenas JSON. Habilite la correspondencia nativa con JSON al crear una nueva canalización en la Interfaz de usuario de ClickPipes, OpenAPI o Terraform; las canalizaciones existentes deben volver a crearse. Dado que el tipo `JSON` de ClickHouse acepta objetos en el nivel superior, los valores escalares y los arrays se encapsulan bajo `_value`. Consulte la documentación de [Postgres](https://clickhouse.com/docs/integrations/clickpipes/postgres/faq#postgres-native-json) y [MySQL/MariaDB](https://clickhouse.com/docs/integrations/clickpipes/mysql/datatypes#native-json) para obtener más detalles.
+
+  ## Integraciones {#2026-12-07-integrations}
+
+  ### ClickHouse en dbt Platform entra en beta pública {#clickhouse-on-dbt-platform-enters-public-beta}
+
+  La compatibilidad oficial con ClickHouse en dbt Platform ya está en beta pública. Los equipos pueden crear y ejecutar transformaciones de dbt sobre ClickHouse Cloud sin tener que gestionar el adaptador por su cuenta. La integración se basa en el nuevo adaptador v2 y en el [controlador ADBC de ClickHouse](https://clickhouse.com/blog/introducing-the-clickhouse-adbc-driver), y ClickHouse aparece como adaptador en dbt Platform sin necesidad de activar un indicador de funcionalidad a nivel de cuenta. Consulte el [anuncio de AWS re:Invent](https://clickhouse.com/blog/aws-reinvent-2026).
+
+  ### Nuevo curso bajo demanda: ClickHouse con dbt {#new-on-demand-course-clickhouse-with-dbt}
+
+  El curso bajo demanda [ClickHouse with dbt](https://learn.clickhouse.com/clickhouse-with-dbt) le enseña a crear, probar, documentar y desplegar un proyecto de dbt de varias capas sobre ClickHouse. Entre los temas se incluyen la arquitectura Medallion, las materializaciones, las estrategias incrementales, las vistas materializadas, las pruebas de calidad de datos, la validación de esquemas y la implementación.
+</Update>
 
 <Update label="2026-11-30">
   Esta semana llega una vía más rápida para llevar datos de ClickHouse a Power BI y una amplia renovación de ClickHouse Agents. El nuevo connector de Power BI, basado en Arrow Flight SQL, ya está disponible en versión preliminar pública y mantiene los datos en formato columnar desde ClickHouse hasta Power BI. ClickHouse Agents incorpora una interfaz nativa de ClickHouse, un cambio más sencillo entre productos de Cloud y organizaciones, respuestas en línea a las preguntas del agente, mayor visibilidad del trabajo de agentes en paralelo y una experiencia de chat cotidiana más fluida.
@@ -43,45 +73,45 @@ Además de este registro de cambios de ClickHouse Cloud, consulte la página [Co
 </Update>
 
 <Update label="2026-11-23">
-  Las versiones de esta semana refuerzan las salvaguardas para las bases de datos de producción, mejoran la comunicación de incidentes de seguridad y añaden una nueva opción para facturar el uso de Claude.
+  Las novedades de esta semana refuerzan las salvaguardas para las bases de datos de producción, mejoran la comunicación de incidentes de seguridad y añaden una nueva opción para facturar el uso de Claude.
 
   ## Nuevas características {#2026-11-23-new-features}
 
-  ### Protección contra eliminación para Managed Postgres {#deletion-protection-for-managed-postgres}
+  ### Protección contra la eliminación para Managed Postgres {#deletion-protection-for-managed-postgres}
 
-  Ahora puede habilitar la protección contra eliminación para un servicio de [ClickHouse Managed Postgres](/es/cloud/managed-postgres) desde su página **Settings** o a través de la OpenAPI. Mientras la protección esté habilitada, las solicitudes de eliminación desde la consola o la API se rechazan con `409` hasta que se desactive la protección, lo que ayuda a evitar la eliminación accidental de bases de datos de producción. La protección contra eliminación aún no está disponible para las réplicas de lectura.
+  Ahora puede habilitar la protección contra eliminación para un servicio de [ClickHouse Managed Postgres](/es/cloud/managed-postgres) desde su página **Settings** o mediante la OpenAPI. Mientras la protección esté habilitada, las solicitudes de eliminación desde la consola o la API se rechazan con `409` hasta que se desactive, lo que ayuda a evitar la eliminación accidental de bases de datos de producción. La protección contra eliminación aún no está disponible para las réplicas de lectura.
 
   ## Integraciones {#2026-11-23-integrations}
 
   ### Facturación vinculada con Claude Platform de Anthropic {#linked-billing-with-anthropics-claude-platform}
 
-  Las organizaciones de ClickHouse Cloud ahora pueden vincular su organización de Claude Platform en **Organization settings → Claude organization**. Una vez vinculada, Anthropic factura directamente a esa organización el uso de Claude en los productos compatibles de ClickHouse Cloud, incluidos [ClickHouse Agents](/es/agents/index), con cargo al compromiso existente con Anthropic. Usted aprueba la vinculación en Claude sin compartir una clave de API, establece un límite de gasto mensual que puede modificar en la Claude Console y puede desvincularla desde cualquiera de los dos lados. Las organizaciones vinculadas pueden usar los modelos de Claude del catálogo de ClickHouse, incluidos Opus 5.5 y Haiku 5.5. Esta funcionalidad opcional está disponible para todas las organizaciones que cumplan los requisitos; consulte [facturación vinculada con Claude Platform](/es/products/cloud/features/ai-ml/linked-billing-claude-platform) para obtener más detalles.
+  Las organizaciones de ClickHouse Cloud ahora pueden vincular su organización de Claude Platform en **Organization settings → Claude organization**. Una vez vinculada, Anthropic factura el uso de Claude en los productos compatibles de ClickHouse Cloud, incluido [ClickHouse Agents](/es/agents/index), directamente a esa organización, con cargo al compromiso existente con Anthropic. Usted aprueba la vinculación en Claude sin compartir una clave de API, establece un límite de gasto mensual que puede modificar en la Consola de Claude y puede desvincularla desde cualquiera de los dos lados. Las organizaciones vinculadas pueden usar los modelos de Claude del catálogo de ClickHouse, incluidos Opus 5.5 y Haiku 5.5. Esta funcionalidad opcional está disponible para todas las organizaciones que cumplan los requisitos; consulte [facturación vinculada con Claude Platform](/es/products/cloud/features/ai-ml/linked-billing-claude-platform) para obtener más información.
 
   ## Seguridad {#2026-11-23-security}
 
-  ### Designar contactos de seguridad para su organización {#designate-security-contacts-for-your-organization}
+  ### Designe contactos de seguridad para su organización {#designate-security-contacts-for-your-organization}
 
-  Los administradores de la organización ahora pueden designar hasta tres contactos de seguridad. Si se produce un incidente de seguridad, ClickHouse sabrá exactamente a quién contactar en su organización. Esta funcionalidad está disponible de forma general.
+  Los administradores de la organización ahora pueden designar hasta tres contactos de seguridad. Si se produce un incidente de seguridad, ClickHouse sabrá exactamente a quién contactar en su organización. Esta funcionalidad ya está disponible de forma general.
 </Update>
 
 <Update label="2026-11-16">
   Las actualizaciones de esta semana añaden salvaguardas para los servicios de Cloud y las sesiones de soporte, y presentan en versión preliminar una gestión de credenciales más segura. Además, ClickHouse Observability y ClickHouse Managed Postgres ya están disponibles.
 
-  ### Protección contra eliminación para servicios de Cloud {#deletion-protection-for-cloud-services}
+  ### Protección contra la eliminación para servicios de Cloud {#deletion-protection-for-cloud-services}
 
-  Ahora puede proteger un servicio frente a eliminaciones accidentales. Mientras la protección contra eliminación esté habilitada, el servicio no se puede eliminar hasta que alguien desactive la opción, lo que añade un paso de confirmación deliberado antes de una operación destructiva. La opción está disponible en la consola de ClickHouse Cloud y a través de la OpenAPI para todas las organizaciones. Consulte [protección contra eliminación](/es/products/cloud/guides/deletion-protection).
+  Ahora puede proteger un servicio frente a una eliminación accidental. Mientras la protección contra eliminación esté habilitada, el servicio no se podrá eliminar hasta que alguien desactive esta configuración, lo que añade un paso de confirmación deliberado antes de cualquier operación destructiva. La configuración está disponible en la consola de ClickHouse Cloud y a través de la OpenAPI para todas las organizaciones. Consulte [protección contra la eliminación](/es/products/cloud/guides/deletion-protection).
 
   ### Restringir el acceso a los paneles de monitorización {#restrict-access-to-monitoring-dashboards}
 
-  El permiso **View monitoring** ahora se puede configurar para cada rol de la consola de ClickHouse Cloud. Los administradores pueden deshabilitarlo para impedir que los usuarios con ese rol vean los paneles de monitorización de la consola; de forma predeterminada, sigue habilitado.
+  El permiso **View monitoring** ahora se puede configurar para cada rol de la consola de ClickHouse Cloud. Los administradores pueden deshabilitarlo para impedir que los usuarios con ese rol vean los paneles de monitorización de la consola; de forma predeterminada, permanece habilitado.
 
   ### Enmascaramiento de consultas para sesiones de soporte {#query-masking-for-support-sessions}
 
-  Puede solicitar el enmascaramiento de consultas para un servicio a fin de limitar el texto de las consultas al que tiene acceso el Soporte de ClickHouse. Con el enmascaramiento habilitado, Soporte ve `[REDACTED]` en `system.query_log`, y los valores sensibles de `system.text_log` se enmascaran. El acceso a logs sin enmascarar requiere su aprobación explícita para cada investigación y utiliza una cuenta auditable independiente. El enmascaramiento de consultas está desactivado de forma predeterminada y está disponible en ClickHouse `26.6.1-2397` o posterior, `26.8.1-548` o posterior, `26.10.2-15` o posterior, y `26.11`; póngase en contacto con Soporte para habilitarlo en un servicio.
+  Puede solicitar el enmascaramiento de consultas para un servicio a fin de limitar el texto de las consultas al que tiene acceso el Soporte de ClickHouse. Con el enmascaramiento habilitado, el Soporte ve `[REDACTED]` en `system.query_log`, y los valores sensibles de `system.text_log` se enmascaran. El acceso a los logs sin enmascarar requiere su aprobación explícita para una investigación y se realiza mediante una cuenta independiente y auditable. El enmascaramiento de consultas está desactivado de forma predeterminada y está disponible en ClickHouse `26.6.1-2397` o posterior, `26.8.1-548` o posterior, `26.10.2-15` o posterior, y `26.11`; contacte con Soporte para habilitarlo en un servicio.
 
   ### Las colecciones con nombre seguras entran en Beta Pública {#secure-named-collections-entering-public-beta}
 
-  Las colecciones con nombre seguras entrarán en Beta Pública en noviembre de 2026 con ClickHouse `26.10` en el canal de versiones rápidas para todos los proveedores de Cloud. Permiten almacenar credenciales, como claves de S3, cifradas una sola vez con `CREATE NAMED COLLECTION`, y luego hacer referencia a la colección por su nombre en lugar de incluir las credenciales en las consultas. Consulte [colecciones con nombre](/es/concepts/features/configuration/server-config/named-collections).
+  Las colecciones con nombre seguras entrarán en Beta Pública en noviembre de 2026 con ClickHouse `26.10` en el canal de lanzamiento rápido para todos los proveedores de Cloud. Permiten almacenar credenciales, como claves de S3, cifradas una sola vez con `CREATE NAMED COLLECTION`, y después hacer referencia a la colección por su nombre en lugar de incluir las credenciales en las consultas. Consulte [colecciones con nombre](/es/concepts/features/configuration/server-config/named-collections).
 </Update>
 
 <Update label="11 nov 2026">
