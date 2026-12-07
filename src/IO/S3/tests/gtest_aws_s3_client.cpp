@@ -3495,6 +3495,74 @@ TEST(IOTestAwsS3Client, SSOFailedRefreshKeepsValidCredentials)
     EXPECT_EQ(credentials_requests, 4);
 }
 
+/// The cached access token of an SSO session lives for an hour, and the refresh token next to it for much longer.
+/// A process that starts when the access token has expired already gets a new one for the refresh token,
+/// and asks for the role credentials with it.
+TEST(IOTestAwsS3Client, SSOExpiredCachedTokenIsRefreshed)
+{
+    initializeFiberSchedulerForTests();
+    const ProfileFileOnlyEnvironment environment;
+    writeSSOSessionProfile(environment);
+
+    /// The file as `aws sso login` has left it, a long time ago.
+    const auto token_file = environment.directory / "sso" / "cache" / "c767cc60686d19be1b93e462b84bbee77dae7041.json";
+    std::ofstream(token_file)
+        << R"({"accessToken": "expired_access_token", "expiresAt": "2020-01-01T00:00:00Z", "refreshToken": "old_refresh_token", )"
+           R"("clientId": "the_client_id", "clientSecret": "the_client_secret", "registrationExpiresAt": "2100-01-01T00:00:00Z", )"
+           R"("region": "us-east-2", "startUrl": "https://fiber.awsapps.com/start"})";
+
+    std::atomic<size_t> token_requests = 0;
+    std::atomic<size_t> credentials_requests = 0;
+    std::atomic<size_t> unexpected_requests = 0;
+    std::mutex token_request_mutex;
+    std::string token_request_body;
+    FunctionHTTPServer portal([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    {
+        const Poco::URI uri(request.getURI());
+        if (request.getMethod() == "POST" && uri.getHost() == "oidc.us-east-2.amazonaws.com" && uri.getPath() == "/token")
+        {
+            ++token_requests;
+            {
+                std::lock_guard lock(token_request_mutex);
+                token_request_body.assign(std::istreambuf_iterator<char>(request.stream()), std::istreambuf_iterator<char>());
+            }
+            sendHTTPBody(
+                response,
+                Poco::Net::HTTPResponse::HTTP_OK,
+                R"({"accessToken": "new_access_token", "expiresIn": 3600, "refreshToken": "new_refresh_token", "tokenType": "Bearer"})");
+        }
+        else if (uri.getHost() == "portal.sso.us-east-2.amazonaws.com" && uri.getPath() == "/federation/credentials"
+            && request.get("x-amz-sso_bearer_token", "") == "new_access_token")
+        {
+            ++credentials_requests;
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, SSO_TEST_CREDENTIALS_JSON);
+        }
+        else
+        {
+            ++unexpected_requests;
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, "");
+        }
+    });
+    auto provider = createSSOTestProvider(portal);
+
+    EXPECT_EQ(provider->getCredentials().access_key_id, "sso_access_key");
+    EXPECT_EQ(token_requests, 1);
+    EXPECT_EQ(credentials_requests, 1);
+    EXPECT_EQ(unexpected_requests, 0);
+    {
+        std::lock_guard lock(token_request_mutex);
+        EXPECT_TRUE(token_request_body.contains("old_refresh_token")) << token_request_body;
+        EXPECT_TRUE(token_request_body.contains("the_client_id")) << token_request_body;
+        EXPECT_TRUE(token_request_body.contains("refresh_token")) << token_request_body;
+    }
+
+    /// The new tokens are in the file: the next refresh, of this process or of another one, needs the new refresh token.
+    std::ifstream token_stream(token_file);
+    const std::string written((std::istreambuf_iterator<char>(token_stream)), std::istreambuf_iterator<char>());
+    EXPECT_TRUE(written.contains("new_access_token")) << written;
+    EXPECT_TRUE(written.contains("new_refresh_token")) << written;
+}
+
 /// A failed IMDS load in a fiber gives no credentials instead of an error, because IMDS is a member of the credentials
 /// chain that is unavailable outside EC2, and the next load waits for the refresh interval. After an invalidation the
 /// credentials come from IMDSv1 when the token request fails.

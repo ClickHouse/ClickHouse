@@ -259,11 +259,6 @@ private:
     const SecretString api_key;
 };
 
-bool isTrue(const String & value)
-{
-    return Poco::toLower(value) == "true" || value == "1";
-}
-
 /// A setting of the AWS SDKs that is `true` or `false`: of the environment, or else of the profile.
 bool getFlag(const char * environment_variable, const AWS::Profile & profile, std::string_view profile_setting)
 {
@@ -323,35 +318,7 @@ String withScheme(const String & endpoint)
 
 String getConfiguredBedrockEndpoint()
 {
-    if (isTrue(AWS::getEnvironmentVariable("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS")))
-        return {};
-
-    const auto files = AWS::getCachedProfileFiles();
-    const AWS::Profile * profile = files->config.tryGetProfile(AWS::getProfileName());
-    if (profile && isTrue(profile->getValue("ignore_configured_endpoint_urls")))
-        return {};
-
-    /// The endpoint of the service takes precedence over the one of all the services,
-    /// and the environment takes precedence over the profile.
-    if (String endpoint = AWS::getEnvironmentVariable("AWS_ENDPOINT_URL_BEDROCK"); !endpoint.empty())
-        return endpoint;
-    if (String endpoint = AWS::getEnvironmentVariable("AWS_ENDPOINT_URL"); !endpoint.empty())
-        return endpoint;
-
-    if (!profile)
-        return {};
-
-    if (const String & services_name = profile->getValue("services"); !services_name.empty())
-    {
-        if (auto it = files->config.services.find(services_name); it != files->config.services.end())
-        {
-            const String & endpoint = it->second.getValue(fmt::format("{}.endpoint_url", SIGNING_NAME));
-            if (!endpoint.empty())
-                return endpoint;
-        }
-    }
-
-    return profile->getValue("endpoint_url");
+    return AWS::getConfiguredEndpoint(SIGNING_NAME);
 }
 
 ai::bedrock::BedrockTransports makeBedrockTransports(const BedrockTransportSettings & settings)

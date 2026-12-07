@@ -10,6 +10,10 @@
 #include <Common/Exception.h>
 #include <Poco/JSON/Parser.h>
 
+#include <cstdlib>
+#include <optional>
+#include <string>
+
 using namespace DataLake;
 
 namespace DB::ErrorCodes
@@ -236,6 +240,69 @@ TEST(GlueSchemaColumns, DeeplyNestedTypeThrows)
     {
         ASSERT_EQ(e.code(), DB::ErrorCodes::TOO_DEEP_RECURSION);
     }
+}
+
+namespace
+{
+
+/// Sets or unsets an environment variable, and puts back what was there. The tests run in one thread.
+class ScopedEnvironmentVariable
+{
+public:
+    ScopedEnvironmentVariable(const char * name_, std::optional<std::string> value) : name(name_)
+    {
+        if (const char * current = ::getenv(name)) /// NOLINT(concurrency-mt-unsafe)
+            previous = current;
+        set(value);
+    }
+
+    ~ScopedEnvironmentVariable() { set(previous); }
+
+private:
+    void set(const std::optional<std::string> & value) const
+    {
+        if (value)
+            ::setenv(name, value->c_str(), /* overwrite */ 1); /// NOLINT(concurrency-mt-unsafe)
+        else
+            ::unsetenv(name); /// NOLINT(concurrency-mt-unsafe)
+    }
+
+    const char * const name;
+    std::optional<std::string> previous;
+};
+
+}
+
+/// A client that is given no endpoint goes where the environment tells the clients of AWS to find Glue,
+/// and to the endpoint of the region only if nothing is set there.
+TEST(GlueClient, DefaultEndpoint)
+{
+    ScopedEnvironmentVariable no_ignore("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", std::nullopt);
+    ScopedEnvironmentVariable no_global("AWS_ENDPOINT_URL", std::nullopt);
+    ScopedEnvironmentVariable no_glue("AWS_ENDPOINT_URL_GLUE", std::nullopt);
+    ScopedEnvironmentVariable no_fips("AWS_USE_FIPS_ENDPOINT", "false");
+    ScopedEnvironmentVariable no_dual_stack("AWS_USE_DUALSTACK_ENDPOINT", "false");
+
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("us-east-1"), "https://glue.us-east-1.amazonaws.com");
+
+    /// The profile of the user who runs the test could set an endpoint, so only the environment is checked here.
+    {
+        ScopedEnvironmentVariable ignore("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true");
+        EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "https://glue.us-east-1.amazonaws.com");
+    }
+
+    ScopedEnvironmentVariable global("AWS_ENDPOINT_URL", "http://127.0.0.1:4566");
+    EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "http://127.0.0.1:4566");
+
+    ScopedEnvironmentVariable glue("AWS_ENDPOINT_URL_GLUE", "http://127.0.0.1:4567");
+    EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "http://127.0.0.1:4567");
+
+    /// An endpoint without a scheme is an `https` one.
+    ScopedEnvironmentVariable without_scheme("AWS_ENDPOINT_URL_GLUE", "glue.internal.test:8443");
+    EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "https://glue.internal.test:8443");
+
+    ScopedEnvironmentVariable ignore("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "1");
+    EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "https://glue.us-east-1.amazonaws.com");
 }
 
 #endif

@@ -162,6 +162,11 @@ public:
     /// by `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT`, or by `use_fips_endpoint` and `use_dualstack_endpoint` of the profile.
     static String getEndpointForRegion(const String & region);
 
+    /// The endpoint of a client that is not given one: the endpoint that the environment or the profile sets
+    /// for Glue (`AWS_ENDPOINT_URL_GLUE`, `AWS_ENDPOINT_URL`, `endpoint_url`: see `DB::AWS::getConfiguredEndpoint`),
+    /// or else the endpoint of the region.
+    static String getDefaultEndpoint(const String & region);
+
 private:
     /// Sends the request of an operation, such as `GetTable`, and returns the object of the response.
     Outcome<Poco::JSON::Object::Ptr> call(std::string_view operation, const Poco::JSON::Object & body, bool * request_was_retried = nullptr) const;

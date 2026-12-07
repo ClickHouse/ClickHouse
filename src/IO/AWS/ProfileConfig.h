@@ -91,6 +91,15 @@ Profile getCachedConfigProfile(const String & name);
 /// Both are taken from `getCachedProfileFiles`.
 Profile loadProfile(const String & name);
 
+/// The endpoint of a service that is set outside of its client, where all the AWS SDKs look for it. In the order
+/// of precedence: `AWS_ENDPOINT_URL_<SERVICE>`, `AWS_ENDPOINT_URL`, the `endpoint_url` of the service in the
+/// `[services name]` section that the profile refers to, the `endpoint_url` of the profile.
+/// `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` and `ignore_configured_endpoint_urls` of the profile turn all of them off.
+/// `service` is the name that the SDKs have for the service there, such as `glue` or `bedrock`.
+/// An empty string if no endpoint is set. An endpoint that the client itself is given goes before this one,
+/// and this one goes before the endpoint of the region.
+String getConfiguredEndpoint(std::string_view service);
+
 }
 
 #endif

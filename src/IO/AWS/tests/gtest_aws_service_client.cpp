@@ -2,6 +2,7 @@
 
 #if USE_AWS_S3
 
+#include <IO/AWS/DateTime.h>
 #include <IO/AWS/ResourceClient.h>
 #include <IO/AWS/ServiceClient.h>
 
@@ -15,6 +16,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <mutex>
 
@@ -60,7 +62,11 @@ public:
         return script[requests++]();
     }
 
-    void sleepBeforeRetry(std::chrono::milliseconds) const override {}
+    void sleepBeforeRetry(std::chrono::milliseconds) const override
+    {
+        std::lock_guard lock(mutex);
+        ++sleeps;
+    }
     void disableRequestProcessing() override {}
     void enableRequestProcessing() override {}
     [[nodiscard]] bool isRequestProcessingEnabled() const override { return true; }
@@ -69,6 +75,13 @@ public:
     {
         std::lock_guard lock(mutex);
         return requests;
+    }
+
+    /// How many times the client has waited before the next attempt.
+    [[nodiscard]] size_t getSleeps() const
+    {
+        std::lock_guard lock(mutex);
+        return sleeps;
     }
 
     /// The headers that the request had when it was sent for the given time, from zero.
@@ -82,6 +95,7 @@ private:
     const VectorWithMemoryTracking<Responder> script;
     mutable std::mutex mutex;
     mutable size_t requests = 0;
+    mutable size_t sleeps = 0;
     mutable VectorWithMemoryTracking<AWS::HTTPHeaders> headers_of_requests;
 };
 
@@ -228,6 +242,95 @@ TEST(AWSServiceClient, AttemptIsNotSentWithTheSignatureOfThePreviousOne)
     EXPECT_FALSE(third.at("authorization").contains("x-amz-security-token"));
     EXPECT_TRUE(third.contains("x-amz-date"));
     EXPECT_FALSE(third.contains("x-amz-security-token"));
+}
+
+namespace
+{
+
+/// The response of a service whose clock differs from the clock of this host by `skew`.
+/// The header is in the form of RFC 1123 in real responses; the form of ISO 8601 is understood as well.
+AWS::HTTPResponse withDateOfService(AWS::HTTPResponse response, std::chrono::seconds skew)
+{
+    response.headers["date"] = AWS::formatISO8601(std::chrono::system_clock::now() + skew);
+    return response;
+}
+
+/// Checks that the request was signed for about that time: the dates of this form are ordered as strings.
+void expectSignedNear(const ScriptedHTTPClient & http_client, size_t index, AWS::TimePoint time)
+{
+    const auto headers = http_client.getHeadersOfRequest(index);
+    ASSERT_TRUE(headers.contains("x-amz-date"));
+    EXPECT_GE(headers.at("x-amz-date"), AWS::formatISO8601Basic(time - std::chrono::minutes(2)));
+    EXPECT_LE(headers.at("x-amz-date"), AWS::formatISO8601Basic(time + std::chrono::minutes(2)));
+}
+
+}
+
+/// The clock of this host is an hour behind the clock of the service, and the service rejects the signature.
+/// Its response tells its time, so the request is sent again at once, signed for that time,
+/// and the next requests to the service are signed for it from the first attempt.
+TEST(AWSServiceClient, CorrectsTheClockSkew)
+{
+    const auto skew = std::chrono::hours(1);
+    auto http_client = std::make_shared<ScriptedHTTPClient>(VectorWithMemoryTracking<ScriptedHTTPClient::Responder>{
+        [&] { return withDateOfService(makeResponse(403, R"({"__type": "InvalidSignatureException", "message": "Signature expired"})"), skew); },
+        [&] { return withDateOfService(makeResponse(200, R"({"ok": true})"), skew); },
+        [&] { return withDateOfService(makeResponse(200, R"({"ok": true})"), skew); },
+    });
+    auto credentials_provider = std::make_shared<AWS::StaticCredentialsProvider>("key", "secret");
+    auto client = makeClient(http_client, credentials_provider);
+
+    const auto now = std::chrono::system_clock::now();
+    auto request = client.createRequest(AWS::HTTPMethod::Post);
+    auto outcome = client.sendAndReadBody(request);
+
+    ASSERT_TRUE(outcome.has_value());
+    ASSERT_EQ(http_client->getRequests(), 2);
+    EXPECT_EQ(http_client->getSleeps(), 0);
+    expectSignedNear(*http_client, 0, now);
+    expectSignedNear(*http_client, 1, now + skew);
+
+    /// A client that is made of a copy of the configuration talks to the same service.
+    AWS::ServiceClient another_client(
+        http_client, credentials_provider, std::make_shared<AWS::ExponentialRetryStrategy>(3, 0), client.getConfiguration());
+    auto another_request = another_client.createRequest(AWS::HTTPMethod::Post);
+    ASSERT_TRUE(another_client.sendAndReadBody(another_request).has_value());
+    ASSERT_EQ(http_client->getRequests(), 3);
+    expectSignedNear(*http_client, 2, now + skew);
+}
+
+/// The same error from a service whose clock is the same as the clock of this host has another cause:
+/// the request is not sent again.
+TEST(AWSServiceClient, DoesNotRetryASignatureErrorWithoutClockSkew)
+{
+    auto http_client = std::make_shared<ScriptedHTTPClient>(VectorWithMemoryTracking<ScriptedHTTPClient::Responder>{
+        [] { return withDateOfService(makeResponse(403, R"({"__type": "InvalidSignatureException", "message": "no"})"), std::chrono::seconds(0)); },
+        [] { return makeResponse(200, R"({"ok": true})"); },
+    });
+    auto client = makeClient(http_client, std::make_shared<AWS::StaticCredentialsProvider>("key", "secret"));
+
+    auto request = client.createRequest(AWS::HTTPMethod::Post);
+    auto outcome = client.sendAndReadBody(request);
+
+    ASSERT_FALSE(outcome.has_value());
+    EXPECT_EQ(outcome.error().type, AWS::ErrorType::INVALID_SIGNATURE);
+    EXPECT_EQ(http_client->getRequests(), 1);
+}
+
+/// A request that is not signed does not depend on the clock: an error is not sent again because of the time of the service.
+TEST(AWSServiceClient, DoesNotCorrectTheClockSkewOfUnsignedRequests)
+{
+    auto http_client = std::make_shared<ScriptedHTTPClient>(VectorWithMemoryTracking<ScriptedHTTPClient::Responder>{
+        [] { return withDateOfService(makeResponse(403, R"({"__type": "AccessDeniedException", "message": "no"})"), std::chrono::hours(1)); },
+        [] { return makeResponse(200, R"({"ok": true})"); },
+    });
+    auto client = makeClient(http_client);
+
+    auto request = client.createRequest(AWS::HTTPMethod::Post);
+    auto outcome = client.sendAndReadBody(request);
+
+    ASSERT_FALSE(outcome.has_value());
+    EXPECT_EQ(http_client->getRequests(), 1);
 }
 
 TEST(AWSResourceClient, RequestForURL)

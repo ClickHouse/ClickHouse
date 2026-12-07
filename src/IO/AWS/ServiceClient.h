@@ -40,6 +40,10 @@ public:
         /// for a service whose errors have rules of their own. It reads the body of the response.
         std::function<Error(HTTPResponse &)> error_parser;
         String user_agent;
+        /// The difference between the clock of the service and the clock of this host, which the responses tell:
+        /// the requests are signed for the time of the service. The clients that are made of copies of one
+        /// configuration talk to one service, and they share what they have learned about its clock.
+        std::shared_ptr<ClockSkew> clock_skew = std::make_shared<ClockSkew>();
     };
 
     /// The requests are not signed if `credentials_provider_` is nullptr.

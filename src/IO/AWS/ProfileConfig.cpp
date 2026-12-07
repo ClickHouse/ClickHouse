@@ -6,6 +6,7 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <filesystem>
@@ -292,6 +293,64 @@ Profile loadProfile(const String & name)
             res.values[key] = value;
 
     return res;
+}
+
+namespace
+{
+
+bool isTrueValue(std::string_view value)
+{
+    return value == "1" || std::ranges::equal(value, std::string_view("true"), {}, [](char c) { return toLowerASCII(c); });
+}
+
+/// The name of a service as it is in the name of an environment variable, such as `BEDROCK_RUNTIME` of `bedrock-runtime`.
+/// The names of the services in a `[services name]` section are compared in this form as well.
+String normalizeServiceName(std::string_view service)
+{
+    String res(service);
+    for (char & c : res)
+        c = (c == ' ' || c == '-') ? '_' : toUpperASCII(c);
+    return res;
+}
+
+}
+
+String getConfiguredEndpoint(std::string_view service)
+{
+    if (isTrueValue(getEnvironmentVariable("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS")))
+        return {};
+
+    const auto files = getCachedProfileFiles();
+    const Profile * profile = files->config.tryGetProfile(getProfileName());
+    if (profile && isTrueValue(profile->getValue("ignore_configured_endpoint_urls")))
+        return {};
+
+    /// The endpoint of the service goes before the one of all the services, and the environment goes before the profile.
+    const String service_name = normalizeServiceName(service);
+    if (String endpoint = getEnvironmentVariable(("AWS_ENDPOINT_URL_" + service_name).c_str()); !endpoint.empty())
+        return endpoint;
+    if (String endpoint = getEnvironmentVariable("AWS_ENDPOINT_URL"); !endpoint.empty())
+        return endpoint;
+
+    if (!profile)
+        return {};
+
+    if (const String & services_name = profile->getValue("services"); !services_name.empty())
+    {
+        if (auto it = files->config.services.find(services_name); it != files->config.services.end())
+        {
+            /// A setting of a service is kept as the name of the service, a dot, and the name of the setting.
+            static constexpr std::string_view suffix = ".endpoint_url";
+            for (const auto & [name, value] : it->second.values)
+            {
+                if (!value.empty() && name.ends_with(suffix)
+                    && normalizeServiceName(std::string_view(name).substr(0, name.size() - suffix.size())) == service_name)
+                    return value;
+            }
+        }
+    }
+
+    return profile->getValue("endpoint_url");
 }
 
 }

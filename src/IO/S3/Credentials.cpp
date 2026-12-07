@@ -1247,11 +1247,17 @@ SSOCredentialsProvider::BearerToken SSOCredentialsProvider::getSessionToken(cons
     {
         CachedToken cached_token = loadSessionTokenFile(session_name);
         if (cached_token.access_token.empty())
+        {
             LOG_TRACE(logger, "Access token for SSO not available");
-        else if (cached_token.expires_at < now)
-            LOG_ERROR(logger, "Cached Token is already expired at {}", AWS::formatISO8601(cached_token.expires_at));
+        }
         else
+        {
+            /// A token that has expired already is taken as well: it is not given to anyone (see below), but it is what
+            /// makes the refresh below ask for a new one, with the refresh token of the file, which lives much longer.
+            if (cached_token.expires_at < now)
+                LOG_ERROR(logger, "Cached Token is already expired at {}", AWS::formatISO8601(cached_token.expires_at));
             session_token = {std::move(cached_token.access_token), cached_token.expires_at};
+        }
     }
 
     if (!session_token.token.empty()

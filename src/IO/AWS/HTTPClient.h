@@ -4,11 +4,14 @@
 
 #if USE_AWS_S3
 
+#include <IO/AWS/DateTime.h>
 #include <IO/AWS/Error.h>
 #include <IO/AWS/HTTP.h>
 #include <IO/ReadBuffer.h>
 
+#include <atomic>
 #include <chrono>
+#include <optional>
 
 
 namespace DB::AWS
@@ -89,6 +92,32 @@ public:
 private:
     const size_t max_retries;
     const UInt64 scale_factor_ms;
+};
+
+/// The clock of this host can be wrong, and a signature is valid only for some minutes around the time it was made at.
+/// So the time of a service is learned from its responses, and the requests are signed for that time.
+/// One object is for one service: the clients of the service share it.
+class ClockSkew
+{
+public:
+    /// What is added to the time of this host to get the time of the service.
+    [[nodiscard]] std::chrono::milliseconds get() const { return std::chrono::milliseconds(skew_ms.load(std::memory_order_relaxed)); }
+
+    /// Remembers what a response tells about the clock, see `measure`, and returns it.
+    std::optional<std::chrono::milliseconds> update(const HTTPHeaders & headers, TimePoint sent_time, TimePoint received_time);
+
+    /// The difference between the time of the service, which is in the `Date` header of its response, and the time
+    /// of this host when the response has come. Nothing if the response does not tell it: there is no such header,
+    /// the response is from a cache (it has the time when it was made), or the request took too long.
+    static std::optional<std::chrono::milliseconds> measure(const HTTPHeaders & headers, TimePoint sent_time, TimePoint received_time);
+
+    /// Whether a request has failed because it was signed for a wrong time: the error is one that the services give
+    /// for it, and the difference of the clocks that its response tells, `measured`, is far from the one that the request
+    /// was signed with, `used`. Such a request is sent again at once: the next signature is made for the right time.
+    static bool isCauseOf(const Error & error, std::optional<std::chrono::milliseconds> measured, std::chrono::milliseconds used);
+
+private:
+    std::atomic<Int64> skew_ms{0};
 };
 
 /// A new value for `amz-sdk-invocation-id`: it is the same for all attempts of one request.

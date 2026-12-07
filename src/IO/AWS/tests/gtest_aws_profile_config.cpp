@@ -10,11 +10,44 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <filesystem>
+#include <optional>
 
 #include <unistd.h>
 
 using namespace DB;
+
+namespace
+{
+
+/// Sets or unsets an environment variable, and puts back what was there. The tests run in one thread.
+class ScopedEnvironmentVariable
+{
+public:
+    ScopedEnvironmentVariable(const char * name_, std::optional<String> value) : name(name_)
+    {
+        if (const char * current = ::getenv(name)) /// NOLINT(concurrency-mt-unsafe)
+            previous = current;
+        set(value);
+    }
+
+    ~ScopedEnvironmentVariable() { set(previous); }
+
+private:
+    void set(const std::optional<String> & value) const
+    {
+        if (value)
+            ::setenv(name, value->c_str(), /* overwrite */ 1); /// NOLINT(concurrency-mt-unsafe)
+        else
+            ::unsetenv(name); /// NOLINT(concurrency-mt-unsafe)
+    }
+
+    const char * const name;
+    std::optional<String> previous;
+};
+
+}
 
 /// The format: https://docs.aws.amazon.com/sdkref/latest/guide/file-format.html
 
@@ -221,6 +254,87 @@ TEST(AWSProfileConfig, Load)
 
     /// The same file read as a credentials file has no such profile.
     EXPECT_TRUE(AWS::ProfileConfig::load(path.string(), /* is_config_file */ false).profiles.empty());
+}
+
+/// The endpoint of a service that is set outside of its client, in the order in which the AWS SDKs take it:
+/// https://docs.aws.amazon.com/sdkref/latest/guide/feature-ss-endpoints.html
+TEST(AWSProfileConfig, ConfiguredEndpoint)
+{
+    auto path = std::filesystem::temp_directory_path() / ("gtest_aws_configured_endpoint_" + std::to_string(getpid()));
+    auto write_config = [&](const String & content)
+    {
+        WriteBufferFromFile out(path.string());
+        writeString(content, out);
+        out.finalize();
+        AWS::reloadCachedProfileFiles();
+    };
+
+    ScopedEnvironmentVariable config_file("AWS_CONFIG_FILE", path.string());
+    ScopedEnvironmentVariable credentials_file("AWS_SHARED_CREDENTIALS_FILE", path.string() + ".none");
+    ScopedEnvironmentVariable default_profile("AWS_DEFAULT_PROFILE", std::nullopt);
+    ScopedEnvironmentVariable profile("AWS_PROFILE", "dev");
+    ScopedEnvironmentVariable no_ignore("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", std::nullopt);
+    ScopedEnvironmentVariable no_global("AWS_ENDPOINT_URL", std::nullopt);
+    ScopedEnvironmentVariable no_glue("AWS_ENDPOINT_URL_GLUE", std::nullopt);
+    ScopedEnvironmentVariable no_runtime("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", std::nullopt);
+    /// The files that are read here must not stay for the tests that follow.
+    SCOPE_EXIT({
+        std::filesystem::remove(path);
+        AWS::reloadCachedProfileFiles();
+    });
+
+    /// Nothing is set.
+    write_config("[profile dev]\nregion = eu-central-1\n");
+    EXPECT_EQ(AWS::getConfiguredEndpoint("glue"), "");
+
+    /// The endpoint of the profile is for all the services.
+    write_config(
+        "[profile dev]\nservices = local\nendpoint_url = http://profile.test:1\n"
+        "[profile other]\nendpoint_url = http://other.test:1\n"
+        "[services local]\nGlue =\n  endpoint_url = http://services.test:2\ns3 =\n  endpoint_url = http://s3.test:2\n"
+        "bedrock runtime =\n  endpoint_url = http://runtime.test:2\n");
+    EXPECT_EQ(AWS::getConfiguredEndpoint("sts"), "http://profile.test:1");
+
+    /// The one of the service in the `services` section goes before it. The name of the service is compared
+    /// without regard to the case, and a space or a hyphen in it is the same as an underscore.
+    EXPECT_EQ(AWS::getConfiguredEndpoint("glue"), "http://services.test:2");
+    EXPECT_EQ(AWS::getConfiguredEndpoint("s3"), "http://s3.test:2");
+    EXPECT_EQ(AWS::getConfiguredEndpoint("bedrock-runtime"), "http://runtime.test:2");
+
+    {
+        /// The environment goes before the profile, and there the variable of the service goes first.
+        ScopedEnvironmentVariable global("AWS_ENDPOINT_URL", "http://environment.test:3");
+        EXPECT_EQ(AWS::getConfiguredEndpoint("glue"), "http://environment.test:3");
+        EXPECT_EQ(AWS::getConfiguredEndpoint("sts"), "http://environment.test:3");
+
+        ScopedEnvironmentVariable glue("AWS_ENDPOINT_URL_GLUE", "http://glue.test:4");
+        ScopedEnvironmentVariable runtime("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "http://runtime.test:4");
+        EXPECT_EQ(AWS::getConfiguredEndpoint("glue"), "http://glue.test:4");
+        EXPECT_EQ(AWS::getConfiguredEndpoint("bedrock-runtime"), "http://runtime.test:4");
+        EXPECT_EQ(AWS::getConfiguredEndpoint("sts"), "http://environment.test:3");
+
+        /// All of them can be turned off: in the environment.
+        ScopedEnvironmentVariable ignore("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "TRUE");
+        EXPECT_EQ(AWS::getConfiguredEndpoint("glue"), "");
+        EXPECT_EQ(AWS::getConfiguredEndpoint("sts"), "");
+    }
+
+    {
+        /// Or in the profile: then the environment is not looked at either.
+        ScopedEnvironmentVariable glue("AWS_ENDPOINT_URL_GLUE", "http://glue.test:4");
+        write_config("[profile dev]\nignore_configured_endpoint_urls = true\nendpoint_url = http://profile.test:1\n");
+        EXPECT_EQ(AWS::getConfiguredEndpoint("glue"), "");
+
+        write_config("[profile dev]\nignore_configured_endpoint_urls = false\nendpoint_url = http://profile.test:1\n");
+        EXPECT_EQ(AWS::getConfiguredEndpoint("glue"), "http://glue.test:4");
+    }
+
+    /// Another profile is the one that is used.
+    {
+        ScopedEnvironmentVariable other("AWS_PROFILE", "other");
+        write_config("[profile dev]\nendpoint_url = http://profile.test:1\n[profile other]\nendpoint_url = http://other.test:1\n");
+        EXPECT_EQ(AWS::getConfiguredEndpoint("glue"), "http://other.test:1");
+    }
 }
 
 #endif

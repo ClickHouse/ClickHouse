@@ -283,6 +283,18 @@ String Client::getEndpointForRegion(const String & region)
     return res;
 }
 
+String Client::getDefaultEndpoint(const String & region)
+{
+    String endpoint = DB::AWS::getConfiguredEndpoint("glue");
+    if (endpoint.empty())
+        return getEndpointForRegion(region);
+
+    /// An endpoint that is given without a scheme is an `https` one, as for the AWS SDKs.
+    if (!endpoint.starts_with("http://") && !endpoint.starts_with("https://"))
+        endpoint = "https://" + endpoint;
+    return endpoint;
+}
+
 Client::Client(
     DB::AWS::HTTPClientPtr http_client_,
     DB::AWS::CredentialsProviderPtr credentials_provider_,
@@ -292,7 +304,7 @@ Client::Client(
     : http_client(std::move(http_client_))
     , credentials_provider(std::move(credentials_provider_))
 {
-    configuration.endpoint = endpoint_override.empty() ? getEndpointForRegion(region) : endpoint_override;
+    configuration.endpoint = endpoint_override.empty() ? getDefaultEndpoint(region) : endpoint_override;
     configuration.signing.region = region;
     configuration.signing.service = "glue";
     configuration.error_format = DB::AWS::ServiceClient::ErrorFormat::JSON;

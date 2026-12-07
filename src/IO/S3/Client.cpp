@@ -465,45 +465,6 @@ Error makeEndpointResolutionError(String message)
     return Error(ErrorType::ENDPOINT_RESOLUTION_FAILURE, "ENDPOINT_RESOLUTION_FAILURE", std::move(message), /*retryable*/ false);
 }
 
-/// The clock of the client can be wrong, and a signature is valid only for some minutes around the time it was made at.
-/// So the time of the server is learned from its responses, and the requests are signed for that time.
-
-/// A request that took longer says little about the clock.
-constexpr auto CLOCK_SKEW_MAX_TRUSTED_REQUEST_DURATION = std::chrono::minutes(15);
-/// A signature fails if the clocks differ by more than that.
-constexpr auto CLOCK_SKEW_DETECTION_THRESHOLD = std::chrono::minutes(4);
-
-std::optional<std::chrono::milliseconds> measureClockSkew(const AWS::HTTPHeaders & headers, AWS::TimePoint sent_time, AWS::TimePoint received_time)
-{
-    auto it = headers.find("date");
-    /// A response from a cache has the time when it was made, not the current one.
-    if (it == headers.end() || headers.contains("age"))
-        return {};
-
-    auto server_time = AWS::tryParseDateTime(it->second);
-    if (!server_time)
-        return {};
-
-    if (received_time - sent_time > CLOCK_SKEW_MAX_TRUSTED_REQUEST_DURATION)
-        return {};
-
-    return std::chrono::duration_cast<std::chrono::milliseconds>(*server_time - received_time);
-}
-
-bool isClockSkewError(const Error & error)
-{
-    switch (error.type)
-    {
-        case ErrorType::INVALID_SIGNATURE:
-        case ErrorType::SIGNATURE_DOES_NOT_MATCH:
-        case ErrorType::REQUEST_TIME_TOO_SKEWED:
-        case ErrorType::ACCESS_DENIED:
-            return true;
-        default:
-            return error.code == "AuthFailure";
-    }
-}
-
 template <typename RequestType>
 const String * getKeyOfRequest(const RequestType & request)
 {
@@ -1008,7 +969,7 @@ Outcome<AWS::HTTPResponse> Client::sendHTTPRequest(AWS::HTTPRequest & http_reque
 
             if (!response.client_error)
             {
-                measured_clock_skew = measureClockSkew(response.headers, sent_time, std::chrono::system_clock::now());
+                measured_clock_skew = AWS::ClockSkew::measure(response.headers, sent_time, std::chrono::system_clock::now());
                 if (measured_clock_skew)
                     clock_skew_ms.store(measured_clock_skew->count(), std::memory_order_relaxed);
             }
@@ -1048,8 +1009,7 @@ Outcome<AWS::HTTPResponse> Client::sendHTTPRequest(AWS::HTTPRequest & http_reque
         /// A signature that was made at a time that is too far from the time of the service is rejected.
         /// The time of the service is known from the response by now, so the next attempt can be made at once.
         bool sleep_before_retry = true;
-        if (measured_clock_skew && isClockSkewError(error)
-            && std::chrono::abs(*measured_clock_skew - used_clock_skew) > CLOCK_SKEW_DETECTION_THRESHOLD)
+        if (AWS::ClockSkew::isCauseOf(error, measured_clock_skew, used_clock_skew))
         {
             error.retryable = true;
             sleep_before_retry = false;
