@@ -443,7 +443,7 @@ void appendConfigProperties(
             continue;
         std::string key = prefix.empty() ? child : prefix + "." + child;
         if (config.has(key))
-            out.push_back("--" + key + "=" + config.getRawString(key));
+            out.push_back("--" + key + "=" + config.getString(key));
         appendConfigProperties(config, key, keep, out);
     }
 }
@@ -465,9 +465,7 @@ std::vector<std::string> extractConfigValues(const std::string & config_file, co
 std::string getEffectiveConfigValue(
     const std::vector<std::string> & server_args, const std::string & config_file, const std::string & key)
 {
-    /// One configuration of both, as the server has it: the properties of the arguments in a layer over the loaded file,
-    /// so that `${...}` references are expanded the same way, e.g. `<path>${macros.data_path}</path>` with
-    /// `-- --macros.data_path=/mnt/clickhouse/`.
+    /// One configuration of both, as the server has it: the properties of the arguments in a layer over the loaded file.
     DB::ConfigProcessor processor(config_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
     auto loaded = processor.loadConfig(/* allow_zk_includes = */ true);
     Poco::AutoPtr<Poco::Util::LayeredConfiguration> config = new Poco::Util::LayeredConfiguration;
@@ -606,23 +604,11 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
     argsToConfig(Poco::Util::Application::ArgVec(server_args.begin(), server_args.end()), *layered, /* priority = */ -100);
     const auto & config = *layered;
 
-    /// A selector can refer to another property (`${macros.users_file}`), which the server reads only after it resolves
-    /// the elements included from ZooKeeper, and those can be anywhere: its value is not known without ZooKeeper.
-    auto get_selector = [&](const std::string & key)
-    {
-        std::string raw = config.getRawString(key, "");
-        if (loaded.has_zk_includes && raw.contains("${"))
-            throw Poco::Exception("the users configuration file is selected by `" + key + "` = `" + raw
-                + "`, which refers to other properties, and the configuration has elements included from ZooKeeper "
-                "(`from_zk`), so it cannot be found without ZooKeeper");
-        return config.getString(key, "");
-    };
-
     /// Every users configuration file the server loads: `users_config` (or the main configuration itself without
     /// `user_directories`), and the storages of the `users_xml` type in `user_directories` under any of their names,
     /// possibly repeated (`users_xml[1]`), as `AccessControl::addStoragesFromUserDirectoriesConfig` reads them.
     std::vector<std::string> users_files;
-    if (std::string path = get_selector("users_config"); !path.empty())
+    if (std::string path = config.getString("users_config", ""); !path.empty())
         users_files.push_back(resolve(path));
     else if (!config.has("user_directories"))
         users_files.push_back(config_file);
@@ -633,7 +619,7 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
     {
         std::string type = storage.substr(0, storage.find('['));
         if (type == "users_xml" || type == "users.xml" || type == "users_config")
-            users_files.push_back(resolve(get_selector("user_directories." + storage + ".path")));
+            users_files.push_back(resolve(config.getString("user_directories." + storage + ".path", "")));
     }
 
     /// The same file referenced twice (e.g. the legacy `users_config` and the `users_xml` storage both naming
