@@ -7002,17 +7002,18 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     {
                         if (!rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
                             return false;
-                        /// The text of a key of these types has no dots, so a key is the part of the name up to the first
-                        /// dot, and the name and the names under it can be resolved only if that part parses as a key
-                        /// (`key_label` is no key of a `Map(UInt64, ...)`, and neither is anything under it). The keys of
-                        /// an `Enum` are its names, which may contain dots, but can be listed. The keys of other types may
-                        /// contain dots (`key_127.0.0.1` of a `Map(IPv4, ...)`), so any name is assumed.
+                        /// A key subcolumn `key_k` is resolved only as a whole: the name `key_k.x` is the key `k.x`, never
+                        /// a subcolumn `x` of the value of the key `k`. The text of a key of these types has no dots, so
+                        /// neither the names under the name nor the name itself, if it has a dot, can be a key, and the
+                        /// name is resolved only if it parses as a key (`key_label` and `key_5.label` are no keys of a
+                        /// `Map(UInt64, ...)`). The keys of an `Enum` are its names, which may contain dots, but can be
+                        /// listed. The keys of other types may contain dots (`key_127.0.0.1` of a `Map(IPv4, ...)`), so
+                        /// any name is assumed.
                         DataTypePtr key_type = removeLowCardinalityAndNullable(map->getKeyType());
                         auto may_be_key_name = [&](const String & key_name)
                         {
                             String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + key_name;
-                            return subcolumn_name == rest || subcolumn_name.starts_with(String(rest) + ".")
-                                || rest.starts_with(subcolumn_name + ".");
+                            return subcolumn_name == rest || subcolumn_name.starts_with(String(rest) + ".");
                         };
                         if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(key_type.get()))
                             return std::ranges::any_of(enum8->getValues(), [&](const auto & value) { return may_be_key_name(value.first); });
@@ -7021,9 +7022,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         WhichDataType which(key_type);
                         if (!which.isInteger() && !which.isUUID() && !which.isDate() && !which.isDate32())
                             return true;
-                        std::string_view key = rest.substr(DataTypeMap::KEY_SUBCOLUMN_PREFIX.size());
-                        key = key.substr(0, key.find('.'));
-                        return map->tryGetSubcolumnType(String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + String(key)) != nullptr;
+                        return map->tryGetSubcolumnType(rest) != nullptr;
                     }
                     if (typeid_cast<const DataTypeDynamic *>(unwrapped))
                     {
