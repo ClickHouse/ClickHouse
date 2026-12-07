@@ -58,7 +58,7 @@ It applies only when the hash table is split into parts, as described for the [`
 The JOIN uses the Robin Hood mode in two ways:
 
 1. Before a part grows, the JOIN checks whether the growth would make it spill to disk or exceed its memory limit. The memory limit is the strictest of `max_memory_usage` and the memory limits of the user and the server. If so, the part switches to the Robin Hood mode in place, without allocating memory. After that, the other parts also switch instead of growing.
-2. If the JOIN is about to spill anyway, it first rebuilds its parts in the Robin Hood mode in half their memory. It does this only if the rebuild avoids the spill and the new buffers fit in memory. A part that is more than 45% full cannot be rebuilt, so it switches in place when it next grows.
+2. If the JOIN is about to spill anyway, it first rebuilds its parts in the Robin Hood mode in half their memory. It does this only if the rebuild avoids the spill and the new buffers fit in memory. A part that is more than 45% full cannot be rebuilt, so it switches in place when it next grows. When the workload scheduler asks the JOIN to [spill reclaimable memory](/concepts/features/configuration/server-config/workload-scheduling#spilling-reclaimable-memory), the JOIN spills without this rebuild.
 
 If this is not enough, the JOIN spills to disk as described in [How spilling works](#how-spilling-works), or fails with `MEMORY_LIMIT_EXCEEDED` at the memory limit.
 
