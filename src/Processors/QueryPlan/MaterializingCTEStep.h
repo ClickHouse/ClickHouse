@@ -117,7 +117,7 @@ public:
     /// node can be spliced out of the plan.
     bool eraseCTEs(const MaterializedCTESet & ctes_to_erase);
 
-    bool hasCTEs() const { return !ctes.empty(); }
+    [[nodiscard]] bool hasCTEs() const { return !ctes.empty(); }
 
     /// Drop all CTEs of this step, when nothing below it reads them.
     void detachCTEs() { ctes.clear(); }
