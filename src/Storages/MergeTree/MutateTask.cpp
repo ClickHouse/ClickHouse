@@ -5793,11 +5793,6 @@ bool MutateTask::prepare()
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
 
-    /// The rows TTL bound stays `NEVER` while a row with TTL 0 remains, so a mutation that may delete such rows recalculates it.
-    if (ctx->execute_ttl_type == ExecuteTTLType::NONE && ctx->mutating_pipeline_builder.initialized()
-        && ctx->interpreter->isAffectingAllColumns() && ctx->source_part->ttl_infos.table_ttl.max == MergeTreeDataPartTTLInfo::NEVER)
-        ctx->execute_ttl_type = ExecuteTTLType::RECALCULATE;
-
     /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.
     /// A hardlinked `ttl.txt` keeps them, so the part in memory must keep them too.
     if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times] && (rewrites_all_columns || ctx->execute_ttl_type != ExecuteTTLType::NONE))
