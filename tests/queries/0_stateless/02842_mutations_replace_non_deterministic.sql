@@ -155,3 +155,43 @@ ORDER BY command;
 
 DROP TABLE t_mutations_nondeterministic SYNC;
 DROP TABLE t_mutations_lc_empty;
+
+-- SELECT of a LowCardinality column from a non-empty table
+
+CREATE TABLE t_mutations_nondeterministic (id UInt64, v LowCardinality(Nullable(String)))
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/02842_mutations_replace', '1')
+ORDER BY id;
+
+CREATE TABLE t_mutations_lc_one (s LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO t_mutations_nondeterministic VALUES (10, 'a');
+INSERT INTO t_mutations_lc_one VALUES ('b');
+
+ALTER TABLE t_mutations_nondeterministic UPDATE v = (SELECT s FROM t_mutations_lc_one) WHERE 1;
+
+SELECT id, v FROM t_mutations_nondeterministic ORDER BY id;
+
+SELECT command FROM system.mutations
+WHERE database = currentDatabase() AND table = 't_mutations_nondeterministic' AND is_done
+ORDER BY command;
+
+DROP TABLE t_mutations_nondeterministic SYNC;
+DROP TABLE t_mutations_lc_one;
+
+-- SELECT of a Variant from an empty result
+
+CREATE TABLE t_mutations_nondeterministic (id UInt64, v Variant(UInt8, String))
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/02842_mutations_replace', '1')
+ORDER BY id;
+
+INSERT INTO t_mutations_nondeterministic VALUES (10, 'a');
+
+ALTER TABLE t_mutations_nondeterministic UPDATE v = (SELECT 1::Variant(UInt8, String) WHERE 0) WHERE 1;
+
+SELECT id, v FROM t_mutations_nondeterministic ORDER BY id;
+
+SELECT command FROM system.mutations
+WHERE database = currentDatabase() AND table = 't_mutations_nondeterministic' AND is_done
+ORDER BY command;
+
+DROP TABLE t_mutations_nondeterministic SYNC;
