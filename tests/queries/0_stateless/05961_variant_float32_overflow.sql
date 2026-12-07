@@ -40,3 +40,5 @@ SELECT JSONExtract('{"v":[1e100,"inf"]}', 'v', 'Variant(Tuple(Float32, String), 
 SELECT JSONExtract('{"v":1e100}', 'v', 'Variant(LowCardinality(Float32), Float64)') AS v, variantType(v), toString(v);
 SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(JSON(x Float32), JSON(x Float64))', '{"v":{"x":1e100}}\n{"v":{"x":1e30}}');
 SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(Array(JSON(x Float32)), Array(JSON(x Float64)))', '{"v":[{"x":1e100}]}');
+SELECT JSONExtract('[1e100,1.5]', 'Variant(Tuple(Variant(Float32), UInt8), Tuple(Float64, UInt8))') AS v, variantType(v);
+SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(JSON(a UInt8, x Variant(Float32)), JSON(x Float64))', '{"v":{"x":1e100}}') SETTINGS type_json_skip_invalid_typed_paths = 1;

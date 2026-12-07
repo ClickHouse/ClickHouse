@@ -1961,6 +1961,7 @@ public:
         }
 
         bool narrow_float_overflow = false;
+        bool any_narrow_float_overflow = false;
 
         /// First pass: try variants without truncating fractional JSON numbers to integer types
         /// or converting numbers to `Bool`.
@@ -1988,6 +1989,7 @@ public:
                 {
                     if (narrow_float_overflow)
                     {
+                        any_narrow_float_overflow = true;
                         variant.popBack(variant.size() - prev_size);
                         continue;
                     }
@@ -2013,6 +2015,7 @@ public:
             {
                 if (narrow_float_overflow)
                 {
+                    any_narrow_float_overflow = true;
                     variant.popBack(variant.size() - prev_size);
                     continue;
                 }
@@ -2022,6 +2025,10 @@ public:
                 return true;
             }
         }
+
+        /// Let an enclosing `Variant` alternative holding this node be rejected too.
+        if (any_narrow_float_overflow && insert_settings.narrow_float_overflow)
+            *insert_settings.narrow_float_overflow = true;
 
         error = fmt::format("cannot read Variant value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
         return false;

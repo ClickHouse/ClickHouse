@@ -38,3 +38,5 @@ inf	Float32
 {"x":1e100}	JSON(x Float64)
 {"x":1e30}	JSON(x Float32)
 ['{"x":1e100}']	Array(JSON(x Float64))
+(1e100,1)	Tuple(Float64, UInt8)
+{"x":1e100}	JSON(x Float64)
