@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <random>
+#include <utility>
 
 #include <Poco/Exception.h>
 #include <Poco/Net/HTTPResponse.h>
@@ -405,21 +406,15 @@ EndpointURL parseEndpointURL(const String & endpoint, const String & default_sch
     return res;
 }
 
-/// The name of the host from a URL, or from a host with a port, that a server has sent.
-String getHostOfEndpoint(std::string_view endpoint)
-{
-    if (size_t pos = endpoint.find("://"); pos != std::string_view::npos)
-        endpoint.remove_prefix(pos + 3);
-    return String(endpoint.substr(0, endpoint.find_first_of("/:?")));
-}
-
 /// The endpoint that S3 tells to send the request to instead: in the `Location` header of a redirect,
-/// or in the document of the error.
+/// or in the document of the error. Only the host is taken from it, as the AWS SDK did: the request goes on
+/// with the scheme and the port of the endpoint of the client. The endpoints of S3 are named by their hosts,
+/// and a response must not be able to change the scheme of a request.
 String extractEndpoint(const Error & error)
 {
     if (auto it = error.headers.find("location"); it != error.headers.end())
-        return getHostOfEndpoint(it->second);
-    return getHostOfEndpoint(error.getDetail("Endpoint"));
+        return AWS::getHostOfURL(it->second);
+    return AWS::getHostOfURL(error.getDetail("Endpoint"));
 }
 
 String findRegionInError(const Error & error)
@@ -434,7 +429,7 @@ String findRegionInError(const Error & error)
     /// `bucket.s3.region.amazonaws.com`, `bucket.s3-region.amazonaws.com`, or `s3.region.amazonaws.com/bucket`.
     if (auto it = error.headers.find("location"); it != error.headers.end())
     {
-        String host = getHostOfEndpoint(it->second);
+        String host = AWS::getHostOfURL(it->second);
         size_t pos = host.find(".amazonaws.com");
         if (pos == 0 || pos == String::npos)
             return {};
@@ -973,7 +968,7 @@ Outcome<AWS::HTTPResponse> Client::sendHTTPRequest(AWS::HTTPRequest & http_reque
 
     AWS::SigningParameters signing = target.signing;
     size_t region_switches = 0;
-    bool has_session_token_header = false;
+    bool is_signed = false;
     std::optional<Error> previous_error;
 
     for (size_t retries = 0;; ++retries)
@@ -1001,13 +996,13 @@ Outcome<AWS::HTTPResponse> Client::sendHTTPRequest(AWS::HTTPRequest & http_reque
             else
                 credentials = getCredentials();
 
-            /// The previous attempt could have been signed with a session token, and this one without it.
-            if (has_session_token_header)
-                http_request.removeHeader(signing.session_token_header);
-            has_session_token_header = credentials.isComplete() && !credentials.session_token.empty();
+            /// The previous attempt could have been signed with a session token and this one without it,
+            /// or this one could have no credentials at all: then it is sent anonymous, not with the old signature.
+            if (std::exchange(is_signed, false))
+                AWS::removeSignature(http_request, signing);
 
             signing.time = sent_time + used_clock_skew;
-            AWS::signRequest(http_request, credentials, signing);
+            is_signed = AWS::signRequest(http_request, credentials, signing);
 
             AWS::HTTPResponse response = http_client->makeRequest(http_request);
 

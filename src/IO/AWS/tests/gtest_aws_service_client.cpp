@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <functional>
 #include <mutex>
 
@@ -50,11 +51,12 @@ public:
 
     explicit ScriptedHTTPClient(VectorWithMemoryTracking<Responder> script_) : script(std::move(script_)) {}
 
-    AWS::HTTPResponse makeRequest(AWS::HTTPRequest &) const override
+    AWS::HTTPResponse makeRequest(AWS::HTTPRequest & request) const override
     {
         std::lock_guard lock(mutex);
         if (requests >= script.size())
             throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "The script has no response for the request {}", requests + 1);
+        headers_of_requests.push_back(request.headers);
         return script[requests++]();
     }
 
@@ -69,10 +71,38 @@ public:
         return requests;
     }
 
+    /// The headers that the request had when it was sent for the given time, from zero.
+    [[nodiscard]] AWS::HTTPHeaders getHeadersOfRequest(size_t index) const
+    {
+        std::lock_guard lock(mutex);
+        return headers_of_requests.at(index);
+    }
+
 private:
     const VectorWithMemoryTracking<Responder> script;
     mutable std::mutex mutex;
     mutable size_t requests = 0;
+    mutable VectorWithMemoryTracking<AWS::HTTPHeaders> headers_of_requests;
+};
+
+/// Gives the next credentials of the script on every call, and the last ones after that.
+class ScriptedCredentialsProvider : public AWS::ICredentialsProvider
+{
+public:
+    explicit ScriptedCredentialsProvider(VectorWithMemoryTracking<AWS::Credentials> script_) : script(std::move(script_)) {}
+
+    AWS::Credentials getCredentials() override
+    {
+        std::lock_guard lock(mutex);
+        const auto & res = script[std::min(calls, script.size() - 1)];
+        ++calls;
+        return res;
+    }
+
+private:
+    const VectorWithMemoryTracking<AWS::Credentials> script;
+    std::mutex mutex;
+    size_t calls = 0;
 };
 
 AWS::HTTPResponse makeResponse(int status, String body)
@@ -83,12 +113,15 @@ AWS::HTTPResponse makeResponse(int status, String body)
     return response;
 }
 
-AWS::ServiceClient makeClient(const std::shared_ptr<ScriptedHTTPClient> & http_client)
+AWS::ServiceClient makeClient(const std::shared_ptr<ScriptedHTTPClient> & http_client, AWS::CredentialsProviderPtr credentials_provider = nullptr)
 {
     AWS::ServiceClient::Configuration configuration;
     configuration.endpoint = "http://service.test:8080";
+    configuration.signing.region = "us-east-1";
+    configuration.signing.service = "service";
     configuration.error_format = AWS::ServiceClient::ErrorFormat::JSON;
-    return AWS::ServiceClient(http_client, nullptr, std::make_shared<AWS::ExponentialRetryStrategy>(3, 0), configuration);
+    return AWS::ServiceClient(
+        http_client, std::move(credentials_provider), std::make_shared<AWS::ExponentialRetryStrategy>(3, 0), configuration);
 }
 
 }
@@ -150,6 +183,51 @@ TEST(AWSServiceClient, DoesNotRetryWhenTheBodyOfASuccessIsLost)
         },
         Poco::Net::MessageException);
     EXPECT_EQ(http_client->getRequests(), 1);
+}
+
+/// A request that is sent again is the same object. When there are no credentials by the next attempt
+/// (their refresh has failed), the request is sent anonymous, as a request without credentials always is:
+/// the signature of the previous attempt, its date and its session token are not sent once more.
+/// And an attempt with credentials that have no session token does not send the token of the previous ones.
+TEST(AWSServiceClient, AttemptIsNotSentWithTheSignatureOfThePreviousOne)
+{
+    auto http_client = std::make_shared<ScriptedHTTPClient>(VectorWithMemoryTracking<ScriptedHTTPClient::Responder>{
+        [] { return makeResponse(500, R"({"__type": "InternalFailure", "message": "try again"})"); },
+        [] { return makeResponse(500, R"({"__type": "InternalFailure", "message": "try again"})"); },
+        [] { return makeResponse(200, R"({"ok": true})"); },
+    });
+    auto credentials_provider = std::make_shared<ScriptedCredentialsProvider>(VectorWithMemoryTracking<AWS::Credentials>{
+        AWS::Credentials("temporary_key", "secret", "the-session-token"),
+        AWS::Credentials{},
+        AWS::Credentials("permanent_key", "secret"),
+    });
+    auto client = makeClient(http_client, credentials_provider);
+
+    auto request = client.createRequest(AWS::HTTPMethod::Post);
+    auto outcome = client.sendAndReadBody(request);
+
+    ASSERT_TRUE(outcome.has_value());
+    ASSERT_EQ(http_client->getRequests(), 3);
+
+    const auto first = http_client->getHeadersOfRequest(0);
+    ASSERT_TRUE(first.contains("authorization"));
+    EXPECT_TRUE(first.at("authorization").starts_with("AWS4-HMAC-SHA256 Credential=temporary_key/"));
+    EXPECT_TRUE(first.contains("x-amz-date"));
+    ASSERT_TRUE(first.contains("x-amz-security-token"));
+    EXPECT_EQ(first.at("x-amz-security-token"), "the-session-token");
+
+    const auto second = http_client->getHeadersOfRequest(1);
+    EXPECT_FALSE(second.contains("authorization"));
+    EXPECT_FALSE(second.contains("x-amz-date"));
+    EXPECT_FALSE(second.contains("x-amz-security-token"));
+    EXPECT_TRUE(second.contains("host"));
+
+    const auto third = http_client->getHeadersOfRequest(2);
+    ASSERT_TRUE(third.contains("authorization"));
+    EXPECT_TRUE(third.at("authorization").starts_with("AWS4-HMAC-SHA256 Credential=permanent_key/"));
+    EXPECT_FALSE(third.at("authorization").contains("x-amz-security-token"));
+    EXPECT_TRUE(third.contains("x-amz-date"));
+    EXPECT_FALSE(third.contains("x-amz-security-token"));
 }
 
 TEST(AWSResourceClient, RequestForURL)

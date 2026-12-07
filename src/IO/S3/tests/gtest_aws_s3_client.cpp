@@ -3453,6 +3453,48 @@ TEST(IOTestAwsS3Client, SSOInvalidationDuringRefreshIsKept)
     EXPECT_EQ(credentials_requests, credentials_requests_before + 1);
 }
 
+/// The credentials are refreshed some time before they expire. A refresh that gets no credentials from the SSO portal
+/// leaves the current ones, which are good until they expire, and the next lookup asks the portal again.
+/// The credentials that a service has rejected are not kept that way.
+TEST(IOTestAwsS3Client, SSOFailedRefreshKeepsValidCredentials)
+{
+    initializeFiberSchedulerForTests();
+    const ProfileFileOnlyEnvironment environment;
+    writeSSOSessionProfile(environment);
+
+    /// The credentials expire inside the window of 120 seconds of the provider, so every lookup asks for new ones.
+    const auto expiration = std::chrono::system_clock::now() + std::chrono::seconds(100);
+    const std::string expiring_credentials = fmt::format(
+        R"({{"roleCredentials": {{"accessKeyId": "sso_access_key", "secretAccessKey": "sso_secret_key", "sessionToken": "sso_session_token", "expiration": {}}}}})",
+        std::chrono::duration_cast<std::chrono::milliseconds>(expiration.time_since_epoch()).count());
+
+    std::atomic<size_t> credentials_requests = 0;
+    FunctionHTTPServer portal([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    {
+        if (!isSSOCredentialsRequest(request))
+        {
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, "");
+            return;
+        }
+        /// Only the first request gets credentials: the others get a document without them.
+        sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, credentials_requests++ == 0 ? expiring_credentials : "{}");
+    });
+    auto provider = createSSOTestProvider(portal);
+
+    const auto credentials = provider->getCredentials();
+    ASSERT_EQ(credentials.access_key_id, "sso_access_key");
+    EXPECT_EQ(credentials_requests, 1);
+
+    EXPECT_EQ(provider->getCredentials(), credentials);
+    EXPECT_EQ(credentials_requests, 2);
+    EXPECT_EQ(provider->getCredentials(), credentials);
+    EXPECT_EQ(credentials_requests, 3);
+
+    provider->setNeedRefresh();
+    EXPECT_TRUE(provider->getCredentials().isEmpty());
+    EXPECT_EQ(credentials_requests, 4);
+}
+
 /// A failed IMDS load in a fiber gives no credentials instead of an error, because IMDS is a member of the credentials
 /// chain that is unavailable outside EC2, and the next load waits for the refresh interval. After an invalidation the
 /// credentials come from IMDSv1 when the token request fails.

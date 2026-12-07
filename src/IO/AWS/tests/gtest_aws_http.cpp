@@ -201,6 +201,30 @@ TEST(AWSHTTP, SetEndpoint)
     }
 }
 
+/// The host that a redirect of S3 names: in the `Location` header as a URL, or in the `Endpoint` of the error as a host.
+TEST(AWSHTTP, HostOfURL)
+{
+    EXPECT_EQ(AWS::getHostOfURL("bucket.s3.eu-west-1.amazonaws.com"), "bucket.s3.eu-west-1.amazonaws.com");
+    EXPECT_EQ(AWS::getHostOfURL("https://bucket.s3.eu-west-1.amazonaws.com/key?versionId=1"), "bucket.s3.eu-west-1.amazonaws.com");
+    EXPECT_EQ(AWS::getHostOfURL("https://s3.eu-west-1.amazonaws.com"), "s3.eu-west-1.amazonaws.com");
+    EXPECT_EQ(AWS::getHostOfURL("http://host?list-type=2"), "host");
+
+    /// The port is not a part of the host.
+    EXPECT_EQ(AWS::getHostOfURL("http://127.0.0.1:9001/bucket/key"), "127.0.0.1");
+    EXPECT_EQ(AWS::getHostOfURL("minio:9000"), "minio");
+
+    /// An IPv6 address keeps its brackets: its colons do not begin a port.
+    EXPECT_EQ(AWS::getHostOfURL("[::1]"), "[::1]");
+    EXPECT_EQ(AWS::getHostOfURL("[::1]:9001"), "[::1]");
+    EXPECT_EQ(AWS::getHostOfURL("http://[2001:db8::1]:9001/bucket/key"), "[2001:db8::1]");
+    EXPECT_EQ(AWS::getHostOfURL("https://[2001:db8::1]/bucket/key"), "[2001:db8::1]");
+
+    /// What is not a host is not made into one: the caller checks the result.
+    EXPECT_EQ(AWS::getHostOfURL(""), "");
+    EXPECT_EQ(AWS::getHostOfURL("http://"), "");
+    EXPECT_EQ(AWS::getHostOfURL("http://[::1/key"), "[::1");
+}
+
 TEST(AWSHTTP, Headers)
 {
     AWS::HTTPRequest request;

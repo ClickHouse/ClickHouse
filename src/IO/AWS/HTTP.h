@@ -56,6 +56,11 @@ String encodePath(std::string_view path);
 /// The reverse of `encodeURIComponent`. A malformed escape sequence is left as is. The plus sign is not a space.
 String decodeURIComponent(std::string_view value);
 
+/// The host of a URL, or of a host with a port, that a server has sent, such as the endpoint that a redirect names:
+/// a name, an IPv4 address, or an IPv6 address in its square brackets. The port is not a part of it.
+/// The result is not checked: an invalid text gives an invalid host.
+String getHostOfURL(std::string_view url);
+
 struct HTTPRequest
 {
     HTTPMethod method = HTTPMethod::Get;

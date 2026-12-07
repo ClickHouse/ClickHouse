@@ -138,6 +138,11 @@ std::string_view getAlgorithm(const SigningParameters & params)
     return params.google ? "GOOG4-HMAC-SHA256" : "AWS4-HMAC-SHA256";
 }
 
+std::string_view getDateHeader(const SigningParameters & params)
+{
+    return params.google ? "x-goog-date" : "x-amz-date";
+}
+
 String calculateSignature(
     const HTTPRequest & request,
     const Credentials & credentials,
@@ -208,13 +213,13 @@ String hashPayload(const HTTPRequest & request)
     return hexString(res, sizeof(res));
 }
 
-void signRequest(HTTPRequest & request, const Credentials & credentials, const SigningParameters & params)
+bool signRequest(HTTPRequest & request, const Credentials & credentials, const SigningParameters & params)
 {
     if (!credentials.isComplete())
-        return;
+        return false;
 
     const std::string_view content_sha256_header = params.google ? "x-goog-content-sha256" : "x-amz-content-sha256";
-    const std::string_view date_header = params.google ? "x-goog-date" : "x-amz-date";
+    const std::string_view date_header = getDateHeader(params);
 
     /// The signature of the previous attempt, if the request is being sent again.
     request.headers.erase("authorization");
@@ -253,6 +258,14 @@ void signRequest(HTTPRequest & request, const Credentials & credentials, const S
     authorization += ", Signature=";
     authorization += signature;
     request.headers["authorization"] = std::move(authorization);
+    return true;
+}
+
+void removeSignature(HTTPRequest & request, const SigningParameters & params)
+{
+    request.removeHeader("authorization");
+    request.removeHeader(getDateHeader(params));
+    request.removeHeader(params.session_token_header);
 }
 
 void presignRequest(HTTPRequest & request, const Credentials & credentials, const SigningParameters & params, UInt64 expiration_seconds)

@@ -48,8 +48,14 @@ struct SigningParameters
 
 /// Signs the request with the `Authorization` header. Adds the other headers that the signature needs:
 /// `host`, the date, the session token and the hash of the payload.
-/// Does nothing if the credentials are empty: the request stays anonymous.
-void signRequest(HTTPRequest & request, const Credentials & credentials, const SigningParameters & params);
+/// Does nothing and returns false if the credentials are empty: the request stays anonymous.
+bool signRequest(HTTPRequest & request, const Credentials & credentials, const SigningParameters & params);
+
+/// Removes the headers that `signRequest` has put for the credentials and the time of a signature: `Authorization`,
+/// the date and the session token. A request that is sent again is the same object, so the one who has signed it
+/// for an attempt calls this before the next one: there can be other credentials then, or none, and the request
+/// must not go with what is left of the old signature. The hash of the payload stays: it does not depend on them.
+void removeSignature(HTTPRequest & request, const SigningParameters & params);
 
 /// Signs the request with the parameters of the query string, so that its URL alone is enough to make the request
 /// for `expiration_seconds` since the time of the signature. The body is not a part of the signature.

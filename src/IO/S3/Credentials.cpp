@@ -1330,7 +1330,6 @@ void SSOCredentialsProvider::reload()
 
     LOG_TRACE(logger, "Requesting credentials for the account {}", sso_account_id);
     const auto response = getClient().send(request);
-    refresh_state.setLoaded();
 
     AWS::Credentials new_credentials;
     if (const auto document = tryParseJSONObject(response.body))
@@ -1349,6 +1348,17 @@ void SSOCredentialsProvider::reload()
     {
         LOG_ERROR(logger, "Failed to get credentials from the SSO service. HTTP response code: {}. {}", response.status, response.error_message);
     }
+
+    /// The credentials are asked for some time before the current ones expire. If the service has given none,
+    /// the current ones are good until that time: they stay, and the next call asks the service again.
+    /// Not if a service has rejected the current ones, which is what `setNeedRefresh` tells.
+    if (new_credentials.isEmpty() && !refresh_state.isSetNeedRefresh() && !areCredentialsEmptyOrExpired(credentials, 0))
+    {
+        LOG_WARNING(logger, "Got no credentials from the SSO service, keeping the current ones until they expire");
+        return;
+    }
+
+    refresh_state.setLoaded();
 
     LOG_INFO(logger, "Got {}credentials with AWS_ACCESS_KEY: {}",
              new_credentials.isEmpty() ? "empty " : ((credentials == new_credentials) ? "same " : ""),

@@ -465,6 +465,49 @@ TEST(AWSSigner, EmptyCredentials)
     EXPECT_TRUE(request.query.empty());
 }
 
+/// The next attempt of a request can have credentials without a session token, or no credentials at all.
+/// Once what the previous signature has put is removed, the request is as if it was never signed.
+TEST(AWSSigner, RemoveSignature)
+{
+    auto request = s3Request(AWS::HTTPMethod::Get, "/test.txt");
+    request.setHeader("Range", "bytes=0-9");
+
+    const AWS::Credentials temporary_credentials(s3_credentials.access_key_id, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "the-session-token");
+    EXPECT_TRUE(AWS::signRequest(request, temporary_credentials, s3Parameters()));
+    EXPECT_TRUE(request.hasHeader("authorization"));
+    EXPECT_EQ(request.getHeader("x-amz-date"), "20130524T000000Z");
+    EXPECT_EQ(request.getHeader("x-amz-security-token"), "the-session-token");
+
+    /// No credentials: the request is anonymous.
+    AWS::removeSignature(request, s3Parameters());
+    EXPECT_FALSE(AWS::signRequest(request, AWS::Credentials{}, s3Parameters()));
+    EXPECT_FALSE(request.hasHeader("authorization"));
+    EXPECT_FALSE(request.hasHeader("x-amz-date"));
+    EXPECT_FALSE(request.hasHeader("x-amz-security-token"));
+    EXPECT_EQ(request.getHeader("range"), "bytes=0-9");
+
+    /// Credentials without a session token: the signature is the one of `SigningAgain`, of a request that never had the token.
+    EXPECT_TRUE(AWS::signRequest(request, temporary_credentials, s3Parameters()));
+    AWS::removeSignature(request, s3Parameters());
+    EXPECT_TRUE(AWS::signRequest(request, s3_credentials, s3Parameters()));
+    EXPECT_FALSE(request.hasHeader("x-amz-security-token"));
+    EXPECT_EQ(
+        request.getHeader("authorization"),
+        s3Authorization("host;range;x-amz-content-sha256;x-amz-date", "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"));
+
+    /// The names of the headers are the ones of the parameters: the token of S3 Express One Zone, the date of Google Cloud Storage.
+    auto other_names = s3Parameters();
+    other_names.session_token_header = "x-amz-s3session-token";
+    other_names.google = true;
+    EXPECT_TRUE(AWS::signRequest(request, temporary_credentials, other_names));
+    EXPECT_TRUE(request.hasHeader("x-goog-date"));
+    EXPECT_EQ(request.getHeader("x-amz-s3session-token"), "the-session-token");
+    AWS::removeSignature(request, other_names);
+    EXPECT_FALSE(request.hasHeader("authorization"));
+    EXPECT_FALSE(request.hasHeader("x-goog-date"));
+    EXPECT_FALSE(request.hasHeader("x-amz-s3session-token"));
+}
+
 /// Without a fixed time the signature has the current time.
 TEST(AWSSigner, CurrentTime)
 {

@@ -105,6 +105,22 @@ String decodeURIComponent(std::string_view value)
     return res;
 }
 
+String getHostOfURL(std::string_view url)
+{
+    if (size_t pos = url.find("://"); pos != std::string_view::npos)
+        url.remove_prefix(pos + 3);
+
+    /// The colons of an IPv6 address are inside the brackets, and the port is after them.
+    if (url.starts_with('['))
+    {
+        if (size_t end = url.find(']'); end != std::string_view::npos)
+            return String(url.substr(0, end + 1));
+        return String(url.substr(0, url.find_first_of("/?")));
+    }
+
+    return String(url.substr(0, url.find_first_of("/:?")));
+}
+
 void HTTPRequest::setEndpoint(const String & endpoint)
 {
     Poco::URI uri(endpoint);

@@ -8,6 +8,8 @@
 #include <Poco/Exception.h>
 #include <Poco/Net/NetException.h>
 
+#include <utility>
+
 
 namespace DB::ErrorCodes
 {
@@ -108,6 +110,7 @@ Outcome<HTTPResponse> ServiceClient::send(HTTPRequest & request) const
     request.headers["amz-sdk-invocation-id"] = generateInvocationId();
 
     const size_t max_attempts = retry_strategy->getMaxAttempts();
+    bool is_signed = false;
 
     for (size_t retries = 0;; ++retries)
     {
@@ -117,9 +120,12 @@ Outcome<HTTPResponse> ServiceClient::send(HTTPRequest & request) const
         try
         {
             /// The request is signed anew for every attempt: the signature has the time in it,
-            /// and the credentials could have been refreshed.
+            /// and the credentials could have been refreshed. If there are none now, the request is sent anonymous,
+            /// not with the signature of the previous attempt.
+            if (std::exchange(is_signed, false))
+                removeSignature(request, configuration.signing);
             if (credentials_provider)
-                signRequest(request, credentials_provider->getCredentials(), configuration.signing);
+                is_signed = signRequest(request, credentials_provider->getCredentials(), configuration.signing);
 
             HTTPResponse response = http_client->makeRequest(request);
             if (response.isSuccess())
