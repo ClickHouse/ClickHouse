@@ -590,15 +590,21 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         const bool throw_on_unknown = context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
         for (const auto & [key, _] : key_value_args)
         {
-            if (std::ranges::find(key_value_argument_names, key) != key_value_argument_names.end())
+            if (std::ranges::find(key_value_argument_names, key) != key_value_argument_names.end()
+                || std::ranges::find(extra_key_value_argument_names, key) != extra_key_value_argument_names.end())
                 continue;
 
             if (throw_on_unknown)
+            {
+                std::vector<std::string_view> known_names(key_value_argument_names.begin(), key_value_argument_names.end());
+                known_names.insert(known_names.end(), extra_key_value_argument_names.begin(), extra_key_value_argument_names.end());
+                std::ranges::sort(known_names);
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Unexpected key-value argument `{}`: only {} can be passed as key-value arguments. "
                     "Set `throw_on_unknown_storage_setting = 0` to ignore it",
-                    key, fmt::join(key_value_argument_names, ", "));
+                    key, fmt::join(known_names, ", "));
+            }
 
             LOG_WARNING(
                 getLogger("StorageS3Configuration"),
@@ -1346,6 +1352,7 @@ void StorageS3Configuration::fromAST(ASTs & args, ContextPtr context, bool with_
 {
     S3StorageParsedArguments parsed_arguments;
     parsed_arguments.recognize_gcs_virtual_hosted_urls = recognize_gcs_virtual_hosted_urls;
+    parsed_arguments.extra_key_value_argument_names = extra_key_value_argument_names;
     parsed_arguments.fromAST(args, context, with_structure, is_replayed_definition || arguments_from_stored_definition);
     initializeFromParsedArguments(std::move(parsed_arguments));
     setPaths({url.key});
