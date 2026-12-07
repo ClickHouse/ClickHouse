@@ -53,6 +53,18 @@ void writeLaTeXEscapedString(std::string_view s, WriteBuffer & buf)
             case '|':
                 writeCString("\\textbar{}", buf);
                 break;
+            /// The quotes are typeset as curly quotes, and they form ligatures: two quotes become a double quote,
+            /// and a backtick after `!` or `?` becomes an inverted mark.
+            case '\'':
+                writeCString("\\textquotesingle{}", buf);
+                break;
+            case '`':
+                writeCString("\\textasciigrave{}", buf);
+                break;
+            /// The default (OT1) font encoding does not have the straight double quote, so it is taken from T1.
+            case '"':
+                writeCString("{\\fontencoding{T1}\\selectfont\\textquotedbl}", buf);
+                break;
             case '-':
                 writeChar('-', buf);
                 /// Prevent the `--` and `---` ligatures (the en dash and the em dash).
@@ -168,6 +180,8 @@ void registerOutputFormatLaTeX(FormatFactory & factory)
 
     factory.markOutputFormatSupportsParallelFormatting("LaTeX");
     factory.registerFileExtension("tex", "LaTeX");
+    /// Appended rows would be written after the `\end{tabular}` of the existing file.
+    factory.markFormatHasNoAppendSupport("LaTeX");
 
     /// The bytes that are not ASCII are written verbatim, both in the column names and in the values
     /// (the values are written through `serializeText`), so the same cases as in the `Pretty` formats
@@ -198,6 +212,7 @@ The column names and the values are escaped so that LaTeX typesets them literall
 
 - `&`, `%`, `$`, `#`, `_`, `{` and `}` are prefixed with a backslash.
 - `\`, `~`, `^`, `<`, `>` and `|` are written as `\textbackslash{}`, `\textasciitilde{}`, `\textasciicircum{}`, `\textless{}`, `\textgreater{}` and `\textbar{}`.
+- `'`, `` ` `` and `"` are written as commands that print straight quotes.
 - Consecutive hyphens are separated with `{}`, so that they are not merged into a dash.
 - Control characters are shown as C-style escape sequences. For example, a line feed is shown as `\n`.
 

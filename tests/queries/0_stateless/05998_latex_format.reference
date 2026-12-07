@@ -20,11 +20,18 @@ control & unicode \\
 line1\textbackslash{}nline2\textbackslash{}ttab\textbackslash{}r\textbackslash{}0\textbackslash{}x01\textbackslash{}x7F & Привет, 世界 \\
 \hline
 \end{tabular}
+\begin{tabular}{lll}
+\hline
+arr & quotes & marks \\
+\hline
+{}[\textquotesingle{}\textquotesingle{},\textquotesingle{}a\textquotesingle{}] & \textasciigrave{}\textasciigrave{}code\textquotesingle{}\textquotesingle{} and {\fontencoding{T1}\selectfont\textquotedbl}json{\fontencoding{T1}\selectfont\textquotedbl} & !\textasciigrave{}?\textasciigrave{} \\
+\hline
+\end{tabular}
 \begin{tabular}{lllll}
 \hline
 arr & tup & m & e & fs \\
 \hline
-{}['a\&b','c\_d'] & ('x\%y',1) & \{'k\_1':'v\#1'\} & e\&f & g\_h \\
+{}[\textquotesingle{}a\&b\textquotesingle{},\textquotesingle{}c\_d\textquotesingle{}] & (\textquotesingle{}x\%y\textquotesingle{},1) & \{\textquotesingle{}k\_1\textquotesingle{}:\textquotesingle{}v\#1\textquotesingle{}\} & e\&f & g\_h \\
 \hline
 \end{tabular}
 \begin{tabular}{lr}

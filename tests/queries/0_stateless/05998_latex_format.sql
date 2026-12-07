@@ -12,6 +12,9 @@ FORMAT LaTeX;
 SELECT '50% of R&D_budget' AS `profit_&_loss %`, '$#{}\\~^<>|' AS special, 'a--b---c -x' AS hyphens FORMAT LaTeX;
 SELECT 'line1\nline2\ttab\r\0\x01\x7F' AS control, 'Привет, 世界' AS unicode FORMAT LaTeX;
 
+-- The quotes and the backticks must not be typeset as curly quotes or form ligatures.
+SELECT ['', 'a'] AS arr, '``code\'\' and "json"' AS quotes, '!`?`' AS marks FORMAT LaTeX;
+
 -- The values nested in other data types are escaped too.
 SELECT ['a&b', 'c_d'] AS arr, ('x%y', 1) AS tup, map('k_1', 'v#1') AS m, CAST('e&f' AS Enum('e&f' = 1)) AS e, toFixedString('g_h', 3) AS fs FORMAT LaTeX;
 
