@@ -311,7 +311,7 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     if (projection_definition->with_settings)
     {
         /// Before applying, because applying some settings has effects, e.g. `disk` creates a custom disk.
-        if (isFreshTableDefinition(mode, attach_short_syntax))
+        if (isFreshDefinition(mode))
         {
             for (const auto & change : projection_definition->with_settings->changes)
             {
