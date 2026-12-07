@@ -1397,6 +1397,9 @@ void StorageBuffer::writeBlockToDestination(const Block & block, StoragePtr tabl
     if (query_context)
         insert_context->shareQueryMaxThreadsSnapshot(*query_context);
 
+    /// Receivers must not queue a flush: it holds a buffer lock or an async insert worker while it waits for them.
+    insert_context->setSetting("async_insert", false);
+
     InterpreterInsertQuery interpreter(
         insert,
         insert_context,
