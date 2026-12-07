@@ -538,7 +538,6 @@ ColumnPtr convertColumnToTypeOrNull(
     if (!dateTimeValueFitsStorage(converted, *to))
         return {};
 
-    /// A materialized `Variant` holds what a plain column of its alternative gets, see `variantAlternativeOfField`.
     const auto * variant_type = typeid_cast<const DataTypeVariant *>(to.get());
     if (variant_type && !strict && convert_inexact_floats && !isVariant(*from) && !isDynamic(*from)
         && !variant_type->tryGetVariantDiscriminator(source->getName()))

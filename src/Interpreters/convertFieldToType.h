@@ -96,9 +96,8 @@ Field convertFieldToType(
 /// Same as convertFieldToType but returns empty Field in case of an exception.
 Field tryConvertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint = nullptr, const FormatSettings & format_settings = {}, bool strict = false, bool convert_inexact_floats = false);
 
-/// For a non-NULL `src` that neither fast path of the `Variant` branch of `convertFieldToType` takes: the global discriminator
-/// of the alternative whose conversion it returns (the first exact one, else when not `strict` the first one at all), and
-/// that value in `result`; nullopt when no alternative converts `src`.
+/// Converts a non-NULL `src` to the first alternative of `type` that holds it exactly, else (not `strict`) to the first that
+/// converts it at all; returns its global discriminator and the value in `result`, nullopt when none converts `src`.
 std::optional<size_t> convertFieldToVariantAlternative(
     const Field & src, const DataTypeVariant & type, const IDataType * from_type_hint, const FormatSettings & format_settings,
     bool strict, bool convert_inexact_floats, Field & result);

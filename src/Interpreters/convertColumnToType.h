@@ -84,9 +84,8 @@ ColumnPtr convertColumnToTypeOrThrow(const IColumn & value, const DataTypePtr & 
 /// consumers that dispatch on the type of a constant, since the container type alone does not say what the value is.
 ConstantValue resolveActiveAlternative(const ConstantValue & value);
 
-/// The global discriminator of the `Variant` alternative that holds `value`, the result of converting `source_value` of
-/// `source_type` to `type` for a materialization caller: the one `IColumn::insert` puts `value` in, else the one whose
-/// conversion produced it (a `Field` does not record it). `value` must not be NULL.
+/// Global discriminator of the `type` alternative that holds `value`, i.e. `source_value` of `source_type` converted for a
+/// materialization caller: the one `IColumn::insert` puts it in, else the one whose conversion produced it. Not for NULL.
 UInt8 variantAlternativeOfField(
     const Field & value, const Field & source_value, const IDataType * source_type, const DataTypeVariant & type,
     const FormatSettings & format_settings);

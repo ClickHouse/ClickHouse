@@ -588,7 +588,6 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : std::make_shared<DataTypeUInt256>();
 }
 
-/// `from_type_hint` as an `Array`, `Tuple` or `Map`, through `Nullable` / `LowCardinality`, or null.
 template <typename CompositeType>
 const CompositeType * compositeSourceType(const IDataType * from_type_hint)
 {
@@ -605,10 +604,8 @@ const CompositeType * compositeSourceType(const IDataType * from_type_hint)
     return hint ? typeid_cast<const CompositeType *>(hint) : nullptr;
 }
 
-/// The source type of an element of a composite constant, for a materialization caller (`convert_inexact_floats`, not
-/// `strict`) and an element of type `Time` / `Time64` or of a composite that may contain one, so that a typed element
-/// (`Date`, `DateTime64`, ...) is converted as for a plain column of that type instead of being read as a raw number.
-/// No hint for an element of its source's type: `equals` ignores `Bool`'s custom name, and the value would stay unconverted.
+/// Source type of a composite's element, for a materialization caller and a `Time` / `Time64` or composite element only.
+/// Not for an element of its source's type: `equals` ignores `Bool`'s custom name, and the value would stay unconverted.
 const IDataType * compositeElementHint(const IDataType * element_hint, const IDataType & element_type, bool strict, bool convert_inexact_floats)
 {
     if (strict || !convert_inexact_floats || !element_hint)
