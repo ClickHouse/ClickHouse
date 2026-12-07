@@ -11,6 +11,7 @@ name="ambiguous_${CLICKHOUSE_DATABASE}"
 granted="granted_${CLICKHOUSE_DATABASE}"
 other="other_${CLICKHOUSE_DATABASE}"
 new="new_${CLICKHOUSE_DATABASE}"
+grantor="grantor_${CLICKHOUSE_DATABASE}"
 
 function cleanup()
 {
@@ -19,7 +20,7 @@ function cleanup()
         DROP QUOTA IF EXISTS q_$name;
         DROP SETTINGS PROFILE IF EXISTS s_$name;
         DROP USER IF EXISTS $name, $other, $new, $granted;
-        DROP ROLE IF EXISTS $name, $granted;"
+        DROP ROLE IF EXISTS $name, $granted, $grantor;"
 }
 
 function check_refused()
@@ -33,17 +34,23 @@ function check_refused()
 
 cleanup
 
-# The user gets its grant before the same-named role exists.
+# The user gets a grantable privilege through a role before the same-named role exists.
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE t (x UInt8) ENGINE = Memory;
     CREATE USER $name IDENTIFIED WITH no_password;
     CREATE USER $other IDENTIFIED WITH no_password;
     CREATE ROLE $granted;
-    GRANT SELECT ON t TO $name WITH GRANT OPTION;
+    CREATE ROLE $grantor;
+    GRANT SELECT ON t TO $grantor WITH GRANT OPTION;
+    GRANT $grantor TO $name;
     CREATE ROLE $name;"
 
 echo "--- CURRENT_USER is not a name"
-$CLICKHOUSE_CLIENT --user "$name" --query "GRANT SELECT ON t TO CURRENT_USER" && echo "OK"
+$CLICKHOUSE_CLIENT --query "SELECT count() FROM system.grants WHERE user_name = '$name'"
+$CLICKHOUSE_CLIENT --user "$name" --query "GRANT SELECT ON t TO CURRENT_USER"
+$CLICKHOUSE_CLIENT --query "
+    SELECT count() FROM system.grants WHERE user_name = '$name' AND access_type = 'SELECT';
+    SELECT count() FROM system.grants WHERE role_name = '$name';"
 
 echo "--- refused"
 check_refused "GRANT role TO" "GRANT $granted TO $name"

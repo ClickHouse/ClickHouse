@@ -1,5 +1,7 @@
 --- CURRENT_USER is not a name
-OK
+0
+1
+0
 --- refused
 GRANT role TO: refused
 GRANT privilege TO: refused
