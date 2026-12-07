@@ -1204,6 +1204,10 @@ private:
             }
             else if (type == TypeNum::ROWID)
             {
+                /// The first byte only tells whether there is a value. It is not the size of what follows:
+                /// Oracle 23 sends 14 there for every value, and then five integers of variable size, each with its
+                /// own length, which is validated. They take from 5 to 17 bytes (11 to 13 for the rows of small tables),
+                /// so there is nothing to compare this byte with.
                 const UInt8 length = readUInt8(in);
                 if (length == 0 || length == LENGTH_NULL_INDICATOR)
                 {
