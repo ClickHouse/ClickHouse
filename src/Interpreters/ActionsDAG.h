@@ -411,6 +411,9 @@ public:
     /// Replace each node listed in `substitutions` (a node of this DAG) with a constant COLUMN node.
     void substitute(const std::unordered_map<const Node *, ColumnWithTypeAndName> & substitutions);
 
+    /// turns node into an alias of source in place, so its readers read source
+    void replaceWithAlias(const Node * node, const Node & source);
+
     /// Rewire consumers of the input named `input_name` to a constant. The input node and the output
     /// list are unchanged, so an output that IS that input keeps the value supplied for it; an output
     /// computed FROM it, including an alias, is a consumer and sees `replacement`.
