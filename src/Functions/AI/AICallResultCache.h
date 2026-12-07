@@ -15,13 +15,13 @@
 
 namespace CurrentMetrics
 {
-    extern const Metric AIFunctionResultCacheBytes;
-    extern const Metric AIFunctionResultCacheCells;
+    extern const Metric AICallResultCacheBytes;
+    extern const Metric AICallResultCacheCells;
 }
 
 namespace ProfileEvents
 {
-    extern const Event AIFunctionResultCacheEvictions;
+    extern const Event AICallResultCacheEvictions;
 }
 
 namespace DB
@@ -29,13 +29,13 @@ namespace DB
 
 /// A provider response to one request: `text` for chat functions, `embedding` for embedding functions.
 /// It belongs to the server, so it is released without charging the query that drops it.
-struct AIFunctionResult
+struct AICallResult
 {
     String text;
     VectorWithMemoryTracking<Float32> embedding;
     std::chrono::steady_clock::time_point created = std::chrono::steady_clock::now();
 
-    ~AIFunctionResult()
+    ~AICallResult()
     {
         MemoryTrackerBlockerInThread not_charged_to_query_or_user;
         String().swap(text);
@@ -43,28 +43,28 @@ struct AIFunctionResult
     }
 };
 
-struct AIFunctionResultWeight
+struct AICallResultWeight
 {
     /// The key, the `shared_ptr` control block and the node of the hash table.
-    static constexpr size_t AI_FUNCTION_RESULT_CACHE_OVERHEAD = 128;
+    static constexpr size_t AI_CALL_RESULT_CACHE_OVERHEAD = 128;
 
-    size_t operator()(const AIFunctionResult & result) const
+    size_t operator()(const AICallResult & result) const
     {
-        return sizeof(AIFunctionResult) + result.text.capacity() + result.embedding.capacity() * sizeof(Float32)
-            + AI_FUNCTION_RESULT_CACHE_OVERHEAD;
+        return sizeof(AICallResult) + result.text.capacity() + result.embedding.capacity() * sizeof(Float32)
+            + AI_CALL_RESULT_CACHE_OVERHEAD;
     }
 };
 
 /// Provider responses kept for all queries of the server, keyed by the hash of the request and of the user who sent it:
 /// the function, the provider, endpoint, API version and API key, the model, the other parameters and the input. Only successful
 /// responses are stored. A response older than the TTL is not used, and is removed when it is looked up.
-class AIFunctionResultCache : public CacheBase<UInt128, AIFunctionResult, UInt128TrivialHash, AIFunctionResultWeight>
+class AICallResultCache : public CacheBase<UInt128, AICallResult, UInt128TrivialHash, AICallResultWeight>
 {
 public:
-    using Base = CacheBase<UInt128, AIFunctionResult, UInt128TrivialHash, AIFunctionResultWeight>;
+    using Base = CacheBase<UInt128, AICallResult, UInt128TrivialHash, AICallResultWeight>;
 
-    AIFunctionResultCache(size_t max_size_in_bytes, UInt64 ttl_seconds_)
-        : Base(CurrentMetrics::AIFunctionResultCacheBytes, CurrentMetrics::AIFunctionResultCacheCells, max_size_in_bytes)
+    AICallResultCache(size_t max_size_in_bytes, UInt64 ttl_seconds_)
+        : Base(CurrentMetrics::AICallResultCacheBytes, CurrentMetrics::AICallResultCacheCells, max_size_in_bytes)
         , count_evictions(max_size_in_bytes != 0)
         , ttl_seconds(ttl_seconds_)
     {
@@ -87,7 +87,7 @@ public:
 
         /// Another thread can have replaced it with a fresh response, which stays.
         if (removeIfMatches(key, [&](const MappedPtr & resident) { return resident == result; }))
-            ProfileEvents::increment(ProfileEvents::AIFunctionResultCacheEvictions);
+            ProfileEvents::increment(ProfileEvents::AICallResultCacheEvictions);
         return nullptr;
     }
 
@@ -107,13 +107,13 @@ private:
     void onEntryRemoval(size_t /*weight_loss*/, const MappedPtr & /*mapped_ptr*/) override
     {
         if (count_evictions.load(std::memory_order_relaxed))
-            ProfileEvents::increment(ProfileEvents::AIFunctionResultCacheEvictions);
+            ProfileEvents::increment(ProfileEvents::AICallResultCacheEvictions);
     }
 
     std::atomic<bool> count_evictions;
     std::atomic<UInt64> ttl_seconds;
 };
 
-using AIFunctionResultCachePtr = std::shared_ptr<AIFunctionResultCache>;
+using AICallResultCachePtr = std::shared_ptr<AICallResultCache>;
 
 }

@@ -22,7 +22,7 @@ cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
     "node",
     stay_alive=True,
-    user_configs=["configs/users.d/disable_ai_function_result_cache.xml"],
+    user_configs=["configs/users.d/disable_ai_call_result_cache.xml"],
 )
 
 
@@ -79,9 +79,9 @@ def get_profile_events(query_id, query_type="QueryFinish"):
             ProfileEvents['AICacheWriteTokens'] AS cache_write_tokens,
             ProfileEvents['AIRequestMicroseconds'] AS request_us,
             ProfileEvents['AIRetryBackoffMicroseconds'] AS retry_backoff_us,
-            ProfileEvents['AIFunctionResultCacheHits'] AS cache_hits,
-            ProfileEvents['AIFunctionResultCacheMisses'] AS cache_misses,
-            ProfileEvents['AIFunctionResultCacheEvictions'] AS evictions,
+            ProfileEvents['AICallResultCacheHits'] AS cache_hits,
+            ProfileEvents['AICallResultCacheMisses'] AS cache_misses,
+            ProfileEvents['AICallResultCacheEvictions'] AS evictions,
             peak_threads_usage AS peak_threads
         FROM system.query_log
         WHERE query_id = '{query_id}' AND type = '{query_type}'
@@ -2576,7 +2576,7 @@ def run_and_count_calls(sql, prefix, extra_settings=None):
 
 
 # `expected` is what the implementation does today; `ideal` is what a maximally lazy
-# implementation would do. They differ only for dedup: the AI function result cache is disabled
+# implementation would do. They differ only for dedup: the AI call result cache is disabled
 # for these tests, so identical inputs are embedded once per row.
 @pytest.mark.parametrize(
     "case, sql, expected, ideal, settings",
@@ -3165,14 +3165,14 @@ def test_shutdown_after_cancelling_query_with_request_in_flight(started_cluster)
 
 
 # ---------------------------------------------------------------------------
-# AI function result cache (`ai_function_enable_result_cache`), shared by all queries of the server.
-# It is disabled for the other tests by `configs/users.d/disable_ai_function_result_cache.xml`. The model
+# AI call result cache (`use_ai_call_result_cache`), shared by all queries of the server.
+# It is disabled for the other tests by `configs/users.d/disable_ai_call_result_cache.xml`. The model
 # is part of the cache key, so each test sends its requests with its own model name and does not see the
 # responses that other tests left in the cache. The mock server ignores the model name.
 # ---------------------------------------------------------------------------
 
 CACHE_ON = {
-    "ai_function_enable_result_cache": 1,
+    "use_ai_call_result_cache": 1,
     "max_threads": 1,
     "max_block_size": 8,
     "preferred_block_size_bytes": 0,
@@ -3260,7 +3260,7 @@ def test_result_cache_does_not_use_api_call_quota(started_cluster):
 
     error = instance.query_and_get_error(
         sql,
-        settings={**CACHE_ON, "ai_function_enable_result_cache": 0, "ai_function_max_api_calls_per_query": 1},
+        settings={**CACHE_ON, "use_ai_call_result_cache": 0, "ai_function_max_api_calls_per_query": 1},
     )
     assert "LIMIT_EXCEEDED" in error
 
@@ -3321,7 +3321,7 @@ def test_result_cache_embed_preserves_order(started_cluster):
         "FROM numbers(5) ORDER BY id"
     )
     qid_off = unique_query_id("result_cache_embed_off")
-    off_result = instance.query(sql, settings={**CACHE_ON, "ai_function_enable_result_cache": 0}, query_id=qid_off)
+    off_result = instance.query(sql, settings={**CACHE_ON, "use_ai_call_result_cache": 0}, query_id=qid_off)
     qid_on = unique_query_id("result_cache_embed_on")
     on_result = instance.query(sql, settings=CACHE_ON, query_id=qid_on)
 
@@ -3375,7 +3375,7 @@ def test_result_cache_constant_operand(started_cluster):
     )
 
     qid_off = unique_query_id("result_cache_const_off")
-    instance.query(sql, settings={**CACHE_ON, "ai_function_enable_result_cache": 0}, query_id=qid_off)
+    instance.query(sql, settings={**CACHE_ON, "use_ai_call_result_cache": 0}, query_id=qid_off)
     assert int(get_profile_events(qid_off)["input_tokens"]) == 6  # a, q, b, q, c, q
 
     qid_on = unique_query_id("result_cache_const_on")
@@ -3566,7 +3566,7 @@ def test_result_cache_does_not_use_input_token_quota(started_cluster):
     assert int(events["cache_hits"]) == 4
     assert int(events["rows_processed"]) == 5
 
-    error = instance.query_and_get_error(sql, settings={**CACHE_ON, **settings, "ai_function_enable_result_cache": 0})
+    error = instance.query_and_get_error(sql, settings={**CACHE_ON, **settings, "use_ai_call_result_cache": 0})
     assert "LIMIT_EXCEEDED" in error
 
 
@@ -3604,7 +3604,7 @@ def test_result_cache_mixed_block(started_cluster, function):
         assert (int(events["rows_processed"]), int(events["rows_skipped"])) == (4, 0)
 
 
-AI_RESULT_CACHE_CONFIG = "/etc/clickhouse-server/config.d/ai_function_result_cache.xml"
+AI_RESULT_CACHE_CONFIG = "/etc/clickhouse-server/config.d/ai_call_result_cache.xml"
 
 
 def _set_ai_result_cache_config(**settings):
@@ -3614,18 +3614,18 @@ def _set_ai_result_cache_config(**settings):
 
 
 def test_result_cache_clear_ttl_and_evictions(started_cluster):
-    """`SYSTEM CLEAR AI FUNCTION RESULT CACHE` drops the cached responses. A response older than
-    `ai_function_result_cache_ttl` is sent again and counts as an eviction, as does a response dropped
+    """`SYSTEM CLEAR AI CALL RESULT CACHE` drops the cached responses. A response older than
+    `ai_call_result_cache_ttl` is sent again and counts as an eviction, as does a response dropped
     because the cache is full."""
     try:
         sql = same_text_classify(1, unique_model())
         assert int(run_with_cache(sql, "result_cache_clear_fill")["api_calls"]) == 1
         assert int(run_with_cache(sql, "result_cache_clear_hit")["cache_hits"]) == 1
-        instance.query("SYSTEM CLEAR AI FUNCTION RESULT CACHE")
+        instance.query("SYSTEM CLEAR AI CALL RESULT CACHE")
         events = run_with_cache(sql, "result_cache_clear_after")
         assert (int(events["api_calls"]), int(events["cache_hits"])) == (1, 0)
 
-        _set_ai_result_cache_config(ai_function_result_cache_ttl=1)
+        _set_ai_result_cache_config(ai_call_result_cache_ttl=1)
         sql = same_text_classify(1, unique_model())
         assert int(run_with_cache(sql, "result_cache_ttl_fill")["api_calls"]) == 1
         events = wait_condition(
@@ -3637,9 +3637,9 @@ def test_result_cache_clear_ttl_and_evictions(started_cluster):
         assert (int(events["api_calls"]), int(events["cache_misses"]), int(events["evictions"])) == (1, 1, 1)
 
         # Each response of about 3 KB, so the second one does not fit next to the first.
-        _set_ai_result_cache_config(ai_function_result_cache_size=4096, ai_function_result_cache_ttl=0)
+        _set_ai_result_cache_config(ai_call_result_cache_size=4096, ai_call_result_cache_ttl=0)
         # Small responses of earlier queries can still fit, and would be evicted too.
-        instance.query("SYSTEM CLEAR AI FUNCTION RESULT CACHE")
+        instance.query("SYSTEM CLEAR AI CALL RESULT CACHE")
         model = unique_model()
         first = f"SELECT aiGenerate(repeat('a', 3000), {_chat_params(model)}) FORMAT Null"
         second = f"SELECT aiGenerate(repeat('b', 3000), {_chat_params(model)}) FORMAT Null"

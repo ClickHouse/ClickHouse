@@ -5,7 +5,7 @@
 #include <Functions/AI/IAIProvider.h>
 #include <Functions/AI/AIQuotaTracker.h>
 #include <Functions/AI/AIRequestExecutor.h>
-#include <Functions/AI/AIFunctionResultCache.h>
+#include <Functions/AI/AICallResultCache.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/Context.h>
 #include <Core/Field.h>
@@ -15,6 +15,8 @@
 #include <optional>
 #include <string_view>
 #include <vector>
+
+class SipHash;
 
 namespace DB
 {
@@ -95,6 +97,10 @@ public:
         String endpoint;
         SecretString api_key;
         String api_version;
+
+        /// Adds the fields that decide where a request goes and on whose behalf: provider, endpoint, API version
+        /// and API key. The collection name is left out, so collections with the same connection share responses.
+        void updateHash(SipHash & hash) const;
     };
 
     /// Resolved parameters for one AI-function call: the named-collection connection config plus the
@@ -177,13 +183,13 @@ public:
         const AIRequestPolicy & policy,
         const AIQuotaTrackerPtr & quota,
         EmbeddingResult & result,
-        const AIFunctionResultCachePtr & result_cache,
+        const AICallResultCachePtr & result_cache,
         const AINamedCollectionConfig & collection,
         const std::optional<UUID> & user_id);
 
-    /// The server's `AIFunctionResultCache`, or null when `ai_function_enable_result_cache` is disabled or the
+    /// The server's `AICallResultCache`, or null when `use_ai_call_result_cache` is disabled or the
     /// cache has size 0.
-    static AIFunctionResultCachePtr getResultCache(const ContextPtr & context);
+    static AICallResultCachePtr getResultCache(const ContextPtr & context);
 
 protected:
     ContextPtr context;

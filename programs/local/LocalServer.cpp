@@ -245,8 +245,8 @@ namespace ServerSetting
     extern const ServerSettingsNonZeroUInt64 ai_function_max_thread_pool_size;
     extern const ServerSettingsUInt64 ai_function_max_thread_pool_free_size;
     extern const ServerSettingsUInt64 ai_function_thread_pool_queue_size;
-    extern const ServerSettingsUInt64 ai_function_result_cache_size;
-    extern const ServerSettingsUInt64 ai_function_result_cache_ttl;
+    extern const ServerSettingsUInt64 ai_call_result_cache_size;
+    extern const ServerSettingsUInt64 ai_call_result_cache_ttl;
     extern const ServerSettingsUInt64 page_cache_history_window_ms;
     extern const ServerSettingsString page_cache_policy;
     extern const ServerSettingsDouble page_cache_size_ratio;
@@ -1947,13 +1947,13 @@ void LocalServer::processConfig()
     /// Initialize a dummy query condition cache.
     global_context->setQueryConditionCache(DEFAULT_QUERY_CONDITION_CACHE_POLICY, 0, 0);
 
-    size_t ai_function_result_cache_size = server_settings[ServerSetting::ai_function_result_cache_size];
-    if (ai_function_result_cache_size > max_cache_size)
+    size_t ai_call_result_cache_size = server_settings[ServerSetting::ai_call_result_cache_size];
+    if (ai_call_result_cache_size > max_cache_size)
     {
-        ai_function_result_cache_size = max_cache_size;
-        LOG_INFO(log, "Lowered AI function result cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(ai_function_result_cache_size));
+        ai_call_result_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered AI call result cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(ai_call_result_cache_size));
     }
-    global_context->setAIFunctionResultCache(ai_function_result_cache_size, server_settings[ServerSetting::ai_function_result_cache_ttl]);
+    global_context->setAICallResultCache(ai_call_result_cache_size, server_settings[ServerSetting::ai_call_result_cache_ttl]);
 
     /// Initialize a dummy encryption header cache (0 size disables it; still needed so
     /// system.server_settings can report its size).

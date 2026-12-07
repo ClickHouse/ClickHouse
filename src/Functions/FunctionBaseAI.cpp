@@ -1,5 +1,5 @@
 #include <Functions/FunctionBaseAI.h>
-#include <Functions/AI/AIFunctionResultCache.h>
+#include <Functions/AI/AICallResultCache.h>
 
 #include <Access/Common/AccessType.h>
 #include <Access/ContextAccess.h>
@@ -41,8 +41,8 @@ namespace ProfileEvents
 {
     extern const Event AIRowsProcessed;
     extern const Event AIRowsSkipped;
-    extern const Event AIFunctionResultCacheHits;
-    extern const Event AIFunctionResultCacheMisses;
+    extern const Event AICallResultCacheHits;
+    extern const Event AICallResultCacheMisses;
 }
 
 namespace DB
@@ -58,7 +58,7 @@ namespace Setting
     extern const SettingsBool ai_function_throw_on_error;
     extern const SettingsString ai_function_text_default_credentials;
     extern const SettingsBool ai_function_allow_insecure_endpoint;
-    extern const SettingsBool ai_function_enable_result_cache;
+    extern const SettingsBool use_ai_call_result_cache;
 }
 
 namespace ServerSetting
@@ -431,11 +431,11 @@ AIParamSpecs FunctionBaseAI::embeddingParams()
     };
 }
 
-AIFunctionResultCachePtr FunctionBaseAI::getResultCache(const ContextPtr & context)
+AICallResultCachePtr FunctionBaseAI::getResultCache(const ContextPtr & context)
 {
-    if (!context->getSettingsRef()[Setting::ai_function_enable_result_cache])
+    if (!context->getSettingsRef()[Setting::use_ai_call_result_cache])
         return nullptr;
-    auto cache = context->getAIFunctionResultCache();
+    auto cache = context->getAICallResultCache();
     if (!cache || cache->maxSizeInBytes() == 0)
         return nullptr;
     return cache;
@@ -444,12 +444,26 @@ AIFunctionResultCachePtr FunctionBaseAI::getResultCache(const ContextPtr & conte
 namespace
 {
 
-/// A string is hashed with its size, so that the boundaries between the parts of a cache key are unambiguous.
 void hashString(SipHash & hash, std::string_view str)
 {
     hash.update(str.size());
     hash.update(str);
 }
+
+}
+
+void FunctionBaseAI::AINamedCollectionConfig::updateHash(SipHash & hash) const
+{
+    hashString(hash, provider);
+    hashString(hash, endpoint);
+    hashString(hash, api_version);
+    /// Keys at the same endpoint can reach different accounts, deployments or policies, and a key that the provider
+    /// would reject must not get a response cached for another key. Only the hash keeps the key, not the key itself.
+    hashString(hash, api_key);
+}
+
+namespace
+{
 
 /// Hash of the parts of a request that are the same for every input of one AI function call. The user is part of
 /// it, so that a user never receives a response cached for a request of another user, and cannot tell from the
@@ -465,17 +479,12 @@ SipHash hashRequestPrefix(
     if (user_id)
         hash.update(user_id->toUnderType());
     hashString(hash, function_name);
-    hashString(hash, collection.provider);
-    hashString(hash, collection.endpoint);
-    hashString(hash, collection.api_version);
-    /// Keys at the same endpoint can reach different accounts, deployments or policies, and a key that the provider
-    /// would reject must not get a response cached for another key. Only the hash keeps the key, not the key itself.
-    hashString(hash, collection.api_key);
+    collection.updateHash(hash);
     hashString(hash, model);
     return hash;
 }
 
-/// Key of the request for `input` in the `AIFunctionResultCache`.
+/// Key of the request for `input` in the `AICallResultCache`.
 UInt128 resultCacheKey(const SipHash & request_prefix, std::string_view input)
 {
     SipHash hash = request_prefix;
@@ -491,10 +500,10 @@ size_t heapBytes(const String & str)
 
 /// Stores a response the current query received in `cache`. The response becomes the server's: it no longer counts
 /// against the query and its user, and is released as the server's, not by the query that evicts it.
-std::shared_ptr<AIFunctionResult> setInResultCache(
-    AIFunctionResultCache & cache, const UInt128 & key, String text, VectorWithMemoryTracking<Float32> embedding)
+std::shared_ptr<AICallResult> setInResultCache(
+    AICallResultCache & cache, const UInt128 & key, String text, VectorWithMemoryTracking<Float32> embedding)
 {
-    auto result = makeServerOwned<AIFunctionResult>();
+    auto result = makeServerOwned<AICallResult>();
     result->text = std::move(text);
     result->embedding = std::move(embedding);
 
@@ -613,7 +622,7 @@ void FunctionBaseAI::embedTexts(
     const AIRequestPolicy & policy,
     const AIQuotaTrackerPtr & quota,
     EmbeddingResult & result,
-    const AIFunctionResultCachePtr & result_cache,
+    const AICallResultCachePtr & result_cache,
     const AINamedCollectionConfig & collection,
     const std::optional<UUID> & user_id)
 {
@@ -628,8 +637,8 @@ void FunctionBaseAI::embedTexts(
     UInt64 cache_hits = 0;
     UInt64 cache_misses = 0;
     SCOPE_EXIT({
-        ProfileEvents::increment(ProfileEvents::AIFunctionResultCacheHits, cache_hits);
-        ProfileEvents::increment(ProfileEvents::AIFunctionResultCacheMisses, cache_misses);
+        ProfileEvents::increment(ProfileEvents::AICallResultCacheHits, cache_hits);
+        ProfileEvents::increment(ProfileEvents::AICallResultCacheMisses, cache_misses);
     });
 
     /// `aiEmbed` and `aiSimilarity` send the same request for a text, so they share its cached embedding.
@@ -803,8 +812,8 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     SCOPE_EXIT({
         ProfileEvents::increment(ProfileEvents::AIRowsProcessed, rows_processed);
         ProfileEvents::increment(ProfileEvents::AIRowsSkipped, rows_skipped);
-        ProfileEvents::increment(ProfileEvents::AIFunctionResultCacheHits, cache_hits);
-        ProfileEvents::increment(ProfileEvents::AIFunctionResultCacheMisses, cache_misses);
+        ProfileEvents::increment(ProfileEvents::AICallResultCacheHits, cache_hits);
+        ProfileEvents::increment(ProfileEvents::AICallResultCacheMisses, cache_misses);
     });
 
     const size_t concurrency = std::min<UInt64>(settings[Setting::ai_function_max_concurrent_requests_per_thread].value, input_rows_count);
@@ -820,7 +829,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     /// the cache, or received in this wave), and the row of this wave that sent the same request.
     static constexpr size_t no_row = std::numeric_limits<size_t>::max();
     VectorWithMemoryTracking<UInt128> wave_keys;
-    VectorWithMemoryTracking<std::shared_ptr<AIFunctionResult>> wave_results;
+    VectorWithMemoryTracking<std::shared_ptr<AICallResult>> wave_results;
     VectorWithMemoryTracking<size_t> wave_same_as;
     HashMap<UInt128, size_t, UInt128TrivialHash> wave_sent_keys;
 
