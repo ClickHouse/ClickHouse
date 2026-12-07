@@ -10,7 +10,6 @@
 #include <functional>
 
 #include <Processors/IProcessor_fwd.h>
-#include <Processors/ProcessorsProfileLogInfo.h>
 #include <memory>
 
 namespace DB
@@ -163,10 +162,6 @@ public:
     void addCompletedPipeline(const QueryPipeline & other);
 
     const Processors & getProcessors() const { return *processors; }
-
-    /// The profiles of the processors in the pipeline. A processor that the executor removed from the pipeline
-    /// during execution was logged when it was removed.
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> getProcessorsProfileLogInfo() const;
 
     /// For pulling pipeline, convert structure to expected.
     /// Trash, need to remove later.

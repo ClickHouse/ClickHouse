@@ -91,6 +91,7 @@ private:
     void finish();
     void detachSpillables();
     void cancelWithException(std::exception_ptr cause);
+    void logProcessorsProfile(Int32 exception_code, const String & exception);
     void logAndRethrowException();
 
     // Methods for CPU scheduling

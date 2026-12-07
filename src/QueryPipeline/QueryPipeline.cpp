@@ -948,15 +948,6 @@ Pipe QueryPipeline::toPipeWithOutputProcessor(QueryPipeline pipeline, ProcessorP
     return Pipe(std::move(processors));
 }
 
-VectorWithMemoryTracking<ProcessorsProfileLogInfo> QueryPipeline::getProcessorsProfileLogInfo() const
-{
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> infos;
-    infos.reserve(processors->size());
-    for (const auto & processor : *processors)
-        infos.push_back(processor->getProcessorsProfileLogInfo());
-    return infos;
-}
-
 void QueryPipeline::addCompletedPipeline(QueryPipeline && other)
 {
     if (!other.completed())

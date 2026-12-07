@@ -22,6 +22,7 @@
 #include <Processors/ISource.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/allocateCPUSlots.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/Exception.h>
@@ -215,11 +216,31 @@ void PipelineExecutor::cancelWithException(std::exception_ptr cause)
     cancel(IProcessor::CancelReason::Exception);
 }
 
+void PipelineExecutor::logProcessorsProfile(Int32 exception_code, const String & exception)
+{
+    if (!profile_processors)
+        return;
+
+    const auto & processors = graph->getProcessors();
+
+    VectorWithMemoryTracking<ProcessorsProfileLogInfo> profiles;
+    profiles.reserve(processors.size());
+    for (const auto & processor : processors)
+        profiles.push_back(processor->getProcessorsProfileLogInfo());
+
+    const auto context = process_list_element->getContext();
+    logProcessorProfile(context, profiles, exception_code, exception);
+    logProcessorsPipeline(context, processors);
+}
+
 void PipelineExecutor::logAndRethrowException()
 {
     tasks.logLogicalErrors(log);
     if (cancel_exception)
+    {
+        logProcessorsProfile(getExceptionErrorCode(cancel_exception), getExceptionMessage(cancel_exception, /*with_stacktrace=*/ false));
         std::rethrow_exception(cancel_exception);
+    }
 }
 
 void PipelineExecutor::cancelReading()
@@ -329,6 +350,8 @@ void PipelineExecutor::finalizeExecution()
         step_profiler->markExecutionFinished();
         step_profiler->addProcessors(graph->getProcessors());
     }
+
+    logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
 
     /// The output formats write their epilogue in `onPipelineFinished` below, and for some of them (`Parquet`,
     /// `ORC`, the parallel formatting) that is a substantial amount of work with its own memory, which used
@@ -723,7 +746,7 @@ void PipelineExecutor::executeImpl(size_t num_threads, bool concurrency_control)
         if (pool)
             pool->wait();
 
-        std::rethrow_exception(cancel_exception);
+        logAndRethrowException();
     }
 }
 
