@@ -87,9 +87,9 @@ MergeTreeBackgroundExecutor<Queue>::MergeTreeBackgroundExecutor(
 
     /// Each worker runs `threadFunction`, which returns only on shutdown.
     pool->setJobsAreLongLived();
-    pool->setMaxThreads(std::max(1UL, threads_count));
-    pool->setMaxFreeThreads(std::max(1UL, threads_count));
-    pool->setQueueSize(std::max(1UL, threads_count));
+    pool->setMaxThreads(std::max(1uz, threads_count));
+    pool->setMaxFreeThreads(std::max(1uz, threads_count));
+    pool->setQueueSize(std::max(1uz, threads_count));
 
     try
     {
@@ -183,9 +183,9 @@ void MergeTreeBackgroundExecutor<Queue>::increaseThreadsAndMaxTasksCount(size_t 
     pending.setCapacity(new_max_tasks_count);
     active.set_capacity(new_max_tasks_count);
 
-    pool->setMaxThreads(std::max(1UL, new_threads_count));
-    pool->setMaxFreeThreads(std::max(1UL, new_threads_count));
-    pool->setQueueSize(std::max(1UL, new_threads_count));
+    pool->setMaxThreads(std::max(1uz, new_threads_count));
+    pool->setMaxFreeThreads(std::max(1uz, new_threads_count));
+    pool->setQueueSize(std::max(1uz, new_threads_count));
 
     /// Starting the workers is best-effort: the global thread pool may have no thread left for them.
     /// Keep the executor running with the workers it did get instead of failing the config reload, and

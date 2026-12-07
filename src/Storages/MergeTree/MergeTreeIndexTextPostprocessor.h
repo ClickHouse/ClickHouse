@@ -80,7 +80,7 @@ public:
 private:
     std::optional<ExpressionActions> actions;
     ASTPtr original_expression_ast;   ///< original AST before token-placeholder substitution
-    String index_column_name;         ///< name of the index column in the original expression
+    Names index_expression_names;     ///< names of the index column in the original expression, see `getIndexExpressionNames`
     /// Cached to avoid repeated make_shared<DataTypeString>() allocations.
     DataTypePtr string_type;
     /// Set when the filter is an `IN`/`NOT IN` over string literals; enables the drop fast path.

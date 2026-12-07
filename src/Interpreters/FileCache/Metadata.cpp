@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Interpreters/FileCache/Metadata.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileSegment.h>
@@ -58,15 +59,21 @@ namespace
 /// Returns false when the directory is missing or not empty.
 bool removeDirectoryIfEmpty(const fs::path & directory)
 {
+#if defined(_WIN32)
+    /// The native path is wide on Windows, and the narrow `rmdir` would take it in the ANSI code page.
+    if (0 == ::_wrmdir(directory.c_str()))
+        return true;
+#else
     if (0 == ::rmdir(directory.c_str()))
         return true;
+#endif
 
     /// Saved because building the exception message may change `errno`.
     const int rmdir_errno = errno;
     if (rmdir_errno == ENOENT || rmdir_errno == ENOTEMPTY || rmdir_errno == EEXIST)
         return false;
     ErrnoException::throwFromPathWithErrno(
-        ErrorCodes::CANNOT_RMDIR, directory, rmdir_errno, "Cannot remove directory {}", directory.string());
+        ErrorCodes::CANNOT_RMDIR, pathToString(directory), rmdir_errno, "Cannot remove directory {}", pathToString(directory));
 }
 
 }
@@ -121,7 +128,7 @@ KeyMetadata::KeyMetadata(
     if (!origin->weight.has_value())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot create key metadata without user weight");
 
-    chassert(!created_base_directory || fs::exists(getPath()));
+    chassert(!created_base_directory || fs::exists(pathFromString(getPath())));
 }
 
 bool KeyMetadata::checkAccess(const UserID & user_id_) const
@@ -209,7 +216,7 @@ std::error_code KeyMetadata::createBaseDirectory()
         return {};
 
     std::error_code ec;
-    fs::create_directories(getPath(), ec);
+    fs::create_directories(pathFromString(getPath()), ec);
 
     if (!ec)
     {
@@ -331,7 +338,7 @@ String CacheMetadata::getFileSegmentPath(
     const OriginInfo & origin,
     std::optional<size_t> size) const
 {
-    return fs::path(getKeyPath(key, origin)) / getFileNameForFileSegment(offset, segment_kind, size);
+    return pathToGenericString(pathFromString(getKeyPath(key, origin)) / getFileNameForFileSegment(offset, segment_kind, size));
 }
 
 String CacheMetadata::getKeyPath(const Key & key, const OriginInfo & origin) const
@@ -343,10 +350,10 @@ String CacheMetadata::getKeyPath(const Key & key, const OriginInfo & origin) con
         /// The id is a single path component: every carrier of a non-internal id rejects a NUL and
         /// a '/' up front via `DistributedCache::getClientIDRejectionReason`.
         chassert(!origin.user_id.contains('\0') && !origin.user_id.contains('/'));
-        return fs::path(path) / key_type_prefix / fmt::format("{}.{}", origin.user_id, origin.weight.value()) / key_str.substr(0, 3) / key_str;
+        return pathToGenericString(pathFromString(path) / key_type_prefix / fmt::format("{}.{}", origin.user_id, origin.weight.value()) / key_str.substr(0, 3) / key_str);
     }
 
-    return fs::path(path) / key_type_prefix / key_str.substr(0, 3) / key_str;
+    return pathToGenericString(pathFromString(path) / key_type_prefix / key_str.substr(0, 3) / key_str);
 }
 
 CacheMetadataGuard::Lock CacheMetadata::MetadataBucket::lock() const
@@ -758,7 +765,7 @@ CacheMetadata::removeEmptyKey(
 
     LOG_TEST(log, "Key {} is removed from metadata", key);
 
-    const fs::path key_directory = getKeyPath(key, *locked_key.getKeyMetadata()->origin);
+    const fs::path key_directory = pathFromString(getKeyPath(key, *locked_key.getKeyMetadata()->origin));
     const fs::path key_prefix_directory = key_directory.parent_path();
 
     try
@@ -767,7 +774,7 @@ CacheMetadata::removeEmptyKey(
         /// FIXME: Can we get rid of those leftovers?
         /// Anyway remove_all here is safe since Key level lock is held throughout.
         if (removeDirectoryIfEmpty(key_directory) || fs::remove_all(key_directory))
-            LOG_TEST(log, "Directory ({}) for key {} removed", key_directory.string(), key);
+            LOG_TEST(log, "Directory ({}) for key {} removed", pathToGenericString(key_directory), key);
     }
     catch (...)
     {
@@ -781,7 +788,7 @@ CacheMetadata::removeEmptyKey(
         std::unique_lock mutex(key_prefix_directory_mutex);
         if (removeDirectoryIfEmpty(key_prefix_directory))
         {
-            LOG_TEST(log, "Prefix directory ({}) for key {} removed", key_prefix_directory.string(), key);
+            LOG_TEST(log, "Prefix directory ({}) for key {} removed", pathToGenericString(key_prefix_directory), key);
 
             /// Also drop the per-user-id directory once empty. Safe under the
             /// same mutex: createBaseDirectory takes it as a shared_lock, so
@@ -791,7 +798,7 @@ CacheMetadata::removeEmptyKey(
             {
                 const fs::path user_directory = key_prefix_directory.parent_path();
                 if (removeDirectoryIfEmpty(user_directory))
-                    LOG_TEST(log, "User directory ({}) for key {} removed", user_directory.string(), key);
+                    LOG_TEST(log, "User directory ({}) for key {} removed", pathToGenericString(user_directory), key);
             }
         }
     }
@@ -805,14 +812,14 @@ CacheMetadata::removeEmptyKey(
 
 void CacheMetadata::removeEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const Key & key)
 {
-    const auto key_directory = fs::path(key_prefix_directory) / key.toString();
+    const auto key_directory = pathFromString(key_prefix_directory) / key.toString();
     {
         auto & bucket = getMetadataBucket(key);
         auto lock = bucket.lock();
         if (bucket.contains(key) || !removeDirectoryIfEmpty(key_directory))
             return;
     }
-    LOG_DEBUG(log, "Removed empty key directory: {}", key_directory.string());
+    LOG_DEBUG(log, "Removed empty key directory: {}", pathToGenericString(key_directory));
 }
 
 struct CleanupTask
@@ -1634,14 +1641,15 @@ KeyMetadata::iterator LockedKey::removeFileSegmentImpl(
 
     try
     {
-        const auto path = key_metadata->getFileSegmentPath(*file_segment);
+        const String path = key_metadata->getFileSegmentPath(*file_segment);
+        const fs::path fs_path = pathFromString(path);
         if (file_segment->downloaded_size == 0)
         {
-            chassert(!fs::exists(path));
+            chassert(!fs::exists(fs_path));
         }
-        else if (fs::exists(path))
+        else if (fs::exists(fs_path))
         {
-            fs::remove(path);
+            fs::remove(fs_path);
 
             /// Clear OpenedFileCache to avoid reading from incorrect file descriptor.
             int flags = file_segment->getFlagsForLocalRead();
@@ -1772,7 +1780,7 @@ std::vector<FileSegment::Info> LockedKey::sync()
             continue;
         }
 
-        const auto & path = key_metadata->getFileSegmentPath(*file_segment);
+        const fs::path path = pathFromString(key_metadata->getFileSegmentPath(*file_segment));
         if (!fs::exists(path))
         {
             LOG_WARNING(
