@@ -1,0 +1,19 @@
+0	0
+own compressor, own decoder	1
+own compressor, library decoder	1
+library compressor, own decoder	1
+library compressor, library decoder	1
+after merge, own decoder	1
+after merge, library decoder	1
+category	1
+delta	1
+fraction	1
+hc	1
+id	1
+low	1
+numbers	1
+optional	1
+random	1
+runs	1
+text	1
+words	1

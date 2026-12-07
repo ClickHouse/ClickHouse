@@ -5,33 +5,20 @@
 #include <Compression/CompressionInfo.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/registerCompressionCodecs.h>
+#include <Compression/LZ4_compress_faster.h>
 #include <Compression/LZ4_decompress_faster.h>
-#include <Compression/LZ4StatisticsHint.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTLiteral.h>
 #include <Common/Exception.h>
 #include <Common/CurrentThread.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/PODArray.h>
 
-#include <algorithm>
-#include <iterator>
+#include <cstring>
 #include <limits>
 
 #pragma clang diagnostic ignored "-Wold-style-cast"
-
-
-namespace LZ4
-{
-
-UInt64 & currentStatisticsHint()
-{
-    thread_local UInt64 hint = 0;
-    return hint;
-}
-
-}
 
 
 namespace DB
@@ -39,6 +26,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool use_lz4_library_compression;
     extern const SettingsBool use_lz4_library_decompression;
 }
 
@@ -47,27 +35,24 @@ class CompressionCodecLZ4 : public ICompressionCodec
 public:
     CompressionCodecLZ4() = default;
 
-    uint8_t getMethodByte() const override;
-    ASTPtr getCodecDescription() const override;
+    [[nodiscard]] uint8_t getMethodByte() const override;
+    [[nodiscard]] ASTPtr getCodecDescription() const override;
 
-    UInt32 getAdditionalSizeAtTheEndOfBuffer() const override { return LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER; }
+    [[nodiscard]] UInt32 getAdditionalSizeAtTheEndOfBuffer() const override { return LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER; }
 
     void updateHash(SipHash & hash) const override;
 
 protected:
     UInt32 doCompressData(const char * source, UInt32 source_size, char * dest) const override;
 
-    bool isCompression() const override { return true; }
-    bool isGenericCompression() const override { return true; }
-    String getDescription() const override { return "Extremely fast; good compression; balanced speed and efficiency."; }
+    [[nodiscard]] bool isCompression() const override { return true; }
+    [[nodiscard]] bool isGenericCompression() const override { return true; }
+    [[nodiscard]] String getDescription() const override { return "Extremely fast; good compression; balanced speed and efficiency."; }
 
 private:
     UInt32 doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const override;
 
-    UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
-
-    mutable LZ4::PerformanceStatistics lz4_stat;
-    mutable UInt64 lz4_stat_hint = 0;
+    [[nodiscard]] UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
 };
 
 
@@ -75,12 +60,12 @@ class CompressionCodecLZ4HC : public CompressionCodecLZ4
 {
 public:
     explicit CompressionCodecLZ4HC(int level_);
-    ASTPtr getCodecDescription() const override;
+    [[nodiscard]] ASTPtr getCodecDescription() const override;
     void updateHash(SipHash & hash) const override;
 
 protected:
     UInt32 doCompressData(const char * source, UInt32 source_size, char * dest) const override;
-    std::string getDescription() const override
+    [[nodiscard]] std::string getDescription() const override
     {
         return "LZ4 High Compression algorithm with configurable level; slower but better compression than LZ4, but decompression is still fast.";
     }
@@ -97,6 +82,21 @@ namespace ErrorCodes
     extern const int CANNOT_DECOMPRESS;
     extern const int ILLEGAL_SYNTAX_FOR_CODEC_TYPE;
     extern const int ILLEGAL_CODEC_PARAMETER;
+    extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+/// The settings of the query, or of the server if the data is processed outside of a query (a merge, for example).
+bool isSettingEnabled(SettingsBool setting)
+{
+    auto context = CurrentThread::tryGetQueryContext();
+    if (!context)
+        context = Context::getGlobalContextInstance();
+    return context && context->getSettingsRef()[setting];
+}
+
 }
 
 ASTPtr CompressionCodecLZ4::getCodecDescription() const
@@ -116,64 +116,38 @@ void CompressionCodecLZ4::updateHash(SipHash & hash) const
 
 UInt32 CompressionCodecLZ4::getMaxCompressedDataSize(UInt32 uncompressed_size) const
 {
-    return LZ4_COMPRESSBOUND(uncompressed_size);
+    /// It is enough for both compressors: `LZ4::compressBound` is `LZ4_COMPRESSBOUND` and `LZ4::COMPRESS_OUTPUT_MARGIN`.
+    /// `LZ4HC` uses it as well.
+    return static_cast<UInt32>(LZ4::compressBound(uncompressed_size));
 }
 
 UInt32 CompressionCodecLZ4::doCompressData(const char * source, UInt32 source_size, char * dest) const
 {
-    return LZ4_compress_default(source, dest, source_size, LZ4_COMPRESSBOUND(source_size));
-}
+    if (isSettingEnabled(Setting::use_lz4_library_compression))
+        return LZ4_compress_default(source, dest, source_size, LZ4_COMPRESSBOUND(source_size));
 
-namespace
-{
+    const size_t compressed_size = LZ4::compress(source, source_size, dest);
 
-constexpr size_t max_columns_with_statistics = 256;
-/// Measurements per variant a new read stream inherits, so that it still adapts to its own data.
-constexpr double inherited_measurements = 8;
-
-void limitMeasurements(LZ4::PerformanceStatistics::Element & element, double limit)
-{
-    if (element.adjustedCount() > limit)
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    /// Every block is read back by the lz4 library, the reference implementation of the format:
+    /// it rejects what does not follow the specification, including what `LZ4::decompress` is lenient about.
+    if (source_size <= LZ4_MAX_INPUT_SIZE)
     {
-        element.sum *= limit / element.adjustedCount();
-        element.count = LZ4::PerformanceStatistics::NUM_INVOCATIONS_TO_THROW_OFF + limit;
+        PODArray<char> restored(source_size);
+        const int restored_size = LZ4_decompress_safe(dest, restored.data(), static_cast<int>(compressed_size), static_cast<int>(source_size));
+        if (restored_size < 0 || static_cast<UInt32>(restored_size) != source_size || (source_size && memcmp(restored.data(), source, source_size) != 0))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The LZ4 compressor made a block of {} bytes from {} bytes of data that the lz4 library does not restore (it returned {})",
+                compressed_size, source_size, restored_size);
     }
-}
+#endif
 
-/// Adds to `to` what one block added to a read stream's element (`before` -> `after`). An invocation the stream threw off adds no
-/// measurement, so `to.sum` stays the sum of `to.adjustedCount()` measurements.
-void addBlock(LZ4::PerformanceStatistics::Element & to, const LZ4::PerformanceStatistics::Element & before, const LZ4::PerformanceStatistics::Element & after)
-{
-    constexpr double throw_off = LZ4::PerformanceStatistics::NUM_INVOCATIONS_TO_THROW_OFF;
-    const double measurements = std::max(after.count, throw_off) - std::max(before.count, throw_off);
-    const double thrown_off = after.count - before.count - measurements;
-    to.count = std::min(to.count + thrown_off, std::max(to.count, throw_off));
-    if (measurements > 0)
-    {
-        to.count = std::max(to.count, throw_off) + measurements;
-        to.sum += after.sum - before.sum;
-    }
-}
-
-LZ4::PerformanceStatistics & sharedStatistics(UInt64 hint)
-{
-    thread_local UnorderedMapWithMemoryTracking<UInt64, LZ4::PerformanceStatistics> statistics;
-    if (auto it = statistics.find(hint); it != statistics.end())
-        return it->second;
-    if (statistics.size() >= max_columns_with_statistics)
-        statistics.clear();
-    return statistics[hint];
-}
-
+    return static_cast<UInt32>(compressed_size);
 }
 
 UInt32 CompressionCodecLZ4::doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const
 {
-    auto context = CurrentThread::tryGetQueryContext();
-    if (!context)
-        context = Context::getGlobalContextInstance();
-
-    if (context && context->getSettingsRef()[Setting::use_lz4_library_decompression])
+    if (isSettingEnabled(Setting::use_lz4_library_decompression))
     {
         if (source_size > std::numeric_limits<int>::max() || uncompressed_size > std::numeric_limits<int>::max())
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "LZ4 block size exceeds the library decoder limit");
@@ -185,39 +159,10 @@ UInt32 CompressionCodecLZ4::doDecompressData(const char * source, UInt32 source_
         return uncompressed_size;
     }
 
-    using Stats = LZ4::PerformanceStatistics;
-    Stats * shared = nullptr;
-    Stats::Element before[Stats::NUM_ELEMENTS];
-
-    /// Smaller blocks do not use statistics, so they neither seed nor create a map entry.
-    UInt64 hint = uncompressed_size >= LZ4::MIN_BLOCK_SIZE_TO_CHOOSE_VARIANT ? LZ4::currentStatisticsHint() : 0;
-    if (hint)
-    {
-        shared = &sharedStatistics(hint);
-        if (hint != lz4_stat_hint)
-        {
-            lz4_stat_hint = hint;
-            for (size_t i = 0; i < Stats::NUM_ELEMENTS; ++i)
-            {
-                lz4_stat.data[i] = shared->data[i];
-                limitMeasurements(lz4_stat.data[i], inherited_measurements);
-            }
-        }
-        std::copy(std::begin(lz4_stat.data), std::end(lz4_stat.data), before);
-    }
-
-    bool success = LZ4::decompress(source, dest, source_size, uncompressed_size, lz4_stat);
-
-    if (!success)
+    if (!LZ4::decompress(source, dest, source_size, uncompressed_size))
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress LZ4-encoded data");
 
-    if (shared)
-    {
-        for (size_t i = 0; i < Stats::NUM_ELEMENTS; ++i)
-            addBlock(shared->data[i], before[i], lz4_stat.data[i]);
-    }
-
-    /// LZ4::decompress only returns true when the dest buffer has been fully written (uncompressed_size)
+    /// `LZ4::decompress` returns true only if exactly `uncompressed_size` bytes are written.
     return uncompressed_size;
 }
 
