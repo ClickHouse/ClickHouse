@@ -1620,10 +1620,15 @@ private:
             }
         }
 
-        /// Exact: `Decimal256` holds every decimal at the same scale.
-        auto widen = [](const ColumnPtr & column, const DataTypePtr & type)
+        /// Exact: `Decimal256` holds every narrower decimal at the same scale, and `Decimal512` holds every decimal.
+        const bool is_512_bit = WhichDataType(element_type).isDecimal512() || WhichDataType(needle_type).isDecimal512();
+        auto widen = [is_512_bit](const ColumnPtr & column, const DataTypePtr & type)
         {
-            auto wide_type = std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, getDecimalScale(*type));
+            DataTypePtr wide_type;
+            if (is_512_bit)
+                wide_type = std::make_shared<DataTypeDecimal512>(DecimalUtils::max_precision<Decimal512>, getDecimalScale(*type));
+            else
+                wide_type = std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, getDecimalScale(*type));
             return ColumnWithTypeAndName{castColumn({column, type, ""}, wide_type), wide_type, ""};
         };
 
