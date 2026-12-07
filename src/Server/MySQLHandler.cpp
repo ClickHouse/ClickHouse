@@ -1006,9 +1006,14 @@ std::optional<String> MySQLHandler::getReplacementQuery(const String & query) co
 
 Block MySQLHandler::describePreparedStatement(const String & statement, ResultColumnOrigins & result_column_origins)
 {
-    /// Answered with an OK packet by `comQuery`.
+    /// Answered with an OK packet by `comQuery`, after it has checked that the rules listed in `query_rules` exist.
+    /// The statement never reaches `executeQuery`, so the same check is made here: otherwise the statement would
+    /// be prepared in a session where its execution, and the same statement in the text protocol, fail.
     if (isFederatedServerSetupSetCommand(statement))
+    {
+        validateQueryRulesExist(session->sessionContext());
         return {};
+    }
 
     std::optional<String> replacement_query = getReplacementQuery(statement);
     const String & query = replacement_query ? *replacement_query : statement;
