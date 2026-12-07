@@ -11032,11 +11032,11 @@ Name of the named collection used by the text AI functions (`aiGenerate`, `aiCla
 )", BETA, \
         {"26.8", "", "", "New setting"}) \
     DECLARE(String, ai_function_embedding_default_credentials, "", R"(
-Name of the named collection used by the embedding functions (`aiEmbed`, `aiSimilarity`) when the call does not pass `credentials` in its parameter map. Empty means no default: such calls must pass `credentials` explicitly. These functions take `model` as a required positional argument, not from the named collection. Kept separate from `ai_function_text_default_credentials` because an embeddings endpoint differs from a chat one.
+Name of the named collection used by the embedding functions (`aiEmbed`, `aiSimilarity`) when the call does not pass `credentials` in its parameter map. Empty means no default: such calls must pass `credentials` explicitly. These functions take `model` as a required positional argument, not from the named collection.
 )", BETA, \
         {"26.8", "", "", "New setting"}) \
     DECLARE(String, ai_function_rerank_default_credentials, "", R"(
-Name of the named collection used by the reranking functions (`aiRelevance`) when the call does not pass `credentials` in its parameter map. Empty means no default: such calls must pass `credentials` explicitly. Like the text functions, `aiRelevance` reads `model` from its parameter map, falling back to the named collection's `model`. Kept separate from `ai_function_text_default_credentials` and `ai_function_embedding_default_credentials` because a reranking endpoint differs from both a chat and an embeddings one. Only used by `aiRelevance`, which requires `allow_experimental_ai_relevance_function`.
+Name of the named collection used by the reranking functions (`aiRelevance`) when the call does not pass `credentials` in its parameter map. Empty means no default: such calls must pass `credentials` explicitly. Like the text functions, `aiRelevance` reads `model` from its parameter map, falling back to the named collection's `model`.
 )", EXPERIMENTAL, \
         {"26.12", "", "", "New setting"}) \
     DECLARE(NonZeroUInt64, ai_function_rerank_max_batch_size, 100, R"(
