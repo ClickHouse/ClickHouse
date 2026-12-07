@@ -42,8 +42,6 @@ SELECT count(), sum(cityHash64(*)) FROM (SELECT k, uniq(x), uniqExact(x), uniqHL
 SELECT k, uniq(x) FROM repeated_rows GROUP BY k FORMAT Null SETTINGS log_comment = '05980 uniq';
 SELECT k, uniqExact(x) FROM repeated_rows GROUP BY k FORMAT Null SETTINGS log_comment = '05980 uniqExact';
 SELECT k, uniqHLL12(x) FROM repeated_rows GROUP BY k FORMAT Null SETTINGS log_comment = '05980 uniqHLL12';
-SELECT k, uniqCombined(x) FROM repeated_rows GROUP BY k FORMAT Null SETTINGS log_comment = '05980 uniqCombined';
-SELECT k, uniqCombined64(x, s) FROM repeated_rows GROUP BY k FORMAT Null SETTINGS log_comment = '05980 uniqCombined64 variadic';
 SELECT k, uniqUpTo(3)(x) FROM repeated_rows GROUP BY k FORMAT Null SETTINGS log_comment = '05980 uniqUpTo';
 SELECT k, uniqUpTo(3)(x, s) FROM repeated_rows GROUP BY k FORMAT Null SETTINGS log_comment = '05980 uniqUpTo variadic';
 SELECT k, groupUniqArray(x) FROM repeated_rows GROUP BY k FORMAT Null SETTINGS log_comment = '05980 groupUniqArray';
@@ -194,9 +192,9 @@ ORDER BY event_time_microseconds;
 -- `max`, adds a constant argument once, and the values of a `LowCardinality(String)` argument once each, in
 -- the order of their first rows. A floating-point constant keeps its bytes: `-0` and a `NaN` with its sign bit.
 SELECT 'without keys';
-SELECT uniqCombined(5), uniqUpTo(3)(5), groupBitOr(5), groupBitAnd(5), groupBitmap(toUInt64(5)), retention(1, 1), boundingRatio(1, 2),
+SELECT uniqUpTo(3)(5), groupBitOr(5), groupBitAnd(5), groupBitmap(toUInt64(5)), retention(1, 1), boundingRatio(1, 2),
     singleValueOrNull(5), groupBitmapOr(bitmapBuild([toUInt64(5)])), groupBitmapAnd(bitmapBuild([toUInt64(5)])), any(5), argMax(5, 3),
     min(-0.), hex(reinterpretAsUInt64(max(negate(nan))))
 FROM numbers(10000);
-SELECT uniqCombined(toLowCardinality(s)), uniqUpTo(3)(toLowCardinality(s)), singleValueOrNull(toLowCardinality(s)), any(toLowCardinality(s))
+SELECT uniqUpTo(3)(toLowCardinality(s)), singleValueOrNull(toLowCardinality(s)), any(toLowCardinality(s))
 FROM (SELECT toString(intDiv(number, 5000)) AS s FROM numbers(10000));

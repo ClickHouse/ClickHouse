@@ -152,11 +152,8 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
-    }
-
+    /// Every row counts: `CombinedCardinalityEstimator` turns a full exact set into HLL on the next insert,
+    /// also of a repeated value. So the function keeps the default row selection.
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         const auto value = Traits::value(*columns[0], row_num);
@@ -347,11 +344,7 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
-    }
-
+    /// Every row counts, as in `AggregateFunctionUniqCombined`.
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         this->data(place).set.insert(typename AggregateFunctionUniqCombinedData<UInt64, K, HashValueType>::Set::value_type(

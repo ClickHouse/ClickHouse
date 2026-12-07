@@ -57,8 +57,6 @@ bucket top-K
 uniq	1	0
 uniqExact	1	0
 uniqHLL12	1	0
-uniqCombined	1	0
-uniqCombined64 variadic	1	0
 uniqUpTo	1	0
 uniqUpTo variadic	1	0
 groupUniqArray	1	0
@@ -107,5 +105,5 @@ sparse	1	1
 bucket top-K	1	0
 bucket top-K by count	1	1
 without keys
-1	1	5	5	1	[1,1]	nan	5	1	1	5	5	-0	FFF8000000000000
-2	2	\N	0
+1	5	5	1	[1,1]	nan	5	1	1	5	5	-0	FFF8000000000000
+2	\N	0

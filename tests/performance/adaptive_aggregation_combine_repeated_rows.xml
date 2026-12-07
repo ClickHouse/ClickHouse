@@ -18,8 +18,7 @@
          usually the latest by `EventTime`, so a record carries a second `URL` only for the earliest row. Nine
          orderings that all read `URL` keep up to nine rows of a user, and a record carries a second `URL` for each
          ordering whose row differs from that of the first, `argMin(URL, EventTime)`. That query reads
-         `hits_10m_single`, because on `hits_100m_single` it takes seconds. Without keys, `uniqCombined` adds each
-         value of a `LowCardinality` argument once. -->
+         `hits_10m_single`, because on `hits_100m_single` it takes seconds. -->
     <query>SELECT ClientIP, uniq(UserID) FROM hits_100m_single GROUP BY ClientIP FORMAT Null</query>
     <query>SELECT ClientIP, uniq(UserID), count() FROM hits_100m_single GROUP BY ClientIP FORMAT Null</query>
     <query>SELECT ClientIP, uniqIf(UserID, Refresh = 0) FROM hits_100m_single GROUP BY ClientIP FORMAT Null</query>
@@ -36,5 +35,4 @@
     <query>SELECT UserID, min(EventTime), max(EventTime), min(ClientEventTime), max(ClientEventTime), min(ResolutionWidth), max(ResolutionWidth), min(RegionID), max(RegionID), max(EventDate) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
     <query>SELECT UserID, argMax(URL, EventTime), argMin(URL, EventTime), argMax(URL, ClientEventTime) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
     <query>SELECT UserID, argMin(URL, EventTime), argMax(URL, EventTime), argMin(URL, ClientEventTime), argMax(URL, ClientEventTime), argMin(URL, ResolutionWidth), argMax(URL, ResolutionWidth), argMin(URL, RegionID), argMax(URL, RegionID), argMax(URL, EventDate) FROM hits_10m_single GROUP BY UserID FORMAT Null</query>
-    <query>SELECT uniqCombined(toLowCardinality(SearchPhrase)) FROM hits_100m_single FORMAT Null</query>
 </test>
