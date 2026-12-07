@@ -584,7 +584,7 @@ void stripNeedlePaddingForFixedStringElements(const DataTypePtr & indexed_type, 
 {
     const auto * array_type = typeid_cast<const DataTypeArray *>(indexed_type.get());
     if (array_type && isFixedString(array_type->getNestedType()))
-        needle.resize(needle.find_last_not_of('\0') + 1);
+        trimRight(needle, '\0');
 }
 
 }

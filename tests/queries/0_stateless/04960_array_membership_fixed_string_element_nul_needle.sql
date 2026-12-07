@@ -159,6 +159,16 @@ SETTINGS force_data_skipping_indices = 'i_keys', optimize_functions_to_subcolumn
 SELECT count() FROM fs_token_index WHERE mapContainsValue(m_values, unhex('6162636400'))
 SETTINGS force_data_skipping_indices = 'i_values', optimize_functions_to_subcolumns = 0;
 
+-- An empty or all-zero needle has no terms left once its zero tail is stripped.
+INSERT INTO fs_token_index SELECT 3, [CAST('', 'FixedString(4)')], [CAST('', 'FixedString(4)')],
+    map(CAST('', 'FixedString(4)'), 1), map(1, CAST('', 'FixedString(4)'));
+SELECT count() FROM fs_token_index WHERE has(v_ngram, '') SETTINGS force_data_skipping_indices = 'i_ngram';
+SELECT count() FROM fs_token_index WHERE has(v_sparse, unhex('0000')) SETTINGS force_data_skipping_indices = 'i_sparse';
+SELECT count() FROM fs_token_index WHERE mapContainsKey(m_keys, '')
+SETTINGS force_data_skipping_indices = 'i_keys', optimize_functions_to_subcolumns = 0;
+SELECT count() FROM fs_token_index WHERE mapContainsValue(m_values, unhex('00'))
+SETTINGS force_data_skipping_indices = 'i_values', optimize_functions_to_subcolumns = 0;
+
 DROP TABLE IF EXISTS fs;
 DROP TABLE IF EXISTS fs_repeat;
 DROP TABLE IF EXISTS fs_sorted;
