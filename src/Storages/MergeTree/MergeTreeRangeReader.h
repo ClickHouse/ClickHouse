@@ -529,8 +529,8 @@ public:
         bool filterWasApplied() const { return !final_filter.present() || final_filter.countBytesInFilter() == num_rows; }
 
         /// Builds updated filter by cutting zeros in granules tails
-        void collapseZeroTails(const IColumn::Filter & filter, const NumRows & rows_per_granule_previous, IColumn::Filter & new_filter) const;
-        size_t countZeroTails(const IColumn::Filter & filter, NumRows & zero_tails, bool can_read_incomplete_granules_) const;
+        void collapseZeroTails(IColumn::FilterView filter, const NumRows & rows_per_granule_previous, IColumn::Filter & new_filter) const;
+        size_t countZeroTails(IColumn::FilterView filter, NumRows & zero_tails, bool can_read_incomplete_granules_) const;
         size_t countZeroTailsFromSparse(const ColumnUInt64 & sparse_indices, NumRows & zero_tails, bool can_read_incomplete_granules_) const;
         static size_t numZerosInTail(const UInt8 * begin, const UInt8 * end);
 
