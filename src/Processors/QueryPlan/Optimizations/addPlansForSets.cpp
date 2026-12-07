@@ -52,13 +52,13 @@ namespace
 /// Whether no row of `node` is ever read: `node` is an always-false filter or a `LIMIT` that takes no row,
 /// below a chain of steps that only pass rows through, or a `UNION` of such inputs. The inputs that are never read
 /// are replaced by `ReadNothingStep`, so their sets, materialized CTEs and tables are not needed.
+/// A bare `ReadNothingStep` (e.g. of a table with no parts) is not a cut: the query still builds the sets of such
+/// a scope, as `EXPLAIN WHATIF` relies on to find a recursive CTE in them. A scope cut before keeps its filter or
+/// `LIMIT` above the `ReadNothingStep`, so it is found again.
 bool cutAlwaysEmptyInput(QueryPlan::Node * current, QueryPlan::Nodes & nodes)
 {
     while (true)
     {
-        if (typeid_cast<const ReadNothingStep *>(current->step.get()))
-            return true;
-
         if (typeid_cast<const UnionStep *>(current->step.get()))
         {
             bool all_empty = true;
