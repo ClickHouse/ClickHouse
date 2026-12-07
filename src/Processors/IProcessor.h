@@ -5,7 +5,7 @@
 #include <Common/Stopwatch.h>
 
 #include <atomic>
-#include <list>
+#include <Common/ListWithMemoryTracking.h>
 #include <memory>
 #include <span>
 #include <vector>
@@ -24,14 +24,10 @@ class IQueryPlanStep;
 class ISpillable;
 
 struct StorageLimits;
-using StorageLimitsList = std::list<StorageLimits>;
+using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
 
 class RowsBeforeStepCounter;
 using RowsBeforeStepCounterPtr = std::shared_ptr<RowsBeforeStepCounter>;
-
-class IProcessor;
-using ProcessorPtr = std::shared_ptr<IProcessor>;
-using Processors = std::list<ProcessorPtr>;
 
 class StepWallClock;
 
@@ -254,8 +250,12 @@ public:
     /** You must call this method if 'prepare' returned UpdatePipeline.
       * This method cannot access any port, but it can create new ports for current processor.
       *
-      * Method should return set of new already connected processors or disconnected finished processors.
-      * All returned processors must be connected only to each other or current processor.
+      * Method should fill `update` with new already connected processors or disconnected finished processors.
+      * All added processors must be connected only to each other or current processor.
+      *
+      * Append a new processor to `update.to_add` before connecting it. Every allocation may throw, and if the
+      * method throws, the executor keeps the processors in `update.to_add` alive, because the ports of the
+      * current processor and of the other new processors may point at them.
       *
       * Method can't move data from/to port or perform calculations.
       * 'prepare' should be called again after this operation.
@@ -265,7 +265,7 @@ public:
         Processors to_add;
         Processors to_remove;
     };
-    virtual PipelineUpdate updatePipeline();
+    virtual void updatePipeline(PipelineUpdate & update);
 
     /// Why the processor is being cancelled, chosen by the caller of cancel.
     enum class CancelReason : uint8_t
@@ -390,6 +390,13 @@ public:
     /// Processor can return new progress for the last read operation.
     /// You should zero internal counters in the call, in order to make in idempotent.
     virtual std::optional<ReadProgress> getReadProgress() { return std::nullopt; }
+
+    /// Whether the processor is a source that may not end by itself, such as a `STREAM` subscription, a full
+    /// scan of `system.numbers` or a recursive CTE: it may produce data until its consumers stop reading. An
+    /// operator that returns rows only at the end of its input, such as a spilled `DISTINCT`, might never
+    /// return any over such a source. A source that reads stored data, a file or a remote server reports
+    /// false: that data ends unless whatever provides it never stops, which the source cannot tell.
+    virtual bool isUnboundedSource() const { return false; }
 
     /// Set rows_before_limit counter for current processor.
     /// This counter is used to calculate the number of rows right before any filtration of LimitTransform.

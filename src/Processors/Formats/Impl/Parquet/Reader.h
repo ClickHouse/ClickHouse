@@ -216,7 +216,9 @@ struct Reader
         /// column) each contribute their own KeyCondition here; a page must pass all of them.
         VectorWithMemoryTracking<ColumnIndexCondition> column_index_conditions;
         size_t first_step_to_calculate = 0;
-        bool only_for_prewhere = false; // can remove this column after applying prewhere
+        /// The column is after `sample_block`, so it is read only for the row-level filter and PREWHERE,
+        /// and removed after them.
+        bool only_for_prewhere = false;
         /// Only the last prewhere step reads this column; read dictionary-encoded pages as a
         /// `ColumnReplicated` of dictionary values, so that functions applied to it run once per value.
         bool decode_dictionary_as_replicated = false;
@@ -519,6 +521,11 @@ struct Reader
 
         bool need_to_process = false;
 
+        /// The min/max statistics of the column chunks of this row group prove that PREWHERE passes
+        /// every row of it (see `filterPassesAllRows`). Its steps are not run here, and the columns
+        /// that only they read are neither prefetched nor decoded (see `isSkippedWithFilter`).
+        bool filter_passes_all_rows = false;
+
         /// Lazy materialization: set iff FormatFilterInfo::rows_to_read is set.
         /// Half-open range of indexes in `rows_to_read` that fall into this row group.
         std::pair<size_t, size_t> requested_rows_slice {0, 0};
@@ -587,6 +594,9 @@ struct Reader
         std::optional<String> filter_column_name {};
         VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block
         VectorWithMemoryTracking<std::pair<String, size_t>> idxs_in_output_block {};
+        /// A step of PREWHERE, as opposed to the row-level filter and the TopN filter.
+        /// Not run in a row group with `filter_passes_all_rows`.
+        bool is_query_filter = false;
     };
 
     ReadOptions options;
@@ -695,7 +705,7 @@ struct Reader
 
     void init(const ReadOptions & options_, const Block & sample_block_, FormatFilterInfoPtr format_filter_info_);
 
-    /// `footer_read_size` overrides the initial footer read size; 0 reads 64 KiB of a local file and sizes the read to the file otherwise.
+    /// `footer_read_size` overrides the initial footer read size; 0 reads 64 KiB of a local file or cached tail, else sizes it to the file.
     static std::shared_ptr<const FileFooter> readFileFooter(Prefetcher & prefetcher, size_t footer_read_size);
     /// Works around writer bugs in column chunk metadata.
     static void fixUpColumnChunk(parq::ColumnChunk & column, bool written_by_old_duckdb);
@@ -750,6 +760,21 @@ struct Reader
     /// The offset and column indexes read from the file and validated so far, see `max_read_offset_indexes_bytes`.
     VectorWithMemoryTracking<KeptOffsetIndexes::Entry> takeReadOffsetIndexes();
     void preparePrewhere();
+
+    /// The condition of PREWHERE. Not set unless the statistics of a row group can prove that
+    /// PREWHERE passes all its rows (see `prepareFilterPassCondition`).
+    std::shared_ptr<const KeyCondition> filter_pass_condition;
+    void prepareFilterPassCondition();
+    /// Whether no row of the row group can fail PREWHERE. `hyperrectangle` is
+    /// the one that `getHyperrectangleForRowGroup` gave for this row group.
+    bool filterPassesAllRows(const Hyperrectangle & hyperrectangle) const;
+    /// PREWHERE is not run in the row group, and only PREWHERE reads a column with `only_for_prewhere`, because there
+    /// is no row-level filter then (see `prepareFilterPassCondition`). So the data of the column is neither prefetched
+    /// nor decoded there.
+    bool isSkippedWithFilter(const RowGroup & row_group, size_t primitive_idx) const
+    {
+        return row_group.filter_passes_all_rows && primitive_columns[primitive_idx].only_for_prewhere;
+    }
 
     /// Deserialize bf header and determine which bf blocks to read.
     void processBloomFilterHeader(ColumnChunk & column, const PrimitiveColumnInfo & column_info);
@@ -894,6 +919,10 @@ private:
     bool spatialBboxStatsHaveNoNulls(size_t row_group_idx, size_t spatial_key_condition_idx) const;
     /// Returns false if the range is inverted (min > max): such statistics must be ignored.
     [[nodiscard]] bool adjustRangeFromIndexIfNeeded(Range & range, const PrimitiveColumnInfo & column_info, bool can_be_null) const;
+    /// `min` / `max` are nullptr when absent.
+    void setRangeFromStatistics(
+        Range & range, const PrimitiveColumnInfo & column_info, const IDataType & output_block_type,
+        const std::string * min, const std::string * max, bool always_null, bool can_be_null) const;
     void prepareBloomFilterCondition();
     /// Look up the row groups in the columns cache and decide which columns to write to it.
     void initColumnsCache();

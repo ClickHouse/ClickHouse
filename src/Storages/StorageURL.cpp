@@ -57,7 +57,6 @@
 #include <Common/SipHash.h>
 #include <Common/thread_local_rng.h>
 #include <Common/logger_useful.h>
-#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
 
@@ -71,6 +70,7 @@
 #include <Core/Settings.h>
 #include <IO/ReadWriteBufferFromHTTP.h>
 #include <IO/HTTPHeaderEntries.h>
+#include <IO/parseURI.h>
 
 #include <algorithm>
 #include <boost/algorithm/string/case_conv.hpp>
@@ -108,7 +108,7 @@ namespace Setting
     extern const SettingsBool enable_url_encoding;
     extern const SettingsBool engine_url_skip_empty_files;
     extern const SettingsUInt64 glob_expansion_max_elements;
-    extern const SettingsUInt64 max_generic_compression_threads;
+    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsUInt64 max_http_get_redirects;
     extern const SettingsMaxThreads max_parsing_threads;
     extern const SettingsNonZeroUInt64 max_read_buffer_size;
@@ -224,8 +224,6 @@ String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCalle
     return uri;
 }
 
-static bool maskURLCredentials(String & url);
-
 static ConnectionTimeouts getHTTPTimeouts(ContextPtr context)
 {
     return ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings());
@@ -249,7 +247,7 @@ IStorageURLBase::IStorageURLBase(
     bool check_redirect_access_)
     : IStorage(table_id_)
     , uri(uri_)
-    , compression_method(chooseCompressionMethod(Poco::URI(uri_).getPath(), compression_method_))
+    , compression_method(chooseCompressionMethod(parseURI(uri_).getPath(), compression_method_))
     , format_name(format_name_)
     , format_settings(format_settings_)
     , headers(headers_)
@@ -599,7 +597,7 @@ private:
         std::vector<String> paths;
         paths.reserve(uris.size());
         for (const auto & uri : uris)
-            paths.push_back(Poco::URI(uri).getPath());
+            paths.push_back(parseURI(uri).getPath());
 
         VirtualColumnUtils::filterSourcesByIndexes(
             uris,
@@ -692,6 +690,7 @@ StorageURLSource::StorageURLSource(
     , check_redirect_access(redirect_callback_ != nullptr)
     , storage_id(std::move(storage_id_))
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
+    , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , allow_query_condition_cache((http_method.empty() || http_method == Poco::Net::HTTPRequest::HTTP_GET) && !callback && params.empty())
 {
     /// Lazy initialization. We should not perform requests in constructor, because we need to do it in query pipeline.
@@ -811,7 +810,7 @@ StorageURLSource::StorageURLSource(
 
             /// The URL can carry credentials or a signature, which must not reach the log.
             String masked_uri = curr_uri.toString();
-            maskURLCredentials(masked_uri);
+            maskURICredentials(masked_uri);
             LOG_DEBUG(getLogger("StorageURLSource"),
                 "Query condition cache has dropped {}/{} row groups for condition {} in file {}.",
                 matching_marks->size() - matching_row_groups.size(),
@@ -884,9 +883,12 @@ StorageURLSource::StorageURLSource(
 
             if (columns_description.hasDefaults())
             {
+                auto hive_columns = HivePartitioningUtils::makePartitionColumnsForDefaults(
+                    hive_partition_columns_read_by_defaults, curr_uri.getPath(), format_settings, getContext());
                 builder.addSimpleTransform([&](const SharedHeader & cur_header)
                 {
-                    return std::make_shared<AddingDefaultsTransform>(cur_header, columns_description, *input_format, getContext());
+                    return std::make_shared<AddingDefaultsTransform>(
+                        cur_header, columns_description, *input_format, getContext(), hive_partition_columns_read_by_defaults, hive_columns);
                 });
             }
         }
@@ -1321,7 +1323,7 @@ std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> StorageURLSource:
             return {};
 
         bool skip_url_not_found_error = glob_url && read_settings.http_settings.skip_not_found_url_for_globs && option == std::prev(end);
-        auto request_uri = Poco::URI(*option, context_->getSettingsRef()[Setting::enable_url_encoding]);
+        auto request_uri = parseURI(*option, context_->getSettingsRef()[Setting::enable_url_encoding]);
 
         for (const auto & [param, value] : params)
             request_uri.addQueryParameter(param, value);
@@ -1495,7 +1497,7 @@ void StorageURLSink::initBuffers()
     std::string content_type = FormatFactory::instance().getContentType(format, format_settings);
     std::string content_encoding = toContentEncodingName(compression_method);
 
-    auto poco_uri = Poco::URI(uri);
+    auto poco_uri = parseURI(uri);
 
     auto write_buffer = BuilderWriteBufferFromHTTP(poco_uri)
         .withConnectionGroup(HTTPConnectionGroupType::STORAGE)
@@ -1610,7 +1612,7 @@ public:
         if (write_access_check)
             write_access_check(context, partition_path);
 
-        context->getRemoteHostFilter().checkURL(Poco::URI(partition_path));
+        context->getRemoteHostFilter().checkURL(parseURI(partition_path));
         return std::make_shared<StorageURLSink>(
             partition_path, format, format_settings, sample_block, context, timeouts, compression_method, headers, http_method);
     }
@@ -1972,7 +1974,7 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
     const RemoteDescriptionCaller & caller,
     bool check_redirect_access)
 {
-    context->getRemoteHostFilter().checkURL(Poco::URI(uri));
+    context->getRemoteHostFilter().checkURL(parseURI(uri));
     /// Enforce <http_forbid_headers> before any network access. This is the single funnel for
     /// schema inference (StorageURL ctor, StorageURLCluster, TableFunctionURL analysis), so the
     /// check here also covers the DESCRIBE / INSERT..SELECT / format-detection paths that never
@@ -2065,7 +2067,7 @@ bool IStorageURLBase::prefersLargeBlocks() const
 
 bool IStorageURLBase::parallelizeOutputAfterReading(ContextPtr context) const
 {
-    return FormatFactory::instance().checkParallelizeOutputAfterReading(format_name, context);
+    return FormatFactory::instance().checkParallelizeOutputAfterReading(format_name, context, format_settings);
 }
 
 size_t IStorageURLBase::getMaxReadStreams(size_t num_streams, ContextPtr context)
@@ -2164,7 +2166,7 @@ bool ReadFromURL::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_c
     /// A column with a `DEFAULT` / `MATERIALIZED` / `ALIAS` expression is recomputed above the format
     /// by `AddingDefaultsTransform` for the values the reader reported as missing, so the threshold
     /// would come from other values than the ones the reader compares against it.
-    return !info.columns_description.hasDefault(sort_column.name);
+    return !info.columns_description.hasDefault(sort_column.name) && !info.defaultsDependOnTheirBlock(getContext());
 }
 
 bool ReadFromURL::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const
@@ -2371,12 +2373,11 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
         std::shuffle(uri_options->begin(), uri_options->end(), thread_local_rng);
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
-    size_t output_ports = pipe.numOutputPorts();
     const bool parallelize_output = settings[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
     const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
-    if (parallelize_output && storage->parallelizeOutputAfterReading(context) && output_ports > 0 && output_ports < resize_to)
-        pipe.resize(resize_to);
+    if (parallelize_output && storage->parallelizeOutputAfterReading(context))
+        resizeOutputAfterReading(pipe, resize_to, /* keep_streams = */ need_only_count, build_settings.min_outstreams_per_resize_after_split);
 
     if (pipe.empty())
         pipe = Pipe(std::make_shared<NullSource>(std::make_shared<const Block>(info.source_header)));
@@ -2506,7 +2507,7 @@ std::optional<time_t> IStorageURLBase::tryGetLastModificationTime(
 {
     const auto & settings = context->getSettingsRef();
 
-    auto uri = Poco::URI(url, settings[Setting::enable_url_encoding]);
+    auto uri = parseURI(url, settings[Setting::enable_url_encoding]);
 
     auto buf = BuilderRWBufferFromHTTP(uri)
                    .withConnectionGroup(HTTPConnectionGroupType::STORAGE)
@@ -2558,7 +2559,7 @@ StorageURL::StorageURL(
         check_redirect_access_)
     , is_replayed_definition(is_replayed_definition_)
 {
-    context_->getRemoteHostFilter().checkURL(Poco::URI(uri));
+    context_->getRemoteHostFilter().checkURL(parseURI(uri));
     context_->getHTTPHeaderFilter().checkHeaders(headers);
 }
 
@@ -3556,18 +3557,25 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
         configuration.url, std::move(resolved_format), is_replayed_definition);
 }
 
-/// Masks the credentials a url carries: its userinfo password, the presigned S3/GCS parameters and every query
-/// parameter named like a credential (`access_token`, Azure SAS `sig`, ...). Returns whether anything was masked.
-static bool maskURLCredentials(String & url)
+/// `url` and `URL` take failover options separated by `|`, which is not URL syntax: mask each option on its own.
+static bool maskFailoverURLCredentials(String & url)
 {
-    bool changed = maskURIPassword(url, URI_AUTHORITY_TERMINATORS);
-    changed |= maskPresignedURLParameters(url);
-    if (String masked = maskSensitiveQueryParametersInURI(url); masked != url)
+    bool masked = false;
+    String result;
+    for (size_t begin = 0;;)
     {
-        url = std::move(masked);
-        changed = true;
+        size_t end = std::min(url.find('|', begin), url.size());
+        String option = url.substr(begin, end - begin);
+        masked |= maskURICredentials(option);
+        result += option;
+        if (end == url.size())
+            break;
+        result += '|';
+        begin = end + 1;
     }
-    return changed;
+    if (masked)
+        url = std::move(result);
+    return masked;
 }
 
 SecretArgumentsSpec urlSecretArguments(size_t url_offset)
@@ -3611,7 +3619,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
                     String url;
                     if (equals_func->arguments->at(1)->tryGetString(&url, /* allow_identifier= */ false))
                     {
-                        if (maskURLCredentials(url))
+                        if (maskFailoverURLCredentials(url))
                             finder.result.replaced_arguments[i] = "url = " + quoteString(url);
                     }
                     else
@@ -3630,7 +3638,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
         if (finder.tryGetStringFromArgument(url_offset, &uri, /* allow_identifier= */ false))
         {
             /// A readable url literal: mask only its credentials, keeping the host and path visible.
-            if (maskURLCredentials(uri))
+            if (maskFailoverURLCredentials(uri))
                 finder.result.replaced_arguments[url_offset] = quoteString(uri);
         }
         else
@@ -3689,7 +3697,7 @@ void registerStorageURL(StorageFactory & factory)
                     is_replayed_definition);
             }
 
-            if (args.mode <= LoadingStrictnessLevel::CREATE)
+            if (isFreshDefinition(args.mode))
                 checkExperimentalURLWildcardFromIndexPages(context);
 
             /// `getConfiguration` resolves `config.url` through `url_base`, but `engine_args[0]`
