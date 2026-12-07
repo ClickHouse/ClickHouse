@@ -12,7 +12,7 @@ CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.source (y UInt64) ENGINE = Merge
 INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.source SELECT number FROM numbers(10);
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (x UInt64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.t SELECT number FROM numbers(5);
-ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t ADD CONSTRAINT c CHECK x < (SELECT max(y) + 1000 FROM {CLICKHOUSE_DATABASE_1:Identifier}.source);
+ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t ADD CONSTRAINT c CHECK x IN (SELECT y FROM {CLICKHOUSE_DATABASE_1:Identifier}.source);
 
 -- Re-attach the database, so that its tables are not loaded yet.
 DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
