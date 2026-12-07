@@ -158,5 +158,17 @@ ALTER TABLE tab MODIFY COLUMN cid DEFAULT __ivfAssign(vec, 'tab'); -- { serverEr
 ALTER TABLE tab MODIFY COLUMN cid MATERIALIZED __ivfAssign(vec, 'tab');
 SELECT count() FROM tab;
 
+SELECT 'The vector column is not rewritten without its cluster id';
+ALTER TABLE tab MODIFY COLUMN vec Array(Float32) MATERIALIZED [100, 100]; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE tab MODIFY COLUMN vec Array(Float32) DEFAULT [100, 100]; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE tab MODIFY COLUMN vec Array(Float32) TTL toDateTime(id) + INTERVAL 1 DAY; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE tab MODIFY TTL toDateTime(id) + INTERVAL 1 DAY GROUP BY cid SET vec = any(vec); -- { serverError NOT_IMPLEMENTED }
+CREATE TABLE tab_vec_default (id UInt64, vec Array(Float32) MATERIALIZED [0, 0])
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
+CREATE TABLE tab_vec_ttl (id UInt64, vec Array(Float32) TTL toDateTime(id) + INTERVAL 1 DAY)
+ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = hierarchicalKMeans(4)) ORDER BY id; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE tab MODIFY TTL toDateTime(id) + INTERVAL 100 YEAR;
+SELECT count() FROM tab;
+
 DROP TABLE tab;
 DROP TABLE samples_other_column;

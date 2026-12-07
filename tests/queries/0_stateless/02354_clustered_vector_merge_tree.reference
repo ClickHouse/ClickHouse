@@ -34,3 +34,5 @@ Table stays usable after the samples table is dropped
 20000
 The cluster id column keeps its expression
 20000
+The vector column is not rewritten without its cluster id
+20000

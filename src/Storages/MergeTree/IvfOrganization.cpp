@@ -564,6 +564,18 @@ void checkIvfOrganizationForTable(
     /// definition changes (CREATE, ALTER), not when a stored definition is loaded.
     if (check_cluster_id_expression)
     {
+        /// The cluster id is computed when a row is inserted, and a mutation of the vector column is refused because the cluster id
+        /// column is a key column. A default expression (rewritten by MATERIALIZE COLUMN) or a TTL of the vector column, and a
+        /// GROUP BY TTL (which sets columns), would change vectors without their cluster ids, and searches would miss these rows.
+        if (metadata.getColumns().getDefault(arguments.vector_column))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Vector column {} of ClusteredVectorMergeTree can not have a default expression", backQuoteIfNeed(arguments.vector_column));
+        if (metadata.getColumnTTLs().contains(arguments.vector_column))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Vector column {} of ClusteredVectorMergeTree can not have a TTL", backQuoteIfNeed(arguments.vector_column));
+        if (metadata.hasAnyGroupByTTL())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GROUP BY TTL is not supported for ClusteredVectorMergeTree tables");
+
         const auto cluster_id_default = metadata.getColumns().getDefault(arguments.cluster_id_column);
         if (!cluster_id_default || cluster_id_default->kind != ColumnDefaultKind::Materialized
             || !isIvfClusterIdExpression(cluster_id_default->expression, arguments.vector_column, table_id))
