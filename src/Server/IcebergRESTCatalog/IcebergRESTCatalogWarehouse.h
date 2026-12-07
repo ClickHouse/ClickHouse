@@ -38,6 +38,8 @@ public:
     void validateNamespaceLocation(const String & location) const;
     /// Same rule. A client can also send back the directory that catalog assigned to the table with `uuid`.
     void validateTableLocation(const String & location, const String & uuid) const;
+    /// Location must be inside `base_location`.
+    void validateLocation(const String & location) const;
     [[nodiscard]] String objectKey(const String & location) const;
 
     /// Catalog state. See `KeeperIcebergRESTCatalogStore` for the contracts.
@@ -80,8 +82,6 @@ public:
     void checkStorageAccess() const;
 
 private:
-    /// Location must be inside `base_location`.
-    void validateLocation(const String & location) const;
     void validateLocation(const S3Location & location) const;
 
     const KeeperIcebergRESTCatalogStorePtr store;
