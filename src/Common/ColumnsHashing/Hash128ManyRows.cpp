@@ -37,7 +37,7 @@ constexpr size_t max_chunk_bytes = 64 * 1024;
 template <typename... Columns>
 bool isOneOf(const IColumn & column)
 {
-    return ((typeid(column) == typeid(Columns)) || ...);
+    return (typeidEquals(typeid(column), typeid(Columns)) || ...);
 }
 
 /// The columns whose `updateHashWithValue` hashes the bytes of the value as they are in the column. The types are

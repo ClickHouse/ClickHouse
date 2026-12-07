@@ -99,3 +99,12 @@ SELECT 'String, copies, empty', tuple(count(c), length(any(c)), length(anyLast(c
     length(groupConcat(m)), countIf(m, 1 = 1), length(topK(1)(m)))
 FROM (SELECT repeat('x', 1000) AS c, materialize(c) AS m FROM numbers(0))
 SETTINGS max_threads = 1, optimize_normalize_count_variants = 0;
+
+-- The copies are added one at a time, so a cancelled query stops at its deadline rather than after the whole block.
+SELECT 'cancelled copies', sumArray(arrayResize([1.], 1000000, 1.)) FROM numbers(600000)
+SETTINGS max_block_size = 600000, max_threads = 1, max_execution_time = 1; -- { serverError TIMEOUT_EXCEEDED }
+
+SYSTEM FLUSH LOGS query_log;
+SELECT query_duration_ms < 30000 FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'ExceptionWhileProcessing'
+    AND query LIKE '%SELECT \'cancelled copies\'%' AND query NOT LIKE '%query_log%';
