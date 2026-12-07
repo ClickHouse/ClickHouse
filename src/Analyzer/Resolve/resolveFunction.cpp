@@ -2929,10 +2929,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         auto & in_first_argument = function_in_arguments_nodes[0];
         auto & in_second_argument = function_in_arguments_nodes[1];
 
-        const auto * tuple_function = in_second_argument->as<FunctionNode>();
+        const auto * right_tuple_function = in_second_argument->as<FunctionNode>();
         const auto * tuple_constant = in_second_argument->as<ConstantNode>();
-        const bool empty_list = (tuple_function && tuple_function->getFunctionName() == "tuple"
-                && tuple_function->getArguments().getNodes().empty())
+        const bool empty_list = (right_tuple_function && right_tuple_function->getFunctionName() == "tuple"
+                && right_tuple_function->getArguments().getNodes().empty())
             || (tuple_constant && isTuple(tuple_constant->getResultType())
                 && tuple_constant->getValue().safeGet<Tuple>().empty());
         const auto right_node_type = in_second_argument->getNodeType();
