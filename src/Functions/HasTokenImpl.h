@@ -30,8 +30,8 @@ struct HasTokenImpl
     static ColumnNumbers getArgumentsThatAreAlwaysConstant() { return {1, 2}; }
 
     static void vectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const std::string & pattern,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt8> & res,
