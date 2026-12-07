@@ -1,1 +1,1 @@
-SFTP(\'sftp://user:[HIDDEN]@127.0.0.1:1/directory/file.csv\', \'CSV\', password = \'[HIDDEN]\', private_key = \'[HIDDEN]\', private_key_passphrase = \'[HIDDEN]\', host_key = \'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\')
+SFTP(\'sftp://[HIDDEN]@127.0.0.1:1/directory/file.csv\', \'CSV\', password = \'[HIDDEN]\', private_key = \'[HIDDEN]\', private_key_passphrase = \'[HIDDEN]\', host_key = \'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\')
