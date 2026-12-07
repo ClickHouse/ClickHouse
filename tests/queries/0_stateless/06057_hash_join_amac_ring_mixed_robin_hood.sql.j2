@@ -1,0 +1,97 @@
+-- Tags: long
+-- With `hash_join_layout = 'parallel'` and `enable_robin_hood_hash_for_joins = 1`, a part of the hash table switches to the
+-- Robin Hood mode past 32768 keys. Each right table puts 34000 keys into part 42 and a few hundred into each other part, so
+-- only part 42 is in the Robin Hood mode. Hash joins must return the same with `enable_amac_in_hash_join` `on` and `off`,
+-- and use AMAC with `on`. Left rows `x % 4` = 0, 1, 2, 3 probe present and absent keys of part 42, then present and absent
+-- keys of the other parts.
+--
+-- The part is hash bits 24-31. A String key shorter than 8 bytes hashes to the low 32 bits of its `cityHash64`. A UInt64
+-- key hashes with CRC32C, which is affine over GF(2): 58 is in part 42, and so is 58 XOR any combination of the vectors in
+-- `kernel`, which leave hash bits 24-31 unchanged. Even combinations are in the right table, odd ones are not.
+
+SET join_algorithm = 'hash', hash_join_layout = 'parallel', enable_robin_hood_hash_for_joins = 1, join_use_nulls = 0;
+SET enable_join_fixed_hash_table_conversion = 0, enable_packed_string_keys_in_hash_join = 0, collect_hash_table_stats_during_joins = 0;
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;
+SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+
+{% set kernel = """[
+    2143188680704, 2289217568768, 4578435137536, 8997956485120, 17995912970240, 35991825940480, 71399536328704,
+    140819092733952, 281638185467904, 563186176622592, 1126372353245184, 2252744706490368, 4503921749917696,
+    9007843499835392, 18015356287188992, 36029127731445760, 72058255462891520, 144115995529707520, 288231406943862784,
+    576461198980022272, 1152922397960044544, 2305843365695979520, 4611686731391959040, 9223372878668365824
+]""" -%}
+{% set key42 = 'arrayFold((key, i) -> if(bitTest($index, i), bitXor(key, ' ~ kernel ~ '[i + 1]), key), range(24), toUInt64(58))' -%}
+{% set part = 'bitAnd(bitShiftRight(cityHash64(k), 24), 255)' -%}
+
+CREATE TABLE r64 (k UInt64, v UInt64, t UInt8) ENGINE = Memory;
+INSERT INTO r64 SELECT {{ key42 | replace('$index', 'bitAnd(cityHash64(number), 16777214)') }}, number + 1, number % 5
+    FROM numbers(34000);
+INSERT INTO r64 SELECT {{ key42 | replace('$index', 'bitAnd(cityHash64(number), 16777214)') }}, number + 100001, number % 5 + 3
+    FROM numbers(34000) WHERE number % 4 = 0;
+INSERT INTO r64 SELECT bitAnd(cityHash64(number), 4294967294), number + 200001, number % 5 FROM numbers(100000);
+
+CREATE TABLE l64 (x UInt64, k UInt64, kn Nullable(UInt64) DEFAULT if(x % 5 = 0, NULL, k), t UInt8 DEFAULT x % 9) ENGINE = Memory;
+INSERT INTO l64 (x, k) SELECT number AS x, multiIf(
+        x % 4 = 0, {{ key42 | replace('$index', 'bitAnd(cityHash64(intDiv(x, 4) * 17 % 34000), 16777214)') }},
+        x % 4 = 1, {{ key42 | replace('$index', 'bitOr(bitAnd(cityHash64(x, 1), 16777215), 1)') }},
+        x % 4 = 2, bitAnd(cityHash64(intDiv(x, 4) * 13 % 100000), 4294967294),
+        bitOr(bitAnd(cityHash64(x, 2), 4294967295), 1))
+    FROM numbers(10000) SETTINGS max_block_size = 10000;
+
+CREATE TABLE p42 ENGINE = Memory AS
+    SELECT k, toUInt64(row_number() OVER (ORDER BY number) - 1) AS n FROM numbers(1, 9999999)
+    WHERE bitAnd(bitShiftRight(cityHash64(toString(number) AS k), 24), 255) = 42;
+
+CREATE TABLE rs (k String, v UInt64, t UInt8) ENGINE = Memory;
+INSERT INTO rs SELECT k, n + 1, n % 5 FROM p42 WHERE n < 34000;
+INSERT INTO rs SELECT k, n + 100001, n % 5 + 3 FROM p42 WHERE n < 34000 AND n % 4 = 0;
+INSERT INTO rs SELECT toString(number) AS k, number + 200001, number % 5 FROM numbers(1, 299999) WHERE {{ part }} != 42;
+
+CREATE TABLE ls (x UInt64, k String, kn Nullable(String) DEFAULT if(x % 5 = 0, NULL, k), t UInt8 DEFAULT x % 9) ENGINE = Memory;
+INSERT INTO ls (x, k) SELECT * FROM (
+    SELECT 4 * intDiv(n, 17) AS x, k FROM p42 WHERE n < 34000 AND n % 17 = 0
+    UNION ALL SELECT 4 * (n % 34000) + 1, k FROM p42 WHERE n >= 34000 AND n < 36000
+    UNION ALL SELECT 4 * intDiv(number, 150) + 2, toString(number) AS k FROM numbers(1, 299999) WHERE number % 150 = 0 AND {{ part }} != 42
+    UNION ALL SELECT 4 * intDiv(number, 150) + 3, toString(number + 300000) AS k FROM numbers(300000) WHERE number % 150 = 0 AND {{ part }} != 42)
+ORDER BY x SETTINGS max_block_size = 10000;
+
+-- `ANY` and `RIGHT ANY` checksums hash only columns invariant across duplicate matches so thread scheduling cannot change them.
+{% set joins = [
+    ('LEFT ANY', 'LEFT ANY JOIN $r AS r ON l.k = r.k', 'sum(cityHash64(l.x, r.k))'),
+    ('LEFT ANY Nullable', 'LEFT ANY JOIN $r AS r ON l.kn = r.k', 'sum(cityHash64(l.x, r.k))'),
+    ('INNER ALL', 'INNER ALL JOIN $r AS r ON l.k = r.k', 'sum(cityHash64(l.x, r.v))'),
+    ('LEFT ALL mixed ON', 'LEFT ALL JOIN $r AS r ON l.k = r.k AND l.x % 5 > r.v % 3', 'sum(cityHash64(l.x, r.v))'),
+    ('RIGHT ANY', 'RIGHT ANY JOIN $r AS r ON l.k = r.k', 'sum(cityHash64(l.k, r.v))'),
+    ('FULL ALL', 'FULL ALL JOIN $r AS r ON l.k = r.k', 'sum(cityHash64(l.x, r.v))'),
+    ('ASOF LEFT', 'ASOF LEFT JOIN $r AS r ON l.k = r.k AND l.t >= r.t', 'sum(cityHash64(l.x, r.t))'),
+] -%}
+{% set tables = [('UInt64', 'l64', 'r64'), ('String', 'ls', 'rs')] -%}
+
+CREATE TABLE results (keys String, name String, amac String, rows UInt64, checksum UInt64) ENGINE = Memory;
+{% for keys, left, right in tables -%}
+{% for name, join, checksum in joins -%}
+{% for amac in ['on', 'off'] %}
+INSERT INTO results SELECT '{{ keys }}', '{{ name }}', '{{ amac }}', count(), {{ checksum }} FROM {{ left }} AS l {{ join | replace('$r', right) }}
+SETTINGS enable_amac_in_hash_join = '{{ amac }}', log_comment = 'amac mixed robin hood|{{ keys }}|{{ name }}|{{ amac }}';
+{%- endfor %}
+{%- endfor %}
+{%- endfor %}
+
+-- Rows and hits per kind of left row: present and absent in part 42, then in the other parts.
+{% for keys, left, right in tables -%}
+SELECT '{{ keys }}', l.x % 4 AS kind, count(), countIf(r.v != 0) FROM {{ left }} AS l LEFT ANY JOIN {{ right }} AS r ON l.k = r.k
+GROUP BY kind ORDER BY kind SETTINGS enable_amac_in_hash_join = 'on';
+{% endfor %}
+-- Each join returns its rows and `1`: `on` and `off` return the same rows and checksum.
+SELECT keys, name, any(rows), uniqExact(amac) = 2 AND uniqExact((rows, checksum)) = 1 FROM results GROUP BY keys, name ORDER BY keys, name;
+
+-- Each join returns `1, 1`: the parallel layout, and `JoinProbeAmacRows` equal to all left rows with `on` and 0 with `off`.
+SYSTEM FLUSH LOGS query_log;
+SELECT splitByChar('|', log_comment)[2] AS keys, splitByChar('|', log_comment)[3] AS name, splitByChar('|', log_comment)[4] AS amac,
+    ProfileEvents['HashJoinBuiltWithParallelLayout'] = 1,
+    ProfileEvents['JoinProbeAmacRows'] = if(amac = 'off', 0, if(keys = 'UInt64', (SELECT count() FROM l64), (SELECT count() FROM ls)))
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND query_kind = 'Insert'
+    AND log_comment LIKE 'amac mixed robin hood|%'
+ORDER BY keys, name, amac;

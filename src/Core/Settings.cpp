@@ -8781,7 +8781,6 @@ Does not apply to:
 
 - a single 1- or 2-byte numeric key;
 - flat-array tables (`enable_join_fixed_hash_table_conversion`);
-- hash tables with only some parts in the Robin Hood mode (`enable_robin_hood_hash_for_joins`);
 - a single `LowCardinality(String)` or `LowCardinality(FixedString)` key in the `serial` layout;
 - `Join`-engine tables and `joinGet`;
 - joins with several `ON` disjuncts.

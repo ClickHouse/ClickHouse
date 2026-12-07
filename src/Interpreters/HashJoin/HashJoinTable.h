@@ -13,6 +13,7 @@
 #include <absl/functional/function_ref.h>
 
 #include <any>
+#include <array>
 #include <functional>
 #include <optional>
 #include <span>
@@ -303,7 +304,9 @@ public:
         return amac_support == AmacSupport::LargeTable;
     }
 
-    bool bucketsAreRobinHood() const { return buckets_are_robin_hood; }
+    bool hasRobinHoodBuckets() const { return has_robin_hood_buckets; }
+    /// Whether each bucket is in the Robin Hood mode, indexed by the bucket number.
+    const bool * bucketIsRobinHood() const { return bucket_is_robin_hood.data(); }
 
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
@@ -550,7 +553,8 @@ private:
         LargeTable,
     };
     AmacSupport amac_support = AmacSupport::Unsupported;
-    bool buckets_are_robin_hood = false;
+    bool has_robin_hood_buckets = false;
+    std::array<bool, 1uz << DEFAULT_BITS_FOR_BUCKET> bucket_is_robin_hood{};
 };
 
 }

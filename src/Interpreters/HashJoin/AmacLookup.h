@@ -9,6 +9,7 @@
 
 #include <array>
 #include <concepts>
+#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -123,7 +124,9 @@ struct AmacFindPolicy
         alignas(64) std::array<StoredKey, amac_ring_size> key{};
         [[no_unique_address]] RingArray<0, store_hash, size_t> hash{};
         [[no_unique_address]] RingArray<1, !one_bucket, UInt8> bucket{};
-        [[no_unique_address]] RingArray<2, !one_bucket && robin_hood, UInt32> distance{};
+        /// A slot in a bucket that is not in the Robin Hood mode starts so far below zero that its distance never turns
+        /// positive, so the Robin Hood miss rule never fires for it.
+        [[no_unique_address]] RingArray<2, !one_bucket && robin_hood, Int32> distance{};
         /// A nonzero offset identifies the cell whose used flag we prefetched.
         [[no_unique_address]] RingArray<3, prefetch_used_flags && !prefetch_asof, size_t> pending_offset{};
         [[no_unique_address]] RingArray<4, prefetch_asof, AsofStage> stage{};
@@ -143,6 +146,7 @@ struct AmacFindPolicy
     Arena & pool;
     OnRow on_row;
     const UInt8 * used_flags = nullptr;
+    const bool * bucket_is_robin_hood = nullptr; /// indexed by the bucket number
 
     [[nodiscard]] ALWAYS_INLINE const Bucket & bucketAt(size_t bucket [[maybe_unused]]) const
     {
@@ -232,7 +236,7 @@ struct AmacFindPolicy
             ring.bucket[s] = static_cast<UInt8>(bucket_no);
         }
         if constexpr (robin_hood)
-            ring.distance[s] = 0;
+            ring.distance[s] = bucket_is_robin_hood[bucket_no] ? 0 : std::numeric_limits<Int32>::min();
         const Bucket & bucket = bucketAt(bucket_no);
         const Cell * cell = bucket.cells + (hash & bucket.mask);
         ring.cell[s] = cell;
@@ -309,10 +313,10 @@ struct AmacFindPolicy
         {
             /// Robin Hood miss rule (`HashTable::findCellRobinHood`): absent once a cell past home is closer to its own home.
             const size_t place = static_cast<size_t>(cell - bucket.cells);
-            const size_t distance = ring.distance[s];
-            if (distance && (common::subIgnoreOverflow(place, hashOf(*cell)) & bucket.mask) < distance)
+            const Int32 distance = ring.distance[s];
+            if (distance > 0 && (common::subIgnoreOverflow(place, hashOf(*cell)) & bucket.mask) < static_cast<size_t>(distance))
                 return miss(ring, s);
-            ring.distance[s] = static_cast<UInt32>(distance + 1);
+            ring.distance[s] = distance + 1;
         }
         if (++cell == bucket.cells_end) [[unlikely]]
             cell = bucket.cells;
@@ -328,7 +332,8 @@ concept AmacWalkableMap = requires(const Map & map)
     { map.bucket_cells.data() } -> std::same_as<const typename Map::BucketCells *>;
 };
 
-/// Requires a frozen table whose bucket mode matches `robin_hood`, and at most `max_amac_batch_rows` contiguous rows.
+/// Requires a frozen table that has buckets in the Robin Hood mode if and only if `robin_hood`, and at most
+/// `max_amac_batch_rows` contiguous rows.
 template <bool robin_hood, bool prefetch_used_flags = false>
 struct AmacLookup
 {
@@ -365,7 +370,7 @@ struct AmacLookup
         chassert(!args.rows.rows);
         const Map & map = args.table.mapOf<TYPE, Maps>();
         chassert(map.bucket_cells.size() == Map::NUM_BUCKETS, "The table was not frozen");
-        chassert(map.robin_hood_buckets == (robin_hood ? Map::RobinHoodBuckets::All : Map::RobinHoodBuckets::None));
+        chassert((map.robin_hood_buckets != Map::RobinHoodBuckets::None) == robin_hood);
 
         const size_t size = args.rows.size;
         chassert(size <= max_amac_batch_rows);
@@ -391,7 +396,8 @@ struct AmacLookup
             .ready_keys = ready_keys,
             .pool = pool,
             .on_row = on_row,
-            .used_flags = used_flags};
+            .used_flags = used_flags,
+            .bucket_is_robin_hood = args.table.bucketIsRobinHood()};
         /// Force-inline `amacRun` so locals that `on_row` captures by reference stay in registers.
         [[clang::always_inline]] amacRun(policy, size);
     }

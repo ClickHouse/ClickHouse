@@ -153,7 +153,7 @@ void insertKey(MutableColumns & columns, const KeyLayout & layout, std::string_v
 
 void HashJoinTable::freezeForProbing()
 {
-    bool buckets_in_one_mode = false;
+    bool walkable = false;
     auto finish_fill = [&]<typename Table>(const std::shared_ptr<Table> & table)
     {
         if (!table)
@@ -163,13 +163,16 @@ void HashJoinTable::freezeForProbing()
             table->restoreMinMaxOptimization();
         else
         {
-            buckets_in_one_mode = table->robin_hood_buckets != Table::RobinHoodBuckets::Mixed;
-            buckets_are_robin_hood = table->robin_hood_buckets == Table::RobinHoodBuckets::All;
+            static_assert(Table::NUM_BUCKETS <= 1uz << DEFAULT_BITS_FOR_BUCKET);
+            walkable = true;
+            has_robin_hood_buckets = table->robin_hood_buckets != Table::RobinHoodBuckets::None;
+            for (size_t i = 0; i < Table::NUM_BUCKETS; ++i)
+                bucket_is_robin_hood[i] = table->isRobinHood(i);
         }
     };
     std::visit([&](auto & maps_) { maps_.visit(key_type, finish_fill); }, maps);
     /// The AMAC lookup replaces the prefetching of the ordinary lookup, so it takes over at the same table size.
-    if (buckets_in_one_mode)
+    if (walkable)
         amac_support = bufferBytes() > getMinBytesForPrefetchInJoin() ? AmacSupport::LargeTable : AmacSupport::SmallTable;
     else
         amac_support = AmacSupport::Unsupported;

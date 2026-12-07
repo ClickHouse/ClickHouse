@@ -486,6 +486,9 @@ public:
             robin_hood_buckets = RobinHoodBuckets::Mixed;
     }
 
+    /// Whether bucket `bucket` is in the Robin Hood mode.
+    [[nodiscard]] bool isRobinHood(size_t bucket) const { return impls[bucket].isRobinHood(); }
+
     /// Number of the cell over all buckets. The zero cell gets 0. Any other cell gets its position in the
     /// concatenated bucket buffers plus one. So the number fits an array of `getBufferSizeInCells() + 1`.
     size_t offsetInternal(ConstLookupResult ptr) const

@@ -908,7 +908,7 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
             functions.max_batch_rows = std::numeric_limits<size_t>::max();
             if (num_disjuncts == 1 && rows && tables.front()->shouldUseAmacLookup(added.amac_mode))
                 functions.find_keys_first
-                    = selectMixedAmacKeys(key_type, tables.front()->bucketsAreRobinHood(), fast_path, functions.records_key_offsets);
+                    = selectMixedAmacKeys(key_type, tables.front()->hasRobinHoodBuckets(), fast_path, functions.records_key_offsets);
             if (!functions.find_keys_first)
                 functions.find_keys_first = select_find_keys(
                     functions.records_key_offsets ? FindKeysMode::WordsAndKeyOffsetsUpToRowLimit : FindKeysMode::WordsUpToRowLimit);
@@ -943,7 +943,7 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     using Handling = typename Rules::Handling;
     if (rows && tables.front()->shouldUseAmacLookup(added.amac_mode))
     {
-        const bool robin_hood = tables.front()->bucketsAreRobinHood();
+        const bool robin_hood = tables.front()->hasRobinHoodBuckets();
         constexpr bool mark_only = Handling::on_match == OnMatch::NoOutput && !Handling::add_missing && !Handling::keeps_rows_without_match;
         constexpr bool fixed = Handling::add_missing && !Handling::need_replication
             && (Handling::on_match == OnMatch::FirstRowOfKey || Handling::on_match == OnMatch::AsofRow);
