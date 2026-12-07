@@ -1,4 +1,5 @@
--- Tags: no-parallel-replicas
+-- Tags: no-parallel, no-parallel-replicas
+-- no-parallel: the cache hit checks need the server-wide query condition cache, which an ATTACH TABLE in a concurrent test clears.
 -- no-parallel-replicas: the dynamic filter links the aggregation to the local reading step.
 
 -- A grouping key of `GROUP BY ... LIMIT n` computed by a function that is deterministic only within one query
