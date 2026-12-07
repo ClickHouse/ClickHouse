@@ -117,3 +117,8 @@ Granules: 6/50
 [0,1]
 [0,1]
 [1]
+-- raw SimpleAggregateFunction(any, Bool) needles
+1	0	1
+-- LowCardinality(SimpleAggregateFunction(any, Bool)) key
+[0,1]
+[0,1]

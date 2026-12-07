@@ -2,6 +2,7 @@
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Analyzer/ConstantNode.h>
@@ -77,7 +78,9 @@ public:
 
         /// A `Bool` may hold a raw byte other than 0 or 1 (e.g. from `reinterpret`), which `has` compares as is,
         /// while the set and the cast that drops `LowCardinality` normalize it. Keep such wrapped needles as they are.
-        if (isBool(unwrapped_second_arg_type) && (second_arg_type->isNullable() || second_arg_type->lowCardinality()))
+        /// `SimpleAggregateFunction(f, Bool)` keeps `Bool` values under its own name and is normalized as well.
+        const bool is_bool_needle = isBool(unwrapped_second_arg_type) || isSimpleAggregateFunctionOfBool(*unwrapped_second_arg_type);
+        if (is_bool_needle && (second_arg_type->isNullable() || second_arg_type->lowCardinality()))
             return;
 
         /// has() on a constant array compares raw Field values (FunctionArrayIndex::executeConst uses

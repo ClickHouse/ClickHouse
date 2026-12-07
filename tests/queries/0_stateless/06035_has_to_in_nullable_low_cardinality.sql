@@ -219,3 +219,27 @@ SELECT arraySort(groupArray(id)) FROM t_has_in_bool WHERE CAST(b, 'Bool') = true
 SELECT arraySort(groupArray(id)) FROM t_has_in_bool WHERE has([true], b);
 
 DROP TABLE t_has_in_bool;
+
+-- `SimpleAggregateFunction(f, Bool)` keeps `Bool` values under its own name, and the cast normalizes it as well.
+SELECT '-- raw SimpleAggregateFunction(any, Bool) needles';
+SELECT
+    has([2], materialize(toLowCardinality(reinterpret(unhex('02'), 'SimpleAggregateFunction(any, Bool)')))),
+    has([1], materialize(toLowCardinality(reinterpret(unhex('02'), 'SimpleAggregateFunction(any, Bool)')))),
+    notHas([1], materialize(toLowCardinality(reinterpret(unhex('02'), 'SimpleAggregateFunction(any, Bool)'))));
+
+DROP TABLE IF EXISTS t_has_in_simple_bool;
+
+CREATE TABLE t_has_in_simple_bool (id UInt64, b LowCardinality(SimpleAggregateFunction(any, Bool)))
+ENGINE = MergeTree
+ORDER BY b
+SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
+
+INSERT INTO t_has_in_simple_bool
+SELECT number, toLowCardinality(reinterpret(unhex(if(number = 0, '02', if(number = 1, '01', '00'))), 'SimpleAggregateFunction(any, Bool)'))
+FROM numbers(3);
+
+SELECT '-- LowCardinality(SimpleAggregateFunction(any, Bool)) key';
+SELECT arraySort(groupArray(id)) FROM t_has_in_simple_bool WHERE CAST(b, 'SimpleAggregateFunction(any, Bool)') = true SETTINGS optimize_move_to_prewhere = 0;
+SELECT arraySort(groupArray(id)) FROM t_has_in_simple_bool WHERE CAST(b, 'SimpleAggregateFunction(any, Bool)') = true SETTINGS optimize_move_to_prewhere = 0, use_primary_key = 0;
+
+DROP TABLE t_has_in_simple_bool;
