@@ -5,10 +5,15 @@
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <base/defines.h>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/CacheLine.h>
+#include <Common/VectorWithMemoryTracking.h>
 
+#include <array>
+#include <compare>
+#include <limits>
 #include <mutex>
+#include <optional>
+#include <span>
 
 
 namespace DB
@@ -22,39 +27,83 @@ class CachedCompressedReadBuffer;
 
 struct RuntimeDataflowStatisticsBlock;
 
-/// The ranges of the files the readers of a read load, counted into its statistics, each range once however many readers
-/// load it.
+/// The ranges of the files the readers of a read load, counted into its statistics, each range once however many
+/// readers load it. The memory the ranges hold is charged to `automatic_parallel_replicas_max_counted_ranges` as it
+/// grows, and given back when they are freed. The ranges grow only while the charge, with the growth, is within the
+/// limit, or within twice the limit while a sweep frees them; past it, the bytes of the ranges of every registry of the
+/// statistics are counted and the ranges are freed first, so a block loaded both before and after is counted twice. The
+/// limit is checked before the charge, not with it, so the readers growing their ranges at once may each exceed it by
+/// their growth. The bytes of the ranges left are counted when the registry is destroyed, before the statistics are,
+/// since it holds them.
 class ReadRangesRegistry
 {
 public:
-    /// `duplicated` is that of the `RuntimeDataflowStatisticsCacheUpdater` of the read.
-    ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatisticsBlock> block_, bool duplicated_);
-
-    /// The counted ranges of a file. The readers of several threads count the same file.
-    class ReadRanges
+    /// The range [begin, end) of the file `file`, which is a hash of its path.
+    struct Range
     {
-    public:
-        /// The bytes of the ranges not counted yet, which become counted. Clears the ranges.
-        size_t add(CompressedBlockRanges & ranges);
+        UInt64 file;
+        UInt64 begin;
+        UInt64 end;
 
-    private:
-        std::mutex mutex;
-        /// Merged, by their begin.
-        MapWithMemoryTracking<size_t, size_t> united_ranges TSA_GUARDED_BY(mutex);
+        auto operator<=>(const Range &) const = default;
+    };
+    using Ranges = VectorWithMemoryTracking<Range>;
+
+    /// What a reader loaded from a file since it last registered. The reader reads each file by a stream of its own,
+    /// whose buffer appends the ranges here, see `CompressedReadBufferBase::setRangesReadSink`.
+    struct FileRanges
+    {
+        CompressedBlockRanges ranges;
+        /// The file, see `getFileKey`. Set by the reader when it attaches the sink, before anything is read.
+        UInt64 file = 0;
+        /// The position in the ranges of the shard of the range of this file added or extended last. The next ranges
+        /// of a file mostly continue that one, so they extend it in place instead of being appended. It is only a hint:
+        /// a merge or a sweep moves the ranges, so before using it the registry checks that the position is among the
+        /// ranges appended since the last merge, and that the range there is of this file and touches the new one.
+        size_t last_range = std::numeric_limits<size_t>::max();
     };
 
-    /// The counted ranges of the file at the path, valid as long as this object. A reader looks it up once by stream.
-    ReadRanges & getReadRanges(const String & path);
+    /// `duplicated` is that of the `RuntimeDataflowStatisticsCacheUpdater` of the read.
+    ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatisticsBlock> block_, bool duplicated_);
+    ~ReadRangesRegistry();
 
-    /// Adds the bytes of `ranges`, which a reader loaded from the file of `file_ranges`, that are not counted yet. Clears `ranges`.
-    void registerRanges(ReadRanges & file_ranges, CompressedBlockRanges & ranges);
+    /// The key of the file `file_name` of the part whose path has the hash `part`.
+    static UInt64 getFileKey(UInt64 part, std::string_view file_name);
+
+    /// Adds what a reader loaded from `files` since its last call to the counted ranges, and clears it.
+    void registerRanges(std::span<FileRanges * const> files);
+
+    /// Counts the bytes of the ranges of this registry into the statistics and frees them.
+    void countAndFree();
 
 private:
+    /// The counted ranges of a shard, all in one vector: a file takes nothing besides its ranges, 24 bytes each. They
+    /// are appended and merged in bulk, which is several times faster than keeping them in a tree.
+    /// A file is cut into segments of 2^`segment_bits` bytes, which go to the shards in turn, starting from one that
+    /// depends on the key of the file. The readers of several threads mostly read different segments, even of one
+    /// part, so a reader rarely waits for another. A range is split at the segment boundaries, so each byte is in one
+    /// shard only. Wider segments mean fewer splits, narrower ones spread a small read wider.
+    static constexpr size_t segment_bits = 20;
+
+    struct alignas(CH_CACHE_LINE_SIZE) Shard
+    {
+        std::mutex mutex;
+        /// Up to `merged`: sorted by file and begin, the ranges of a file neither overlapping nor touching. After it:
+        /// appended since the last merge.
+        Ranges ranges TSA_GUARDED_BY(mutex);
+        size_t merged TSA_GUARDED_BY(mutex) = 0;
+    };
+
+    /// Merges the ranges appended after `merged` into the merged ones.
+    static void merge(Ranges & ranges, size_t & merged) noexcept;
+
+    /// Charges the memory of `num_ranges` more ranges to the limit.
+    void charge(size_t num_ranges);
+
     const std::shared_ptr<RuntimeDataflowStatisticsBlock> block;
     const bool duplicated;
 
-    std::mutex mutex;
-    UnorderedMapWithMemoryTracking<String, ReadRanges> read_ranges_by_path TSA_GUARDED_BY(mutex);
+    std::array<Shard, 128> shards;
 };
 
 using ReadRangesRegistryPtr = std::shared_ptr<ReadRangesRegistry>;
@@ -114,6 +163,7 @@ public:
     ReadBuffer * getDataBuffer();
 
     size_t getFileSize() const { return file_size; }
+    bool isInitialized() const { return initialized; }
 
     /// See `CompressedReadBufferBase::setRangesReadSink`. Must not be called for a stream of uncompressed data.
     void setRangesReadSink(CompressedBlockRanges * ranges_read_);
@@ -151,6 +201,8 @@ private:
 
     bool initialized = false;
     std::optional<size_t> last_right_offset;
+    /// (row_index, column_position) of a seek requested before the buffer exists, performed at the first data access.
+    std::optional<std::pair<size_t, size_t>> deferred_seek;
 
 protected:
     void init();

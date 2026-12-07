@@ -478,6 +478,8 @@ DECLARE_SETTING_ENUM_WITH_RENAME(InputFormatColumnMatchingCaseSensitivity, Forma
 
 DECLARE_SETTING_ENUM(SQLSecurityType)
 
+DECLARE_SETTING_ENUM(SQLSecurityViewIsolation)
+
 DECLARE_SETTING_ENUM(IdentifierQuotingRule)
 DECLARE_SETTING_ENUM(IdentifierQuotingStyle)
 

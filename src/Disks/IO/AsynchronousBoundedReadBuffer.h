@@ -93,10 +93,11 @@ private:
     Memory<> prefetch_buffer;
     /// mutable: a pending prefetch may be consumed from the const readBigAt().
     mutable std::future<IAsynchronousReader::Result> prefetch_future;
-    /// Guards consumption of prefetch_future from readBigAt, which may be called concurrently.
-    /// The sequential interface must not be called in parallel with readBigAt, so it takes no locks.
+    /// Guards consumption of prefetch_future from readBigAt, which may be called concurrently,
+    /// and the wait for it in getMetadata, which must not read from impl while a prefetch is in flight.
+    /// The sequential interface must not be called in parallel with them, so it takes no locks.
     mutable std::mutex prefetch_future_mutex;
-    /// Lock-free check for readBigAt whether a prefetch is in flight.
+    /// Lock-free check for readBigAt and getMetadata whether a prefetch is in flight.
     mutable std::atomic<bool> prefetch_pending{false};
     /// A prefetch consumed by readBigAt, retained so that any readBigAt call can serve data from it.
     /// Immutable once published (by the store to prefetch_pending); reset by the sequential prefetch.

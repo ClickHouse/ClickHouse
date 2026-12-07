@@ -922,7 +922,7 @@ bool CachedOnDiskReadBufferFromFile::completeFileSegmentAndGetNext()
     /// Downloader ownership of this segment has already been released in `nextImplStep`, so another
     /// thread may pick up the reusable remote reader as the next downloader and start mutating it. If
     /// we keep `state->buf` pointing at that reader and something below throws — for example
-    /// `appendFilesystemCacheLog` hitting `bad_alloc` in `SystemLogBase::add`, or preparing the next
+    /// `appendFilesystemCacheLog` hitting `bad_alloc` in `SystemLog::add`, or preparing the next
     /// segment — the diagnostics in `nextImplStep`'s SCOPE_EXIT (`getInfoForLog`) would read the
     /// reader concurrently with the new downloader — a data race.
     const auto completed_read_type = state->read_type;
@@ -2271,6 +2271,27 @@ bool CachedOnDiskReadBufferFromFile::isContentCached(size_t offset, size_t size)
     /// and the range covered by this segment currently.
     const auto right_boundary = std::min(info.file_segments->back().range().right, info.read_until_position - 1);
     return isRangeContainedInSegments(offset, std::min(offset + size - 1, right_boundary), info.file_segments);
+}
+
+bool CachedOnDiskReadBufferFromFile::isRangeCachedLocally(size_t offset, size_t size) const
+{
+    if (size == 0)
+        return true;
+    if (!cache->isInitialized())
+        return false;
+    /// `get` returns a DETACHED segment for a hole and for a range larger than `bypass_cache_threshold`.
+    auto holder = cache->get(info.cache_key, offset, size, /* file_segments_limit */0, origin.user_id);
+    for (const auto & file_segment : *holder)
+    {
+        const auto segment_state = file_segment->state();
+        if (segment_state == FileSegment::State::DOWNLOADED)
+            continue;
+        /// A passive read uses only DOWNLOADED segments (see `createReadFromFileSegmentState`).
+        if (info.cache_settings.read_if_exists_otherwise_bypass || segment_state == FileSegment::State::DETACHED
+            || file_segment->getCurrentWriteOffset() < std::min(file_segment->range().right + 1, offset + size))
+            return false;
+    }
+    return true;
 }
 
 }

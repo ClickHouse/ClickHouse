@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <IO/parseURI.h>
 #include <IO/WriteHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Common/DateLUTImpl.h>
@@ -52,7 +53,7 @@ namespace
         auto column = type_map.createColumn();
 
         ReadBufferFromString buf(str);
-        serialization->deserializeTextEscaped(*column, buf, {});
+        serialization->deserializeTextEscaped(*column, buf, getDefaultFormatSettings());
         return (*column)[0].safeGet<Map>();
     }
 
@@ -469,14 +470,7 @@ void SettingFieldURI::readBinary(ReadBuffer & in)
 
 Poco::URI SettingFieldURI::parseURI(const String & str)
 {
-    try
-    {
-        return Poco::URI{str};
-    }
-    catch (const Poco::SyntaxException & e)
-    {
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse URI: {}", e.displayText());
-    }
+    return DB::parseURI(str);
 }
 
 
@@ -669,6 +663,48 @@ void SettingFieldNonZeroUInt32::checkValueNonZero() const
 {
     if (value == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A setting's value has to be greater than 0");
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo::SettingFieldUInt64ZeroOrAtLeastTwo(UInt64 x) : SettingFieldUInt64(x)
+{
+    checkValue();
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo::SettingFieldUInt64ZeroOrAtLeastTwo(const DB::Field & f) : SettingFieldUInt64(f)
+{
+    checkValue();
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo & SettingFieldUInt64ZeroOrAtLeastTwo::operator=(UInt64 x)
+{
+    SettingFieldUInt64::operator=(x);
+    checkValue();
+    return *this;
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo & SettingFieldUInt64ZeroOrAtLeastTwo::operator=(const DB::Field & f)
+{
+    SettingFieldUInt64::operator=(f);
+    checkValue();
+    return *this;
+}
+
+void SettingFieldUInt64ZeroOrAtLeastTwo::parseFromString(const String & str)
+{
+    SettingFieldUInt64::parseFromString(str);
+    checkValue();
+}
+
+void SettingFieldUInt64ZeroOrAtLeastTwo::readBinary(ReadBuffer & in)
+{
+    SettingFieldUInt64::readBinary(in);
+    checkValue();
+}
+
+void SettingFieldUInt64ZeroOrAtLeastTwo::checkValue() const
+{
+    if (value == 1)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "A setting's value has to be 0 or at least 2");
 }
 
 }

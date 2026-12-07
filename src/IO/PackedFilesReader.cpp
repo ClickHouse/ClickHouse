@@ -4,6 +4,7 @@
 #include <IO/ReadBufferFromFileView.h>
 #include <IO/ReadPipeline.h>
 
+#include <algorithm>
 #include <filesystem>
 
 namespace DB
@@ -125,11 +126,21 @@ Names PackedFilesReader::getFileNames() const
     return res;
 }
 
-static ReadSettings patchSettings(ReadSettings settings)
+static ReadSettings patchSettings(ReadSettings settings, size_t file_size)
 {
     settings.local_fs_settings.direct_io_threshold = 0;
     if (settings.local_fs_settings.method == LocalFSReadMethod::mmap)
         settings.local_fs_settings.method = LocalFSReadMethod::pread;
+
+    /// The buffers for reading a separate file are not larger than the file. Here the file on disk is the whole
+    /// archive, so bound them by the size of the file inside it: nothing is read past its end anyway, see
+    /// `ReadBufferFromFileView`. It matters with the filesystem cache, where the buffer may grow up to
+    /// `large_buffer_size`: otherwise every stream of a data part in packed storage takes a buffer of the full
+    /// size and one more for the prefetch, however small its file is.
+    settings = settings.adjustBufferSize(file_size);
+    settings.remote_fs_settings.large_buffer_size
+        = std::min(std::max<size_t>(1, file_size), settings.remote_fs_settings.large_buffer_size);
+
     return settings;
 }
 
@@ -151,7 +162,7 @@ std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::readFile(
     /// they require special alignment which cannot be achieved while reading archive file.
     /// So just disable them.
     ReadPipeline pipeline;
-    disk->prepareRead(data_file_name, patchSettings(settings), read_hint, pipeline);
+    disk->prepareRead(data_file_name, patchSettings(settings, size), read_hint, pipeline);
     pipeline.setInitialReadBounds(offset, offset + size);
     return std::make_unique<ReadBufferFromFileView>(pipeline.build(), file_name, offset, offset + size);
 }

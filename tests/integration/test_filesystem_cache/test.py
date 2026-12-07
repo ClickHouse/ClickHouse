@@ -1241,8 +1241,9 @@ def test_proactive_invalidated_entries_cleanup(cluster):
     cache_name = "proactive_invalidated_cleanup"
     # keep_free_space_*_ratio are left at their defaults (disabled), so the only
     # thing that purges invalidated (lazily-removed) priority queue entries is the
-    # dedicated background cleanup task. max_size/max_elements are large enough to
+    # background maintenance task. max_size/max_elements are large enough to
     # hold everything, so no eviction happens (eviction would purge them itself).
+    # The interval is an hour, so only reaching the threshold can wake the task in time.
     node.query(
         f"""
 DROP TABLE IF EXISTS test_proactive_cleanup;
@@ -1257,7 +1258,7 @@ SETTINGS disk = disk(type = cache,
             boundary_alignment = 10,
             path = "test_proactive_invalidated_cleanup",
             invalidated_entries_cleanup_threshold = 5,
-            invalidated_entries_cleanup_interval_ms = 500,
+            invalidated_entries_cleanup_interval_ms = 3600000,
             disk = hdd_blob),
         min_bytes_for_wide_part = 10485760;
     """
@@ -1267,6 +1268,8 @@ SETTINGS disk = disk(type = cache,
 
     node.query("INSERT INTO test_proactive_cleanup SELECT randomString(2000);")
     node.query("SELECT * FROM test_proactive_cleanup FORMAT Null")
+    # The disk's access check file is removed in the background, and its cache entry with it.
+    node.query(f"SYSTEM WAIT BLOBS CLEANUP '{cache_name}'")
 
     cached = int(
         node.query(
@@ -1276,13 +1279,13 @@ SETTINGS disk = disk(type = cache,
     # We need clearly more than the cleanup threshold of invalidated entries.
     assert cached > 5
 
-    def removed_count():
+    def event_value(event):
         return int(
-            node.query(
-                "SELECT sum(value) FROM system.events "
-                "WHERE event = 'FilesystemCacheBackgroundRemovedInvalidatedEntries'"
-            )
+            node.query(f"SELECT sum(value) FROM system.events WHERE event = '{event}'")
         )
+
+    def removed_count():
+        return event_value("FilesystemCacheBackgroundRemovedInvalidatedEntries")
 
     before = removed_count()
 
@@ -1290,14 +1293,17 @@ SETTINGS disk = disk(type = cache,
     # (without taking the priority write lock), leaving them in the queue.
     node.query(f"SYSTEM DROP FILESYSTEM CACHE '{cache_name}'")
 
+    # The drop invalidates entries while the cleanup runs, so fewer than the threshold of them may come after the
+    # last cleanup and stay until the interval passes.
+    expected = cached - 4
     removed = 0
     for _ in range(120):
         removed = removed_count() - before
-        if removed >= cached:
+        if removed >= expected:
             break
         time.sleep(0.5)
 
-    assert removed >= cached
+    assert removed >= expected
 
 
 cache_dynamic_resize_config = """
@@ -2120,6 +2126,9 @@ cache_dynamic_settings_config = """
                 <idle_client_check_interval_sec>{idle_client_check_interval_sec}</idle_client_check_interval_sec>
                 <expose_prometheus_eviction_metrics>{expose_prometheus_eviction_metrics}</expose_prometheus_eviction_metrics>
                 <expose_prometheus_eviction_metrics_per_user>{expose_prometheus_eviction_metrics_per_user}</expose_prometheus_eviction_metrics_per_user>
+                <invalidated_entries_cleanup_threshold>{invalidated_entries_cleanup_threshold}</invalidated_entries_cleanup_threshold>
+                <invalidated_entries_cleanup_interval_ms>{invalidated_entries_cleanup_interval_ms}</invalidated_entries_cleanup_interval_ms>
+                <invalidated_entries_cleanup_remove_batch>{invalidated_entries_cleanup_remove_batch}</invalidated_entries_cleanup_remove_batch>
                 <path>./cache_dynamic_reload/</path>
             </cache_dynamic_resize>
             <cache_dynamic_resize_disabled>
@@ -2151,6 +2160,9 @@ DYNAMIC_SETTINGS_BASELINE = {
     "idle_client_check_interval_sec": 0,
     "expose_prometheus_eviction_metrics": 0,
     "expose_prometheus_eviction_metrics_per_user": 0,
+    "invalidated_entries_cleanup_threshold": 1000,
+    "invalidated_entries_cleanup_interval_ms": 10000,
+    "invalidated_entries_cleanup_remove_batch": 250,
 }
 
 DYNAMIC_SETTINGS_CHANGED = {
@@ -2163,6 +2175,9 @@ DYNAMIC_SETTINGS_CHANGED = {
     "idle_client_check_interval_sec": 7,
     "expose_prometheus_eviction_metrics": 1,
     "expose_prometheus_eviction_metrics_per_user": 1,
+    "invalidated_entries_cleanup_threshold": 500,
+    "invalidated_entries_cleanup_interval_ms": 20000,
+    "invalidated_entries_cleanup_remove_batch": 7,
 }
 
 

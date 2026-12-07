@@ -1187,8 +1187,12 @@ MergeTreeReaderStream & MergeTreeReaderWide::FileStreams::getOrCreate(const Stri
     auto stream = factory();
 
     std::lock_guard lock(mutex);
+    /// Before the stream, so that a stream is never left without its sink.
+    CompressedBlockRanges * sink = ranges_part_hash ? getRangesSink(stream_name) : nullptr;
     auto [it, inserted] = streams.try_emplace(stream_name, std::move(stream));
     chassert(inserted);
+    if (sink)
+        it->second->setRangesReadSink(sink);
     return *it->second;
 }
 
@@ -1230,17 +1234,39 @@ void MergeTreeReaderWide::FileStreams::forEach(const std::function<void(const St
         callback(stream_name, *stream);
 }
 
-CompressedBlockRanges & MergeTreeReaderWide::getRangesRead(const String & stream_name)
+void MergeTreeReaderWide::FileStreams::attachRangesSinks(UInt64 part_hash)
 {
-    std::lock_guard lock(ranges_read_mutex);
-    return ranges_read[stream_name].ranges;
+    std::lock_guard lock(mutex);
+    ranges_part_hash = part_hash;
+    for (const auto & [stream_name, stream] : streams)
+        stream->setRangesReadSink(getRangesSink(stream_name));
+}
+
+CompressedBlockRanges * MergeTreeReaderWide::FileStreams::getRangesSink(const String & stream_name)
+{
+    /// Room for the new sink first: a sink in the map but not in the list would never be registered.
+    if (ranges_read_list.size() == ranges_read_list.capacity())
+        ranges_read_list.reserve(std::max<size_t>(16, 2 * ranges_read_list.size()));
+    auto [it, inserted] = ranges_read.try_emplace(stream_name);
+    if (inserted)
+    {
+        it->second.file = ReadRangesRegistry::getFileKey(*ranges_part_hash, stream_name);
+        ranges_read_list.push_back(&it->second);
+    }
+    return &it->second.ranges;
+}
+
+std::span<MergeTreeReaderWide::FileStreams::RangesRead * const> MergeTreeReaderWide::FileStreams::getRangesRead() const
+{
+    std::lock_guard lock(mutex);
+    return ranges_read_list;
 }
 
 void MergeTreeReaderWide::setReadRangesRegistry(ReadRangesRegistryPtr registry)
 {
     IMergeTreeReader::setReadRangesRegistry(std::move(registry));
-    /// The streams created later get their sink in `getOrAddStream`.
-    streams.forEach([&](const String & stream_name, MergeTreeReaderStream & stream) { stream.setRangesReadSink(&getRangesRead(stream_name)); });
+    if (read_ranges_registry)
+        streams.attachRangesSinks(getReadRangesPartHash());
 }
 
 void MergeTreeReaderWide::registerReadRanges()
@@ -1249,16 +1275,8 @@ void MergeTreeReaderWide::registerReadRanges()
         return;
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
-    std::lock_guard lock(ranges_read_mutex);
-    for (auto & [stream_name, stream_ranges] : ranges_read)
-    {
-        if (stream_ranges.ranges.empty())
-            continue;
-        if (!stream_ranges.read_ranges)
-            stream_ranges.read_ranges = &read_ranges_registry->getReadRanges(
-                data_part_info_for_read->getDataPartStorage()->getFullPath() + "/" + stream_name);
-        read_ranges_registry->registerRanges(*stream_ranges.read_ranges, stream_ranges.ranges);
-    }
+    /// Out of the mutex of the streams, and at once for all of them. No task runs now, so the ranges do not change.
+    read_ranges_registry->registerRanges(streams.getRangesRead());
 }
 
 bool MergeTreeReaderWide::FileStreams::isPrefetched(const String & stream_name) const
@@ -1342,16 +1360,10 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(
                 load_marks_threadpool,
                 /*num_columns_in_mark=*/ 1,
                 settings.use_streaming_marks_compression,
+                /*decode_all_marks=*/ false,
                 MergeTreeMarksSlice{.begin = view->marks_begin, .end = view->marks_end});
 
             auto file_view = MergeTreeReaderStream::FileView{.begin = view->begin, .end = view->end, .key = view->key};
-
-            /// The streams of the views are created by the prefixes, after the registry was set; keyed as in the map.
-            auto set_ranges_read_sink = [&](MergeTreeReaderStream & stream)
-            {
-                if (read_ranges_registry)
-                    stream.setRangesReadSink(&getRangesRead(getStreamKey(substream_path, stream_name)));
-            };
 
             /// A read of the whole part reads the view from its start to its end and loads no marks; its marks count is
             /// the part's, which the part's single mark range ends at.
@@ -1364,7 +1376,6 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(
                     std::move(marks_loader), profile_callback, clock_type,
                     std::move(file_view));
                 stream->updateReadRequestMap(read_request_map);
-                set_ranges_read_sink(*stream);
                 return stream;
             }
 
@@ -1375,7 +1386,6 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(
                 marks_loader, profile_callback, clock_type,
                 std::move(file_view));
             stream->updateReadRequestMap(read_request_map);
-            set_ranges_read_sink(*stream);
             /// As below: a metadata stream is read whole from its start.
             if (data_file_size != 0 && !stream_settings.is_metadata_file)
                 marks_loader->startAsyncLoad();
@@ -1403,8 +1413,6 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(
                 std::move(marks_loader), profile_callback, clock_type);
             /// Streams of `Dynamic` subcolumns are created while a task reads, after the map was announced.
             stream->updateReadRequestMap(read_request_map);
-            if (read_ranges_registry)
-                stream->setRangesReadSink(&getRangesRead(stream_name));
             return stream;
         };
 
@@ -1859,7 +1867,13 @@ void MergeTreeReaderWide::readData(
             return;
 
         if (auto * stream = streams.find(getStreamKey(substream_path, *stream_name)))
+        {
+            /// Must go before the seek: a remote buffer clamps a seek past its read bound.
+            /// A stream that is not open yet gets the bound when it is read (getStream).
+            if (stream->isInitialized())
+                stream->adjustRightMark(last_mark_to_read);
             stream->seekToMark(from_mark);
+        }
     };
 
     deserialize_settings.get_avg_value_size_hint_callback
