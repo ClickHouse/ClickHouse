@@ -74,9 +74,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-static const String JSON_FORMAT = "JSON";
-static const String JSON_EACH_ROW_FORMAT = "JSONEachRow";
-
 bool FormatFactory::exists(const String & name) const
 {
     return dict.contains(boost::to_lower_copy(name));
@@ -644,7 +641,7 @@ InputFormatPtr FormatFactory::getInputImpl(
 
     // Decide whether to use ParallelParsingInputFormat.
 
-    const bool is_json = equalsCaseInsensitive(name, JSON_FORMAT);
+    const bool is_json = equalsCaseInsensitive(name, "JSON");
     size_t max_parsing_threads = parser_shared_resources->getParsingThreadsPerReader();
     bool parallel_parsing = max_parsing_threads > 1 && settings[Setting::input_format_parallel_parsing]
         && (is_json || creators.file_segmentation_engine_creator) && !(creators.random_access_input_creator || creators.random_access_input_creator_with_metadata)
@@ -681,7 +678,7 @@ InputFormatPtr FormatFactory::getInputImpl(
     // 1. Try parallel processing first
     if (parallel_parsing)
     {
-        const auto & parallel_creators = is_json ? getCreators(JSON_EACH_ROW_FORMAT) : creators;
+        const auto & parallel_creators = is_json ? getCreators("JSONEachRow") : creators;
         const auto & input_getter = parallel_creators.input_creator;
 
         /// Const reference is copied to lambda.
