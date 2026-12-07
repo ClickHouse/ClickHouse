@@ -348,13 +348,12 @@ public:
 
             auto latest_log_disk = getLatestLogDisk();
             chassert(file_description->disk == latest_log_disk);
-            if (!dynamic_cast<const DiskLocal *>(latest_log_disk.get()))
-                initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
-                    ? latest_log_disk->getFileSize(file_description->path) : 0;
             file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
             /// Record positions are offsets in the file as the disk reads it.
-            initial_file_size = mode == WriteMode::Append ? latest_log_disk->getFileSize(file_description->path) : 0;
+            /// A rewritten file starts empty, and object storage reports its old size until finalize.
+            initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
+                ? latest_log_disk->getFileSize(file_description->path) : 0;
             last_index_written.reset();
             current_file_description = std::move(file_description);
             directory_sync_pending = log_file_settings.force_sync;
@@ -772,6 +771,19 @@ ChangelogRecord readChangelogRecord(ReadBuffer & read_buf, const std::string & f
 LogEntryPtr logEntryFromRecord(const ChangelogRecord & record)
 {
     return nuraft::cs_new<nuraft::log_entry>(record.header.term, record.blob, static_cast<nuraft::log_val_type>(record.header.value_type));
+}
+
+/// Decode one record from buf, validate the index, and emit the entry.
+/// IO errors propagate as exceptions (caller decides the policy).
+/// Returns false on index mismatch without throwing or logging.
+/// Caller increments the appropriate ProfileEvent so a decode is never double-counted.
+bool decodeOneRecord(ReadBuffer & buf, const String & path, uint64_t expected_index, LogEntryPtr & out)
+{
+    auto record = readChangelogRecord(buf, path);
+    if (record.header.index != expected_index)
+        return false;
+    out = logEntryFromRecord(record);
+    return true;
 }
 
 size_t logEntrySize(const LogEntryPtr & log_entry)
@@ -1716,8 +1728,13 @@ LogEntryPtr LogEntryStorage::getEntry(uint64_t index) const
                     position,
                     entry_size);
 
-                auto record = readChangelogRecord(*file, changelog_description->path);
-                entry = logEntryFromRecord(record);
+                if (!decodeOneRecord(*file, changelog_description->path, index, entry))
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR,
+                        "Index mismatch while reading from {} at position {}, expected index {}",
+                        changelog_description->path,
+                        position,
+                        index);
             });
 
         /// if we fetched the first log entry, we will cache it because it's often accessed
@@ -1936,24 +1953,6 @@ LogReadPlan LogEntryStorage::getReadPlan(uint64_t start, uint64_t end, int64_t m
 
     flush_run();
     return plan;
-}
-
-namespace
-{
-
-/// Decode one record from buf, validate the index, and emit the entry.
-/// IO errors propagate as exceptions (caller decides the policy).
-/// Returns false on index mismatch without throwing or logging.
-/// Caller increments the appropriate ProfileEvent so a decode is never double-counted.
-bool decodeOneRecord(ReadBuffer & buf, const String & path, uint64_t expected_index, LogEntryPtr & out)
-{
-    auto record = readChangelogRecord(buf, path);
-    if (record.header.index != expected_index)
-        return false;
-    out = logEntryFromRecord(record);
-    return true;
-}
-
 }
 
 LogEntriesPtr LogEntryStorage::executeReadPlan(const LogReadPlan & plan, uint64_t read_deadline_ms) const

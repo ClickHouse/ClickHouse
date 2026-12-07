@@ -14,13 +14,6 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
-#include <Common/tests/gtest_global_context.h>
-
-#include <Disks/DiskObjectStorage/DiskObjectStorage.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
-#include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
-#include <Disks/DiskObjectStorage/Replication/ObjectStorageRouter.h>
 
 #include <Poco/AutoPtr.h>
 #include <Poco/Util/MapConfiguration.h>
@@ -2694,30 +2687,6 @@ TYPED_TEST(CoordinationChangelogTest, DirectPathEvictedReadsAndByteHints)
     ASSERT_EQ(hint_max->size(), 20u); // a huge hint must not truncate
 }
 
-namespace
-{
-
-/// The disk class a `type=s3` Keeper log disk builds, with local blobs instead of S3.
-DB::DiskPtr createObjectStorageLogDisk(const std::string & metadata_path, const std::string & objects_path)
-{
-    auto object_storage = std::make_shared<DB::LocalObjectStorage>(DB::LocalObjectStorageSettings("LogDisk", objects_path, false));
-    std::unordered_map<DB::Location, DB::LocationInfo> cluster_locations = {{"main", {true, true, ""}}};
-    auto cluster = std::make_shared<DB::ClusterConfiguration>("LogDisk", std::move(cluster_locations));
-    auto router = std::make_shared<DB::ObjectStorageRouter>(
-        std::unordered_map<DB::Location, DB::ObjectStoragePtr>{{"main", object_storage}});
-    auto metadata_storage = std::make_shared<DB::MetadataStorageFromDisk>(
-        std::make_shared<DB::DiskLocal>("LogMetadataDisk", metadata_path),
-        "",
-        object_storage->createKeyGenerator(),
-        /*persist_removal_queue_=*/false,
-        /*removal_log_compaction_threshold_=*/static_cast<size_t>(0));
-    Poco::AutoPtr<Poco::Util::MapConfiguration> config(new Poco::Util::MapConfiguration);
-    getContext().context->setConfig(config);
-    return std::make_shared<DB::DiskObjectStorage>("LogDisk", cluster, metadata_storage, router, /*wrapped_disk=*/nullptr, *config, "");
-}
-
-}
-
 // Entries appended to a changelog continued after a restart must be read back from their own position
 // once evicted from the cache, also on a disk whose write buffer has no file descriptor.
 TYPED_TEST(CoordinationChangelogTest, EvictedEntriesOfContinuedChangelogOnObjectStorage)
@@ -2727,7 +2696,7 @@ TYPED_TEST(CoordinationChangelogTest, EvictedEntriesOfContinuedChangelogOnObject
 
     ChangelogDirTest metadata_dir("./logs_metadata");
     ChangelogDirTest objects_dir("./logs_objects");
-    this->keeper_context->setLogDisk(createObjectStorageLogDisk("./logs_metadata", "./logs_objects"));
+    this->keeper_context->setLogDisk(createLocalObjectStorageDisk("./logs_metadata", "./logs_objects").first);
 
     const DB::LogFileSettings settings{
         .force_sync = false,

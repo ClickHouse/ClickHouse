@@ -72,53 +72,6 @@ namespace ProfileEvents
 namespace
 {
 
-class FailingSnapshotReadBuffer : public DB::ReadBufferFromFileDecorator
-{
-public:
-    FailingSnapshotReadBuffer(std::unique_ptr<DB::ReadBufferFromFileBase> impl_, const std::atomic<bool> & fail_)
-        : DB::ReadBufferFromFileDecorator(std::move(impl_))
-        , fail(fail_)
-    {
-    }
-
-    bool nextImpl() override
-    {
-        if (fail)
-            throw std::runtime_error("Injected snapshot read failure");
-        return DB::ReadBufferFromFileDecorator::nextImpl();
-    }
-
-    size_t getFileOffsetOfBufferEnd() const override { return impl->getFileOffsetOfBufferEnd(); }
-
-private:
-    const std::atomic<bool> & fail;
-};
-
-class TestLocalObjectStorage : public DB::LocalObjectStorage
-{
-public:
-    mutable std::atomic<int> read_count{0};
-    /// Lets a test break one reader mid-transfer: the buffer of this `readObject` call (1-based) throws once `fail_reads` is set.
-    std::atomic<int> failing_read{0};
-    std::atomic<bool> fail_reads{false};
-
-    explicit TestLocalObjectStorage(DB::LocalObjectStorageSettings settings)
-        : DB::LocalObjectStorage(std::move(settings)) {}
-
-    std::unique_ptr<DB::ReadBufferFromFileBase> readObject( /// NOLINT
-        const DB::StoredObject & object,
-        const DB::ReadSettings & read_settings,
-        std::optional<size_t> read_hint,
-        bool use_external_buffer,
-        bool restrict_seek) const override
-    {
-        auto buf = DB::LocalObjectStorage::readObject(object, read_settings, read_hint, use_external_buffer, restrict_seek);
-        if (++read_count == failing_read)
-            return std::make_unique<FailingSnapshotReadBuffer>(std::move(buf), fail_reads);
-        return buf;
-    }
-};
-
 enum class SnapshotDiskFailureMode
 {
     OpenFileAfterCreate,
@@ -439,31 +392,6 @@ void assertNoSnapshotArtifactsAndNoRegistration(Manager & manager, const std::st
     EXPECT_EQ(manager.totalSnapshots(), 0);
     EXPECT_EQ(manager.getLatestSnapshotIndex(), 0);
     EXPECT_EQ(manager.getLatestSnapshotInfo(), nullptr);
-}
-
-std::pair<std::shared_ptr<DB::DiskObjectStorage>, std::shared_ptr<TestLocalObjectStorage>> createLocalObjectStorageDisk(
-    const std::string & meta_path, const std::string & obj_path, bool plain_metadata = false, DB::DiskPtr meta_disk = nullptr)
-{
-    auto obj_storage = std::make_shared<TestLocalObjectStorage>(
-        DB::LocalObjectStorageSettings("SnapshotDisk", obj_path, false));
-    std::unordered_map<DB::Location, DB::LocationInfo> cluster_locations = {{"main", {true, true, ""}}};
-    auto cluster = std::make_shared<DB::ClusterConfiguration>("SnapshotDisk", std::move(cluster_locations));
-    auto router = std::make_shared<DB::ObjectStorageRouter>(
-        std::unordered_map<DB::Location, DB::ObjectStoragePtr>{{"main", obj_storage}});
-    DB::MetadataStoragePtr metadata_storage;
-    if (plain_metadata)
-        metadata_storage = std::make_shared<DB::MetadataStorageFromPlainObjectStorage>(obj_storage, "", 0);
-    else
-        metadata_storage = std::make_shared<DB::MetadataStorageFromDisk>(
-            meta_disk ? meta_disk : std::make_shared<DB::DiskLocal>("SnapshotMetaDisk", meta_path),
-            "",
-            obj_storage->createKeyGenerator(),
-            /*persist_removal_queue_=*/false,
-            /*removal_log_compaction_threshold_=*/static_cast<size_t>(0));
-    Poco::AutoPtr<Poco::Util::MapConfiguration> config_ptr(new Poco::Util::MapConfiguration);
-    getContext().context->setConfig(config_ptr);
-    auto disk = std::make_shared<DB::DiskObjectStorage>("SnapshotDisk", cluster, metadata_storage, router, /*wrapped_disk=*/nullptr, *config_ptr, "");
-    return {disk, obj_storage};
 }
 
 struct IntNode
