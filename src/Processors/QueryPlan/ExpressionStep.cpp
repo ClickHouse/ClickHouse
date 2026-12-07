@@ -305,6 +305,16 @@ ExpressionStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unn
     return result;
 }
 
+VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> ExpressionStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
+{
+    return {getSubcolumnsNeededOfInputs(actions_dag, *input_headers.front(), needed)};
+}
+
+IQueryPlanStep::ReplacedColumns ExpressionStep::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
+{
+    return readSubcolumnsOfInputs(actions_dag, *input_headers.front(), needed, replaced.front());
+}
 
 QueryPlanStepPtr ExpressionStep::clone() const
 {

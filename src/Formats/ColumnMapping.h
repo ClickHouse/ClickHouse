@@ -41,7 +41,14 @@ struct ColumnMapping
     void addColumns(
         std::span<const String> column_names, const CaseAwareBlockNameMap & column_indexes_by_names, const FormatSettings & settings);
 
-    void insertDefaultsForNotSeenColumns(MutableColumns & columns, const DataTypes & data_types, std::span<UInt8> read_columns);
+    void insertDefaultsForNotSeenColumns(MutableColumns & columns, const DataTypes & data_types, std::span<UInt8> read_columns)
+    {
+        if (!not_presented_columns.empty())
+            insertDefaultsForNotSeenColumnsImpl(columns, data_types, read_columns);
+    }
+
+private:
+    void insertDefaultsForNotSeenColumnsImpl(MutableColumns & columns, const DataTypes & data_types, std::span<UInt8> read_columns);
 };
 
 }
