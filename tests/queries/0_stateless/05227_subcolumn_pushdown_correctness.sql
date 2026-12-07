@@ -91,6 +91,6 @@ SELECT count() > 0 FROM (EXPLAIN header = 1 SELECT tup.a FROM (SELECT other AS t
 SELECT 'the setting turns it off';
 -- The subquery reads the whole column. Checking for the absence of `tup.a String` is not enough: with parallel replicas
 -- the header of the plan contains the result column of the outer query under that name.
-SELECT count() > 0 FROM (EXPLAIN header = 1 WITH foo AS (SELECT * FROM t_subcolumn_pushdown) SELECT tup.a FROM foo SETTINGS optimize_push_subcolumns_into_subqueries = 0) WHERE explain LIKE '%tup Tuple%';
+SELECT count() > 0 FROM (EXPLAIN header = 1 WITH foo AS (SELECT * FROM t_subcolumn_pushdown) SELECT tup.a FROM foo SETTINGS optimize_push_subcolumns_into_subqueries = 0, query_plan_remove_unused_subcolumns = 0) WHERE explain LIKE '%tup Tuple%';
 
 DROP TABLE t_subcolumn_pushdown;

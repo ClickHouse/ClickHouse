@@ -1,5 +1,9 @@
 -- Pushing a subcolumn of a key column into a subquery must not break index analysis.
 
+-- The query plan optimization `query_plan_remove_unused_subcolumns` breaks the analysis of keys on subcolumns:
+-- https://github.com/ClickHouse/ClickHouse/issues/138411. Turn it off to check the pass that pushes subcolumns into subqueries.
+SET query_plan_remove_unused_subcolumns = 0;
+
 DROP TABLE IF EXISTS t_pk;
 DROP TABLE IF EXISTS t_skip;
 

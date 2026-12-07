@@ -1,6 +1,10 @@
 -- Pushing a subcolumn into a subquery must not prevent the use of a projection
 -- defined over that subcolumn (aggregate projection selection and normal projection key pruning).
 
+-- The query plan optimization `query_plan_remove_unused_subcolumns` breaks the analysis of keys on subcolumns:
+-- https://github.com/ClickHouse/ClickHouse/issues/138411. Turn it off to check the pass that pushes subcolumns into subqueries.
+SET query_plan_remove_unused_subcolumns = 0;
+
 SET enable_analyzer = 1;
 SET optimize_use_projections = 1;
 
