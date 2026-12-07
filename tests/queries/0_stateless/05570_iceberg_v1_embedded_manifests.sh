@@ -21,7 +21,7 @@ LEGACY='data/persistent/iceberg_v1_deprecated/default/legacy_v1'
 SRC="$CUR_DIR/data_iceberg/duckdb/$LEGACY"
 
 # Builds `$WORK/<name>/$LEGACY` whose only metadata file is `v3.metadata.json`: `v2.metadata.json` with the current fields,
-# in format version <version>. The snapshot is kept as it is (`manifests`, no `sequence-number`), as an upgrade to version 2 keeps it.
+# in format version <version>. The snapshot is kept as it is (`manifests`, no `sequence-number`), as a format version upgrade keeps it.
 make_copy()
 {
     local dir="$WORK/$1/$LEGACY"
@@ -37,9 +37,11 @@ m["default-spec-id"] = 0
 m["partition-specs"] = [{"spec-id": 0, "fields": m["partition-spec"]}]
 m["default-sort-order-id"] = 0
 m["sort-orders"] = [{"order-id": 0, "fields": []}]
-if sys.argv[3] == "2":
-    m["format-version"] = 2
+if sys.argv[3] != "1":
+    m["format-version"] = int(sys.argv[3])
     m["last-sequence-number"] = 0
+if sys.argv[3] == "3":
+    m["next-row-id"] = 0
 json.dump(m, open(sys.argv[2], "w"), indent=4)
 EOF
     find "$WORK/$1" -exec touch -d '2001-01-01 00:00:00' {} +
@@ -71,6 +73,7 @@ metadata_files()
 
 make_copy v1 1
 make_copy v2 2
+make_copy v3 3
 
 echo '--- format version 1'
 local_in v1 -q "SELECT * FROM icebergLocal('$LEGACY') ORDER BY id"
@@ -102,4 +105,13 @@ error_code v2 --allow_experimental_iceberg_compaction=1 -q "
 error_code v2 --allow_experimental_iceberg_compaction=1 -q "
     CREATE TABLE t ENGINE = IcebergLocal('$LEGACY');
     OPTIMIZE TABLE t MANIFEST SETTINGS iceberg_manifest_min_count_to_compact = 1"
+error_code v2 --allow_insert_into_iceberg=1 --iceberg_insert_merge_manifests=1 -q "
+    CREATE TABLE t ENGINE = IcebergLocal('$LEGACY');
+    INSERT INTO t VALUES (4, 'gamma', 40)"
 metadata_files v2
+
+echo '--- upgraded to format version 3'
+error_code v3 --allow_insert_into_iceberg=1 -q "
+    CREATE TABLE t ENGINE = IcebergLocal('$LEGACY');
+    ALTER TABLE t DELETE WHERE id = 1"
+metadata_files v3
