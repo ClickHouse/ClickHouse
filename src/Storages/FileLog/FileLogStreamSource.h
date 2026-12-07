@@ -63,6 +63,10 @@ public:
     Chunk generate() override;
     std::optional<Chunk> tryGenerate() override;
 
+    /// An unbounded stream never ends by itself, so that, e.g., `DISTINCT` and `LIMIT BY` do not spill to disk
+    /// waiting for the end of the input (see `QueryPipelineBuilder::isUnbounded`).
+    bool isUnboundedSource() const override { return stream_settings.subscribe_for_updates; }
+
 private:
     struct FileDescriptor : private boost::noncopyable
     {

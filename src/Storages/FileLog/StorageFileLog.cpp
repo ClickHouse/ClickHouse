@@ -537,11 +537,10 @@ void StorageFileLog::read(
 
         auto source = std::make_shared<FileLogStreamSource>(
             *this, storage_snapshot, query_context, column_names, stream_settings, getMaxBlockSize(), getPollTimeoutMillisecond());
-        source->setStorageLimits(query_info.storage_limits);
 
-        auto step = std::make_unique<ReadFromPreparedSource>(Pipe(std::move(source)));
-        step->setStepDescription("Read from FileLog STREAM");
-        query_plan.addStep(std::move(step));
+        /// `ReadFromStorageStep` keeps `query_info`, so that `hasUnboundedStream` sees the unbounded `STREAM`
+        /// and the query is planned as a streaming query. It also sets the storage limits of the source.
+        query_plan.addStep(std::make_unique<ReadFromStorageStep>(Pipe(std::move(source)), shared_from_this(), query_context, query_info));
         return;
     }
 
