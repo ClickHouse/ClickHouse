@@ -13,6 +13,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
 #include <IO/TimeoutSetter.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
 #include <Client/ClientApplicationBase.h>
@@ -34,6 +35,7 @@
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
+#include <Interpreters/ProfileEventsExt.h>
 #include <Compression/CompressionFactory.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -82,6 +84,7 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
+    extern const int AUTHENTICATION_FAILED;
     extern const int NETWORK_ERROR;
     extern const int SOCKET_TIMEOUT;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
@@ -700,7 +703,8 @@ void Connection::receiveHello()
         if (server_revision >= DBMS_MIN_REVISION_WITH_SERVER_SETTINGS)
         {
             Settings settings;
-            settings.read(*in, SettingsWriteFormat::STRINGS_WITH_FLAGS);
+            /// A server of another version may send values that this version rejects.
+            settings.read(*in, SettingsWriteFormat::STRINGS_WITH_FLAGS, /* skip_invalid_values= */ true);
             settings_from_server = settings.changes();
         }
 
@@ -1055,6 +1059,20 @@ void Connection::sendQuery(
         if (!completed)
             disconnect();
     });
+
+    /// Over the cluster secret a shard authenticates as `initial_user` without a password, so forward
+    /// only an `initial_user` equal to the authenticated `current_user`. Skip the check when
+    /// `current_user` is empty -- server-internal paths (async `Distributed` insert, buffer flush) have none.
+    if (!cluster_secret.empty() && client_info && !client_info->current_user.empty()
+        && client_info->initial_user != client_info->current_user)
+    {
+        /// A mismatch means a forged SECONDARY_QUERY impersonating another user -- including an empty
+        /// initial_user, which the shard would otherwise run with full access -- so refuse it.
+        throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
+            "Refusing to forward a query over the cluster secret: its initial_user '{}' differs "
+            "from the authenticated user '{}'.",
+            client_info->initial_user, client_info->current_user);
+    }
 
     writeVarUInt(Protocol::Client::Query, *out);
     writeStringBinary(query_id, *out);
@@ -1576,8 +1594,11 @@ Packet Connection::receivePacket()
                 // materializing it (do not resize a vector to a peer-chosen size).
                 UInt64 num_part_uuids = 0;
                 readVarUInt(num_part_uuids, *in);
-                if (num_part_uuids > DEFAULT_MAX_STRING_SIZE)
-                    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size (maximum: {})", DEFAULT_MAX_STRING_SIZE);
+                /// The count comes from the server and is only used to skip the payload, but it
+                /// still decides how much the client reads from the socket, so keep it realistic.
+                static constexpr UInt64 max_part_uuids = 1000000;
+                if (num_part_uuids > max_part_uuids)
+                    throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size (maximum: {})", max_part_uuids);
                 in->ignore(num_part_uuids * sizeof(UUID));
                 return res;
             }
@@ -1665,7 +1686,16 @@ Block Connection::receiveDataImpl(NativeReader & reader)
 Block Connection::receiveProfileEvents()
 {
     initBlockProfileEventsInput();
-    return receiveDataImpl(*block_profile_events_in);
+    Block block = receiveDataImpl(*block_profile_events_in);
+
+    /// The servers before this revision report the counters in another form (total values instead of
+    /// increments, in a block of another structure), which nothing reads: what they have sent is skipped.
+    if (server_revision < DBMS_MIN_PROTOCOL_VERSION_WITH_INCREMENTAL_PROFILE_EVENTS)
+        return ProfileEvents::getSampleBlock();
+
+    /// The structure of the block is chosen by the server, and the consumers of the packet rely on it.
+    ProfileEvents::checkBlockStructure(block);
+    return block;
 }
 
 
@@ -1692,7 +1722,9 @@ void Connection::initBlockInput()
     if (!block_in)
     {
         initMaybeCompressedInput();
-        block_in = std::make_unique<NativeReader>(*maybe_compressed_in, server_revision, format_settings);
+        /// The server may send marshalled result blocks; their consumers convert them back.
+        block_in = std::make_unique<NativeReader>(
+            *maybe_compressed_in, server_revision, format_settings, ISerialization::KindSet::all());
     }
 }
 

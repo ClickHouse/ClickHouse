@@ -80,6 +80,7 @@ namespace QueryRunnerSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_QUERY;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -442,7 +443,12 @@ private:
 
     void executeLocally(const QueryRunnerJob & job, ContextMutablePtr job_context) const
     {
-        auto io = executeQuery(job.query, job_context, QueryFlags{ .internal = true }).second;
+        /// The job is nested, hence `internal` - which is also what marks these queries with
+        /// `is_internal = 1` in `system.query_log`. Its text comes from the user who inserted it,
+        /// hence `user_initiated`: without it the access checks of `CREATE` jobs would be skipped, so
+        /// a job would not be limited to the privileges of the principal it runs as.
+        auto io
+            = executeQuery(job.query, job_context, QueryFlags{ .internal = true, .user_initiated = true }).second;
         try
         {
             if (io.pipeline.initialized())
@@ -461,7 +467,7 @@ private:
                 }
                 else
                 {
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `QueryRunner` engine does not support this query: {}", job.query);
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `QueryRunner` engine does not support this query");
                 }
             }
             io.onFinish();
@@ -593,6 +599,8 @@ private:
 
         const auto event_time = std::chrono::system_clock::now();
 
+        const String query_for_logging = formatQueryForLogging(job.query, settings);
+
         query_log->add([&](QueryLogElement & element)
         {
             element.type = type;
@@ -601,7 +609,7 @@ private:
             element.query_start_time = timeInSeconds(query_start_time);
             element.query_start_time_microseconds = timeInMicroseconds(query_start_time);
             element.query_duration_ms = duration_ms;
-            element.query = job.query;
+            element.query = query_for_logging;
             element.current_database = job.database;
             element.log_comment = settings[Setting::log_comment];
             element.client_info = job_context->getClientInfo();
@@ -742,7 +750,14 @@ StorageQueryRunner::StorageQueryRunner(
         storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
 
         if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        {
+            if (!storage_metadata.definer)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
+                    "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                    getName(), table_id_.getNameForLogs());
             DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
+        }
     }
     else if (cluster_name.empty())
         storage_metadata.sql_security_type = SQLSecurityType::INVOKER;

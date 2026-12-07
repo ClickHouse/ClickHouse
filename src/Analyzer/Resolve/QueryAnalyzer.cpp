@@ -13,6 +13,7 @@
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/MatcherNode.h>
+#include <Analyzer/Passes/IfConstantConditionPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
@@ -39,6 +40,10 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Settings.h>
 
@@ -85,6 +90,7 @@ namespace Setting
 {
     extern const SettingsBool aggregate_functions_null_for_empty;
     extern const SettingsBool analyzer_compatibility_allow_non_aggregate_in_having;
+    extern const SettingsBool analyzer_compatibility_allow_cte_redefinition;
     extern const SettingsBool enable_streaming_queries;
     extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsBool analyzer_compatibility_multiple_joins_qualify_column_names;
@@ -108,6 +114,7 @@ namespace Setting
     extern const SettingsUInt64 use_structure_from_insertion_table_in_table_functions;
     extern const SettingsBool allow_suspicious_types_in_group_by;
     extern const SettingsBool allow_suspicious_types_in_order_by;
+    extern const SettingsBool validate_group_by_all_key_types;
     extern const SettingsBool allow_experimental_correlated_subqueries;
     extern const SettingsString implicit_table_at_top_level;
     extern const SettingsBool parallel_replicas_for_cluster_engines;
@@ -148,6 +155,18 @@ namespace ErrorCodes
 namespace
 {
 
+/// True for a `WITH` element declared `AS MATERIALIZED`, before or after its replacement by a `TableNode`.
+bool isMaterializedCTEDefinition(const QueryTreeNodePtr & node)
+{
+    if (const auto * query_node = node->as<QueryNode>())
+        return query_node->isMaterialized();
+    if (const auto * union_node = node->as<UnionNode>())
+        return union_node->isMaterialized();
+    if (const auto * table_node = node->as<TableNode>())
+        return table_node->isMaterializedCTE();
+    return false;
+}
+
 /// Recursively clears aliases from `node` and all of its descendants, stopping at
 /// nested-scope boundaries (`QUERY`, `UNION`, `LAMBDA`).
 ///
@@ -181,9 +200,10 @@ void removeAliasesRecursive(QueryTreeNodePtr & node)
 
 }
 
-QueryAnalyzer::QueryAnalyzer(bool only_analyze_)
+QueryAnalyzer::QueryAnalyzer(bool only_analyze_, StoragePtr replaced_storage_)
     : identifier_resolver(node_to_projection_name)
     , only_analyze(only_analyze_)
+    , replaced_storage(std::move(replaced_storage_))
 {}
 
 QueryAnalyzer::~QueryAnalyzer() = default;
@@ -702,7 +722,10 @@ void QueryAnalyzer::replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_
 
         auto * constant_node = (*node_to_replace)->as<ConstantNode>();
 
+        /// Only integer literals are positions. A `Bool` constant also materializes as a `UInt64` `Field`.
         if (!constant_node
+            || !isNativeInteger(constant_node->getResultType())
+            || isBool(constant_node->getResultType())
             || (constant_node->getValue().getType() != Field::Types::UInt64
                 && constant_node->getValue().getType() != Field::Types::Int64))
             continue;
@@ -902,6 +925,11 @@ void QueryAnalyzer::validateJoinTableExpressionWithoutAlias(const QueryTreeNodeP
     auto * query_node = table_expression_node->as<QueryNode>();
     auto * union_node = table_expression_node->as<UnionNode>();
     if ((query_node && !query_node->getCTEName().empty()) || (union_node && !union_node->getCTEName().empty()))
+        return;
+
+    /// A parameterized view has a name to qualify its columns with, so it is exempt like the plain table below.
+    if (const auto * table_function_node = table_expression_node->as<TableFunctionNode>();
+        table_function_node && table_function_node->isParameterizedView())
         return;
 
     auto table_expression_node_type = table_expression_node->getNodeType();
@@ -1175,6 +1203,10 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
 {
     const auto & identifier_bind_part = identifier_lookup.identifier.front();
 
+    /// Table aliases are single-part names, so a compound table identifier can only be `database.table`.
+    if (identifier_lookup.isTableExpressionLookup() && identifier_lookup.identifier.isCompound())
+        return {};
+
     auto * it = scope.aliases.find(identifier_lookup, ScopeAliases::FindOption::FIRST_NAME);
     if (it == nullptr)
         return {};
@@ -1275,13 +1307,12 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
             }
             return {};
         }
-        if (identifier_lookup.isFunctionLookup() || identifier_lookup.isTableExpressionLookup())
+        if (identifier_lookup.isFunctionLookup())
         {
             throw Exception(
                 ErrorCodes::UNKNOWN_IDENTIFIER,
-                "Compound identifier '{}' cannot be resolved as {}. In scope {}",
+                "Compound identifier '{}' cannot be resolved as function. In scope {}",
                 identifier_lookup.identifier.getFullName(),
-                identifier_lookup.isFunctionLookup() ? "function" : "table expression",
                 scope.scope_node->formatASTForErrorMessage());
         }
     }
@@ -1300,7 +1331,9 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
 )
 {
     auto full_name = identifier_lookup.identifier.getFullName();
-    auto cte_query_node_it = scope.cte_name_to_query_node.find(full_name);
+    auto cte_nodes_it = scope.cte_name_to_query_node.find(full_name);
+    if (cte_nodes_it == scope.cte_name_to_query_node.end())
+        return {};
 
     /// CTE may reference table expressions with the same name, e.g.:
     ///
@@ -1314,10 +1347,23 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     ///
     /// To accomplish this behaviour it's not allowed to resolve identifiers to
     /// CTE that is being resolved.
-    if (cte_query_node_it == scope.cte_name_to_query_node.end() || ctes_in_resolve_process.contains(cte_query_node_it->second))
+    ///
+    /// With `analyzer_compatibility_allow_cte_redefinition` a name can have several definitions; the latest one
+    /// not being resolved wins, so a redefinition reads the previous definition and the query body the last one.
+    auto & cte_nodes = cte_nodes_it->second;
+    /// Every site that marks a scope-map CTE node as being resolved updates both sets. With one definition keep the
+    /// structural check: the materialized-CTE expression site inserts a clone, which only identity would miss.
+    const bool several_definitions = cte_nodes.size() > 1;
+    auto cte_node_it = std::find_if(cte_nodes.rbegin(), cte_nodes.rend(), [this, several_definitions](const QueryTreeNodePtr & node)
+    {
+        if (several_definitions)
+            return !cte_definitions_in_resolve_process.contains(node.get());
+        return !ctes_in_resolve_process.contains(node);
+    });
+    if (cte_node_it == cte_nodes.rend())
         return {};
 
-    auto & cte_node = cte_query_node_it->second;
+    auto & cte_node = *cte_node_it;
     auto * query_node = cte_node->as<QueryNode>();
     auto * union_node = cte_node->as<UnionNode>();
 
@@ -1533,15 +1579,40 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
 
         if (unlikely(prefer_column_name_to_alias))
         {
+            bool can_check_aliases = identifier_resolve_context.allow_to_check_aliases && !already_in_resolve_process;
+            bool ambiguous_in_join_tree = false;
+
             if (identifier_resolve_context.allow_to_check_join_tree)
             {
-                resolve_result = identifier_resolver.tryResolveIdentifierFromJoinTree(identifier_lookup, scope);
+                /** A column name that is ambiguous between joined tables but also names an alias resolves to the alias,
+                  * as the old analyzer did (`JoinToSubqueryTransformVisitor`, `allow_ambiguous = got_alias`).
+                  * Example: SELECT t1.x AS x FROM t1, t2, t3 WHERE ... ORDER BY x
+                  */
+                bool alias_can_take_over = can_check_aliases
+                    && identifier_lookup.isExpressionLookup()
+                    && scope.aliases.find(identifier_lookup, ScopeAliases::FindOption::FIRST_NAME) != nullptr;
+
+                if (alias_can_take_over)
+                {
+                    auto tolerant_lookup = identifier_lookup;
+                    tolerant_lookup.allow_ambiguous_join_tree_identifier = true;
+                    resolve_result = identifier_resolver.tryResolveIdentifierFromJoinTree(tolerant_lookup, scope);
+                    ambiguous_in_join_tree = resolve_result.ambiguous_in_join_tree;
+                }
+                else
+                {
+                    resolve_result = identifier_resolver.tryResolveIdentifierFromJoinTree(identifier_lookup, scope);
+                }
             }
 
-            if (identifier_resolve_context.allow_to_check_aliases && !resolve_result.resolved_identifier && !already_in_resolve_process)
+            if (can_check_aliases && !resolve_result.resolved_identifier)
             {
                 resolve_result = tryResolveIdentifierFromAliases(identifier_lookup, scope, identifier_resolve_context);
             }
+
+            /// No alias took over: resolve from the join tree again to throw the original `AMBIGUOUS_IDENTIFIER`.
+            if (ambiguous_in_join_tree && !resolve_result.resolved_identifier)
+                resolve_result = identifier_resolver.tryResolveIdentifierFromJoinTree(identifier_lookup, scope);
         }
         else
         {
@@ -1588,7 +1659,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
     /// Try to resolve table identifier from database catalog
     if (!resolve_result.resolved_identifier && identifier_resolve_context.allow_to_check_database_catalog && identifier_lookup.isTableExpressionLookup())
     {
-        resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(identifier_lookup.identifier, scope.context);
+        resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(identifier_lookup.identifier, scope.context, replaced_storage);
     }
 
     /// Try to resolve identifier as a niladic function (SQL standard functions that allow omitting parentheses)
@@ -1649,6 +1720,13 @@ void QueryAnalyzer::qualifyColumnNodesWithProjectionNames(const QueryTreeNodes &
         if (table_node->isMaterializedCTE())
             additional_column_qualification_parts = {table_node->getMaterializedCTE()->cte_name};
     }
+    else if (auto * table_function_node = table_expression_node->as<TableFunctionNode>();
+        table_function_node && table_function_node->isParameterizedView())
+    {
+        /// A parameterized view has a name of its own, qualify with it exactly like for a `TableNode`.
+        const auto & table_storage_id = table_function_node->getStorageID();
+        additional_column_qualification_parts = {table_storage_id.getDatabaseName(), table_storage_id.getTableName()};
+    }
     else if (auto * query_node = table_expression_node->as<QueryNode>(); query_node && query_node->isCTE())
         additional_column_qualification_parts = {query_node->getCTEName()};
     else if (auto * union_node = table_expression_node->as<UnionNode>(); union_node && union_node->isCTE())
@@ -1684,6 +1762,9 @@ void QueryAnalyzer::qualifyColumnNodesWithProjectionNames(const QueryTreeNodes &
             else
                 forced_qualifier = table_node->getStorageID().getTableName();
         }
+        else if (auto * table_function_node = table_expression_node->as<TableFunctionNode>();
+            table_function_node && table_function_node->isParameterizedView())
+            forced_qualifier = table_function_node->getStorageID().getTableName();
         else if (auto * query_node = table_expression_node->as<QueryNode>(); query_node && query_node->isCTE())
             forced_qualifier = query_node->getCTEName();
         else if (auto * union_node = table_expression_node->as<UnionNode>(); union_node && union_node->isCTE())
@@ -3206,6 +3287,9 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
     auto node_type = node->getNodeType();
 
+    /// The node is an argument of a lambda, or a matcher that can expand one. The argument was resolved where the lambda is called.
+    bool is_resolved_from_expression_arguments = false;
+
     switch (node_type)
     {
         case QueryTreeNodeType::IDENTIFIER:
@@ -3218,6 +3302,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
             auto resolve_identifier_expression_result = tryResolveIdentifier(identifier_lookup, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
 
             auto resolved_identifier_node = resolve_identifier_expression_result.resolved_identifier;
+            is_resolved_from_expression_arguments = resolve_identifier_expression_result.isResolvedFromExpressionArguments();
 
             if (resolved_identifier_node && result_projection_names.empty() &&
                 (resolve_identifier_expression_result.isResolvedFromJoinTree() || resolve_identifier_expression_result.isResolvedFromExpressionArguments()))
@@ -3283,6 +3368,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                         /// In this example argument of function `in` is being resolve here. If CTE `test1` is not forbidden,
                         /// `test1` is resolved to CTE (not to the table) in `initializeQueryJoinTreeNode` function.
                         ctes_in_resolve_process.insert(original_cte_node);
+                        cte_definitions_in_resolve_process.insert(original_cte_node.get());
 
                         if (subquery_node)
                             resolveQuery(resolved_identifier_node, subquery_scope);
@@ -3290,6 +3376,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                             resolveUnion(resolved_identifier_node, subquery_scope);
 
                         ctes_in_resolve_process.erase(original_cte_node);
+                        cte_definitions_in_resolve_process.erase(original_cte_node.get());
                     }
                     else if (table_node != nullptr && table_node->isMaterializedCTE())
                     {
@@ -3474,6 +3561,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
         case QueryTreeNodeType::MATCHER:
         {
             result_projection_names = resolveMatcher(node, scope);
+            is_resolved_from_expression_arguments = true;
             break;
         }
         case QueryTreeNodeType::LIST:
@@ -3703,6 +3791,12 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                     }
                     break;
                 }
+
+                if (is_correlated_column_node && scope_ptr->nullable_collapsed_group_by_key_columns.contains(node))
+                {
+                    node->convertToNullable();
+                    break;
+                }
             }
 
             /// For local references stop at the first surrounding QUERY scope.
@@ -3713,6 +3807,12 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
             if (at_source_scope)
                 break;
         }
+    }
+    else if (is_resolved_from_expression_arguments)
+    {
+        /// An argument of a lambda is used inside an aggregate function, but it was resolved where the lambda is called,
+        /// where the keys are Nullable. The rest of the expression has to be resolved with the keys as they are here.
+        restoreNullableGroupByKeysInAggregateFunctionArgument(node, scope);
     }
 
     resolved_expressions.emplace(node, result_projection_names);
@@ -4028,6 +4128,369 @@ bool convertNestedGroupByKeysToNullable(
     return true;
 }
 
+/** Whether two equal expressions read the same columns, that is, every column in them that belongs to a table expression
+  * outside of the expressions has the same source in both.
+  *
+  * Expressions are also equal when they read equal columns of different table expressions, such as the two sides of
+  * a self-join, or a table of an outer query that a subquery reads again. A column whose source is inside of the expressions
+  * (an argument of a lambda, a column of a subquery) has corresponding sources in both.
+  */
+bool expressionsReadSameColumns(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
+{
+    using NodePair = std::pair<const IQueryTreeNode *, const IQueryTreeNode *>;
+
+    /// A node can be used in several places of an expression, and the other expression can have different nodes there.
+    /// So the pairs of the nodes are remembered, not the nodes.
+    SetWithMemoryTracking<NodePair> visited_pairs;
+    VectorWithMemoryTracking<NodePair> column_sources;
+    VectorWithMemoryTracking<NodePair> nodes_to_process;
+    nodes_to_process.emplace_back(lhs.get(), rhs.get());
+
+    while (!nodes_to_process.empty())
+    {
+        auto node_pair = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        if (!visited_pairs.insert(node_pair).second)
+            continue;
+
+        auto [lhs_node, rhs_node] = node_pair;
+
+        const auto * lhs_column_node = lhs_node->as<ColumnNode>();
+        const auto * rhs_column_node = rhs_node->as<ColumnNode>();
+        if (static_cast<bool>(lhs_column_node) != static_cast<bool>(rhs_column_node))
+            return false;
+
+        if (lhs_column_node)
+            column_sources.emplace_back(lhs_column_node->getColumnSourceOrNull().get(), rhs_column_node->getColumnSourceOrNull().get());
+
+        const auto & lhs_children = lhs_node->getChildren();
+        const auto & rhs_children = rhs_node->getChildren();
+        if (lhs_children.size() != rhs_children.size())
+            return false;
+
+        for (size_t i = 0; i < lhs_children.size(); ++i)
+        {
+            if (static_cast<bool>(lhs_children[i]) != static_cast<bool>(rhs_children[i]))
+                return false;
+
+            if (lhs_children[i])
+                nodes_to_process.emplace_back(lhs_children[i].get(), rhs_children[i].get());
+        }
+    }
+
+    for (const auto & sources : column_sources)
+    {
+        /// The same table expression, or the sources are inside of the expressions, at the same place.
+        if (sources.first != sources.second && !visited_pairs.contains(sources))
+            return false;
+    }
+
+    return true;
+}
+
+/** If the node is a GROUP BY key that was converted to Nullable, entirely or in its parts, returns the original key.
+  * Otherwise returns nullptr.
+  */
+const QueryTreeNodePtr * tryGetOriginalOfNullableGroupByKey(
+    const QueryTreeNodePtr & node,
+    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
+{
+    /// A constant key is not restored: a constant has a value of its own type, whichever it is.
+    auto node_type = node->getNodeType();
+    if (node_type != QueryTreeNodeType::COLUMN && node_type != QueryTreeNodeType::FUNCTION)
+        return nullptr;
+
+    /// The lookup compares structure only, so make sure that the node is the key of this query, and not, for example,
+    /// a Nullable column of the other side of a self-join that looks like a converted key.
+    auto it = nullable_group_by_keys.find(node);
+    if (it == nullable_group_by_keys.end() || !expressionsReadSameColumns(node, it->second))
+        return nullptr;
+
+    /// The key as it is written in GROUP BY.
+    if (node->isEqual(*it->second, {.compare_aliases = false}))
+        return nullptr;
+
+    return &it->second;
+}
+
+/// Whether there is a GROUP BY key converted to Nullable inside the given expression.
+bool hasNullableGroupByKeys(
+    const QueryTreeNodePtr & node,
+    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
+{
+    /// A node can be used in several places of the expression.
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process;
+    nodes_to_process.push_back(&node);
+
+    while (!nodes_to_process.empty())
+    {
+        const auto & current_node = *nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        if (!visited_nodes.insert(current_node.get()).second)
+            continue;
+
+        /// The child of a column is the expression of an `ALIAS` column, which is calculated when the table is read.
+        auto node_type = current_node->getNodeType();
+        if (node_type != QueryTreeNodeType::COLUMN && node_type != QueryTreeNodeType::FUNCTION
+            && node_type != QueryTreeNodeType::LAMBDA && node_type != QueryTreeNodeType::LIST)
+            continue;
+
+        /// The lookup calculates the hash of the whole subtree, so it is done only where it can succeed: a key that was
+        /// converted has a Nullable type, and a key with converted keys inside has such a key below.
+        /// A function that is not resolved yet, like the ones in the body of a lambda, is not a converted key.
+        bool can_be_converted_key = false;
+        if (node_type == QueryTreeNodeType::COLUMN)
+            can_be_converted_key = true;
+        else if (const auto * function_node = current_node->as<FunctionNode>())
+            can_be_converted_key = function_node->isResolved();
+
+        if (can_be_converted_key
+            && isNullableOrLowCardinalityNullable(current_node->getResultType())
+            && tryGetOriginalOfNullableGroupByKey(current_node, nullable_group_by_keys))
+            return true;
+
+        for (const auto & child : current_node->getChildren())
+        {
+            if (child)
+                nodes_to_process.push_back(&child);
+        }
+    }
+
+    return false;
+}
+
+/// The state of `restoreNullableGroupByKeys` for one expression.
+struct RestoreNullableGroupByKeysState
+{
+    /// A node can be used in several places of the expression, and it is changed in place. So everything that uses it
+    /// has to know that it is changed, although it is processed only once.
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> node_is_changed;
+
+    /// The arguments of the lambdas that got other types, see `updateLambdaArgumentTypes`.
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> retyped_lambda_arguments;
+};
+
+/** The types of the arguments of a lambda are derived from the other arguments of the function that the lambda
+  * is passed to, for example, from the type of the array in `arrayMap(x -> x + 1, array)`.
+  * Recalculate them after the types of the other arguments changed.
+  */
+void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & context, RestoreNullableGroupByKeysState & state)
+{
+    if (!function_node.isOrdinaryFunction())
+        return;
+
+    auto & arguments = function_node.getArguments().getNodes();
+
+    /// Not every argument of a function without lambdas has a type, for example, the subquery of the `in` function.
+    bool has_lambda_arguments = false;
+    for (const auto & argument : arguments)
+    {
+        if (argument->getNodeType() == QueryTreeNodeType::LAMBDA)
+        {
+            has_lambda_arguments = true;
+            break;
+        }
+    }
+
+    if (!has_lambda_arguments)
+        return;
+
+    /// The same initial types as when the function is resolved.
+    DataTypes argument_types;
+    argument_types.reserve(arguments.size());
+
+    for (const auto & argument : arguments)
+    {
+        if (const auto * lambda_node = argument->as<LambdaNode>())
+            argument_types.push_back(std::make_shared<DataTypeFunction>(DataTypes(lambda_node->getArguments().getNames().size(), nullptr), nullptr));
+        else
+            argument_types.push_back(argument->getResultType());
+    }
+
+    FunctionFactory::instance().get(function_node.getFunctionName(), context)->getLambdaArgumentTypes(argument_types);
+
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        auto * lambda_node = arguments[i]->as<LambdaNode>();
+        if (!lambda_node)
+            continue;
+
+        const auto * new_lambda_type = typeid_cast<const DataTypeFunction *>(argument_types[i].get());
+        const auto * old_lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node->getResultType().get());
+        if (!new_lambda_type || !old_lambda_type || new_lambda_type->getArgumentTypes().size() != old_lambda_type->getArgumentTypes().size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Cannot recalculate the types of the arguments of lambda {} of function {}",
+                lambda_node->formatASTForErrorMessage(),
+                function_node.getFunctionName());
+
+        const auto & new_types = new_lambda_type->getArgumentTypes();
+        const auto & old_types = old_lambda_type->getArgumentTypes();
+
+        bool same_types = true;
+        for (size_t j = 0; j < new_types.size(); ++j)
+        {
+            if (!new_types[j])
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Function {} does not provide the type of argument {} of lambda {}",
+                    function_node.getFunctionName(),
+                    j + 1,
+                    lambda_node->formatASTForErrorMessage());
+
+            if (!new_types[j]->equals(*old_types[j]))
+                same_types = false;
+        }
+
+        if (same_types)
+            continue;
+
+        lambda_node->getArguments().resolve(new_types);
+        lambda_node->resolve(std::make_shared<DataTypeFunction>(new_types, old_lambda_type->getReturnType()));
+        state.retyped_lambda_arguments.insert(&lambda_node->getArguments());
+    }
+}
+
+bool restoreNullableGroupByKeysImpl(
+    QueryTreeNodePtr & node,
+    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const ContextPtr & context,
+    RestoreNullableGroupByKeysState & state);
+
+/** The inverse of the conversion of GROUP BY keys to Nullable: replace every key that was converted to Nullable
+  * inside the given expression with the original key, and recalculate the types of everything that depends on it.
+  * Returns true if the expression is changed. The expression must not be used in any other place of the query tree.
+  */
+bool restoreNullableGroupByKeys(
+    QueryTreeNodePtr & node,
+    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const ContextPtr & context,
+    RestoreNullableGroupByKeysState & state)
+{
+    checkStackSize();
+
+    /// A converted key is replaced where it is used, it is not changed in place.
+    if (const auto * original_key = tryGetOriginalOfNullableGroupByKey(node, nullable_group_by_keys))
+    {
+        node = (*original_key)->clone();
+        return true;
+    }
+
+    auto it = state.node_is_changed.find(node.get());
+    if (it != state.node_is_changed.end())
+        return it->second;
+
+    const auto * node_before = node.get();
+    bool is_changed = restoreNullableGroupByKeysImpl(node, nullable_group_by_keys, context, state);
+    chassert(node.get() == node_before);
+
+    state.node_is_changed.emplace(node_before, is_changed);
+    return is_changed;
+}
+
+bool restoreNullableGroupByKeysImpl(
+    QueryTreeNodePtr & node,
+    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const ContextPtr & context,
+    RestoreNullableGroupByKeysState & state)
+{
+    switch (node->getNodeType())
+    {
+        case QueryTreeNodeType::COLUMN:
+        {
+            auto & column_node = node->as<ColumnNode &>();
+
+            /// An argument of a lambda.
+            auto column_source = column_node.getColumnSourceOrNull();
+            if (column_source && state.retyped_lambda_arguments.contains(column_source.get()))
+            {
+                const auto & lambda_arguments = column_source->as<LambdaArgumentsNode &>();
+                const auto & names = lambda_arguments.getNames();
+                auto name_it = std::find(names.begin(), names.end(), column_node.getColumnName());
+                if (name_it == names.end())
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "Column {} is not an argument of the lambda it belongs to",
+                        column_node.getColumnName());
+
+                column_node.setColumnType(lambda_arguments.getTypes()[name_it - names.begin()]);
+                return true;
+            }
+
+            /// The expression of an `ALIAS` column, which is calculated when the table is read.
+            if (!column_node.hasExpression()
+                || !restoreNullableGroupByKeys(column_node.getExpression(), nullable_group_by_keys, context, state))
+                return false;
+
+            correctColumnExpressionType(column_node, context);
+            return true;
+        }
+        case QueryTreeNodeType::LIST:
+        {
+            bool is_changed = false;
+            for (auto & child : node->getChildren())
+            {
+                if (child && restoreNullableGroupByKeys(child, nullable_group_by_keys, context, state))
+                    is_changed = true;
+            }
+
+            return is_changed;
+        }
+        case QueryTreeNodeType::LAMBDA:
+        {
+            auto & lambda_node = node->as<LambdaNode &>();
+            bool is_changed = state.retyped_lambda_arguments.contains(&lambda_node.getArguments());
+
+            if (restoreNullableGroupByKeys(lambda_node.getExpression(), nullable_group_by_keys, context, state))
+                is_changed = true;
+
+            if (!is_changed)
+                return false;
+
+            const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node.getResultType().get());
+            if (!lambda_type)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Lambda node {} result type is not a function type",
+                    lambda_node.formatASTForErrorMessage());
+
+            lambda_node.resolve(std::make_shared<DataTypeFunction>(lambda_type->getArgumentTypes(), lambda_node.getExpression()->getResultType()));
+            return true;
+        }
+        case QueryTreeNodeType::FUNCTION:
+        {
+            auto & function_node = node->as<FunctionNode &>();
+            auto & arguments = function_node.getArguments().getNodes();
+            bool is_changed = false;
+
+            /// The lambdas go after the other arguments, because the types of their arguments depend on these.
+            for (auto & argument : arguments)
+            {
+                if (argument->getNodeType() != QueryTreeNodeType::LAMBDA
+                    && restoreNullableGroupByKeys(argument, nullable_group_by_keys, context, state))
+                    is_changed = true;
+            }
+
+            if (is_changed)
+                updateLambdaArgumentTypes(function_node, context, state);
+
+            for (auto & argument : arguments)
+            {
+                if (argument->getNodeType() == QueryTreeNodeType::LAMBDA
+                    && restoreNullableGroupByKeys(argument, nullable_group_by_keys, context, state))
+                    is_changed = true;
+            }
+
+            if (!is_changed)
+                return false;
+
+            rerunFunctionResolve(&function_node, context);
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
 /** Register GROUP BY keys in scope.nullable_group_by_keys in every shape in which an expression
   * equal to a key can arrive at the lookup in resolveExpressionNode, so that the lookup can use
   * exact comparison (including types):
@@ -4072,11 +4535,72 @@ void registerNullableGroupByKeys(const QueryTreeNodes & group_by_keys, Identifie
     }
 }
 
+/// The columns `IfConstantConditionPass` may collapse `node` to: the branches of nested `if`/`multiIf`, whatever their conditions.
+void registerConstantConditionBranchColumns(const QueryTreeNodePtr & node, IdentifierResolveScope & scope)
+{
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node || (function_node->getFunctionName() != "if" && function_node->getFunctionName() != "multiIf"))
+        return;
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    if (arguments.size() != 3)
+        return;
+
+    for (size_t i = 1; i < 3; ++i)
+    {
+        if (arguments[i]->getNodeType() == QueryTreeNodeType::COLUMN)
+            scope.nullable_collapsed_group_by_key_columns.insert(arguments[i]->clone());
+        else
+            registerConstantConditionBranchColumns(arguments[i], scope);
+    }
+}
+
+void registerCollapsedGroupByKeyColumns(const QueryTreeNodes & group_by_keys, IdentifierResolveScope & scope)
+{
+    for (const auto & key : group_by_keys)
+        registerConstantConditionBranchColumns(key, scope);
+}
+
+}
+
+/** With `group_by_use_nulls`, an expression equal to a GROUP BY key is converted to Nullable everywhere except
+  * in the arguments of an aggregate function and of the `grouping` function: these are calculated before
+  * the aggregation, from the keys as they are in the source.
+  *
+  * An expression written inside such a function is resolved knowing that, see `ExpressionsStack`.
+  * But a part of an argument can also be resolved in another place of the query, where the keys are Nullable,
+  * and get into the argument afterwards. An argument of a lambda or of a SQL user defined function is resolved
+  * where the function is called, and is substituted into the body of the function after that:
+  *
+  * WITH (x -> sum(x)) AS f SELECT f(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+  *
+  * Here `x` is bound to `number` of type Nullable(UInt64), so `sum` would be resolved for a Nullable argument
+  * and would read a column that is not Nullable. The columns of a matcher are another example.
+  *
+  * So an expression that gets into such an argument has the keys inside it brought back to their original types.
+  */
+void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryTreeNodePtr & node, IdentifierResolveScope & scope)
+{
+    auto * query_scope = scope.getNearestQueryScope();
+    if (!query_scope || query_scope->nullable_group_by_keys.empty())
+        return;
+
+    if (!hasNullableGroupByKeys(node, query_scope->nullable_group_by_keys))
+        return;
+
+    /// The expression is used in other places of the query, where the keys have to stay Nullable.
+    node = node->clone();
+
+    RestoreNullableGroupByKeysState state;
+    restoreNullableGroupByKeys(node, query_scope->nullable_group_by_keys, scope.context, state);
+
+    /// The aliases inside the copy are removed along with the ones of the nodes it is made from.
+    query_scope->aliases.node_to_remove_aliases.push_back(node);
 }
 
 /** Resolve GROUP BY clause.
   */
-void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope)
+void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types)
 {
     QueryTreeNodes nullable_group_by_keys;
 
@@ -4098,7 +4622,10 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
         {
             for (const auto & group_by_elem : grouping_set->as<ListNode>()->getNodes())
             {
-                validateGroupByKeyType(group_by_elem->getResultType(), scope);
+                if (validate_key_types)
+                    validateGroupByKeyType(group_by_elem->getResultType(), scope);
+                /// Outside the guard: the promotion to Nullable is what `group_by_use_nulls` asks for,
+                /// independently of whether the key types are validated.
                 if (scope.group_by_use_nulls)
                     nullable_group_by_keys.push_back(group_by_elem);
             }
@@ -4117,14 +4644,21 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
 
         for (const auto & group_by_elem : query_node_typed.getGroupBy().getNodes())
         {
-            validateGroupByKeyType(group_by_elem->getResultType(), scope);
+            if (validate_key_types)
+                validateGroupByKeyType(group_by_elem->getResultType(), scope);
+            /// Outside the guard, for the same reason as in the grouping-sets branch above.
             if (scope.group_by_use_nulls)
                 nullable_group_by_keys.push_back(group_by_elem);
         }
     }
 
     if (!nullable_group_by_keys.empty())
+    {
         registerNullableGroupByKeys(nullable_group_by_keys, scope);
+        /// Only if `IfConstantConditionPass` folds the keys of this query, so that the collapsed columns exist after aggregation.
+        if (!ifConstantConditionFoldingMergesGroupingKeys(query_node_typed, scope.context))
+            registerCollapsedGroupByKeyColumns(nullable_group_by_keys, scope);
+    }
 
     /// With group_by_use_nulls the projection (and the other clauses) are re-resolved after GROUP BY
     /// so that expressions equal to a key become Nullable via the scope.nullable_group_by_keys
@@ -4426,6 +4960,15 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     else if (table_function_node)
     {
         table_expression_data.table_expression_description = "table_function";
+
+        /// A parameterized view has a name of its own, expose it exactly like a `TableNode` does.
+        if (table_function_node->isParameterizedView())
+        {
+            const auto & table_storage_id = table_function_node->getStorageID();
+            table_expression_data.database_name = table_storage_id.database_name;
+            table_expression_data.table_name = table_storage_id.table_name;
+            table_expression_data.table_expression_name = table_storage_id.getFullNameNotQuoted();
+        }
     }
 
     if (table_expression_node->hasAlias())
@@ -5517,6 +6060,8 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             if (!matched_node)
                 return nullptr;
 
+            /// The query node only scopes the resolution: identifier lookups and matchers inside the expression reach the left
+            /// side through its join tree, and it names the scope in error messages.
             auto left_subquery = std::make_shared<QueryNode>(query_node->getMutableContext());
             left_subquery->getProjection().getNodes().push_back(matched_node->clone());
             auto subquery_join_tree = left_table_expression;
@@ -5526,24 +6071,65 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
             IdentifierResolveScope & left_subquery_scope = createIdentifierResolveScope(left_subquery, nullptr /*parent_scope*/);
             /// We are using alias column mechanism for USING column from projection.
-            /// It will be calculated right after reading, so column will be not nullable there.
+            /// It will be calculated right after reading, so column will be not nullable there, and a column of a USING key
+            /// inside the left side keeps the type it is read with rather than the key's supertype, the same way as in PREWHERE.
             left_subquery_scope.join_use_nulls = false;
+            left_subquery_scope.allow_resolve_from_using = false;
 
-            resolveQuery(left_subquery, left_subquery_scope);
+            /// The left side is already resolved (a USING list inside it holds columns, not identifiers), so it must not be
+            /// resolved again; the scope takes over what resolveQuery builds for a join tree: the table expression data of
+            /// the leaves, their aliases (a qualified matcher such as `t1.*` finds its table only through them) and the
+            /// join counters.
+            for (const auto & table_expression : extractTableExpressions(subquery_join_tree, true /*add_array_join*/))
+            {
+                left_subquery_scope.registered_table_expression_nodes.insert(table_expression);
+                if (table_expression->hasAlias())
+                    left_subquery_scope.aliases.alias_name_to_table_expression_node.emplace(table_expression->getAlias(), table_expression);
+                if (table_expression->getNodeType() != QueryTreeNodeType::ARRAY_JOIN)
+                    left_subquery_scope.table_expression_node_to_data.emplace(table_expression, scope_.getTableExpressionDataOrThrow(table_expression));
+            }
 
-            const auto & resolved_nodes = left_subquery->getProjection().getNodes();
-            if (resolved_nodes.size() == 1)
+            for (std::vector<const IQueryTreeNode *> join_tree_nodes{subquery_join_tree.get()}; !join_tree_nodes.empty();)
+            {
+                const auto * join_tree_node = join_tree_nodes.back();
+                join_tree_nodes.pop_back();
+
+                if (const auto * join = join_tree_node->as<JoinNode>())
+                {
+                    ++left_subquery_scope.joins_count;
+                    if (join->isUsingJoinExpression())
+                        ++left_subquery_scope.using_joins_count;
+                    join_tree_nodes.push_back(join->getLeftTableExpressionNode().get());
+                    join_tree_nodes.push_back(join->getRightTableExpressionNode().get());
+                }
+                else if (const auto * cross_join = join_tree_node->as<CrossJoinNode>())
+                {
+                    left_subquery_scope.joins_count += cross_join->getTableExpressions().size() - 1;
+                    for (const auto & cross_join_table_expression : cross_join->getTableExpressions())
+                        join_tree_nodes.push_back(cross_join_table_expression.get());
+                }
+                else if (const auto * array_join = join_tree_node->as<ArrayJoinNode>())
+                    join_tree_nodes.push_back(array_join->getTableExpressionNode().get());
+            }
+
+            auto & projection_node = left_subquery->getProjection().getNodes().front();
+            QueryExpressionsAliasVisitor alias_visitor(left_subquery_scope.aliases);
+            alias_visitor.visit(projection_node);
+            resolveExpressionNode(projection_node, left_subquery_scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+
+            /// A matcher resolves into a list of columns.
+            if (projection_node->getNodeType() != QueryTreeNodeType::LIST)
             {
                 /// Added column should not conflict with existing column names
                 NameSet existing_columns;
                 if (!getColumnsFromTableExpression(left_table_expression, existing_columns))
                     return nullptr;
 
-                NameAndTypePair column_name_type(identifier_full_name_, resolved_nodes.front()->getResultType());
+                NameAndTypePair column_name_type(identifier_full_name_, projection_node->getResultType());
                 while (existing_columns.contains(column_name_type.name))
                     column_name_type.name = "_" + column_name_type.name;
 
-                auto [expression_source, is_single_source] = getExpressionSource(resolved_nodes.front());
+                auto [expression_source, is_single_source] = getExpressionSource(projection_node);
                 /// Do not support `SELECT t1.a + t2.a AS id ... USING id`
                 if (!is_single_source)
                     return nullptr;
@@ -5558,10 +6144,24 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                     return nullptr;
 
                 /// Create ColumnNode with expression from parent projection
-                return std::make_shared<ColumnNode>(std::move(column_name_type), resolved_nodes.front(),
+                return std::make_shared<ColumnNode>(std::move(column_name_type), projection_node,
                     expression_source ? expression_source : left_table_expression);
             }
             return nullptr;
+        };
+
+        /// The old analyzer rewrote a query with several JOINs into nested subqueries, so an inner JOIN never saw an alias
+        /// of the query and resolved its key from the left table. Only the outermost JOIN keeps the alias lookup.
+        auto is_outermost_join = [&join_node, &scope]() -> bool
+        {
+            const auto * scope_query_node = scope.scope_node ? scope.scope_node->as<QueryNode>() : nullptr;
+            if (!scope_query_node)
+                return false;
+
+            IQueryTreeNode * join_tree_root = scope_query_node->getJoinTreeNode().get();
+            while (join_tree_root->getNodeType() == QueryTreeNodeType::ARRAY_JOIN)
+                join_tree_root = join_tree_root->as<ArrayJoinNode &>().getTableExpressionNode().get();
+            return join_tree_root == join_node.get();
         };
 
         for (auto & join_using_node : join_using_list.getNodes())
@@ -5593,9 +6193,9 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             /** With `analyzer_compatibility_join_using_top_level_identifier` alias in projection has higher priority than column from left table.
               * But if aliased expression cannot be resolved from left table, we get UNKNOW_IDENTIFIER error,
               * despite the fact that column from USING could be resolved from left table.
-              * It's compatible with a default behavior for old analyzer.
+              * It's compatible with a default behavior for old analyzer, which also never used an alias for an inner JOIN.
               */
-            if (settings[Setting::analyzer_compatibility_join_using_top_level_identifier])
+            if (settings[Setting::analyzer_compatibility_join_using_top_level_identifier] && is_outermost_join())
                 result_left_table_expression = try_resolve_identifier_from_query_projection(identifier_full_name, join_node_typed.getLeftTableExpressionNodeTyped(), scope);
 
             /// A nested-alias USING key cannot ship to a remote server (rendered SQL keeps only top-level projection aliases), so disable parallel replicas for such a query.
@@ -5650,7 +6250,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             {
                 String extra_message;
                 const QueryNode * query_node = scope.scope_node ? scope.scope_node->as<QueryNode>() : nullptr;
-                if (!settings[Setting::analyzer_compatibility_join_using_top_level_identifier] && query_node)
+                if (!settings[Setting::analyzer_compatibility_join_using_top_level_identifier] && query_node && is_outermost_join())
                 {
                     if (auto matched_node = find_aliased_node_in_projection(query_node, identifier_full_name))
                         extra_message = fmt::format(
@@ -5956,12 +6556,18 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
             QueryTreeNodePtr original_cte_node = try_get_original_cte_node(join_tree_node);
 
             if (original_cte_node)
+            {
                 ctes_in_resolve_process.insert(original_cte_node);
+                cte_definitions_in_resolve_process.insert(original_cte_node.get());
+            }
 
             resolveExpressionNode(join_tree_node, scope, false /*allow_lambda_expression*/, true /*allow_table_expression*/, true /*ignore_alias=*/);
 
             if (original_cte_node)
+            {
                 ctes_in_resolve_process.erase(original_cte_node);
+                cte_definitions_in_resolve_process.erase(original_cte_node.get());
+            }
             break;
         }
         case QueryTreeNodeType::TABLE_FUNCTION:
@@ -5984,19 +6590,22 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
 
                     /// Prevent recursive CTE references during subquery resolution.
                     const auto & cte_name = materialized_cte_ptr->cte_name;
-                    QueryTreeNodePtr cte_map_node;
+                    QueryTreeNodes cte_map_nodes;
                     for (auto * s = &scope; s; s = s->parent_scope)
                     {
                         auto it = s->cte_name_to_query_node.find(cte_name);
                         if (it != s->cte_name_to_query_node.end())
                         {
-                            cte_map_node = it->second;
+                            cte_map_nodes = it->second;
                             break;
                         }
                     }
 
-                    if (cte_map_node)
+                    for (const auto & cte_map_node : cte_map_nodes)
+                    {
                         ctes_in_resolve_process.insert(cte_map_node);
+                        cte_definitions_in_resolve_process.insert(cte_map_node.get());
+                    }
 
                     IdentifierResolveScope & subquery_scope = createIdentifierResolveScope(subquery, &scope);
                     subquery_scope.subquery_depth = scope.subquery_depth + 1;
@@ -6006,8 +6615,11 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
                     else
                         resolveUnion(subquery, subquery_scope);
 
-                    if (cte_map_node)
+                    for (const auto & cte_map_node : cte_map_nodes)
+                    {
                         ctes_in_resolve_process.erase(cte_map_node);
+                        cte_definitions_in_resolve_process.erase(cte_map_node.get());
+                    }
 
                     bool is_correlated = subquery->as<QueryNode>()
                         ? subquery->as<QueryNode>()->isCorrelated()
@@ -6460,12 +7072,32 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             continue;
         const auto & cte_name = subquery_node ? subquery_node->getCTEName() : union_node->getCTEName();
 
-        auto [_, inserted] = scope.cte_name_to_query_node.emplace(cte_name, node);
-        if (!inserted)
-            throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
-                "CTE with name {} already exists. In scope {}",
-                cte_name,
-                scope.scope_node->formatASTForErrorMessage());
+        auto & cte_nodes = scope.cte_name_to_query_node[cte_name];
+        if (!cte_nodes.empty())
+        {
+            if (query_node_typed.isRecursiveWith())
+                throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
+                    "CTE with name {} already exists and cannot be redefined in a recursive WITH clause. In scope {}",
+                    cte_name,
+                    scope.scope_node->formatASTForErrorMessage());
+
+            /// A redefinition is rejected on its second registration, so only the first node can be materialized.
+            if (isMaterializedCTEDefinition(node) || isMaterializedCTEDefinition(cte_nodes.front()))
+                throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
+                    "CTE with name {} already exists and cannot be redefined because it is declared as MATERIALIZED. In scope {}",
+                    cte_name,
+                    scope.scope_node->formatASTForErrorMessage());
+
+            /// Checked last, so the hint is given only when enabling the setting would help.
+            if (!scope.context->getSettingsRef()[Setting::analyzer_compatibility_allow_cte_redefinition])
+                throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
+                    "CTE with name {} already exists. Enable the setting analyzer_compatibility_allow_cte_redefinition "
+                    "to let a later definition shadow the earlier one. In scope {}",
+                    cte_name,
+                    scope.scope_node->formatASTForErrorMessage());
+        }
+
+        cte_nodes.push_back(node);
     }
 
     /** WITH section can be safely removed, because WITH section only can provide aliases to query expressions
@@ -6527,6 +7159,10 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     NamesAndTypes projection_columns;
 
+    /// `expandGroupByAll` clears the flag, and under `group_by_use_nulls` it runs before the grouping keys
+    /// are resolved, so the ALL-ness has to be remembered here to still be known at either validation site.
+    const bool query_is_group_by_all = query_node_typed.isGroupByAll();
+
     if (!scope.group_by_use_nulls)
     {
         projection_columns = resolveProjectionExpressionNodeList(query_node_typed.getProjectionNode(), scope);
@@ -6582,7 +7218,11 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
         resolveExpressionNode(query_node_typed.getWhere(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
     if (query_node_typed.hasGroupBy())
-        resolveGroupByNode(query_node_typed, scope);
+        resolveGroupByNode(
+            query_node_typed,
+            scope,
+            /* validate_key_types */ !query_is_group_by_all
+                || scope.context->getSettingsRef()[Setting::validate_group_by_all_key_types]);
 
     if (query_node_typed.hasHaving())
         resolveExpressionNode(query_node_typed.getHaving(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
@@ -6742,8 +7382,12 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     {
         expandTuplesInList(query_node_typed.getGroupBy().getNodes());
 
-        for (const auto & group_by_elem : query_node_typed.getGroupBy().getNodes())
-            validateGroupByKeyType(group_by_elem->getResultType(), scope);
+        /// Only the acceptance check is optional; the tuple expansion above is not.
+        if (scope.context->getSettingsRef()[Setting::validate_group_by_all_key_types])
+        {
+            for (const auto & group_by_elem : query_node_typed.getGroupBy().getNodes())
+                validateGroupByKeyType(group_by_elem->getResultType(), scope);
+        }
     }
 
     tryMoveNonAggregateHavingPredicatesToWhere(query_node, scope);

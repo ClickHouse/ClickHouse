@@ -15,6 +15,7 @@
 #include <Storages/IndicesDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
+#include <Storages/StorageProxy.h>
 #include <Disks/IDisk.h>
 
 #include <fmt/ranges.h>
@@ -49,8 +50,20 @@ BlockIO InterpreterHypotheticalIndexQuery::execute()
 
     auto table_id = context->resolveStorageID(StorageID(query.getDatabase(), query.getTable()));
     auto table = DatabaseCatalog::instance().getTable(table_id, context);
+    auto & store = context->getHypotheticalObjectStore();
 
-    const auto * merge_tree = dynamic_cast<const MergeTreeData *>(table.get());
+    /// Dropping only forgets a session entry, so it must not load a lazily loaded table.
+    if (query.kind == ASTHypotheticalIndexQuery::Drop)
+    {
+        /// No access check. a session-local drop leaks nothing (unlike CREATE), and every entry
+        /// in the session store already passed that check at creation
+        auto index_name = query.index_name->as<ASTIdentifier &>().name();
+        store.remove(table_id, index_name, query.if_exists);
+        return {};
+    }
+
+    table = resolveStorageProxyLoading(table);
+    const auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get();
     if (!merge_tree)
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
@@ -65,17 +78,6 @@ BlockIO InterpreterHypotheticalIndexQuery::execute()
             "Hypothetical indexes require a table with a UUID (Atomic database); {}.{} has none",
             table_id.getDatabaseName(),
             table_id.getTableName());
-
-    auto & store = context->getHypotheticalObjectStore();
-
-    if (query.kind == ASTHypotheticalIndexQuery::Drop)
-    {
-        /// No access check. a session-local drop leaks nothing (unlike CREATE), and every entry
-        /// in the session store already passed that check at creation
-        auto index_name = query.index_name->as<ASTIdentifier &>().name();
-        store.remove(table_id, index_name, query.if_exists);
-        return {};
-    }
 
     /// CREATE HYPOTHETICAL INDEX
     const auto & index_ast = query.index_decl->as<ASTIndexDeclaration &>();
@@ -106,12 +108,7 @@ BlockIO InterpreterHypotheticalIndexQuery::execute()
     if (index_desc.expression)
         context->checkAccess(AccessType::SELECT, table_id, index_desc.expression->getRequiredColumns());
 
-    /// validate() must run before get(): index creators assume their arguments were already
-    /// validated and read them unguarded (e.g. set/bloom_filter index.arguments->children[0]),
-    /// so calling get() on an unvalidated user AST can dereference absent arguments.
-    MergeTreeIndexFactory::instance().validate(index_desc, /* attach = */ false, *merge_tree->getSettings());
-
-    /// fail closed, a newly registered index type is rejected until someone checks it
+    /// fail closed before the validation, which analyzes the arguments: a new index type is rejected until someone checks it
     static constexpr std::string_view supported_types[]
         {"bloom_filter", "minmax", "ngrambf_v1", "set", "sparse_grams", "tokenbf_v1"};
     if (!std::ranges::contains(supported_types, index_desc.type))
@@ -120,6 +117,11 @@ BlockIO InterpreterHypotheticalIndexQuery::execute()
             "Hypothetical indexes of type '{}' are not supported. Supported types: {}",
             index_desc.type,
             fmt::join(supported_types, ", "));
+
+    /// validate() must run before get(): index creators assume their arguments were already
+    /// validated and read them unguarded (e.g. set/bloom_filter index.arguments->children[0]),
+    /// so calling get() on an unvalidated user AST can dereference absent arguments.
+    MergeTreeIndexFactory::instance().validate(index_desc, /* attach = */ false, *merge_tree->getSettings());
 
     /// some argument checks live in the creator, not the validator (tokenizer bounds for
     /// sparse_grams), so construct once here instead of failing later inside EXPLAIN WHATIF

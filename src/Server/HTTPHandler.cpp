@@ -50,6 +50,7 @@
 #include <base/getFQDNOrHostName.h>
 #include <base/isSharedPtrUnique.h>
 #include <Server/HTTP/HTTPResponse.h>
+#include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/authenticateUserByHTTP.h>
 #include <Server/HTTP/deferHTTP100Continue.h>
 #include <Server/HTTP/sendExceptionToHTTPClient.h>
@@ -82,6 +83,7 @@ namespace Setting
     extern const SettingsBool http_wait_end_of_query;
     extern const SettingsBool http_write_exception_in_output_format;
     extern const SettingsInt64 http_zlib_compression_level;
+    extern const SettingsUInt64 output_format_compression_level;
     extern const SettingsUInt64 input_format_max_block_wait_ms;
     extern const SettingsUInt64 readonly;
     extern const SettingsBool run_query_in_background;
@@ -94,6 +96,7 @@ namespace Setting
     extern const SettingsBool http_allow_table_as_file;
     extern const SettingsBool http_allow_filters_as_path;
     extern const SettingsBool http_allow_filters_as_unrecognized_url_parameters;
+    extern const SettingsBool http_x_clickhouse_format_overrides_output_format;
     extern const SettingsString compression;
     extern const SettingsString filter;
     extern const SettingsString format;
@@ -393,20 +396,15 @@ void HTTPHandler::processQuery(
             deferred_unrecognized_params.emplace_back(key, value);
     }
 
-    /// The `X-ClickHouse-Database` header is an alias for the `database` setting, and
-    /// `X-ClickHouse-Format` is an alias for the `output_format` setting. They override any matching
-    /// URL parameter (preserving the historical precedence).
-    ///
-    /// `X-ClickHouse-Format` maps to `output_format` rather than to `default_format`: sending this
-    /// header means the client definitely wants the response in that format, so it is an explicit
-    /// override (winning over the query's `FORMAT` clause and the path extension), not a fallback
-    /// used only when nothing else selects a format. It maps to `output_format` and not to the
-    /// bidirectional `format`, because the header has always described the response only: the same
-    /// header on `INSERT INTO t FORMAT JSONEachRow …` must not reinterpret the request body.
+    /// The `X-ClickHouse-Database` header is an alias for the `database` setting. It overrides a
+    /// matching URL parameter (preserving the historical precedence).
     if (auto header_value = request.get("X-ClickHouse-Database", ""); !header_value.empty())
         settings_changes.setSetting("database", header_value);
-    if (auto header_value = request.get("X-ClickHouse-Format", ""); !header_value.empty())
-        settings_changes.setSetting("output_format", header_value);
+
+    /// The `X-ClickHouse-Format` header is applied below, once the settings from the URL and the user
+    /// profile are in effect: which setting it aliases depends on
+    /// `http_x_clickhouse_format_overrides_output_format`.
+    const String format_header_value = request.get("X-ClickHouse-Format", "");
 
     ContextMutablePtr context;
     {
@@ -479,6 +477,29 @@ void HTTPHandler::processQuery(
 
     context->checkSettingsConstraints(settings_changes, SettingSource::QUERY);
     context->applySettingsChanges(settings_changes);
+
+    /// The `X-ClickHouse-Format` header is an alias for the `output_format` setting, or - when
+    /// `http_x_clickhouse_format_overrides_output_format` is disabled - for the `default_format`
+    /// setting, which is what it meant before 26.8. Either way it overrides the URL parameter of the
+    /// same name (preserving the historical precedence). The choice is read from the context after
+    /// the URL parameters and the user profile have been applied, so the compatibility setting can
+    /// come from either of them.
+    ///
+    /// By default `X-ClickHouse-Format` maps to `output_format` rather than to `default_format`:
+    /// sending this header means the client definitely wants the response in that format, so it is
+    /// an explicit override (winning over the query's `FORMAT` clause and the path extension), not a
+    /// fallback used only when nothing else selects a format. It maps to `output_format` and not to
+    /// the bidirectional `format`, because the header has always described the response only: the
+    /// same header on `INSERT INTO t FORMAT JSONEachRow …` must not reinterpret the request body.
+    if (!format_header_value.empty())
+    {
+        SettingsChanges format_header_changes;
+        format_header_changes.setSetting(
+            context->getSettingsRef()[Setting::http_x_clickhouse_format_overrides_output_format] ? "output_format" : "default_format",
+            format_header_value);
+        context->checkSettingsConstraints(format_header_changes, SettingSource::QUERY);
+        context->applySettingsChanges(format_header_changes);
+    }
 
     const auto & settings = context->getSettingsRef();
 
@@ -720,7 +741,7 @@ void HTTPHandler::processQuery(
         used_output.wrap_compressed_holder = wrapWriteBufferWithCompressionMethod(
             used_output.out.get(),
             http_response_compression_method,
-            static_cast<int>(http_zlib_compression_level),
+            getContentEncodingCompressionLevel(http_response_compression_method, http_zlib_compression_level),
             0,
             snappy_mode,
             DBMS_DEFAULT_BUFFER_SIZE,
@@ -743,10 +764,13 @@ void HTTPHandler::processQuery(
         CompressionMethod response_compression_method = chooseCompressionMethod({}, response_compression_name);
         if (response_compression_method != CompressionMethod::None)
         {
+            /// The body is the query result written as a compressed file, like with `INTO OUTFILE` or the `file`
+            /// table function, so the level is `output_format_compression_level` for every method, including
+            /// `gzip` and `deflate`: `http_zlib_compression_level` is for the `Content-Encoding` above only.
             used_output.generic_compression_holder = wrapWriteBufferWithCompressionMethod(
                 used_output.out.get(),
                 response_compression_method,
-                static_cast<int>(http_zlib_compression_level),
+                static_cast<int>(settings[Setting::output_format_compression_level]),
                 0,
                 settings[Setting::snappy_mode],
                 DBMS_DEFAULT_BUFFER_SIZE,

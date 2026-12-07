@@ -17,6 +17,7 @@ namespace ErrorCodes
     extern const int ACCESS_ENTITY_ALREADY_EXISTS;
     extern const int ACCESS_STORAGE_FOR_INSERTION_NOT_FOUND;
     extern const int ACCESS_ENTITY_NOT_FOUND;
+    extern const int AUTHENTICATION_FAILED;
 }
 
 using Storage = IAccessStorage;
@@ -256,6 +257,24 @@ void MultipleAccessStorage::moveAccessEntities(const std::vector<UUID> & ids, co
     auto destination_storage = getStorageByName(destination_storage_name);
 
     auto to_move = source_storage->read(ids);
+
+    /// The same name must not refer to entities in different storages, so a move is refused if any storage
+    /// other than the source one already holds the name (e.g. a user of the config with the same name).
+    /// This is checked before anything is removed from the source storage.
+    auto storages = getStoragesInternal();
+    for (const auto & entity : to_move)
+    {
+        for (const auto & other_storage : *storages)
+        {
+            if (other_storage == source_storage)
+                continue;
+            if (other_storage->find(entity->getType(), entity->getName()))
+                throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "{}: cannot move to {} because {} already exists in {}",
+                    entity->formatTypeWithName(), backQuote(destination_storage_name), entity->formatTypeWithName(),
+                    backQuote(other_storage->getStorageName()));
+        }
+    }
+
     bool need_rollback = false;
 
     try
@@ -397,6 +416,22 @@ bool MultipleAccessStorage::insertImpl(const UUID & id, const AccessEntityPtr & 
             getStorageName());
     }
 
+    /// The same name must not refer to entities in different storages.
+    /// A replacement replaces only an entity of the destination storage, so it is refused too if another storage holds the name.
+    for (const auto & other_storage : *storages)
+    {
+        if (other_storage == storage_for_insertion)
+            continue;
+        if (auto existing_id = other_storage->find(entity->getType(), entity->getName()))
+        {
+            if (conflicting_id)
+                *conflicting_id = *existing_id;
+            if (throw_if_exists || replace_if_exists)
+                throwNameCollisionCannotInsert(entity->getType(), entity->getName(), other_storage->getStorageName());
+            return false;
+        }
+    }
+
     if (storage_for_insertion->insert(id, entity, replace_if_exists, throw_if_exists, conflicting_id))
     {
         std::lock_guard lock{mutex};
@@ -431,9 +466,10 @@ bool MultipleAccessStorage::updateImpl(const UUID & id, const UpdateFunc & updat
             return false;
     }
 
-    /// If the updating involves renaming check that the renamed entity will be accessible by name.
+    /// If the updating involves renaming check that the new name is not used in another storage:
+    /// the same name must not refer to entities in different storages.
     auto storages = getStoragesInternal();
-    if ((storages->size() > 1) && (storages->front() != storage_for_updating))
+    if (storages->size() > 1)
     {
         if (auto old_entity = storage_for_updating->tryRead(id))
         {
@@ -443,7 +479,7 @@ bool MultipleAccessStorage::updateImpl(const UUID & id, const UpdateFunc & updat
                 for (const auto & storage : *storages)
                 {
                     if (storage == storage_for_updating)
-                        break;
+                        continue;
                     if (storage->find(new_entity->getType(), new_entity->getName()))
                     {
                         throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "{}: cannot rename to {} because {} already exists in {}",
@@ -466,15 +502,62 @@ MultipleAccessStorage::authenticateImpl(const Credentials & credentials, const P
                                         bool allow_no_password, bool allow_plaintext_password) const
 {
     auto storages = getStoragesInternal();
-    for (size_t i = 0; i != storages->size(); ++i)
+
+    /// Users from different user directories are distinct entities, but some code identifies users by name,
+    /// so the same name must not refer to more than one user.
+    auto throw_name_collision = [&](const String & user_name, const StoragePtr & storage, const StoragePtr & other_storage) -> void
     {
-        const auto & storage = (*storages)[i];
-        bool is_last_storage = (i == storages->size() - 1);
+        throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
+            "User {} exists in {}, but a user with the same name also exists in {}",
+            backQuote(user_name), storage->getStorageName(), other_storage->getStorageName());
+    };
+
+    /// If a user with this name already exists, only its storage may authenticate it. Otherwise an external directory
+    /// (e.g. LDAP) could introduce a second user with the same name on login, in particular with `AlwaysAllowCredentials`,
+    /// which LDAP accepts without contacting the LDAP server.
+    ///
+    /// The same name with the same ID in several storages is one identity, not a collision: external directories
+    /// which derive both the name and the ID of a user from the verified identity (e.g. several token-based directories,
+    /// one per signing key or identity provider) each keep their own copy of the same user, and any of them may authenticate it.
+    std::vector<StoragePtr> existing_user_storages;
+    if (storages->size() > 1 && credentials.isReady())
+    {
+        std::optional<UUID> existing_user_id;
+        for (const auto & storage : *storages)
+        {
+            auto user_id = storage->find(AccessEntityType::USER, credentials.getUserName());
+            if (!user_id)
+                continue;
+            if (existing_user_id && *existing_user_id != *user_id)
+                throw_name_collision(credentials.getUserName(), existing_user_storages.front(), storage);
+            existing_user_id = user_id;
+            existing_user_storages.push_back(storage);
+        }
+    }
+
+    /// The storages which may authenticate these credentials.
+    std::vector<StoragePtr> candidate_storages = existing_user_storages.empty() ? *storages : existing_user_storages;
+
+    for (size_t i = 0; i != candidate_storages.size(); ++i)
+    {
+        const auto & storage = candidate_storages[i];
+        bool is_last_storage = (i == candidate_storages.size() - 1);
         auto auth_result = storage->authenticate(credentials, address, external_authenticators, client_info,
                                         (throw_if_user_not_exists && is_last_storage),
                                         allow_no_password, allow_plaintext_password);
         if (auth_result)
         {
+            /// Check again: a user with the same name could have appeared in another storage concurrently,
+            /// or the storage could have just introduced the user.
+            for (const auto & other_storage : *storages)
+            {
+                if (other_storage == storage)
+                    continue;
+                auto other_user_id = other_storage->find(AccessEntityType::USER, auth_result->user_name);
+                if (other_user_id && *other_user_id != auth_result->user_id)
+                    throw_name_collision(auth_result->user_name, storage, other_storage);
+            }
+
             std::lock_guard lock{mutex};
             ids_cache.set(auth_result->user_id, storage);
             return auth_result;

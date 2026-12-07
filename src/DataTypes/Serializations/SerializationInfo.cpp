@@ -1,5 +1,7 @@
 #include <DataTypes/Serializations/SerializationInfo.h>
 
+#include <algorithm>
+
 #include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeString.h>
@@ -20,6 +22,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
+    extern const int INCORRECT_DATA;
 }
 
 namespace
@@ -254,7 +257,18 @@ void SerializationInfo::serialializeKindStackBinary(WriteBuffer & out) const
     }
 }
 
-void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in)
+void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in, ISerialization::KindSet allowed_kinds)
+{
+    readKindStacksBinary(in);
+    checkKindStacks(allowed_kinds);
+}
+
+void SerializationInfo::checkKindStacks(ISerialization::KindSet allowed_kinds) const
+{
+    ISerialization::checkKindStack(kind_stack, allowed_kinds);
+}
+
+void SerializationInfo::readKindStacksBinary(ReadBuffer & in)
 {
     UInt8 type = 0;
     readBinary(type, in);
@@ -283,6 +297,12 @@ void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in)
         {
             size_t num_kinds = 0;
             readVarUInt(num_kinds, in);
+            /// Refuse an impossible peer-declared count before reading that many kinds;
+            /// `checkKindStacks` rejects the same stacks afterwards by their shape.
+            if (num_kinds > magic_enum::enum_count<ISerialization::Kind>())
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Too many serialization kinds in a kind stack: {}", num_kinds);
+
+            kind_stack.clear();
             for (size_t i = 0; i != num_kinds; ++i)
             {
                 UInt8 kind = 0;
@@ -648,6 +668,17 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
 
             auto info = it->second->createSerializationInfo(infos.settings);
             info->fromJSON(*elem_object);
+
+            try
+            {
+                info->checkKindStacks(SerializationInfo::persistent_kinds);
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("While checking serialization info of column '{}'", name);
+                throw;
+            }
+
             infos.emplace(name, std::move(info));
         }
     }

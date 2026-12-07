@@ -49,6 +49,13 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
 }
+
+namespace
+{
+    /// The CPU slot (a lease) that the current thread runs on, or nullptr.
+    /// A pipeline executor started on this thread runs on it instead of taking a CPU slot of its own.
+    thread_local ISlotLease * current_cpu_slot = nullptr;
+}
 // Class helping a thread to deal with acquired workload resources
 struct WorkloadResources
 {
@@ -60,6 +67,10 @@ struct WorkloadResources
     MemoryReservation * reservation;
     MemoryTracker * tracker;
 
+    // The previously published CPU slot, restored on destruction
+    ISlotLease * prev_cpu_slot = nullptr;
+    bool publishes_slot = false; // moved to the new instance by the move constructor
+
     WorkloadResources(IAcquiredSlot * cpu_slot, const QueryStatusPtr & status)
         : lease(dynamic_cast<ISlotLease*>(cpu_slot))
         , reservation(status ? status->getMemoryReservation() : nullptr)
@@ -69,10 +80,30 @@ struct WorkloadResources
         {
             lease->startConsumption();
             last_renew_ns = clock_gettime_ns();
+
+            // Publish own lease. Without one, a nested executor runs on the lease of the outer executor's thread (if any).
+            prev_cpu_slot = current_cpu_slot;
+            current_cpu_slot = lease;
+            publishes_slot = true;
         }
     }
 
-    WorkloadResources(WorkloadResources && other) = default;
+    WorkloadResources(WorkloadResources && other) noexcept
+        : lease(other.lease)
+        , last_renew_ns(other.last_renew_ns)
+        , reservation(other.reservation)
+        , tracker(other.tracker)
+        , prev_cpu_slot(other.prev_cpu_slot)
+        , publishes_slot(other.publishes_slot)
+    {
+        other.publishes_slot = false; // the moved-to instance now owns the publication
+    }
+
+    ~WorkloadResources()
+    {
+        if (publishes_slot)
+            current_cpu_slot = prev_cpu_slot;
+    }
 
     bool isCPULeaseRenewNeeded()
     {
@@ -204,6 +235,10 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
     checkTimeLimit();
     num_threads = std::max<size_t>(num_threads, 1);
 
+    /// The only thread is the calling one: it runs on the CPU lease that it already has, as in `executeStep`.
+    if (num_threads == 1 && current_cpu_slot)
+        concurrency_control = false;
+
     OpenTelemetry::SpanHolder span("PipelineExecutor::execute()");
     span.addAttribute("clickhouse.thread_num", num_threads);
 
@@ -241,7 +276,9 @@ bool PipelineExecutor::executeStep(std::atomic_bool * yield_flag)
 {
     if (!is_execution_initialized)
     {
-        initializeExecution(1, true);
+        /// In a processor of an outer executor, the thread already runs on a CPU lease, and so does every step here.
+        /// A slot of its own would be a second slot for the same thread: it could wait for the slot that it holds.
+        initializeExecution(1, /*concurrency_control=*/ !current_cpu_slot);
 
         // Acquire slot until we are done
         single_thread_cpu_slot = cpu_slots->acquire();
@@ -303,10 +340,8 @@ void PipelineExecutor::finalizeExecution()
 {
     single_thread_cpu_slot.reset();
     tasks.freeCPU();
-    {
-        std::lock_guard lock(spawn_mutex);
-        cpu_slots.reset();
-    }
+    /// No thread spawns anymore: the pool is waited for, or there is no pool.
+    cpu_slots.reset();
 
     checkTimeLimit();
 
@@ -398,7 +433,6 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
 #endif
 
             /// Try to execute neighbour processor.
-            size_t spawn_count = 0;
             {
                 Queue queue;
                 Queue async_queue;
@@ -410,7 +444,17 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
 
                 /// Push other tasks to global queue.
                 if (status == ExecutingGraph::UpdateNodeStatus::Done)
-                    spawn_count = tasks.pushTasks(queue, async_queue, context);
+                {
+                    try
+                    {
+                        tasks.pushTasks(queue, async_queue, context);
+                    }
+                    catch (...)
+                    {
+                        cancel(ExecutionStatus::Exception);
+                        throw;
+                    }
+                }
             }
 
 #ifndef NDEBUG
@@ -418,50 +462,21 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
 #endif
 
 
-            /// Upscaling: `pushTasks` tells us how many additional threads would usefully
-            /// parallelize the tasks it just enqueued. Publish our spawn_count into the shared
-            /// `pending_demand` counter; the thread that actually holds `spawn_mutex` drains it
-            /// so no demand is lost when multiple threads push concurrently.
-            if (pool && spawn_count > 0)
-                pending_demand.fetch_add(spawn_count, std::memory_order_relaxed);
-
-            // Drain pending_demand under `spawn_mutex`. A thread that fails `try_lock`
-            // must not exit while `pending_demand > 0` -- otherwise its add could race
-            // with the owner's final `exchange(0)` and be left stranded after the owner
-            // unlocks. The outer loop holds the thread until either it drains the demand
-            // itself or observes the counter return to zero (meaning the owner caught it).
-            while (pool && pending_demand.load(std::memory_order_acquire) > 0)
+            /// Upscaling: threads requested by `pushTasks` wait in `tasks` until their CPU slots are granted,
+            /// so a slot granted later (e.g. released by another query) still gets a thread.
+            if (pool && tasks.hasThreadsToSpawn())
             {
-                if (!spawn_mutex.try_lock())
-                {
-                    std::this_thread::yield();
-                    continue;
-                }
                 try
                 {
-                    std::lock_guard lock(spawn_mutex, std::adopt_lock);
-                    while (true)
-                    {
-                        size_t accumulated = pending_demand.exchange(0, std::memory_order_acq_rel);
-                        if (accumulated == 0)
-                            break;
-                        size_t target = std::min<size_t>(max_pipeline_threads, desired_threads + accumulated);
-                        if (target > desired_threads)
-                        {
-                            desired_threads = target;
-                            cpu_slots->setMax(target);
-                        }
-                    }
                     spawnThreads({});
                 }
                 catch (...)
                 {
-                    /// spawnThreads can throw an exception, for example CANNOT_SCHEDULE_TASK.
+                    /// spawnThreads can throw an exception, for example CANNOT_SCHEDULE_TASK or RESOURCE_ACCESS_DENIED.
                     /// We should cancel execution properly before rethrow.
                     cancel(ExecutionStatus::Exception);
                     throw;
                 }
-                break;
             }
 
             /// Preemption and downscaling.
@@ -474,6 +489,8 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
                     if (!resources.renewCPULease())
                     {
                         tasks.downscale(resources.getCPULeaseSlotId());
+                        /// The slot may be granted again later: start a thread for it then.
+                        tasks.requestThreads(1);
                         yield = true;
                         break; // Downscaling. Unable to renew the lease - thread should stop (but could be rerun later).
                     }
@@ -620,20 +637,12 @@ void PipelineExecutor::initializeExecution(size_t num_threads, bool concurrency_
     is_execution_initialized = true;
     tryUpdateExecutionStatus(ExecutionStatus::NotStarted, ExecutionStatus::Executing);
 
-    /// Capture the ceiling so the upscaling block can cap `setMax` at this value.
-    max_pipeline_threads = num_threads;
-
     /// Read the flag ONCE. A config reload mid-initialization would otherwise split a
     /// single query between lazy and eager strategies (e.g. allocate lazy with max=1 but
-    /// then initialize desired_threads=num_threads, stranding subsequent setMax as a no-op).
+    /// then start from the full `setMax` target, stranding subsequent setMax as a no-op).
     const bool lazy_allocation = ConcurrencyControl::instance().getLazyAllocation();
 
     cpu_slots = allocateCPU(num_threads, concurrency_control, lazy_allocation);
-
-    /// If rollback flag is off, we used eager allocate(1, num_threads) and will not call
-    /// setMax in the upscaling block (nothing to grow). Initialize desired_threads
-    /// to the full ceiling so the growth check in the block becomes a no-op.
-    desired_threads = lazy_allocation ? 1 : num_threads;
 
     Queue queue;
     Queue async_queue;
@@ -645,22 +654,12 @@ void PipelineExecutor::initializeExecution(size_t num_threads, bool concurrency_
     tasks.init(num_threads, 1, cpu_slots, profile_processors, trace_processors, step_wall_clock_registry, read_progress_callback.get());
     const size_t initial_parallel = tasks.fill(queue, async_queue);
 
-    /// Initial queued parallelism never routes through `pushTasks`, so size setMax here to
-    /// cover it. For multi-source pipelines (e.g. UNION ALL of N subqueries) this prevents
-    /// the pipeline from being stuck single-threaded if the master's first task happens not
-    /// to push more work. Only matters on the lazy path; the eager path already has the full
-    /// ceiling. `initial_parallel` is the total target — the master thread is one of its
-    /// consumers, no +1 needed.
-    if (lazy_allocation && initial_parallel > 1)
-    {
-        std::lock_guard lock(spawn_mutex);
-        const size_t target = std::min<size_t>(max_pipeline_threads, initial_parallel);
-        if (target > desired_threads)
-        {
-            desired_threads = target;
-            cpu_slots->setMax(target);
-        }
-    }
+    /// For multi-source pipelines (e.g. UNION ALL of N subqueries) this prevents the pipeline from being
+    /// stuck single-threaded if the master's first task happens not to push more work.
+    tasks.initDesiredThreads(lazy_allocation, initial_parallel);
+
+    /// The eager path spawns a thread for every granted slot, as many as the pipeline width allows.
+    tasks.requestThreads(lazy_allocation ? std::max<size_t>(initial_parallel, 1) : num_threads);
 
     if (num_threads > 1)
         pool = std::make_unique<ThreadPool>(CurrentMetrics::QueryPipelineExecutorThreads, CurrentMetrics::QueryPipelineExecutorThreadsActive, CurrentMetrics::QueryPipelineExecutorThreadsScheduled, num_threads);
@@ -668,7 +667,7 @@ void PipelineExecutor::initializeExecution(size_t num_threads, bool concurrency_
 
 void PipelineExecutor::spawnThreads(AcquiredSlotPtr slot)
 {
-    while (cpu_slots)
+    while (true)
     {
         if (!slot)
             slot = cpu_slots->tryAcquire();
@@ -714,11 +713,8 @@ void PipelineExecutor::executeImpl(size_t num_threads, bool concurrency_control)
     {
         if (num_threads > 1)
         {
-            {
-                std::lock_guard lock(spawn_mutex);
-                // Start at least one thread, could block to acquire the first CPU slot
-                spawnThreads(cpu_slots->acquire());
-            }
+            // Start at least one thread, could block to acquire the first CPU slot
+            spawnThreads(cpu_slots->acquire());
             tasks.processAsyncTasks();
             pool->wait();
         }

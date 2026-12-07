@@ -19,6 +19,7 @@
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/indexHint.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/SetSerialization.h>
 #include <IO/WriteBufferFromString.h>
@@ -34,6 +35,7 @@
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
 #include <Common/SipHash.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeSet.h>
 
@@ -55,6 +57,7 @@ namespace ErrorCodes
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace
@@ -3238,7 +3241,10 @@ ColumnsWithTypeAndName prepareFunctionArguments(const ActionsDAG::NodeRawConstPt
 
 }
 
-std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsForConjunction(NodeRawConstPtrs conjunction, const ColumnsWithTypeAndName & all_inputs)
+std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsForConjunction(
+    NodeRawConstPtrs conjunction,
+    const ColumnsWithTypeAndName & all_inputs,
+    std::unordered_map<const Node *, const Node *> * cloned_nodes_mapping)
 {
     if (conjunction.empty())
         return {};
@@ -3363,6 +3369,9 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsFor
         return {};
     }
 
+    if (cloned_nodes_mapping)
+        *cloned_nodes_mapping = std::move(nodes_mapping);
+
     return ActionsForFilterPushDown{std::move(actions), filter_pos, remove_filter, false};
 }
 
@@ -3430,7 +3439,9 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     const Block & right_stream_header,
     const Names & equivalent_columns_to_push_down,
     const std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
-    const std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column)
+    const std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
+    const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
+    bool filter_is_always_false)
 {
     Node * predicate = const_cast<Node *>(tryFindInOutputs(filter_name));
     if (!predicate)
@@ -3468,6 +3479,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     auto left_stream_allowed_nodes = get_input_nodes(left_stream_available_columns_to_push_down);
     auto right_stream_allowed_nodes = get_input_nodes(right_stream_available_columns_to_push_down);
     auto both_streams_allowed_nodes = get_input_nodes(equivalent_columns_to_push_down);
+    for (const auto & [node, _] : equivalent_expression_nodes)
+        both_streams_allowed_nodes.insert(node);
 
     auto left_stream_push_down_conjunctions = getConjunctionNodes(predicate, left_stream_allowed_nodes, false);
     auto right_stream_push_down_conjunctions = getConjunctionNodes(predicate, right_stream_allowed_nodes, false);
@@ -3501,14 +3514,19 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     const bool left_stream_push_down_enabled = !left_stream_allowed_nodes.empty();
     const bool right_stream_push_down_enabled = !right_stream_allowed_nodes.empty();
 
-    if (!left_stream_push_down_enabled)
-        keep_conjuncts_depending_on_allowed_input(left_stream_push_down_conjunctions, left_stream_allowed_nodes);
-    if (!right_stream_push_down_enabled)
-        keep_conjuncts_depending_on_allowed_input(right_stream_push_down_conjunctions, right_stream_allowed_nodes);
-    /// A both-streams conjunct is pushed to BOTH sides, so a no-input conjunct here is unsafe if
-    /// EITHER side is disabled.
-    if (!left_stream_push_down_enabled || !right_stream_push_down_enabled)
-        keep_conjuncts_depending_on_allowed_input(both_streams_push_down_conjunctions, both_streams_allowed_nodes);
+    /// If no row passes the filter, the join output is already empty once a side that may be filtered
+    /// receives it, so a disabled side can receive the no-input conjuncts too and is not read in vain.
+    if (!filter_is_always_false)
+    {
+        if (!left_stream_push_down_enabled)
+            keep_conjuncts_depending_on_allowed_input(left_stream_push_down_conjunctions, left_stream_allowed_nodes);
+        if (!right_stream_push_down_enabled)
+            keep_conjuncts_depending_on_allowed_input(right_stream_push_down_conjunctions, right_stream_allowed_nodes);
+        /// A both-streams conjunct is pushed to BOTH sides, so a no-input conjunct here is unsafe if
+        /// EITHER side is disabled.
+        if (!left_stream_push_down_enabled || !right_stream_push_down_enabled)
+            keep_conjuncts_depending_on_allowed_input(both_streams_push_down_conjunctions, both_streams_allowed_nodes);
+    }
 
     NodeRawConstPtrs left_stream_allowed_conjunctions = std::move(left_stream_push_down_conjunctions.allowed);
     NodeRawConstPtrs right_stream_allowed_conjunctions = std::move(right_stream_push_down_conjunctions.allowed);
@@ -3538,18 +3556,41 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
 
     NodeRawConstPtrs rejected_conjunctions(rejected_conjunctions_set.begin(), rejected_conjunctions_set.end());
 
-    auto left_stream_filter_to_push_down = createActionsForConjunction(left_stream_allowed_conjunctions, left_stream_header.getColumnsWithTypeAndName());
-    auto right_stream_filter_to_push_down = createActionsForConjunction(right_stream_allowed_conjunctions, right_stream_header.getColumnsWithTypeAndName());
+    std::unordered_map<const Node *, const Node *> left_stream_cloned_nodes_mapping;
+    std::unordered_map<const Node *, const Node *> right_stream_cloned_nodes_mapping;
+    auto left_stream_filter_to_push_down = createActionsForConjunction(
+        left_stream_allowed_conjunctions, left_stream_header.getColumnsWithTypeAndName(), &left_stream_cloned_nodes_mapping);
+    auto right_stream_filter_to_push_down = createActionsForConjunction(
+        right_stream_allowed_conjunctions, right_stream_header.getColumnsWithTypeAndName(), &right_stream_cloned_nodes_mapping);
 
-    auto replace_equivalent_columns_in_filter = [](
+    auto replace_equivalent_columns_in_filter = [&equivalent_expression_nodes](
         const ActionsDAG & filter,
         size_t filter_pos,
         const Block & stream_header,
-        const std::unordered_map<std::string, ColumnWithTypeAndName> & columns_to_replace)
+        const std::unordered_map<std::string, ColumnWithTypeAndName> & columns_to_replace,
+        const std::unordered_map<const Node *, const Node *> & cloned_nodes_mapping)
     {
         std::unordered_map<const ActionsDAG::Node *, ColumnWithTypeAndName> input_nodes_to_replace;
+
+        /// A key that is an expression is replaced as a whole. Its name tells nothing about its inputs,
+        /// so the rules below, which go by the name, do not apply to it.
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expression_nodes;
+        for (const auto & [node, name] : equivalent_expression_nodes)
+        {
+            auto cloned_it = cloned_nodes_mapping.find(node);
+            if (cloned_it == cloned_nodes_mapping.end())
+                continue;
+
+            expression_nodes.insert(cloned_it->second);
+            if (auto it = columns_to_replace.find(name); it != columns_to_replace.end())
+                input_nodes_to_replace.emplace(cloned_it->second, it->second);
+        }
+
         for (const auto & node : filter.getNodes())
         {
+            if (expression_nodes.contains(&node))
+                continue;
+
             auto it = columns_to_replace.find(node.result_name);
             if (it == columns_to_replace.end())
                 continue;
@@ -3584,6 +3625,10 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
             /// Replacing such nodes directly would drop the cast. Rebind the unique source input
             /// of the equivalent expression instead, so the conversion chain is preserved.
             if (input_nodes.size() != 1)
+                continue;
+
+            /// An input that is a key itself keeps that key's replacement, or an expression over it would be applied twice.
+            if (&node != input_nodes.front() && columns_to_replace.contains(input_nodes.front()->result_name))
                 continue;
 
             input_nodes_to_replace.insert_or_assign(input_nodes.front(), it->second);
@@ -3660,13 +3705,15 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         left_stream_filter_to_push_down->dag = replace_equivalent_columns_in_filter(left_stream_filter_to_push_down->dag,
             left_stream_filter_to_push_down->filter_pos,
             left_stream_header,
-            equivalent_right_stream_column_to_left_stream_column);
+            equivalent_right_stream_column_to_left_stream_column,
+            left_stream_cloned_nodes_mapping);
 
     if (right_stream_filter_to_push_down)
         right_stream_filter_to_push_down->dag = replace_equivalent_columns_in_filter(right_stream_filter_to_push_down->dag,
             right_stream_filter_to_push_down->filter_pos,
             right_stream_header,
-            equivalent_left_stream_column_to_right_stream_column);
+            equivalent_left_stream_column_to_right_stream_column,
+            right_stream_cloned_nodes_mapping);
 
     /*
      * We should check the presence of a split filter column name in stream columns to avoid removing the required column.
@@ -4035,9 +4082,134 @@ ActionsDAG::NodeRawConstPtrs ActionsDAG::extractConjunctionAtoms(const Node * pr
 
 ActionsDAG ActionsDAG::restrictFilterDAGToInputs(const ActionsDAG::Node * filter_node, const NameSet & available_inputs) const
 {
+    /// The projection evaluates the filter on rows the main read may skip, and a weakened `AND` evaluates its later
+    /// operands on more rows, so the `OR` walk is kept only if no `OR` it weakened can throw or change on re-evaluation.
+    /// Outside such an `OR` the restriction is the same as without the walk.
+    std::unordered_set<const Node *> substitutes;
+    auto restricted = restrictFilterDAGToInputsImpl(filter_node, available_inputs, /*walk_or=*/true, &substitutes);
+
+    auto is_number = [](const Node * node) { return isNativeNumber(removeLowCardinalityAndNullable(node->result_type)); };
+    auto is_total = [&](const Node & node)
+    {
+        if (node.type == ActionType::INPUT || node.type == ActionType::COLUMN || node.type == ActionType::ALIAS)
+            return true;
+        if (node.type != ActionType::FUNCTION || !node.function_base)
+            return false;
+        const auto & name = node.function_base->getName();
+        if (name == "and" || name == "or")
+            return true;
+        if (name == "equals" || name == "notEquals" || name == "less" || name == "greater" || name == "lessOrEquals"
+            || name == "greaterOrEquals")
+            return std::ranges::all_of(node.children, is_number);
+        if (name == "in" || name == "notIn")
+            return is_number(node.children.front());
+        return false;
+    };
+
+    auto is_safe = [&](const Node & or_node)
+    {
+        bool weakened = false;
+        bool total = true;
+        std::vector<const Node *> to_visit{&or_node};
+        std::unordered_set<const Node *> visited{&or_node};
+        while (!to_visit.empty())
+        {
+            const auto * node = to_visit.back();
+            to_visit.pop_back();
+            weakened |= substitutes.contains(node);
+            total &= is_total(*node);
+            for (const auto * child : node->children)
+                if (visited.insert(child).second)
+                    to_visit.push_back(child);
+        }
+        return !weakened || total;
+    };
+
+    for (const auto & node : restricted.nodes)
+        if (node.type == ActionType::FUNCTION && node.function_base && node.function_base->getName() == "or" && !is_safe(node))
+            return restrictFilterDAGToInputsImpl(filter_node, available_inputs, /*walk_or=*/false);
+    return restricted;
+}
+
+ActionsDAG ActionsDAG::restrictFilterDAGToInputsImpl(
+    const ActionsDAG::Node * filter_node,
+    const NameSet & available_inputs,
+    bool walk_or,
+    std::unordered_set<const Node *> * substitutes) const
+{
     ActionsDAG actions;
     std::unordered_map<const Node *, const Node *> copy_map;
     std::unordered_map<const ActionsDAG::Node *, bool> can_compute;
+
+    /** Substituting a true constant for a non-computable conjunct weakens an `AND`, which is only sound
+      * where the predicate is used with positive polarity. Under a `NOT`, a comparison or a conditional's
+      * branch condition the weakened `AND` makes the whole predicate stronger - `NOT (a AND b)` becomes
+      * `NOT (a)` - and rows that do match the filter are then pruned away.
+      *
+      * So collect the `AND`s reached from the filter through `AND`s (and `OR`s with `walk_or`) only, which is where the
+      * polarity is known to be positive. A node with more than one parent may also be reachable through
+      * some other function, so require a single parent while descending. The substitution is recorded
+      * against the child, so the child must have a single parent too.
+      */
+    std::unordered_map<const Node *, size_t> num_parents;
+    std::unordered_set<const Node *> conjuncts_safe_to_drop;
+    {
+        /// Count parents within the `filter_node` subgraph, not in `nodes`: the caller may pass a node of
+        /// another DAG of which this one is a clone. Only a parent inside the subgraph can observe a
+        /// substitution anyway, because that is all Phase 2 copies.
+        std::stack<const Node *> to_visit;
+        std::unordered_set<const Node *> visited{filter_node};
+        to_visit.push(filter_node);
+        while (!to_visit.empty())
+        {
+            const auto * node = to_visit.top();
+            to_visit.pop();
+            for (const auto * child : node->children)
+            {
+                ++num_parents[child];
+                if (visited.insert(child).second)
+                    to_visit.push(child);
+            }
+        }
+
+        auto is_function = [](const Node * candidate, std::string_view name)
+        {
+            return candidate->type == ActionType::FUNCTION && candidate->function_base
+                && candidate->function_base->getName() == name;
+        };
+
+        /// `OR` is monotone in each operand like `AND`, also with NULLs, so an `AND` under it keeps the polarity.
+        auto is_and_or_or = [&](const Node * candidate)
+        {
+            return is_function(candidate, "and") || (walk_or && is_function(candidate, "or"));
+        };
+
+        /// An alias is the same value under a new name, so it keeps the polarity of what it wraps. A filter
+        /// often arrives wrapped in one, and an `AND` behind it is just as safe as an unwrapped one.
+        auto skip_aliases = [&](const Node * node)
+        {
+            while (node->type == ActionType::ALIAS && num_parents[node->children.front()] == 1)
+                node = node->children.front();
+            return node;
+        };
+
+        if (const auto * root = skip_aliases(filter_node); is_and_or_or(root))
+            to_visit.push(root);
+
+        while (!to_visit.empty())
+        {
+            const auto * node = to_visit.top();
+            to_visit.pop();
+
+            if (is_function(node, "and"))
+                conjuncts_safe_to_drop.insert(node);
+
+            for (const auto * child : node->children)
+                if (num_parents[child] == 1)
+                    if (const auto * nested = skip_aliases(child); is_and_or_or(nested))
+                        to_visit.push(nested);
+        }
+    }
 
     /// Phase 1: Traverse the DAG and determine which nodes can be computed
     {
@@ -4074,14 +4246,20 @@ ActionsDAG ActionsDAG::restrictFilterDAGToInputs(const ActionsDAG::Node * filter
                     {
                         const auto & name = frame.node->function_base->getName();
 
-                        /// Replace non-computable child in "and" with constant true.
-                        if (name == "and")
+                        /// Replace non-computable child in "and" with constant true. `Nullable(Nothing)` has no true value.
+                        if (name == "and" && conjuncts_safe_to_drop.contains(frame.node) && num_parents[child] == 1)
                         {
-                            auto const_column = child->result_type->createColumnConst(0, 1);
-                            copy_map[child] = &actions.addColumn(std::move(const_column), child->result_type, child->result_name);
+                            Field true_value = convertFieldToType(Field(static_cast<UInt64>(1)), *child->result_type);
+                            if (!true_value.isNull())
+                            {
+                                auto const_column = child->result_type->createColumnConst(0, true_value);
+                                copy_map[child] = &actions.addColumn(std::move(const_column), child->result_type, child->result_name);
+                                if (substitutes)
+                                    substitutes->insert(copy_map[child]);
 
-                            /// Mark as now computable (since we substituted it)
-                            it->second = true;
+                                /// Mark as now computable (since we substituted it)
+                                it->second = true;
+                            }
                         }
                     }
                 }
@@ -4100,6 +4278,17 @@ ActionsDAG ActionsDAG::restrictFilterDAGToInputs(const ActionsDAG::Node * filter
 
             stack.pop();
         }
+    }
+
+    /// A non-computable conjunct was left in place, so the filter cannot be expressed over
+    /// `available_inputs`. An always-true filter keeps the contract that the result only widens the
+    /// original; reconstructing this one would reference an input that is not available.
+    if (auto it = can_compute.find(filter_node); it == can_compute.end() || !it->second)
+    {
+        ActionsDAG all_true;
+        auto uint8_type = std::make_shared<DataTypeUInt8>();
+        all_true.outputs.push_back(&all_true.addColumn(uint8_type->createColumnConst(0, 1), uint8_type, "true"));
+        return all_true;
     }
 
     /// Phase 2: Reconstruct the DAG using copy_map
@@ -4319,12 +4508,28 @@ static void serializeConstant(const IDataType & type, const IColumn & value, Wri
     type.getDefaultSerialization()->serializeBinary(data, 0, out, FormatSettings{});
 }
 
+/// The maximum nesting depth of lambda captures in a deserialized `ActionsDAG`.
+/// The serialized data may come from a client, and the deserialization is recursive.
+static constexpr size_t MAX_ACTIONS_DAG_DESERIALIZATION_DEPTH = 1000;
+
+static void checkActionsDAGDeserializationDepth(size_t nesting_depth)
+{
+    checkStackSize();
+
+    if (nesting_depth > MAX_ACTIONS_DAG_DESERIALIZATION_DEPTH)
+        throw Exception(
+            ErrorCodes::TOO_DEEP_RECURSION,
+            "Too deep nesting of lambda captures in deserialized ActionsDAG (more than {} levels)",
+            MAX_ACTIONS_DAG_DESERIALIZATION_DEPTH);
+}
+
 static ColumnConst::Ptr deserializeConstant(
     const IDataType & type,
     ReadBuffer & in,
     DeserializedSetsRegistry & registry,
     const ContextPtr & context,
-    size_t max_type_complexity)
+    size_t max_type_complexity,
+    size_t nesting_depth)
 {
     if (WhichDataType(type).isSet())
     {
@@ -4348,7 +4553,7 @@ static ColumnConst::Ptr deserializeConstant(
     {
         LambdaCapture capture;
         deserializeCapture(capture, in, max_type_complexity);
-        auto capture_dag = ActionsDAG::deserialize(in, registry, context, max_type_complexity);
+        auto capture_dag = ActionsDAG::deserialize(in, registry, context, max_type_complexity, nesting_depth + 1);
 
         UInt64 num_captured_columns = 0;
         readVarUInt(num_captured_columns, in);
@@ -4357,7 +4562,7 @@ static ColumnConst::Ptr deserializeConstant(
         for (auto & captured_column : captured_columns)
         {
             captured_column.type = decodeDataType(in, max_type_complexity);
-            captured_column.column = deserializeConstant(*captured_column.type, in, registry, context, max_type_complexity);
+            captured_column.column = deserializeConstant(*captured_column.type, in, registry, context, max_type_complexity, nesting_depth + 1);
             /// `deserializeConstant` returns size-0 ColumnConsts to match the DAG node invariant,
             /// but a `ColumnFunction` requires its captured columns to share its `elements_size`
             /// (1 below) — `ColumnFunction::replicate` calls `replicate(offsets)` on each capture,
@@ -4522,11 +4727,18 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry)
         writeVarUInt(node_to_id.at(output), out);
 }
 
-ActionsDAG ActionsDAG::deserialize(ReadBuffer & in, DeserializedSetsRegistry & registry, const ContextPtr & context, size_t max_type_complexity)
+ActionsDAG ActionsDAG::deserialize(
+    ReadBuffer & in,
+    DeserializedSetsRegistry & registry,
+    const ContextPtr & context,
+    size_t max_type_complexity,
+    size_t nesting_depth)
 {
     /// max_type_complexity is the type-complexity guard resolved once by the caller: the effective setting for
     /// client-reachable QueryPlan packets, or unlimited (0) for trusted internal metadata (e.g. data-lake
     /// schema transforms deserialized with the global context).
+
+    checkActionsDAGDeserializationDepth(nesting_depth);
 
     size_t nodes_size = 0;
     readVarUInt(nodes_size, in);
@@ -4567,7 +4779,7 @@ ActionsDAG ActionsDAG::deserialize(ReadBuffer & in, DeserializedSetsRegistry & r
             if ((column_flags & 2) == 0)
                 node.is_deterministic_constant = false;
 
-            node.column = deserializeConstant(*node.result_type, in, registry, context, max_type_complexity);
+            node.column = deserializeConstant(*node.result_type, in, registry, context, max_type_complexity, nesting_depth);
         }
 
         if (node.type == ActionType::INPUT)
@@ -4609,7 +4821,7 @@ ActionsDAG ActionsDAG::deserialize(ReadBuffer & in, DeserializedSetsRegistry & r
             {
                 LambdaCapture capture;
                 deserializeCapture(capture, in, max_type_complexity);
-                auto capture_dag = ActionsDAG::deserialize(in, registry, context, max_type_complexity);
+                auto capture_dag = ActionsDAG::deserialize(in, registry, context, max_type_complexity, nesting_depth + 1);
 
                 node.function_base = std::make_shared<FunctionCapture>(
                     std::make_shared<ExpressionActions>(

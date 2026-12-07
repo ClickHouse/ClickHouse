@@ -29,6 +29,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int TOO_LARGE_STRING_SIZE;
 }
 
 namespace
@@ -49,6 +50,13 @@ bool isValidStemWordType(const IDataType & type)
     return false;
 }
 
+/// Snowball keeps the length, the capacity and all offsets of a word as `int`, without overflow checks:
+/// it takes the input length as `int`, adds a small constant to it when it allocates its buffer,
+/// and a stemmer can make the word longer than the input (for example, the Serbian one transliterates
+/// Cyrillic to Latin, which turns some two-byte letters into three bytes).
+/// So a word has to be much shorter than `INT_MAX` bytes. This limit leaves a lot of headroom for the growth
+/// and is far above the length of any real word.
+constexpr size_t max_word_size = 64 * 1024 * 1024;
 
 /// RAII wrapper around sb_stemmer. Constructed from a language code; throws
 /// ILLEGAL_TYPE_OF_ARGUMENT in the constructor if the language is unsupported.
@@ -72,11 +80,20 @@ public:
 
     /// Stem a single word given as a byte range. Returns a string_view over the
     /// stemmer's internal buffer (valid until the next call to stem).
-    /// Throws BAD_ARGUMENTS if the input contains whitespace, or
+    /// Throws TOO_LARGE_STRING_SIZE if the input is longer than max_word_size,
+    /// BAD_ARGUMENTS if the input contains whitespace, or
     /// CANNOT_ALLOCATE_MEMORY if the stemmer runs out of memory.
     /// Note: the input must be lowercase; passing uppercase characters produces undefined results.
     std::string_view stem(std::string_view word)
     {
+        /// This also makes the conversion of the length to `int` below lossless.
+        if (word.size() > max_word_size)
+            throw Exception(
+                ErrorCodes::TOO_LARGE_STRING_SIZE,
+                "Too long word for function stem: {} bytes, the maximum is {} bytes",
+                word.size(),
+                max_word_size);
+
         if (std::any_of(word.begin(), word.end(), isWhitespaceASCII))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
@@ -99,9 +116,10 @@ public:
     /// Rows where null_map[i] != 0 are skipped and emitted as empty strings.
     /// For FixedString, getDataAt returns the value with null-byte padding; trimRight removes it.
     /// For String, trailing zero bytes are valid data and must not be trimmed.
-    /// Snowball stemming never lengthens a word, so upper_bound bytes is a safe pre-allocation.
     MutableColumnPtr stemColumn(const IColumn & col, size_t input_rows_count, const NullMap * null_map = nullptr)
     {
+        /// upper_bound is only an initial estimate: some stemmers lengthen a word (e.g. Turkish maps
+        /// the ASCII 'i' to the 2-byte 'ı'), so the loop grows res_data when the output overflows it.
         size_t upper_bound = 0;
         const bool is_fixed_string = checkAndGetColumn<ColumnFixedString>(&col) != nullptr;
         if (const auto * col_str = checkAndGetColumn<ColumnString>(&col))
@@ -131,7 +149,10 @@ public:
             if (is_fixed_string)
                 trimRight(word, '\0');
             std::string_view stemmed = stem(word);
-            chassert(data_size + stemmed.size() <= res_data.size());
+
+            /// Stemming can lengthen the word, grow the output buffer.
+            if (data_size + stemmed.size() > res_data.size())
+                res_data.resize(data_size + stemmed.size());
 
             memcpy(res_data.data() + data_size, stemmed.data(), stemmed.size());
             data_size += stemmed.size();
@@ -227,6 +248,7 @@ REGISTER_FUNCTION(Stem)
 Performs stemming on a word or an array of words using the Snowball algorithms.
 Each input string must be a single, lowercase word — strings containing whitespace cause an exception.
 Passing uppercase characters produces undefined results.
+Words longer than 64 MiB cause an exception.
 Returns String for scalar inputs (including FixedString) and Array(String) for array inputs.
 Nullable and LowCardinality variants of String and FixedString are supported.
 The list of supported language identifiers is available in [system.stemmers](/reference/system-tables/stemmers).
