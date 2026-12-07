@@ -175,6 +175,39 @@ public:
         const AIQuotaTrackerPtr & quota,
         EmbeddingResult & result);
 
+    /// One reranking request: `documents` scored against `query`. Views into the caller's columns, which
+    /// must stay valid during `rerankBatches`; the request copies them.
+    struct RerankBatch
+    {
+        std::string_view query;
+        VectorWithMemoryTracking<std::string_view> documents;
+    };
+
+    /// Result of `rerankBatches`. `scores` is aligned 1:1 with the `batches` argument of `rerankBatches`,
+    /// and each non-empty entry with that batch's `documents`. An entry is empty when its batch was not
+    /// scored (quota exceeded, or a failed request with `ai_function_throw_on_error` disabled).
+    struct RerankResult
+    {
+        VectorWithMemoryTracking<VectorWithMemoryTracking<Float32>> scores;
+        UInt64 documents_scored = 0;
+        UInt64 documents_skipped = 0;
+    };
+
+    /// Score each batch with one reranking request, with up to `max_concurrent_requests` requests in
+    /// flight at once. Accumulates into `result`, so the waves completed before a throw stay visible to
+    /// the caller.
+    static void rerankBatches(
+        const std::shared_ptr<IAIProvider> & provider,
+        const String & model,
+        const String & function_name,
+        const String & query_id,
+        const String & initial_query_id,
+        const VectorWithMemoryTracking<RerankBatch> & batches,
+        size_t max_concurrent_requests,
+        const AIRequestPolicy & policy,
+        const AIQuotaTrackerPtr & quota,
+        RerankResult & result);
+
 protected:
     ContextPtr context;
     [[nodiscard]] ContextPtr getContext() const { return context; }

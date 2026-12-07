@@ -23,6 +23,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
+#include <span>
 #include <string_view>
 
 namespace ProfileEvents
@@ -36,6 +37,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsNonZeroUInt64 ai_function_max_concurrent_requests_per_thread;
     extern const SettingsString ai_function_rerank_default_credentials;
     extern const SettingsNonZeroUInt64 ai_function_rerank_max_batch_size;
     extern const SettingsBool allow_experimental_ai_relevance_function;
@@ -150,6 +152,7 @@ public:
             return result_type->createColumn();
 
         size_t max_batch_size = static_cast<size_t>(settings[Setting::ai_function_rerank_max_batch_size].value);
+        size_t max_concurrent_requests = static_cast<size_t>(settings[Setting::ai_function_max_concurrent_requests_per_thread].value);
 
         /// Shared across every AI function call in the query
         auto quota_tracker = getContext()->getAIQuotaTracker();
@@ -197,61 +200,53 @@ public:
             groups[it->second].rows.push_back(i);
         }
 
+        /// Split each group into batches of up to `max_batch_size` documents, one request each.
+        /// `batch_rows[b]` holds the rows of `batches[b]`, in the order of its documents.
+        VectorWithMemoryTracking<FunctionBaseAI::RerankBatch> batches;
+        VectorWithMemoryTracking<std::span<const size_t>> batch_rows;
+        for (const auto & group : groups)
+        {
+            for (size_t batch_start = 0; batch_start < group.rows.size(); batch_start += max_batch_size)
+            {
+                size_t batch_end = std::min(batch_start + max_batch_size, group.rows.size());
+                std::span<const size_t> rows(group.rows.data() + batch_start, batch_end - batch_start);
+
+                FunctionBaseAI::RerankBatch batch{.query = group.query, .documents = {}};
+                batch.documents.reserve(rows.size());
+                for (size_t row : rows)
+                    batch.documents.push_back(document_column.getDataAt(row));
+
+                batches.push_back(std::move(batch));
+                batch_rows.push_back(rows);
+            }
+        }
+
+        FunctionBaseAI::RerankResult rerank_result;
+
+        /// Increment ProfileEvents counters upon destruction, to avoid underreporting on error
+        SCOPE_EXIT({
+            ProfileEvents::increment(ProfileEvents::AIRowsProcessed, rerank_result.documents_scored);
+            ProfileEvents::increment(ProfileEvents::AIRowsSkipped, rerank_result.documents_skipped);
+        });
+
+        FunctionBaseAI::rerankBatches(
+            provider, model, getName(), getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
+            batches, max_concurrent_requests, policy, quota_tracker, rerank_result);
+
         auto score_col = ColumnFloat32::create(input_rows_count, 0.0f);
         auto null_map_col = ColumnUInt8::create(input_rows_count, static_cast<UInt8>(1));
         auto & scores = score_col->getData();
         auto & null_map = null_map_col->getData();
 
-        UInt64 rows_processed = 0;
-        UInt64 rows_skipped = 0;
-
-        /// Increment ProfileEvents counters upon destruction, to avoid underreporting on error
-        SCOPE_EXIT({
-            ProfileEvents::increment(ProfileEvents::AIRowsProcessed, rows_processed);
-            ProfileEvents::increment(ProfileEvents::AIRowsSkipped, rows_skipped);
-        });
-
-        bool quota_exceeded = false;
-        for (const auto & group : groups)
+        for (size_t b = 0; b < batches.size(); ++b)
         {
-            for (size_t batch_start = 0; batch_start < group.rows.size(); batch_start += max_batch_size)
+            const auto & batch_scores = rerank_result.scores[b];
+            /// Empty when the batch was not scored; its rows stay NULL.
+            for (size_t k = 0; k < batch_scores.size(); ++k)
             {
-                /// Once a quota is exceeded, every remaining row of every group is skipped.
-                if (quota_exceeded || quota_tracker->checkQuotas())
-                {
-                    quota_exceeded = true;
-                    rows_skipped += group.rows.size() - batch_start;
-                    break;
-                }
-
-                size_t batch_end = std::min(batch_start + max_batch_size, group.rows.size());
-
-                AIRerankRequest ai_rerank_request;
-                ai_rerank_request.query = String(group.query);
-                ai_rerank_request.model = model;
-                ai_rerank_request.function_name = getName();
-                ai_rerank_request.query_id = getContext()->getCurrentQueryId();
-                ai_rerank_request.initial_query_id = getContext()->getClientInfo().initial_query_id;
-                ai_rerank_request.documents.reserve(batch_end - batch_start);
-                for (size_t k = batch_start; k < batch_end; ++k)
-                    ai_rerank_request.documents.emplace_back(document_column.getDataAt(group.rows[k]));
-
-                auto request = submitAIRequest(provider, std::move(ai_rerank_request), policy, quota_tracker);
-                auto ai_rerank_response = waitForAIRequest(request, *quota_tracker);
-                if (!ai_rerank_response)
-                {
-                    rows_skipped += batch_end - batch_start;
-                    continue;
-                }
-
-                /// The provider guarantees one result per document, each with a distinct in-range `index`.
-                for (const auto & result : ai_rerank_response->results)
-                {
-                    size_t row = group.rows[batch_start + result.index];
-                    scores[row] = result.relevance_score;
-                    null_map[row] = 0;
-                }
-                rows_processed += batch_end - batch_start;
+                size_t row = batch_rows[b][k];
+                scores[row] = batch_scores[k];
+                null_map[row] = 0;
             }
         }
 

@@ -346,6 +346,13 @@ def started_cluster() -> typing.Generator[ClickHouseCluster, None, None]:
             f"api_key = 'test-key'"
         )
         instance.query(
+            f"CREATE NAMED COLLECTION ai_rerank_slow AS "
+            f"provider = 'cohere', "
+            f"endpoint = 'http://localhost:{MOCK_PORT}/v2/rerank_slow', "
+            f"model = 'test-rerank-model', "
+            f"api_key = 'test-key'"
+        )
+        instance.query(
             f"CREATE NAMED COLLECTION ai_rerank_hang AS "
             f"provider = 'cohere', "
             f"endpoint = 'http://localhost:{MOCK_PORT}/v2/rerank_hang', "
@@ -2879,7 +2886,8 @@ def test_relevance_token_billing_profile_events(started_cluster):
 
 def test_relevance_input_token_quota_throw(started_cluster):
     """Reported input tokens count towards `ai_function_max_input_tokens_per_query`: the first batch
-    (1 + 1 tokens) exhausts a limit of 2, so the second batch is never sent."""
+    (1 + 1 tokens) exhausts a limit of 2, so the second batch is never sent. Requests go out one at a
+    time, because tokens are only known once a response arrives."""
     instance.query("TRUNCATE TABLE test_input")
     instance.query("INSERT INTO test_input VALUES ('a'), ('b'), ('c')")
     qid = unique_query_id("relevance_input_quota")
@@ -2889,6 +2897,7 @@ def test_relevance_input_token_quota_throw(started_cluster):
             "ai_function_rerank_max_batch_size": 1,
             "ai_function_max_input_tokens_per_query": 2,
             "ai_function_throw_on_quota_exceeded": 1,
+            "ai_function_max_concurrent_requests_per_thread": 1,
             "max_threads": 1,
         },
         query_id=qid,
@@ -2903,6 +2912,7 @@ def test_relevance_input_token_quota_throw(started_cluster):
 def test_relevance_output_token_quota_skip(started_cluster):
     """Reported output tokens count towards `ai_function_max_output_tokens_per_query`. With
     `ai_function_throw_on_quota_exceeded = 0`, rows after the limit is hit are skipped as NULL.
+    Requests go out one at a time, because tokens are only known once a response arrives.
     """
     instance.query("TRUNCATE TABLE test_input")
     instance.query("INSERT INTO test_input VALUES ('a'), ('b'), ('c')")
@@ -2913,6 +2923,7 @@ def test_relevance_output_token_quota_skip(started_cluster):
             "ai_function_rerank_max_batch_size": 1,
             "ai_function_max_output_tokens_per_query": 1,
             "ai_function_throw_on_quota_exceeded": 0,
+            "ai_function_max_concurrent_requests_per_thread": 1,
             "max_threads": 1,
         },
         query_id=qid,
@@ -3431,6 +3442,7 @@ def test_api_call_quota_ignores_subquery_settings(started_cluster):
 
 SLOW_CHAT_CALL = "aiClassify(toString(number), ['positive','negative'], map('credentials', 'ai_slow'))"
 SLOW_EMBED_CALL = "aiEmbed(toString(number), 'test-model', map('credentials', 'ai_embed_slow'))"
+SLOW_RERANK_CALL = "aiRelevance('q', toString(number), map('credentials', 'ai_rerank_slow'))"
 
 
 def _concurrency_stats():
@@ -3494,6 +3506,26 @@ def test_max_concurrent_requests_applies_to_embeddings(started_cluster):
     )
     many = _observe_concurrency(
         SLOW_EMBED_CALL, concurrency=4, rows=16, expected_requests=8, extra_settings=batching
+    )
+
+    assert one == 1, (
+        f"ai_function_max_concurrent_requests_per_thread=1 must issue batches one at a time, saw {one} in flight"
+    )
+    assert 2 <= many <= 4, (
+        f"ai_function_max_concurrent_requests_per_thread=4 must overlap batches without exceeding the "
+        f"limit, saw {many} in flight"
+    )
+
+
+def test_max_concurrent_requests_applies_to_reranking(started_cluster):
+    """The same setting governs `aiRelevance`, where the unit in flight is a batch of documents
+    scored against one query: 16 rows at a batch size of 2 are 8 requests."""
+    batching = {"ai_function_rerank_max_batch_size": 2}
+    one = _observe_concurrency(
+        SLOW_RERANK_CALL, concurrency=1, rows=16, expected_requests=8, extra_settings=batching
+    )
+    many = _observe_concurrency(
+        SLOW_RERANK_CALL, concurrency=4, rows=16, expected_requests=8, extra_settings=batching
     )
 
     assert one == 1, (
