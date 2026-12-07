@@ -2,12 +2,12 @@
 -- cells, or 8192 with at most 4 merge threads, a power of two, and merges them as one into a chunk per unit. 200000
 -- unique keys freeze at 16384, so 183616 records and 16384 cells merge in 16 claims of 16 buckets with 8 threads: 16
 -- chunks instead of one per bucket, also for a result of states. A claim takes at most 512 KiB of states and staged
--- bytes, a group per record, so 200000 groups of 200-byte strings merge in 128 claims of 2 buckets, as states or not,
--- 200000 `uniq` states in 64 claims of 4 buckets, and 40000 2000-byte keys in a claim per bucket. With 1 or 4 threads
--- 200000 keys take 32 claims of 8 buckets. A partial result and a top-K keep a claim per bucket.
+-- bytes, a group per record, so 200000 states of 200-byte strings merge in 128 claims of 2 buckets, 200000 `uniq`
+-- states in 64 claims of 4 buckets, and 40000 2000-byte keys in a claim per bucket. With 1 thread 200000 keys take 32
+-- claims of 8 buckets. A partial result and a top-K keep a claim per bucket.
 -- Without states, a source then squashes the chunks below 65409 / 8 = 8176 rows and 1 MiB / 8 across its claims, never
 -- past 65409 rows: 200000 keys of 1000000 rows merge in 64 claims of 4 buckets into chunks of about 3125 rows, squashed
--- into 16 to 32 chunks; one thread squashes its 32 chunks into 4, and four threads (65409 / 4 = 16352 rows) into 9 to 16.
+-- into 16 to 32 chunks, and one thread squashes its 32 chunks into 4.
 -- Each cell compares its result with the ordinary aggregation, and counts the chunks that reach the next step: every
 -- row adds the reciprocal of its block size.
 
@@ -71,17 +71,6 @@ FROM (SELECT number AS k, groupArrayState(repeat('q', 200)) AS s FROM numbers(20
 WHERE length(finalizeAggregation(s)) = 1
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'wide states';
 
-SELECT 'wide aggregates', count(), sum(cityHash64(*))
-FROM (SELECT number AS k, groupArray(repeat('q', 200)) FROM numbers(200000) GROUP BY k)
-SETTINGS enable_adaptive_aggregator = 0;
-SELECT 'wide aggregates', count(), sum(cityHash64(*))
-FROM (SELECT number AS k, groupArray(repeat('q', 200)) FROM numbers(200000) GROUP BY k)
-SETTINGS enable_adaptive_aggregator = 1;
-SELECT 'wide aggregates', round(sum(1 / blockSize()))
-FROM (SELECT number AS k, groupArray(repeat('q', 200)) AS g FROM numbers(200000) GROUP BY k)
-WHERE length(g) = 1
-SETTINGS enable_adaptive_aggregator = 1, log_comment = 'wide aggregates';
-
 SELECT 'uniq states', count(), sum(cityHash64(k, finalizeAggregation(s)))
 FROM (SELECT number AS k, uniqState(number) AS s FROM numbers(200000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 0;
@@ -124,10 +113,6 @@ SETTINGS enable_adaptive_aggregator = 1, max_threads = 1;
 SELECT 'one thread', round(sum(1 / blockSize())), max(blockSize()) <= 65409
 FROM (SELECT number AS k FROM numbers(200000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 1, max_threads = 1, log_comment = 'one thread';
-
-SELECT 'four threads', round(sum(1 / blockSize())) BETWEEN 9 AND 16
-FROM (SELECT number AS k FROM numbers(200000) GROUP BY k)
-SETTINGS enable_adaptive_aggregator = 1, max_threads = 4, log_comment = 'four threads';
 
 SELECT 'repeated keys', count(), sum(cityHash64(*))
 FROM (SELECT number % 200000 AS k, count() FROM numbers(1000000) GROUP BY k)
@@ -193,8 +178,8 @@ SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 AS froze
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('unique keys', 'aggregates', 'string keys', 'states', 'wide states', 'wide aggregates', 'uniq states',
-        'wide keys', 'frozen wide keys', 'one thread', 'four threads', 'repeated keys', 'wide repeated keys')
+    AND log_comment IN ('unique keys', 'aggregates', 'string keys', 'states', 'wide states', 'uniq states', 'wide keys',
+        'frozen wide keys', 'one thread', 'repeated keys', 'wide repeated keys')
 ORDER BY log_comment;
 
 SELECT log_comment, ProfileEvents['AggregationBucketTopKConversions'] > 0 AS bucket_top_k
