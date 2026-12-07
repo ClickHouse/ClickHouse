@@ -93,9 +93,9 @@ ASTPtr toDateTime(const ASTPtr & argument)
 /// days onto it and truncated to the day: this keeps the time zone of the argument, also one carried inside
 /// a `Dynamic` or `Variant` value, and keeps a `Date` a `Date`. A time of day missing on that day in a DST
 /// gap falls back to the day before, so it is moved one more day. A day outside the range of the argument
-/// type wraps around, so then it throws. The lambda keeps `moment` in the tree once, however deeply calls
-/// are nested; its parameter is named after the function for `defaultAggregateName` and
-/// `defaultGroupKeyName`.
+/// type wraps around, so then it divides by zero: unlike `throwIf`, that still folds for constant
+/// arguments. The lambda keeps `moment` in the tree once, however deeply calls are nested; its parameter is
+/// named after the function for `defaultAggregateName` and `defaultGroupKeyName`.
 ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & moment, bool next_period)
 {
     if (name == "toStartOfDay")
@@ -126,7 +126,8 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
     ASTPtr checked = makeASTFunction(
         "plus",
         day(),
-        makeASTFunction("toIntervalDay", makeASTFunction("throwIf", out_of_range, litS("The period boundary is out of range of the argument type"))));
+        makeASTFunction(
+            "toIntervalDay", makeASTFunction("minus", makeASTFunction("intDiv", litI(1), makeASTFunction("not", out_of_range)), litI(1))));
     ASTPtr body = makeASTFunction(
         "if",
         makeASTFunction("isNull", x()),
