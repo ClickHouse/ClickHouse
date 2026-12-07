@@ -7,8 +7,7 @@
 namespace DB
 {
 
-/// The range of a column's values described by its statistics, the NULL sentinel included when the column may hold NULL.
-/// std::nullopt when the statistics do not bound the values.
+/// The range of values the statistics describe, with the NULL sentinel when nullable; std::nullopt when unbounded.
 std::optional<Range> createRangeFromEstimate(const Estimate & estimate, bool is_nullable);
 
 /// Part pruner based on column statistics (min/max and NULL count from `Basic` statistics,

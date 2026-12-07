@@ -141,9 +141,8 @@ private:
         const StorageMetadataPtr & metadata, const String & column_name, const IColumn & set_elements,
         const DataTypePtr & set_type, bool negative) const;
 
-    /// Decides an atom over an expression of one column from the column's bounds, as index analysis decides a range of a key:
+    /// Decides an atom over an expression of one column other than `compared_name` from the column's bounds:
     /// sets `out` to the whole or an empty range of the column when every row or no row matches.
-    /// `compared_name` is the name of the compared operand; an operand that is the column itself is not decided here.
     bool decideByColumnBounds(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, const String & compared_name, RPNElement & out) const;
 
     [[nodiscard]] UInt64 estimateSelectivity(const RPNBuilderTreeNode & node) const;

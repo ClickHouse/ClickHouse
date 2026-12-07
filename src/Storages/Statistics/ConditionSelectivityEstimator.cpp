@@ -515,8 +515,7 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
             else
                 return false;
 
-            /// An expression of one column, e.g. `toFloat64(x) > 0`, may be decided by the column's bounds. Not for a set:
-            /// `KeyCondition` would copy and sort its elements, which the set size limit above bounds.
+            /// Not for a set: `KeyCondition` would copy and sort all its elements.
             if (!set_for_ranges && decideByColumnBounds(metadata, node, column_name, out))
                 return true;
 
@@ -869,7 +868,6 @@ bool ConditionSelectivityEstimator::decideByColumnBounds(
         return false;
 
     const NamesAndTypesList inputs = filter_dag.dag->getRequiredColumns();
-    /// An operand that is the column itself is estimated from the column's statistics.
     if (inputs.size() != 1 || inputs.front().name == compared_name)
         return false;
     const String & column_name = inputs.front().name;
@@ -878,15 +876,12 @@ bool ConditionSelectivityEstimator::decideByColumnBounds(
     if (it == column_estimators.end() || !isCompatibleStatistics(metadata, it->second.stats, column_name))
         return false;
 
-    /// Bounds prove nothing about the values or rows they do not cover.
     const ColumnStatisticsPtr & stats = it->second.stats;
     const Estimate estimate = stats->getEstimate();
     if (!estimate.min_max_covers_all_values || !estimate.null_count_covers_all_rows || stats->getNumRows() < described_rows)
         return false;
 
-    /// The functions of the atom are built for the type of its input. Statistics of another type predate a change of
-    /// the column (without metadata nothing else rejects them); `equals` ignores the time zone, which the bounds do not
-    /// depend on, so `KeyCondition` gets the input's type.
+    /// Statistics of another type predate an ALTER. `equals` ignores the time zone, so `KeyCondition` gets the input's type.
     const DataTypePtr type = inputs.front().type;
     if (!type->equals(*stats->getDataType()))
         return false;
