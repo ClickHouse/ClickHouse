@@ -1695,12 +1695,28 @@ void HTTPHandler::processQuery(
                 }
 
                 /// Skip the body of the CTE: a parenthesized subquery, optionally prefixed with
-                /// `MATERIALIZED` (see `ParserWithElement`), or a single name.
+                /// `MATERIALIZED` (see `ParserWithElement`) or, in PostgreSQL, `NOT MATERIALIZED`,
+                /// or a single name.
                 token = next_significant_token();
                 if (ends_scan(token))
                     return false;
                 bool token_is_past_the_body = false;
-                if (is_keyword(token, "MATERIALIZED"))
+                if (is_keyword(token, "NOT"))
+                {
+                    /// `NOT` here can only start the `NOT MATERIALIZED` modifier of a subquery. Otherwise it is
+                    /// taken as an alias name, and the token after it is already the one after the body.
+                    token = next_significant_token();
+                    if (ends_scan(token))
+                        return false;
+                    token_is_past_the_body = !is_keyword(token, "MATERIALIZED");
+                    if (!token_is_past_the_body)
+                    {
+                        token = next_significant_token();
+                        if (token.type != TokenType::OpeningRoundBracket)
+                            return false;
+                    }
+                }
+                else if (is_keyword(token, "MATERIALIZED"))
                 {
                     /// `MATERIALIZED` acts as the keyword only when a subquery follows; a bare
                     /// `MATERIALIZED` is an ordinary alias name, and then the token just read is

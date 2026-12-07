@@ -46,6 +46,11 @@ ${CLICKHOUSE_CURL} -sS -X POST "${poly_url}&query=WITH%20cte%20AS%20MATERIALIZED
 echo "--- no insert when an HTTP body accompanies a materialized-CTE-wrapped polyglot INSERT (expect: 7 1) ---"
 $CLICKHOUSE_CLIENT -q "SELECT sum(x), count() FROM t"
 
+# PostgreSQL also has `AS NOT MATERIALIZED (<subquery>)`: the scan must consume both keywords and the subquery.
+${CLICKHOUSE_CURL} -sS -X POST "${poly_url}&query=WITH%20cte%20AS%20NOT%20MATERIALIZED%20(SELECT%201)%20INSERT%20INTO%20t%20VALUES%20(14)" -d ',(15)' 2>&1 | grep -om1 "NOT_IMPLEMENTED"
+echo "--- no insert when an HTTP body accompanies a not-materialized-CTE-wrapped polyglot INSERT (expect: 7 1) ---"
+$CLICKHOUSE_CLIENT -q "SELECT sum(x), count() FROM t"
+
 # An `INSERT ... SELECT` does not read the request body either: a body that continues the SQL text of
 # the URL query is not part of the transpiled query, so it is rejected instead of being silently dropped.
 ${CLICKHOUSE_CURL} -sS -X POST "${poly_url}&query=WITH%20c%20AS%20(SELECT%201)%20INSERT%20INTO%20t%20SELECT%2010" --data-binary '+ 1' 2>&1 | grep -om1 "NOT_IMPLEMENTED"

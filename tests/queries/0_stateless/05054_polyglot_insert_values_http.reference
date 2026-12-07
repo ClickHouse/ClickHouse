@@ -10,6 +10,9 @@ NOT_IMPLEMENTED
 --- no insert when an HTTP body accompanies a materialized-CTE-wrapped polyglot INSERT (expect: 7 1) ---
 7	1
 NOT_IMPLEMENTED
+--- no insert when an HTTP body accompanies a not-materialized-CTE-wrapped polyglot INSERT (expect: 7 1) ---
+7	1
+NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 --- no insert when an HTTP body continues a polyglot INSERT SELECT (expect: 7 1) ---
 7	1
