@@ -49,3 +49,14 @@ CREATE TABLE t_06017_variant (arr Array(Variant(IPv4, UInt32))) ENGINE = Memory;
 INSERT INTO t_06017_variant SELECT [CAST(toIPv4('0.0.0.1') AS Variant(IPv4, UInt32))];
 SELECT arrayExists(x -> x = CAST(toUInt32(1) AS Variant(IPv4, UInt32)), arr) FROM t_06017_variant;
 DROP TABLE t_06017_variant;
+
+-- Any pair that is not equal or native numbers is compared by raw Fields in a constant array.
+SELECT arrayExists(x -> x = (1, toDecimal32(1, 2)), [(1, toInt32(1))]);
+SELECT arrayExists(x -> x = (1, 1), [(1, toUInt128(1))]);
+SELECT arrayExists(x -> x = (1, toDate('2020-01-01')), [(1, toDateTime('2020-01-01 00:00:00', 'UTC'))]);
+SELECT arrayExists(x -> x = (1, toDate32('2020-01-01')), [(1, toDate('2020-01-01'))]);
+SELECT arrayExists(x -> x = (1, toDateTime64('2020-01-01 00:00:00', 3, 'UTC')), [(1, toDateTime('2020-01-01 00:00:00', 'UTC'))]);
+SELECT arrayExists(x -> x = (1, 'a'), [(1, CAST('a' AS Enum8('a' = 1)))]);
+SELECT arrayExists(x -> x = [toDecimal32(1, 2)], [[toInt32(1)]]);
+SELECT arrayExists(x -> x = (1, toUInt32(1)), arr) FROM (SELECT [(1, toIPv4('0.0.0.1'))] AS arr);
+SELECT arrayExists(x -> x = (toUInt8(1), 2), [(toInt64(1), toUInt16(2))]);

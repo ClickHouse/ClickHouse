@@ -30,7 +30,8 @@ namespace
 /// still matches a narrower element. `has` compares either the String supertype, which strips
 /// trailing NULs, or raw Fields, which are not padded. The two therefore agree only when the
 /// element and needle types are identical, and a container agrees only when its members do.
-/// `has` over a constant array also compares raw Fields, which cannot compare `IPv4` with a number.
+/// `has` over a constant array also compares raw Fields, which only works for equal types and native numbers,
+/// so any other pair, such as `IPv4` and a number or `Decimal` and an integer, keeps `arrayExists`.
 /// For `Dynamic` and `Variant`, `has` also compares the stored type, while `equals` compares the values.
 bool pairIsNotEqualityEquivalent(const DataTypePtr & element_type, const DataTypePtr & needle_type)
 {
@@ -64,13 +65,13 @@ bool pairIsNotEqualityEquivalent(const DataTypePtr & element_type, const DataTyp
         return pairIsNotEqualityEquivalent(element_map->getKeyType(), needle_map->getKeyType())
             || pairIsNotEqualityEquivalent(element_map->getValueType(), needle_map->getValueType());
 
-    if (isIPv4(element) != isIPv4(needle))
-        return true;
-
     if (isDynamic(element) || isDynamic(needle) || isVariant(element) || isVariant(needle))
         return true;
 
-    return isStringOrFixedString(element) && isStringOrFixedString(needle) && !element->equals(*needle);
+    if (element->equals(*needle))
+        return false;
+
+    return !((isNativeNumber(element) || isEnum(element)) && isNativeNumber(needle));
 }
 
 class RewriteArrayExistsToHasVisitor : public InDepthQueryTreeVisitorWithContext<RewriteArrayExistsToHasVisitor>
