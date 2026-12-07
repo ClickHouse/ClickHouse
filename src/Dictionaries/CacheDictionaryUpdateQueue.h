@@ -40,7 +40,7 @@ public:
     /// Constructor for complex keys update request
     explicit CacheDictionaryUpdateUnit(
         const Columns & key_columns_,
-        const PaddedPODArray<KeyState> & key_index_to_state_from_storage_,
+        PaddedSpan<const KeyState> key_index_to_state_from_storage_,
         const DictionaryStorageFetchRequest & request_,
         size_t keys_to_update_size_)
         : key_columns(key_columns_)
