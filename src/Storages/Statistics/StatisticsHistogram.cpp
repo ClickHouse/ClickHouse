@@ -248,14 +248,14 @@ void HistogramFrequentValues::purge(Spill & spill)
         purge_items.push_back({cell.getKey(), cell.getMapped().count, cell.getMapped().purged_rows});
     /// In value order, so that the spill does not depend on the order of `counters`.
     ::sort(purge_items.begin(), purge_items.end(), [](const Item & lhs, const Item & rhs) { return lhs.value < rhs.value; });
-    purgeSortedItems(spill);
+    purgeSortedItems(0, spill);
 }
 
-void HistogramFrequentValues::purgeSortedItems(Spill & spill)
+void HistogramFrequentValues::purgeSortedItems(UInt64 added_weight, Spill & spill)
 {
     chassert(purge_items.size() > capacity);
 
-    /// Allocate everything before the counters are modified. At most `capacity` counters survive.
+    /// Allocate everything before the summary is modified. At most `capacity` counters survive.
     reserveSpill(spill, purge_items.size());
     purge_counts.reserve(purge_items.size());
     counters.reserve(capacity);
@@ -263,6 +263,7 @@ void HistogramFrequentValues::purgeSortedItems(Spill & spill)
     purge_counts.clear();
     for (const auto & item : purge_items)
         purge_counts.push_back(item.count);
+    retained_weight += added_weight;
 
     /// The count of the (capacity + 1)-th most common value is an order statistic of the counters, so it does not depend on
     /// their order. The capacity + 1 largest counters are at least that count, and each of them loses it, so each purge
@@ -320,20 +321,20 @@ void HistogramFrequentValues::mergeSortedItems(const HistogramFrequentValues & o
         }
     }
 
-    retained_weight += other.retained_weight;
     if (purge_items.size() > capacity)
     {
-        purgeSortedItems(spill);
+        purgeSortedItems(other.retained_weight, spill);
         return;
     }
 
-    /// Allocate everything before the counters are modified.
+    /// Allocate everything before the summary is modified.
     counters.reserve(purge_items.size());
     sorted_items.reserve(purge_items.size());
     counters.clear();
     for (const auto & item : purge_items)
         counters[item.value] = Counter{.count = item.count, .purged_rows = item.purged_rows};
     sorted_items.assign(purge_items.begin(), purge_items.end());
+    retained_weight += other.retained_weight;
 }
 
 void HistogramFrequentValues::merge(const HistogramFrequentValues & other, Spill & spill)

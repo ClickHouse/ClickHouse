@@ -128,8 +128,9 @@ private:
     /// Purges to at most `capacity` counters, if there are more.
     void purge(Spill & spill);
     /// Purges `purge_items`, more than `capacity` counters in value order with distinct values, and replaces the counters and
-    /// the sorted items with the ones that survive.
-    void purgeSortedItems(Spill & spill);
+    /// the sorted items with the ones that survive. `added_weight` is the weight of `purge_items` that the retained weight
+    /// does not count yet.
+    void purgeSortedItems(UInt64 added_weight, Spill & spill);
     /// `merge` of another summary when both have sorted items: merges the sorted items in one pass and purges them.
     void mergeSortedItems(const HistogramFrequentValues & other, Spill & spill);
     /// True if `sorted_items` holds the counters.
