@@ -2343,8 +2343,8 @@ void NO_INLINE Aggregator::executeImplBatch(
 
     if (is_simple_count)
     {
-        /// Under the top-K heap a `LowCardinality` key keeps the count state (see the constructor).
-        if constexpr (top_k && LowCardinalityAggregationMethod<Method>)
+        /// Under the top-K heap the packed `LowCardinality` keys keep the count state (see the constructor).
+        if constexpr (top_k && LowCardinalityAggregationMethod<Method> && !Method::low_cardinality_optimization)
         {
             throwLowCardinalityMethodCountsInCellsUnderTopK();
         }
