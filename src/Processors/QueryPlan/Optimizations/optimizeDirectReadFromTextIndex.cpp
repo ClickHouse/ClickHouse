@@ -724,6 +724,19 @@ private:
         return node;
     }
 
+    /// Splices a transform built for `haystack`: its input is bound to that node, not to the first node of its name.
+    const ActionsDAG::Node * mergeTransform(ActionsDAG transform, const ActionsDAG::Node * haystack)
+    {
+        ActionsDAG::NodeMapping inputs_map;
+        for (const auto * input : transform.getInputs())
+            inputs_map.emplace(input, haystack);
+
+        ActionsDAG::NodeRawConstPtrs merged_outputs;
+        actions_dag.mergeNodes(std::move(transform), &merged_outputs, &inputs_map);
+        chassert(merged_outputs.size() == 1);
+        return merged_outputs.front();
+    }
+
     /// Applies preprocessor, tokenizer and postprocessor for text-search functions.
     const ActionsDAG::Node * processTextIndexFunction(
         const ActionsDAG::Node & function_node,
@@ -778,13 +791,9 @@ private:
                 }
                 else
                 {
-                    ActionsDAG::NodeRawConstPtrs merged_outputs;
-                    actions_dag.mergeNodes(
+                    new_children[0] = mergeTransform(
                         preprocessor->getActionsDAGForColumn(new_children[0]->result_name, new_children[0]->result_type),
-                        &merged_outputs);
-
-                    chassert(merged_outputs.size() == 1);
-                    new_children[0] = merged_outputs.front();
+                        new_children[0]);
                 }
 
                 /// Needles in array are not processed and passed as is.
@@ -835,16 +844,11 @@ private:
         /// parts). getOriginalActionsDAG yields an Array(String) of postprocessed tokens.
         if (apply_postprocessor && !match_phrase_per_element)
         {
-            /// Name the postprocessor's haystack input after the haystack node's actual result_name so
-            /// mergeNodes reuses that node (it matches by result_name). A reconstructed name can diverge for
-            /// an ALIAS/expression haystack (e.g. `ifNull(str, 'default')`), leaving a dangling input.
+            /// Named after the haystack, so the node names match an earlier transform of the same haystack.
             const auto & haystack_name = new_children[0]->result_name;
-            ActionsDAG::NodeRawConstPtrs merged_outputs;
-            actions_dag.mergeNodes(
+            new_children[0] = mergeTransform(
                 postprocessor->getOriginalActionsDAG(haystack_name, new_children[0]->result_type, tokenizer->getDescription(), preprocessor_source_ast),
-                &merged_outputs);
-            chassert(merged_outputs.size() == 1);
-            new_children[0] = merged_outputs.front();
+                new_children[0]);
         }
 
         if (apply_postprocessor)
@@ -924,18 +928,15 @@ private:
 
         if (match_phrase_per_element)
         {
-            ActionsDAG::NodeRawConstPtrs merged_outputs;
-            actions_dag.mergeNodes(
+            const ActionsDAG::Node * phrase_node = mergeTransform(
                 postprocessor->getPhraseActionsDAG(
                     new_children[0]->result_name,
                     new_children[0]->result_type,
                     tokenizer->getDescription(),
                     needles_field.safeGet<Array>(),
                     preprocessor_source_ast),
-                &merged_outputs);
-            chassert(merged_outputs.size() == 1);
+                new_children[0]);
 
-            const ActionsDAG::Node * phrase_node = merged_outputs.front();
             if (!phrase_node->result_type->equals(*function_node.result_type))
                 phrase_node = &actions_dag.addCast(*phrase_node, function_node.result_type, "", context);
 

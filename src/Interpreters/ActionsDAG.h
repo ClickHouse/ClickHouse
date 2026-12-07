@@ -511,7 +511,8 @@ public:
 
     /// Merge current nodes with specified dag nodes.
     /// *out_outputs is filled with pointers to the nodes corresponding to second.getOutputs().
-    void mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs = nullptr);
+    /// A node of `second` found in `inputs_map` is bound to the node it maps to.
+    void mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs = nullptr, const NodeMapping * inputs_map = nullptr);
 
     /// Union current nodes with second dag without any matching of inputs and outputs.
     void unite(ActionsDAG && second);
