@@ -78,7 +78,8 @@ google_cloud_cpp_add_library_protos(storage)
 
 # Storage needs rest_internal, and both need nlohmann_json
 
-# Let google_cloud_cpp use our own version of crc32c
+# Let google_cloud_cpp use our own version of curl and crc32c
+add_library(CURL::libcurl ALIAS _curl)
 add_library(Crc32c::crc32c ALIAS _crc32c)
 add_library(nlohmann_json::nlohmann_json ALIAS _nlohmann_json)
 
@@ -87,10 +88,6 @@ include(google_cloud_cpp_storage)
 
 # Common
 list(APPEND GOOGLE_CLOUD_CPP_PUBLIC_INCLUDES "${GOOGLE_CLOUD_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
-
-# `poco_rest_options.h`: options of the Poco-based REST transport that ClickHouse substitutes for the
-# libcurl-based one. Public, because the code building the client options has to name them.
-list(APPEND GOOGLE_CLOUD_CPP_PUBLIC_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}")
 
 set(GRPC_INCLUDE_DIR "${ClickHouse_SOURCE_DIR}/contrib/grpc")
 list(APPEND GOOGLE_CLOUD_CPP_PUBLIC_INCLUDES "${GRPC_INCLUDE_DIR}/include" "${GRPC_INCLUDE_DIR}/spm-cpp-include")
@@ -108,6 +105,7 @@ list(APPEND GOOGLE_CLOUD_CPP_PRIVATE_LIBS
 
 list(APPEND GOOGLE_CLOUD_CPP_PRIVATE_LIBS_EXTRA
     ch_contrib::crc32c
+    ch_contrib::curl
     ch_contrib::nlohmann_json
 )
 

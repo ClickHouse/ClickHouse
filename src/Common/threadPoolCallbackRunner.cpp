@@ -1,6 +1,5 @@
 #include <Common/setThreadName.h>
 #include <Common/CurrentThread.h>
-#include <Common/Stopwatch.h>
 #include <Common/threadPoolCallbackRunner.h>
 
 #include <Common/futex.h>
@@ -73,19 +72,7 @@ void ThreadPoolCallbackRunnerFast::operator()(std::function<void()> f)
         std::unique_lock lock(mutex);
         queue.push_back(std::move(f));
 
-        try
-        {
-            startMoreThreadsIfNeeded(active_tasks_, lock);
-        }
-        catch (...)
-        {
-            /// Keep `queue` consistent with `queue_size` (as in `bulkSchedule`): the task must not
-            /// stay in the queue with no ticket for it, and the caller expects a task it failed to
-            /// schedule not to run.
-            queue.pop_back();
-            active_tasks.fetch_sub(1, std::memory_order_relaxed);
-            throw;
-        }
+        startMoreThreadsIfNeeded(active_tasks_, lock);
     }
 
     if (mode == Mode::ThreadPool)
@@ -100,7 +87,7 @@ void ThreadPoolCallbackRunnerFast::operator()(std::function<void()> f)
     }
 }
 
-void ThreadPoolCallbackRunnerFast::bulkSchedule(VectorWithMemoryTracking<std::function<void()>> fs)
+void ThreadPoolCallbackRunnerFast::bulkSchedule(std::vector<std::function<void()>> fs)
 {
     if (fs.empty())
         return;
@@ -169,24 +156,19 @@ void ThreadPoolCallbackRunnerFast::threadFunction()
         bool timed_out = false;
 
 #ifdef OS_LINUX
-        /// One deadline per idle period: wake-ups that leave the queue empty (e.g. signals) do not extend it.
-        UInt64 idle_deadline_ns = 0;
         UInt32 x = queue_size.load(std::memory_order_relaxed);
         while (true)
         {
             if (x == 0)
             {
-                const UInt64 now_ns = clock_gettime_ns(CLOCK_MONOTONIC);
-                if (idle_deadline_ns == 0)
-                    idle_deadline_ns = now_ns + THREAD_IDLE_TIMEOUT_NS;
-                else if (now_ns >= idle_deadline_ns)
+                Int64 waited = futexTimedWait(&queue_size, 0, THREAD_IDLE_TIMEOUT_NS);
+                x = queue_size.load(std::memory_order_relaxed);
+
+                if (waited < 0 && errno == ETIMEDOUT && x == 0)
                 {
                     timed_out = true;
                     break;
                 }
-
-                futexTimedWait(&queue_size, 0, idle_deadline_ns - now_ns);
-                x = queue_size.load(std::memory_order_relaxed);
             }
             else if (queue_size.compare_exchange_weak(
                         x, x - 1, std::memory_order_acquire, std::memory_order_relaxed))

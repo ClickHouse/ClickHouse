@@ -1,29 +1,18 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <Core/NamesAndTypes.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
-#include <DataTypes/Serializations/SerializationInfoTuple.h>
-#include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <IO/ReadBufferFromMemory.h>
-#include <IO/WriteBufferFromString.h>
 #include <Poco/JSON/Object.h>
 #include <Common/Exception.h>
-#include <Common/assert_cast.h>
-#include <Core/Block.h>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
-extern const int CORRUPTED_DATA;
-extern const int ILLEGAL_COLUMN;
-extern const int INCORRECT_DATA;
+extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -62,80 +51,29 @@ Poco::JSON::Object makeKindObj(const std::string & kind, size_t num_rows, size_t
     return obj;
 }
 
-template <typename F>
-void expectErrorCode(F && f, int code, const std::string & message_part = "")
+void expectMalformedKindFails([[maybe_unused]] const std::string & kind)
 {
-    try
-    {
-        f();
-        ADD_FAILURE() << "Expected an exception with code " << code;
-    }
-    catch (const DB::Exception & e)
-    {
-        EXPECT_EQ(e.code(), code) << e.message();
-        if (!message_part.empty())
-            EXPECT_THAT(e.message(), testing::HasSubstr(message_part));
-    }
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    GTEST_SKIP() << "this test trigger LOGICAL_ERROR, runs only if DEBUG_OR_SANITIZER_BUILD is not defined";
+#else
+    EXPECT_THROW(
+        {
+            try
+            {
+                SerializationInfo info({ISerialization::Kind::DEFAULT}, defaultSettings());
+                auto obj = makeKindObj(kind, 100, 10);
+                info.fromJSON(obj);
+            }
+            catch (const DB::Exception & e)
+            {
+                ASSERT_EQ(DB::ErrorCodes::LOGICAL_ERROR, e.code());
+                EXPECT_THAT(e.what(), testing::HasSubstr("Unknown serialization kind"));
+                throw;
+            }
+        },
+        DB::Exception);
+#endif
 }
-
-void expectMalformedKindFails(const std::string & kind)
-{
-    SerializationInfo info({ISerialization::Kind::DEFAULT}, defaultSettings());
-    auto obj = makeKindObj(kind, 100, 10);
-    expectErrorCode([&] { info.fromJSON(obj); }, ErrorCodes::CORRUPTED_DATA, "Unknown serialization kind");
-}
-
-/// Makes a `serialization.json` of version 0 with one column entry.
-std::string makeInfosJSON(const std::string & column_entry)
-{
-    return R"({"columns":[)" + column_entry + R"(],"version":0})";
-}
-
-std::string makeColumnEntry(const std::string & name, const std::string & kind)
-{
-    return R"({"kind":")" + kind + R"(","name":")" + name + R"(","num_defaults":5,"num_rows":10})";
-}
-
-std::string makeTupleElementEntry(const std::string & kind)
-{
-    return R"({"kind":")" + kind + R"(","num_defaults":5,"num_rows":10})";
-}
-
-ISerialization::KindStack readKindStackFromJSON(const NamesAndTypesList & columns, const std::string & json, const std::string & name)
-{
-    auto infos = SerializationInfoByName::readJSONFromString(columns, json);
-    auto info = infos.tryGet(name);
-    EXPECT_NE(info, nullptr);
-    return info ? info->getKindStack() : ISerialization::KindStack{};
-}
-
-void expectJSONRejected(const NamesAndTypesList & columns, const std::string & json)
-{
-    expectErrorCode([&] { SerializationInfoByName::readJSONFromString(columns, json); }, ErrorCodes::INCORRECT_DATA);
-}
-
-DataTypePtr uint64Type()
-{
-    return std::make_shared<DataTypeUInt64>();
-}
-
-DataTypePtr mapType()
-{
-    return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), uint64Type());
-}
-
-DataTypePtr tupleType()
-{
-    return std::make_shared<DataTypeTuple>(DataTypes{uint64Type(), uint64Type()}, Strings{"a", "b"});
-}
-
-/// Tuple(a Tuple(x UInt64, y UInt64), b UInt64).
-DataTypePtr nestedTupleType()
-{
-    auto inner = std::make_shared<DataTypeTuple>(DataTypes{uint64Type(), uint64Type()}, Strings{"x", "y"});
-    return std::make_shared<DataTypeTuple>(DataTypes{inner, uint64Type()}, Strings{"a", "b"});
-}
-
 }
 
 TEST(SerializationInfoJSON, RoundTripDefault)
@@ -262,119 +200,9 @@ TEST(SerializationInfoJSON, FromJSONOverwritesExistingData)
     EXPECT_EQ(info.getData().num_defaults, 1999);
 }
 
-TEST(SerializationInfoByNameJSON, WriteJSONCanBeReadBack)
-{
-    SerializationInfoSettings settings;
-    settings.ratio_of_defaults_for_sparse = 0.5;
-    settings.choose_kind = true;
-    settings.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
-    settings.string_serialization_version = MergeTreeStringSerializationVersion::WITH_SIZE_STREAM;
-    settings.propagate_types_serialization_versions_to_nested_types = true;
-
-    auto string_type = std::make_shared<DataTypeString>();
-    NamesAndTypesList columns
-    {
-        {"string\"with\\escapes", string_type},
-        {"tuple", std::make_shared<DataTypeTuple>(DataTypes{string_type, string_type}, Strings{"a", "b"})},
-    };
-
-    SerializationInfoByName infos(columns, settings);
-
-    WriteBufferFromOwnString out;
-    infos.writeJSON(out);
-    auto json = out.str();
-
-    EXPECT_THAT(json, testing::HasSubstr(R"("name":"string\"with\\escapes")"));
-    EXPECT_THAT(json, testing::HasSubstr(R"("subcolumns")"));
-    EXPECT_THAT(json, testing::HasSubstr(R"("types_serialization_versions")"));
-
-    auto restored = SerializationInfoByName::readJSONFromString(columns, json);
-    EXPECT_EQ(restored.getVersion(), MergeTreeSerializationInfoVersion::WITH_TYPES);
-    EXPECT_EQ(restored.getSettings().string_serialization_version, MergeTreeStringSerializationVersion::WITH_SIZE_STREAM);
-    EXPECT_TRUE(restored.getSettings().propagate_types_serialization_versions_to_nested_types);
-    EXPECT_NE(restored.tryGet("string\"with\\escapes"), nullptr);
-    EXPECT_NE(restored.tryGet("tuple"), nullptr);
-}
-
-TEST(SerializationInfoByNameJSON, MissingColumnsDoNotDowngradeConfiguredVersion)
-{
-    SerializationInfoSettings settings;
-    settings.version = MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS;
-
-    SerializationInfoByName infos(settings);
-    infos.setMissingColumns({
-        {.name = "z", .type_name = "String"},
-        {.name = "a", .type_name = "UInt64"},
-    });
-
-    WriteBufferFromOwnString out;
-    infos.writeJSON(out);
-    const auto json = out.str();
-    auto restored = SerializationInfoByName::readJSONFromString({}, json);
-
-    EXPECT_LT(json.find(R"("name":"a")"), json.find(R"("name":"z")"));
-    EXPECT_EQ(infos.getVersion(), settings.version);
-    EXPECT_EQ(restored.getVersion(), settings.version);
-    ASSERT_EQ(restored.getMissingColumns().size(), 2);
-    EXPECT_EQ(restored.getMissingColumns()[0].name, "a");
-    EXPECT_EQ(restored.getMissingColumns()[0].type_name, "UInt64");
-    EXPECT_EQ(restored.getMissingColumns()[1].name, "z");
-    EXPECT_EQ(restored.getMissingColumns()[1].type_name, "String");
-    ASSERT_NE(restored.getMissingColumnInfo("a"), nullptr);
-    EXPECT_EQ(restored.getMissingColumnInfo("a")->type_name, "UInt64");
-}
-
-TEST(SerializationInfoByNameJSON, RejectsMissingColumnsBeforeTheirFormatVersion)
-{
-    constexpr auto * json = R"({"columns":[],"missing_columns":[{"name":"value","type":"UInt64"}],"version":1})";
-    EXPECT_THROW(SerializationInfoByName::readJSONFromString({}, json), DB::Exception);
-}
-
-TEST(SerializationInfoByNameJSON, RejectsDuplicateMissingColumns)
-{
-    constexpr auto * json = R"({"columns":[],"types_serialization_versions":{"string":0},"missing_columns":[{"name":"value","type":"UInt64"},{"name":"value","type":"String"}],"version":2})";
-    EXPECT_THROW(SerializationInfoByName::readJSONFromString({}, json), DB::Exception);
-}
-
-TEST(SerializationInfoByNameJSON, RejectsUnknownMissingColumnField)
-{
-    constexpr auto * json = R"({"columns":[],"types_serialization_versions":{"string":0},"missing_columns":[{"name":"value","type":"UInt64","expression":"1"}],"version":2})";
-    EXPECT_THROW(SerializationInfoByName::readJSONFromString({}, json), DB::Exception);
-}
-
-TEST(SerializationInfoByNameJSON, RejectsPhysicalMissingColumnConflict)
-{
-    constexpr auto * json = R"({"columns":[],"types_serialization_versions":{"string":0},"missing_columns":[{"name":"value","type":"UInt64"}],"version":2})";
-    NamesAndTypesList columns{{"value", std::make_shared<DataTypeUInt64>()}};
-    EXPECT_THROW(SerializationInfoByName::readJSONFromString(columns, json), DB::Exception);
-}
-
-TEST(SerializationInfoByNameJSON, RejectsInvalidMissingColumnType)
-{
-    constexpr auto * json = R"({"columns":[],"types_serialization_versions":{"string":0},"missing_columns":[{"name":"value","type":"NotAType"}],"version":2})";
-    EXPECT_THROW(SerializationInfoByName::readJSONFromString({}, json), DB::Exception);
-}
-
-TEST(SerializationInfoSettings, OnlyWithTypesCanDowngradeToBasic)
-{
-    SerializationInfoSettings with_types;
-    with_types.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
-    with_types.tryDowngradeToBasic();
-    EXPECT_EQ(with_types.version, MergeTreeSerializationInfoVersion::BASIC);
-
-    SerializationInfoSettings with_nested_propagation;
-    with_nested_propagation.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
-    with_nested_propagation.propagate_types_serialization_versions_to_nested_types = true;
-    with_nested_propagation.tryDowngradeToBasic();
-    EXPECT_EQ(with_nested_propagation.version, MergeTreeSerializationInfoVersion::WITH_TYPES);
-
-    SerializationInfoSettings with_missing;
-    with_missing.version = MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS;
-    with_missing.tryDowngradeToBasic();
-    EXPECT_EQ(with_missing.version, MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS);
-}
-
-/// Malformed kind tests. The kind name comes from stored data, so stringToKind throws CORRUPTED_DATA.
+/// Malformed kind tests.
+/// stringToKind throws LOGICAL_ERROR which aborts in debug builds
+/// but throws a catchable exception in release builds.
 
 TEST(SerializationInfoJSON, FromJSONEmptyKind)
 {
@@ -488,195 +316,6 @@ TEST(SerializationInfoBinary, AcceptsDetachedOverReplicatedOverSparse)
         ISerialization::Kind::REPLICATED,
         ISerialization::Kind::DETACHED};
     EXPECT_EQ(info.getKindStack(), expected);
-}
-
-/// The binary path reads all stacks first, then checks them. The rules for tuple elements must stay the same.
-TEST(SerializationInfoBinary, TupleRejectsDetachedElement)
-{
-    /// Tuple stack {Default}, then the element stacks {Default, Detached} and {Default}.
-    const char kinds[] = {0, 2, 0};
-    ReadBufferFromMemory in(kinds, sizeof(kinds));
-
-    auto info = tupleType()->createSerializationInfo(defaultSettings());
-    expectErrorCode([&] { info->deserializeFromKindsBinary(in, ISerialization::KindSet::all()); }, ErrorCodes::INCORRECT_DATA);
-}
-
-TEST(SerializationInfoBinary, TupleAcceptsDetachedTupleWithSparseElement)
-{
-    /// Tuple stack {Default, Detached}, then the element stacks {Default, Sparse} and {Default}.
-    const char kinds[] = {2, 1, 0};
-    ReadBufferFromMemory in(kinds, sizeof(kinds));
-
-    auto info = tupleType()->createSerializationInfo(defaultSettings());
-    info->deserializeFromKindsBinary(in, ISerialization::KindSet::all());
-
-    const auto & tuple_info = assert_cast<const SerializationInfoTuple &>(*info);
-    EXPECT_EQ(info->getKindStack(), (ISerialization::KindStack{ISerialization::Kind::DEFAULT, ISerialization::Kind::DETACHED}));
-    EXPECT_EQ(tuple_info.getElementKindStack(0), (ISerialization::KindStack{ISerialization::Kind::DEFAULT, ISerialization::Kind::SPARSE}));
-    EXPECT_EQ(tuple_info.getElementKindStack(1), ISerialization::KindStack{ISerialization::Kind::DEFAULT});
-}
-
-TEST(SerializationKindStack, CheckKindStack)
-{
-    using Kind = ISerialization::Kind;
-    const auto all = ISerialization::KindSet::all();
-
-    ISerialization::checkKindStack({Kind::DEFAULT}, all);
-    ISerialization::checkKindStack({Kind::DEFAULT, Kind::SPARSE}, SerializationInfo::persistent_kinds);
-    ISerialization::checkKindStack({Kind::DEFAULT, Kind::SPARSE, Kind::REPLICATED, Kind::DETACHED}, all);
-
-    auto expect_rejected = [](const ISerialization::KindStack & stack, ISerialization::KindSet allowed)
-    {
-        expectErrorCode([&] { ISerialization::checkKindStack(stack, allowed); }, ErrorCodes::INCORRECT_DATA);
-    };
-
-    expect_rejected({}, all);
-    expect_rejected({Kind::SPARSE}, all);
-    expect_rejected({Kind::DEFAULT, Kind::SPARSE, Kind::SPARSE}, all);
-    expect_rejected({Kind::DEFAULT, Kind::DEFAULT}, all);
-    expect_rejected({Kind::DEFAULT, Kind::DETACHED, Kind::SPARSE}, all);
-    expect_rejected({Kind::DEFAULT, Kind::REPLICATED, Kind::SPARSE}, all);
-    expect_rejected({Kind::DEFAULT, Kind::DETACHED}, SerializationInfo::persistent_kinds);
-    expect_rejected({Kind::DEFAULT, Kind::REPLICATED}, SerializationInfo::persistent_kinds);
-}
-
-TEST(SerializationInfoByNameJSON, AcceptsPersistentKinds)
-{
-    using Kind = ISerialization::Kind;
-    NamesAndTypesList columns{{"x", uint64Type()}};
-
-    EXPECT_EQ(readKindStackFromJSON(columns, makeInfosJSON(makeColumnEntry("x", "Default")), "x"), ISerialization::KindStack{Kind::DEFAULT});
-    EXPECT_EQ(
-        readKindStackFromJSON(columns, makeInfosJSON(makeColumnEntry("x", "Sparse")), "x"),
-        (ISerialization::KindStack{Kind::DEFAULT, Kind::SPARSE}));
-}
-
-/// Old versions can write Sparse for a Tuple itself and an entry for a column of any type. Such parts must stay readable.
-TEST(SerializationInfoByNameJSON, AcceptsSparseOnTupleAndMap)
-{
-    using Kind = ISerialization::Kind;
-    NamesAndTypesList columns{{"t", tupleType()}, {"m", mapType()}};
-
-    auto tuple_entry = R"({"kind":"Sparse","name":"t","num_defaults":5,"num_rows":10,"subcolumns":[)"
-        + makeTupleElementEntry("Sparse") + "," + makeTupleElementEntry("Default") + "]}";
-    auto json = R"({"columns":[)" + tuple_entry + "," + makeColumnEntry("m", "Sparse") + R"(],"version":0})";
-
-    auto infos = SerializationInfoByName::readJSONFromString(columns, json);
-    ASSERT_NE(infos.tryGet("t"), nullptr);
-    ASSERT_NE(infos.tryGet("m"), nullptr);
-    EXPECT_EQ(infos.tryGet("t")->getKindStack(), (ISerialization::KindStack{Kind::DEFAULT, Kind::SPARSE}));
-    EXPECT_EQ(infos.tryGet("m")->getKindStack(), (ISerialization::KindStack{Kind::DEFAULT, Kind::SPARSE}));
-
-    /// The Sparse kind of the Tuple itself is ignored, so the Tuple gets its usual serialization.
-    auto serialization = tupleType()->getSerialization(*infos.tryGet("t"));
-    EXPECT_EQ(serialization->getKindStack(), ISerialization::KindStack{Kind::DEFAULT});
-}
-
-TEST(SerializationInfoByNameJSON, AcceptsWrittenSparseColumns)
-{
-    SerializationInfoSettings settings;
-    settings.ratio_of_defaults_for_sparse = 0.5;
-    settings.choose_kind = true;
-
-    NamesAndTypesList columns{{"x", uint64Type()}, {"t", tupleType()}};
-    SerializationInfoByName infos(columns, settings);
-    auto x_column = uint64Type()->createColumn();
-    x_column->insertManyDefaults(10);
-    auto t_column = tupleType()->createColumn();
-    t_column->insertManyDefaults(10);
-    infos.add(Block{ColumnWithTypeAndName(std::move(x_column), uint64Type(), "x"), ColumnWithTypeAndName(std::move(t_column), tupleType(), "t")});
-
-    WriteBufferFromOwnString out;
-    infos.writeJSON(out);
-    auto json = out.str();
-    EXPECT_THAT(json, testing::HasSubstr(R"("kind":"Sparse")"));
-
-    auto restored = SerializationInfoByName::readJSONFromString(columns, json);
-    ASSERT_NE(restored.tryGet("x"), nullptr);
-    EXPECT_EQ(restored.tryGet("x")->getKindStack(), infos.tryGet("x")->getKindStack());
-}
-
-TEST(SerializationInfoByNameJSON, RejectsKindsThatAreNotPersistent)
-{
-    NamesAndTypesList columns{{"x", uint64Type()}, {"m", mapType()}};
-
-    for (const auto * kind : {"SparseOverSparse", "SparseOverSparseOverSparse", "Detached", "Replicated", "DetachedOverSparse", "SparseOverDetached", "SparseOverDefault"})
-        expectJSONRejected(columns, makeInfosJSON(makeColumnEntry("x", kind)));
-
-    expectJSONRejected(columns, makeInfosJSON(makeColumnEntry("m", "Detached")));
-    expectJSONRejected(columns, makeInfosJSON(makeColumnEntry("m", "Replicated")));
-    expectJSONRejected(columns, makeInfosJSON(makeColumnEntry("m", "SparseOverSparse")));
-}
-
-TEST(SerializationInfoByNameJSON, ErrorShowsColumnName)
-{
-    NamesAndTypesList columns{{"some_column", uint64Type()}};
-    expectErrorCode(
-        [&] { SerializationInfoByName::readJSONFromString(columns, makeInfosJSON(makeColumnEntry("some_column", "SparseOverSparse"))); },
-        ErrorCodes::INCORRECT_DATA,
-        "some_column");
-}
-
-TEST(SerializationInfoByNameJSON, RejectsBadTupleStacks)
-{
-    NamesAndTypesList columns{{"t", tupleType()}, {"n", nestedTupleType()}};
-
-    auto make_tuple = [](const std::string & kind, const std::string & first, const std::string & second)
-    {
-        return R"({"kind":")" + kind + R"(","name":"t","num_defaults":5,"num_rows":10,"subcolumns":[)"
-            + makeTupleElementEntry(first) + "," + makeTupleElementEntry(second) + "]}";
-    };
-
-    expectJSONRejected(columns, makeInfosJSON(make_tuple("Detached", "Default", "Default")));
-    expectJSONRejected(columns, makeInfosJSON(make_tuple("Default", "Detached", "Default")));
-    expectJSONRejected(columns, makeInfosJSON(make_tuple("Default", "Default", "Replicated")));
-    expectJSONRejected(columns, makeInfosJSON(make_tuple("Default", "SparseOverSparse", "Default")));
-
-    /// A bad stack in an element of a nested tuple.
-    auto make_nested = [](const std::string & inner_kind)
-    {
-        auto inner = R"({"kind":"Default","num_defaults":5,"num_rows":10,"subcolumns":[)"
-            + makeTupleElementEntry(inner_kind) + "," + makeTupleElementEntry("Default") + "]}";
-        return R"({"kind":"Default","name":"n","num_defaults":5,"num_rows":10,"subcolumns":[)"
-            + inner + "," + makeTupleElementEntry("Default") + "]}";
-    };
-
-    EXPECT_EQ(readKindStackFromJSON(columns, makeInfosJSON(make_nested("Sparse")), "n"), ISerialization::KindStack{ISerialization::Kind::DEFAULT});
-    expectJSONRejected(columns, makeInfosJSON(make_nested("SparseOverSparse")));
-    expectJSONRejected(columns, makeInfosJSON(make_nested("Detached")));
-}
-
-/// `fromJSON` only parses. A caller that skips `SerializationInfoByName::readJSON` must not get a double Sparse wrapper.
-TEST(SerializationKindStack, WrapRejectsBadStack)
-{
-    using Kind = ISerialization::Kind;
-    auto info = uint64Type()->createSerializationInfo(defaultSettings());
-
-    info->setKindStack({Kind::DEFAULT, Kind::SPARSE, Kind::SPARSE});
-    expectErrorCode([&] { uint64Type()->getSerialization(*info); }, ErrorCodes::INCORRECT_DATA);
-
-    info->setKindStack({Kind::DEFAULT, Kind::DETACHED, Kind::SPARSE});
-    expectErrorCode([&] { uint64Type()->getSerialization(*info); }, ErrorCodes::INCORRECT_DATA);
-
-    info->setKindStack({Kind::DEFAULT, Kind::SPARSE});
-    EXPECT_EQ(uint64Type()->getSerialization(*info)->getKindStack(), (ISerialization::KindStack{Kind::DEFAULT, Kind::SPARSE}));
-}
-
-/// A dynamic subcolumn of a Map needs `SerializationMap`. Another serialization gives an error, not a bad cast.
-TEST(SerializationKindStack, MapKeySubcolumnOfWrappedMap)
-{
-    using Kind = ISerialization::Kind;
-    auto type = mapType();
-    NameAndTypePair subcolumn("m", "key_a", type, uint64Type());
-
-    auto info = type->createSerializationInfo(defaultSettings());
-    EXPECT_NE(IDataType::getSerialization(subcolumn, *info), nullptr);
-
-    for (const auto & stack : {ISerialization::KindStack{Kind::DEFAULT, Kind::DETACHED}, ISerialization::KindStack{Kind::DEFAULT, Kind::REPLICATED}})
-    {
-        info->setKindStack(stack);
-        expectErrorCode([&] { IDataType::getSerialization(subcolumn, *info); }, ErrorCodes::ILLEGAL_COLUMN, "SerializationMap");
-    }
 }
 
 }

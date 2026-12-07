@@ -1,14 +1,9 @@
 -- Tags: no-parallel-replicas
--- Disable force_primary_key_reverse_order: Tests read-in-order optimization sensitive to sort direction
-SET force_primary_key_reverse_order = 0;
-
 -- ^ because we are using query_log
 -- add_minmax_index_for_numeric_columns=0: Different read rows
 
 SET read_in_order_use_virtual_row = 1;
 SET use_query_condition_cache = 0;
-SET use_skip_indexes_for_top_k = 0;
-SET use_top_k_dynamic_filtering = 0;
 
 DROP TABLE IF EXISTS t;
 
