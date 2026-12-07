@@ -4,7 +4,7 @@
 template void RangeHashedDictionary<DictionaryKeyType>::getItemsImpl<ValueType, IsNullable, DictionaryDefaultValueExtractor<AttributeType>>( \
     const Attribute & attribute,\
     const typename RangeHashedDictionary<DictionaryKeyType>::AttributeContainerType<ValueType> & attribute_container,\
-    const PaddedPODArray<UInt64> & value_indexes,\
+    PaddedSpan<const UInt64> value_indexes,\
     size_t keys_found,\
     typename RangeHashedDictionary<DictionaryKeyType>::ValueSetterFunc<ValueType> && set_value,\
     DictionaryDefaultValueExtractor<AttributeType> & default_value_extractor) const;
@@ -23,7 +23,7 @@ template <typename ValueType, bool is_nullable, typename DefaultValueExtractor>
 void RangeHashedDictionary<dictionary_key_type>::getItemsImpl(
     const Attribute & attribute,
     const typename RangeHashedDictionary<dictionary_key_type>::AttributeContainerType<ValueType> & attribute_container,
-    const PaddedPODArray<UInt64> & value_indexes,
+    PaddedSpan<const UInt64> value_indexes,
     size_t keys_found,
     typename RangeHashedDictionary<dictionary_key_type>::ValueSetterFunc<ValueType> && set_value,
     DefaultValueExtractor & default_value_extractor) const

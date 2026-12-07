@@ -40,6 +40,7 @@
 #include <Processors/Transforms/DroppingTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/ExternalDistinctTransform.h>
+#include <Processors/Transforms/ExternalLimitByTransform.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <Processors/Transforms/InequalityJoinTransform.h>
 #include <Processors/Transforms/IntersectOrExceptTransform.h>
@@ -394,7 +395,8 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
             }
 
             /// Case 6.
-            if (typeid_cast<LimitByTransform *>(processor) || typeid_cast<LimitBySortedStreamTransform *>(processor))
+            if (typeid_cast<LimitByTransform *>(processor) || typeid_cast<LimitBySortedStreamTransform *>(processor)
+                || typeid_cast<ExternalLimitByTransform *>(processor))
             {
                 exact_counters[{limit_being_counted, static_cast<size_t>(limit_input_port)}].emplace(processor);
                 continue;
@@ -944,6 +946,16 @@ Pipe QueryPipeline::toPipeWithOutputProcessor(QueryPipeline pipeline, ProcessorP
     auto processors = std::move(pipeline.processors);
     processors->emplace_back(std::move(output_processor));
     return Pipe(std::move(processors));
+}
+
+VectorWithMemoryTracking<ProcessorsProfileLogInfo> QueryPipeline::getProcessorsProfileLogInfo() const
+{
+    VectorWithMemoryTracking<ProcessorsProfileLogInfo> infos;
+    infos.reserve(processors->size() + removed_processor_profiles->size());
+    for (const auto & processor : *processors)
+        infos.push_back(processor->getProcessorsProfileLogInfo());
+    infos.insert(infos.end(), removed_processor_profiles->begin(), removed_processor_profiles->end());
+    return infos;
 }
 
 void QueryPipeline::addCompletedPipeline(QueryPipeline && other)
