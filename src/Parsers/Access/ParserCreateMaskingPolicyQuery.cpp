@@ -228,8 +228,8 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     query->database = std::move(database);
     query->table_name = std::move(table_name);
     query->new_name = std::move(new_name);
-    query->update_assignments = std::move(update_assignments);
-    query->where_condition = std::move(where_condition);
+    query->set(query->update_assignments, std::move(update_assignments));
+    query->set(query->where_condition, std::move(where_condition));
     query->roles = std::move(roles);
     query->priority = priority;
     query->storage_name = std::move(storage_name);

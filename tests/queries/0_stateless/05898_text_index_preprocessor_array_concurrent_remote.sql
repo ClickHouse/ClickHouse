@@ -21,18 +21,19 @@ SETTINGS prefer_localhost_replica = 0;
 
 DROP TABLE tab;
 
--- Analysis folds the constant `if`, so `expr` shows whether building the index rewrote the stored expression.
--- The preprocessor refers to the index expression by its analyzed name.
+-- `expr` shows whether building the index rewrote the stored expression (e.g. folded the constant `if`).
+-- The preprocessor refers to the index expression as written. The data is lowercase, so the count
+-- does not depend on whether the query is served by the index.
 CREATE TABLE tab_expr
 (
     arr Array(String),
     INDEX idx arrayMap(x -> if(1, concat(x, 'x'), x), arr)
-        TYPE text(tokenizer = 'array', preprocessor = lower(arrayMap(x -> concat(x, 'x'), arr)))
+        TYPE text(tokenizer = 'array', preprocessor = lower(arrayMap(x -> if(1, concat(x, 'x'), x), arr)))
 )
 ENGINE = MergeTree ORDER BY tuple();
 
 SELECT expr FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 'tab_expr';
-INSERT INTO tab_expr VALUES (['Hello', 'World']);
+INSERT INTO tab_expr VALUES (['hello', 'world']);
 SELECT count() FROM tab_expr WHERE hasAnyTokens(arrayMap(x -> concat(x, 'x'), arr), ['hellox']);
 SELECT expr FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 'tab_expr';
 
