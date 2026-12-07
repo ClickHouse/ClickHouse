@@ -1,0 +1,54 @@
+Parquet
+id	UInt8					
+s	LowCardinality(String)					
+id	UInt8					
+s	LowCardinality(String)					
+id UInt64, s String
+id	UInt64					
+s	String					
+0	0	UInt8	LowCardinality(String)
+1	1	UInt8	LowCardinality(String)
+2	2	UInt8	LowCardinality(String)
+id	UInt8					
+s	String					
+ORC
+id	UInt8					
+s	LowCardinality(String)					
+id	UInt8					
+s	LowCardinality(String)					
+id Nullable(Int64), s Nullable(String)
+id	Nullable(Int64)					
+s	Nullable(String)					
+0	0	UInt8	LowCardinality(String)
+1	1	UInt8	LowCardinality(String)
+2	2	UInt8	LowCardinality(String)
+id	UInt8					
+s	Nullable(String)					
+Arrow
+id	UInt8					
+s	LowCardinality(String)					
+id	UInt8					
+s	LowCardinality(String)					
+id UInt64, s String
+id	UInt64					
+s	String					
+0	0	UInt8	LowCardinality(String)
+1	1	UInt8	LowCardinality(String)
+2	2	UInt8	LowCardinality(String)
+id	UInt8					
+s	String					
+Avro
+id	UInt8					
+s	LowCardinality(String)					
+id	UInt8					
+s	LowCardinality(String)					
+id Int64, s String
+id	Int64					
+s	String					
+0	0	UInt8	LowCardinality(String)
+1	1	UInt8	LowCardinality(String)
+2	2	UInt8	LowCardinality(String)
+id	UInt8					
+s	String					
+id	UInt64					
+s	String					
