@@ -100,7 +100,7 @@ echo "--- grant on some of the inserted columns of the alias table"
 for async_insert in 0 1; do
     $CLICKHOUSE_CLIENT --user "$partial_user" --password password --send_logs_level=none \
         -q "INSERT INTO partial_alias (x, y) SETTINGS async_insert = $async_insert, wait_for_async_insert = 0 VALUES (1, 2)" 2>&1 \
-        | grep -oE '\(ACCESS_DENIED\)|INSERT\(x, y\)|hidden_05898' | sort -u
+        | grep -oE '\(ACCESS_DENIED\)|\.partial_alias\b|hidden_05898' | sort -u
 done
 
 echo "--- with the grant"

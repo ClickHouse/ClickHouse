@@ -22,9 +22,9 @@ OK
 (ACCESS_DENIED)
 --- grant on some of the inserted columns of the alias table
 (ACCESS_DENIED)
-INSERT(x, y)
+.partial_alias
 (ACCESS_DENIED)
-INSERT(x, y)
+.partial_alias
 --- with the grant
 OK
 OK
