@@ -21,7 +21,9 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/extractTableFunctionFromSelectQuery.h>
 
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Storages/HivePartitioningUtils.h>
 
 #include <TableFunctions/TableFunctionURLCluster.h>
@@ -56,7 +58,7 @@ StorageURLCluster::StorageURLCluster(
     const ConstraintsDescription & constraints_,
     const StorageURL::Configuration & configuration_)
     : IStorageCluster(cluster_name_, table_id_, getLogger("StorageURLCluster (" + table_id_.getFullTableName() + ")"))
-    , uri(uri_), format_name(format_)
+    , uri(uri_), format_name(format_), body_literal(configuration_.body.literal)
 {
     /// A subquery `body(...)` is executed at request time, so every worker would re-execute it
     /// locally and could send a different payload (and receive a response of a different schema)
@@ -186,6 +188,23 @@ void StorageURLCluster::updateQueryToSendIfNeeded(
         /// they take their share of the work from the initiator rather than dispatching by it.
         if (!target_cluster_name.empty())
             args.front() = make_intrusive<ASTLiteral>(target_cluster_name);
+    }
+
+    /// Send the body the initiator evaluated rather than the expression: a non-constant-folded expression such as
+    /// `hostName()` would be evaluated by every worker on its own, so the workers would send different bodies.
+    if (body_literal)
+    {
+        for (auto & arg : args)
+        {
+            auto * function = arg->as<ASTFunction>();
+            if (function && function->name == "body")
+            {
+                auto * body_args = function->arguments->as<ASTExpressionList>();
+                if (!body_args)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected the arguments of `body` to be an expression list");
+                body_args->children = {make_intrusive<ASTLiteral>(*body_literal)};
+            }
+        }
     }
 }
 

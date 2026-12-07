@@ -6,7 +6,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 set -e
 
-PORT_FILE=$(mktemp "./${CLICKHOUSE_DATABASE}.XXXXXX.port")
+# A file in `CLICKHOUSE_TMP` rather than `mktemp` in the current directory: the latter never got the port on macOS.
+PORT_FILE="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.port"
+rm -f "$PORT_FILE"
 python3 -u - "$PORT_FILE" <<'PY' &
 import json
 import sys
