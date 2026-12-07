@@ -19,3 +19,5 @@ Set `throw_on_unknown_storage_setting = 0` to ignore it. (BAD_ARGUMENTS)
 x	UInt32					
 Ignoring unknown key `foo_bar` passed over named collection
 x	Int32					
+-- a stored definition keeps loading with such a key, also from a table function
+x	UInt32					

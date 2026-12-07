@@ -444,11 +444,14 @@ public:
     /// Azure uses it the same way.
     bool is_loading_from_existing_metadata = false;
 
-    /// Set when the table definition is replayed from stored metadata (see `isReplayedTableDefinition`), by the storage
-    /// or, for `CREATE TABLE ... AS table_function(...)`, by the table function: the inferred `format` or `structure` stored
-    /// over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted, and so are unknown S3 key-value arguments
-    /// and unknown HDFS and Local named collection overrides.
+    /// Set by the storage when the table definition is replayed from stored metadata (see `isReplayedTableDefinition`):
+    /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
+
+    /// Set by the table function when its arguments come from a stored definition: unknown S3 key-value arguments
+    /// and unknown HDFS and Local named collection overrides are then accepted. Unlike `is_replayed_definition`, it
+    /// exempts no other check.
+    bool arguments_from_stored_definition = false;
 
     /// Set by `initialize` when the arguments come from a named collection.
     bool initialized_from_named_collection = false;

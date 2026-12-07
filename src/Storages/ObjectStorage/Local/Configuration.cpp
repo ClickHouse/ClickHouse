@@ -150,7 +150,7 @@ void StorageLocalConfiguration::fromDisk(const String & disk_name_, ASTs & args,
 void StorageLocalConfiguration::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
     /// A stored definition keeps loading with the keys it was created with.
-    if (!is_replayed_definition)
+    if (!is_replayed_definition && !arguments_from_stored_definition)
         validateNamedCollectionOverrides(collection, named_collection_keys, context);
 
     LocalStorageParsedArguments parsed_arguments;

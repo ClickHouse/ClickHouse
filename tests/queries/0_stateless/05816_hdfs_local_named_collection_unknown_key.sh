@@ -64,3 +64,7 @@ ${CLICKHOUSE_CLIENT} --send_logs_level=warning --throw_on_unknown_storage_settin
     | grep -o "Ignoring unknown key \`foo_bar\` passed over named collection" | head -1
 ${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 0 -q "CREATE TABLE t_hdfs (x UInt32) ENGINE = HDFS(${NC}_hdfs, formt = 'CSV'); DROP TABLE t_hdfs"
 ${CLICKHOUSE_CLIENT} --send_logs_level=error --compatibility 26.9 -q "DESCRIBE TABLE icebergLocal(${NC}_local, foo_bar = 'x')"
+
+echo "-- a stored definition keeps loading with such a key, also from a table function"
+${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 0 -q "CREATE TABLE t_as AS hdfs(${NC}_hdfs, foo_bar = 'x')"
+${CLICKHOUSE_CLIENT} -q "DETACH TABLE t_as; ATTACH TABLE t_as; DESCRIBE TABLE t_as"

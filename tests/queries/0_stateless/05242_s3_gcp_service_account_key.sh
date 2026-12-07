@@ -82,7 +82,8 @@ expect_denied "dynamic_disk_without_key" "
         http_client = 'gcp_oauth')"
 
 # The key is masked in the logged query (named-collection override) and in the logged query of the explicit-url
-# engine form, which rejects the key.
+# engine form, which rejects the key. A stored definition with the key is checked in
+# tests/integration/test_backward_compatibility/test_s3_unknown_key_value_argument.py.
 # A value shaped like a real key file: the whole value is replaced by '[HIDDEN]', no field of it is kept.
 SA_KEY_JSON='{"type": "service_account", "client_email": "leak-check@project.iam.gserviceaccount.com", "private_key": "SA_KEY_LEAK_CHECK"}'
 
@@ -109,10 +110,15 @@ check_masked "query_log_masking" "$($CLICKHOUSE_CLIENT -m -q "
     ORDER BY event_time_microseconds LIMIT 1")"
 
 engine_qid="05242_engine_${DB}_${RANDOM}"
-$CLICKHOUSE_CLIENT --query_id "${engine_qid}" -q "
+engine_out="$($CLICKHOUSE_CLIENT --query_id "${engine_qid}" -q "
     CREATE TABLE ${TABLE}_engine (x UInt8)
     ENGINE = S3('http://localhost:11111/test/${DB}_engine.tsv', 'ak', 'sak', google_service_account_key = '${SA_KEY_JSON}', format = 'TSV')
-" > /dev/null 2>&1
+" 2>&1)"
+if echo "${engine_out}" | grep -q "Unexpected key-value argument \`google_service_account_key\`.*(BAD_ARGUMENTS)"; then
+    echo "engine_form_rejected: pass"
+else
+    echo "engine_form_rejected: fail (${engine_out//$'\n'/ })"
+fi
 check_masked "engine_form_query_log_masking" "$($CLICKHOUSE_CLIENT -m -q "
     SYSTEM FLUSH LOGS query_log;
     SELECT query FROM system.query_log
