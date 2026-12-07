@@ -2,13 +2,21 @@
 
 #include <algorithm>
 #include <limits>
+#include <tuple>
 
 #include <base/arithmeticOverflow.h>
+#include <base/sanitizer_defs.h>
 
+#include <Columns/IColumn.h>
+#include <Common/Exception.h>
+#include <Common/FieldVisitorToString.h>
+#include <Core/ConstantValue.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
-#include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/convertColumnToType.h>
+#include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Processors/Sources/NullSource.h>
 #include <QueryPipeline/SizeLimits.h>
@@ -28,6 +36,7 @@ extern const SettingsOverflowMode read_overflow_mode_leaf;
 
 namespace ErrorCodes
 {
+extern const int INVALID_LIMIT_EXPRESSION;
 extern const int TOO_MANY_ROWS;
 }
 
@@ -66,7 +75,80 @@ void addNullSource(Pipe & pipe, SharedHeader header)
 namespace
 {
 
-bool shouldPushdownLimit(const SelectQueryInfo & query_info, const InterpreterSelectQuery::LimitInfo & lim_info)
+/// The magnitude, sign, and fraction of `LIMIT` and `OFFSET`.
+struct LimitInfo
+{
+    UInt64 limit_length{0};
+    UInt64 limit_offset{0};
+    Float64 fractional_limit{0};
+    Float64 fractional_offset{0};
+    bool is_limit_length_negative{false};
+    bool is_limit_offset_negative{false};
+};
+
+/// The LIMIT/OFFSET expression value can be either UInt64 or Float64, negative or positive.
+NO_SANITIZE_UNSIGNED_OVERFLOW
+std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node, const ContextPtr & context, const std::string & expr)
+{
+    const auto constant = evaluateConstantExpressionAsColumn(node, context);
+    const auto & column = constant.getColumn();
+    const auto & type = constant.getType();
+
+    if (!isNativeNumber(type))
+        throw Exception(
+            ErrorCodes::INVALID_LIMIT_EXPRESSION, "Illegal type {} of {} expression, must be numeric type", type->getName(), expr);
+
+    // First check if it is nonnegative limit since they are more common
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>()))
+        return {converted->getUInt(0), 0, false};
+
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeInt64>()))
+    {
+        Int64 int_value = converted->getInt(0);
+        chassert(int_value < 0 && "nonnegative limit/offset values should be handled with UInt64");
+
+        const UInt64 magnitude = common::negateIgnoreOverflow(static_cast<UInt64>(int_value));
+        return {magnitude, 0, true};
+    }
+
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeFloat64>()))
+    {
+        auto value = converted->getFloat64(0);
+        if (value < 1 && value > 0)
+            return {0, value, false};
+    }
+
+    throw Exception(
+        ErrorCodes::INVALID_LIMIT_EXPRESSION,
+        "The value {} of {} expression is not representable as UInt64 or Int64 or Float64 in the range (0, 1)",
+        applyVisitor(FieldVisitorToString(), (*column)[0]),
+        expr);
+}
+
+LimitInfo getLimitLengthAndOffset(const ASTSelectQuery & query, const ContextPtr & context)
+{
+    LimitInfo lim_info;
+
+    if (query.limitLength())
+    {
+        std::tie(lim_info.limit_length, lim_info.fractional_limit, lim_info.is_limit_length_negative)
+            = getLimitOffsetValue(query.limitLength(), context, "LIMIT");
+
+        if (query.limitOffset() && (lim_info.limit_length || lim_info.fractional_limit > 0))
+        {
+            std::tie(lim_info.limit_offset, lim_info.fractional_offset, lim_info.is_limit_offset_negative)
+                = getLimitOffsetValue(query.limitOffset(), context, "OFFSET");
+        }
+    }
+    else if (query.limitOffset())
+    {
+        std::tie(lim_info.limit_offset, lim_info.fractional_offset, lim_info.is_limit_offset_negative)
+            = getLimitOffsetValue(query.limitOffset(), context, "OFFSET");
+    }
+    return lim_info;
+}
+
+bool shouldPushdownLimit(const SelectQueryInfo & query_info, const LimitInfo & lim_info)
 {
     /// Reject negative, fractional, and zero limits for pushdown, and limits whose
     /// `limit_length + limit_offset` does not fit in `UInt64`, leaving no representable bound.
@@ -140,7 +222,7 @@ std::optional<size_t> getLimitFromQueryInfo(const SelectQueryInfo & query_info, 
     if (!query_info.query)
         return {};
 
-    const auto lim_info = InterpreterSelectQuery::getLimitLengthAndOffset(query_info.query->as<ASTSelectQuery &>(), context);
+    const auto lim_info = getLimitLengthAndOffset(query_info.query->as<ASTSelectQuery &>(), context);
 
     if (!shouldPushdownLimit(query_info, lim_info))
         return {};

@@ -1,0 +1,33 @@
+default
+1	1
+2	0
+3	0
+4	1
+only with templates
+1	1
+2	0
+3	0
+4	1
+without templates
+1	1
+2	0
+3	0
+4	1
+different sets
+1	1
+2	0
+3	1
+4	0
+strings, tuples, NOT IN
+1	1
+2	0
+3	1
+4	0
+5	0
+6	1
+tuple
+1	(1,2)
+2	(3,4)
+tuple without templates
+1	(1,2)
+2	(3,4)

@@ -154,7 +154,7 @@ std::shared_ptr<std::timed_mutex> getSQLiteWriterMutex(const String & database_f
 /// the column it belongs to.
 std::optional<NameSet> getColumnNamesReferencedByFilter(const SelectQueryInfo & query_info)
 {
-    if (query_info.syntax_analyzer_result || !query_info.query_tree)
+    if (!query_info.query_tree)
         return std::nullopt;
 
     const auto * query_node = query_info.query_tree->as<QueryNode>();

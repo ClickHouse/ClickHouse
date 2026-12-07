@@ -25,7 +25,6 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/inplaceBlockConversions.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>

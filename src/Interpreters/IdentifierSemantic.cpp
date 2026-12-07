@@ -2,22 +2,13 @@
 
 #include <Common/typeid_cast.h>
 
-#include <Core/Settings.h>
-
-#include <Interpreters/Context.h>
 #include <Interpreters/StorageID.h>
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTSelectQuery.h>
 
 namespace DB
 {
-namespace Setting
-{
-    extern const SettingsBool asterisk_include_alias_columns;
-    extern const SettingsBool asterisk_include_materialized_columns;
-}
 
 namespace ErrorCodes
 {
@@ -310,22 +301,6 @@ void IdentifiersCollector::visit(const ASTPtr & node, IdentifiersCollector::Data
         data.idents.push_back(ident);
 }
 
-
-IdentifierMembershipCollector::IdentifierMembershipCollector(const ASTSelectQuery & select, ContextPtr context)
-{
-    if (ASTPtr with = select.with())
-        QueryAliasesNoSubqueriesVisitor(aliases).visit(with);
-    QueryAliasesNoSubqueriesVisitor(aliases).visit(select.select());
-
-    const auto & settings = context->getSettingsRef();
-    tables = getDatabaseAndTablesWithColumns(
-        getTableExpressions(select), context, settings[Setting::asterisk_include_alias_columns], settings[Setting::asterisk_include_materialized_columns]);
-}
-
-std::optional<size_t> IdentifierMembershipCollector::getIdentsMembership(ASTPtr ast) const
-{
-    return IdentifierSemantic::getIdentsMembership(ast, tables, aliases);
-}
 
 void splitConjunctionsAst(const ASTPtr & node, ASTs & result)
 {

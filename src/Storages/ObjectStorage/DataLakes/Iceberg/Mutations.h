@@ -8,7 +8,6 @@
 #if USE_AVRO
 
 #include <Databases/DataLake/ICatalog.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/evaluateConstantExpression.h>

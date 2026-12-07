@@ -13,15 +13,27 @@
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/ApplyWithAliasVisitor.h>
+#include <Interpreters/ApplyWithSubqueryVisitor.h>
+#include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IdentifierSemantic.h>
-#include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/SelectQueryOptions.h>
+#include <Interpreters/TreeRewriter.h>
+#include <Interpreters/addTypeConversionToAST.h>
+#include <Interpreters/replaceAliasColumnsInQuery.h>
+#include <Interpreters/replaceForPositionalArguments.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Planner/PlannerProjection.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTProjectionSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
@@ -57,12 +69,17 @@ namespace ErrorCodes
     extern const int NO_SUCH_PROJECTION_IN_TABLE;
     extern const int BAD_ARGUMENTS;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int UNKNOWN_IDENTIFIER;
 }
 
 namespace Setting
 {
 
+extern const SettingsUInt64 distributed_group_by_no_merge;
+extern const SettingsBool enable_global_with_statement;
+extern const SettingsBool enable_positional_arguments;
 extern const SettingsBool enable_positional_arguments_for_projections;
+extern const SettingsUInt64 max_expanded_ast_elements;
 extern const SettingsBool prefer_column_name_to_alias;
 
 }
@@ -245,6 +262,259 @@ VirtualColumnsDescription createProjectionVirtuals(const KeyDescription * partit
             virtuals.add(virtual_column);
 
     return virtuals;
+}
+
+/// What the description of a projection takes from the analysis of its query.
+struct ProjectionQueryAnalysis
+{
+    /// The columns of the table that the query reads.
+    Names required_columns;
+    /// The columns that a part of the projection stores.
+    Block sample_block;
+    /// The keys of the aggregation, without the constant ones.
+    NamesAndTypesList aggregation_keys;
+    bool has_aggregation = false;
+};
+
+/// `GLOBAL IN` over a list of values is an ordinary `IN`, and the stored column is named after the latter.
+void replaceGlobalInOverValues(ASTPtr & ast)
+{
+    for (auto & child : ast->children)
+        if (!child->as<ASTSelectQuery>())
+            replaceGlobalInOverValues(child);
+
+    auto * function = ast->as<ASTFunction>();
+    if (!function || !function->arguments || function->arguments->children.size() < 2)
+        return;
+
+    const auto & right_argument = function->arguments->children[1];
+    if (!right_argument->as<ASTLiteral>() && !right_argument->as<ASTFunction>())
+        return;
+
+    if (function->name == "globalIn")
+        function->name = "in";
+    else if (function->name == "globalNotIn")
+        function->name = "notIn";
+    else if (function->name == "globalNullIn")
+        function->name = "nullIn";
+    else if (function->name == "globalNotNullIn")
+        function->name = "notNullIn";
+}
+
+/// The order in which the syntax analysis first meets each expression: the columns of the table in their
+/// own order, then the expressions of `WHERE` and of `SELECT`, the arguments of a function before the function.
+void collectExpressionPositions(const ASTPtr & ast, std::unordered_map<String, size_t> & positions)
+{
+    if (ast->as<ASTSelectQuery>())
+        return;
+
+    for (const auto & child : ast->children)
+        collectExpressionPositions(child, positions);
+
+    if (dynamic_cast<const ASTWithAlias *>(ast.get()))
+        positions.emplace(ast->getColumnName(), positions.size());
+}
+
+/** Analyzes the query of a projection: rewrites it in place and tells which columns it reads and which
+  * columns a part of the projection stores.
+  *
+  * A part stores every expression under the name of that expression in the rewritten query, and the
+  * description of a projection is derived again from its definition each time the table is loaded.
+  * So the query is rewritten by the same syntax rules (`TreeRewriter`) that named the columns of the
+  * parts which exist already, and the stored columns keep the names, the types and the order that
+  * those rules give.
+  */
+ProjectionQueryAnalysis analyzeProjectionQuery(
+    ASTPtr & query_ast, const StoragePtr & source, QueryProcessingStage::Enum to_stage, const ContextPtr & query_context)
+{
+    auto context = Context::createCopy(query_context);
+    const Settings & settings = context->getSettingsRef();
+
+    if (settings[Setting::enable_global_with_statement])
+        ApplyWithAliasVisitor::visit(query_ast, settings[Setting::max_expanded_ast_elements]);
+    ApplyWithSubqueryVisitor::visit(query_ast, settings[Setting::max_expanded_ast_elements]);
+
+    auto metadata_snapshot = source->getInMemoryMetadataPtr(context, false);
+    auto storage_snapshot = source->getStorageSnapshot(metadata_snapshot, context);
+
+    /// The query has no `FROM`: it reads the columns of the source.
+    std::vector<TableWithColumnNamesAndTypes> tables_with_columns;
+    {
+        const auto & source_columns = metadata_snapshot->getColumns();
+        auto & table = tables_with_columns.emplace_back(DatabaseAndTableWithAlias{}, source_columns.getOrdinary());
+        table.addHiddenColumns(source_columns.getMaterialized());
+        table.addHiddenColumns(source_columns.getAliases());
+        table.addHiddenColumns(
+            metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::All).getNamesAndTypesList());
+    }
+
+    /// The optimizations of the AST are off, because they would remove aggregation keys from the result as constants.
+    auto options = SelectQueryOptions{to_stage}.ignoreAlias().ignoreASTOptimizations();
+    auto syntax_result
+        = TreeRewriter(context).analyzeSelect(query_ast, TreeRewriterResult({}, source, storage_snapshot), options, tables_with_columns);
+
+    replaceGlobalInOverValues(query_ast);
+
+    auto & select_query = query_ast->as<ASTSelectQuery &>();
+
+    ProjectionQueryAnalysis result;
+    result.required_columns = syntax_result->requiredSourceColumns();
+    Block source_header = storage_snapshot->getSampleBlockForColumns(result.required_columns);
+
+    result.has_aggregation = !syntax_result->aggregates.empty() || select_query.groupBy();
+
+    Names aggregation_key_names;
+    if (ASTPtr group_by_ast = select_query.groupBy())
+    {
+        ASTs & key_asts = group_by_ast->children;
+
+        if (settings[Setting::enable_positional_arguments])
+            for (auto & key_ast : key_asts)
+                replaceForPositionalArguments(key_ast, &select_query, ASTSelectQuery::Expression::GROUP_BY);
+
+        /// The keys are analyzed to tell the constant ones.
+        auto keys_dag = analyzeExpressionToActionsDAG(
+            group_by_ast, syntax_result->required_source_columns, context,
+            /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false);
+
+        /// Only the initiator of a query removes the constant keys.
+        bool remove_constant_keys
+            = context->getClientInfo().distributed_depth == 0 || settings[Setting::distributed_group_by_no_merge] > 0;
+
+        NameSet unique_keys;
+        for (ssize_t i = 0; i < static_cast<ssize_t>(key_asts.size()); ++i)
+        {
+            ssize_t size = key_asts.size();
+
+            const auto column_name = key_asts[i]->getColumnName();
+            const auto * node = keys_dag.tryFindInOutputs(column_name);
+            if (!node)
+                throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "Unknown identifier (in GROUP BY): {}", column_name);
+
+            /// A constant expression has a column.
+            if (remove_constant_keys && node->column)
+            {
+                select_query.group_by_with_constant_keys = true;
+
+                /// But the last key stays if there are no aggregate functions, otherwise there is nothing to aggregate by.
+                if (!syntax_result->aggregates.empty() || size > 1)
+                {
+                    if (i + 1 < size)
+                        key_asts[i] = std::move(key_asts.back());
+
+                    key_asts.pop_back();
+
+                    --i;
+                    continue;
+                }
+            }
+
+            if (unique_keys.insert(column_name).second)
+                aggregation_key_names.push_back(column_name);
+        }
+
+        if (key_asts.empty())
+        {
+            select_query.setExpression(ASTSelectQuery::Expression::GROUP_BY, {});
+            result.has_aggregation = !syntax_result->aggregates.empty();
+        }
+    }
+
+    /// The `ALIAS` columns are not stored: the query reads the columns that they are calculated from.
+    {
+        const ColumnsDescription & source_columns = metadata_snapshot->getColumns();
+        auto is_alias = [&](const String & column_name)
+        {
+            auto column_default = source_columns.getDefault(column_name);
+            return column_default && column_default->kind == ColumnDefaultKind::Alias;
+        };
+
+        if (std::ranges::any_of(result.required_columns, is_alias))
+        {
+            ASTPtr required_columns_expression = make_intrusive<ASTExpressionList>();
+            for (const auto & column_name : result.required_columns)
+            {
+                ASTPtr column_expression;
+                if (is_alias(column_name))
+                {
+                    column_expression = source_columns.getDefault(column_name)->expression->clone();
+                    /// An `ALIAS` column can read another one.
+                    replaceAliasColumnsInQuery(column_expression, source_columns, syntax_result->array_join_result_to_source, context);
+                    column_expression = addTypeConversionToAST(
+                        std::move(column_expression), source_columns.get(column_name).type->getName(), source_columns.getAll(), context);
+                    column_expression = setAlias(column_expression, column_name);
+                }
+                else
+                    column_expression = make_intrusive<ASTIdentifier>(column_name);
+
+                required_columns_expression->children.push_back(std::move(column_expression));
+            }
+
+            result.required_columns
+                = TreeRewriter(context).analyze(required_columns_expression, {}, source, storage_snapshot)->requiredSourceColumns();
+        }
+    }
+
+    if (to_stage == QueryProcessingStage::FetchColumns)
+    {
+        /// The part stores the columns of the table as they are.
+        result.sample_block = std::move(source_header);
+    }
+    else if (!result.has_aggregation)
+    {
+        /// The part stores the results of the expressions of `SELECT`, as the calculation of the projection gives them.
+        ProjectionPlanner planner(query_ast, ColumnsDescription(source_header.getNamesAndTypesList()), context);
+        auto header = planner.buildPlanForNormalProjection(source_header).getCurrentHeader();
+
+        std::unordered_map<String, size_t> positions;
+        for (const auto & column : syntax_result->required_source_columns)
+            positions.emplace(column.name, positions.size());
+        if (select_query.where())
+            collectExpressionPositions(select_query.where(), positions);
+        collectExpressionPositions(select_query.select(), positions);
+
+        auto columns = header->getColumnsWithTypeAndName();
+        auto position_of = [&](const ColumnWithTypeAndName & column)
+        {
+            auto it = positions.find(column.name);
+            return it == positions.end() ? positions.size() : it->second;
+        };
+        std::stable_sort(
+            columns.begin(), columns.end(),
+            [&](const ColumnWithTypeAndName & lhs, const ColumnWithTypeAndName & rhs) { return position_of(lhs) < position_of(rhs); });
+
+        result.sample_block = Block(std::move(columns));
+    }
+    else
+    {
+        /// The part stores the keys and the states of the aggregate functions, as the calculation of the projection gives them.
+        ProjectionPlanner planner(query_ast, ColumnsDescription(source_header.getNamesAndTypesList()), context);
+        auto header = planner.buildPlanForAggregateProjection(source_header).getCurrentHeader();
+
+        for (const auto & key_name : aggregation_key_names)
+        {
+            const auto & key = header->getByName(key_name);
+            result.aggregation_keys.emplace_back(key.name, key.type);
+            result.sample_block.insert({nullptr, key.type, key.name});
+        }
+
+        for (const auto & aggregate_ast : syntax_result->aggregates)
+        {
+            const auto & aggregate = header->getByName(aggregate_ast->getColumnName());
+            result.sample_block.insert({nullptr, aggregate.type, aggregate.name});
+        }
+    }
+
+    /// A constant keeps its column, so that the caller can tell it; the other columns are empty.
+    for (auto & column : result.sample_block)
+    {
+        if (!column.column)
+            column.column = column.type->createColumn();
+        else if (!isColumnConst(*column.column))
+            column.column = column.column->cloneEmpty();
+    }
+
+    return result;
 }
 
 }
@@ -474,25 +744,19 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         }
     }
 
-    InterpreterSelectQuery select(
+    auto analysis = analyzeProjectionQuery(
         result.query_ast,
-        mut_context,
         storage,
-        {},
-        /// Here we ignore ast optimizations because otherwise aggregation keys may be removed from result header as constants.
-        SelectQueryOptions{(is_aggregate || result.where_clause_ast) ? QueryProcessingStage::WithMergeableState : QueryProcessingStage::FetchColumns}
-            .modify()
-            .ignoreAlias()
-            .ignoreASTOptimizations()
-            .ignoreSettingConstraints());
+        (is_aggregate || result.where_clause_ast) ? QueryProcessingStage::WithMergeableState : QueryProcessingStage::FetchColumns,
+        mut_context);
 
-    result.required_columns = select.getRequiredColumns();
-    /// the old analysis can take an EPHEMERAL column as the smallest one, but a part does not store it
+    result.required_columns = std::move(analysis.required_columns);
+    /// the syntax analysis can take an EPHEMERAL column as the smallest one, but a part does not store it
     std::erase_if(result.required_columns, [&](const String & column_name) { return columns.getEphemeral().contains(column_name); });
     /// the calculation counts the rows of the block, so the block needs a column
     if (result.required_columns.empty())
         result.required_columns.push_back(ExpressionActions::getSmallestColumn(columns.getAllPhysical()).name);
-    result.sample_block = *select.getSampleBlock();
+    result.sample_block = std::move(analysis.sample_block);
 
     StorageInMemoryMetadata metadata;
     metadata.partition_key = KeyDescription::buildEmptyKey();
@@ -540,7 +804,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             metadata.sorting_key = KeyDescription::buildEmptyKey();
             metadata.primary_key = KeyDescription::buildEmptyKey();
         }
-        for (const auto & key : select.getQueryAnalyzer()->aggregationKeys())
+        for (const auto & key : analysis.aggregation_keys)
             result.sample_block_for_keys.insert({nullptr, key.type, key.name});
     }
     else
@@ -665,19 +929,9 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     result.query_ast = select_query->cloneToASTSelect();
 
     StoragePtr storage = createProjectionQuerySource(columns, MergeTreeData::createVirtuals(partition_key));
-    InterpreterSelectQuery select(
-        result.query_ast,
-        query_context,
-        storage,
-        {},
-        /// Here we ignore ast optimizations because otherwise aggregation keys may be removed from result header as constants.
-        SelectQueryOptions{QueryProcessingStage::WithMergeableState}
-            .modify()
-            .ignoreAlias()
-            .ignoreASTOptimizations()
-            .ignoreSettingConstraints());
-    result.required_columns = select.getRequiredColumns();
-    result.sample_block = *select.getSampleBlock();
+    auto analysis = analyzeProjectionQuery(result.query_ast, storage, QueryProcessingStage::WithMergeableState, query_context);
+    result.required_columns = std::move(analysis.required_columns);
+    result.sample_block = std::move(analysis.sample_block);
 
     std::set<size_t> constant_positions;
     for (size_t i = 0; i < result.sample_block.columns(); ++i)
@@ -687,10 +941,9 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     }
     result.sample_block.erase(constant_positions);
 
-    const auto & analysis_result = select.getAnalysisResult();
-    if (analysis_result.need_aggregate)
+    if (analysis.has_aggregation)
     {
-        for (const auto & key : select.getQueryAnalyzer()->aggregationKeys())
+        for (const auto & key : analysis.aggregation_keys)
         {
             if (result.sample_block.has(key.name))
             {

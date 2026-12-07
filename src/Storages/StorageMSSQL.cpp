@@ -98,14 +98,6 @@ const DateLUTImpl & getTimeZone(const DataTypePtr & type)
     return DateLUT::instance();
 }
 
-/// Whether a local time is the same moment of time in both time zones, such as in `UTC` and in `Etc/UTC`.
-bool haveSameLocalTime(const DateLUTImpl & lhs, const DateLUTImpl & rhs)
-{
-    return &lhs == &rhs
-        || (lhs.hasFixedOffset() && rhs.hasFixedOffset() && lhs.getOffsetAtStartOfEpoch() == rhs.getOffsetAtStartOfEpoch());
-}
-
-
 /// The parts of a constant of a date or of a date with time, as ClickHouse writes it: `YYYY-MM-DD[ hh:mm:ss[.fraction]]`.
 struct DateTimeLiteral
 {
@@ -249,13 +241,11 @@ bool hasStableOffsetAround(const DateLUTImpl & time_zone, const DateTimeLiteral 
 }
 
 /// A constant compared with a column of a type of date and time. `max_fraction_digits` is the scale of the SQL Server type.
-/// `constants_are_points_in_time` tells that the constants of the date and time types were written as points in time
-/// (see `getASTForExternalDatabaseFromQueryTree`).
+/// The constants of the date and time types are written as points in time (see `getASTForExternalDatabaseFromQueryTree`).
 template <typename IsExact>
 std::optional<Field> convertDateTimeLiteralForPushDown(
     const String & function, bool negated, bool is_ordering, const DataTypePtr & type, const Field & literal,
-    UInt32 scale, size_t max_fraction_digits, IsExact && is_exact, bool constants_are_points_in_time,
-    bool & has_inexact_condition)
+    UInt32 scale, size_t max_fraction_digits, IsExact && is_exact, bool & has_inexact_condition)
 {
     if (!WhichDataType(type).isDateTime64() || assert_cast<const DataTypeDateTime64 &>(*type).getScale() != scale)
         return {};
@@ -275,17 +265,12 @@ std::optional<Field> convertDateTimeLiteralForPushDown(
             return {};
         value = std::move(point_in_time);
     }
-    else if (value.parse(text))
+    else if (!value.parse(text))
     {
-        /// A string with a date and time is read by ClickHouse in the time zone of the column: it is a local time of
-        /// the column as it is written. But if the constants of the date and time types were not written as points in
-        /// time, such a constant is here as well, as the text of a local time of the session, which is the same point
-        /// in time only if the two time zones agree.
-        if (!constants_are_points_in_time && !haveSameLocalTime(time_zone, DateLUT::instance()))
-            return {};
-    }
-    else
+        /// Anything else has to be a string with a date and time, which ClickHouse reads in the time zone
+        /// of the column: it is a local time of the column as it is written.
         return {};
+    }
 
     if (value.fraction.size() > max_fraction_digits || !is_exact(value))
         return {};
@@ -325,7 +310,7 @@ std::optional<Field> convertDateTimeLiteralForPushDown(
   */
 std::optional<Field> convertLiteralForPushDown(
     const String & function, bool negated, const DataTypePtr & column_type, const MSSQL::TypeInfo & remote_type,
-    const Field & literal, bool date_time_constants_are_points_in_time, bool & has_inexact_condition)
+    const Field & literal, bool & has_inexact_condition)
 {
     using namespace MSSQL;
 
@@ -358,8 +343,7 @@ std::optional<Field> convertLiteralForPushDown(
     auto check_date_time = [&](UInt32 scale, size_t max_fraction_digits, auto && is_exact)
     {
         return convertDateTimeLiteralForPushDown(
-            function, negated, is_ordering, type, literal, scale, max_fraction_digits, is_exact,
-            date_time_constants_are_points_in_time, has_inexact_condition);
+            function, negated, is_ordering, type, literal, scale, max_fraction_digits, is_exact, has_inexact_condition);
     };
 
     switch (remote_type.id)
@@ -611,10 +595,6 @@ public:
                 pool, quoteTableName(remote_schema, remote_table_or_query.getTableName()), required_source_columns);
             bool has_inexact_condition = false;
 
-            /// The constants of the date and time types of a query that is known as a query tree are written
-            /// as points in time. Otherwise they are written as local times of the session.
-            const bool date_time_constants_are_points_in_time = !query_info.syntax_analyzer_result;
-
             auto literal_converter = [&](const String & function, bool negated, const NameAndTypePair & column, const Field & literal)
             {
                 std::optional<Field> result;
@@ -629,8 +609,7 @@ public:
                     result = literal;
                 else
                     result = convertLiteralForPushDown(
-                        function, negated, column.type, remote_column->type, literal,
-                        date_time_constants_are_points_in_time, has_inexact_condition);
+                        function, negated, column.type, remote_column->type, literal, has_inexact_condition);
                 return result;
             };
 

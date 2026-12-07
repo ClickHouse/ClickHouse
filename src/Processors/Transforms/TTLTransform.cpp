@@ -2,9 +2,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/inplaceBlockConversions.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ExpressionAnalyzer.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -43,15 +42,10 @@ static constexpr auto TTL_ROW_POSITION_COLUMN_NAME = "__ttl_row_position";
 static TTLExpressions getExpressions(const TTLDescription & ttl_descr, PreparedSets::Subqueries & subqueries_for_sets, const ContextPtr & context)
 {
     auto expr = ttl_descr.buildExpression(context);
-    auto expr_queries = expr.sets->getSubqueries();
-    subqueries_for_sets.insert(subqueries_for_sets.end(), expr_queries.begin(), expr_queries.end());
+    subqueries_for_sets.insert(subqueries_for_sets.end(), expr.sets.begin(), expr.sets.end());
 
     auto where_expr = ttl_descr.buildWhereExpression(context);
-    if (where_expr.sets)
-    {
-        auto where_expr_queries = where_expr.sets->getSubqueries();
-        subqueries_for_sets.insert(subqueries_for_sets.end(), where_expr_queries.begin(), where_expr_queries.end());
-    }
+    subqueries_for_sets.insert(subqueries_for_sets.end(), where_expr.sets.begin(), where_expr.sets.end());
 
     return {expr.expression, where_expr.expression};
 }
@@ -130,11 +124,10 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
         if (!dependents.contains(column.name) || unrecomputable_columns.contains(column.name))
             continue;
 
-        /// The graph keeps its expression pristine for every caller, and `analyze` rewrites in place.
+        /// The graph keeps its expression pristine for every caller, and the type conversion wraps it in place.
         auto expression_ast
             = addTypeConversionToAST(materialized_dependencies.findNode(column.name)->expression->clone(), column.type->getName());
-        auto syntax_result = TreeRewriter(context).analyze(expression_ast, storage_columns.getAllPhysical());
-        auto expression = ExpressionAnalyzer{expression_ast, syntax_result, context}.getActions(true);
+        auto expression = analyzeExpressionToActions(expression_ast, storage_columns.getAllPhysical(), context, /*add_aliases=*/ true);
 
         /// A non-deterministic expression would also change the rows the TTL did not touch.
         if (expression->getActionsDAG().hasNonDeterministic())
@@ -202,8 +195,7 @@ TTLTransform::TTLTransform(
         const auto & column = storage_columns.get(name);
         auto default_ast = it->second.expression->clone();
         default_ast = addTypeConversionToAST(std::move(default_ast), column.type->getName());
-        auto syntax_result = TreeRewriter(storage_.getContext()).analyze(default_ast, storage_columns.getAll());
-        auto actions = ExpressionAnalyzer{default_ast, syntax_result, storage_.getContext()}.getActions(true);
+        auto actions = analyzeExpressionToActions(default_ast, storage_columns.getAll(), storage_.getContext(), /*add_aliases=*/ true);
         return Result{actions, default_ast->getColumnName()};
     };
 

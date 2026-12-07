@@ -1,7 +1,6 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <DataTypes/TypeTree.h>
 
-#include <Interpreters/ExpressionAnalyzer.h>
 
 #include <base/arithmeticOverflow.h>
 

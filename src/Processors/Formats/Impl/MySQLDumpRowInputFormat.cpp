@@ -10,7 +10,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Parsers/MySQL/ASTCreateQuery.h>
 #include <Parsers/MySQL/ASTCreateDefines.h>
 #include <Parsers/MySQL/ASTDeclareColumn.h>

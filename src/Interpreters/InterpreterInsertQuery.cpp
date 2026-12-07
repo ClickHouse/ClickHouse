@@ -40,6 +40,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/stripQuerySettings.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Processors/Sinks/EmptySink.h>
 #include <Processors/Transforms/CountingTransform.h>
@@ -72,8 +73,6 @@
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/JoinedTables.h>
 #include <IO/WriteBufferFromString.h>
-#include <Interpreters/ExpressionAnalyzer.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
 #include <memory>
@@ -1531,8 +1530,12 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
             else
                 condition_ast = normalized_select.where()->clone();
 
-            auto syntax = TreeRewriter(local_context).analyze(condition_ast, columns);
-            filter_dag = ExpressionAnalyzer(condition_ast, syntax, local_context).getActionsDAG(true, true);
+            /// The sets of `IN (subquery)` are left unbuilt: the pruning builds the ones it needs.
+            filter_dag = analyzeExpressionToActionsDAG(
+                condition_ast, columns, local_context, /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false);
+            /// Keep the condition as the only output, with no alias on top of it unless the condition has one itself:
+            /// the pruning splits the conjunction only if it is the output node.
+            filter_dag->project({{condition_ast->getColumnName(), condition_ast->getAliasOrColumnName()}});
             predicate = filter_dag->getOutputs().at(0);
         }
         catch (...)

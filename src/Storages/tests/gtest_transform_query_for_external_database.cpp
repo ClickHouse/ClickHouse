@@ -28,7 +28,6 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Databases/DatabaseMemory.h>
 #include <Storages/StorageMemory.h>
@@ -61,14 +60,6 @@ struct State
     [[nodiscard]] const NamesAndTypesList & getColumns(size_t idx = 0) const
     {
         return tables[idx].columns;
-    }
-
-    [[nodiscard]] std::vector<TableWithColumnNamesAndTypes> getTables(size_t num = 0) const
-    {
-        std::vector<TableWithColumnNamesAndTypes> res;
-        for (size_t i = 0; i < std::min(num, tables.size()); ++i)
-            res.push_back(tables[i]);
-        return res;
     }
 
 private:
@@ -147,61 +138,6 @@ static ASTPtr parseLocalFilter(const std::string & filter)
     return parseQuery(parser, filter, 1000, 1000, 1000000);
 }
 
-static void checkOld(
-    const State & state,
-    size_t table_num,
-    const std::string & query,
-    const std::string & expected,
-    LiteralEscapingStyle literal_escaping_style = LiteralEscapingStyle::Regular,
-    const NameSet & local_only_columns = {},
-    bool require_dialect_neutral_literals = false,
-    const std::string & additional_filter = "",
-    std::optional<size_t> limit = {},
-    bool allow_limit_push_down = true)
-{
-    ParserSelectQuery parser;
-    ASTPtr ast = parseQuery(parser, query, 1000, 1000, 1000000);
-    SelectQueryInfo query_info;
-    SelectQueryOptions select_options;
-    /// The static table list of `State` carries no aliases, while the real old-analyzer pipeline builds
-    /// them from the query (`JoinedTables::tablesWithColumns`). Do the same here, otherwise a query such as
-    /// `test.table AS t ... WHERE t.apply_id = 1` cannot resolve its qualified names.
-    auto tables_with_columns = state.getTables(table_num);
-    if (const auto * select = ast->as<ASTSelectQuery>(); select && select->tables())
-    {
-        for (const auto & child : select->tables()->children)
-        {
-            const auto * element = child->as<ASTTablesInSelectQueryElement>();
-            const auto * table_expression
-                = element && element->table_expression ? element->table_expression->as<ASTTableExpression>() : nullptr;
-            if (!table_expression || !table_expression->database_and_table_name)
-                continue;
-            const DatabaseAndTableWithAlias db_and_table(*table_expression, "test");
-            if (db_and_table.alias.empty())
-                continue;
-            for (auto & table : tables_with_columns)
-                if (table.table.table == db_and_table.table)
-                    table.table.alias = db_and_table.alias;
-        }
-    }
-    query_info.syntax_analyzer_result
-        = TreeRewriter(state.context).analyzeSelect(ast, DB::TreeRewriterResult(state.getColumns(0)), select_options, tables_with_columns);
-    query_info.query = ast;
-    if (auto additional_filter_ast = parseLocalFilter(additional_filter))
-    {
-        query_info.additional_filter_ast = additional_filter_ast;
-        query_info.filter_asts.push_back(additional_filter_ast);
-    }
-    std::string transformed_query = transformQueryForExternalDatabase(
-        query_info,
-        query_info.syntax_analyzer_result->requiredSourceColumns(),
-        state.getColumns(0), IdentifierQuotingStyle::DoubleQuotesPostgreSQL,
-        literal_escaping_style, "test", "table", StorageID("test", "table"), state.context, limit, {}, local_only_columns,
-        require_dialect_neutral_literals, allow_limit_push_down);
-
-    EXPECT_EQ(transformed_query, expected) << query;
-}
-
 /// Required for transformQueryForExternalDatabase. In real life table expression is calculated via planner.
 /// But in tests we can just find it in JOIN TREE.
 static QueryTreeNodePtr findTableExpression(const QueryTreeNodePtr & node, const String & table_name)
@@ -223,7 +159,7 @@ static QueryTreeNodePtr findTableExpression(const QueryTreeNodePtr & node, const
 }
 
 /// `column_names` - Normally it's passed to query plan step. But in test we do it manually.
-static void checkNewAnalyzer(
+static void check(
     const State & state,
     const Names & column_names,
     const std::string & query,
@@ -264,32 +200,6 @@ static void checkNewAnalyzer(
     EXPECT_EQ(transformed_query, expected) << query;
 }
 
-static void check(
-    const State & state,
-    size_t table_num,
-    const Names & column_names,
-    const std::string & query,
-    const std::string & expected,
-    const std::string & expected_new = "",
-    LiteralEscapingStyle literal_escaping_style = LiteralEscapingStyle::Regular,
-    const NameSet & local_only_columns = {},
-    bool require_dialect_neutral_literals = false,
-    const std::string & additional_filter = "",
-    std::optional<size_t> limit = {},
-    bool allow_limit_push_down = true)
-{
-    {
-        SCOPED_TRACE("Old analyzer");
-        checkOld(state, table_num, query, expected, literal_escaping_style, local_only_columns, require_dialect_neutral_literals,
-                 additional_filter, limit, allow_limit_push_down);
-    }
-    {
-        SCOPED_TRACE("Analyzer");
-        checkNewAnalyzer(state, column_names, query, expected_new.empty() ? expected : expected_new, literal_escaping_style,
-                         local_only_columns, require_dialect_neutral_literals, additional_filter, limit, allow_limit_push_down);
-    }
-}
-
 /// `StorageXDBC` does not know which database is behind the bridge, so it asks for dialect-neutral
 /// literals only: a string that `Regular` escaping writes differently from a standard-conforming
 /// database is filtered by ClickHouse instead of being compared against different bytes remotely.
@@ -298,39 +208,34 @@ TEST(TransformQueryForExternalDatabase, DialectNeutralLiteralsOnly)
     const State & state = State::instance();
 
     /// A string every dialect reads the same way is still pushed down.
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM test.table WHERE field = 'plain'",
           R"(SELECT "field" FROM "test"."table" WHERE "field" = 'plain')",
-          "",
           LiteralEscapingStyle::Regular, {}, true);
 
     /// A backslash, a quote and a control character are all written differently by the dialects.
     for (const char * literal : {R"('a\\b')", R"('it\'s')", R"('a\nb')"})
     {
         const std::string query = fmt::format("SELECT field FROM test.table WHERE field = {}", literal);
-        check(state, 1, {"field"},
+        check(state, {"field"},
               query,
               R"(SELECT "field" FROM "test"."table")",
-              "",
               LiteralEscapingStyle::Regular, {}, true);
 
         /// Without the flag the very same predicate is pushed down (this is what MySQL gets).
-        SCOPED_TRACE(query);
-        checkOld(state, 1, query, fmt::format(R"(SELECT "field" FROM "test"."table" WHERE "field" = {})", literal));
+        check(state, {"field"}, query, fmt::format(R"(SELECT "field" FROM "test"."table" WHERE "field" = {})", literal));
     }
 
     /// Only the branch over the unsafe literal stays local; a conjunction keeps the rest.
-    check(state, 1, {"field", "column"},
+    check(state, {"field", "column"},
           R"(SELECT field, column FROM test.table WHERE column = 1 AND field = 'a\\b')",
-          R"(SELECT "column", "field" FROM "test"."table" WHERE "column" = 1)",
           R"(SELECT "field", "column" FROM "test"."table" WHERE "column" = 1)",
           LiteralEscapingStyle::Regular, {}, true);
 
     /// A nested literal in an IN set is covered too.
-    check(state, 1, {"field"},
+    check(state, {"field"},
           R"(SELECT field FROM test.table WHERE field IN ('plain', 'a\\b'))",
           R"(SELECT "field" FROM "test"."table")",
-          "",
           LiteralEscapingStyle::Regular, {}, true);
 }
 
@@ -338,16 +243,15 @@ TEST(TransformQueryForExternalDatabase, InWithSingleElement)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
           "SELECT column FROM test.table WHERE 1 IN (1)",
-          R"(SELECT "column" FROM "test"."table" WHERE 1 = 1)",
           R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
           "SELECT column FROM test.table WHERE column IN (1, 2)",
           R"(SELECT "column" FROM "test"."table" WHERE "column" IN (1, 2))");
 
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM test.table WHERE field NOT IN ('hello', 'world')",
           R"(SELECT "field" FROM "test"."table" WHERE "field" NOT IN ('hello', 'world'))");
 }
@@ -356,25 +260,24 @@ TEST(TransformQueryForExternalDatabase, InWithMultipleColumns)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
           "SELECT column FROM test.table WHERE (1,1) IN ((1,1))",
-          R"(SELECT "column" FROM "test"."table" WHERE 1 = 1)",
           R"(SELECT "column" FROM "test"."table")");
-    check(state, 1, {"field", "value"},
+    check(state, {"field", "value"},
           "SELECT field, value FROM test.table WHERE (field, value) IN (('foo', 'bar'))",
           R"(SELECT "field", "value" FROM "test"."table" WHERE ("field", "value") IN (('foo', 'bar')))");
-    check(state, 1, {"field", "value"},
+    check(state, {"field", "value"},
           "SELECT field, value FROM test.table WHERE (field, value) IN (('foo', 'bar'), ('qux', 'baz'))",
           R"(SELECT "field", "value" FROM "test"."table" WHERE ("field", "value") IN (('foo', 'bar'), ('qux', 'baz')))");
     /// The same single-row set carried by an explicit `tuple` call instead of the parser's
     /// fast-path `ASTLiteral(Tuple)` must keep its outer parentheses too.
-    check(state, 1, {"field", "value"},
+    check(state, {"field", "value"},
           "SELECT field, value FROM test.table WHERE tuple(field, value) IN (tuple('foo', 'bar'))",
           R"(SELECT "field", "value" FROM "test"."table" WHERE ("field", "value") IN (('foo', 'bar')))");
-    check(state, 1, {"field", "value"},
+    check(state, {"field", "value"},
           "SELECT field, value FROM test.table WHERE tuple(field, value) IN tuple('foo', 'bar')",
           R"(SELECT "field", "value" FROM "test"."table" WHERE ("field", "value") IN (('foo', 'bar')))");
-    check(state, 1, {"field", "value"},
+    check(state, {"field", "value"},
           "SELECT field, value FROM test.table WHERE tuple(field, value) IN (tuple(tuple('foo', 'bar'), tuple('qux', 'baz')))",
           R"(SELECT "field", "value" FROM "test"."table" WHERE ("field", "value") IN (('foo', 'bar'), ('qux', 'baz')))");
 }
@@ -383,16 +286,16 @@ TEST(TransformQueryForExternalDatabase, InWithTable)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
           "SELECT column FROM test.table WHERE 1 IN external_table",
           R"(SELECT "column" FROM "test"."table")");
-    check(state, 1, {"column"},
+    check(state, {"column"},
           "WITH x as (SELECT * FROM external_table) SELECT column FROM test.table WHERE 1 IN (x)",
           R"(SELECT "column" FROM "test"."table")");
-    check(state, 1, {"column", "field", "value"},
+    check(state, {"column", "field", "value"},
           "SELECT column, field, value FROM test.table WHERE column IN (1, 2)",
           R"(SELECT "column", "field", "value" FROM "test"."table" WHERE "column" IN (1, 2))");
-    check(state, 1, {"column"},
+    check(state, {"column"},
           "SELECT column FROM test.table WHERE column NOT IN external_table AND column = 123",
           R"(SELECT "column" FROM "test"."table" WHERE "column" = 123)");
 }
@@ -401,10 +304,10 @@ TEST(TransformQueryForExternalDatabase, Like)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM test.table WHERE field LIKE '%hello%'",
           R"(SELECT "field" FROM "test"."table" WHERE "field" LIKE '%hello%')");
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM test.table WHERE field NOT LIKE 'w%rld'",
           R"(SELECT "field" FROM "test"."table" WHERE "field" NOT LIKE 'w%rld')");
 }
@@ -413,7 +316,7 @@ TEST(TransformQueryForExternalDatabase, Substring)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM test.table WHERE left(field, 10) = RIGHT(field, 10) AND SUBSTRING(field FROM 1 FOR 2) = 'Hello'",
           R"(SELECT "field" FROM "test"."table")");
 }
@@ -424,13 +327,11 @@ TEST(TransformQueryForExternalDatabase, MultipleAndSubqueries)
 
     check(
         state,
-        1,
         {"column"},
         "SELECT column FROM test.table WHERE 1 = 1 AND toString(column) = '42' AND column = 42 AND left(toString(column), 10) = "
         "RIGHT(toString(column), 10) AND column IN (1, 42) AND SUBSTRING(toString(column) FROM 1 FOR 2) = 'Hello' AND column != 4",
-        R"(SELECT "column" FROM "test"."table" WHERE (1 = 1) AND ("column" = 42) AND ("column" IN (1, 42)) AND ("column" != 4))",
         R"(SELECT "column" FROM "test"."table" WHERE (1 = 1) AND ("column" = 42) AND ("column" IN (1, 42)))");
-    check(state, 1, {"column"},
+    check(state, {"column"},
           "SELECT column FROM test.table WHERE toString(column) = '42' AND left(toString(column), 10) = RIGHT(toString(column), 10) AND column = 42",
           R"(SELECT "column" FROM "test"."table" WHERE "column" = 42)");
 }
@@ -439,7 +340,7 @@ TEST(TransformQueryForExternalDatabase, Issue7245)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"apply_id", "apply_type", "apply_status", "create_time"},
+    check(state, {"apply_id", "apply_type", "apply_status", "create_time"},
           "SELECT apply_id FROM test.table WHERE apply_type = 2 AND create_time > addDays(toDateTime('2019-01-01 01:02:03', 'UTC'),-7) AND apply_status IN (3,4)",
           R"(SELECT "apply_id", "apply_type", "apply_status", "create_time" FROM "test"."table" WHERE ("apply_type" = 2) AND ("create_time" > '2018-12-25 01:02:03') AND ("apply_status" IN (3, 4)))");
 }
@@ -448,7 +349,7 @@ TEST(TransformQueryForExternalDatabase, Aliases)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field AS value, field AS display FROM table WHERE field NOT IN ('') AND display LIKE '%test%'",
           R"(SELECT "field" FROM "test"."table" WHERE ("field" NOT IN ('')) AND ("field" LIKE '%test%'))");
 }
@@ -457,12 +358,12 @@ TEST(TransformQueryForExternalDatabase, ForeignColumnInWhere)
 {
     const State & state = State::instance();
 
-    check(state, 2, {"column", "apply_id"},
+    check(state, {"column", "apply_id"},
           "SELECT column FROM test.table "
           "JOIN test.table2 AS table2 ON (test.table.apply_id = table2.num) "
           "WHERE column > 2 AND apply_id = 1 AND table2.num = 1 AND table2.attr != ''",
           R"(SELECT "column", "apply_id" FROM "test"."table" WHERE ("column" > 2) AND ("apply_id" = 1))");
-    check(state, 2, {"column", "apply_id"},
+    check(state, {"column", "apply_id"},
           "SELECT t.column FROM test.table AS t "
           "JOIN test.table2 AS table2 ON (t.apply_id = table2.num) "
           "WHERE t.apply_id = 1 AND table2.num = 1",
@@ -473,16 +374,15 @@ TEST(TransformQueryForExternalDatabase, ForeignColumnInWhereOr)
 {
     const State & state = State::instance();
 
-    check(state, 2, {"column", "apply_id"},
+    check(state, {"column", "apply_id"},
           "SELECT column FROM test.table "
           "JOIN test.table2 AS table2 ON (test.table.apply_id = table2.num) "
           "WHERE apply_id = 1 AND (column > 2 OR table2.num = 1)",
           R"(SELECT "column", "apply_id" FROM "test"."table" WHERE "apply_id" = 1)");
-    check(state, 2, {"column"},
+    check(state, {"column"},
           "SELECT column FROM test.table "
           "JOIN test.table2 AS table2 ON (test.table.apply_id = table2.num) "
           "WHERE column > 2 OR table2.num = 1",
-          R"(SELECT "column", "apply_id" FROM "test"."table")",
           R"(SELECT "column" FROM "test"."table")");
 }
 
@@ -490,7 +390,7 @@ TEST(TransformQueryForExternalDatabase, NegationOverPrunedConjunction)
 {
     const State & state = State::instance();
 
-    check(state, 2, {"column", "apply_id"},
+    check(state, {"column", "apply_id"},
           "SELECT column FROM test.table "
           "JOIN test.table2 AS table2 ON (test.table.apply_id = table2.num) "
           "WHERE apply_id = 1 AND NOT (column > 2 AND table2.num = 1)",
@@ -502,23 +402,21 @@ TEST(TransformQueryForExternalDatabase, LocalOnlyColumns)
     const State & state = State::instance();
     state.context->setSetting("external_table_strict_query", false);
 
-    check(state, 1, {"column", "apply_id"},
+    check(state, {"column", "apply_id"},
           "SELECT column FROM table WHERE column = 44 OR apply_id = 2",
           R"(SELECT "column", "apply_id" FROM "test"."table")",
-          "",
           LiteralEscapingStyle::Regular,
           {"column"});
-    check(state, 1, {"column", "apply_id"},
+    check(state, {"column", "apply_id"},
           "SELECT column FROM table WHERE apply_id = 2 AND NOT (column = 44 AND apply_id = 1)",
           R"(SELECT "column", "apply_id" FROM "test"."table" WHERE "apply_id" = 2)",
-          "",
           LiteralEscapingStyle::Regular,
           {"column"});
 
     state.context->setSetting("external_table_strict_query", true);
     EXPECT_THROW(
-        check(state, 1, {"column", "apply_id"},
-              "SELECT column FROM table WHERE column = 44 OR apply_id = 2", "", "", LiteralEscapingStyle::Regular, {"column"}),
+        check(state, {"column", "apply_id"},
+              "SELECT column FROM table WHERE column = 44 OR apply_id = 2", "", LiteralEscapingStyle::Regular, {"column"}),
         Exception);
     state.context->setSetting("external_table_strict_query", false);
 }
@@ -529,7 +427,6 @@ TEST(TransformQueryForExternalDatabase, TupleSurroundPredicates)
 
     check(
         state,
-        1,
         {"column", "field", "a"},
         "SELECT column, field, a FROM table WHERE ((column > 10) AND (length(field) > 0)) AND a > 0",
         R"(SELECT "column", "field", "a" FROM "test"."table" WHERE ("a" > 0) AND ("column" > 10))");
@@ -539,7 +436,7 @@ TEST(TransformQueryForExternalDatabase, NoStrict)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM table WHERE field IN (SELECT attr FROM table2)",
           R"(SELECT "field" FROM "test"."table")");
 }
@@ -549,76 +446,26 @@ TEST(TransformQueryForExternalDatabase, Strict)
     const State & state = State::instance();
     state.context->setSetting("external_table_strict_query", true);
 
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM table WHERE field = '1'",
           R"(SELECT "field" FROM "test"."table" WHERE "field" = '1')");
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM table WHERE field IN ('1', '2')",
           R"(SELECT "field" FROM "test"."table" WHERE "field" IN ('1', '2'))");
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM table WHERE field LIKE '%test%'",
           R"(SELECT "field" FROM "test"."table" WHERE "field" LIKE '%test%')");
 
     /// A filter on a joined source is evaluated by the outer query and does not make the
     /// predicate on this external source non-pushdownable.
-    check(state, 2, {"column", "apply_id"},
+    check(state, {"column", "apply_id"},
           "SELECT column FROM test.table "
           "JOIN test.table2 AS table2 ON test.table.apply_id = table2.num "
           "WHERE column > 2 AND apply_id = 1 AND table2.num = 1",
           R"(SELECT "column", "apply_id" FROM "test"."table" WHERE ("column" > 2) AND ("apply_id" = 1))");
 
-    /// removeUnknownSubexpressionsFromWhere() takes place
-    EXPECT_THROW(check(state, 1, {"field"}, "SELECT field FROM table WHERE field IN (SELECT attr FROM table2)", ""), Exception);
     /// !isCompatible() takes place
-    EXPECT_THROW(check(state, 1, {"column"}, "SELECT column FROM test.table WHERE left(column, 10) = RIGHT(column, 10) AND SUBSTRING(column FROM 1 FOR 2) = 'Hello'", ""), Exception);
-}
-
-TEST(TransformQueryForExternalDatabase, QueryBackedExternalSourceStrictOldAnalyzer)
-{
-    const State & state = State::instance();
-    state.context->setSetting("external_table_strict_query", true);
-
-    ParserSelectQuery parser;
-    ASTPtr ast = parseQuery(
-        parser,
-        "SELECT column FROM test.table JOIN test.table2 AS table2 ON test.table.apply_id = table2.num WHERE table2.num = 1",
-        1000,
-        1000,
-        1000000);
-    SelectQueryInfo query_info;
-    SelectQueryOptions select_options;
-    query_info.syntax_analyzer_result
-        = TreeRewriter(state.context).analyzeSelect(ast, DB::TreeRewriterResult(state.getColumns(0)), select_options, state.getTables(2));
-    query_info.query = ast;
-
-    /// An outer filter that belongs only to a joined source is not a filter on the query-backed external source.
-    EXPECT_NO_THROW(rejectOuterFilterForQueryBackedExternalSourceIfStrict(query_info, state.getColumns(0), state.context, StorageID("test", "table")));
-
-    ast = parseQuery(
-        parser,
-        "SELECT column FROM test.table JOIN test.table2 AS table2 ON test.table.apply_id = table2.num WHERE 1 AND table2.num = 1",
-        1000,
-        1000,
-        1000000);
-    query_info.syntax_analyzer_result
-        = TreeRewriter(state.context).analyzeSelect(ast, DB::TreeRewriterResult(state.getColumns(0)), select_options, state.getTables(2));
-    query_info.query = ast;
-
-    /// Pruning a foreign predicate may leave a true literal, which is not a filter on the source.
-    EXPECT_NO_THROW(rejectOuterFilterForQueryBackedExternalSourceIfStrict(query_info, state.getColumns(0), state.context, StorageID("test", "table")));
-
-    ast = parseQuery(
-        parser,
-        "SELECT column FROM test.table JOIN test.table2 AS table2 ON test.table.apply_id = table2.num PREWHERE table2.num = 1",
-        1000,
-        1000,
-        1000000);
-    query_info.syntax_analyzer_result
-        = TreeRewriter(state.context).analyzeSelect(ast, DB::TreeRewriterResult(state.getColumns(0)), select_options, state.getTables(2));
-    query_info.query = ast;
-
-    /// A foreign-table `PREWHERE` must likewise not be treated as a filter on the query-backed source.
-    EXPECT_NO_THROW(rejectOuterFilterForQueryBackedExternalSourceIfStrict(query_info, state.getColumns(0), state.context, StorageID("test", "table")));
+    EXPECT_THROW(check(state, {"field"}, "SELECT field FROM test.table WHERE left(field, 10) = RIGHT(field, 10) AND SUBSTRING(field FROM 1 FOR 2) = 'Hello'", ""), Exception);
 
     state.context->setSetting("external_table_strict_query", false);
 }
@@ -627,22 +474,18 @@ TEST(TransformQueryForExternalDatabase, Null)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM table WHERE field IS NULL",
-          R"(SELECT "field" FROM "test"."table" WHERE "field" IS NULL)",
           R"(SELECT "field" FROM "test"."table" WHERE 1 = 0)");
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM table WHERE field IS NOT NULL",
-          R"(SELECT "field" FROM "test"."table" WHERE "field" IS NOT NULL)",
           R"(SELECT "field" FROM "test"."table")");
 
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM table WHERE isNull(field)",
-          R"(SELECT "field" FROM "test"."table" WHERE "field" IS NULL)",
           R"(SELECT "field" FROM "test"."table" WHERE 1 = 0)");
-    check(state, 1, {"field"},
+    check(state, {"field"},
           "SELECT field FROM table WHERE isNotNull(field)",
-          R"(SELECT "field" FROM "test"."table" WHERE "field" IS NOT NULL)",
           R"(SELECT "field" FROM "test"."table")");
 }
 
@@ -650,7 +493,7 @@ TEST(TransformQueryForExternalDatabase, ToDate)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"a", "b", "foo"},
+    check(state, {"a", "b", "foo"},
         "SELECT foo FROM table WHERE a=10 AND b=toDate('2019-10-05', 'UTC')",
         R"(SELECT "a", "b", "foo" FROM "test"."table" WHERE ("a" = 10) AND ("b" = '2019-10-05'))");
 }
@@ -659,28 +502,27 @@ TEST(TransformQueryForExternalDatabase, Analyzer)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"field"},
+    check(state, {"field"},
         "SELECT count() FROM table WHERE field LIKE '%name_%'",
         R"(SELECT "field" FROM "test"."table" WHERE "field" LIKE '%name_%')");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT 1 FROM table",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT sleepEachRow(1) FROM table",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr"},
+    check(state, {"column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr"},
         "SELECT * EXCEPT (is_value) FROM table WHERE (column) IN (1)",
-        R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE ("column") IN (1))",
         R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE "column" IN (1))");
 
-    check(state, 1, {"is_value"},
+    check(state, {"is_value"},
         "SELECT is_value FROM table WHERE is_value = true",
         R"(SELECT "is_value" FROM "test"."table" WHERE "is_value" = true)");
 
-    check(state, 1, {"is_value"},
+    check(state, {"is_value"},
         "SELECT is_value FROM table WHERE is_value = 1",
         R"(SELECT "is_value" FROM "test"."table" WHERE "is_value" = 1)");
 }
@@ -689,40 +531,40 @@ TEST(TransformQueryForExternalDatabase, Limit)
 {
     const State & state = State::instance();
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table" LIMIT 10)");
 
     /// The OFFSET is applied locally, so the rows it skips still have to be read from the
     /// external table: the pushed-down limit is `offset + length`.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table LIMIT 10 OFFSET 5",
         R"(SELECT "column" FROM "test"."table" LIMIT 15)");
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table LIMIT 5, 10",
         R"(SELECT "column" FROM "test"."table" LIMIT 15)");
 
     /// An `OFFSET` without a `LIMIT` gives nothing to push down.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table OFFSET 5",
         R"(SELECT "column" FROM "test"."table")");
 
     /// `offset + length` must not overflow.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table LIMIT 18446744073709551615 OFFSET 1",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table LIMIT 10 BY column",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 2, {"column", "apply_id"},
+    check(state, {"column", "apply_id"},
         "SELECT column FROM test.table "
         "JOIN test.table2 AS table2 ON (test.table.apply_id = test.table2.num) "
         "WHERE column > 2 AND apply_id = 1 AND table2.num = 1 AND table2.attr != '' LIMIT 10",
         R"(SELECT "column", "apply_id" FROM "test"."table" WHERE ("column" > 2) AND ("apply_id" = 1))");
 
-    check(state, 2, {"column", "apply_id"},
+    check(state, {"column", "apply_id"},
         "SELECT column FROM test.table "
         "JOIN test.table2 AS table2 ON (test.table.apply_id = test.table2.num) LIMIT 10",
         R"(SELECT "column", "apply_id" FROM "test"."table")");
@@ -730,77 +572,76 @@ TEST(TransformQueryForExternalDatabase, Limit)
     /// Modifiers that are applied locally and change which rows the query returns must
     /// disable the push-down, including those that are not children of `ASTSelectQuery`
     /// (e.g. DISTINCT is just a flag): limiting remotely could return wrong results.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT DISTINCT column FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
     /// SHUFFLE must sample before applying LIMIT.
-    checkNewAnalyzer(state, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table SHUFFLE LIMIT 10 SETTINGS allow_experimental_shuffle_query = 1",
         R"(SELECT "column" FROM "test"."table")");
 
-    checkNewAnalyzer(state, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table SHUFFLE LIMIT 10 OFFSET 5 SETTINGS allow_experimental_shuffle_query = 1",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table ORDER BY column LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table ORDER BY column LIMIT 10 WITH TIES",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table GROUP BY column LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table GROUP BY ALL LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
     /// The SELECT list is evaluated locally and the LIMIT is applied to its result, so expressions
     /// that do not map one source row to one result row must disable the push-down as well.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT sum(column) FROM table LIMIT 1",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT sum(column) + 1 FROM table LIMIT 1",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT sum(column) OVER () FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT arrayJoin(range(column)) FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
     /// `unnest` is a case-insensitive alias of `arrayJoin`. `TreeRewriter` normally rewrites it to the
     /// canonical name before this code runs, but not when `normalize_function_names` is disabled (and
     /// not for a secondary query of a distributed one), so the alias must be resolved here as well.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT unnest(range(column)) FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
     state.context->setSetting("normalize_function_names", false);
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT unnest(range(column)) FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT UNNEST(range(column)) FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
     state.context->setSetting("normalize_function_names", true);
 
     /// A plain projection expression does not change the number of rows, so it is still pushed down.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column + 1 FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table" LIMIT 10)");
 
-    /// `arrayJoin` hidden inside the body of a SQL UDF. The UDF is inlined before the query reaches
-    /// this code, but the verdict must not depend on that: the body is inspected as well.
+    /// `arrayJoin` hidden inside the body of a SQL UDF.
     {
         const String udf_name = "test_transform_external_udf_array_join";
         ParserCreateFunctionQuery udf_parser;
@@ -809,23 +650,8 @@ TEST(TransformQueryForExternalDatabase, Limit)
         UserDefinedSQLFunctionFactory::instance().registerFunction(state.context, udf_name, create_udf, true, false);
         SCOPE_EXIT({ UserDefinedSQLFunctionFactory::instance().unregisterFunction(state.context, udf_name, true); });
 
-        check(state, 1, {"column"},
+        check(state, {"column"},
             "SELECT " + udf_name + "(range(column)) FROM table LIMIT 10",
-            R"(SELECT "column" FROM "test"."table")");
-
-        /// The query AST as it is when the UDF has not been inlined into it.
-        ParserSelectQuery parser;
-        ASTPtr ast = parseQuery(parser, "SELECT " + udf_name + "(range(column)) FROM table LIMIT 10", 1000, 1000, 1000000);
-        ASTPtr analyzed_ast = ast->clone();
-        SelectQueryInfo query_info;
-        query_info.syntax_analyzer_result = TreeRewriter(state.context).analyzeSelect(
-            analyzed_ast, DB::TreeRewriterResult(state.getColumns(0)), SelectQueryOptions{}, state.getTables(1));
-        query_info.query = ast;
-        EXPECT_EQ(
-            transformQueryForExternalDatabase(
-                query_info, query_info.syntax_analyzer_result->requiredSourceColumns(), state.getColumns(0),
-                IdentifierQuotingStyle::DoubleQuotes, LiteralEscapingStyle::Regular, "test", "table",
-                StorageID("test", "table"), state.context, {}, {}, {}, false, true),
             R"(SELECT "column" FROM "test"."table")");
     }
 
@@ -833,12 +659,12 @@ TEST(TransformQueryForExternalDatabase, Limit)
     /// the rest of it is applied locally, so the LIMIT must not be pushed down either.
     /// (Range comparisons on UUID columns are not compatible with external databases.)
     state.context->setSetting("external_table_strict_query", false);
-    check(state, 1, {"column", "uuid_col"},
+    check(state, {"column", "uuid_col"},
         "SELECT column FROM table WHERE column > 2 AND uuid_col > toUUID('12345678-1234-1234-1234-123456789012') LIMIT 10",
         R"(SELECT "column", "uuid_col" FROM "test"."table" WHERE "column" > 2)");
 
     /// The SETTINGS clause does not change the data, so it does not prevent the push-down.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table LIMIT 10 SETTINGS max_threads = 1",
         R"(SELECT "column" FROM "test"."table" LIMIT 10)");
 
@@ -846,20 +672,18 @@ TEST(TransformQueryForExternalDatabase, Limit)
     /// `additional_table_filters` entry - is not a part of the rewritten query, but it runs before the
     /// LIMIT. Pushing the LIMIT down would truncate the remote result before that filter is applied and
     /// could return fewer rows than the query should.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")",
-        /*expected_new=*/"",
         /*literal_escaping_style=*/LiteralEscapingStyle::Regular,
         /*local_only_columns=*/{},
         /*require_dialect_neutral_literals=*/false,
         /*additional_filter=*/"column > 100");
 
     /// The same, with a WHERE clause that is fully pushed down: the local filter alone still blocks it.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table WHERE column > 2 LIMIT 10",
         R"(SELECT "column" FROM "test"."table" WHERE "column" > 2)",
-        /*expected_new=*/"",
         /*literal_escaping_style=*/LiteralEscapingStyle::Regular,
         /*local_only_columns=*/{},
         /*require_dialect_neutral_literals=*/false,
@@ -872,7 +696,7 @@ TEST(TransformQueryForExternalDatabase, Limit)
     state.context->setSetting("parallel_replicas_count", String("2"));
     state.context->setSetting("parallel_replicas_mode", String("custom_key_sampling"));
     state.context->setSetting("parallel_replicas_custom_key", String("column"));
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
     state.context->setSetting("allow_experimental_parallel_reading_from_replicas", String("0"));
@@ -881,15 +705,14 @@ TEST(TransformQueryForExternalDatabase, Limit)
 
     /// `external_storage_push_down_limit = false` disables pushing the LIMIT down (previous behavior).
     state.context->setSetting("external_storage_push_down_limit", String("0"));
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
     /// An explicit limit supplied by `StoragePostgreSQL` must be disabled too.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table",
         R"(SELECT "column" FROM "test"."table")",
-        /*expected_new=*/"",
         /*literal_escaping_style=*/LiteralEscapingStyle::Regular,
         /*local_only_columns=*/{},
         /*require_dialect_neutral_literals=*/false,
@@ -899,10 +722,9 @@ TEST(TransformQueryForExternalDatabase, Limit)
 
     /// Generic ODBC/JDBC bridges only report identifier quoting. Until they also report
     /// LIMIT syntax support, they must retain the historical local LIMIT evaluation.
-    check(state, 1, {"column"},
+    check(state, {"column"},
         "SELECT column FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")",
-        /*expected_new=*/"",
         /*literal_escaping_style=*/LiteralEscapingStyle::Regular,
         /*local_only_columns=*/{},
         /*require_dialect_neutral_literals=*/false,
@@ -922,31 +744,31 @@ TEST(TransformQueryForExternalDatabase, UUIDColumn)
     /// column must not be pushed down - the predicate would compare against a different ordering
     /// and silently drop rows. It is applied locally instead, leaving the external query without it.
     /// See https://github.com/ClickHouse/ClickHouse/issues/105558.
-    check(state, 1, {"uuid_col"},
+    check(state, {"uuid_col"},
           "SELECT uuid_col FROM table WHERE uuid_col >= toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba0')",
           R"(SELECT "uuid_col" FROM "test"."table")");
-    check(state, 1, {"uuid_col"},
+    check(state, {"uuid_col"},
           "SELECT uuid_col FROM table WHERE uuid_col < toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba0')",
           R"(SELECT "uuid_col" FROM "test"."table")");
 
     /// The UUID column may be nested inside a tuple/row comparison; that must not be pushed down either.
     /// (The pushed-down query lists columns in table-definition order, so "a" precedes "uuid_col".)
-    check(state, 1, {"a", "uuid_col"},
+    check(state, {"a", "uuid_col"},
           "SELECT a, uuid_col FROM table WHERE (uuid_col, a) > (toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba0'), 0)",
           R"(SELECT "a", "uuid_col" FROM "test"."table")");
 
     /// A LowCardinality(UUID) column is still UUID-backed, so its range comparisons must stay local too.
-    check(state, 1, {"lc_uuid_col"},
+    check(state, {"lc_uuid_col"},
           "SELECT lc_uuid_col FROM table WHERE lc_uuid_col > toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba0')",
           R"(SELECT "lc_uuid_col" FROM "test"."table")");
 
     /// Equality does not depend on ordering, so it remains pushed down.
-    check(state, 1, {"uuid_col"},
+    check(state, {"uuid_col"},
           "SELECT uuid_col FROM table WHERE uuid_col = toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba0')",
           R"(SELECT "uuid_col" FROM "test"."table" WHERE "uuid_col" = '61f0c404-5cb3-11e7-907b-a6006ad3dba0')");
 
     /// In a conjunction, the equality is still pushed down while the range predicate stays local.
-    check(state, 1, {"uuid_col"},
+    check(state, {"uuid_col"},
           "SELECT uuid_col FROM table WHERE uuid_col = toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba0') AND uuid_col > toUUID('12345678-1234-1234-1234-123456789012')",
           R"(SELECT "uuid_col" FROM "test"."table" WHERE "uuid_col" = '61f0c404-5cb3-11e7-907b-a6006ad3dba0')");
 }
@@ -961,24 +783,24 @@ TEST(TransformQueryForExternalDatabase, ArrayLiteral)
     /// External databases do not understand ClickHouse `[...]` array syntax, so predicates with
     /// Array literals must not be pushed down - they are evaluated locally instead. A top-level
     /// Array literal has been rejected since long ago:
-    check(state, 1, {"arr"},
+    check(state, {"arr"},
           "SELECT arr FROM table WHERE arr = [1, 2]",
           R"(SELECT "arr" FROM "test"."table")");
 
     /// But an Array literal nested inside an IN tuple must be rejected too, both for a
     /// single-row set (the pushed-down query lists columns in table-definition order):
-    check(state, 1, {"a", "arr"},
+    check(state, {"a", "arr"},
           "SELECT a, arr FROM table WHERE (a, arr) IN ((1, [1, 2]))",
           R"(SELECT "a", "arr" FROM "test"."table")");
 
     /// ... and for a multi-row set:
-    check(state, 1, {"a", "arr"},
+    check(state, {"a", "arr"},
           "SELECT a, arr FROM table WHERE (a, arr) IN ((1, [1, 2]), (3, [4]))",
           R"(SELECT "a", "arr" FROM "test"."table")");
 
     /// In a conjunction, the compatible predicate is still pushed down while the one with the
     /// nested Array literal stays local.
-    check(state, 1, {"a", "arr"},
+    check(state, {"a", "arr"},
           "SELECT a, arr FROM table WHERE (a, arr) IN ((1, [1, 2])) AND a > 0",
           R"(SELECT "a", "arr" FROM "test"."table" WHERE "a" > 0)");
 }
@@ -993,50 +815,29 @@ TEST(TransformQueryForExternalDatabase, RowValueOutsideComparison)
     /// A multi-column tuple is written as the row value `("field", "value")`, which MySQL and
     /// SQLite accept only next to a comparison or `IN`. As the argument of `IS NOT NULL` it is a
     /// syntax error there (SQLite: "row value misused"), so the predicate must not be pushed down
-    /// - it is evaluated by ClickHouse instead. (Under the analyzer it folds away entirely,
+    /// - it is evaluated by ClickHouse instead. (Here it folds away entirely during the analysis,
     /// because a tuple of non-Nullable columns is never NULL.)
-    check(state, 1, {"field", "value"},
+    check(state, {"field", "value"},
           "SELECT field, value FROM table WHERE (field, value) IS NOT NULL",
           R"(SELECT "field", "value" FROM "test"."table")");
-    check(state, 1, {"field", "value"},
+    check(state, {"field", "value"},
           "SELECT field, value FROM table WHERE isNull((field, value))",
-          R"(SELECT "field", "value" FROM "test"."table")",
           R"(SELECT "field", "value" FROM "test"."table" WHERE 1 = 0)");
 
     /// In a conjunction only the tuple predicate stays local.
-    check(state, 1, {"field", "value", "a"},
+    check(state, {"field", "value", "a"},
           "SELECT field, value, a FROM table WHERE ((field, value) IS NOT NULL) AND (a > 0)",
-          R"(SELECT "field", "value", "a" FROM "test"."table" WHERE ("a" > 0))",
           R"(SELECT "field", "value", "a" FROM "test"."table" WHERE (1 = 1) AND ("a" > 0))");
 
     /// A row value is still pushed down where the external database accepts it: as the left-hand
     /// side of `IN` (a tuple comparison is rewritten into per-column comparisons before the
     /// pushdown, so `IN` is the case that actually reaches the external database as a row value).
-    check(state, 1, {"field", "value"},
+    check(state, {"field", "value"},
           "SELECT field, value FROM table WHERE (field, value) IN (('foo', 'bar'))",
           R"(SELECT "field", "value" FROM "test"."table" WHERE ("field", "value") IN (('foo', 'bar')))");
-    check(state, 1, {"field", "value"},
+    check(state, {"field", "value"},
           "SELECT field, value FROM table WHERE (field, value) IN (('foo', 'bar'), ('x', 'y'))",
           R"(SELECT "field", "value" FROM "test"."table" WHERE ("field", "value") IN (('foo', 'bar'), ('x', 'y')))");
-
-    /// In PostgreSQL a row constructor is an ordinary value expression, so there the same
-    /// `IS NOT NULL` predicate is pushed down.
-    checkOld(state, 1,
-             "SELECT field, value FROM table WHERE (field, value) IS NOT NULL",
-             R"(SELECT "field", "value" FROM "test"."table" WHERE ("field", "value") IS NOT NULL)",
-             LiteralEscapingStyle::PostgreSQL);
-
-    /// A tuple used as the whole condition is never valid SQL for the external database (not even
-    /// for PostgreSQL, where `WHERE` requires a boolean and not a record); such a tuple is a list
-    /// of predicates in ClickHouse, so it is pushed down as a conjunction instead. Only the old
-    /// analyzer accepts a tuple as a filter at all.
-    checkOld(state, 1,
-             "SELECT a, column FROM table WHERE (a > 0, column > 10)",
-             R"(SELECT "column", "a" FROM "test"."table" WHERE ("a" > 0) AND ("column" > 10))");
-    checkOld(state, 1,
-             "SELECT a, column FROM table WHERE (a > 0, column > 10)",
-             R"(SELECT "column", "a" FROM "test"."table" WHERE ("a" > 0) AND ("column" > 10))",
-             LiteralEscapingStyle::PostgreSQL);
 }
 
 /// Parse a user-provided `(SELECT ...)` table argument of an external database engine / table

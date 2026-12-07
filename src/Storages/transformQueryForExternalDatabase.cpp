@@ -25,6 +25,7 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/Context.h>
+#include <Planner/AnalyzeExpression.h>
 #include <IO/WriteBufferFromString.h>
 #include <Storages/IStorage.h>
 #include <Storages/transformQueryForExternalDatabase.h>
@@ -56,13 +57,25 @@ namespace ErrorCodes
 namespace
 {
 
-/// Everything except numbers is put as string literal.
+/// Whether the expression is made of functions and literals only, so that its value does not depend on the data.
+bool hasOnlyFunctionsAndLiterals(const ASTPtr & node)
+{
+    if (node->as<ASTLiteral>())
+        return true;
+
+    if (!node->as<ASTFunction>() && !node->as<ASTExpressionList>())
+        return false;
+
+    return std::ranges::all_of(node->children, hasOnlyFunctionsAndLiterals);
+}
+
+/// Replaces the functions of constants with their values. Everything except numbers is put as string literal.
 class ReplacingConstantExpressionsMatcherNumOrStr
 {
 public:
     struct Data
     {
-        Block block_with_constants;
+        ContextPtr context;
         /// Leave a constant of a date and time type with an explicit time zone as an expression,
         /// so that the condition is not pushed down (see `ExternalDatabaseLiteralConverter`).
         bool keep_constants_with_time_zone = false;
@@ -75,8 +88,6 @@ public:
 
     static void visit(ASTPtr & node, Data & data)
     {
-        const Block & block_with_constants = data.block_with_constants;
-
         const auto * function = node->as<ASTFunction>();
         if (!function)
             return;
@@ -85,12 +96,20 @@ public:
         if (function->name == "tuple")
             return;
 
-        std::string name = node->getColumnName();
-        if (block_with_constants.has(name))
+        /// `indexHint` is not calculated, only the expressions inside it are.
+        if (function->name == "indexHint")
+            return;
+
+        if (!hasOnlyFunctionsAndLiterals(node))
+            return;
+
+        auto actions = analyzeExpressionToActionsDAG(
+            node, {}, data.context, /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false);
+
+        if (const auto * result_node = actions.tryFindInOutputs(node->getColumnName());
+            result_node && result_node->column && isColumnConst(*result_node->column))
         {
-            const auto & result = block_with_constants.getByName(name);
-            if (!isColumnConst(*result.column))
-                return;
+            ColumnWithTypeAndName result{result_node->column, result_node->result_type, result_node->result_name};
 
             if (result.column->isNullAt(0))
             {
@@ -208,10 +227,11 @@ public:
 void replaceConstantExpressions(
     ASTPtr & node, ContextPtr context, const NamesAndTypesList & all_columns, bool keep_constants_with_time_zone)
 {
-    auto syntax_result = TreeRewriter(context).analyze(node, all_columns);
+    /// The syntax rules also bring the condition to the form that is pushed down.
+    TreeRewriter(context).analyze(node, all_columns);
 
     ReplacingConstantExpressionsMatcherNumOrStr::Data data;
-    data.block_with_constants = KeyCondition::getBlockWithConstants(node, syntax_result, context);
+    data.context = context;
     data.keep_constants_with_time_zone = keep_constants_with_time_zone;
 
     InDepthNodeVisitor<ReplacingConstantExpressionsMatcherNumOrStr, true> visitor(data);
@@ -1483,7 +1503,7 @@ String transformQueryForExternalDatabaseImpl(
 /// are added by the planner as a separate filter step) instead, so they are checked explicitly.
 bool hasLocalFilterAppliedBeforeLimit(const SelectQueryInfo & query_info, const ContextPtr & context)
 {
-    if (query_info.additional_filter_ast || !query_info.filter_asts.empty() || query_info.row_level_filter || query_info.prewhere_info)
+    if (query_info.additional_filter_ast || query_info.row_level_filter || query_info.prewhere_info)
         return true;
 
     /// The analyzer adds the custom-key parallel-replicas predicate as a planner filter step instead
@@ -1536,46 +1556,24 @@ String transformQueryForExternalDatabase(
 {
     allow_limit_push_down = allow_limit_push_down && !hasLocalFilterAppliedBeforeLimit(query_info, context);
 
-    if (!query_info.syntax_analyzer_result)
-    {
-        if (!query_info.query_tree)
-            throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Query is not analyzed: no query tree");
-        if (!query_info.planner_context)
-            throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Query is not analyzed: no planner context");
-        if (!query_info.table_expression)
-            throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Query is not analyzed: no table expression");
+    if (!query_info.query_tree)
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Query is not analyzed: no query tree");
+    if (!query_info.planner_context)
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Query is not analyzed: no planner context");
+    if (!query_info.table_expression)
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Query is not analyzed: no table expression");
 
-        if (column_names.empty())
-            throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "No column names for query '{}' to external table '{}.{}'",
-                            query_info.query_tree->formatASTForErrorMessage(), database, table);
+    if (column_names.empty())
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "No column names for query '{}' to external table '{}.{}'",
+                        query_info.query_tree->formatASTForErrorMessage(), database, table);
 
-        auto clone_query = getASTForExternalDatabaseFromQueryTree(
-            context, query_info.query_tree, query_info.table_expression,
-            /* date_time_constants_as_points_in_time= */ static_cast<bool>(literal_converter));
+    auto clone_query = getASTForExternalDatabaseFromQueryTree(
+        context, query_info.query_tree, query_info.table_expression,
+        /* date_time_constants_as_points_in_time= */ static_cast<bool>(literal_converter));
 
-        return transformQueryForExternalDatabaseImpl(
-            clone_query,
-            column_names,
-            available_columns,
-            identifier_quoting_style,
-            literal_escaping_style,
-            database,
-            table,
-            source_storage_id,
-            context,
-            limit,
-            unsupported_functions,
-            local_only_columns,
-            require_dialect_neutral_literals,
-            allow_limit_push_down,
-            limit_for_caller,
-            literal_converter);
-    }
-
-    auto clone_query = query_info.query->clone();
     return transformQueryForExternalDatabaseImpl(
         clone_query,
-        query_info.syntax_analyzer_result->requiredSourceColumns(),
+        column_names,
         available_columns,
         identifier_quoting_style,
         literal_escaping_style,
@@ -1602,63 +1600,15 @@ void rejectOuterFilterForQueryBackedExternalSourceIfStrict(
     if (!context->getSettingsRef()[Setting::external_table_strict_query])
         return;
 
+    /// Nothing to inspect if the query tree is unavailable.
+    if (!query_info.query_tree || !query_info.table_expression)
+        return;
+
     /// Reconstruct the outer query the same way `transformQueryForExternalDatabase` does, and check whether it
     /// carries a filter on the source. For a query-backed source the user's query is passed to the external
     /// database verbatim, so such a filter could only be applied locally - which `external_table_strict_query`
     /// forbids.
-    ASTPtr clone_query;
-    if (!query_info.syntax_analyzer_result)
-    {
-        /// The analyzer has not produced an AST yet; nothing to inspect if the query tree is unavailable.
-        if (!query_info.query_tree || !query_info.table_expression)
-            return;
-        clone_query = getASTForExternalDatabaseFromQueryTree(context, query_info.query_tree, query_info.table_expression);
-    }
-    else if (query_info.query)
-    {
-        clone_query = query_info.query->clone();
-
-        /// The old analyzer leaves the complete outer query in `query`. Prune predicates belonging to other
-        /// joined sources exactly as `transformQueryForExternalDatabase` does before checking whether a filter
-        /// remains for this source. A filter on a different table is evaluated outside this source and must not
-        /// make a query-backed external table fail under `external_table_strict_query`.
-        ///
-        /// The pruning drops a subtree not only when it is foreign, but also when a predicate on this source
-        /// shares it with a foreign child (`id IN (SELECT ... FROM other)`, `id = 1 OR other.flag`,
-        /// `NOT (id = 1 AND other.flag)`): such a predicate cannot be pushed down, so it stays a local filter
-        /// over the source's rows - exactly what strict mode forbids. Like the table-backed path
-        /// (`transformQueryForExternalDatabaseImpl`), remember before pruning whether the dropped clause
-        /// mentioned a column of this source, otherwise the check below would see no filter at all.
-        auto & select = clone_query->as<ASTSelectQuery &>();
-        const auto source_columns = getSourceColumnNames(select, available_columns, source_storage_id, local_only_columns);
-        bool dropped_filter_on_source = false;
-        auto prune = [&](ASTPtr & clause)
-        {
-            if (!clause)
-                return;
-
-            const bool clause_filters_on_source = containsSourceColumn(clause, source_columns);
-            if (!removeUnknownSubexpressionsFromWhere(clause, source_columns).keep)
-            {
-                dropped_filter_on_source |= clause_filters_on_source;
-                clause.reset();
-            }
-        };
-
-        if (select.where())
-            prune(select.refWhere());
-        if (select.prewhere())
-            prune(select.refPrewhere());
-
-        if (dropped_filter_on_source)
-            throw Exception(
-                ErrorCodes::INCORRECT_QUERY,
-                "The query contains a filter that cannot be pushed down to the external database, because the data "
-                "source is a query passed to it as is (and external_table_strict_query=true). Move the filter inside "
-                "the passed query, or disable external_table_strict_query.");
-    }
-    else
-        return;
+    ASTPtr clone_query = getASTForExternalDatabaseFromQueryTree(context, query_info.query_tree, query_info.table_expression);
 
     const auto * select = clone_query->as<ASTSelectQuery>();
     if (!select)

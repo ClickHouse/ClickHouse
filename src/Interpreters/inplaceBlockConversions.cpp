@@ -8,7 +8,6 @@
 #include <Interpreters/Context.h>
 #include <Databases/enableAllExperimentalSettings.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTExpressionList.h>

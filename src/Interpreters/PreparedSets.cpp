@@ -7,7 +7,6 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <IO/Operators.h>
 #include <Interpreters/castColumn.h>
-#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/Set.h>

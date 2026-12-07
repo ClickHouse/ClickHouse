@@ -26,8 +26,7 @@
 #include <Processors/Merges/MergingSortedTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ExpressionAnalyzer.h>
-#include <Interpreters/TreeRewriter.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Common/CurrentMetrics.h>
 #include <boost/algorithm/string/predicate.hpp>
 #include <Common/CurrentThread.h>
@@ -231,9 +230,7 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
     /// An expression sorting key is absent from source_header, so materialize it, merge on it,
     /// then convert back to source_header.
     const auto & sorting_key = storage_snapshot->metadata->getSortingKey();
-    auto key_ast = sorting_key.expression_list_ast->clone();
-    auto syntax_result = TreeRewriter(local_context).analyze(key_ast, info.source_header.getNamesAndTypesList());
-    auto key_dag = ExpressionAnalyzer(key_ast, syntax_result, local_context).getActionsDAG(false);
+    auto key_dag = analyzeExpressionToActionsDAG(sorting_key.expression_list_ast, info.source_header.getNamesAndTypesList(), local_context);
     auto key_expr = std::make_shared<ExpressionActions>(std::move(key_dag));
 
     const auto & reverse_flags = storage_snapshot->metadata->getSortingKeyReverseFlags();

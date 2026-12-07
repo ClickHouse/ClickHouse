@@ -22,7 +22,6 @@
 #include <DataTypes/Utils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TreeRewriter.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/misc.h>
@@ -1711,30 +1710,6 @@ static bool mayExistOnBloomFilter(const KeyCondition::BloomFilterData & conditio
     }
 
     return true;
-}
-
-/** Calculate expressions, that depend only on constants.
-  * For index to work when something like "WHERE Date = toDate(now())" is written.
-  */
-Block KeyCondition::getBlockWithConstants(
-    const ASTPtr & query, const TreeRewriterResultPtr & syntax_analyzer_result, ContextPtr context)
-{
-    Block result
-    {
-            { DataTypeUInt8().createColumnConstWithDefaultValue(1), std::make_shared<DataTypeUInt8>(), "_dummy" }
-    };
-
-    if (syntax_analyzer_result)
-    {
-        auto actions = ExpressionAnalyzer(query, syntax_analyzer_result, context).getConstActionsDAG();
-        for (const auto & action_node : actions.getOutputs())
-        {
-            if (action_node->column)
-                result.insert(ColumnWithTypeAndName{action_node->column, action_node->result_type, action_node->result_name});
-        }
-    }
-
-    return result;
 }
 
 static NameSet getAllSubexpressionNames(const ExpressionActions & key_expr)

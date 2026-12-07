@@ -13,12 +13,10 @@ class IStorage;
 struct StorageSnapshot;
 using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;
 struct SelectQueryInfo;
-struct TreeRewriterResult;
 class ASTSelectQuery;
 
 bool hasJoin(const ASTSelectQuery & select);
 bool hasArrayJoin(const ASTSelectQuery & select);
-bool removeJoin(ASTSelectQuery & select, TreeRewriterResult & rewriter_result, ContextPtr context);
 
 SharedHeader getHeaderForProcessingStage(
     const Names & column_names,

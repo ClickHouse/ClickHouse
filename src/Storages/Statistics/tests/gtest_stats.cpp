@@ -30,8 +30,7 @@
 #include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/ExpressionAnalyzer.h>
-#include <Interpreters/TreeRewriter.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/Statistics/StatisticsBasic.h>
 #include <Storages/Statistics/StatisticsMinMax.h>
@@ -63,8 +62,7 @@ UInt64 estimateRowsFor(const Estimator & estimator, const String & expression, c
     ContextPtr context = getContext().context;
     ParserExpressionWithOptionalAlias parser(false);
     ASTPtr ast = parseQuery(parser, expression, 10000, 10000, 10000);
-    auto syntax_result = TreeRewriter(context).analyze(ast, columns);
-    ActionsDAG dag = ExpressionAnalyzer(ast, syntax_result, context).getActionsDAG(/*add_aliases=*/ false, /*remove_unused_result=*/ false);
+    ActionsDAG dag = analyzeExpressionToActionsDAG(ast, columns, context);
     const auto * node = &dag.findInOutputs(ast->getColumnName());
     return estimator->estimateRelationProfile(nullptr, node).rows;
 }
@@ -362,8 +360,7 @@ TEST(Statistics, ColumnStatsOriginsTransformationsAndPartialCoverage)
     ParserExpressionWithOptionalAlias parser(false);
     ASTPtr ast = parseQuery(parser, "k < 90 AND j < 50", 1000, 1000, 1000);
     const auto int32_type = std::make_shared<DataTypeInt32>();
-    auto syntax_result = TreeRewriter(context).analyze(ast, NamesAndTypesList{{"k", int32_type}, {"j", int32_type}});
-    ActionsDAG dag = ExpressionAnalyzer(ast, syntax_result, context).getActionsDAG(/*add_aliases=*/false, /*remove_unused_result=*/false);
+    ActionsDAG dag = analyzeExpressionToActionsDAG(ast, NamesAndTypesList{{"k", int32_type}, {"j", int32_type}}, context);
     const auto * predicate = &dag.findInOutputs(ast->getColumnName());
     const auto filtered_profile = measured_estimator->estimateRelationProfile(nullptr, predicate);
     const auto & filtered = filtered_profile.column_stats.at("k");

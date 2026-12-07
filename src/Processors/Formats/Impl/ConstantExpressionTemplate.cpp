@@ -15,13 +15,12 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/FieldToDataType.h>
 #include <Functions/FunctionFactory.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/misc.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <Parsers/ASTExpressionList.h>
@@ -30,6 +29,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/CommonParsers.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Processors/Formats/Impl/ConstantExpressionTemplate.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <boost/functional/hash.hpp>
@@ -230,6 +230,8 @@ public:
     ContextPtr context;
     const VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & token_info_vec;
     size_t token_info_index = 0;
+    /// Inside the set of `IN` the literals are not replaced.
+    bool inside_set_of_in = false;
 
     ReplaceLiteralsVisitor(ContextPtr context_, const VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & token_info_vec_)
         : context(context_), token_info_vec(token_info_vec_) { }
@@ -249,11 +251,20 @@ public:
     }
 
 private:
-    void visitChildren(ASTPtr & ast, const ColumnNumbers & dont_visit_children, const VectorWithMemoryTracking<char> & force_nullable)
+    void visitChildren(
+        ASTPtr & ast, const ColumnNumbers & dont_visit_children, const VectorWithMemoryTracking<char> & force_nullable, bool is_in)
     {
         for (size_t i = 0; i < ast->children.size(); ++i)
-            if (std::find(dont_visit_children.begin(), dont_visit_children.end(), i) == dont_visit_children.end())
-                visit(ast->children[i], force_nullable[i]);
+        {
+            if (std::find(dont_visit_children.begin(), dont_visit_children.end(), i) != dont_visit_children.end())
+                continue;
+
+            /// The set of `IN` is a constant: `x IN (1, 2)` has another meaning than `x IN (column)`.
+            /// So the literals of the set stay in the template as they are, and the rows are compared with them as with other tokens.
+            bool was_inside_set_of_in = std::exchange(inside_set_of_in, inside_set_of_in || (is_in && i == 1));
+            visit(ast->children[i], force_nullable[i]);
+            inside_set_of_in = was_inside_set_of_in;
+        }
     }
 
     void visit(ASTFunction & function, bool force_nullable)
@@ -280,7 +291,7 @@ private:
             if (idx < force_nullable_arguments.size())
                 force_nullable_arguments[idx] = true;
 
-        visitChildren(function.arguments, dont_visit_children, force_nullable_arguments);
+        visitChildren(function.arguments, dont_visit_children, force_nullable_arguments, functionIsInOrGlobalInOperator(function.name));
     }
 
     bool visitIfLiteral(ASTPtr & ast, bool force_nullable)
@@ -298,6 +309,9 @@ private:
         /// Also skip if token_info is nullopt (literal wasn't recorded).
         Field::Types::Which field_type = literal->value.getType();
         if (field_type == Field::Types::Null || field_type == Field::Types::Bool)
+            return true;
+
+        if (inside_set_of_in)
             return true;
 
         if (token_info.has_value())
@@ -449,9 +463,14 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
 
     addNodesToCastResult(result_type, expression, null_as_default);
 
-    auto syntax_result = TreeRewriter(context).analyze(expression, literals.getNamesAndTypesList());
+    /// The elements of a tuple are inserted by position, as when a row is calculated without a template.
+    /// So `tuple` does not give a named tuple by the aliases of its arguments.
+    auto analysis_context = Context::createCopy(context);
+    analysis_context->setSetting("enable_named_columns_in_function_tuple", false);
+
+    /// The result column has the name of the expression as it is passed to the analysis.
     result_column_name = expression->getColumnName();
-    actions_on_literals = ExpressionAnalyzer(expression, syntax_result, context).getActions(false);
+    actions_on_literals = analyzeExpressionToActions(expression, literals.getNamesAndTypesList(), analysis_context);
     if (actions_on_literals->hasArrayJoin())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Array joins are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");

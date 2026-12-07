@@ -258,14 +258,6 @@ public:
       */
     using MonotonicFunctionsChain = std::vector<FunctionBasePtr>;
 
-    /** Calculate expressions, that depend only on constants.
-      * For index to work when something like "WHERE Date = toDate(now())" is written.
-      */
-    static Block getBlockWithConstants(
-        const ASTPtr & query,
-        const TreeRewriterResultPtr & syntax_analyzer_result,
-        ContextPtr context);
-
     /// Whether a real NULL is nested somewhere in `field`. A `Tuple`, `Array` or `Map` key value holds its
     /// NULLs inside, where `Field::isNull` does not see them - and where it would answer true for the
     /// `-inf`/`+inf` stand-ins of a nullable key range, which are not NULLs.

@@ -5,11 +5,10 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeOptimizer.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Storages/IndicesDescription.h>
 
 #include <fmt/ranges.h>
@@ -81,14 +80,15 @@ Names getIndexExpressionNames(const IndexDescription & index_description)
 ActionsDAG buildActionsDAGFromAST(ASTPtr expression_ast, const NamesAndTypesList & source_columns)
 {
     auto context = Context::getGlobalContextInstance();
-    auto syntax_result = TreeRewriter(context).analyze(expression_ast, source_columns);
-    auto actions_dag = ExpressionAnalyzer(expression_ast, syntax_result, context).getActionsDAG(false, true);
+    /// The expression is analyzed with the global context, also when a table is loaded, so the sets of `IN (subquery)` are not built here.
+    auto actions_dag = analyzeExpressionToActionsDAG(
+        expression_ast, source_columns, context, /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false);
 
     auto expression_name = expression_ast->getColumnName();
     actions_dag.project({{expression_name, expression_name}});
     actions_dag.removeUnusedActions();
 
-    /// Every capture is named `__lambda` and `ActionsDAG::mergeNodes` matches by name, so name captures by content.
+    /// The name of a capture does not tell the types of the lambda arguments and `ActionsDAG::mergeNodes` matches by name, so name captures by content.
     for (const auto & node : actions_dag.getNodes())
     {
         const auto * function_capture = dynamic_cast<const FunctionCapture *>(node.function_base.get());

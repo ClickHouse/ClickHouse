@@ -91,18 +91,6 @@ public:
     static ASTIdentifiers collect(const ASTPtr & node);
 };
 
-/// Collect identifier table membership considering aliases
-class IdentifierMembershipCollector
-{
-public:
-    IdentifierMembershipCollector(const ASTSelectQuery & select, ContextPtr context);
-    [[nodiscard]] std::optional<size_t> getIdentsMembership(ASTPtr ast) const;
-
-private:
-    std::vector<TableWithColumnNamesAndTypes> tables;
-    Aliases aliases;
-};
-
 /// Split expression `expr_1 AND expr_2 AND ... AND expr_n` into vector `[expr_1, expr_2, ..., expr_n]`
 ASTs splitConjunctionsAst(const ASTPtr & node);
 void splitConjunctionsAst(const ASTPtr & node, ASTs & result);

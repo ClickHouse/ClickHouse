@@ -24,7 +24,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/JoinedTables.h>
 #include <Interpreters/PredicateRewriteVisitor.h>
 #include <Interpreters/PreparedSets.h>
 #include <Parsers/ASTExplainQuery.h>

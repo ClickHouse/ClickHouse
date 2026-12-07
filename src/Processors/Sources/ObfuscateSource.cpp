@@ -4,7 +4,6 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Transforms/MaterializingTransform.h>
@@ -15,7 +14,6 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsDouble limit;
     extern const SettingsDouble offset;
     extern const SettingsUInt64 max_result_rows;
@@ -32,7 +30,7 @@ namespace Setting
 /// For the same reason clear the result-size limits, `extremes` and `additional_result_filter`:
 /// they describe the final query result, not the hidden source used for training and generation
 /// (subqueries and `StorageView` clear them for their inner contexts as well). In particular,
-/// `additional_result_filter` is applied by both execution paths to every top-level query, so
+/// `additional_result_filter` is applied to every top-level query, so
 /// without clearing it here `SELECT * FROM obfuscate(SELECT ...) SETTINGS additional_result_filter = 'x > 0'`
 /// would filter the training source instead of only the obfuscated output.
 ContextPtr ObfuscateSource::makeInnerContext(const ContextPtr & context_)
@@ -84,17 +82,8 @@ void ObfuscateSource::rebuildInnerPipeline()
 
     SelectQueryOptions options(QueryProcessingStage::Complete);
 
-    QueryPipelineBuilder builder;
-    if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
-    {
-        InterpreterSelectQueryAnalyzer interpreter(inner_query, context, options, column_names);
-        builder = interpreter.buildQueryPipeline();
-    }
-    else
-    {
-        InterpreterSelectWithUnionQuery interpreter(inner_query, context, options, column_names);
-        builder = interpreter.buildQueryPipeline();
-    }
+    InterpreterSelectQueryAnalyzer interpreter(inner_query, context, options, column_names);
+    QueryPipelineBuilder builder = interpreter.buildQueryPipeline();
 
     /// The obfuscator expects non-constant columns. Materialize the inner stream
     /// to drop any constant/sparse representations (mirrors what StorageView does

@@ -12,7 +12,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/getTableExpressions.h>
-#include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
 
 
@@ -105,10 +105,10 @@ void PredicateRewriteVisitorData::visitOtherInternalSelect(ASTSelectQuery & sele
         }
     }
 
-    const Names & internal_columns = InterpreterSelectQuery(
+    const Names internal_columns = InterpreterSelectQueryAnalyzer::getSampleBlock(
         temp_internal_select,
-        const_pointer_cast<Context>(getContext()),
-        SelectQueryOptions().analyze()).getSampleBlock()->getNames();
+        getContext(),
+        SelectQueryOptions().analyze())->getNames();
 
     if (rewriteSubquery(*temp_select_query, internal_columns))
     {

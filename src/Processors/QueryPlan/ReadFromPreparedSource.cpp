@@ -4,11 +4,15 @@
 #include <Storages/IStorage.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpressionActions.h>
 
 
+#include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
+#include <Processors/Sources/NullSource.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
+#include <Processors/Transforms/FilterTransform.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/WriteHelpers.h>
@@ -95,6 +99,39 @@ void registerReadFromStorageStep(QueryPlanStepRegistry & registry);
 void registerReadFromStorageStep(QueryPlanStepRegistry & registry)
 {
     registry.registerStep("ReadFromStorage", ReadFromStorageStep::deserialize);
+}
+
+void addEmptySourceToQueryPlan(QueryPlan & query_plan, const Block & source_header, const SelectQueryInfo & query_info)
+{
+    Pipe pipe(std::make_shared<NullSource>(std::make_shared<const Block>(source_header)));
+
+    if (query_info.row_level_filter)
+    {
+        auto row_level_actions = std::make_shared<ExpressionActions>(query_info.row_level_filter->actions.clone());
+        pipe.addSimpleTransform([&](const SharedHeader & header)
+        {
+            return std::make_shared<FilterTransform>(header,
+                row_level_actions,
+                query_info.row_level_filter->column_name,
+                query_info.row_level_filter->do_remove_column);
+        });
+    }
+
+    if (query_info.prewhere_info)
+    {
+        auto & prewhere_info = *query_info.prewhere_info;
+        auto filter_actions = std::make_shared<ExpressionActions>(prewhere_info.prewhere_actions.clone());
+        pipe.addSimpleTransform([&](const SharedHeader & header)
+        {
+            return std::make_shared<FilterTransform>(
+                header, filter_actions,
+                prewhere_info.prewhere_column_name, prewhere_info.remove_prewhere_column);
+        });
+    }
+
+    auto read_from_pipe = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
+    read_from_pipe->setStepDescription("Read from NullSource");
+    query_plan.addStep(std::move(read_from_pipe));
 }
 
 }

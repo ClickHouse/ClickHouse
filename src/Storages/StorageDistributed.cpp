@@ -83,7 +83,7 @@
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Cluster.h>
-#include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Planner/AnalyzeExpression.h>
@@ -92,7 +92,6 @@
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/JoinedTables.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/createBlockSelector.h>
@@ -415,15 +414,23 @@ std::string makeFormattedListOfShards(const ClusterPtr & cluster)
 
 ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, ContextPtr context, const NamesAndTypesList & columns, bool project)
 {
-    /// Sharding key expressions go through the legacy `TreeRewriter` + `ExpressionAnalyzer`
-    /// path because `buildShardingKeyExpression` is invoked from `StorageDistributed`'s
-    /// constructor (table initialization).  The Analyzer helper `analyzeExpressionToActions`
-    /// eagerly executes subquery sets via `buildSetInplace`, which would run subqueries
-    /// during table init / DDL analysis instead of staying lazy — breaking startup if the
-    /// subquery source is unavailable.
+    /// A scalar subquery is replaced with its value in the AST of the sharding key itself. This AST is an
+    /// engine argument of the `CREATE` query that is being stored, so the value is calculated once, when
+    /// the table is created: rows are not placed differently after the table is loaded again, and loading
+    /// the table does not depend on the source of the subquery.
     ASTPtr query = sharding_key;
-    auto syntax_result = TreeRewriter(context).analyze(query, columns);
-    return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
+    Scalars scalars;
+    Scalars local_scalars;
+    ExecuteScalarSubqueriesVisitor::Data scalar_subqueries_data{
+        WithContext{context}, /*subquery_depth=*/ 0, scalars, local_scalars, /*only_analyze=*/ false,
+        /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
+    ExecuteScalarSubqueriesVisitor(scalar_subqueries_data).visit(query);
+
+    /// `buildShardingKeyExpression` is invoked from the constructor of `StorageDistributed`, also when the
+    /// table is loaded at server startup, so the sets of `IN (subquery)` are not built here: executing
+    /// a subquery there would break the startup if its source is unavailable. Such a set stays unbuilt,
+    /// and the constructor detects it (`sharding_key_has_unbuilt_set`).
+    return analyzeExpressionToActions(query, columns, context, project, CompileExpressions::no, /*build_subquery_sets=*/ false);
 }
 
 void checkShardingKeyExistsAndIsNumeric(const ASTPtr & sharding_key_ast, ContextPtr context, const NamesAndTypesList & columns)
