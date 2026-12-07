@@ -1611,6 +1611,31 @@ public:
         std::span<const std::string_view> valid_prefixes = ROOT_TEMPORARY_DIRECTORY_PREFIXES_FOR_BACKGROUND_CLEANUP);
     size_t clearOldTemporaryDirectories(const String & root_path, size_t custom_directories_lifetime_seconds, std::span<const std::string_view> valid_prefixes);
 
+    /// Under `leader_election`, called by a node that has acquired the lease, after it has loaded the parts from a
+    /// fresh listing of the shared storage and before it writes anything on behalf of its epoch.
+    ///
+    /// An earlier leader checks its lease before it publishes a part (renames its temporary directory to the name of
+    /// the part), but the request can reach the object storage after this node has listed the directories: the part
+    /// would then appear without this node knowing it, next to whatever this node has made of the parts that it
+    /// replaces. A mutation of those parts on this node makes parts that neither cover that one nor are covered by it,
+    /// and the table cannot be loaded.
+    ///
+    /// So every directory that an earlier leader could still publish is given another name here: the temporary
+    /// directories of the table (to `delete_tmp_<name>_takeover<epoch>`, which the cleanup removes later),
+    /// `detached/attaching_<part>` of an unfinished `ATTACH` (back to `detached/<part>`) and `moving/<part>` of an
+    /// unfinished move to another disk (to `moving/<part>_takeover<epoch>`). A rename under a path shared
+    /// with other servers is refused by the object storage if the directory is not the one that the renaming server
+    /// knows (see `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setConditionalOnStoredState`), so
+    /// - a publication that arrives after the rename made here changes nothing;
+    /// - a publication that has arrived after the listing makes the rename here fail, the exception aborts the
+    ///   takeover and ends this leadership epoch, and the next takeover lists the storage again and loads the part.
+    /// A directory that an earlier leader creates after the listing cannot be published: its lease is checked after
+    /// the directory is created, and this node holds the lease by then.
+    /// A temporary directory that an operation of this server still works in (it was admitted in an earlier
+    /// leadership epoch of this server) keeps its name: the operation is refused by its epoch.
+    /// Returns the number of renamed directories.
+    size_t renameTemporaryDirectoriesOfEarlierLeaders();
+
     size_t clearEmptyParts();
 
     DeleteBitmapSnapshotPtr makeDeleteBitmapSnapshot(const ContextPtr & local_context) const;

@@ -9,6 +9,7 @@
 #include <base/types.h>
 
 #include <algorithm>
+#include <tuple>
 
 namespace ProfileEvents
 {
@@ -54,12 +55,21 @@ void UndoFence::onDirectoryRename()
         renamed_directory = true;
 }
 
+void UndoFence::onStoredStateDiffers()
+{
+    if (entries.empty())
+        return;
+
+    stored_state_differs = true;
+    std::ignore = mayUndo();
+}
+
 bool UndoFence::mayUndo()
 {
     if (refused)
         return false;
 
-    refused = renamed_directory
+    refused = renamed_directory || stored_state_differs
         || std::ranges::any_of(entries, [](const Entry & entry) { return !entry.writer->isWriterInEpoch(entry.epoch); });
 
     if (!refused)
@@ -75,8 +85,12 @@ bool UndoFence::mayUndo()
 std::string_view UndoFence::getReasonOfRefusal() const
 {
     if (renamed_directory)
-        return "it has renamed a directory under a path that this server shares with other servers, "
+        return "it has sent a request that renames a directory under a path that this server shares with other servers, "
             "and another server may have taken the directory under its new name";
+
+    if (stored_state_differs)
+        return "a directory under a path that this server shares with other servers is stored under another name "
+            "than the one that this server has in memory, so another server has written there";
 
     return "this server is no longer the one that writes under a path that it shares with other servers";
 }

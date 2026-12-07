@@ -49,6 +49,8 @@ namespace DB::ErrorCodes
     extern const int CORRUPTED_DATA;
     extern const int INCORRECT_DATA;
     extern const int DIRECTORY_ALREADY_EXISTS;
+    extern const int ABORTED;
+    extern const int STALE_VERSION;
 }
 
 namespace ProfileEvents
@@ -4910,6 +4912,119 @@ TEST_F(MetadataPlainRewritableDiskTest, FailedTransactionUnderPathSharedWithOthe
         EXPECT_FALSE(tx->hasAbandonedRollback());
         EXPECT_EQ(allObjects(object_storage, test), objects_before_rename);
     }
+}
+
+namespace
+{
+
+/// Lets a test write to the object storage right after an object was read together with its ETag, as another server
+/// does between the read and the write of this one.
+class LocalObjectStorageWithHookAfterRead final : public LocalObjectStorage
+{
+public:
+    using LocalObjectStorage::LocalObjectStorage;
+
+    SmallObjectDataWithMetadata readSmallObjectAndGetObjectMetadata( /// NOLINT
+        const StoredObject & object,
+        const ReadSettings & read_settings,
+        size_t max_size_bytes,
+        std::optional<size_t> read_hint = {}) const override
+    {
+        auto res = LocalObjectStorage::readSmallObjectAndGetObjectMetadata(object, read_settings, max_size_bytes, read_hint);
+        if (object.remote_path == after_read_of)
+            after_read();
+        return res;
+    }
+
+    /// Runs after a read of this key.
+    std::string after_read_of;
+    std::function<void()> after_read;
+};
+
+}
+
+/// A server checks that it is the writer of a path before it renames a directory there, but the check says nothing about
+/// when the request reaches the object storage: another server may be the writer by then, and may have listed the
+/// directory under its old name (a new leader of a `MergeTree` table that has not seen the result of a merge that the
+/// previous leader was publishing). So a rename under such a path replaces the `prefix.path` object only if it is
+/// still the object that this server has read, and only if it has the directory under the name that this server knows.
+TEST_F(MetadataPlainRewritableDiskTest, DirectoryRenameUnderPathSharedWithOtherServers)
+{
+    thread_local_rng.seed(42);
+
+    const std::string key_prefix = "DirectoryRenameUnderPathSharedWithOtherServers";
+    fs::remove_all("./" + key_prefix);
+    SCOPE_EXIT(fs::remove_all("./" + key_prefix));
+
+    auto object_storage = std::make_shared<LocalObjectStorageWithHookAfterRead>(
+        LocalObjectStorageSettings("test", "./" + key_prefix, /*read_only_=*/false));
+    std::shared_ptr<IMetadataStorage> metadata
+        = std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(object_storage, "", /*hard_links_enabled_=*/ false);
+    SCOPE_EXIT(object_storage->shutdown());
+    SCOPE_EXIT(metadata->shutdown());
+
+    auto writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("table/tmp_merge_1");
+        tx->createDirectoryRecursive("table/tmp_merge_2");
+        tx->createDirectoryRecursive("table/tmp_merge_3");
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    /// Returns the code of the exception of the commit (zero if there was none) and whether the transaction was left
+    /// as it is.
+    auto rename = [&](const std::string & from, const std::string & to)
+    {
+        auto tx = metadata->createTransaction();
+        tx->moveDirectory(from, to);
+        int code = 0;
+        try
+        {
+            tx->commit(DB::NoCommitOptions{});
+        }
+        catch (const Exception & e)
+        {
+            code = e.code();
+        }
+        return std::pair(code, tx->hasAbandonedRollback());
+    };
+
+    /// Nobody else has written under the path: the directory is renamed.
+    const auto object_1 = createMetadataObjectPath(metadata, "table/tmp_merge_1");
+    EXPECT_EQ(rename("table/tmp_merge_1", "table/part_1"), std::pair(0, false));
+    EXPECT_EQ(readObject(object_storage, object_1), "table/part_1/");
+    EXPECT_FALSE(writer->abandoned_epoch);
+
+    /// Another server has become the writer and has given the directory another name. This server finds it before it
+    /// sends anything: it changes nothing, and it is told that it does not know what is stored under the path.
+    const auto object_2 = createMetadataObjectPath(metadata, "table/tmp_merge_2");
+    writeObject(object_storage, object_2, "table/delete_tmp_tmp_merge_2_takeover2/");
+    EXPECT_EQ(rename("table/tmp_merge_2", "table/part_2"), std::pair(static_cast<int>(ErrorCodes::ABORTED), true));
+    EXPECT_EQ(readObject(object_storage, object_2), "table/delete_tmp_tmp_merge_2_takeover2/");
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+    EXPECT_TRUE(metadata->existsDirectory("table/tmp_merge_2"));
+    EXPECT_FALSE(metadata->existsDirectory("table/part_2"));
+
+    /// The other server does it after this server has read the object: the object storage refuses the write.
+    writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+    const auto object_3 = createMetadataObjectPath(metadata, "table/tmp_merge_3");
+    size_t writes_of_other_server = 0;
+    object_storage->after_read_of = object_3;
+    object_storage->after_read = [&]
+    {
+        writeObject(object_storage, object_3, "table/delete_tmp_tmp_merge_3_takeover2/");
+        ++writes_of_other_server;
+    };
+    EXPECT_EQ(rename("table/tmp_merge_3", "table/part_3"), std::pair(static_cast<int>(ErrorCodes::STALE_VERSION), true));
+    EXPECT_EQ(writes_of_other_server, 1);
+    EXPECT_EQ(readObject(object_storage, object_3), "table/delete_tmp_tmp_merge_3_takeover2/");
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+    EXPECT_TRUE(metadata->existsDirectory("table/tmp_merge_3"));
+    EXPECT_FALSE(metadata->existsDirectory("table/part_3"));
 }
 
 /// A server that deletes what an unfinished removal has left keeps the blobs that are linked from the files that it has

@@ -34,8 +34,11 @@ public:
     [[nodiscard]] virtual bool isWriterInEpoch(UInt64 epoch) const = 0;
 
     /// The storage did not reverse a transaction that failed in `epoch`, so what is stored under the path is no
-    /// longer what this server has in memory. The server must not go on as the writer of that epoch: it has to read
-    /// the storage again before it writes there, as a server that becomes the writer does.
+    /// longer what this server has in memory. The same holds when the transaction failed because it found a
+    /// directory under the path with another name than the one that this server has in memory: a rename that an
+    /// earlier writer sent while it still was the writer has reached the object storage late. The server must not
+    /// go on as the writer of that epoch: it has to read the storage again before it writes there, as a server that
+    /// becomes the writer does.
     virtual void onRollbackAbandoned(UInt64 epoch) const noexcept = 0;
 };
 

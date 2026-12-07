@@ -56,9 +56,17 @@ public:
     /// Does nothing if the transaction changes no path that is shared with other servers.
     void onDirectoryRename();
 
-    /// False after `onDirectoryRename`, and from the first time that this server is not the writer of one of the
-    /// paths in the remembered epoch. The writers are told then that the transaction is not reversed
-    /// (see `ISharedPathWriter::onRollbackAbandoned`).
+    /// The transaction has found that a directory under a path that is shared with other servers is stored under
+    /// another name than the one that this server has in memory (see
+    /// `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setConditionalOnStoredState`). So another
+    /// server has written there, and a reversal would write over it what this server remembers. The writers are told
+    /// at once: the operation that has found it has changed nothing, so no stage of an `undo` may ever ask.
+    /// Does nothing if the transaction changes no path that is shared with other servers.
+    void onStoredStateDiffers();
+
+    /// False after `onDirectoryRename` and after `onStoredStateDiffers`, and from the first time that this server is
+    /// not the writer of one of the paths in the remembered epoch. The writers are told then that the transaction is
+    /// not reversed (see `ISharedPathWriter::onRollbackAbandoned`).
     bool mayUndo();
 
     /// Whether `mayUndo` returned false, so a part of the failed transaction was left in the object storage.
@@ -87,6 +95,7 @@ private:
 
     VectorWithMemoryTracking<Entry> entries;
     bool renamed_directory = false;
+    bool stored_state_differs = false;
     bool refused = false;
 };
 

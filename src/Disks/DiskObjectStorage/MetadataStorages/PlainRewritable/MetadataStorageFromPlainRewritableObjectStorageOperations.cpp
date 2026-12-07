@@ -36,6 +36,8 @@ namespace ErrorCodes
     extern const int CANNOT_RMDIR;
     extern const int CANNOT_CREATE_DIRECTORY;
     extern const int CORRUPTED_DATA;
+    extern const int ABORTED;
+    extern const int NOT_IMPLEMENTED;
 };
 
 namespace FailPoints
@@ -50,11 +52,16 @@ namespace FailPoints
     extern const char plain_object_storage_pause_before_unlink_file_finalize[];
     extern const char plain_object_storage_pause_before_remove_recursive_finalize[];
     extern const char plain_object_storage_pause_before_remove_recursive_metadata[];
+    extern const char plain_object_storage_pause_before_conditional_directory_rename[];
     extern const char plain_object_storage_fail_on_finalize[];
 }
 
 namespace
 {
+
+/// A `prefix.path` object with an explicit file list has a line per file of the directory. The limit is only there
+/// because the function that returns the contents together with the ETag takes one.
+constexpr size_t MAX_SIZE_OF_DIRECTORY_METADATA = 1ULL << 30;
 
 /// A name of the shape of `generateRemovedName` is garbage only if it is marked as such: the marker object is
 /// written before the removal is committed and deleted only after all the objects of the removal are gone.
@@ -380,8 +387,49 @@ std::unique_ptr<WriteBufferFromFileBase> MetadataStorageFromPlainObjectStorageMo
 {
     auto metadata_object_key = layout->constructDirectoryObjectKey(remote_info.remote_path);
     StoredObject metadata_object(metadata_object_key);
+    auto write_settings = getWriteSettings();
 
-    if (expected_logical_path)
+    if (expected_logical_path && conditional_on_stored_state)
+    {
+        chassert(expected_logical_path.value().ends_with('/'));
+
+        auto read_settings = getReadSettings();
+        read_settings.useForSmallRemoteRead(1024);
+
+        /// The contents and the ETag come from one request, so the write below replaces the object only if it is
+        /// the one that is checked here.
+        auto stored = object_storage->readSmallObjectAndGetObjectMetadata(metadata_object, read_settings, MAX_SIZE_OF_DIRECTORY_METADATA);
+        if (stored.metadata.etag.empty())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Cannot rename a directory under a path shared with other servers: "
+                "the object storage did not return the ETag of the object '{}'",
+                metadata_object_key);
+
+        const auto parsed = parsePrefixPath(stored.data);
+        if (normalizePath(parsed.logical_path) != normalizePath(expected_logical_path.value())
+            || parsed.has_explicit_file_list != remote_info.has_explicit_file_list)
+        {
+            /// Repeating the rename would find the same: this server has to read the object storage again.
+            if (undo_fence)
+                undo_fence->onStoredStateDiffers();
+
+            throw Exception(
+                ErrorCodes::ABORTED,
+                "Not going to rename the directory '{}' (explicit file list: {}): the object '{}' has it as '{}' "
+                "(explicit file list: {}), so another server has changed it under a path that this server shares with other servers",
+                expected_logical_path.value(),
+                remote_info.has_explicit_file_list,
+                metadata_object_key,
+                parsed.logical_path,
+                parsed.has_explicit_file_list);
+        }
+
+        write_settings.object_storage_write_if_match = stored.metadata.etag;
+
+        FailPointInjection::pauseFailPoint(FailPoints::plain_object_storage_pause_before_conditional_directory_rename);
+    }
+    else if (expected_logical_path)
     {
         chassert(expected_logical_path.value().ends_with('/'));
         LockMemoryExceptionInThread temporarily_lock_exceptions;
@@ -410,7 +458,7 @@ std::unique_ptr<WriteBufferFromFileBase> MetadataStorageFromPlainObjectStorageMo
         WriteMode::Rewrite,
         /*object_attributes*/ std::nullopt,
         /*buf_size*/ 128,
-        /*settings*/ getWriteSettings());
+        /*settings*/ write_settings);
 
     return write_buf;
 }
@@ -454,7 +502,9 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
             continue;
         }
 
-        auto write_buf = createWriteBuf(remote_info.value(), /*expected_logical_path*/validate_content ? std::make_optional(pathToGenericString(sub_path_from)) : std::nullopt);
+        auto write_buf = createWriteBuf(
+            remote_info.value(),
+            /*expected_logical_path*/ validate_content || conditional_on_stored_state ? std::make_optional(pathToGenericString(sub_path_from)) : std::nullopt);
 
         /// Forward pass only: the reversal rewrites markers through the same helper, and a fault that never stops
         /// firing cannot be retried to an end.
@@ -467,10 +517,24 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
         /// After the fault above, which fails before anything is sent: see `setUndoFence`.
         if (undo_fence)
             undo_fence->onDirectoryRename();
+        rename_attempted = true;
 
         const auto file_list_to_write = file_lists_to_write.find(subdir);
-        rewriteSingleDirectory(
-            sub_path_from, sub_path_to, file_list_to_write == file_lists_to_write.end() ? remote_info.value() : file_list_to_write->second, *write_buf);
+        try
+        {
+            rewriteSingleDirectory(
+                sub_path_from, sub_path_to, file_list_to_write == file_lists_to_write.end() ? remote_info.value() : file_list_to_write->second, *write_buf);
+        }
+        catch (Exception & e)
+        {
+            if (conditional_on_stored_state)
+                e.addMessage(
+                    "While renaming the directory '{}' to '{}' under a path shared with other servers: "
+                    "the object storage refuses the rename if another server has changed the directory meanwhile",
+                    pathToGenericString(sub_path_from),
+                    pathToGenericString(sub_path_to));
+            throw;
+        }
     }
 
     fs_tree->moveDirectory(pathToGenericString(path_from), pathToGenericString(path_to));
@@ -485,6 +549,13 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setFileListsTo
 void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::undo()
 {
     auto log = getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation");
+
+    /// A conditional rename that sent no request has changed nothing. What it has found in the object storage may
+    /// differ from what this server knows (that is why it has stopped), so the old logical paths are not written back:
+    /// the directories may have their new names from another server.
+    if (conditional_on_stored_state && !rename_attempted)
+        return;
+
     LOG_TRACE(log, "Reversing directory move from '{}' to '{}'", path_from, path_to);
 
     /// Every marker of the subtree is rewritten, not only the ones `execute` reported as written: each old logical

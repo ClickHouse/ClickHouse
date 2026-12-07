@@ -720,11 +720,19 @@ void StorageMergeTree::startup()
                         /// aborting on any broken part would livelock takeover: every heartbeat
                         /// retry would rediscover the same part, keeping the table read-only.
                         size_t newly_loaded = loadNewlyAppearedParts(/* strict_takeover = */ true);
+
+                        /// From the same listing as the parts above, and before writes are enabled: a part that an
+                        /// earlier leader was publishing when it lost the lease must not appear later, next to what
+                        /// this node makes of the parts that it replaces. If such a part has appeared since the
+                        /// listing, this throws, and the next attempt of the takeover loads it.
+                        size_t renamed_directories = renameTemporaryDirectoriesOfEarlierLeaders();
+
                         Int64 max_block_number = getMaxBlockNumber();
                         UInt64 next_block = std::max<UInt64>(increment.value.load(), static_cast<UInt64>(std::max<Int64>(0, max_block_number)));
                         increment.set(next_block);
-                        LOG_INFO(log, "Synced from shared storage: loaded {} new parts, max block {}, advanced counter to {}",
-                            newly_loaded, max_block_number, increment.value.load());
+                        LOG_INFO(log, "Synced from shared storage: loaded {} new parts, renamed {} temporary directories of earlier leaders, "
+                            "max block {}, advanced counter to {}",
+                            newly_loaded, renamed_directories, max_block_number, increment.value.load());
                     }
                     catch (...)
                     {

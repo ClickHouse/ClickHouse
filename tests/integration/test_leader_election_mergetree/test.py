@@ -6471,3 +6471,112 @@ def test_lease_stays_on_its_disk_when_volume_priorities_change(started_cluster):
                 node.query(f"DROP TABLE IF EXISTS {table} SYNC")
             except Exception:
                 pass
+
+
+SHARED_UUID_LATE_PUBLICATION = "12345678-abcd-abcd-abcd-12345678ab73"
+
+
+def test_late_publication_by_former_leader_is_refused(started_cluster):
+    """A part that a former leader publishes late does not appear next to the parts of the new leader.
+
+    A leader checks its lease before it publishes a part, but the request that renames the temporary
+    directory to the name of the part can reach the object storage after another node has taken the
+    lease over and has listed the table. The result of a merge then appeared next to what the new
+    leader had made of its source parts. A mutation of them gives parts that neither cover the
+    merged part nor are covered by it, and the table could not be loaded any more.
+
+    A rename under the shared path replaces the `prefix.path` object of the directory only if it is
+    the object that the node has read, and a node that takes over renames the temporary directories
+    that it has listed, so the object storage refuses the late publication.
+
+    The `plain_object_storage_pause_before_conditional_directory_rename` failpoint holds the merge
+    of the leader between its lease check and the request, and
+    `merge_tree_leader_election_pause_heartbeat` lets its lease expire meanwhile.
+    """
+    table = "test_late_publication"
+    pause_rename = "plain_object_storage_pause_before_conditional_directory_rename"
+    pause_heartbeat = "merge_tree_leader_election_pause_heartbeat"
+    for node in (node1, node2):
+        ensure_node_up(node)
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+    def rows(node):
+        return node.query(f"SELECT count(), sum(y) FROM {table} WHERE x > 0").strip()
+
+    optimize_thread = None
+    try:
+        # The rows with `x = 0` that `wait_for_leader` inserts go to another partition.
+        for node, verb in ((node1, "CREATE"), (node2, "ATTACH")):
+            node.query(
+                f"{verb} TABLE {table} UUID '{SHARED_UUID_LATE_PUBLICATION}' (x UInt64, y UInt64)"
+                f" ENGINE = MergeTree PARTITION BY x > 0 ORDER BY x SETTINGS {TABLE_SETTINGS}"
+            )
+        leader, followers = wait_for_leader([node1, node2], table_name=table)
+        follower = followers[0]
+
+        leader.query(f"INSERT INTO {table} VALUES (1, 1)")
+        leader.query(f"INSERT INTO {table} VALUES (2, 2)")
+
+        # The merge of the two parts stops right before the request that publishes its result.
+        leader.query(f"SYSTEM ENABLE FAILPOINT {pause_rename}")
+
+        def run_optimize():
+            try:
+                leader.query(f"OPTIMIZE TABLE {table} PARTITION ID '1' FINAL", timeout=300)
+            except Exception as e:
+                logging.info(f"OPTIMIZE on the former leader: {e}")
+
+        optimize_thread = threading.Thread(target=run_optimize)
+        optimize_thread.start()
+        leader.query(f"SYSTEM WAIT FAILPOINT {pause_rename} PAUSE", timeout=120)
+
+        # The lease of the leader expires, and the other node takes it over. It does not know the
+        # result of the merge, so its mutation rewrites the source parts.
+        leader.query(f"SYSTEM ENABLE FAILPOINT {pause_heartbeat}")
+        new_leader, _ = wait_for_leader([follower], table_name=table)
+        assert new_leader is follower
+        follower.query(
+            f"ALTER TABLE {table} UPDATE y = y + 100 WHERE x > 0 SETTINGS mutations_sync = 1"
+        )
+        assert rows(follower) == "2\t203"
+
+        # The request of the former leader reaches the storage only now.
+        leader.query(f"SYSTEM DISABLE FAILPOINT {pause_rename}")
+        optimize_thread.join(timeout=300)
+        assert not optimize_thread.is_alive(), "The merge of the former leader did not end"
+        leader.query(f"SYSTEM DISABLE FAILPOINT {pause_heartbeat}")
+
+        # The table is loaded from the storage again: it has the parts of the mutation and nothing
+        # that intersects them.
+        follower.query(f"DETACH TABLE {table}")
+        follower.query(f"ATTACH TABLE {table}")
+        leader, followers = wait_for_leader([node1, node2], table_name=table)
+        assert rows(leader) == "2\t203"
+        leader.query(f"OPTIMIZE TABLE {table} PARTITION ID '1' FINAL")
+        assert rows(leader) == "2\t203"
+        assert _wait_until(lambda: rows(followers[0]) == "2\t203"), (
+            f"The follower does not see the parts of the leader: {rows(followers[0])}"
+        )
+    finally:
+        for node in (node1, node2):
+            try:
+                ensure_node_up(node)
+            except Exception:
+                pass
+            for failpoint in (pause_rename, pause_heartbeat):
+                try:
+                    node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+                except Exception:
+                    pass
+        if optimize_thread is not None:
+            optimize_thread.join(timeout=300)
+        for node in (node1, node2):
+            # A table that the failed test left detached is attached again at the next start of the server.
+            try:
+                node.query(f"ATTACH TABLE {table}")
+            except Exception:
+                pass
+            try:
+                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            except Exception:
+                pass

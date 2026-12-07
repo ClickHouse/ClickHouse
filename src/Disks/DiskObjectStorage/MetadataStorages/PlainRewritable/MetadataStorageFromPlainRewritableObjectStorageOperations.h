@@ -110,6 +110,10 @@ private:
     UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write;
     /// See `setUndoFence`.
     UndoFence * undo_fence = nullptr;
+    /// See `setConditionalOnStoredState`.
+    bool conditional_on_stored_state = false;
+    /// Whether `execute` has started a request that gives a directory its new name.
+    bool rename_attempted = false;
 
     std::unique_ptr<WriteBufferFromFileBase> createWriteBuf(const DirectoryRemoteInfo & remote_info, std::optional<std::string> expected_logical_path);
     void rewriteSingleDirectory(const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer);
@@ -133,6 +137,20 @@ public:
     /// (see `UndoFence::onDirectoryRename`). Not for the move that a removal makes: it gives a reserved name, under
     /// which no server takes a directory.
     void setUndoFence(UndoFence & undo_fence_) { undo_fence = &undo_fence_; }
+
+    /// For a directory under a path that this server shares with other servers. This server checks that it may write
+    /// under the path before it sends the rename, but the check says nothing about when the request reaches the
+    /// object storage: it can arrive after another server has become the writer and has read the directory under its
+    /// old name. So the rename is made a compare-and-swap of the `prefix.path` object of every directory of the
+    /// subtree: the object is read, the rename is refused if it does not have the directory under the path that this
+    /// server knows, and it is replaced only if it is still the object that was read (a conditional write).
+    /// A server that becomes the writer gives another name to every directory that an earlier writer could still
+    /// publish as a data part (see `MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders`), so such a rename of
+    /// the earlier writer either is seen by that server or changes nothing.
+    /// A rename that finds the directory under another path means that this server does not know what is stored, so
+    /// the writers of the path are told to read it again (see `UndoFence::onStoredStateDiffers`).
+    /// Not for the move that a removal makes: the reserved name is not one that another server reads a directory under.
+    void setConditionalOnStoredState() { conditional_on_stored_state = true; }
 
     void execute() override;
     void undo() override;

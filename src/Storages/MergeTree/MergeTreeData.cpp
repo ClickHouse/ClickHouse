@@ -6434,6 +6434,119 @@ size_t MergeTreeData::clearOldTemporaryDirectories(const String & root_path, siz
     return cleared_count;
 }
 
+size_t MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders()
+{
+    static constexpr std::string_view attaching_prefix = "attaching_";
+    static constexpr std::string_view takeover_suffix = "_takeover";
+
+    const UInt64 epoch = currentLeadershipEpoch();
+    size_t renamed_count = 0;
+
+    /// The temporary directories of this server have its token in their names (see `getPostfixForTempPartName`).
+    const String own_token = getPostfixForTempPartName();
+    const String own_token_in_name = own_token.empty() ? String() : fmt::format("_{}_", own_token);
+
+    for (const auto & disk : getDisks())
+    {
+        if (disk->isBroken() || disk->isReadOnly() || disk->isWriteOnce())
+            continue;
+
+        /// The directories are collected first: a rename changes the directory that is being listed.
+        VectorWithMemoryTracking<std::pair<String, String>> renames;
+        /// No operation of this server takes one of these names while its directory is renamed.
+        VectorWithMemoryTracking<scope_guard> holds;
+
+        if (disk->existsDirectory(relative_data_path))
+        {
+            for (auto it = disk->iterateDirectory(relative_data_path); it->isValid(); it->next())
+            {
+                /// The same names that the scan of the parts skips as temporary (see `loadNewlyAppearedParts`).
+                /// The files with such names (a `tmp_mutation_*.txt`) are not what a part is published from.
+                const String name = it->name();
+                if (!name.starts_with("tmp") || !disk->existsDirectory(it->path()))
+                    continue;
+
+                auto hold = temporary_parts.tryHoldForCleanup(name);
+                if (!hold && !own_token_in_name.empty() && name.contains(own_token_in_name))
+                {
+                    /// An operation of this server that was admitted in an earlier leadership epoch still works in
+                    /// the directory. It is not a publication that can arrive late: the operation checks the epoch
+                    /// before every rename, and the listing has waited for the renames of this server that were in
+                    /// flight (a full reload of the metadata excludes its transactions). The token tells that the
+                    /// directory is the one of that operation: a name without it can be a directory of another server.
+                    LOG_DEBUG(log, "Leaving the temporary directory {}: an operation of this server works in it", fullPath(disk, it->path()));
+                    continue;
+                }
+                if (hold)
+                    holds.push_back(std::move(hold));
+
+                renames.emplace_back(
+                    it->path(),
+                    pathToGenericString(fs::path(relative_data_path) / fmt::format("delete_tmp_{}{}{}", name, takeover_suffix, epoch)));
+            }
+        }
+
+        const String detached_path = pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME);
+        if (disk->existsDirectory(detached_path))
+        {
+            for (auto it = disk->iterateDirectory(detached_path); it->isValid(); it->next())
+            {
+                if (!it->name().starts_with(attaching_prefix) || !disk->existsDirectory(it->path()))
+                    continue;
+
+                /// The name that the part had before `ATTACH` took it, so that the command can be repeated.
+                String new_path = pathToGenericString(fs::path(detached_path) / it->name().substr(attaching_prefix.size()));
+                if (disk->existsDirectory(new_path))
+                    new_path += fmt::format("{}{}", DetachedPartInfo::TRY_N_SUFFIX, epoch);
+
+                renames.emplace_back(it->path(), std::move(new_path));
+            }
+        }
+
+        /// A part that was being moved to this disk is published from here (see `MergeTreePartsMover::swapClonedPart`).
+        /// It stays in the directory, because only `allow_remove_stale_moving_parts` permits to remove it, so a
+        /// directory that an earlier takeover has renamed is recognized by the suffix and left as it is.
+        const String moving_path = pathToGenericString(fs::path(relative_data_path) / MOVING_DIR_NAME);
+        if (disk->existsDirectory(moving_path))
+        {
+            for (auto it = disk->iterateDirectory(moving_path); it->isValid(); it->next())
+            {
+                const String name = it->name();
+                const size_t suffix_pos = name.rfind(takeover_suffix);
+                const bool renamed_by_takeover = suffix_pos != String::npos
+                    && suffix_pos + takeover_suffix.size() < name.size()
+                    && std::all_of(name.begin() + suffix_pos + takeover_suffix.size(), name.end(), isNumericASCII);
+
+                if (renamed_by_takeover || !disk->existsDirectory(it->path()))
+                    continue;
+
+                renames.emplace_back(
+                    it->path(),
+                    pathToGenericString(fs::path(moving_path) / fmt::format("{}{}{}", name, takeover_suffix, epoch)));
+            }
+        }
+
+        for (const auto & [path_from, path_to] : renames)
+        {
+            /// As for the detach of a broken part in `loadNewlyAppearedParts`: this runs on the thread that renews the
+            /// lease, so the lease can expire meanwhile.
+            if (!mayMutateSharedStorage())
+                throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                    "The leader lease was not renewed within the session timeout during leadership takeover; "
+                    "refusing to rename the directory {} of an earlier leader as a possibly stale leader",
+                    fullPath(disk, path_from));
+
+            LOG_INFO(log, "Renaming the directory {} of an earlier leader to {}, so that it cannot be published as a part any more",
+                fullPath(disk, path_from), fullPath(disk, path_to));
+
+            disk->moveDirectory(path_from, path_to);
+            ++renamed_count;
+        }
+    }
+
+    return renamed_count;
+}
+
 scope_guard MergeTreeData::getTemporaryPartDirectoryHolder(const String & part_dir_name) const
 {
     temporary_parts.add(part_dir_name);

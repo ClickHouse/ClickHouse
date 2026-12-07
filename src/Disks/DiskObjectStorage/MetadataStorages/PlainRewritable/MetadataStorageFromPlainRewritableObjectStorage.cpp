@@ -2326,6 +2326,8 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::moveDirectory(c
         metadata_storage.layout,
         metadata_storage.metrics);
     operation->setUndoFence(undo_fence);
+    if (metadata_storage.getPathSharedWithOtherServers(normalizePath(path_from)) || metadata_storage.getPathSharedWithOtherServers(normalizePath(path_to)))
+        operation->setConditionalOnStoredState();
     operations.addOperation(std::move(operation));
 }
 
