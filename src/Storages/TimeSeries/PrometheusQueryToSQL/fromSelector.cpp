@@ -62,17 +62,10 @@ namespace
         {
             ASTPtr samples = make_intrusive<ASTIdentifier>(ColumnNames::Samples);
 
-            /// arrayFilter(sample -> NOT <sample.2 is a stale marker>, samples) AS samples
+            /// timeSeriesRemoveStaleMarkers(samples) AS samples
             if (filter_stale_markers)
             {
-                const String iterator_name = "sample";
-                samples = makeASTFunction(
-                    "arrayFilter",
-                    makeASTFunction(
-                        "lambda",
-                        makeASTFunction("tuple", make_intrusive<ASTIdentifier>(iterator_name)),
-                        makeASTFunction("not", isStaleMarker(makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>(iterator_name), make_intrusive<ASTLiteral>(UInt64{2}))))),
-                    std::move(samples));
+                samples = makeASTFunction("timeSeriesRemoveStaleMarkers", std::move(samples));
                 samples->setAlias(ColumnNames::Samples);
             }
 

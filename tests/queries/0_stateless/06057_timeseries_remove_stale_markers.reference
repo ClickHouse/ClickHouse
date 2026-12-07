@@ -1,0 +1,25 @@
+-- the stale marker is removed, other NaNs and infinities are kept
+[(100,1),(120,nan),(130,inf),(140,-inf),(150,4)]
+-- NaNs with other payloads are not stale markers
+3
+-- several rows: empty arrays, markers at the borders, rows without markers
+[]
+[]
+[(1,1),(2,2)]
+[(2,2)]
+[(4,4),(5,nan)]
+-- a block without stale markers
+[(1,1)]
+[]
+[(2,2),(3,nan)]
+-- constant and non-constant arguments
+[(1,1)]
+[(1,1)]
+-- DateTime64 timestamps and named tuples keep their types
+[('2025-06-01 00:00:00.000',1),('2025-06-01 00:00:30.000',3)]	Array(Tuple(\n    timestamp DateTime64(3),\n    value Float64))
+-- a Float32 value cannot hold the bits of a stale marker, the array is returned as it is
+[(1,1),(2,nan)]	Array(Tuple(UInt32, Float32))
+-- wrong arguments
+-- a range selector over buckets of samples removes the stale marker and keeps other NaNs
+{'__name__':'m','job':'a'}	[('1970-01-01 00:01:40.000',1),('1970-01-01 00:02:00.000',nan),('1970-01-01 00:02:10.000',4)]
+{'job':'a'}	1970-01-01 00:02:30.000	3
