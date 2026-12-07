@@ -6766,6 +6766,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
         const char * verb = command.clear ? "CLEAR" : "DROP";
 
+        /// The cluster id column is computed from the vector column when a row is inserted: clearing the vectors would keep their
+        /// cluster ids (dropping the vector column is refused by the check of the organization).
+        if (command.clear && old_metadata.hasIvfOrganization()
+            && command.column_name == parseIvfOrganization(old_metadata.ivf_organization).vector_column)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "CLEAR COLUMN of the vector column {} is not supported for ClusteredVectorMergeTree tables",
+                backQuoteIfNeed(command.column_name));
+
         /// A special column of the engine is named by its role, which explains the refusal better than
         /// "a part of key expression". It has to be checked here as well, because such a column may also
         /// be used in a key, and then the key check below would answer first with the less precise reason.
