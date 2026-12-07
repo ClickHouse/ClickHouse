@@ -131,7 +131,7 @@ using Hints = std::vector<std::string>;
 using Colors = std::vector<Color>;
 
 /// Gets the code of the key that was pressed.
-using KeyHandler = std::function<ActionResult(char32_t)>;
+using KeyHandler = std::function<ActionResult(UInt32)>;
 /// Gets the text before the cursor, and how many of its last characters are to be replaced with a completion:
 /// by default the last word. Can change this number. Returns the candidates, each one with the replaced part.
 using CompletionCallback = std::function<Completions(const std::string & input, int & context_length)>;
@@ -193,18 +193,18 @@ public:
     /// The keys are looked up among the ones bound for the current editing mode. A key without a function
     /// goes to the default function of the mode, and if there is none, the mode zero inserts the character.
     void setEditingMode(int mode) { editing_mode = mode; }
-    void bindKey(char32_t key, KeyHandler handler, int mode = 0);
+    void bindKey(UInt32 key, KeyHandler handler, int mode = 0);
     void bindDefaultKey(KeyHandler handler, int mode = 0);
 
-    ActionResult invoke(Action action, char32_t key);
+    ActionResult invoke(Action action, UInt32 key);
 
     /// The text that is being edited, and the position of the cursor in it.
     [[nodiscard]] std::string getText() const;
-    [[nodiscard]] const std::u32string & getCodePoints() const { return data; }
+    [[nodiscard]] const Text & getCodePoints() const { return data; }
     [[nodiscard]] int getCursorPosition() const { return pos; }
     /// A negative position leaves the cursor where it is.
     void setText(std::string_view text, int cursor_position = -1);
-    void setCodePoints(std::u32string text, int cursor_position);
+    void setCodePoints(Text text, int cursor_position);
 
     /// The hints are asked for only when the text changes. This makes the editor ask for them again
     /// when something else that they depend on has changed.
@@ -221,7 +221,7 @@ public:
     [[nodiscard]] std::vector<std::string> getHistoryLines() const;
 
 private:
-    using Handler = ActionResult (Editor::*)(char32_t);
+    using Handler = ActionResult (Editor::*)(UInt32);
 
     /// What a redraw of the line does with the hints.
     enum class HintAction
@@ -239,7 +239,7 @@ private:
     struct Prompt
     {
         /// The text as it is written to the terminal.
-        std::u32string text;
+        Text text;
         /// The rows that the prompt takes besides the first one.
         int extra_lines = 0;
         /// The column where the edited text begins.
@@ -248,14 +248,14 @@ private:
         int cursor_row_offset = 0;
         int screen_columns = 0;
 
-        void setText(std::u32string text_, const Terminal & terminal_);
+        void setText(Text text_, const Terminal & terminal_);
         void write(Terminal & terminal_) const;
     };
 
     /// The prompt of the incremental search of the history.
     struct SearchPrompt : Prompt
     {
-        std::u32string search_text;
+        Text search_text;
         /// 1 for the search forward, -1 for the search backward.
         int direction = -1;
 
@@ -264,7 +264,7 @@ private:
 
     struct InternalCompletion
     {
-        std::u32string text;
+        Text text;
         Color color;
     };
 
@@ -273,62 +273,62 @@ private:
     InputResult readFromStream(std::string & line);
     InputResult editLine();
     /// `line_on_screen`: the prompt and the line are what is on the screen, so they can be redrawn while waiting for a key.
-    std::optional<char32_t> readKey(bool line_on_screen = true);
+    std::optional<UInt32> readKey(bool line_on_screen = true);
     void dropTemporaryHistoryEntry();
     void clear();
     void callModifyCallback();
 
-    ActionResult action(UInt64 traits, Handler handler, char32_t key);
-    ActionResult insertCharacter(char32_t c);
-    ActionResult newLine(char32_t);
-    ActionResult goToBeginningOfLine(char32_t key);
-    ActionResult goToEndOfLine(char32_t key);
-    ActionResult moveOneCharLeft(char32_t);
-    ActionResult moveOneCharRight(char32_t);
-    template <bool subword> ActionResult moveOneWordLeft(char32_t);
-    template <bool subword> ActionResult moveOneWordRight(char32_t);
-    template <bool subword> ActionResult killWordToLeft(char32_t);
-    template <bool subword> ActionResult killWordToRight(char32_t);
-    ActionResult killToWhitespaceToLeft(char32_t);
-    ActionResult killToBeginningOfLine(char32_t);
-    ActionResult killToEndOfLine(char32_t);
-    ActionResult yank(char32_t);
-    ActionResult yankCycle(char32_t);
-    ActionResult yankLastArgument(char32_t);
+    ActionResult action(UInt64 traits, Handler handler, UInt32 key);
+    ActionResult insertCharacter(UInt32 c);
+    ActionResult newLine(UInt32);
+    ActionResult goToBeginningOfLine(UInt32 key);
+    ActionResult goToEndOfLine(UInt32 key);
+    ActionResult moveOneCharLeft(UInt32);
+    ActionResult moveOneCharRight(UInt32);
+    template <bool subword> ActionResult moveOneWordLeft(UInt32);
+    template <bool subword> ActionResult moveOneWordRight(UInt32);
+    template <bool subword> ActionResult killWordToLeft(UInt32);
+    template <bool subword> ActionResult killWordToRight(UInt32);
+    ActionResult killToWhitespaceToLeft(UInt32);
+    ActionResult killToBeginningOfLine(UInt32);
+    ActionResult killToEndOfLine(UInt32);
+    ActionResult yank(UInt32);
+    ActionResult yankCycle(UInt32);
+    ActionResult yankLastArgument(UInt32);
     bool removeLastYank();
-    template <bool subword> ActionResult capitalizeWord(char32_t);
-    template <bool subword> ActionResult lowercaseWord(char32_t);
-    template <bool subword> ActionResult uppercaseWord(char32_t);
-    ActionResult transposeCharacters(char32_t);
-    ActionResult abortLine(char32_t key);
-    ActionResult sendEOF(char32_t key);
-    ActionResult deleteCharacter(char32_t);
-    ActionResult backspaceCharacter(char32_t);
-    ActionResult commitLine(char32_t);
-    ActionResult lineNext(char32_t);
-    ActionResult linePrevious(char32_t);
-    ActionResult historyNext(char32_t);
-    ActionResult historyPrevious(char32_t);
+    template <bool subword> ActionResult capitalizeWord(UInt32);
+    template <bool subword> ActionResult lowercaseWord(UInt32);
+    template <bool subword> ActionResult uppercaseWord(UInt32);
+    ActionResult transposeCharacters(UInt32);
+    ActionResult abortLine(UInt32 key);
+    ActionResult sendEOF(UInt32 key);
+    ActionResult deleteCharacter(UInt32);
+    ActionResult backspaceCharacter(UInt32);
+    ActionResult commitLine(UInt32);
+    ActionResult lineNext(UInt32);
+    ActionResult linePrevious(UInt32);
+    ActionResult historyNext(UInt32);
+    ActionResult historyPrevious(UInt32);
     ActionResult historyMove(bool previous);
-    ActionResult historyFirst(char32_t);
-    ActionResult historyLast(char32_t);
-    ActionResult historyRestore(char32_t);
-    ActionResult historyRestoreCurrent(char32_t);
+    ActionResult historyFirst(UInt32);
+    ActionResult historyLast(UInt32);
+    ActionResult historyRestore(UInt32);
+    ActionResult historyRestoreCurrent(UInt32);
     ActionResult historyJump(bool to_first);
-    ActionResult hintNext(char32_t);
-    ActionResult hintPrevious(char32_t);
+    ActionResult hintNext(UInt32);
+    ActionResult hintPrevious(UInt32);
     ActionResult hintMove(bool previous);
-    ActionResult toggleOverwriteMode(char32_t);
-    ActionResult verbatimInsert(char32_t);
-    ActionResult suspend(char32_t);
-    ActionResult completeLine(char32_t key);
-    ActionResult completeNext(char32_t);
-    ActionResult completePrevious(char32_t);
+    ActionResult toggleOverwriteMode(UInt32);
+    ActionResult verbatimInsert(UInt32);
+    ActionResult suspend(UInt32);
+    ActionResult completeLine(UInt32 key);
+    ActionResult completeNext(UInt32);
+    ActionResult completePrevious(UInt32);
     ActionResult complete(bool previous);
-    ActionResult incrementalHistorySearch(char32_t key);
-    ActionResult commonPrefixSearch(char32_t key);
-    ActionResult bracketedPaste(char32_t);
-    ActionResult clearScreen(char32_t key);
+    ActionResult incrementalHistorySearch(UInt32 key);
+    ActionResult commonPrefixSearch(UInt32 key);
+    ActionResult bracketedPaste(UInt32);
+    ActionResult clearScreen(UInt32 key);
 
     void doCompleteLine(bool show_completions);
     void showCompletions(int longest_common_prefix);
@@ -339,7 +339,7 @@ private:
     void appendColor(Color color);
     void repaint();
     void clearSelfToEndOfScreen(const Prompt & drawn_prompt);
-    void dynamicRefresh(const Prompt & old_prompt, Prompt & new_prompt, std::u32string_view text, int position);
+    void dynamicRefresh(const Prompt & old_prompt, Prompt & new_prompt, TextView text, int position);
 
     [[nodiscard]] int contextLength() const;
     /// Whether the text has several lines. It is asked from the text and not remembered from the last redraw:
@@ -348,7 +348,7 @@ private:
     [[nodiscard]] int previousNewlinePosition(int position) const;
     [[nodiscard]] int nextNewlinePosition(int position) const;
     [[nodiscard]] int positionInLine() const;
-    template <bool subword> [[nodiscard]] bool isWordBreakCharacter(char32_t c) const;
+    template <bool subword> [[nodiscard]] bool isWordBreakCharacter(UInt32 c) const;
     /// The position of the bracket that pairs with the one under the cursor, and whether the brackets between them do not match.
     [[nodiscard]] std::optional<std::pair<int, bool>> findMatchingBracket() const;
 
@@ -356,11 +356,11 @@ private:
     std::istream & input_stream;
 
     /// The text that is being edited, and the position of the cursor in it.
-    std::u32string data;
+    Text data;
     int pos = 0;
 
     /// What is on the screen after the prompt: the text with its colors, and then the hints.
-    std::u32string display;
+    Text display;
     size_t display_input_size = 0;
     bool display_has_newlines = false;
 
@@ -377,7 +377,7 @@ private:
     bool temporary_history_entry = false;
     KillRing kill_ring;
     /// The text that the previous yank has put before the cursor: the next one replaces it.
-    std::u32string last_yank;
+    Text last_yank;
 
     /// When keys come faster than the terminal can redraw the line (a text is pasted, a key is held),
     /// the redraws are skipped, and the line is drawn once after the last key.
@@ -393,10 +393,10 @@ private:
     bool ignore_case = false;
 
     int editing_mode = 0;
-    UnorderedMapWithMemoryTracking<int, UnorderedMapWithMemoryTracking<char32_t, KeyHandler>> key_handlers;
+    UnorderedMapWithMemoryTracking<int, UnorderedMapWithMemoryTracking<UInt32, KeyHandler>> key_handlers;
     UnorderedMapWithMemoryTracking<int, KeyHandler> default_key_handlers;
     /// A key that an action has read but has not used: the next one to process.
-    std::optional<char32_t> pending_key;
+    std::optional<UInt32> pending_key;
 
     CompletionCallback completion_callback;
     HighlighterCallback highlighter_callback;
@@ -408,7 +408,7 @@ private:
     int completion_selection = -1;
 
     /// The hints are asked for again only when the text before the cursor changes.
-    VectorWithMemoryTracking<std::u32string> hints_cache;
+    VectorWithMemoryTracking<Text> hints_cache;
     std::string hint_seed;
     int hint_context_length = -1;
     Color hint_color = Color::Gray;
@@ -417,7 +417,7 @@ private:
     /// The length of the beginning of the text that the search by a common prefix looks for.
     int prefix = 0;
     /// What the previous incremental search looked for.
-    std::u32string previous_search_text;
+    Text previous_search_text;
 
     /// The text or the position of the cursor has changed since the line was drawn.
     bool modified_state = false;

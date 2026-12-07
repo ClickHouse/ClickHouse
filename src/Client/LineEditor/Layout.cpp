@@ -29,7 +29,7 @@ public:
             step(1);
     }
 
-    void advanceOverCharacter(char32_t c)
+    void advanceOverCharacter(UInt32 c)
     {
         const int width = characterWidth(c);
         /// A combining character joins the previous one: the cursor stays where it is.
@@ -90,15 +90,15 @@ private:
 
 }
 
-void appendRendered(std::u32string & out, char32_t c)
+void appendRendered(Text & out, UInt32 c)
 {
-    if (c == U'\t')
+    if (c == '\t')
     {
-        out.append(TAB_WIDTH, U' ');
+        out.insert(out.end(), TAB_WIDTH, ' ');
     }
-    else if (isControlCode(c) && c != U'\n')
+    else if (isControlCode(c) && c != '\n')
     {
-        out.push_back(U'^');
+        out.push_back('^');
         out.push_back(controlToCaret(c));
     }
     else
@@ -107,14 +107,14 @@ void appendRendered(std::u32string & out, char32_t c)
     }
 }
 
-void advanceOverEditedText(ScreenPosition & position, std::u32string_view text, int screen_columns)
+void advanceOverEditedText(ScreenPosition & position, TextView text, int screen_columns)
 {
     Tracker tracker(position, screen_columns);
-    for (char32_t c : text)
+    for (UInt32 c : text)
     {
-        if (c == U'\n')
+        if (c == '\n')
             tracker.newLine();
-        else if (c == U'\t')
+        else if (c == '\t')
             tracker.advance(TAB_WIDTH);
         else if (isControlCode(c))
             tracker.advance(CONTROL_WIDTH);
@@ -125,14 +125,14 @@ void advanceOverEditedText(ScreenPosition & position, std::u32string_view text, 
 
 void advanceOverDisplayText(
     ScreenPosition & position,
-    std::u32string_view text,
+    TextView text,
     int screen_columns,
-    std::u32string * rendered,
+    Text * rendered,
     bool keep_attributes)
 {
     Tracker tracker(position, screen_columns);
 
-    auto render = [&](char32_t c)
+    auto render = [&](UInt32 c)
     {
         if (rendered)
             rendered->push_back(c);
@@ -141,12 +141,12 @@ void advanceOverDisplayText(
     size_t pos = 0;
     while (pos < text.size())
     {
-        const char32_t c = text[pos];
+        const UInt32 c = text[pos];
 
-        if (c == U'\n' || c == U'\r')
+        if (c == '\n' || c == '\r')
         {
             render(c);
-            if (c == U'\n')
+            if (c == '\n')
                 tracker.newLine();
             else
                 tracker.carriageReturn();
@@ -154,7 +154,7 @@ void advanceOverDisplayText(
             continue;
         }
 
-        if (c == U'\b')
+        if (c == '\b')
         {
             render(c);
             tracker.backspace();
@@ -166,16 +166,16 @@ void advanceOverDisplayText(
         {
             /// A sequence that sets the graphic rendition (a color): `ESC [ <digits and semicolons> m`.
             size_t end = pos + 1;
-            if (end < text.size() && text[end] == U'[')
+            if (end < text.size() && text[end] == '[')
             {
                 ++end;
-                while (end < text.size() && (text[end] == U';' || (text[end] >= U'0' && text[end] <= U'9')))
+                while (end < text.size() && (text[end] == ';' || (text[end] >= '0' && text[end] <= '9')))
                     ++end;
-                if (end < text.size() && text[end] == U'm')
+                if (end < text.size() && text[end] == 'm')
                 {
                     ++end;
                     if (rendered && keep_attributes)
-                        rendered->append(text.substr(pos, end - pos));
+                        appendText(*rendered, subText(text, pos, end - pos));
                     pos = end;
                     continue;
                 }
@@ -189,10 +189,10 @@ void advanceOverDisplayText(
             continue;
         }
 
-        if (c == U'\t')
+        if (c == '\t')
         {
             for (int i = 0; i < TAB_WIDTH; ++i)
-                render(U' ');
+                render(' ');
             tracker.advance(TAB_WIDTH);
             ++pos;
             continue;

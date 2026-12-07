@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Client/LineEditor/Unicode.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
@@ -30,11 +31,11 @@ public:
     {
         std::string timestamp;
         /// What was entered.
-        std::u32string text;
+        Text text;
         /// What is shown when the entry is recalled: the same text with the changes made after it was recalled.
-        std::u32string scratch;
+        Text scratch;
 
-        Entry(std::string timestamp_, std::u32string text_)
+        Entry(std::string timestamp_, Text text_)
             : timestamp(std::move(timestamp_)), text(text_), scratch(std::move(text_))
         {
         }
@@ -45,7 +46,7 @@ public:
     /// The local time with milliseconds, as it is written to the file. The entries are ordered by it as by a string.
     static std::string currentTimestamp();
 
-    void add(const std::u32string & line);
+    void add(const Text & line);
 
     /// Replaces the entries with the ones of a file. Throws if the file cannot be read.
     void load(const std::string & path);
@@ -63,14 +64,14 @@ public:
     [[nodiscard]] const Entries & getEntries() const { return entries; }
 
     /// The entry that is being recalled.
-    [[nodiscard]] const std::u32string & current() const { return current_entry->scratch; }
+    [[nodiscard]] const Text & current() const { return current_entry->scratch; }
     [[nodiscard]] bool isLast() const;
-    void setCurrentScratch(const std::u32string & line);
+    void setCurrentScratch(const Text & line);
     void resetCurrentScratch();
     /// Forgets the changes of all the recalled entries.
     void resetScratches();
     /// Replaces the last entry: the line that is edited.
-    void updateLast(const std::u32string & line);
+    void updateLast(const Text & line);
     void dropLast();
 
     /// Moves to the previous entry (`up`) or to the next one. Returns false at the end of the history.
@@ -78,7 +79,7 @@ public:
     /// Moves to the first entry or to the last one.
     void jump(bool to_first, bool reset_recall = true);
     /// Moves to the nearest entry that begins with the first `prefix_size` characters of `line`.
-    bool commonPrefixSearch(const std::u32string & line, size_t prefix_size, bool backward, bool ignore_case);
+    bool commonPrefixSearch(const Text & line, size_t prefix_size, bool backward, bool ignore_case);
 
     void savePosition();
     void restorePosition();
@@ -92,7 +93,7 @@ public:
     void resetYankPosition();
     /// Moves it one entry back. Returns true if it is the first move.
     bool nextYankPosition();
-    [[nodiscard]] const std::u32string & yankLine() const { return yank_entry->scratch; }
+    [[nodiscard]] const Text & yankLine() const { return yank_entry->scratch; }
 
 private:
     using Iterator = Entries::iterator;
@@ -101,12 +102,12 @@ private:
     bool moveIterator(Iterator & it, int by, bool wrap = false);
     void erase(Iterator it);
     void trimToMaxSize();
-    void removeDuplicate(const std::u32string & line);
+    void removeDuplicate(const Text & line);
     void resetPositions();
 
     Entries entries;
     /// Where every text is, to find a duplicate. The keys refer to the texts of the entries.
-    UnorderedMapWithMemoryTracking<std::u32string_view, Iterator> locations;
+    UnorderedMapWithMemoryTracking<TextView, Iterator, TextViewHash, TextViewEqual> locations;
     size_t max_size = 1000;
 
     Iterator current_entry = entries.begin();

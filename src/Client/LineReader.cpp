@@ -122,13 +122,13 @@ std::vector<std::string> extractIdentifiers(const std::string & text)
 /// Whether `LinePrevious` / `LineNext` moves the cursor to another line of the multiline text being
 /// edited rather than recalling a history entry: the same condition as in the line editor -
 /// a newline before the cursor for Up, at or after it for Down.
-bool lineMoveStaysInText(const std::u32string & text, int cursor, DB::LineEditor::Action action)
+bool lineMoveStaysInText(const DB::LineEditor::Text & text, int cursor, DB::LineEditor::Action action)
 {
-    const size_t position = std::min(static_cast<size_t>(std::max(cursor, 0)), text.size());
+    const auto position = text.begin() + std::min(static_cast<size_t>(std::max(cursor, 0)), text.size());
     if (action == DB::LineEditor::Action::LinePrevious)
-        return text.find(U'\n') < position;
+        return std::find(text.begin(), position, '\n') != position;
     if (action == DB::LineEditor::Action::LineNext)
-        return text.find(U'\n', position) != std::u32string::npos;
+        return std::find(position, text.end(), '\n') != text.end();
     return false;
 }
 
@@ -446,7 +446,7 @@ LineReader::Suggest::Words LineReader::Suggest::getMatchingWords(
     {
         std::lock_guard lock(mutex);
         /// Only perform case sensitive completion when the prefix string contains any uppercase characters
-        if (std::none_of(prefix.begin(), prefix.end(), [](char32_t x) { return iswupper(static_cast<wint_t>(x)); }))
+        if (std::none_of(prefix.begin(), prefix.end(), [](UInt32 x) { return iswupper(static_cast<wint_t>(x)); }))
         {
             to_search = words_no_case;
             no_case = true;
@@ -960,7 +960,7 @@ LineReader::LineReader(Options && options)
         /// A pasted query is also a whole new line displayed at once, so it does not pop hints
         /// either (the line editor's default binding for the paste marker just invokes the same action;
         /// the action reads the whole paste, so the buffer holds the pasted text afterwards).
-        line_editor.bindKey(LineEditor::Key::PASTE_START, [this](char32_t code)
+        line_editor.bindKey(LineEditor::Key::PASTE_START, [this](UInt32 code)
         {
             suppress_hints_once = true;
             auto result = line_editor.invoke(LineEditor::Action::BracketedPaste, code);
@@ -978,33 +978,33 @@ LineReader::LineReader(Options && options)
 
     /// By default C-p/C-n bound to COMPLETE_NEXT/COMPLETE_PREV,
     /// bind C-p/C-n to history-previous/history-next like readline.
-    line_editor.bindKey(LineEditor::Key::control('N'), [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryNext, code); });
-    line_editor.bindKey(LineEditor::Key::control('P'), [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryPrevious, code); });
+    line_editor.bindKey(LineEditor::Key::control('N'), [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryNext, code); });
+    line_editor.bindKey(LineEditor::Key::control('P'), [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryPrevious, code); });
     /// The rest of the line editor's default history recalls are routed through historyNavigate as well,
     /// so that a recalled AI question (stored with a `? ` prefix) switches into AI-chat mode and
     /// the displayed line does not pop the as-you-type hints. The uppercase M-P/M-N are re-bound
     /// to completion below, so only the lowercase pair keeps the common-prefix search.
-    line_editor.bindKey(LineEditor::Key::meta(LineEditor::Key::UP), [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryPrevious, code); });
-    line_editor.bindKey(LineEditor::Key::meta(LineEditor::Key::DOWN), [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryNext, code); });
-    line_editor.bindKey(LineEditor::Key::meta('p'), [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryCommonPrefixSearch, code); });
-    line_editor.bindKey(LineEditor::Key::meta('n'), [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryCommonPrefixSearch, code); });
-    line_editor.bindKey(LineEditor::Key::meta('<'), [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryFirst, code); });
-    line_editor.bindKey(LineEditor::Key::PAGE_UP, [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryFirst, code); });
-    line_editor.bindKey(LineEditor::Key::meta('>'), [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryLast, code); });
-    line_editor.bindKey(LineEditor::Key::PAGE_DOWN, [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryLast, code); });
-    line_editor.bindKey(LineEditor::Key::control('G'), [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryRestoreCurrent, code); });
-    line_editor.bindKey(LineEditor::Key::meta('g'), [this](char32_t code) { return historyNavigate(LineEditor::Action::HistoryRestore, code); });
+    line_editor.bindKey(LineEditor::Key::meta(LineEditor::Key::UP), [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryPrevious, code); });
+    line_editor.bindKey(LineEditor::Key::meta(LineEditor::Key::DOWN), [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryNext, code); });
+    line_editor.bindKey(LineEditor::Key::meta('p'), [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryCommonPrefixSearch, code); });
+    line_editor.bindKey(LineEditor::Key::meta('n'), [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryCommonPrefixSearch, code); });
+    line_editor.bindKey(LineEditor::Key::meta('<'), [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryFirst, code); });
+    line_editor.bindKey(LineEditor::Key::PAGE_UP, [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryFirst, code); });
+    line_editor.bindKey(LineEditor::Key::meta('>'), [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryLast, code); });
+    line_editor.bindKey(LineEditor::Key::PAGE_DOWN, [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryLast, code); });
+    line_editor.bindKey(LineEditor::Key::control('G'), [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryRestoreCurrent, code); });
+    line_editor.bindKey(LineEditor::Key::meta('g'), [this](UInt32 code) { return historyNavigate(LineEditor::Action::HistoryRestore, code); });
 
     /// Bind a shortcut that does not edit the text. With `--vim`, the line editor dispatches only through
     /// the keymap of the current mode, so the shortcut is bound in the vim normal mode as well.
-    auto bind_non_editing_key = [this, vim_mode = options.vim](char32_t key, LineEditor::KeyHandler handler)
+    auto bind_non_editing_key = [this, vim_mode = options.vim](UInt32 key, LineEditor::KeyHandler handler)
     {
         line_editor.bindKey(key, handler);
         if (!vim_mode)
             return;
         line_editor.bindKey(
             key,
-            [this, handler](char32_t code)
+            [this, handler](UInt32 code)
             {
                 resetVim();
                 LineEditor::ActionResult ret = handler(code);
@@ -1012,23 +1012,23 @@ LineReader::LineReader(Options && options)
                 if (ret == LineEditor::ActionResult::Continue)
                 {
                     line_editor.setEditingMode(MODE_NORMAL);
-                    withVimState([this](int & pos, std::u32string & text) { resetVim(&pos, &text); });
+                    withVimState([this](int & pos, LineEditor::Text & text) { resetVim(&pos, &text); });
                 }
                 return ret;
             },
             MODE_NORMAL);
     };
 
-    bind_non_editing_key(LineEditor::Key::control('R'), [this](char32_t code) { return historySearch(LineEditor::Action::HistoryIncrementalSearch, code); });
-    bind_non_editing_key(LineEditor::Key::control('S'), [this](char32_t code) { return historySearch(LineEditor::Action::HistoryIncrementalSearch, code); });
-    bind_non_editing_key(LineEditor::Key::meta('r'), [this](char32_t code) { return historySearch(LineEditor::Action::HistorySeededIncrementalSearch, code); });
+    bind_non_editing_key(LineEditor::Key::control('R'), [this](UInt32 code) { return historySearch(LineEditor::Action::HistoryIncrementalSearch, code); });
+    bind_non_editing_key(LineEditor::Key::control('S'), [this](UInt32 code) { return historySearch(LineEditor::Action::HistoryIncrementalSearch, code); });
+    bind_non_editing_key(LineEditor::Key::meta('r'), [this](UInt32 code) { return historySearch(LineEditor::Action::HistorySeededIncrementalSearch, code); });
 
     /// We don't want the default, "suspend" behavior, it confuses people.
     /// In the embedded mode, it would stop the whole server process with `SIGSTOP`.
     if (options.ignore_shell_suspend || options.embedded_mode)
-        line_editor.bindKey(LineEditor::Key::control('Z'), [this](char32_t code) { return line_editor.invoke(LineEditor::Action::InsertCharacter, code); });
+        line_editor.bindKey(LineEditor::Key::control('Z'), [this](UInt32 code) { return line_editor.invoke(LineEditor::Action::InsertCharacter, code); });
 
-    auto commit_action = [this](char32_t code)
+    auto commit_action = [this](UInt32 code)
     {
         /// When the user has navigated to a hint, Enter accepts it (like Tab and Right) instead
         /// of running the query / inserting a newline. Only an explicitly selected hint is
@@ -1062,12 +1062,12 @@ LineReader::LineReader(Options && options)
     /// By default COMPLETE_NEXT/COMPLETE_PREV was bound to C-p/C-n, re-bind
     /// to M-P/M-N (that was used for HISTORY_COMMON_PREFIX_SEARCH before, but
     /// it also bound to M-p/M-n).
-    line_editor.bindKey(LineEditor::Key::meta('N'), [this](char32_t code) { return line_editor.invoke(LineEditor::Action::CompleteNext, code); });
-    line_editor.bindKey(LineEditor::Key::meta('P'), [this](char32_t code) { return line_editor.invoke(LineEditor::Action::CompletePrevious, code); });
+    line_editor.bindKey(LineEditor::Key::meta('N'), [this](UInt32 code) { return line_editor.invoke(LineEditor::Action::CompleteNext, code); });
+    line_editor.bindKey(LineEditor::Key::meta('P'), [this](UInt32 code) { return line_editor.invoke(LineEditor::Action::CompletePrevious, code); });
     /// By default M-BACKSPACE is KILL_TO_WHITESPACE_ON_LEFT, while in readline it is backward-kill-word
-    line_editor.bindKey(LineEditor::Key::meta(LineEditor::Key::BACKSPACE), [this](char32_t code) { return line_editor.invoke(LineEditor::Action::KillToBeginningOfWord, code); });
+    line_editor.bindKey(LineEditor::Key::meta(LineEditor::Key::BACKSPACE), [this](UInt32 code) { return line_editor.invoke(LineEditor::Action::KillToBeginningOfWord, code); });
     /// By default C-w is KILL_TO_BEGINING_OF_WORD, while in readline it is unix-word-rubout
-    line_editor.bindKey(LineEditor::Key::control('W'), [this](char32_t code) { return line_editor.invoke(LineEditor::Action::KillToWhitespaceOnLeft, code); });
+    line_editor.bindKey(LineEditor::Key::control('W'), [this](UInt32 code) { return line_editor.invoke(LineEditor::Action::KillToWhitespaceOnLeft, code); });
 
     /// When the as-you-type hints are shown, let the arrow keys drive them like the Web UI
     /// completion popup: Down steps into / advances the hint list, Up moves back through it, and
@@ -1087,7 +1087,7 @@ LineReader::LineReader(Options && options)
         /// `line_editor.invoke` runs the modify callback, which resets `hint_selection`, so compute the new
         /// selection from the current one *before* invoking and re-apply it *after* — this keeps
         /// our mirror equal to the line editor's internal selection (which the same action advances).
-        auto hint_next = [this](char32_t code)
+        auto hint_next = [this](UInt32 code)
         {
             if (hintPopupActive())
             {
@@ -1100,7 +1100,7 @@ LineReader::LineReader(Options && options)
         };
         /// Up navigates the hints only once a hint is selected; before that it keeps recalling
         /// command history, so the hints do not shadow it.
-        auto hint_previous = [this](char32_t code)
+        auto hint_previous = [this](UInt32 code)
         {
             if (hintPopupActive() && hint_selection >= 0)
             {
@@ -1115,7 +1115,7 @@ LineReader::LineReader(Options && options)
         line_editor.bindKey(LineEditor::Key::UP, hint_previous);
         /// Ctrl-Up/Ctrl-Down explicitly drive the hints (Ctrl-Up also enters the list from the end).
         line_editor.bindKey(LineEditor::Key::control(LineEditor::Key::DOWN), hint_next);
-        line_editor.bindKey(LineEditor::Key::control(LineEditor::Key::UP), [this](char32_t code)
+        line_editor.bindKey(LineEditor::Key::control(LineEditor::Key::UP), [this](UInt32 code)
         {
             if (hintPopupActive())
             {
@@ -1129,7 +1129,7 @@ LineReader::LineReader(Options && options)
 
         /// Right accepts the chosen hint (the single one shown, or the one selected by navigating);
         /// it never triggers the old-style completion list. Otherwise it just moves the cursor.
-        line_editor.bindKey(LineEditor::Key::RIGHT, [this](char32_t code)
+        line_editor.bindKey(LineEditor::Key::RIGHT, [this](UInt32 code)
         {
             if (acceptAILoginHint())
                 return LineEditor::ActionResult::Continue;
@@ -1143,7 +1143,7 @@ LineReader::LineReader(Options && options)
         /// and the AI-chat mode has no completion source to ask.
         if (ai_login_hint_pending)
         {
-            line_editor.bindKey(LineEditor::Key::TAB, [this](char32_t code)
+            line_editor.bindKey(LineEditor::Key::TAB, [this](UInt32 code)
             {
                 if (acceptAILoginHint())
                     return LineEditor::ActionResult::Continue;
@@ -1155,8 +1155,8 @@ LineReader::LineReader(Options && options)
     {
         /// Without the hint machinery, Up/Down keep their default history navigation, but still
         /// switch AI-chat mode to match the recalled entry.
-        line_editor.bindKey(LineEditor::Key::UP, [this](char32_t code) { return historyNavigate(LineEditor::Action::LinePrevious, code); });
-        line_editor.bindKey(LineEditor::Key::DOWN, [this](char32_t code) { return historyNavigate(LineEditor::Action::LineNext, code); });
+        line_editor.bindKey(LineEditor::Key::UP, [this](UInt32 code) { return historyNavigate(LineEditor::Action::LinePrevious, code); });
+        line_editor.bindKey(LineEditor::Key::DOWN, [this](UInt32 code) { return historyNavigate(LineEditor::Action::LineNext, code); });
     }
 
     /// We don't want to allow opening EDITOR in the embedded mode.
@@ -1164,13 +1164,13 @@ LineReader::LineReader(Options && options)
 #if !defined(OS_WINDOWS)
     if (!options.embedded_mode)
     {
-        line_editor.bindKey(LineEditor::Key::meta('E'), [this](char32_t) { openEditor(/*format_query=*/ false); return LineEditor::ActionResult::Continue; });
-        line_editor.bindKey(LineEditor::Key::meta('F'), [this](char32_t) { openEditor(/*format_query=*/ true); return LineEditor::ActionResult::Continue; });
+        line_editor.bindKey(LineEditor::Key::meta('E'), [this](UInt32) { openEditor(/*format_query=*/ false); return LineEditor::ActionResult::Continue; });
+        line_editor.bindKey(LineEditor::Key::meta('F'), [this](UInt32) { openEditor(/*format_query=*/ true); return LineEditor::ActionResult::Continue; });
     }
 #endif
 
     /// readline insert-comment
-    auto insert_comment_action = [this](char32_t code)
+    auto insert_comment_action = [this](UInt32 code)
     {
         const std::string line = line_editor.getText();
 
@@ -1206,7 +1206,7 @@ LineReader::LineReader(Options && options)
     /// to parse as SQL instead. The same holds for a caller that does not enable the AI chat (see
     /// `Options::enable_ai_chat`).
 #if USE_CLIENT_AI
-    line_editor.bindKey('?', [this](char32_t code)
+    line_editor.bindKey('?', [this](UInt32 code)
     {
         if (enable_ai_chat && !ai_mode && !reading_continuation_line && line_editor.getCodePoints().empty())
         {
@@ -1229,7 +1229,7 @@ LineReader::LineReader(Options && options)
 
     /// Backspace on the empty `:?` line leaves AI chat mode and restores the SQL prompt; a
     /// backspace with text present deletes a character as usual.
-    line_editor.bindKey(LineEditor::Key::BACKSPACE, [this](char32_t code)
+    line_editor.bindKey(LineEditor::Key::BACKSPACE, [this](UInt32 code)
     {
         if (ai_mode && !reading_continuation_line && line_editor.getCodePoints().empty())
         {
@@ -1257,7 +1257,7 @@ LineReader::LineReader(Options && options)
     /// The Windows console is read as input records instead, so there Ctrl-R stays the incremental search of the line editor.
     if (!options.embedded_mode)
     {
-        auto interactive_history_search = [this, key_regular, out_fd = options.out_fd](char32_t code)
+        auto interactive_history_search = [this, key_regular, out_fd = options.out_fd](UInt32 code)
         {
             const std::vector<std::string> words = line_editor.getHistoryLines();
 
@@ -1315,7 +1315,7 @@ LineReader::LineReader(Options && options)
     ///
     /// NOTE: C-T by default this is a binding to swap adjustent chars
     /// (TRANSPOSE_CHARACTERS), but for SQL it sounds pretty useless.
-    bind_non_editing_key(LineEditor::Key::control(key_regular), [this](char32_t)
+    bind_non_editing_key(LineEditor::Key::control(key_regular), [this](UInt32)
     {
         /// Reverse search is detected by C-R.
         uint32_t reverse_search = LineEditor::Key::control('R');
@@ -1323,7 +1323,7 @@ LineReader::LineReader(Options && options)
     });
 
     /// Change cursor style for overwrite mode to blinking (see console_codes(5))
-    line_editor.bindKey(LineEditor::Key::INSERT, [this](char32_t)
+    line_editor.bindKey(LineEditor::Key::INSERT, [this](UInt32)
     {
         overwrite_mode = !overwrite_mode;
         if (overwrite_mode)
@@ -1482,7 +1482,7 @@ void LineReader::syncModeFromHistory()
 #endif
 }
 
-LineEditor::ActionResult LineReader::historyNavigate(LineEditor::Action action, char32_t code)
+LineEditor::ActionResult LineReader::historyNavigate(LineEditor::Action action, UInt32 code)
 {
     /// Up and Down inside a multiline text only move the cursor: no entry is recalled, so the stored
     /// `? ` prefix has nothing to do. Adding it around the move would also shift the first line by
@@ -1512,7 +1512,7 @@ LineEditor::ActionResult LineReader::historyNavigate(LineEditor::Action action, 
     return result;
 }
 
-LineEditor::ActionResult LineReader::historySearch(LineEditor::Action action, char32_t code)
+LineEditor::ActionResult LineReader::historySearch(LineEditor::Action action, UInt32 code)
 {
     /// A history search displays the entry it selects exactly like a history move does, and the
     /// entry can be an AI question stored with a `? ` prefix, so it gets the same treatment.
