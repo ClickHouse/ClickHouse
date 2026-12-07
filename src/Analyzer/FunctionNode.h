@@ -75,6 +75,10 @@ public:
     /// a legal identifier a user can define a function with.
     [[nodiscard]] bool isOperator() const { return is_operator; }
 
+    /// Generated calls must resolve to built-in functions even when a query defines a lambda with the same name.
+    void markAsInternal() { is_internal = true; }
+    [[nodiscard]] bool isInternal() const { return is_internal; }
+
     /// Get parameters
     [[nodiscard]] const ListNode & getParameters() const { return children[parameters_child_index]->as<const ListNode &>(); }
 
@@ -236,6 +240,7 @@ private:
     bool wrap_with_nullable = false;
     /// Function was parsed as operator. This option is only needed to make AST formatting more consistent.
     bool is_operator = false;
+    bool is_internal = false;
 
     static constexpr size_t parameters_child_index = 0;
     static constexpr size_t arguments_child_index = 1;

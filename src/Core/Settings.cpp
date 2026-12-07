@@ -6669,7 +6669,7 @@ Use three-valued SQL `NULL` semantics for scalar numeric `IN` and `NOT IN` lists
 
 When a non-`NULL` list member matches, the result is true for `IN`. Otherwise, a `NULL` operand or list member produces `NULL`. An empty list produces false for `IN` and true for `NOT IN`.
 
-This setting currently supports numeric list members that are losslessly comparable to the left operand in queries using the analyzer. Other membership forms are not yet supported.
+This setting currently supports numeric list members that are losslessly comparable to the left operand in queries using the analyzer. Empty lists and membership backed by a subquery, table, array, or prepared set retain the default ClickHouse semantics. Other scalar member types are not yet supported.
 
 Possible values:
 
