@@ -79,8 +79,9 @@ public:
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
     [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
 
-    /// Increase the size of the hash table.
-    void increaseSize() { increaseSizeDegree(size_degree >= max_size_degree_quadratic ? 1 : 2); }
+    /// Increase the size of the hash table. In the Robin Hood mode it is always doubled: the mode is for the layouts that
+    /// save memory, and a hash table that grows four times at once is from 22% to 90% full instead of from 45% to 90%.
+    void increaseSize() { increaseSizeDegree(robin_hood || size_degree >= max_size_degree_quadratic ? 1 : 2); }
 
     /// Set the buffer size by the number of elements in the hash table. Used when deserializing a hash table.
     void set(size_t num_elems)
