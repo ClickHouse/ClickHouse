@@ -3442,9 +3442,9 @@ Not applied to `FINAL`, `ASOF`, joins with several disjuncts in `ON`, or when re
     DECLARE(Bool, query_plan_join_shard_by_partitions, false, R"(
 Execute a JOIN of two `MergeTree` tables partition by partition if both tables are partitioned by the same function of the join keys, for example both are `PARTITION BY toYYYYMM(date)` and joined `ON l.date = r.date`. Rows with equal join keys are then in the partitions with the same ID in both tables, so each group of partitions is joined with its own small hash table in its own stream, without scattering the rows by the hash of the keys. Partitions which cannot produce result rows are not read, for example for `INNER JOIN` the partitions present in only one table.
 
-The partitions are split into at most `max_threads` groups, and each group is read and joined by one thread. So the join uses fewer threads than usual if the tables have fewer partitions to read than `max_threads`.
+If there are at least as many partitions to read as `max_threads`, they are split into `max_threads` groups of about the same size, and each group is read and joined by one thread. If there are fewer, every partition is a group, and the threads are divided between the groups in proportion to their sizes, at least one for a group, like the threads of a `Merge` table are divided between its tables. A join whose tables have one partition in common is executed as usual, but the other partitions are not read.
 
-A join which may spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) spills by groups: the threshold is divided equally between the groups, each group switches to the external join when its own right side reaches its share, and the other groups stay in memory. The share of a group is at least 1 MiB, or the whole threshold if it is less.
+A join which may spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) spills by groups: the threshold is divided between the groups in proportion to their threads, each group switches to the external join when its own right side reaches its share, and the other groups stay in memory. The share of a group is at least 1 MiB for each of its threads, or the whole threshold if it is less.
 
 Supported for `hash` and `parallel_hash` algorithms and `INNER`, `LEFT`, `RIGHT` and `FULL` joins with a single disjunct of equality conditions. Every element of the partition key must be a function of one column, which is a join key. Not applied if the partition key depends on a floating-point column or on a `DateTime` without an explicit time zone, or applies a function to an `Int8` or `Int16` column (the column could be an `Enum` when the parts were written), and to a table with a part whose partition is not the one the current partition key gives for the values in the part, which is possible after `ALTER TABLE ... MODIFY COLUMN` of a partition key column.
 )", EXPERIMENTAL, \
@@ -10379,6 +10379,12 @@ keeps running on one node, however the time comparison turns out.
 Set to 1 to accept any amount of duplicated reading, which restores the behaviour of only comparing times.
 )", 0, \
         {"26.10", 1.0, 0.5, "Automatic parallel replicas now declines a query that would repeat more than half of its reading on every replica. Previously there was no limit, which is what 1 still asks for."}) \
+    DECLARE(UInt64, automatic_parallel_replicas_max_counted_ranges, 1'000'000, R"(
+The number of ranges of compressed blocks automatic parallel replicas keep to measure the bytes a query reads while
+collecting its statistics. When it is exceeded, the bytes of the ranges kept are counted, the ranges are freed, and the
+counting starts over, so a block read both before and after is counted twice. 0 means no limit.
+)", 0, \
+        {"26.12", 0, 1'000'000, "New setting."}) \
     DECLARE(Float, automatic_parallel_replicas_statistics_drift_ratio, 1.5, R"(
 How much the rows a read selects may differ from the rows it selected when automatic parallel replicas collected its
 statistics, as the ratio of the larger to the smaller, before the statistics are considered stale and collected again
