@@ -207,7 +207,7 @@ void RemoteTaskTracker::cancel()
         std::lock_guard g(lock);
         if (cancel_started)
             return;
-        /// Copied before `cancel_started` is set, so a failed allocation leaves the teardown to a later call.
+        /// Copied before `cancel_started` is set; when the copy throws, nothing is torn down, and the workers expire the query.
         for (const auto & [endpoint_uri, worker] : opened_workers)
             worker_tokens.emplace(endpoint_uri, worker.token);
         for (const auto & [stage_name, started_tasks] : stage_tasks)

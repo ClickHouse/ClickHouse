@@ -19,7 +19,8 @@ struct OpenedQuery
     UInt64 lease_ms = 0;
 };
 
-/// Opens the query `unique_query_id` on the worker. Retried: each try opens it under a new token, and the unused ones expire.
+/// Opens the query `unique_query_id` on the worker. Retried: each try opens it under a new token, and the worker drops an unused
+/// one when its lease ends, never with a lease of 0.
 OpenedQuery openQuery(const String & endpoint_uri, const String & unique_query_id, const ContextPtr & context);
 
 /// Sends `start_tasks` with the tasks of `batch`, all of the query `unique_query_id` open under `token` on this worker.

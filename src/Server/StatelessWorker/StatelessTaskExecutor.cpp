@@ -209,15 +209,17 @@ StatelessTaskExecutor::OpenedQuery StatelessTaskExecutor::openQuery(const String
 
 void StatelessTaskExecutor::renewLocked(QueryEntry & query)
 {
-    if (query.open && query.lease_ms != 0)
-        query.expires_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(query.lease_ms);
+    const auto now = std::chrono::steady_clock::now();
+    /// An expired query is not revived: `startTasks` already refuses it, and the next `expireQueries` cancels it.
+    if (query.open && query.lease_ms != 0 && now < query.expires_at)
+        query.expires_at = now + std::chrono::milliseconds(query.lease_ms);
 }
 
 bool StatelessTaskExecutor::renewQuery(const String & unique_query_id, const String & token)
 {
     std::lock_guard lock(tasks_mutex);
     auto * query = findQueryLocked(unique_query_id, token);
-    if (!query)
+    if (!query || std::chrono::steady_clock::now() >= query->expires_at)
         return false;
     renewLocked(*query);
     return true;
