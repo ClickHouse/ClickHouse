@@ -914,18 +914,6 @@ Bytes of the PTX of the kernels that the GPU engine compiled for expressions and
 
 Kernels that the GPU engine compiled for expressions and keeps loaded on the device.
 
-### GraceHashJoinLoadThreads {#gracehashjoinloadthreads}
-
-Number of threads in the thread pool that loads a bucket of a grace hash join from disk.
-
-### GraceHashJoinLoadThreadsActive {#gracehashjoinloadthreadsactive}
-
-Number of threads in the thread pool that loads a bucket of a grace hash join from disk running a task.
-
-### GraceHashJoinLoadThreadsScheduled {#gracehashjoinloadthreadsscheduled}
-
-Number of queued or active jobs in the thread pool that loads a bucket of a grace hash join from disk.
-
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 Number of threads in the HashedDictionary thread pool.
@@ -1485,6 +1473,18 @@ Number of queued or active jobs in the AzureObjectStorage thread pool.
 ### ObjectStorageExclusiveLeases {#objectstorageexclusiveleases}
 
 Number of exclusive leases, such as the compaction of an Iceberg table, currently held in object storage by this server.
+
+### ObjectStorageGCSThreads {#objectstoragegcsthreads}
+
+Number of threads in the GCSObjectStorage thread pool.
+
+### ObjectStorageGCSThreadsActive {#objectstoragegcsthreadsactive}
+
+Number of threads in the GCSObjectStorage thread pool running a task.
+
+### ObjectStorageGCSThreadsScheduled {#objectstoragegcsthreadsscheduled}
+
+Number of queued or active jobs in the GCSObjectStorage thread pool.
 
 ### ObjectStorageParallelListingThreads {#objectstorageparallellistingthreads}
 
@@ -2302,6 +2302,10 @@ Number of temporary files created for external DISTINCT
 
 Number of temporary files created for JOIN
 
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+Number of temporary files created for external LIMIT BY
+
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
 Number of temporary files for vertical merge
@@ -2433,6 +2437,14 @@ Total size of UNIQUE KEY index cache in bytes
 ### UniqueKeyIndexCacheEntries {#uniquekeyindexcacheentries}
 
 Total number of UNIQUE KEY index blocks cached
+
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+Total size of the UNIQUE KEY SST reader cache in bytes
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+Total number of UNIQUE KEY SST readers cached
 
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 

@@ -69,8 +69,8 @@ SELECT 'wide', id, _block_number, _block_offset FROM t_clear_block_wide ORDER BY
 SELECT 'compact', id, _block_number, _block_offset FROM t_clear_block_compact ORDER BY id;
 SELECT 'packed', id, _block_number, _block_offset FROM t_clear_block_packed ORDER BY id;
 
--- The next merge stores the values the parts read. `enable_block_number_column` cannot be enabled for a table
--- with `enable_block_offset_column` and with data, so only `_block_offset` is stored.
+-- The next merge stores the values the parts read.
+ALTER TABLE t_clear_block_wide MODIFY SETTING enable_block_number_column = 1;
 INSERT INTO t_clear_block_wide VALUES (5, 'e');
 OPTIMIZE TABLE t_clear_block_wide FINAL;
 
@@ -91,7 +91,8 @@ CREATE TABLE t_clear_block_deps (id UInt64, s String, PROJECTION p_by_block (SEL
 ENGINE = MergeTree ORDER BY id
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, part_minmax_index_columns = 'with_block_number_offset',
     add_minmax_index_for_block_number_column = 1, add_minmax_index_for_block_offset_column = 1, allow_commit_order_projection = 1, index_granularity = 1,
-    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+    add_minmax_index_for_numeric_columns = 0; -- The implicit index of `id` stays in the part, and the test checks that no skip index is left.
 
 INSERT INTO t_clear_block_deps VALUES (1, 'a'), (2, 'b');
 INSERT INTO t_clear_block_deps VALUES (3, 'c'), (4, 'd');
@@ -150,18 +151,19 @@ SELECT p, id, _block_number, _block_offset FROM t_clear_block_partition ORDER BY
 
 DROP TABLE t_clear_block_partition;
 
--- Together with another command of the same mutation, which then stores neither `_block_number` nor `_block_offset`,
--- though both settings are enabled and the merged part stored both. And with `IF EXISTS`.
+-- Together with another command of the same mutation, which then does not store `_block_number`, though
+-- `enable_block_number_column` is enabled. And with `IF EXISTS`.
 
 DROP TABLE IF EXISTS t_clear_block_combined;
 
 CREATE TABLE t_clear_block_combined (id UInt64, s String) ENGINE = MergeTree ORDER BY id
-SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS enable_block_number_column = 0, enable_block_offset_column = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 
 INSERT INTO t_clear_block_combined VALUES (1, 'a'), (2, 'b');
 INSERT INTO t_clear_block_combined VALUES (3, 'c'), (4, 'd');
 OPTIMIZE TABLE t_clear_block_combined FINAL;
 
+ALTER TABLE t_clear_block_combined MODIFY SETTING enable_block_number_column = 1;
 ALTER TABLE t_clear_block_combined CLEAR COLUMN s, CLEAR COLUMN IF EXISTS _block_number;
 
 SELECT 'combined';
