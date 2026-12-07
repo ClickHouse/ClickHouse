@@ -169,7 +169,7 @@ void SetOrJoinSink::discardStagedBackup() noexcept
     {
         try
         {
-            table.disk->removeFileIfExists(fs::path(backup_tmp_path) / backup_file_name);
+            table.disk->removeFileIfExists(pathToGenericString(fs::path(backup_tmp_path) / backup_file_name));
         }
         catch (...)
         {
@@ -177,7 +177,7 @@ void SetOrJoinSink::discardStagedBackup() noexcept
                 getLogger("SetOrJoinSink"),
                 fmt::format(
                     "Cannot remove the staged backup file {} of table {} on disk {}",
-                    fs::path(backup_tmp_path) / backup_file_name,
+                    pathToGenericString(fs::path(backup_tmp_path) / backup_file_name),
                     table.getStorageID().getNameForLogs(),
                     table.disk->getName()));
         }
@@ -273,7 +273,7 @@ void SetOrJoinSink::onFinish()
 
             /// Replays the promoted backup into the live state with the strong exception guarantee:
             /// if the replay fails, the state is restored before the exception leaves this call.
-            table.publishBackup(fs::path(backup_path) / promoted_file_name, getContext());
+            table.publishBackup(pathToGenericString(fs::path(backup_path) / promoted_file_name), getContext());
         }
         catch (...)
         {
@@ -436,7 +436,7 @@ void StorageSet::publishBackup(const String & backup_file_path, ContextPtr conte
     /// a new state is built from the other committed backups and swapped in, so that every query started
     /// afterwards sees exactly the committed rows. A query that captured the `SetPtr` before the swap keeps
     /// the rows of the failed `INSERT` until it finishes.
-    const String backup_file_name = fs::path(backup_file_path).filename();
+    const String backup_file_name = pathToString(fs::path(backup_file_path).filename());
 
     SetPtr current_set;
     bool rebuild_lost_state = false;
@@ -635,7 +635,7 @@ void StorageSetOrJoinBase::createTableDirectoryIfNeeded()
     if (!table_directory_is_missing)
         return;
 
-    disk->createDirectories(fs::path(path) / "tmp");
+    disk->createDirectories(pathToGenericString(fs::path(path) / "tmp"));
     table_directory_is_missing = false;
 }
 
@@ -699,7 +699,7 @@ void StorageSetOrJoinBase::discardPromotedBackup(const String & file_name) noexc
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault while removing the promoted backup of a failed INSERT");
         });
-        disk->removeFileIfExists(fs::path(path) / file_name);
+        disk->removeFileIfExists(pathToGenericString(fs::path(path) / file_name));
         return;
     }
     catch (...)
@@ -708,7 +708,7 @@ void StorageSetOrJoinBase::discardPromotedBackup(const String & file_name) noexc
             getLogger("StorageSetOrJoinBase"),
             fmt::format(
                 "Cannot remove the backup file {} of a failed INSERT into table {} on disk {}",
-                fs::path(path) / file_name,
+                pathToGenericString(fs::path(path) / file_name),
                 getStorageID().getNameForLogs(),
                 disk->getName()));
     }
@@ -724,10 +724,10 @@ void StorageSetOrJoinBase::quarantineDiscardedBackup(const String & file_name) n
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault while moving the backup of a failed INSERT out of the table directory");
         });
-        const auto file_path = fs::path(path) / file_name;
+        const auto file_path = pathToGenericString(fs::path(path) / file_name);
         if (!disk->existsFile(file_path))
             return;
-        disk->replaceFile(file_path, fs::path(path) / "tmp" / file_name);
+        disk->replaceFile(file_path, pathToGenericString(fs::path(path) / "tmp" / file_name));
         LOG_WARNING(getLogger("StorageSetOrJoinBase"), "Moved the backup file {} of a failed INSERT into table {} to tmp/",
             file_name, getStorageID().getNameForLogs());
         return;

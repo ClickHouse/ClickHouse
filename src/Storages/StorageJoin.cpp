@@ -111,7 +111,7 @@ void putMovedBackupsBack(IDisk & disk, const String & aside_path, const String &
 {
     for (const auto & file_name : listMovedBackups(disk, aside_path))
     {
-        disk.replaceFile(fs::path(aside_path) / file_name, fs::path(path) / file_name);
+        disk.replaceFile(pathToGenericString(fs::path(aside_path) / file_name), pathToGenericString(fs::path(path) / file_name));
 
         fiu_do_on(FailPoints::storage_join_mutate_fail_putting_backup_back,
         {
@@ -129,7 +129,7 @@ void removeSupersededBackups(IDisk & disk, const String & aside_path)
 {
     for (const auto & file_name : listMovedBackups(disk, aside_path))
     {
-        disk.removeFile(fs::path(aside_path) / file_name);
+        disk.removeFile(pathToGenericString(fs::path(aside_path) / file_name));
 
         fiu_do_on(FailPoints::storage_join_mutate_fail_removing_superseded_backups,
         {
@@ -178,7 +178,7 @@ StorageJoin::StorageJoin(
 
 void StorageJoin::recoverInterruptedMutation()
 {
-    const String aside_path = fs::path(path) / mutation_backups_dir;
+    const String aside_path = pathToGenericString(fs::path(path) / mutation_backups_dir);
     if (!disk->existsDirectory(aside_path))
         return;
 
@@ -190,7 +190,7 @@ void StorageJoin::recoverInterruptedMutation()
     /// a failed mutation is putting the moved backups back, or while a committed one is removing the
     /// superseded backups, because both remove the smallest one from here last.
     const auto moved_backups = listMovedBackups(*disk, aside_path);
-    const bool committed = !moved_backups.empty() && disk->existsFile(fs::path(path) / moved_backups.back());
+    const bool committed = !moved_backups.empty() && disk->existsFile(pathToGenericString(fs::path(path) / moved_backups.back()));
     if (committed)
         removeSupersededBackups(*disk, aside_path);
     else
@@ -428,7 +428,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
         /// rewound, so that number can no longer be handed out to a new insert -- and leave
         /// `increment` itself untouched. `recoverInterruptedMutation` relies on this choice to find
         /// the commit point.
-        const String aside_path = fs::path(path) / mutation_backups_dir;
+        const String aside_path = pathToGenericString(fs::path(path) / mutation_backups_dir);
         recoverInterruptedMutation();
 
         std::optional<UInt64> consolidated_num;
@@ -459,7 +459,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
                 disk->createDirectories(aside_path);
                 for (const auto & file_name : committed_backups)
                 {
-                    disk->replaceFile(path + file_name, fs::path(aside_path) / file_name);
+                    disk->replaceFile(path + file_name, pathToGenericString(fs::path(aside_path) / file_name));
 
                     fiu_do_on(FailPoints::storage_join_mutate_fail_after_moving_backup_aside,
                     {
@@ -667,7 +667,7 @@ void StorageJoin::publishBackup(const String & backup_file_path, ContextPtr cont
         throw Exception(
             ErrorCodes::DEADLOCK_AVOIDED, "StorageJoin: cannot insert data because current query tries to read from this storage");
 
-    rebuildLiveStateIfLost(/*exclude_file_name=*/ fs::path(backup_file_path).filename());
+    rebuildLiveStateIfLost(/*exclude_file_name=*/ pathToString(fs::path(backup_file_path).filename()));
 
     fiu_do_on(FailPoints::storage_join_publish_fail_before_replay,
     {
@@ -705,7 +705,7 @@ void StorageJoin::publishBackup(const String & backup_file_path, ContextPtr cont
             /// would lose their rows. The write lock excludes a running mutation, so the parked
             /// backups can only belong to an interrupted one.
             recoverInterruptedMutation();
-            auto rebuilt_join = buildFromBackups(/*exclude_file_name=*/ fs::path(backup_file_path).filename());
+            auto rebuilt_join = buildFromBackups(/*exclude_file_name=*/ pathToString(fs::path(backup_file_path).filename()));
             {
                 ServerOwnedMemoryScope table_data_not_charged_to_the_query;
                 join = std::move(rebuilt_join);
