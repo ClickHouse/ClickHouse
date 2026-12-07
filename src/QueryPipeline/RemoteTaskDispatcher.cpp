@@ -215,9 +215,8 @@ void RemoteTaskDispatcher::stopSending(WorkerSendQueue & queue)
     queue.send_in_flight = false;
 }
 
-/// TODO AI made this decision: the opens run on the senders and the query thread checks the cancellation every 100 ms while it
-/// waits, since it holds the source's `executor_mutex`, which `onCancel` takes: a worker that does not answer holds up neither
-/// `KILL QUERY` nor `max_execution_time`. An open still in flight then finds the teardown started and cleans its token up.
+/// TODO AI made this decision: the opens run on the senders and the wait checks the cancellation every 100 ms, since the caller
+/// holds `executor_mutex`, which `onCancel` takes: a worker that does not answer must not hold up `KILL QUERY`.
 void RemoteTaskDispatcher::openWorkers(const SetWithMemoryTracking<WorkerIndex> & workers)
 {
     struct PendingOpens
