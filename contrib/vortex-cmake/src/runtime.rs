@@ -1,14 +1,5 @@
 //! The runtime that the host drives: futures that Vortex spawns wait in two queues, and the caller runs
 //! them on its own threads.
-//!
-//! One Vortex session serves every reader and writer of the process. Building a session registers
-//! every encoding, kernel and function, and each registration copies a registry and publishes it
-//! through `arc-swap`, which walks the slots of all threads. That is far too slow to do for every
-//! file, and it gets slower with the number of threads in the server.
-//!
-//! Vortex spawns its tasks through the runtime handle of the session, while every reader and
-//! writer here has a runtime of its own. So the handle of the shared session queues each task on
-//! the runtime of the call that is running on this thread.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
@@ -23,9 +14,6 @@ use concurrent_queue::ConcurrentQueue;
 use futures::future::BoxFuture;
 use futures::FutureExt;
 use vortex::io::runtime::{AbortHandle, AbortHandleRef, Executor, Handle};
-use vortex::io::session::RuntimeSessionExt;
-use vortex::session::VortexSession;
-use vortex::VortexSessionDefault;
 
 use crate::ffi_wrap;
 
@@ -80,12 +68,20 @@ impl HostRuntime {
         })
     }
 
-    /// The handle that the tasks of this crate are spawned through, while Vortex spawns through the
-    /// shared session. Deliberately a weak reference: the runtime is kept alive by the reader or
+    /// The handle that the tasks of this crate are spawned through, while Vortex spawns through
+    /// `current_handle`. Deliberately a weak reference: the runtime is kept alive by the reader or
     /// writer that owns it.
     pub(crate) fn handle(self: &Arc<Self>) -> Handle {
         let executor: Arc<dyn Executor> = self.clone();
         Handle::new(Arc::downgrade(&executor))
+    }
+
+    /// Makes this the runtime that `current_handle` spawns on, on the calling thread, until the
+    /// guard is dropped. The runtime has to outlive the guard.
+    pub(crate) fn enter(&self) -> EnterGuard {
+        EnterGuard {
+            previous: CURRENT.with(|current| current.replace(self)),
+        }
     }
 
     pub(crate) fn spawn_on(
@@ -133,7 +129,7 @@ impl HostRuntime {
     }
 
     pub(crate) fn run(&self, queue: FFI_VortexTaskQueue, max_tasks: usize) -> usize {
-        let _current = CurrentRuntimeGuard::enter(self);
+        let _enter = self.enter();
         let mut count = 0;
         while count < max_tasks {
             match self.queues[queue as usize].pop() {
@@ -154,7 +150,7 @@ impl HostRuntime {
     /// Runs this runtime on the calling thread until `future` completes. This is what lets the
     /// calls that are synchronous from outside work whether or not the caller drives the queues.
     pub(crate) fn block_on<F: Future>(self: &Arc<Self>, future: F) -> F::Output {
-        let _current = CurrentRuntimeGuard::enter(self);
+        let _enter = self.enter();
         let parker = parking::Parker::new();
         let unparker = parker.unparker();
         let id = self.next_parked_id.fetch_add(1, Ordering::Relaxed);
@@ -356,32 +352,24 @@ pub unsafe extern "C" fn vortex_ffi_runtime_free(runtime: *mut FFI_VortexRuntime
 }
 
 thread_local! {
-    static CURRENT_RUNTIME: Cell<*const HostRuntime> = const { Cell::new(std::ptr::null()) };
+    /// The runtime entered on this thread, see `HostRuntime::enter`.
+    static CURRENT: Cell<*const HostRuntime> = const { Cell::new(std::ptr::null()) };
 }
 
-/// Makes the shared session spawn on `runtime` on this thread until dropped. The runtime has to
-/// outlive the guard.
-pub(crate) struct CurrentRuntimeGuard {
+/// Returned by `HostRuntime::enter`. Dropping it makes the runtime entered before current again.
+pub(crate) struct EnterGuard {
     previous: *const HostRuntime,
 }
 
-impl CurrentRuntimeGuard {
-    pub(crate) fn enter(runtime: &HostRuntime) -> Self {
-        Self {
-            previous: CURRENT_RUNTIME.with(|current| current.replace(runtime)),
-        }
-    }
-}
-
-impl Drop for CurrentRuntimeGuard {
+impl Drop for EnterGuard {
     fn drop(&mut self) {
-        CURRENT_RUNTIME.with(|current| current.set(self.previous));
+        CURRENT.with(|current| current.set(self.previous));
     }
 }
 
-fn with_current_runtime<R>(f: impl FnOnce(&HostRuntime) -> R) -> R {
-    let runtime = CURRENT_RUNTIME.with(Cell::get);
-    // Every place that runs Vortex code enters a guard, so a task spawned anywhere else is a bug,
+fn with_current<R>(f: impl FnOnce(&HostRuntime) -> R) -> R {
+    let runtime = CURRENT.with(Cell::get);
+    // Every place that runs Vortex code enters a runtime, so a task spawned anywhere else is a bug,
     // and it has no runtime that could run it.
     assert!(
         !runtime.is_null(),
@@ -391,33 +379,32 @@ fn with_current_runtime<R>(f: impl FnOnce(&HostRuntime) -> R) -> R {
     f(unsafe { &*runtime })
 }
 
+/// Spawns on the runtime entered on the calling thread.
 struct CurrentRuntime;
 
 impl Executor for CurrentRuntime {
     fn spawn(&self, future: BoxFuture<'static, ()>) -> AbortHandleRef {
-        with_current_runtime(|runtime| runtime.spawn(future))
+        with_current(|runtime| runtime.spawn(future))
     }
 
     fn spawn_io(&self, future: BoxFuture<'static, ()>) -> AbortHandleRef {
-        with_current_runtime(|runtime| runtime.spawn_io(future))
+        with_current(|runtime| runtime.spawn_io(future))
     }
 
     fn spawn_cpu(&self, task: Box<dyn FnOnce() + Send + 'static>) -> AbortHandleRef {
-        with_current_runtime(|runtime| runtime.spawn_cpu(task))
+        with_current(|runtime| runtime.spawn_cpu(task))
     }
 
     fn spawn_blocking_io(&self, task: Box<dyn FnOnce() + Send + 'static>) -> AbortHandleRef {
-        with_current_runtime(|runtime| runtime.spawn_blocking_io(task))
+        with_current(|runtime| runtime.spawn_blocking_io(task))
     }
 }
 
-/// The handle holds a weak reference, so the executor lives as long as the process.
-static EXECUTOR: LazyLock<Arc<dyn Executor>> = LazyLock::new(|| Arc::new(CurrentRuntime));
+/// A handle holds a weak reference, so the executor lives as long as the process.
+static CURRENT_RUNTIME: LazyLock<Arc<dyn Executor>> = LazyLock::new(|| Arc::new(CurrentRuntime));
 
-static SESSION: LazyLock<VortexSession> =
-    LazyLock::new(|| VortexSession::default().with_handle(Handle::new(Arc::downgrade(&EXECUTOR))));
-
-/// The session to open files and create writers with. Its clones share everything.
-pub(crate) fn shared_session() -> VortexSession {
-    SESSION.clone()
+/// A handle that spawns on the runtime entered on the calling thread, which is the runtime of the
+/// reader or writer that the running call is for.
+pub(crate) fn current_handle() -> Handle {
+    Handle::new(Arc::downgrade(&CURRENT_RUNTIME))
 }

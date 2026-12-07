@@ -29,9 +29,8 @@ use vortex::session::VortexSession;
 
 use crate::exporter::{FFI_VortexColumn, FFI_VortexSplit};
 use crate::expr::FFI_VortexExpression;
-use crate::runtime::{
-    shared_session, CurrentRuntimeGuard, DropDeferredOnExit, FFI_VortexRuntime, HostRuntime,
-};
+use crate::runtime::{DropDeferredOnExit, FFI_VortexRuntime, HostRuntime};
+use crate::session::shared_session;
 use crate::{ffi_wrap, panic_message};
 
 /// Reads `length` bytes at `offset` into `out`. Returns zero on success. Called from the threads
@@ -459,7 +458,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
     unsafe {
         ffi_wrap(error, std::ptr::null_mut(), || {
             let reader = &*reader;
-            let _current = CurrentRuntimeGuard::enter(&reader.runtime);
+            let _enter = reader.runtime.enter();
             // One scan per reader: everything that bounds the reads - the concurrency the read
             // callback was promised above all - is set up per scan, so a second one would double it.
             let scan_slot = ScanSlotGuard::take(&reader.scan_slot)?;
