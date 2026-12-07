@@ -198,6 +198,27 @@ String AIAgent::systemPrompt() const
     return prompt;
 }
 
+String AIAgent::conversationFrame(const String & system_prompt) const
+{
+    String frame = system_prompt;
+    for (const auto & [name, tool] : tools)
+    {
+        frame += '\0';
+        frame += name;
+        frame += '\0';
+        frame += tool.description;
+        frame += '\0';
+        frame += tool.parameters_schema.dump();
+    }
+    return frame;
+}
+
+void AIAgent::forgetProviderParts()
+{
+    for (auto & message : messages)
+        std::erase_if(message.content, isProviderPart);
+}
+
 void AIAgent::pushUserMessage(const String & text)
 {
     /// After a failed step (a transport error, an empty response, or an exception) the history
@@ -269,6 +290,19 @@ void AIAgent::runTurn()
         /// Built for every step: a query confirmed in the previous step can have changed the
         /// session (`SET readonly = 1`), and the model must see the new restrictions right away.
         const String system_prompt = systemPrompt();
+
+        /// The system prompt has just been built again, and the tools are built again when the
+        /// session changes. Another one of either makes the reasoning of the conversation invalid
+        /// for a provider that ties it to them.
+        if (transport->bindsReasoningToConversation())
+        {
+            String frame = conversationFrame(system_prompt);
+            if (frame != sent_frame)
+            {
+                forgetProviderParts();
+                sent_frame = std::move(frame);
+            }
+        }
 
         AIAgentStep step;
         {
@@ -432,7 +466,7 @@ String AIAgent::truncateOversizedToolError(String message)
     return message;
 }
 
-ai::Message AIAgent::makeAssistantMessage(const AIAgentStep & step)
+ai::Message AIAgent::makeAssistantMessage(const AIAgentStep & step) const
 {
     /// What the model wrote is displayed and executed in full; what is *stored* for the next
     /// model call is capped, the way a tool result is. One step must not be able to displace
@@ -457,18 +491,33 @@ ai::Message AIAgent::makeAssistantMessage(const AIAgentStep & step)
     ai::MessageContent content;
     content.reserve(step.provider_turn.size());
     size_t text_bytes_left = max_assistant_step_bytes;
+    bool cut = false;
     for (const auto & part : step.provider_turn)
     {
         if (const auto * text = std::get_if<ai::TextContentPart>(&part))
         {
+            cut |= text->text.size() > text_bytes_left;
             content.emplace_back(ai::TextContentPart(truncateOversizedAssistantText(text->text, text_bytes_left)));
             text_bytes_left -= std::min(text_bytes_left, text->text.size());
         }
         else if (const auto * call = std::get_if<ai::ToolCallContentPart>(&part))
-            content.emplace_back(ai::ToolCallContentPart(call->id, call->tool_name, truncateOversizedToolCallArguments(call->arguments)));
+        {
+            auto arguments = truncateOversizedToolCallArguments(call->arguments);
+            cut |= arguments != call->arguments;
+            content.emplace_back(ai::ToolCallContentPart(call->id, call->tool_name, std::move(arguments)));
+        }
         else if (isProviderPart(part))
             content.push_back(part);
     }
+
+    /// A turn that is kept cut is not the turn that the model wrote, and the reasoning of the turn
+    /// was made as a part of that one. A provider that ties the reasoning to the conversation says
+    /// what of the earlier messages a block of reasoning is tied to, and not what of its own turn,
+    /// so the reasoning of such a turn is not sent back: without it, the next request is one that
+    /// the provider accepts for certain.
+    if (cut && transport->bindsReasoningToConversation())
+        std::erase_if(content, isProviderPart);
+
     return ai::Message(ai::kMessageRoleAssistant, std::move(content));
 }
 
@@ -479,8 +528,7 @@ void AIAgent::setModel(const String & model)
     /// What only the provider understands in the conversation so far was made by the previous
     /// model and for it. The conversation is whole without these parts - they add nothing to the
     /// text, the tool calls and their results - so another model is not asked to read them.
-    for (auto & message : messages)
-        std::erase_if(message.content, isProviderPart);
+    forgetProviderParts();
 }
 
 String AIAgent::truncateOversizedAssistantText(String text, size_t max_bytes)
@@ -549,12 +597,29 @@ void AIAgent::trimHistory()
     if (messages.size() > max_history_messages)
         drop = std::min(next_turn_start(messages.size() - max_history_messages), current_turn_start);
 
+    const auto bytes_of_kept_messages = [&]
+    {
+        size_t bytes = 0;
+        for (size_t i = drop; i < messages.size(); ++i)
+            bytes += messageBytes(messages[i]);
+        return bytes;
+    };
+
+    size_t total_bytes = bytes_of_kept_messages();
+
+    /// From here on the history changes: turns are dropped from its front, or parts of the turns
+    /// that stay are replaced, the oldest ones first. For a provider that ties the reasoning of a
+    /// turn to what was sent before it, the reasoning that comes after a change is not valid any
+    /// more (see `forgetProviderParts`). So the reasoning goes first, all of it, and the rest is
+    /// cut only as far as it still has to be.
+    if ((drop > 0 || total_bytes > max_history_bytes) && transport->bindsReasoningToConversation())
+    {
+        forgetProviderParts();
+        total_bytes = bytes_of_kept_messages();
+    }
+
     /// Then keep dropping whole turns while the prompt is over the byte budget, but never the
     /// last user message - the question of the current turn.
-    size_t total_bytes = 0;
-    for (size_t i = drop; i < messages.size(); ++i)
-        total_bytes += messageBytes(messages[i]);
-
     while (total_bytes > max_history_bytes)
     {
         const size_t next = next_turn_start(drop + 1);
