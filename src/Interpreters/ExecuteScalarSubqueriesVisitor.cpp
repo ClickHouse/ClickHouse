@@ -148,6 +148,8 @@ static auto getQueryInterpreter(const ASTSubquery & subquery, ExecuteScalarSubqu
     options.analyze(data.only_analyze);
     /// `collectMaterializedCTEs` returns nothing for subquery options unless materialization is forced.
     options.forceMaterializeCTE();
+    if (!data.allow_compound_table_identifier_qualification)
+        options.allowCompoundTableIdentifierQualification(false);
 
     return std::make_unique<InterpreterSelectQueryAnalyzer>(
         subquery_select, subquery_context, options,
@@ -318,7 +320,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             if (tmp_block.rows() != 0)
                 throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY, "Scalar subquery returned more than one row");
 
-            logProcessorProfile(data.getContext(), io.pipeline.getProcessors());
+            logProcessorProfile(data.getContext(), io.pipeline);
 
             /// Finalize write in query cache to save scalar subquery result (no-op if no cache writers exist in the pipeline)
             io.pipeline.finalizeWriteInQueryResultCache();
