@@ -133,12 +133,12 @@ struct HashJoinMatchEntry
     size_t matches; // number of hash-table matches for a specific hash join.
 };
 
-/// The rows and blocks that the probe side of a hash join processed on a run that read the whole probe side.
+/// The rows and blocks that the probe side of a hash join processed on its last run that read the whole probe side.
 struct HashJoinProbeEntry
 {
     [[nodiscard]] bool shouldBeUpdated(const HashJoinProbeEntry & new_entry) const
     {
-        return rows < new_entry.rows || blocks < new_entry.blocks || new_entry.rows < rows / 2 || new_entry.blocks < blocks / 2;
+        return rows != new_entry.rows || blocks != new_entry.blocks;
     }
 
     [[nodiscard]] std::string dump() const { return fmt::format("rows={}, blocks={}", rows, blocks); }

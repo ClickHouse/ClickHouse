@@ -171,6 +171,14 @@ FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM t_probe_width_
 SELECT count() FROM t_probe_width_one_block AS l JOIN t_probe_width_dim AS r ON l.k = r.k FORMAT Null;
 SELECT 'one-block probe, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM t_probe_width_one_block AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
+-- A probe that shrank to at most `max_block_size` rows keeps its width from the run after it shrank.
+TRUNCATE TABLE t_probe_width_one_block;
+INSERT INTO t_probe_width_one_block SELECT number FROM numbers(60000) SETTINGS max_block_size = 1000000, max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+SELECT 'shrunk probe, before its run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM t_probe_width_one_block AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
+SELECT count() FROM t_probe_width_one_block AS l JOIN t_probe_width_dim AS r ON l.k = r.k FORMAT Null;
+SELECT 'shrunk probe, after its run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM t_probe_width_one_block AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
 
 -- Fewer than `max_block_size` rows in more blocks than streams.
 SELECT 'probe of small blocks, first run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
@@ -202,6 +210,11 @@ SELECT 'two-stream RIGHT probe, next run', countIf(explain LIKE '%"JoiningTransf
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count(), sum(cityHash64(r.k, r.v, l.number)) FROM (SELECT number FROM numbers(500, 500000) UNION ALL SELECT number FROM numbers(500, 500000)) AS l RIGHT JOIN t_probe_width_dim AS r ON l.number = r.k);
 SELECT count(), sum(cityHash64(r.k, r.v, l.number)) FROM (SELECT number FROM numbers(500, 500000) UNION ALL SELECT number FROM numbers(500, 500000)) AS l RIGHT JOIN t_probe_width_dim AS r ON l.number = r.k;
 SELECT count(), sum(cityHash64(r.k, r.v, l.number)) FROM (SELECT number FROM numbers(500, 500000) UNION ALL SELECT number FROM numbers(500, 500000)) AS l RIGHT JOIN t_probe_width_dim AS r ON l.number = r.k SETTINGS collect_hash_table_stats_during_joins = 0;
+
+-- A run cut short by `LIMIT` leaves no record: the next plan is that of a first run.
+SELECT l.number FROM numbers(1000000) AS l INNER JOIN t_probe_width_dim AS r ON l.number % 1000 = r.k LIMIT 1 SETTINGS max_threads = 1 FORMAT Null;
+SELECT 'probe cut short by LIMIT, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT l.number FROM numbers(1000000) AS l INNER JOIN t_probe_width_dim AS r ON l.number % 1000 = r.k LIMIT 1);
 SET collect_hash_table_stats_during_joins = 0, use_hash_table_stats_for_join_reordering = 0;
 
 -- Results do not change, and RIGHT and FULL joins emit each unmatched right row once.
