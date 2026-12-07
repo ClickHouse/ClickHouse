@@ -1823,7 +1823,7 @@ private:
     }
 
     /// Flat here: a not-joined row is always one inline ref, never a list and never a default.
-    void emitOutputs(MutableColumns & columns_right, const PaddedPODArray<UInt64> & words) const
+    void emitOutputs(MutableColumns & columns_right, PaddedSpan<const UInt64> words) const
     {
         const RefWordSelection selection{
             .begin = words.data(), .end = words.data() + words.size(), .rows = words.size(), .shape = RefWordShape::Flat};
