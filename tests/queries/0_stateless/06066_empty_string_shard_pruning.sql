@@ -8,7 +8,7 @@
 -- `s = '' OR s = 'a'` needs both shards, and each shard still applies the whole OR,
 -- so every inserted row is returned.
 -- `cityHash64` of a Nullable column is Nullable(UInt64) and is not a legal sharding key.
--- Nullable is covered by 05484_empty_string_read_in_order.
+-- Nullable is covered by 06067_empty_string_read_in_order.
 
 SET enable_analyzer = 1;
 SET optimize_empty_string_comparisons = 1;
