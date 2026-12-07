@@ -147,8 +147,8 @@ private:
             {
                 if (entry.type == SFTPFileAttributes::Type::Unknown)
                     throw Exception(ErrorCodes::SFTP_ERROR,
-                        "SFTP server {} does not tell whether '{}' is a file or a directory: the permissions, "
-                        "which the type is a part of, are neither in its listing of '{}' nor in its answer to a request "
+                        "SFTP server {} does not tell whether '{}' is a file or a directory: the type, which is a part "
+                        "of the permissions, is neither in its listing of '{}' nor in its answer to a request "
                         "about this path. So the files that match a path with wildcards cannot be found on this server. "
                         "A file can still be read by its full path",
                         client->getParameters().getDescription(), directory + entry.name, directory);

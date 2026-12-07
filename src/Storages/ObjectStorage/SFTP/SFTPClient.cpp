@@ -131,6 +131,9 @@ SFTPFileAttributes convertAttributes(const sftp_attributes_struct & attributes, 
             case SSH_FILEXFER_TYPE_DIRECTORY:
                 result.type = SFTPFileAttributes::Type::Directory;
                 break;
+            case SSH_FILEXFER_TYPE_UNKNOWN:
+                /// The permissions are there, but without the bits of the type.
+                break;
             default:
                 result.type = SFTPFileAttributes::Type::Other;
                 break;
@@ -338,7 +341,12 @@ public:
                 {
                     SCOPE_EXIT({ sftp_attributes_free(target); });
                     SFTPFileAttributes target_attributes = convertAttributes(*target, sftp->version);
-                    if (target_attributes.type == SFTPFileAttributes::Type::File)
+                    if (target_attributes.type == SFTPFileAttributes::Type::Unknown)
+                    {
+                        /// It may be a file to read: the entry must not be passed over in silence.
+                        entry.type = SFTPFileAttributes::Type::Unknown;
+                    }
+                    else if (target_attributes.type == SFTPFileAttributes::Type::File)
                     {
                         entry.type = SFTPFileAttributes::Type::File;
                         entry.size = target_attributes.size;
