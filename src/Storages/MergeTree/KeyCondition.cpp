@@ -5810,20 +5810,34 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
-static bool hasAlignedFloatAndDecimalElements(const DataTypePtr & left, const DataTypePtr & right)
+static bool hasUnsafeFloatAndDecimalTupleElements(
+    const DataTypePtr & key, const DataTypePtr & constant, bool & has_float64_decimal_pair, bool & has_tuple_name_mismatch)
 {
-    const auto left_type = removeLowCardinalityAndNullable(left);
-    const auto right_type = removeLowCardinalityAndNullable(right);
-    if ((isFloat(left_type) && isColumnedAsDecimal(right_type)) || (isColumnedAsDecimal(left_type) && isFloat(right_type)))
+    const auto key_type = removeLowCardinalityAndNullable(key);
+    const auto constant_type = removeLowCardinalityAndNullable(constant);
+    if (isFloat(key_type) && isColumnedAsDecimal(constant_type))
+    {
+        if (!WhichDataType(key_type).isFloat64() || !isDecimal(constant_type))
+            return true;
+
+        has_float64_decimal_pair = true;
+        return false;
+    }
+    if (isColumnedAsDecimal(key_type) && isFloat(constant_type))
         return true;
 
-    const auto * left_tuple = typeid_cast<const DataTypeTuple *>(left_type.get());
-    const auto * right_tuple = typeid_cast<const DataTypeTuple *>(right_type.get());
-    if (!left_tuple || !right_tuple || left_tuple->getElements().size() != right_tuple->getElements().size())
+    const auto * key_tuple = typeid_cast<const DataTypeTuple *>(key_type.get());
+    const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get());
+    if (!key_tuple || !constant_tuple || key_tuple->getElements().size() != constant_tuple->getElements().size())
         return false;
 
-    for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
-        if (hasAlignedFloatAndDecimalElements(left_tuple->getElement(i), right_tuple->getElement(i)))
+    if (key_tuple->hasExplicitNames() && constant_tuple->hasExplicitNames()
+        && key_tuple->getElementNames() != constant_tuple->getElementNames())
+        has_tuple_name_mismatch = true;
+
+    for (size_t i = 0; i < key_tuple->getElements().size(); ++i)
+        if (hasUnsafeFloatAndDecimalTupleElements(
+                key_tuple->getElement(i), constant_tuple->getElement(i), has_float64_decimal_pair, has_tuple_name_mismatch))
             return true;
     return false;
 }
@@ -5937,10 +5951,16 @@ void KeyCondition::extractBinaryComparisonAtoms(
     const auto key_type = removeLowCardinalityAndNullable(key_arg.getDAGNode()->result_type);
     const auto constant_type = removeLowCardinalityAndNullable(constant.type);
 
-    /// Tuple comparisons promote mixed decimal and float elements to Float64 at each position.
-    /// Casting the whole constant to the key type can round those elements and change the comparison.
-    if (isTuple(key_type) && hasAlignedFloatAndDecimalElements(key_type, constant_type))
-        return;
+    if (isTuple(key_type))
+    {
+        /// Tuple comparisons promote mixed `Decimal` and float elements to `Float64` at each position.
+        /// A `Decimal` constant can be cast to a `Float64` key element, provided the tuple cast preserves positions.
+        bool has_float64_decimal_pair = false;
+        bool has_tuple_name_mismatch = false;
+        if (hasUnsafeFloatAndDecimalTupleElements(key_type, constant_type, has_float64_decimal_pair, has_tuple_name_mismatch)
+            || (has_float64_decimal_pair && has_tuple_name_mismatch))
+            return;
+    }
 
     /// Row comparisons between `Decimal` and floating-point values promote both operands to `Float64`.
     /// Normalize the constant before key transforms can round it to the key type.
