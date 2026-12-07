@@ -1577,6 +1577,8 @@ The setting `sftp_strict_host_key_checking = 0` lets the query connect to a serv
 
 A server usually has several host keys of different types and presents one of them. If `host_key` is a public key, the server is asked for the key of this type. A fingerprint does not tell the type, so it has to be the fingerprint of the key that the server presents to ClickHouse, the one from the error message.
 
+An old server (OpenSSH before 7.2 and other servers of that age) can sign with its RSA key only by the `ssh-rsa` algorithm, which uses SHA-1 and which the current servers and clients have turned off. ClickHouse accepts such a signature only if `host_key` is the RSA public key of the server (`ssh-rsa AAAA...`). The algorithms with SHA-2 go first, so it is used only with a server that has no other. With a fingerprint or with the known hosts file, such a server is refused, and the error message tells the algorithms that the server has.
+
 ## Authentication {#authentication}
 
 - If `private_key` is specified, it is used for the `publickey` method.
@@ -1584,6 +1586,8 @@ A server usually has several host keys of different types and presents one of th
 - In `clickhouse-local`, if `private_key` is not specified, the keys of `ssh-agent` and the key files of the `~/.ssh` directory are tried, and the default user name is the name of the current user, the same as with `ssh`. If there is a password, these keys are tried only where the server does not take the password: when it requires a key before the password or after it, or when it has refused the password.
 
 A server never uses the keys of its own OS account for a query, and the user name is required there. The configuration files of `ssh` (`~/.ssh/config`, `/etc/ssh/ssh_config`) are not read.
+
+An RSA key signs with SHA-2 for a server that announces that it accepts such signatures, as the current servers do, and by the `ssh-rsa` algorithm with SHA-1 for an old server that accepts nothing else.
 
 ## Examples {#examples}
 

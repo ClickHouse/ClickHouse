@@ -4123,14 +4123,15 @@ class ClickHouseCluster:
 
         raise Exception("Can't wait Cassandra to start")
 
-    def wait_sftp_to_start(self, timeout=120):
+    def wait_sftp_to_start(self, timeout=120, port=None):
         self.sftp_ip = self.get_instance_ip(self.sftp_host)
+        port = port or self.sftp_port
         start = time.time()
         while time.time() - start < timeout:
             try:
                 # An SSH server introduces itself first.
                 with socket.create_connection(
-                    (self.sftp_ip, self.sftp_port), timeout=5
+                    (self.sftp_ip, port), timeout=5
                 ) as sock:
                     sock.settimeout(5)
                     if sock.recv(4) == b"SSH-":

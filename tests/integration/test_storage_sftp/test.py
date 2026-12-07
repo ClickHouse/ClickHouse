@@ -15,6 +15,10 @@ cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance("node", main_configs=["configs/config.xml"], with_sftp=True)
 
 KNOWN_HOSTS_FILE = "/tmp/sftp_known_hosts"
+# One more `sshd` in the container of the server, for which an RSA key signs only by `ssh-rsa`, the algorithm
+# with SHA-1, as it is with the servers older than OpenSSH 7.2: both its host key and the keys of the users.
+# The files and the users are the same.
+OLD_SERVER_PORT = 2223
 PARQUET_ROWS = 200000
 
 
@@ -30,9 +34,13 @@ class Server:
     data: str
     # The host key in the format of the known hosts file: `type base64`.
     host_key: str
+    # The RSA host key in the same format. The server has keys of several types.
+    rsa_host_key: str
     # The key pair of the client. The public key is in the `authorized_keys` of the user.
     private_key: str
     public_key: str
+    # One more key pair of the client, with an RSA key.
+    rsa_private_key: str
 
 
 @pytest.fixture(scope="module")
@@ -62,8 +70,41 @@ def sftp(tmp_path_factory):
                 content = content.encode()
             client.putfo(io.BytesIO(content), path)
 
+        rsa_key_path = key_path.with_name("id_rsa")
+        subprocess.check_call(
+            ["ssh-keygen", "-q", "-t", "rsa", "-N", "", "-f", str(rsa_key_path)]
+        )
+        rsa_private_key = rsa_key_path.read_text()
+        rsa_public_key = " ".join(
+            rsa_key_path.with_suffix(".pub").read_text().split()[:2]
+        )
+
         home = cluster.sftp_home
-        put(f"{home}/.ssh/authorized_keys", public_key + "\n")
+        put(f"{home}/.ssh/authorized_keys", f"{public_key}\n{rsa_public_key}\n")
+
+        with client.open(f"{home}/ssh_host_keys/ssh_host_rsa_key.pub") as file:
+            rsa_host_key = " ".join(file.read().decode().split()[:2])
+        cluster.exec_in_container(
+            cluster.get_instance_docker_id(cluster.sftp_host),
+            [
+                "/usr/sbin/sshd.pam",
+                "-e",
+                "-f",
+                f"{home}/sshd/sshd_config",
+                "-h",
+                f"{home}/ssh_host_keys/ssh_host_rsa_key",
+                "-p",
+                str(OLD_SERVER_PORT),
+                "-o",
+                "HostKeyAlgorithms=ssh-rsa",
+                "-o",
+                "PubkeyAcceptedAlgorithms=ssh-rsa",
+                "-o",
+                "PidFile=/tmp/sshd_old.pid",
+            ],
+            user=cluster.sftp_user,
+        )
+        cluster.wait_sftp_to_start(port=OLD_SERVER_PORT)
 
         data = f"{home}/data"
         for directory in ["", "/2025-12", "/2026-01", "/2026-02", "/2026-02/nested"]:
@@ -99,8 +140,10 @@ def sftp(tmp_path_factory):
             password=cluster.sftp_password,
             data=data,
             host_key=host_key,
+            rsa_host_key=rsa_host_key,
             private_key=private_key,
             public_key=public_key,
+            rsa_private_key=rsa_private_key,
         )
     finally:
         cluster.shutdown()
@@ -181,6 +224,42 @@ def test_host_key(sftp):
         assert "has changed" in error
     finally:
         set_known_hosts("")
+
+
+def test_old_server(sftp):
+    password = f"password = '{sftp.password}'"
+    path = f"{sftp.data}/a.csv"
+    old_url = f"sftp://{sftp.user}@{cluster.sftp_host}:{OLD_SERVER_PORT}{path}"
+    other_key = f"ssh-rsa {paramiko.RSAKey.generate(2048).get_base64()}"
+
+    # The type of the expected key tells which algorithms to ask the server for. An RSA key signs with SHA-2,
+    # and the server that has only the algorithm with SHA-1 is read as well. The key is checked in both cases.
+    for url in (f"{sftp.endpoint}{path}", old_url):
+        assert (
+            node.query(
+                f"SELECT count() FROM sftp('{url}', {password}, host_key = '{sftp.rsa_host_key}')"
+            )
+            == "3\n"
+        )
+        error = node.query_and_get_error(
+            f"SELECT count() FROM sftp('{url}', {password}, host_key = '{other_key}')"
+        )
+        assert "is not the expected one" in error
+
+        # So is an RSA key of the user: it signs with SHA-2 where the server takes it.
+        assert (
+            node.query(
+                f"SELECT count() FROM sftp('{url}', private_key = '{sftp.rsa_private_key}', host_key = '{sftp.rsa_host_key}')"
+            )
+            == "3\n"
+        )
+
+    # Without the type of the key, the algorithm with SHA-1 is not asked for.
+    error = node.query_and_get_error(
+        f"SELECT count() FROM sftp('{old_url}', {password})",
+        settings={"sftp_strict_host_key_checking": 0},
+    )
+    assert "NETWORK_ERROR" in error
 
 
 def test_authentication(sftp):

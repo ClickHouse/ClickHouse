@@ -776,10 +776,22 @@ private:
         /// If the expected key is given along with its type, this is the type to ask for.
         if (auto expected = parseExpectedPublicKey())
         {
+            /// `ssh-rsa` is the type of an RSA key, and also the name of the oldest of the algorithms that such a key
+            /// signs with: the one with SHA-1, which is the only one that the servers older than OpenSSH 7.2 have.
+            /// Asking for it alone would make every server sign with SHA-1, and would refuse the servers that
+            /// no longer have it. So the algorithms with SHA-2 go first, and `ssh-rsa` is the last one: the server
+            /// takes the first algorithm of this list that it has. libssh does not ask for `ssh-rsa` unless it is
+            /// told to, as here, where the key that has to make the signature is known, and never in the FIPS mode.
             const String & type = expected->first;
-            const String algorithms = type == "ssh-rsa" ? "rsa-sha2-512,rsa-sha2-256" : type;
+            const String algorithms = type == "ssh-rsa" ? "rsa-sha2-512,rsa-sha2-256,ssh-rsa" : type;
             setOption(SSH_OPTIONS_HOSTKEYS, algorithms.c_str(), "host key algorithms");
         }
+
+        /// The same about an RSA key of the user. libssh signs with SHA-2 for a server that tells that it takes such
+        /// signatures, as the current servers do. For the others it wants `ssh-rsa`, but its default list of algorithms
+        /// does not have it, so it would not even try the key: an old server would take no RSA key at all.
+        /// `+` adds to the default list, and in the FIPS mode it adds nothing.
+        setOption(SSH_OPTIONS_PUBLICKEY_ACCEPTED_TYPES, "+ssh-rsa", "public key algorithms");
     }
 
     /// The file names are format strings for libssh, with `%`-sequences that expand to various directories.
