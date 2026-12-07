@@ -3,9 +3,11 @@
 #include <cerrno>
 #include <climits>
 #include <cstring>
+#if !defined(OS_WINDOWS)
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
+#endif
 #include <sys/stat.h>
 #include <algorithm>
 
@@ -67,6 +69,12 @@ void WriteBufferFromFileDescriptor::initializeResponsiveWriteState()
         return;
     responsive_write_state_initialized = true;
 
+#if defined(OS_WINDOWS)
+    /// Windows has no `poll` for a descriptor that is not a socket, and no way to re-open a console
+    /// or a pipe with a private non-blocking handle the way it is done below. Keep the descriptor
+    /// classified as non-blocking, so that `nextImpl` uses ordinary blocking writes as before and
+    /// `writeBestEffort` writes the message directly.
+#else
     /// Classify the sink once per descriptor. Only a pipe/FIFO, a socket or a terminal can block
     /// in write() when the sink is slow or stuck, so only these need the special treatment: the
     /// responsive write path of nextImpl (while a cancellation hook is installed) waits for
@@ -127,6 +135,7 @@ void WriteBufferFromFileDescriptor::initializeResponsiveWriteState()
 #endif
         }
     }
+#endif
 }
 
 
@@ -262,6 +271,8 @@ void WriteBufferFromFileDescriptor::nextImpl()
     {
         size_t bytes_to_write = offset() - bytes_written;
 
+#if !defined(OS_WINDOWS)
+        /// On Windows `responsive_writes` is always false, see `initializeResponsiveWriteState`.
         if (responsive_writes)
         {
             if (cancellation_hook())
@@ -308,15 +319,18 @@ void WriteBufferFromFileDescriptor::nextImpl()
             if (write_fd == fd && !cancellation_fd_is_socket)
                 bytes_to_write = std::min(bytes_to_write, static_cast<size_t>(PIPE_BUF));
         }
+#endif
 
         ProfileEvents::increment(ProfileEvents::WriteBufferFromFileDescriptorWrite);
 
         ssize_t res = 0;
         {
             CurrentMetrics::Increment metric_increment{CurrentMetrics::Write};
+#if !defined(OS_WINDOWS)
             if (responsive_writes && cancellation_fd_is_socket)
                 res = ::send(fd, working_buffer.begin() + bytes_written, bytes_to_write, MSG_DONTWAIT);
             else
+#endif
                 res = platformWrite(write_fd, working_buffer.begin() + bytes_written, bytes_to_write);
         }
 
@@ -452,6 +466,12 @@ void WriteBufferFromFileDescriptor::writeBestEffort(std::string_view data, UInt6
         if (elapsed_ms >= timeout_ms)
             return;
 
+#if defined(OS_WINDOWS)
+        /// There is no `poll` for a descriptor that is not a socket on Windows (see
+        /// `initializeResponsiveWriteState`), so the budget is only checked between writes: a write
+        /// into a sink that does not drain can block.
+        const Int64 res = platformWrite(write_fd, data.data() + bytes_written, data.size() - bytes_written);
+#else
         pollfd poll_fd{.fd = write_fd, .events = POLLOUT, .revents = 0};
         const int poll_res = ::poll(&poll_fd, 1, static_cast<int>(std::min(timeout_ms - elapsed_ms, UInt64(100))));
         if (poll_res < 0 && errno != EINTR)
@@ -472,6 +492,7 @@ void WriteBufferFromFileDescriptor::writeBestEffort(std::string_view data, UInt6
             res = ::send(fd, data.data() + bytes_written, bytes_to_write, MSG_DONTWAIT);
         else
             res = ::write(write_fd, data.data() + bytes_written, bytes_to_write);
+#endif
 
         if (res > 0)
             bytes_written += res;

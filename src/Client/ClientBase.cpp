@@ -89,6 +89,7 @@
 #include <IO/Ask.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ForkWriteBuffer.h>
+#include <IO/PlatformFileIO.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/SharedThreadPools.h>
@@ -244,7 +245,6 @@ namespace ErrorCodes
     extern const int CANNOT_WRITE_TO_FILE;
     extern const int CANNOT_CREATE_DIRECTORY;
     extern const int TIMEOUT_EXCEEDED;
-    extern const int FILE_DOESNT_EXIST;
     extern const int QUERY_WAS_CANCELLED;
     extern const int CANNOT_APPEND_TO_FILE;
 }
@@ -1270,6 +1270,16 @@ namespace
 /// `WriteBufferFromFileDescriptor::setCancellationHook` arranges responsive writes on its own.
 int openFileCancellable(const String & file_name, int flags, const std::function<bool()> & is_interrupted)
 {
+#if defined(OS_WINDOWS)
+    /// There are no FIFOs on Windows that could park the `open` waiting for a reader, so a plain
+    /// `open` is enough. It goes through `platformOpenFile`, which opens the file in binary mode.
+    UNUSED(is_interrupted);
+    int fd = platformOpenFile(file_name, flags | O_CLOEXEC, 0666);
+    if (fd == -1)
+        ErrnoException::throwFromPath(
+            errno == ENOENT ? ErrorCodes::FILE_DOESNT_EXIST : ErrorCodes::CANNOT_OPEN_FILE, file_name, "Cannot open file {}", file_name);
+    return fd;
+#else
     while (true)
     {
         int fd = ::open(file_name.c_str(), flags | O_CLOEXEC | O_NONBLOCK, 0666);
@@ -1321,6 +1331,7 @@ int openFileCancellable(const String & file_name, int flags, const std::function
 
         return fd;
     }
+#endif
 }
 
 /// Whether writes into this descriptor can block indefinitely, i.e. whether the sink needs the
@@ -1335,10 +1346,17 @@ int openFileCancellable(const String & file_name, int flags, const std::function
 /// If `fstat` fails, assume the sink can block, which is the safe (responsive) side.
 bool isBlockingCapableSink(int fd)
 {
+#if defined(OS_WINDOWS)
+    /// `WriteBufferFromFileDescriptor` has no responsive write path on Windows and classifies every
+    /// descriptor as one that cannot block; stay consistent with it.
+    UNUSED(fd);
+    return false;
+#else
     struct stat file_stat{};
     if (::fstat(fd, &file_stat) != 0)
         return true;
     return S_ISFIFO(file_stat.st_mode) || S_ISSOCK(file_stat.st_mode) || (0 != ::isatty(fd));
+#endif
 }
 
 }
