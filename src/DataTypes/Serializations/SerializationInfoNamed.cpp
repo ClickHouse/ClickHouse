@@ -132,15 +132,22 @@ void SerializationInfoNamed::serialializeKindStackBinary(WriteBuffer & out) cons
         elem->serialializeKindStackBinary(out);
 }
 
-void SerializationInfoNamed::deserializeFromKindsBinary(ReadBuffer & in, ISerialization::KindSet allowed_kinds)
+void SerializationInfoNamed::readKindStacksBinary(ReadBuffer & in)
 {
-    SerializationInfo::deserializeFromKindsBinary(in, allowed_kinds);
+    SerializationInfo::readKindStacksBinary(in);
+    for (const auto & elem : elems)
+        elem->readKindStacksBinary(in);
+}
+
+void SerializationInfoNamed::checkKindStacks(ISerialization::KindSet allowed_kinds) const
+{
+    SerializationInfo::checkKindStacks(allowed_kinds);
 
     /// `Detached` and `Replicated` always wrap a whole column, never a single element:
     /// no writer builds such an element, and both are unwrapped only at the top level of a column.
     auto elements_allowed_kinds = allowed_kinds.without(ISerialization::Kind::DETACHED).without(ISerialization::Kind::REPLICATED);
     for (const auto & elem : elems)
-        elem->deserializeFromKindsBinary(in, elements_allowed_kinds);
+        elem->checkKindStacks(elements_allowed_kinds);
 }
 
 void SerializationInfoNamed::writeJSONFields(WriteBuffer & out, const String * name) const
