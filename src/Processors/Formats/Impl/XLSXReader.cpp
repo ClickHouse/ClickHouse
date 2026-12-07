@@ -671,8 +671,17 @@ void XLSXSheetReader::readCell(Cell & cell, UInt32 & column)
     }
     else if (cell_type == "b")
     {
+        /// A cell without a cached value is empty, like a number without a value.
+        if (value.empty())
+            return;
+        /// The lexical representations of `xsd:boolean`. Anything else is a corrupted file: do not read it as `false`.
+        if (value == "1" || value == "true")
+            cell.number = 1;
+        else if (value == "0" || value == "false")
+            cell.number = 0;
+        else
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid boolean value '{}' in an XLSX sheet", value);
         cell.type = CellType::Bool;
-        cell.number = (value == "1" || value == "true") ? 1 : 0;
     }
     else if (cell_type == "e")
     {

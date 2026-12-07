@@ -34,7 +34,7 @@ By default, ClickHouse reads the whole used range of the sheet: columns start fr
 
 The first row of the range is the header with column names if all its non-empty cells are strings. This automatic detection can be overridden with the `input_format_excel_header` setting. Without a header, the columns are named `c1`, `c2`, ... in schema inference. Columns are matched by position.
 
-Empty cells and cells with errors (like `#N/A` or `#DIV/0!`) are read as `NULL`, or as default values for non-`Nullable` columns. Formulas are not evaluated: ClickHouse reads the cached results that the spreadsheet application stored in the file.
+Empty cells and cells with errors (like `#N/A` or `#DIV/0!`) are read as `NULL`, or as default values for non-`Nullable` columns. A cell with an error is not an empty cell, as in spreadsheet applications: it belongs to the used range, a row with such cells is not an empty row, and such a cell in the first row means that the row is not a header. Formulas are not evaluated: ClickHouse reads the cached results that the spreadsheet application stored in the file.
 
 ## Data types matching {#data-types-matching}
 

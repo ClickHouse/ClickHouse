@@ -155,6 +155,15 @@ void XMLPullParser::decodeEntity(String & out)
             if (code_point > 0x10FFFF)
                 throwUnexpected(fmt::format("invalid numeric character reference '&{};'", entity));
         }
+        /// A character reference must refer to a character that XML allows: https://www.w3.org/TR/xml/#NT-Char
+        /// It excludes the zero byte, most control characters, the surrogates (they would become invalid UTF-8),
+        /// and the non-characters U+FFFE and U+FFFF.
+        bool is_allowed = code_point == 0x9 || code_point == 0xA || code_point == 0xD
+            || (code_point >= 0x20 && code_point <= 0xD7FF)
+            || (code_point >= 0xE000 && code_point <= 0xFFFD)
+            || code_point >= 0x10000;
+        if (!is_allowed)
+            throwUnexpected(fmt::format("the numeric character reference '&{};' refers to a character that is not allowed in XML", entity));
         appendUTF8(code_point, out);
     }
     else

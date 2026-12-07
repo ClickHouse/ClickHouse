@@ -974,7 +974,7 @@ bool insertCell(
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
     {
         auto & nullable_column = assert_cast<ColumnNullable &>(column);
-        if (cell.isEmpty())
+        if (cell.isNull())
         {
             nullable_column.insertDefault();
             return true;
@@ -986,7 +986,7 @@ bool insertCell(
         return true;
     }
 
-    if (cell.isEmpty())
+    if (cell.isNull())
     {
         if (!format_settings.null_as_default)
             throw Exception(
@@ -1088,7 +1088,7 @@ std::optional<UInt32> findFirstUsedColumn(ISheetReader & sheet_reader)
     {
         for (const auto & [column, cell] : row.cells)
         {
-            if (cell.type != CellType::Empty && (!first_column || column < *first_column))
+            if (!cell.isBlank() && (!first_column || column < *first_column))
                 first_column = column;
         }
     }
@@ -1126,7 +1126,7 @@ bool RangeReader::readNonEmptyRow()
         bool has_value = false;
         for (const auto & [column, cell] : row.cells)
         {
-            if (column >= range.first_column && (!range.last_column || column <= *range.last_column) && cell.type != CellType::Empty)
+            if (column >= range.first_column && (!range.last_column || column <= *range.last_column) && !cell.isBlank())
             {
                 has_value = true;
                 break;
@@ -1214,7 +1214,7 @@ bool RangeReader::next(VectorWithMemoryTracking<Cell> & cells)
         width = *range.last_column - range.first_column + 1;
     else
         for (const auto & [column, cell] : row.cells)
-            if (cell.type != CellType::Empty && column >= range.first_column)
+            if (!cell.isBlank() && column >= range.first_column)
                 width = std::max<size_t>(width, column - range.first_column + 1);
 
     cells.resize(width);
@@ -1230,11 +1230,12 @@ bool isHeaderRow(const VectorWithMemoryTracking<Cell> & cells, const FormatSetti
     if (format_settings.excel.header)
         return *format_settings.excel.header;
 
-    /// Automatic detection: the first row is a header if all its non-empty cells are strings.
+    /// Automatic detection: the first row is a header if all its cells that are not blank are strings.
+    /// A cell with an error is not blank and not a string, so a row with it is not a header.
     bool has_value = false;
     for (const auto & cell : cells)
     {
-        if (cell.type == CellType::Empty)
+        if (cell.isBlank())
             continue;
         if (cell.type != CellType::String)
             return false;

@@ -61,7 +61,15 @@ struct Cell
         text.clear();
     }
 
-    [[nodiscard]] bool isEmpty() const { return type == CellType::Empty || type == CellType::Error; }
+    /// The cell has no value: it is absent from the file, or it has only formatting.
+    /// Blank cells do not take part in the used range of a sheet, and a row of blank cells is an empty row.
+    [[nodiscard]] bool isBlank() const { return type == CellType::Empty; }
+
+    /// The cell is read as `NULL`: it is blank, or its value is an error (like `#N/A`).
+    /// A cell with an error is not blank, as in spreadsheet applications: it is inside the used range of the sheet
+    /// (the `dimension` of `XLSX` includes it), and `ISBLANK` is false for it. So it keeps its row and its column
+    /// in place. Otherwise a column of failed lookups would shift the other columns, and its rows would be skipped.
+    [[nodiscard]] bool isNull() const { return type == CellType::Empty || type == CellType::Error; }
 };
 
 /// A row of a worksheet as stored in the file: only the cells that are present, ordered by column.
@@ -177,7 +185,7 @@ private:
   * Rows above and columns to the left of the range are skipped. Empty rows before the first non-empty row are always skipped,
   * empty rows after the last non-empty row are never returned, and empty rows in between are skipped if `skip_empty_rows` is set.
   */
-/// Reads the whole sheet and returns the leftmost column that has a non-empty cell, if any.
+/// Reads the whole sheet and returns the leftmost column that has a cell that is not blank, if any.
 std::optional<UInt32> findFirstUsedColumn(ISheetReader & sheet_reader);
 
 class RangeReader

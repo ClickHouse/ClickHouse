@@ -280,7 +280,7 @@ By default, ClickHouse reads the whole used range of the sheet: columns start fr
 
 The first row of the range is the header with column names if all its non-empty cells are strings. This automatic detection can be overridden with the `input_format_excel_header` setting. Without a header, the columns are named `c1`, `c2`, ... in schema inference. Columns are matched by position.
 
-Empty cells and cells with errors (like `#N/A` or `#DIV/0!`) are read as `NULL`, or as default values for non-`Nullable` columns. Formulas are not evaluated: ClickHouse reads the cached results that the spreadsheet application stored in the file.
+Empty cells and cells with errors (like `#N/A` or `#DIV/0!`) are read as `NULL`, or as default values for non-`Nullable` columns. A cell with an error is not an empty cell, as in spreadsheet applications: it belongs to the used range, a row with such cells is not an empty row, and such a cell in the first row means that the row is not a header. Formulas are not evaluated: ClickHouse reads the cached results that the spreadsheet application stored in the file.
 
 ## Data types matching {#data-types-matching}
 
@@ -356,7 +356,7 @@ Excel stores numbers as 64-bit floating-point values, so it rounds integers with
 
 ## Description {#description}
 
-The `XLS` format reads Microsoft Excel workbooks in the legacy binary format (`.xls` files): the BIFF8 format of Excel 97-2003 and the BIFF5 format of Excel 5.0/95. Files of Excel 5.0/95 store text in the code page of the workbook rather than in Unicode, and non-ASCII text in them is supported only for the Windows-1252 and ISO-8859-1 code pages (Western European languages). Encrypted files and files of Excel 2.x-4.x are not supported. To write Excel files, use the [`XLSX`](/interfaces/formats/XLSX) format.
+The `XLS` format reads Microsoft Excel workbooks in the legacy binary format (`.xls` files): the BIFF8 format of Excel 97-2003 and the BIFF5 format of Excel 5.0/95. Files of Excel 5.0/95 store text in the code page of the workbook rather than in Unicode, and non-ASCII text in them is supported only for the Windows-1252 and ISO-8859-1 code pages (Western European languages). Encrypted files and files of Excel 2.x-4.x are not supported. To write Excel files, use the [`XLSX`](/reference/formats/XLSX) format.
 
 ## Example usage {#example-usage}
 
