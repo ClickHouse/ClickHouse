@@ -72,9 +72,12 @@ DB::FormatSettings getLogFormatSettings(const DB::ContextPtr & context)
     settings.skip_unknown_fields = true;
     settings.null_as_default = true;
     settings.defaults_for_omitted_fields = true;
+    settings.force_null_for_omitted_fields = false;
     settings.input_allow_errors_num = 0;
     settings.input_allow_errors_ratio = 0;
 
+    /// None of the settings of JSON in the query applies to the log, e.g. `input_format_json_map_as_array_of_tuples`.
+    settings.json = DB::JSONFormatSettings{};
     settings.json.read_named_tuples_as_objects = true;
     settings.json.defaults_for_missing_elements_in_named_tuple = true;
     settings.json.ignore_unknown_keys_in_named_tuple = true;

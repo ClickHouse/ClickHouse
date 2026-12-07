@@ -5,11 +5,14 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Common/typeid_cast.h>
 #include <Core/DecimalFunctions.h>
+#include <Columns/ColumnConst.h>
+#include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <Core/Range.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <Functions/IFunction.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
@@ -134,6 +137,27 @@ void collectLeaves(
 /// the functions which it understands return NULL for NULL, or throw (a conversion to a type without `Nullable`).
 /// So the condition can be true for NULL only through an atom that accepts NULL: `IS NULL`, a range with NULL,
 /// a set, or a function that is unknown to `KeyCondition`.
+///
+/// The functions of an atom can also map NULL to a value (`ifNull`, `coalesce`, `assumeNotNull`), and then the atom
+/// can be true for NULL: such an atom is treated as unknown, see `chainKeepsNull`.
+bool chainKeepsNull(const DB::KeyCondition::MonotonicFunctionsChain & chain)
+{
+    for (const auto & function : chain)
+    {
+        /// A conversion to a type without `Nullable` throws for NULL.
+        const auto & name = function->getName();
+        if (name == "CAST" || name == "_CAST" || name == "accurateCast")
+            continue;
+
+        DB::ColumnsWithTypeAndName arguments;
+        for (const auto & type : function->getArgumentTypes())
+            arguments.emplace_back(type->createColumnConstWithDefaultValue(1), type, "");
+        if (!function->prepare(arguments)->isNullPropagating(function->getResultType()))
+            return false;
+    }
+    return true;
+}
+
 bool mayBeTrueForNull(const DB::KeyCondition & condition)
 {
     using Element = DB::KeyCondition::RPNElement;
@@ -145,9 +169,13 @@ bool mayBeTrueForNull(const DB::KeyCondition & condition)
         {
             case Element::FUNCTION_IN_RANGE:
                 /// NULL is the value after all of the other values.
-                stack.push_back(element.range.right_included && element.range.right.isPositiveInfinity());
+                stack.push_back(
+                    (element.range.right_included && element.range.right.isPositiveInfinity())
+                    || !chainKeepsNull(element.monotonic_functions_chain));
                 break;
             case Element::FUNCTION_NOT_IN_RANGE:
+                stack.push_back(!chainKeepsNull(element.monotonic_functions_chain));
+                break;
             case Element::FUNCTION_IS_NOT_NULL:
             case Element::ALWAYS_FALSE:
                 /// The negation of a comparison with NULL is not true either.
