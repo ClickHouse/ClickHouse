@@ -91,14 +91,7 @@ SELECT wkt(groupConvexHull(polygon)) AS hull FROM geo_polygons;
 ┌─hull───────────────────────────────┐
 │ POLYGON((0 0,0 10,10 10,10 0,0 0)) │
 └────────────────────────────────────┘
-        )"},
-           {"Alias",
-            "SELECT wkt(ST_ConvexHull(polygon)) AS hull FROM geo_polygons;",
-            R"(
-┌─hull───────────────────────────────┐
-│ POLYGON((0 0,0 10,10 10,10 0,0 0)) │
-└────────────────────────────────────┘
-               )"}};
+        )"}};
     FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation
@@ -156,8 +149,6 @@ SELECT wkt(groupConvexHull(polygon)) AS hull FROM geo_polygons;
          },
          documentation,
          AggregateFunctionProperties{}});
-
-    factory.registerAlias("ST_ConvexHull", "groupConvexHull", AggregateFunctionFactory::Case::Insensitive);
 }
 
 }
