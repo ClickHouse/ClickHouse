@@ -43,3 +43,12 @@ SELECT
 
 SELECT arrayLevenshteinDistance(a, b), arrayLevenshteinDistanceWeighted(a, b, [1], [1])
 FROM (SELECT [toDecimal32(number, 1)] AS a, [toDecimal32(number, 2)] AS b FROM numbers(3));
+
+SELECT arrayLevenshteinDistance([toDecimal32(999999999, 0)], [toDecimal32(1, 1)]);
+SELECT arrayLevenshteinDistance([toDateTime64('2290-01-01', 0, 'UTC')], [toDateTime64('2200-01-01', 9, 'UTC')]);
+SELECT arrayLevenshteinDistanceWeighted([toDecimal32(999999999, 0)], [toDecimal32(1, 1)], [1], [1]);
+
+SELECT
+    arrayLevenshteinDistance(arrayMap(x -> toDecimal32(x, 0), range(1000001)), CAST([], 'Array(Decimal(9, 1))')),
+    arrayLevenshteinDistanceWeighted(arrayMap(x -> toDecimal32(x, 0), range(1000001)), CAST([], 'Array(Decimal(9, 1))'), arrayMap(x -> 1, range(1000001)), CAST([], 'Array(UInt8)')),
+    arraySimilarity(arrayMap(x -> toDecimal32(x, 0), range(1000001)), CAST([], 'Array(Decimal(9, 1))'), arrayMap(x -> 1, range(1000001)), CAST([], 'Array(UInt8)'));

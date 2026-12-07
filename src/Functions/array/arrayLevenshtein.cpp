@@ -4,6 +4,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Core/DecimalFunctions.h>
 #include <Common/levenshteinDistance.h>
 #include <Common/levenshteinDistanceWeighted.h>
 #include <Common/PODArray.h>
@@ -18,6 +19,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <numeric>
+#include <tuple>
 #include <span>
 
 namespace DB
@@ -68,6 +70,41 @@ void extractStrings(const Column & data, size_t offset, size_t count, VectorWith
         res.emplace_back(data.getDataAt(offset + j));
 }
 
+/// Decimals with different scales are equal when they have the same value. The element with the higher scale is
+/// divided by 10^(scale difference): they are equal only if there is no remainder and the quotient is the other
+/// element. It is done once per element, and it cannot overflow, unlike scaling the other element up.
+/// An element with a remainder is not equal to anything.
+template <typename N>
+struct ScaleAlignedElement
+{
+    typename N::NativeType value;
+    bool exact;
+
+    bool operator==(const ScaleAlignedElement & other) const { return exact && other.exact && value == other.value; }
+};
+
+template <typename N>
+void alignScale(const N * data, size_t size, typename N::NativeType divisor, VectorWithMemoryTracking<ScaleAlignedElement<N>> & res)
+{
+    res.clear();
+    res.reserve(size);
+    for (size_t i = 0; i < size; ++i)
+    {
+        const auto value = data[i].value;
+        res.push_back({static_cast<typename N::NativeType>(value / divisor), value % divisor == 0});
+    }
+}
+
+/// The divisors of the two sides: 1 for the side with the lower scale.
+template <typename N>
+std::pair<typename N::NativeType, typename N::NativeType> scaleDivisors(UInt32 from_scale, UInt32 to_scale)
+{
+    using T = typename N::NativeType;
+    if (from_scale > to_scale)
+        return {DecimalUtils::scaleMultiplier<T>(from_scale - to_scale), T(1)};
+    return {T(1), DecimalUtils::scaleMultiplier<T>(to_scale - from_scale)};
+}
+
 
 /// `arrayLevenshteinDistance`: the distance without weights.
 
@@ -80,8 +117,21 @@ bool tryLevenshteinNumber(const ColumnArray & from_array, const ColumnArray & to
         return false;
 
     if constexpr (is_decimal<N>)
+    {
         if (column_from->getScale() != column_to->getScale())
-            return false;
+        {
+            const auto [from_divisor, to_divisor] = scaleDivisors<N>(column_from->getScale(), column_to->getScale());
+            VectorWithMemoryTracking<ScaleAlignedElement<N>> from;
+            VectorWithMemoryTracking<ScaleAlignedElement<N>> to;
+            for (size_t row = 0; row < from_array.size(); row++)
+            {
+                alignScale<N>(column_from->getData().data() + from_array.getOffset(row), from_array.getSize(row), from_divisor, from);
+                alignScale<N>(column_to->getData().data() + to_array.getOffset(row), to_array.getSize(row), to_divisor, to);
+                res_values[row] = static_cast<UInt32>(levenshteinDistance<ScaleAlignedElement<N>>(from, to));
+            }
+            return true;
+        }
+    }
 
     const ColumnArray::Offsets & from_offsets = from_array.getOffsets();
     ColumnArray::Offset prev_from_offset = 0;
@@ -224,6 +274,34 @@ private:
     VectorWithMemoryTracking<std::string_view> to;
 };
 
+template <typename N>
+class ScaleAlignedElementsOfArrays final : public IElementsOfArrays
+{
+public:
+    ScaleAlignedElementsOfArrays(const ColumnArray & from_array_, const ColumnArray & to_array_, const N * from_data_, const N * to_data_, UInt32 from_scale, UInt32 to_scale)
+        : from_array(from_array_), to_array(to_array_), from_data(from_data_), to_data(to_data_)
+    {
+        std::tie(from_divisor, to_divisor) = scaleDivisors<N>(from_scale, to_scale);
+    }
+
+    LevenshteinArrays get(size_t row) override
+    {
+        alignScale<N>(from_data + from_array.getOffset(row), from_array.getSize(row), from_divisor, from);
+        alignScale<N>(to_data + to_array.getOffset(row), to_array.getSize(row), to_divisor, to);
+        return LevenshteinArrays::comparedByRows<ScaleAlignedElement<N>>(from, to);
+    }
+
+private:
+    const ColumnArray & from_array;
+    const ColumnArray & to_array;
+    const N * from_data;
+    const N * to_data;
+    typename N::NativeType from_divisor;
+    typename N::NativeType to_divisor;
+    VectorWithMemoryTracking<ScaleAlignedElement<N>> from;
+    VectorWithMemoryTracking<ScaleAlignedElement<N>> to;
+};
+
 class GenericElementsOfArrays final : public IElementsOfArrays
 {
 public:
@@ -257,8 +335,14 @@ std::unique_ptr<IElementsOfArrays> createElementsOfArrays(const ColumnArray & fr
         if (!column_from || !column_to)
             return false;
         if constexpr (is_decimal<N>)
+        {
             if (column_from->getScale() != column_to->getScale())
-                return false;
+            {
+                res = std::make_unique<ScaleAlignedElementsOfArrays<N>>(
+                    from_array, to_array, column_from->getData().data(), column_to->getData().data(), column_from->getScale(), column_to->getScale());
+                return true;
+            }
+        }
         res = std::make_unique<NumericElementsOfArrays>(from_array, to_array, column_from->getData().data(), column_to->getData().data());
         return true;
     };
