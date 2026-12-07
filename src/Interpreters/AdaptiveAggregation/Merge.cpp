@@ -337,7 +337,7 @@ namespace
             bool keep_reading = true;
             for (size_t sub = first_sub; sub < end_sub && keep_reading; ++sub)
             {
-                spilledOf(sub).readBack([&](const DB::PaddedPODArray<char> & block)
+                spilledOf(sub).readBack([&](PaddedSpan<const char> block)
                 {
                     ranges.clear();
                     ranges.emplace_back(block.data(), block.size());
@@ -1853,7 +1853,7 @@ Aggregator::parallelMergeThreshold(const AdaptiveAggregationSession * session, s
 
 void Aggregator::mergeSourceStates(
     PaddedPODArray<AggregateDataPtr> & places,
-    const PaddedPODArray<AggregateDataPtr *> & source_slots,
+    PaddedSpan<AggregateDataPtr * const> source_slots,
     const ParallelMergeThreshold & parallel_merge,
     PaddedPODArray<UInt32> & order,
     AggregateDataPtrs & group,

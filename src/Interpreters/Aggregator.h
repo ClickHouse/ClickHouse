@@ -34,6 +34,7 @@
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Interpreters/AggregationMethod.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -1192,7 +1193,7 @@ private:
     /// and `group` are working memory.
     void mergeSourceStates(
         PaddedPODArray<AggregateDataPtr> & places,
-        const PaddedPODArray<AggregateDataPtr *> & source_slots,
+        PaddedSpan<AggregateDataPtr * const> source_slots,
         const ParallelMergeThreshold & parallel_merge,
         PaddedPODArray<UInt32> & order,
         AggregateDataPtrs & group,
