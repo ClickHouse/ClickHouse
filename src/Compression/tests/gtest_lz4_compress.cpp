@@ -459,6 +459,43 @@ TEST(LZ4Compress, IsDeterministic)
     }
 }
 
+/// Periodic data with runs of equal bytes, as the `T64` codec makes of consecutive numbers: the bits of every 64 numbers,
+/// one 64-bit word per bit. A table with one position per hash gives chains of short matches on it
+/// (the positions inside the runs hide the ones that continue the period), and the compressor has a remedy for that.
+/// Without it the blocks were 1.15 to 1.4 times larger than the ones of the library.
+TEST(LZ4Compress, PeriodicDataIsNotMuchLargerThanWithTheLibrary)
+{
+    constexpr size_t significant_bits = 17;
+    /// The first size is for the search of small data, the second one is for the search of large data.
+    for (size_t numbers : {size_t(8192), size_t(131072)})
+    {
+        Bytes data;
+        data.reserve(numbers / 64 * significant_bits * 8);
+        for (size_t first = 0; first < numbers; first += 64)
+        {
+            for (size_t bit = 0; bit < significant_bits; ++bit)
+            {
+                UInt64 word = 0;
+                for (size_t i = 0; i < 64; ++i)
+                    word |= static_cast<UInt64>(((first + i) >> bit) & 1) << i;
+                for (size_t byte = 0; byte < 8; ++byte)
+                    data.push_back(static_cast<UInt8>(word >> (8 * byte)));
+            }
+        }
+
+        const size_t own_size = roundTrip(data.data(), data.size(), "periodic data of " + std::to_string(numbers) + " numbers");
+
+        Bytes block(LZ4_COMPRESSBOUND(data.size()));
+        const int library_size = LZ4_compress_default(
+            reinterpret_cast<const char *>(data.data()), reinterpret_cast<char *>(block.data()),
+            static_cast<int>(data.size()), static_cast<int>(block.size()));
+        ASSERT_GT(library_size, 0);
+
+        EXPECT_LE(own_size, static_cast<size_t>(library_size) + static_cast<size_t>(library_size) / 10)
+            << numbers << " numbers: " << own_size << " bytes, the library: " << library_size << " bytes";
+    }
+}
+
 /// The blocks of the lz4 library are read by `LZ4::decompress`: the data written before this compressor existed.
 TEST(LZ4Compress, DecompressorReadsBlocksOfTheLibrary)
 {

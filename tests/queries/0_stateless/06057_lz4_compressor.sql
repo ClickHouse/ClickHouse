@@ -105,3 +105,36 @@ ORDER BY name;
 DROP TABLE lz4_compressor_own;
 DROP TABLE lz4_compressor_library;
 DROP VIEW lz4_compressor_data;
+
+-- Periodic data with runs of equal bytes, such as the output of `T64` on consecutive numbers. A compressor with one position
+-- per hash gets chains of short matches on it, and this one has a remedy for that: without it these columns were
+-- 1.15 to 1.4 times larger than with the library. Blocks of two sizes: the search is different for small and for large data.
+DROP TABLE IF EXISTS lz4_compressor_periodic_own;
+DROP TABLE IF EXISTS lz4_compressor_periodic_library;
+
+CREATE TABLE lz4_compressor_periodic_own
+(
+    id UInt64 CODEC(NONE),
+    small_blocks UInt64 CODEC(T64, LZ4) SETTINGS (min_compress_block_size = 65536, max_compress_block_size = 65536),
+    large_blocks UInt64 CODEC(T64, LZ4) SETTINGS (min_compress_block_size = 1048576, max_compress_block_size = 1048576)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1;
+
+CREATE TABLE lz4_compressor_periodic_library AS lz4_compressor_periodic_own;
+
+INSERT INTO lz4_compressor_periodic_own SELECT number, number, number FROM numbers(500000) SETTINGS use_lz4_library_compression = 0;
+INSERT INTO lz4_compressor_periodic_library SELECT number, number, number FROM numbers(500000) SETTINGS use_lz4_library_compression = 1;
+
+SELECT sum(small_blocks), sum(large_blocks) FROM lz4_compressor_periodic_own;
+
+SELECT own.name, own.data_compressed_bytes > 0, own.data_compressed_bytes < library.data_compressed_bytes * 1.1
+FROM system.columns AS own
+INNER JOIN system.columns AS library ON own.name = library.name
+WHERE own.database = currentDatabase() AND own.table = 'lz4_compressor_periodic_own'
+    AND library.database = currentDatabase() AND library.table = 'lz4_compressor_periodic_library'
+    AND own.name != 'id'
+ORDER BY own.name;
+
+DROP TABLE lz4_compressor_periodic_own;
+DROP TABLE lz4_compressor_periodic_library;

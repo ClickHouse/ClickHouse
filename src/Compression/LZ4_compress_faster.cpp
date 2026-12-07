@@ -189,6 +189,16 @@ ALWAYS_INLINE void moveWindow(UInt16 * table, size_t table_size, size_t delta)
   * from the end of the last match is a multiple of four (measured to compress better than the other three choices).
   * With `dense`, every position is looked up: this is for small data, where short matches are most of what there is.
   *
+  * The table has only the latest position of every hash. In a run of equal bytes all the positions have the same hash,
+  * so two things are done to keep the positions that are worth more than the latest one:
+  * - a step puts several positions into the table before it checks them, and the position where the match starts
+  *   is not replaced by the next one;
+  * - after a match, the position that follows the previous occurrence of the bytes at its last byte is tried
+  *   before the table is asked about the position at its end: if eight bytes agree, it is the next match.
+  *   On periodic data (for example, the output of `T64`) the table alone gives a position inside a run, a few bytes
+  *   away from the one that continues the period, and the matches come out short, one after another. Without this,
+  *   such data was up to 1.4 times larger than what the `lz4` library makes of it (it does the same since 1.11.0).
+  *
   * The main loop stops `MAIN_LOOP_MARGIN` bytes before the end, so it has no checks of the end of the data
   * except in the comparison of long matches. The last positions are looked up one by one.
   */
@@ -238,8 +248,9 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
         const size_t hash1 = hash(value >> 8);
         const UInt8 * const candidate0 = base + table[hash0];
         const UInt8 * const candidate1 = base + table[hash1];
-        table[hash0] = static_cast<UInt16>(position);
+        /// In this order: if the hashes are equal, the first position stays in the table.
         table[hash1] = static_cast<UInt16>(position + 1);
+        table[hash0] = static_cast<UInt16>(position);
 
         const UInt8 * candidate = nullptr;
         if (static_cast<UInt32>(value) == load32(candidate0))
@@ -253,6 +264,8 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
             table[hash2] = static_cast<UInt16>(position + 2);
             if (static_cast<UInt32>(value >> 8) == load32(candidate1))
             {
+                /// Once more, in case the third position has the same hash.
+                table[hash1] = static_cast<UInt16>(position + 1);
                 candidate = candidate1;
                 ip += 1;
             }
@@ -284,79 +297,96 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
             continue;
         }
 
-        /// The end of the match. The first eight bytes after the four that are known to be equal
-        /// are inside the data because of `main_limit`.
-        const UInt8 * end = nullptr;
-        const UInt64 diff = load64(ip + MIN_MATCH) ^ load64(candidate + MIN_MATCH);
-        if (likely(diff != 0))
-            end = ip + MIN_MATCH + (static_cast<size_t>(std::countr_zero(diff)) >> 3);
-        else
-            end = extendMatch(ip + MIN_MATCH + 8, candidate + MIN_MATCH + 8, match_limit);
-
-        const size_t offset = static_cast<size_t>(ip - candidate);
-
-        /// The number of the literals if the match is not extended backwards. It is known before the candidate
-        /// is loaded, so the branch on it is resolved early.
-        const size_t max_literals = static_cast<size_t>(ip - anchor);
-        if (likely(max_literals <= MAX_LITERALS_IN_TOKEN))
+        /// The match, and the matches that follow it without literals.
+        while (true)
         {
-            /// How many bytes before the match are equal as well. A loop by bytes: the comparison of eight bytes
-            /// at once, without a branch, was measured to be slower.
-            size_t back = 0;
-            while (back < max_literals && candidate - back > src && *(ip - back - 1) == *(candidate - back - 1))
-                ++back;
+            /// The end of the match. The first eight bytes after the four that are known to be equal
+            /// are inside the data because of `main_limit`.
+            const UInt8 * end = nullptr;
+            const UInt64 diff = load64(ip + MIN_MATCH) ^ load64(candidate + MIN_MATCH);
+            if (likely(diff != 0))
+                end = ip + MIN_MATCH + (static_cast<size_t>(std::countr_zero(diff)) >> 3);
+            else
+                end = extendMatch(ip + MIN_MATCH + 8, candidate + MIN_MATCH + 8, match_limit);
 
-            const size_t literals_size = max_literals - back;
-            const size_t match_code = static_cast<size_t>(end - ip) + back - MIN_MATCH;
-            *d = static_cast<UInt8>((literals_size << 4) | std::min<size_t>(match_code, 15));
-            /// 16 bytes instead of `literals_size`: they are inside the data because of `main_limit`.
-            copy16(d + 1, anchor);
-            d += 1 + literals_size;
-            store16(d, offset);
-            d += 2;
-            if (unlikely(match_code >= 15))
-                d = emitLength(d, match_code - 15);
-        }
-        else
-        {
-            const UInt8 * start = ip;
-            const UInt8 * match = candidate;
-            while (start > anchor && match > src && start[-1] == match[-1])
+            const size_t offset = static_cast<size_t>(ip - candidate);
+
+            /// The number of the literals if the match is not extended backwards. It is known before the candidate
+            /// is loaded, so the branch on it is resolved early.
+            const size_t max_literals = static_cast<size_t>(ip - anchor);
+            if (likely(max_literals <= MAX_LITERALS_IN_TOKEN))
             {
-                --start;
-                --match;
+                /// How many bytes before the match are equal as well. A loop by bytes: the comparison of eight bytes
+                /// at once, without a branch, was measured to be slower.
+                size_t back = 0;
+                while (back < max_literals && candidate - back > src && *(ip - back - 1) == *(candidate - back - 1))
+                    ++back;
+
+                const size_t literals_size = max_literals - back;
+                const size_t match_code = static_cast<size_t>(end - ip) + back - MIN_MATCH;
+                *d = static_cast<UInt8>((literals_size << 4) | std::min<size_t>(match_code, 15));
+                /// 16 bytes instead of `literals_size`: they are inside the data because of `main_limit`.
+                copy16(d + 1, anchor);
+                d += 1 + literals_size;
+                store16(d, offset);
+                d += 2;
+                if (unlikely(match_code >= 15))
+                    d = emitLength(d, match_code - 15);
             }
-
-            const size_t literals_size = static_cast<size_t>(start - anchor);
-            const size_t match_code = static_cast<size_t>(end - start) - MIN_MATCH;
-            *d++ = static_cast<UInt8>((std::min<size_t>(literals_size, 15) << 4) | std::min<size_t>(match_code, 15));
-            if (literals_size >= 15)
-                d = emitLength(d, literals_size - 15);
-            /// Pieces of 16 bytes: the last one ends less than 16 bytes after the literals,
-            /// which is inside the data because of `main_limit`.
-            copy16(d, anchor);
-            copy16(d + 16, anchor + 16);
-            if (unlikely(literals_size > 32))
+            else
             {
-                size_t copied = 32;
-                do
+                const UInt8 * start = ip;
+                const UInt8 * match = candidate;
+                while (start > anchor && match > src && start[-1] == match[-1])
                 {
-                    copy16(d + copied, anchor + copied);
-                    copied += 16;
-                } while (copied < literals_size);
-            }
-            d += literals_size;
-            store16(d, offset);
-            d += 2;
-            if (unlikely(match_code >= 15))
-                d = emitLength(d, match_code - 15);
-        }
+                    --start;
+                    --match;
+                }
 
-        ip = end;
-        anchor = end;
-        if (unlikely(ip > window_limit))
-            continue;
-        table[hash(load64(ip - 2))] = static_cast<UInt16>(static_cast<UInt32>(ip - base) - 2);
+                const size_t literals_size = static_cast<size_t>(start - anchor);
+                const size_t match_code = static_cast<size_t>(end - start) - MIN_MATCH;
+                *d++ = static_cast<UInt8>((std::min<size_t>(literals_size, 15) << 4) | std::min<size_t>(match_code, 15));
+                if (literals_size >= 15)
+                    d = emitLength(d, literals_size - 15);
+                /// Pieces of 16 bytes: the last one ends less than 16 bytes after the literals,
+                /// which is inside the data because of `main_limit`.
+                copy16(d, anchor);
+                copy16(d + 16, anchor + 16);
+                if (unlikely(literals_size > 32))
+                {
+                    size_t copied = 32;
+                    do
+                    {
+                        copy16(d + copied, anchor + copied);
+                        copied += 16;
+                    } while (copied < literals_size);
+                }
+                d += literals_size;
+                store16(d, offset);
+                d += 2;
+                if (unlikely(match_code >= 15))
+                    d = emitLength(d, match_code - 15);
+            }
+
+            ip = end;
+            anchor = end;
+            if (unlikely(ip > window_limit))
+                break;
+
+            const UInt32 end_position = static_cast<UInt32>(ip - base);
+            table[hash(load64(ip - 2))] = static_cast<UInt16>(end_position - 2);
+
+            /// The position after the previous occurrence of the bytes at the last byte of the match.
+            /// It is before `ip`: the positions of the table are before `ip - 1`.
+            const size_t hash_last = hash(load64(ip - 1));
+            const UInt8 * const continuation = base + table[hash_last] + 1;
+            table[hash_last] = static_cast<UInt16>(end_position - 1);
+            if (load64(continuation) != load64(ip))
+                break;
+
+            candidate = continuation;
+            table[hash(load64(ip))] = static_cast<UInt16>(end_position);
+        }
     }
 
     /// The last positions, one by one, with all the checks.
