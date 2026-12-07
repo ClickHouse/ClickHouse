@@ -4147,6 +4147,8 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
     const size_t poll_interval = has_receive_deadline
         ? std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval))
         : default_poll_interval;
+    /// Keep the fractional part of the timeout in the error message, e.g. `receive_timeout = 1.5`.
+    const double receive_timeout_seconds = static_cast<double>(receive_timeout.totalMicroseconds()) / 1e6;
     Stopwatch receive_watch(CLOCK_MONOTONIC_COARSE);
 
     while (true)
@@ -4167,16 +4169,23 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
         /// or the client waits for `receive_timeout` with the packet already in hand.
         if (connection->getConnectionType() != IServerConnection::Type::LOCAL && !connection->hasReadPendingData())
         {
-            if (!connection->poll(poll_interval))
+            /// Keep the receive timeout that a blocking `receivePacket` would apply. Do not wait past
+            /// the deadline: otherwise a packet arriving up to `poll_interval` after it is accepted, and
+            /// the query succeeds although its receive timeout has expired.
+            size_t current_poll_interval = poll_interval;
+            if (has_receive_deadline)
             {
-                /// Keep the receive timeout that a blocking `receivePacket` would apply.
-                double elapsed = receive_watch.elapsedSeconds();
-                if (has_receive_deadline && receive_watch.elapsedMicroseconds() > static_cast<UInt64>(receive_timeout.totalMicroseconds()))
+                const UInt64 elapsed_microseconds = receive_watch.elapsedMicroseconds();
+                const UInt64 timeout_microseconds = receive_timeout.totalMicroseconds();
+                if (elapsed_microseconds >= timeout_microseconds)
                     throw NetException(ErrorCodes::TIMEOUT_EXCEEDED,
                         "Timeout exceeded while receiving data from server. Waited for {} seconds, timeout is {} seconds.",
-                        static_cast<size_t>(elapsed), receive_timeout.totalSeconds());
-                continue;
+                        static_cast<double>(elapsed_microseconds) / 1e6, receive_timeout_seconds);
+                current_poll_interval = std::max(min_poll_interval, std::min<size_t>(poll_interval, timeout_microseconds - elapsed_microseconds));
             }
+
+            if (!connection->poll(current_poll_interval))
+                continue;
         }
 
         Packet packet = connection->receivePacket();
