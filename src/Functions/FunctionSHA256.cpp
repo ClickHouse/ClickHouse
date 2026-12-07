@@ -3,9 +3,10 @@
 /// Selects the implementation once at construction:
 /// - FIPS builds with FIPS enabled stay on OpenSSL EVP_sha256.
 /// - x86-64 with SHA-NI uses a direct pipelined SHA-NI kernel with in-register tail padding.
-/// - x86-64 with AVX-512 (without SHA-NI) uses a 16-lane multi-buffer kernel for fixed-length inputs;
-///   variable `String` columns use OpenSSL to avoid multi-buffer regression on skewed lengths.
-/// - x86-64 `Default` target uses OpenSSL when available (OpenSSL already uses SHA-NI when present).
+/// - x86-64 with AVX-512 (without SHA-NI) uses a 16-lane multi-buffer kernel (with per-batch
+///   OpenSSL fallback on heavily skewed variable-length String batches or tiny 1-2 row tails).
+/// - x86-64 with AVX2 (without SHA-NI or AVX-512) uses an 8-lane multi-buffer kernel (with the
+///   same per-batch OpenSSL fallback on heavily skewed batches or tiny tails).
 /// - Other architectures fall back to OpenSSL EVP_sha256 (ARMv8 CE on AArch64), or a 2-lane
 ///   scalar multi-buffer kernel when OpenSSL is disabled.
 
@@ -110,6 +111,45 @@ extern const int ILLEGAL_COLUMN;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 #if USE_SSL
 extern const int OPENSSL_ERROR;
+#endif
+}
+
+/// Per-batch OpenSSL fallback for multi-buffer SIMD paths when a tiny tail (1-2 rows) or a
+/// heavily skewed variable-length String batch (one long outlier among short rows) would cause
+/// finished SIMD lanes to spin up to `max_blocks`. Defined outside target-specific macros so
+/// preprocessor directives are never embedded inside macro arguments.
+[[maybe_unused]] bool sha256TryOpenSSLBatch(
+    [[maybe_unused]] const uint8_t * const * inputs,
+    [[maybe_unused]] const size_t * lengths,
+    [[maybe_unused]] uint8_t * output,
+    [[maybe_unused]] size_t count)
+{
+#if USE_SSL && !defined(SHA256_GTEST_UNIT_TEST)
+    using EVP_MD_CTX_ptr = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
+
+    struct ThreadLocalSHA256Ctx
+    {
+        EVP_MD_CTX_ptr tmpl{EVP_MD_CTX_new(), &EVP_MD_CTX_free};
+        EVP_MD_CTX_ptr work{EVP_MD_CTX_new(), &EVP_MD_CTX_free};
+        bool ready = tmpl && work && (EVP_DigestInit_ex(tmpl.get(), EVP_sha256(), nullptr) == 1);
+    };
+
+    thread_local ThreadLocalSHA256Ctx tls;
+    if (!tls.ready) [[unlikely]]
+        return false;
+
+    for (size_t j = 0; j < count; ++j)
+    {
+        if (EVP_MD_CTX_copy_ex(tls.work.get(), tls.tmpl.get()) != 1) [[unlikely]]
+            throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MD_CTX_copy_ex failed: {}", getOpenSSLErrors());
+        if (EVP_DigestUpdate(tls.work.get(), inputs[j], lengths[j]) != 1) [[unlikely]]
+            throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestUpdate failed: {}", getOpenSSLErrors());
+        if (EVP_DigestFinal_ex(tls.work.get(), output + j * SHA256_DIGEST_LEN, nullptr) != 1) [[unlikely]]
+            throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestFinal_ex failed: {}", getOpenSSLErrors());
+    }
+    return true;
+#else
+    return false;
 #endif
 }
 
@@ -241,22 +281,36 @@ DECLARE_SHA256_MB_TARGET_CODE(
     template <typename Ops>
     void sha256MultiBufCompute(const uint8_t * const inputs[], const size_t lengths[], uint8_t * output, size_t actual_count)
     {
+        if (actual_count == 0)
+            return;
+
         constexpr size_t N = Ops::lanes;
         using Vec = typename Ops::Vec;
 
         size_t num_blocks[N];
         size_t max_blocks = 0;
+        size_t total_blocks = 0;
 
         for (size_t j = 0; j < actual_count; ++j)
         {
             num_blocks[j] = numSHA256Blocks(lengths[j]);
             max_blocks = std::max(max_blocks, num_blocks[j]);
+            total_blocks += num_blocks[j];
         }
         for (size_t j = actual_count; j < N; ++j)
             num_blocks[j] = 1;
 
         if (max_blocks == 0)
             max_blocks = 1;
+
+        /// Multi-buffer runs all `N` lanes up to `max_blocks`. If fewer than 3x `max_blocks` of
+        /// real message blocks exist across the batch (e.g. a 1-2 row tail or one long outlier
+        /// string among short strings), per-row OpenSSL avoids wasted lane compressions.
+        if constexpr (N > 2)
+        {
+            if (total_blocks < max_blocks * 3 && sha256TryOpenSSLBatch(inputs, lengths, output, actual_count))
+                return;
+        }
 
         alignas(64) uint8_t final_buf[N][128];
         size_t final_block_start[N];
@@ -754,15 +808,7 @@ public:
 #endif
 
 
-#if USE_SSL
-
-DECLARE_DEFAULT_CODE(
-
-using FunctionSHA256Impl = FunctionSHA256OpenSSLImpl;
-
-) // DECLARE_DEFAULT_CODE
-
-#elif defined(__AVX2__)
+#if defined(__AVX2__)
 
 DECLARE_DEFAULT_CODE(
 
@@ -774,6 +820,14 @@ public:
         return executeSHA256Batch<AVX2SHA256Ops>(arguments, input_rows_count);
     }
 };
+
+) // DECLARE_DEFAULT_CODE
+
+#elif USE_SSL
+
+DECLARE_DEFAULT_CODE(
+
+using FunctionSHA256Impl = FunctionSHA256OpenSSLImpl;
 
 ) // DECLARE_DEFAULT_CODE
 
@@ -968,20 +1022,10 @@ struct AVX512SHA256Ops
 class FunctionSHA256Impl : public FunctionSHA256Base
 {
 public:
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
-#if USE_SSL
-        /// Multi-buffer lanes are padded to the longest row; skewed `String` lengths lose to OpenSSL (see PR review).
-        if (checkAndGetColumn<ColumnString>(arguments[0].column.get()))
-            return openssl_impl.executeImpl(arguments, result_type, input_rows_count);
-#endif
         return executeSHA256Batch<AVX512SHA256Ops>(arguments, input_rows_count);
     }
-
-private:
-#if USE_SSL
-    TargetSpecific::Default::FunctionSHA256OpenSSLImpl openssl_impl;
-#endif
 };
 
 ) // DECLARE_X86_64_V4_SPECIFIC_CODE

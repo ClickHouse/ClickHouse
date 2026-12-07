@@ -328,7 +328,7 @@ TYPED_TEST(SHA256MultiBufTest, PaddingBoundaries)
 
 TYPED_TEST(SHA256MultiBufTest, MultiBlockLongStrings)
 {
-    for (size_t len : {128, 500, 1000, 4096})
+    for (size_t len : std::array<size_t, 4>{128, 500, 1000, 4096})
     {
         std::string input(len, 'Q');
         SCOPED_TRACE(len);
@@ -336,10 +336,25 @@ TYPED_TEST(SHA256MultiBufTest, MultiBlockLongStrings)
     }
 }
 
+TYPED_TEST(SHA256MultiBufTest, SkewedBatchLengths)
+{
+    constexpr size_t N = TypeParam::lanes;
+    std::vector<std::string> batch;
+    batch.reserve(N);
+    for (size_t j = 0; j + 1 < N; ++j)
+        batch.emplace_back(j * 3, static_cast<char>('a' + (j % 26)));
+    batch.emplace_back(2048, 'Z');
+
+    auto results = computeBatchSHA256<TypeParam>(batch);
+    ASSERT_EQ(results.size(), N);
+    for (size_t j = 0; j < N; ++j)
+        EXPECT_EQ(referenceSHA256Hex(batch[j]), results[j]) << "lane=" << j;
+}
+
 TYPED_TEST(SHA256MultiBufTest, StressRandom)
 {
     constexpr size_t N = TypeParam::lanes;
-    std::mt19937_64 rng(42); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    std::mt19937_64 rng(42); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): deterministic seed for reproducible test
     std::uniform_int_distribution<size_t> len_dist(0, 1024);
 
     for (size_t iter = 0; iter < 200; ++iter)
