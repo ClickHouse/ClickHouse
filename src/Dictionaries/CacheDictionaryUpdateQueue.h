@@ -41,7 +41,7 @@ public:
     /// Constructor for complex keys update request
     explicit CacheDictionaryUpdateUnit(
         const Columns & key_columns_,
-        PaddedSpan<const KeyState> key_index_to_state_from_storage_,
+        const PaddedPODArray<KeyState> & key_index_to_state_from_storage_,
         const DictionaryStorageFetchRequest & request_,
         size_t keys_to_update_size_)
         : key_columns(key_columns_)
@@ -75,7 +75,6 @@ private:
     mutable std::condition_variable is_update_finished;
 
     bool is_done{false};
-    bool is_discarded{false};
     /// No thread was free to start the update.
     bool is_refused{false};
     std::exception_ptr current_exception{nullptr}; /// NOLINT
@@ -131,7 +130,7 @@ public:
     /// Is queue finished
     [[nodiscard]] bool isFinished() const { return update_queue.isFinished(); }
 
-    /// Synchronous wait for update queue to stop. Can be called more than once.
+    /// Synchronous wait for update queue to stop
     void stopAndWait();
 
     /** Try to add update unit into queue.

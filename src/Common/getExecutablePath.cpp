@@ -1,5 +1,4 @@
 #include <Common/getExecutablePath.h>
-#include <base/pathToString.h>
 #include <filesystem>
 
 
@@ -10,5 +9,5 @@ std::string getExecutablePath()
 
     if (ec)
         return {};
-    return pathToString(canonical_path);
+    return canonical_path;
 }

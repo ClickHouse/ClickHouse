@@ -1,11 +1,9 @@
-#include <base/pathToString.h>
 #include <Storages/System/StorageSystemCertificates.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
 #include "config.h"
 
 #include <Columns/IColumn.h>
-#include <Common/Exception.h>
 #include <Common/re2.h>
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -14,7 +12,6 @@
 #include <base/scope_guard.h>
 
 #if USE_SSL
-    #include <Poco/Net/EmbeddedCertificates.h>
     #include <Poco/Net/SSLManager.h>
     #include <Poco/Net/SSLException.h>
     #include <Common/Crypto/X509Certificate.h>
@@ -27,7 +24,6 @@
 
 #include <Poco/DateTimeFormatter.h>
 #include <Poco/File.h>
-#include <Poco/Path.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Interpreters/Context.h>
 
@@ -49,7 +45,7 @@ ColumnsDescription StorageSystemCertificates::getColumnsDescription()
         {"not_after",       std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "The end of the time window when this certificate is valid."},
         {"subject",         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Subject - identifies the owner of the public key."},
         {"pkey_algo",       std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Public Key Algorithm defines the algorithm the public key can be used with."},
-        {"path",            std::make_shared<DataTypeString>(), "Path to the file or directory containing this certificate, or `(embedded)` for the certificates embedded into the binary."},
+        {"path",            std::make_shared<DataTypeString>(), "Path to the file or directory containing this certificate."},
         {"default",         std::make_shared<DataTypeNumber<UInt8>>(), "Certificate is in the default certificate location."},
         {"protocol",        std::make_shared<DataTypeString>(), "Protocol name if certificate is from per-protocol TLS config, otherwise empty."}
     };
@@ -60,9 +56,7 @@ ColumnsDescription StorageSystemCertificates::getColumnsDescription()
 static std::unordered_set<std::string> parse_dir(const std::string & dir)
 {
     std::unordered_set<std::string> ret;
-    /// The list separator of `SSL_CERT_DIR` and of the CA paths recorded by `Poco::Net::Context`:
-    /// `:`, but `;` on Windows, where `:` follows the drive letter.
-    boost::split(ret, dir, boost::is_any_of(std::string(1, Poco::Path::pathSeparator())), boost::token_compress_on);
+    boost::split(ret, dir, boost::is_any_of(":"), boost::token_compress_on);
     return ret;
 }
 
@@ -96,23 +90,8 @@ static void enumCertificates(const std::string & dir, bool def, MutableColumns &
         if (!dir_entry.is_regular_file() || !RE2::FullMatch(dir_entry.path().filename().string(), cert_name))
             continue;
 
-        /// A hash-named entry that cannot be parsed - a stale symlink, a zero-byte placeholder -
-        /// must not make the whole table unreadable: this table exists to show what the trust store
-        /// contains, and a single unreadable file would otherwise hide all of it.
-        const std::string path = pathToGenericString(dir_entry.path());
-        try
-        {
-            X509Certificate cert(path);
-            populateTable(cert, res_columns, path, def, protocol);
-        }
-        catch (...)
-        {
-            LOG_WARNING(
-                getLogger("StorageSystemCertificates"),
-                "Cannot read the certificate {}: {}",
-                path,
-                getCurrentExceptionMessage(false));
-        }
+        X509Certificate cert(dir_entry.path());
+        populateTable(cert, res_columns, dir_entry.path(), def, protocol);
     }
 }
 
@@ -159,14 +138,6 @@ void StorageSystemCertificates::fillData([[maybe_unused]] MutableColumns & res_c
                 for (const auto & cert : certs)
                     populateTable(cert, res_columns, ca_paths.caDefaultFile, true, protocol_name);
             }
-        }
-
-        if (ca_paths.caEmbedded)
-        {
-            /// No CA certificates were found on the filesystem, and the ones embedded into the binary are used instead.
-            auto certs = X509Certificate::fromBuffer(std::string(Poco::Net::embeddedCACertificates()));
-            for (const auto & cert : certs)
-                populateTable(cert, res_columns, "(embedded)", true, protocol_name);
         }
     };
 
