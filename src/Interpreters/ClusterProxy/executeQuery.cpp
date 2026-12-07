@@ -166,6 +166,10 @@ std::optional<TableExpressionModifiers> getStreamModifiersForShard(const std::op
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a distributed table");
 
     /// A shard without an entry is read from the beginning: a new shard has no entry in a cursor saved before it was added.
+    /// The key is the ordinal shard number of the cluster definition, the same identity of a shard as for `_shard_num`
+    /// and for routing the inserted rows by the sharding key: the cluster definition has no other stable identity of
+    /// a shard (its replicas can be replaced). So the cursor stays valid when shards are appended, but inserting,
+    /// removing, or reordering shards in the middle of the cluster renumbers them, and then the cursor must be reset.
     /// But an entry which is not a cursor of a shard must not be silently ignored, or the rows would be read again.
     CursorTreeNodePtr cursor_for_shard;
     if (stream_settings.cursor)
