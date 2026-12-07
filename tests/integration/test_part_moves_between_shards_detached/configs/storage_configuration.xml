@@ -19,6 +19,13 @@
             <read_only>
                 <path>/read_only/</path>
             </read_only>
+            <!-- Local metadata keeps the disk zero-copy capable. -->
+            <zero_copy>
+                <type>object_storage</type>
+                <object_storage_type>local_blob_storage</object_storage_type>
+                <metadata_type>local</metadata_type>
+                <path>/zero_copy/</path>
+            </zero_copy>
         </disks>
         <policies>
             <two_disks>
@@ -51,6 +58,13 @@
                     </second>
                 </volumes>
             </with_read_only>
+            <zero_copy>
+                <volumes>
+                    <main>
+                        <disk>zero_copy</disk>
+                    </main>
+                </volumes>
+            </zero_copy>
         </policies>
     </storage_configuration>
 </clickhouse>

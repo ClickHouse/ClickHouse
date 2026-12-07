@@ -3827,6 +3827,8 @@ void StorageReplicatedMergeTree::executeClonePartFromShard(const LogEntry & entr
 
         /// Declared after the claim, so the staging directory is removed before its name is released.
         MutableDataPartPtr part = get_part();
+        /// Fetched without zero-copy, so a discarded copy removes the objects it uploaded.
+        part->remove_tmp_policy = IMergeTreeDataPart::BlobsRemovalPolicyForTemporaryParts::REMOVE_BLOBS;
 
         /// `ALTER TABLE ... DETACH` claims a detached name under `lockParts`, so the two are mutually exclusive.
         auto data_parts_lock = lockParts();

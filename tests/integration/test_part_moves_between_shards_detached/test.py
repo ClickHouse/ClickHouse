@@ -16,7 +16,13 @@ s1 = cluster.add_instance(
     "s1",
     main_configs=["configs/merge_tree.xml", "configs/storage_configuration.xml"],
     with_zookeeper=True,
-    tmpfs=["/jbod1:size=100M", "/jbod2:size=100M", "/write_once:size=100M", "/read_only:size=100M"],
+    tmpfs=[
+        "/jbod1:size=100M",
+        "/jbod2:size=100M",
+        "/write_once:size=100M",
+        "/read_only:size=100M",
+        "/zero_copy:size=100M",
+    ],
 )
 
 PART = "all_0_0_0"
@@ -445,6 +451,58 @@ def test_move_refuses_occupant_with_other_invalidated_system_columns(started_clu
     )
     wait_for_move_state(s0, name, "DONE")
     assert s1.query(f"SELECT k, v FROM {name} ORDER BY k").strip() == "1\tfrom_s0"
+
+    drop_tables(name)
+
+
+ZERO_COPY = ", storage_policy = 'zero_copy', allow_remote_fs_zero_copy_replication = 1"
+
+
+def zero_copy_objects():
+    # Removed objects are deleted in the background.
+    s1.query("SYSTEM WAIT BLOBS CLEANUP 'zero_copy'")
+    return int(s1.exec_in_container(["bash", "-c", "find /zero_copy -type f | wc -l"]).strip())
+
+
+def zero_copy_objects_between_attempts(name, attempts, timeout=120):
+    """The object count once `attempts` clone attempts have run and none is running. An attempt
+    starting during the count changes `num_tries`, so the count is retaken."""
+    query = (
+        f"SELECT num_tries, is_currently_executing FROM system.replication_queue"
+        f" WHERE database = currentDatabase() AND table = '{name}'"
+        f" AND type = 'CLONE_PART_FROM_SHARD'"
+    )
+    deadline = time.monotonic() + timeout
+    while True:
+        before = s1.query(query).strip()
+        if before and int(before.split("\t")[0]) >= attempts and before.split("\t")[1] == "0":
+            count = zero_copy_objects()
+            if s1.query(query).strip() == before:
+                return int(before.split("\t")[0]), count
+        assert time.monotonic() < deadline, f"clone attempts: {before!r}, expected {attempts}"
+        time.sleep(0.1)
+
+
+def test_refused_clone_removes_its_objects_with_zero_copy(started_cluster):
+    """A full copy fetched onto a zero-copy disk owns its objects. The refusal is retried until
+    the name is freed, so each discarded copy has to take its objects with it."""
+    name = create_tables("t_zero_copy_refused", dst_settings=ZERO_COPY)
+
+    s0.query(f"INSERT INTO {name} SELECT number, toString(number) FROM numbers(1000)")
+    s1.query(f"INSERT INTO {name} VALUES (2, 'parked_on_s1')")
+    s1.query(f"ALTER TABLE {name} DETACH PART '{PART}'")
+
+    move_to_shard(name)
+    tries, first = zero_copy_objects_between_attempts(name, 2)
+    later_tries, later = zero_copy_objects_between_attempts(name, tries + 3)
+    assert later == first, f"{later - first} objects left by attempts {tries + 1}..{later_tries}"
+    assert not published_to_detached(s1, name), "clone published over an occupied name"
+
+    s1.query(
+        f"ALTER TABLE {name} DROP DETACHED PART '{PART}'", settings={"allow_drop_detached": 1}
+    )
+    wait_for_move_state(s0, name, "DONE")
+    assert s1.query(f"SELECT count() FROM {name}").strip() == "1000"
 
     drop_tables(name)
 
