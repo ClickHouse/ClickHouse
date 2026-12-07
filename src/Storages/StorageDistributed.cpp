@@ -1318,8 +1318,7 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
         columns_to_send = metadata_snapshot->getSampleBlockNonMaterialized().getNames();
 
     ContextPtr sink_context = local_context;
-    /// A flush that waits for the shards must not let them queue the rows: their flush may need
-    /// the worker held by this flush or by another flush waiting for this server.
+    /// Shards must not queue a synchronous send from a flush: flushes of different servers can wait for each other.
     if (insert_sync && async_insert)
     {
         auto context_copy = Context::createCopy(local_context);
