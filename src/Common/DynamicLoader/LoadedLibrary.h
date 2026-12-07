@@ -173,7 +173,8 @@ private:
     std::vector<std::string> version_names_by_index;    /// version index -> version name.
 
     /// Initializers / finalizers.
-    /// glibc passes (argc, argv, envp) to initializers; a plain `void()` initializer simply ignores them.
+    /// Like glibc, we pass the arguments and the environment of the process `(argc, argv, envp)` to initializers;
+    /// a plain `void()` initializer simply ignores them.
     using Initializer = void (*)(int, char **, char **);
     using Finalizer = void (*)();
     Initializer init_function = nullptr;

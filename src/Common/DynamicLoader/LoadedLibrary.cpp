@@ -2,10 +2,14 @@
 #include <Common/DynamicLoader/ThreadLocalStorage.h>
 
 #include <Common/Exception.h>
+#include <Common/ErrnoException.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <string>
+#include <vector>
 
 #include <fcntl.h>
 #include <sys/auxv.h>
@@ -27,6 +31,7 @@ namespace ErrorCodes
     extern const int CANNOT_MPROTECT;
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_FSTAT;
+    extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -35,6 +40,57 @@ namespace DynamicLinker
 
 namespace
 {
+    /// Limits for the `PT_TLS` segment of an object. Real objects are far below them.
+    constexpr uint64_t MAX_THREAD_LOCAL_BLOCK_SIZE = 1ULL << 30;
+    constexpr uint64_t MAX_THREAD_LOCAL_ALIGNMENT = 1ULL << 20;
+
+    /// The arguments of the process, which glibc passes to the initializers of shared objects as
+    /// `(argc, argv, envp)`. A statically linked binary has no portable way to reach the `argv` of `main`,
+    /// so they are read from `/proc/self/cmdline` once.
+    struct ProcessArguments
+    {
+        std::string data;
+        std::vector<char *> argv;
+
+        ProcessArguments()
+        {
+            int file_descriptor = ::open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+            if (file_descriptor < 0)
+                throw ErrnoException(ErrorCodes::CANNOT_OPEN_FILE, "Cannot open /proc/self/cmdline");
+            SCOPE_EXIT({ ::close(file_descriptor); });
+
+            char buffer[4096];
+            while (true)
+            {
+                ssize_t bytes_read = ::read(file_descriptor, buffer, sizeof(buffer));
+                if (bytes_read < 0)
+                {
+                    if (errno == EINTR)
+                        continue;
+                    throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read /proc/self/cmdline");
+                }
+                if (bytes_read == 0)
+                    break;
+                data.append(buffer, static_cast<size_t>(bytes_read));
+            }
+
+            /// Every argument is terminated by a zero byte; make sure the last one is too.
+            if (!data.empty() && data.back() != '\0')
+                data.push_back('\0');
+            for (size_t position = 0; position < data.size(); position = data.find('\0', position) + 1)
+                argv.push_back(data.data() + position);
+            argv.push_back(nullptr);
+        }
+
+        int argc() const { return static_cast<int>(argv.size() - 1); }
+    };
+
+    ProcessArguments & processArguments()
+    {
+        static ProcessArguments arguments;
+        return arguments;
+    }
+
     size_t pageSize()
     {
         static const size_t page_size = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
@@ -220,6 +276,15 @@ void LoadedLibrary::mapAndParse()
                 checkMapped(load_bias + segment.virtual_address, segment.file_size, false, "the thread-local template");
                 tls_template = std::span<const std::byte>(
                     reinterpret_cast<const std::byte *>(load_bias + segment.virtual_address), segment.file_size);
+                /// The block of each thread is allocated with this size and alignment, so they must be sane:
+                /// a huge size would wrap around when rounded up to the alignment.
+                if (segment.memory_size > MAX_THREAD_LOCAL_BLOCK_SIZE)
+                    throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                        "Shared object '{}' has a thread-local block of {} bytes, the maximum is {}",
+                        file_path, segment.memory_size, MAX_THREAD_LOCAL_BLOCK_SIZE);
+                if (segment.alignment > MAX_THREAD_LOCAL_ALIGNMENT || (segment.alignment & (segment.alignment - 1)) != 0)
+                    throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                        "Shared object '{}' has an invalid thread-local alignment {}", file_path, segment.alignment);
                 tls_memory_size = segment.memory_size;
                 tls_alignment = segment.alignment ? segment.alignment : 1;
                 break;
@@ -1057,14 +1122,17 @@ void LoadedLibrary::runInitializers()
     if (initializers_ran)
         return;
 
-    static char * empty_argv[] = {nullptr};
+    /// Pass the same arguments as glibc does: the arguments and the environment of the process.
+    ProcessArguments & arguments = processArguments();
+    int argc = arguments.argc();
+    char ** argv = arguments.argv.data();
 
     if (init_function != nullptr)
-        init_function(0, empty_argv, environ);
+        init_function(argc, argv, environ);
 
     for (Initializer function : init_array)
         if (function != nullptr)
-            function(0, empty_argv, environ);
+            function(argc, argv, environ);
 
     /// Set only now: an object whose initializers did not complete must not have its finalizers run.
     initializers_ran = true;

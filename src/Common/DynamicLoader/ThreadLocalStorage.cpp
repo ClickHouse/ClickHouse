@@ -64,7 +64,11 @@ namespace
         /// aligned_alloc requires a power-of-two alignment of at least sizeof(void*) and a size that is a
         /// multiple of the alignment.
         alignment = std::max(alignment, sizeof(void *));
-        size_t rounded_size = (size + alignment - 1) & ~(alignment - 1);
+        size_t rounded_size = 0;
+        if (__builtin_add_overflow(size, alignment - 1, &rounded_size))
+            throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY,
+                "Cannot allocate {} bytes with alignment {} for a thread-local storage block", size, alignment);
+        rounded_size &= ~(alignment - 1);
         if (rounded_size == 0)
             rounded_size = alignment;
         void * allocation = std::aligned_alloc(alignment, rounded_size);

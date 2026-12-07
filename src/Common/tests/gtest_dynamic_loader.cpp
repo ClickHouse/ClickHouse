@@ -1078,4 +1078,72 @@ TEST(DynamicLoader, ThreadLocalOffsetOutsideOfBlockIsRejected)
     EXPECT_THROW(loader.open(path.string()), DB::Exception);
 }
 
+
+/// A `PT_TLS` segment with an absurd memory size is rejected when the object is opened, instead of making the
+/// first thread-local access allocate a wrapped-around size and zero-fill far past it.
+TEST(DynamicLoader, HugeThreadLocalBlockIsRejected)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_huge_tls";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        __thread int tls_value = 1;
+        int get(void) { return tls_value; }
+    )";
+    if (!compileSharedObject(compiler, directory, "huge_tls", source, traditionalTLSFlag()))
+        GTEST_SKIP() << "cannot compile a general-dynamic thread-local shared object on this platform";
+
+    const fs::path path = directory / "huge_tls.so";
+    {
+        std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+        uint64_t offset = programHeaderOffset(stream, DB::DynamicLinker::SegmentType::ThreadLocalStorage);
+        auto segment = readAt<DB::DynamicLinker::ProgramHeader>(stream, offset);
+        segment.memory_size = 0xfffffffffffffff8ULL;
+        writeAt(stream, offset, segment);
+    }
+
+    DynamicLoader loader;
+    EXPECT_THROW(loader.open(path.string()), DB::Exception);
+}
+
+
+/// Initializers receive the arguments of the process, as they do under `dlopen`.
+TEST(DynamicLoader, InitializerReceivesProcessArguments)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    fs::path directory = fs::temp_directory_path() / "gtest_dynamic_loader_initializer_arguments";
+    fs::create_directories(directory);
+    SCOPE_EXIT({ fs::remove_all(directory); });
+
+    const std::string source = R"(
+        extern void host_record(int);
+        __attribute__((constructor)) static void initialize(int argc, char ** argv, char ** envp)
+        {
+            (void) envp;
+            host_record(argc <= 0 || argv == 0 || argv[0] == 0 || argv[argc] != 0 ? -1 : argc);
+        }
+        int exported(void) { return 0; }
+    )";
+    if (!compileSharedObject(compiler, directory, "initializer_arguments", source))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    recorded_events.clear();
+    DynamicLoader loader;
+    loader.provideSymbol("host_record", reinterpret_cast<void *>(&hostRecord));
+    LoadedLibrary * library = loader.open((directory / "initializer_arguments.so").string());
+
+    ASSERT_EQ(recorded_events.size(), 1);
+    EXPECT_GT(recorded_events[0], 0);
+
+    loader.close(library);
+}
+
 #endif
