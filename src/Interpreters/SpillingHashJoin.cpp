@@ -135,10 +135,11 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
     const std::shared_ptr<TableJoin> & table_join_,
     SharedHeader left_sample_block_,
     SharedHeader right_sample_block_,
-    size_t num_shards) const
+    size_t num_streams,
+    size_t total_streams) const
 {
-    /// A shard is built by one stream, so its in-memory join has the serial layout. The statistics of
-    /// the sizes of the hash table are about the whole right side: a shard neither uses nor updates them.
+    /// The statistics of the sizes of the hash table are about the whole right side: a shard neither
+    /// uses nor updates them.
     auto shard_join = std::make_shared<SpillingHashJoin>(
         table_join_,
         std::move(left_sample_block_),
@@ -146,13 +147,14 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
         tmp_data,
         initial_num_buckets,
         max_num_buckets,
-        HashJoinBuildLayout::oneBucket(1),
+        hash_join->layoutForShard(num_streams),
         HashJoinStatsCollectingParams{},
         any_take_last_row);
 
-    /// A shard has one stream.
-    const size_t share = max_bytes_before_external_join / std::max<size_t>(1, num_shards);
-    const size_t least_share = std::min(max_bytes_before_external_join, min_shard_threshold_for_stream);
+    /// Divided first: the threshold of a join which is not going to spill is close to the largest number.
+    const size_t share = max_bytes_before_external_join / std::max<size_t>(1, total_streams) * num_streams;
+    const size_t least_share
+        = std::min(max_bytes_before_external_join, min_shard_threshold_for_stream * std::max<size_t>(1, num_streams));
     shard_join->max_bytes_before_external_join = std::max<size_t>({1, share, least_share});
 
     if (keep_left_block_order)
@@ -698,6 +700,12 @@ IBlocksStreamPtr SpillingHashJoin::getDelayedBlocks()
 {
     chassert(chosen_join);
     return chosen_join->getDelayedBlocks();
+}
+
+DelayedBlocksBuildPtr SpillingHashJoin::getDelayedBlocksBuild(size_t num_streams)
+{
+    chassert(chosen_join);
+    return chosen_join->getDelayedBlocksBuild(num_streams);
 }
 
 bool SpillingHashJoin::isDelayedBlocksProcessingEnabled() const
