@@ -123,7 +123,11 @@ std::optional<WriteBufferToFileSegment::NoSpace> WriteBufferToFileSegment::tryWr
     catch (const ErrnoException & e)
     {
         const int code = e.getErrno();
-        if (!stop_on_no_space_left_on_device || (code != ENOSPC && code != EDQUOT))
+        bool is_no_space = code == ENOSPC;
+#ifdef EDQUOT
+        is_no_space = is_no_space || code == EDQUOT;
+#endif
+        if (!stop_on_no_space_left_on_device || !is_no_space)
         {
             LOG_WARNING(getLogger("WriteBufferToFileSegment"), "Failed to write to the underlying buffer ({})", file_segment->getInfoForLog());
             throw;

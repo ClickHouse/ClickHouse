@@ -167,7 +167,11 @@ protected:
         chassert(segment_holder->size() == 1);
         if (auto ec = segment_holder->front().getKeyMetadata()->createBaseDirectory(); ec)
         {
-            const bool is_no_space = ec.category() == std::generic_category() && (ec.value() == ENOSPC || ec.value() == EDQUOT);
+            bool is_no_space = ec.value() == ENOSPC;
+#ifdef EDQUOT
+            is_no_space = is_no_space || ec.value() == EDQUOT;
+#endif
+            is_no_space = is_no_space && ec.category() == std::generic_category();
             if (!allow_no_space_left_on_device || !is_no_space)
                 throw std::filesystem::filesystem_error(fmt::format("createBaseDirectory failed for {}", key), ec);
             no_space_for_directory = PreformattedMessage::create(
