@@ -76,7 +76,7 @@ private:
     void createNode()
     {
         shutdown_called = false;
-        node = EphemeralNodeHolder::createSequential(fs::path(path) / "leader_election-", zookeeper);
+        node = EphemeralNodeHolder::createSequential(zkutil::joinZooKeeperPath(path, "leader_election-"), zookeeper);
 
         std::string node_path = node->getPath();
         node_name = node_path.substr(node_path.find_last_of('/') + 1);
@@ -172,7 +172,7 @@ ReplicatedMergeTreeGeoReplicationController::ReplicatedMergeTreeGeoReplicationCo
 void ReplicatedMergeTreeGeoReplicationController::onLeader()
 {
     /// Runs with `state_mutex` held.
-    auto lease_path = fs::path(storage.getZooKeeperPath()) / "regions" / region / "leader_lease";
+    auto lease_path = zkutil::joinZooKeeperPath(storage.getZooKeeperPath(), "regions", region, "leader_lease");
     current_zookeeper->createAncestors(lease_path);
     leader_lease_holder = zkutil::EphemeralNodeHolder::create(lease_path, *current_zookeeper, storage.getReplicaName());
     /// Publish the leader role to the worker threads only after the lease is actually held.
@@ -210,9 +210,9 @@ void ReplicatedMergeTreeGeoReplicationController::resetPreviousTerm()
 
 void ReplicatedMergeTreeGeoReplicationController::enterLeaderElection()
 {
-    auto election_path = fs::path(storage.getZooKeeperPath()) / "regions" / region / "leader_election";
+    auto election_path = zkutil::joinZooKeeperPath(storage.getZooKeeperPath(), "regions", region, "leader_election");
 
-    current_zookeeper->createAncestors(fs::path(election_path) / "leader_election-");
+    current_zookeeper->createAncestors(zkutil::joinZooKeeperPath(election_path, "leader_election-"));
 
     leader_election = std::make_shared<zkutil::LeaderElection>(
         storage.getContext()->getSchedulePool(),
@@ -272,7 +272,7 @@ String ReplicatedMergeTreeGeoReplicationController::addPublishRegionRequests(Coo
     if (region.empty())
         return {};
 
-    auto region_path = fs::path(storage.getZooKeeperPath()) / "replicas" / storage.getReplicaName() / "region";
+    auto region_path = zkutil::joinZooKeeperPath(storage.getZooKeeperPath(), "replicas", storage.getReplicaName(), "region");
 
     /// An existing `region` node is left over from an expired session of a previous owner of the replica name (the
     /// node of a live owner cannot be touched: the `multi` that contains these requests fails on creating

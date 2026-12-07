@@ -28,7 +28,7 @@ namespace ErrorCodes
 /// unchanged (e.g. concat of one String arg), so `column` can alias a subcolumn of the source
 /// Dynamic's backing ColumnVariant; mutate() clones it when shared, unlike assumeMutable() which
 /// would expand the shared subcolumn in place and leave the source ColumnVariant malformed.
-static ColumnPtr expandColumnByFilter(ColumnPtr column, const PaddedPODArray<UInt8> & filter)
+static ColumnPtr expandColumnByFilter(ColumnPtr column, PaddedSpan<const UInt8> filter)
 {
     auto mutable_column = IColumn::mutate(std::move(column));
     mutable_column->expand(filter, false);
