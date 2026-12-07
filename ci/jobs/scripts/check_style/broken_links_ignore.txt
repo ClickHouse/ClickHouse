@@ -7,6 +7,9 @@ https://storage.azure.com
 # The page is reachable, but CI runners get exactly this error for it: HTTP 520 from Cloudflare.
 https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
 https://oauth2.googleapis.com/token
+# Not pages: the endpoints of the BigQuery REST API and of the BigQuery Storage Read API.
+https://bigquery.googleapis.com
+https://bigquerystorage.googleapis.com
 
 # The sources are unavailable to CI but remain relevant documentation references.
 https://enterprise.docs.odigos.io/
@@ -29,3 +32,7 @@ http://xml.org/sax/features/
 http://xml.org/sax/properties/
 http://www.appinf.com/features/
 http://www.appinf.com/properties/
+
+# Not complete links: f-strings in ci/jobs/build_toolchain.py, cut at the version placeholder.
+https://github.com/madler/zlib/releases/download/v
+https://github.com/facebook/zstd/releases/download/v
