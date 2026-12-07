@@ -13,7 +13,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The functions read a `DateTime` without a time zone in the server time zone, whatever `session_timezone` is (the section
+# The functions write a `DateTime` without a time zone in the server time zone, whatever `session_timezone` is (the section
 # `session_timezone` below), so the `String` side is written in it too.
 CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --session_timezone=$($CLICKHOUSE_CLIENT -q 'SELECT serverTimezone()')"
 
@@ -446,6 +446,25 @@ SELECT count() FROM tz WHERE JSONExtractString(j, 'd') = toString(toDateTime(157
 SETTINGS session_timezone = 'Asia/Kathmandu', use_skip_indexes = 1, force_data_skipping_indices = 'idx', use_query_condition_cache = 0;
 SELECT count() FROM tz WHERE JSONExtractString(j, 'd') = toString(toDateTime(1577836805), serverTimezone())
 SETTINGS session_timezone = 'Asia/Kathmandu', use_skip_indexes = 0, use_query_condition_cache = 0;
+"
+
+# A stored string, a date and a date time with a time zone in its type are read as a date time in `session_timezone`, as in the
+# `String` input: typed, dynamic and shared data paths, also inferred as `Dynamic` and inside a `Tuple`.
+$CLICKHOUSE_CLIENT -q "
+SELECT '-- session_timezone, read';
+CREATE TABLE tz_read (j JSON(s String, d Date, k DateTime('Asia/Tokyo')), js JSON(max_dynamic_paths = 0)) ENGINE = Memory;
+INSERT INTO tz_read SELECT j, j FROM (SELECT '{\"s\":\"2020-01-01 00:00:00\",\"x\":\"2020-06-15 12:34:56.789\",\"d\":\"2020-01-01\",\"k\":\"2020-01-01 00:00:00\"}'::JSON(s String, d Date, k DateTime('Asia/Tokyo')) AS j)
+SETTINGS input_format_try_infer_dates = 0, input_format_try_infer_datetimes = 0;
+SELECT toUnixTimestamp(JSONExtract(j, 's', 'DateTime')), JSONExtract(j, 's', 'DateTime') = JSONExtract(j::String, 's', 'DateTime'),
+    JSONExtract(js, 's', 'DateTime64(3)') = JSONExtract(js::String, 's', 'DateTime64(3)'),
+    JSONExtract(j, 'x', 'Nullable(DateTime64(3))') = JSONExtract(j::String, 'x', 'Nullable(DateTime64(3))'),
+    JSONExtract(js, 'd', 'DateTime') = JSONExtract(js::String, 'd', 'DateTime'),
+    JSONExtract(j, 'k', 'DateTime') = JSONExtract(j::String, 'k', 'DateTime'),
+    JSONExtract(js, 'k', 'DateTime64(3)') = JSONExtract(js::String, 'k', 'DateTime64(3)'),
+    toString(JSONExtract(j, 's', 'Dynamic')) = toString(JSONExtract(j::String, 's', 'Dynamic')),
+    JSONExtract(js, 'x', 'Dynamic')::DateTime64(3) = JSONExtract(js::String, 'x', 'Dynamic')::DateTime64(3),
+    JSONExtract(j, 'Tuple(s DateTime, d DateTime)') = JSONExtract(j::String, 'Tuple(s DateTime, d DateTime)')
+FROM tz_read SETTINGS session_timezone = 'Asia/Kathmandu';
 "
 
 # Numbers of all magnitudes in typed `Float64`, `Float32` and `Decimal` paths and in the shared data: the type of a value and its

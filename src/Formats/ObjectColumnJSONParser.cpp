@@ -30,6 +30,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromStringWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
+#include <Common/DateLUT.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Common/digits10.h>
@@ -695,6 +696,10 @@ double ObjectColumnJSONParser::toDouble(const Element & element)
 
 std::string_view ObjectColumnJSONParser::writeText(const IColumn & column, size_t row, const IDataType & type, bool in_scratch)
 {
+    /// A `DateTime` without a time zone in its type is written in the server time zone, so that its text does not depend on
+    /// `session_timezone`.
+    DateLUT::ServerTimezoneScope server_timezone_scope;
+
     /// A decoded type lives until the next row, and another one can take its address.
     has_row_scratch = true;
     auto & serialization = (in_scratch ? row_serializations : serializations)[&type];
