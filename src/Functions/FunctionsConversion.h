@@ -3238,7 +3238,7 @@ struct ConvertTypesImpl
             {
                 auto col_to = ColumnString::create();
 
-                const typename ColVecType::Container & vec_from = col_from->getData();
+                typename ColVecType::ContainerView vec_from = col_from->getData();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = vec_from.size();
@@ -3424,7 +3424,7 @@ struct ConvertTypesImpl
             {
                 auto col_to = ColumnString::create();
 
-                const typename ColVecType::Container & vec_from = col_from->getData();
+                typename ColVecType::ContainerView vec_from = col_from->getData();
                 ColumnString::Chars & data_to = col_to->getChars();
                 ColumnString::Offsets & offsets_to = col_to->getOffsets();
                 size_t size = vec_from.size();

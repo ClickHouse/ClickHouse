@@ -53,7 +53,7 @@ private:
     /// It is possible to track value from previous columns, to calculate continuously across all columns. Not implemented.
 
     template <typename Src, typename Dst>
-    static NO_SANITIZE_UNDEFINED void process(const PaddedPODArray<Src> & src, PaddedPODArray<Dst> & dst, std::optional<NullMapView> null_map)
+    static NO_SANITIZE_UNDEFINED void process(PaddedSpan<const Src> src, PaddedPODArray<Dst> & dst, std::optional<NullMapView> null_map)
     {
         size_t size = src.size();
         dst.resize(size);

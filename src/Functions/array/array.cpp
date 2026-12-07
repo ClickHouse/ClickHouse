@@ -177,14 +177,16 @@ private:
     bool executeNumber(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count) const
     {
         using Container = ColumnVectorOrDecimal<T>::Container;
-        VectorWithMemoryTracking<const Container *> containers(columns.size(), nullptr);
+        using ContainerView = ColumnVectorOrDecimal<T>::ContainerView;
+        VectorWithMemoryTracking<ContainerView> containers;
+        containers.reserve(columns.size());
         for (size_t i = 0; i < columns.size(); ++i)
         {
             const ColumnVectorOrDecimal<T> * concrete_column = checkAndGetColumn<ColumnVectorOrDecimal<T>>(columns[i]);
             if (!concrete_column)
                 return false;
 
-            containers[i] = &concrete_column->getData();
+            containers.push_back(concrete_column->getData());
         }
 
         ColumnVectorOrDecimal<T> & concrete_out_data = assert_cast<ColumnVectorOrDecimal<T> &>(out_data);
@@ -192,7 +194,7 @@ private:
         out_container.resize_exact(columns.size() * input_rows_count);
 
         /// `containers` has an element for every column, so the loop below indexes it without checks.
-        const Container * const * containers_data = containers.data();
+        const ContainerView * containers_data = containers.data();
         for (size_t row_i = 0; row_i < input_rows_count; ++row_i)
         {
             const size_t base = row_i * columns.size();
@@ -203,7 +205,7 @@ private:
 #pragma clang loop unroll(disable) vectorize(disable)
 #endif
             for (size_t col_i = 0; col_i < columns.size(); ++col_i)
-                out_container[base + col_i] = (*containers_data[col_i])[row_i];
+                out_container[base + col_i] = containers_data[col_i][row_i];
         }
         return true;
     }

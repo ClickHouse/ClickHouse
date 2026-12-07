@@ -867,7 +867,7 @@ private:
         {
             auto col_to = ColumnVector<ToType>::create();
 
-            const typename ColVecType::Container & vec_from = col_from->getData();
+            typename ColVecType::ContainerView vec_from = col_from->getData();
             typename ColumnVector<ToType>::Container & vec_to = col_to->getData();
 
             size_t size = vec_from.size();

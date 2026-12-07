@@ -47,7 +47,7 @@ struct ArrayFillImpl
 
         if (column_fill)
         {
-            const IColumn::Filter & fill = column_fill->getData();
+            IColumn::FilterView fill = column_fill->getData();
 
             size_t array_begin = 0;
             size_t array_end = 0;

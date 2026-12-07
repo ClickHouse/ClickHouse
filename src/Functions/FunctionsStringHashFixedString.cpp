@@ -306,7 +306,7 @@ public:
         if (const ColumnIPv6 * col_from_ip = checkAndGetColumn<ColumnIPv6>(arguments[0].column.get()))
         {
             auto col_to = ColumnFixedString::create(Impl::length);
-            const typename ColumnIPv6::Container & data = col_from_ip->getData();
+            typename ColumnIPv6::ContainerView data = col_from_ip->getData();
             auto & chars_to = col_to->getChars();
             const auto length = sizeof(IPv6::UnderlyingType);
             chars_to.resize(input_rows_count * Impl::length);

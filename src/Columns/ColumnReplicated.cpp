@@ -266,7 +266,7 @@ constexpr uint8_t ELEMENTS_PER_ROW_THRESHOLD = 8;
 /// Materializes Replicated(Array) into a full ColumnArray: Each array row is appended as one contiguous element range
 /// via a single insertRangeFrom, instead of gathering the nested data element by element as the generic path
 template <typename T>
-ColumnPtr convertToFullColumnArrayImpl(const ColumnArray & src, const PaddedPODArray<T> & row_indexes)
+ColumnPtr convertToFullColumnArrayImpl(const ColumnArray & src, PaddedSpan<const T> row_indexes)
 {
     const auto & src_offsets = src.getOffsets();
     const IColumn & src_data = src.getData();
@@ -379,21 +379,23 @@ void ColumnReplicated::doInsertRangeFrom(const IColumn & src, size_t start, size
         {
             /// Use insertion_cache to avoid copying of values from source nested column if
             /// we already inserted them earlier and can use indexes of already inserted values.
-            auto insert_rows = [&]<typename IndexType>(const PaddedPODArray<IndexType> & src_indexes)
+            /// The span of the source indexes is taken at every step: the source can be this column,
+            /// and then `insertIndex` reallocates the array it refers to.
+            auto insert_rows = [&]<typename IndexType>(const ColumnVector<IndexType> & src_indexes)
             {
                 for (size_t i = start; i != start + length; ++i)
-                    indexes.insertIndex(getOrInsertSourceRow(*src_replicated, src_indexes[i]));
+                    indexes.insertIndex(getOrInsertSourceRow(*src_replicated, src_indexes.getData()[i]));
             };
 
             const IColumn & src_indexes = *src_replicated->getIndexesColumn();
             if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(&src_indexes))
-                insert_rows(indexes_uint8->getData());
+                insert_rows(*indexes_uint8);
             else if (const auto * indexes_uint16 = typeid_cast<const ColumnUInt16 *>(&src_indexes))
-                insert_rows(indexes_uint16->getData());
+                insert_rows(*indexes_uint16);
             else if (const auto * indexes_uint32 = typeid_cast<const ColumnUInt32 *>(&src_indexes))
-                insert_rows(indexes_uint32->getData());
+                insert_rows(*indexes_uint32);
             else if (const auto * indexes_uint64 = typeid_cast<const ColumnUInt64 *>(&src_indexes))
-                insert_rows(indexes_uint64->getData());
+                insert_rows(*indexes_uint64);
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected indexes column type {} in ColumnReplicated", src_indexes.getName());
         }
@@ -1032,7 +1034,7 @@ namespace
 
 bool isIdentityIndexes(const IColumn & indexes)
 {
-    auto check = [&]<typename IndexType>(const PaddedPODArray<IndexType> & data)
+    auto check = [&]<typename IndexType>(PaddedSpan<const IndexType> data)
     {
         for (size_t i = 0; i != data.size(); ++i)
         {

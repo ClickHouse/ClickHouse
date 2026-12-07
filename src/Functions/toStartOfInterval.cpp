@@ -419,7 +419,7 @@ private:
     /// `result_scale_multiplier` converts the rounded seconds of a DateTime64 argument to the scale of the result.
     template <IntervalKind::Kind unit, typename TimeColumnType, bool saturate, typename ResultContainer>
     static bool tryExecuteArithmeticRounding(
-        const typename TimeColumnType::Container & time_data,
+        typename TimeColumnType::ContainerView time_data,
         ResultContainer & result_data,
         Int64 num_units,
         const DateLUTImpl & time_zone,

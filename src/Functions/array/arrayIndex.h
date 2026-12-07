@@ -355,7 +355,7 @@ private:
           *   2. Target is not a column or an array.
           */
         if constexpr (
-            std::is_same_v<ConcreteAction, IndexOfAssumeSorted> && !std::is_same_v<Target, PaddedPODArray<Result>>
+            std::is_same_v<ConcreteAction, IndexOfAssumeSorted> && !std::is_same_v<Target, PaddedSpan<const Result>>
             && !std::is_same_v<Target, IColumn> && Case == 1)
         {
             return lowerBound(data, target, array_size, current_offset);

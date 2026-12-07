@@ -570,7 +570,7 @@ private:
         const auto needle_nulls = makeNullCheck(needle_type, *needle);
 
         ColumnPtr equals_result;
-        const PaddedPODArray<UInt8> * equals_data = nullptr;
+        std::optional<PaddedSpan<const UInt8>> equals_data;
 
         /// `=` yields `NULL` against a `NULL` operand, so it says nothing when one side is all `NULL`.
         if (!element_nulls.always && !needle_nulls.always)
@@ -581,7 +581,7 @@ private:
                 ->convertToFullColumnIfConst();
 
             const auto * nullable_result = checkAndGetColumn<ColumnNullable>(equals_result.get());
-            equals_data = &assert_cast<const ColumnUInt8 &>(
+            equals_data = assert_cast<const ColumnUInt8 &>(
                 nullable_result ? nullable_result->getNestedColumn() : *equals_result).getData();
         }
 

@@ -54,7 +54,7 @@ namespace
         {
             if (const ColumnVector<T> * src_data_concrete = checkAndGetColumn<ColumnVector<T>>(&src_data))
             {
-                const PaddedPODArray<T> & src_data_vec = src_data_concrete->getData();
+                PaddedSpan<const T> src_data_vec = src_data_concrete->getData();
                 PaddedPODArray<T> & res_data = assert_cast<ColumnVector<T> &>(res_data_col).getData();
 
                 size_t size = src_offsets.size();

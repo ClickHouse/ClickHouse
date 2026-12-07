@@ -319,7 +319,7 @@ public:
             ColumnString::Chars & out_vec = col_str->getChars();
             ColumnString::Offsets & out_offsets = col_str->getOffsets();
 
-            const typename ColumnVector<T>::Container & in_vec = col_vec->getData();
+            typename ColumnVector<T>::ContainerView in_vec = col_vec->getData();
 
             size_t size = in_vec.size();
             out_offsets.resize(size);
@@ -407,7 +407,7 @@ public:
         const ColumnDecimal<T> * col_dec = checkAndGetColumn<ColumnDecimal<T>>(col);
         if (col_dec)
         {
-            const typename ColumnDecimal<T>::Container & in_vec = col_dec->getData();
+            typename ColumnDecimal<T>::ContainerView in_vec = col_dec->getData();
             Impl::executeFloatAndDecimal(in_vec, col_res, sizeof(T));
             return true;
         }
@@ -473,7 +473,7 @@ public:
         const ColumnVector<T> * col_vec = checkAndGetColumn<ColumnVector<T>>(col);
         if (col_vec)
         {
-            const typename ColumnVector<T>::Container & in_vec = col_vec->getData();
+            typename ColumnVector<T>::ContainerView in_vec = col_vec->getData();
             Impl::executeFloatAndDecimal(in_vec, col_res, sizeof(T));
             return true;
         }
@@ -493,7 +493,7 @@ public:
             ColumnString::Chars & out_vec = col_str->getChars();
             ColumnString::Offsets & out_offsets = col_str->getOffsets();
 
-            const typename ColumnUUID::Container & in_vec = col_vec->getData();
+            typename ColumnUUID::ContainerView in_vec = col_vec->getData();
             const UUID* uuid = in_vec.data();
 
             size_t size = in_vec.size();
@@ -540,7 +540,7 @@ public:
         ColumnString::Chars & out_vec = col_str->getChars();
         ColumnString::Offsets & out_offsets = col_str->getOffsets();
 
-        const typename ColumnIPv6::Container & in_vec = col_vec->getData();
+        typename ColumnIPv6::ContainerView in_vec = col_vec->getData();
         const IPv6* ip = in_vec.data();
 
         size_t size = in_vec.size();
@@ -596,7 +596,7 @@ public:
         ColumnString::Chars & out_vec = col_str->getChars();
         ColumnString::Offsets & out_offsets = col_str->getOffsets();
 
-        const typename ColumnIPv4::Container & in_vec = col_vec->getData();
+        typename ColumnIPv4::ContainerView in_vec = col_vec->getData();
         const IPv4* ip = in_vec.data();
 
         size_t size = in_vec.size();

@@ -5,6 +5,7 @@
 #include <Common/HashTable/HashSet.h>
 #include <bit>
 #include <cstring>
+#include <optional>
 #include <Columns/ColumnsCommon.h>
 
 
@@ -510,19 +511,19 @@ INSTANTIATE(Decimal256)
 namespace detail
 {
     template <typename T>
-    const PaddedPODArray<T> * getIndexesData(const IColumn & indexes)
+    std::optional<PaddedSpan<const T>> getIndexesData(const IColumn & indexes)
     {
         auto * column = typeid_cast<const ColumnVector<T> *>(&indexes);
         if (column)
-            return &column->getData();
+            return column->getData();
 
-        return nullptr;
+        return std::nullopt;
     }
 
-    template const PaddedPODArray<UInt8> * getIndexesData<UInt8>(const IColumn & indexes);
-    template const PaddedPODArray<UInt16> * getIndexesData<UInt16>(const IColumn & indexes);
-    template const PaddedPODArray<UInt32> * getIndexesData<UInt32>(const IColumn & indexes);
-    template const PaddedPODArray<UInt64> * getIndexesData<UInt64>(const IColumn & indexes);
+    template std::optional<PaddedSpan<const UInt8>> getIndexesData<UInt8>(const IColumn & indexes);
+    template std::optional<PaddedSpan<const UInt16>> getIndexesData<UInt16>(const IColumn & indexes);
+    template std::optional<PaddedSpan<const UInt32>> getIndexesData<UInt32>(const IColumn & indexes);
+    template std::optional<PaddedSpan<const UInt64>> getIndexesData<UInt64>(const IColumn & indexes);
 }
 
 size_t getLimitForPermutation(size_t column_size, size_t perm_size, size_t limit)

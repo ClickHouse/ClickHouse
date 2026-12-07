@@ -217,7 +217,8 @@ ColumnPtr sortNumericValues(const ColumnType & column, const ColumnArray & array
     else
         res_nested = ColumnType::create();
     typename ColumnType::Container & data = res_nested->getData();
-    data.assign(column.getData());
+    const auto & src_data = column.getData();
+    data.assign(src_data.begin(), src_data.end());
 
     auto sort_range = [](T * from, T * to)
     {

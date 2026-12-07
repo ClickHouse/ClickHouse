@@ -3,6 +3,7 @@
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
@@ -159,6 +160,42 @@ TEST(ColumnInsertFrom, SparseSelfInsertionOfRangeWithOffsetsGrowth)
     {
         const size_t source_row = i % old_size;
         EXPECT_EQ(column->getUInt(i), source_row % 2 ? source_row / 2 + 17 : 0);
+    }
+}
+
+TEST(ColumnInsertFrom, ReplicatedSelfInsertionWithIndexesGrowth)
+{
+    /// The indexes occupy the whole capacity, so the insertion has to reallocate them while it reads them as the source.
+    /// A part of the column and the whole column are inserted in different ways.
+    for (bool whole_column : {false, true})
+    {
+        constexpr size_t num_values = 3;
+        auto nested = ColumnUInt64::create();
+        for (size_t i = 0; i < num_values; ++i)
+            nested->insertValue(i + 17);
+
+        auto indexes = ColumnUInt8::create();
+        auto & indexes_data = indexes->getData();
+        indexes_data.resize(1);
+        indexes_data.resize(indexes_data.capacity());
+        for (size_t i = 0; i < indexes_data.size(); ++i)
+            indexes_data[i] = static_cast<UInt8>(i % num_values);
+        const size_t old_size = indexes_data.size();
+        ASSERT_GT(old_size, num_values);
+
+        MutableColumnPtr nested_column = std::move(nested);
+        MutableColumnPtr indexes_column = std::move(indexes);
+        auto column = ColumnReplicated::create(std::move(nested_column), std::move(indexes_column));
+
+        const size_t start = whole_column ? 0 : 1;
+        const size_t length = old_size - start;
+        column->insertRangeFrom(*column, start, length);
+
+        ASSERT_EQ(column->size(), old_size + length);
+        for (size_t i = 0; i < old_size; ++i)
+            EXPECT_EQ(column->getUInt(i), i % num_values + 17);
+        for (size_t i = 0; i < length; ++i)
+            EXPECT_EQ(column->getUInt(old_size + i), (start + i) % num_values + 17);
     }
 }
 

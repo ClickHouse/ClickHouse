@@ -672,7 +672,7 @@ public:
                 }
 
                 PaddedPODArray<Float32> ref_dequantized;
-                const PaddedPODArray<Float32> * ref_values = nullptr;
+                std::optional<PaddedSpan<const Float32>> ref_values;
                 if (type_y == TypeIndex::Int8)
                 {
                     const auto & ref_codes = assert_cast<const ColumnVector<Int8> &>(reference_vector.getData()).getData();
@@ -680,11 +680,11 @@ public:
                     ref_dequantized.resize(ref_codes.size());
                     for (size_t i = 0; i < ref_codes.size(); ++i)
                         ref_dequantized[i] = dequant_ref[static_cast<uint8_t>(ref_codes[i])];
-                    ref_values = &ref_dequantized;
+                    ref_values = ref_dequantized;
                 }
                 else
                 {
-                    ref_values = &assert_cast<const ColumnVector<Float32> &>(reference_vector.getData()).getData();
+                    ref_values = assert_cast<const ColumnVector<Float32> &>(reference_vector.getData()).getData();
                 }
                 return ref_is_const
                     ? executeOneBitAsymmetricDistanceCalculation<Float32, true>(
@@ -1194,18 +1194,18 @@ private:
 
         /// For the sake of speed, downcast the reference vector to CalcT if `precision` is low enough
         const auto & array_data = static_cast<const ColumnVector<RefT> &>(col_y.getData()).getData();
-        const PaddedPODArray<CalcT> * data_ptr = nullptr;
+        std::optional<PaddedSpan<const CalcT>> data_ptr;
         PaddedPODArray<CalcT> array_data_downcasted;
         if constexpr (!std::is_same_v<RefT, CalcT>)
         {
             array_data_downcasted.resize(array_data.size());
             for (size_t i = 0; i < array_data.size(); ++i)
                 array_data_downcasted[i] = static_cast<CalcT>(array_data[i]);
-            data_ptr = &array_data_downcasted;
+            data_ptr = array_data_downcasted;
         }
         else
         {
-            data_ptr = &array_data;
+            data_ptr = array_data;
         }
 
         /// Only needed for non-const reference vectors
@@ -1434,10 +1434,10 @@ private:
         /// Float32 buffer once, up front. `parseInternalArguments` guarantees the reference element type is exactly Float32 or Int8.
         const IColumn & ref_data_column = col_y.getData();
         PaddedPODArray<Float32> ref_dequantized;
-        const PaddedPODArray<Float32> * ref_data_ptr = nullptr;
+        std::optional<PaddedSpan<const Float32>> ref_data_ptr;
         if (const auto * ref_f32 = checkAndGetColumn<ColumnVector<Float32>>(&ref_data_column))
         {
-            ref_data_ptr = &ref_f32->getData();
+            ref_data_ptr = ref_f32->getData();
         }
         else
         {
@@ -1446,7 +1446,7 @@ private:
             ref_dequantized.resize(ref_codes.size());
             for (size_t i = 0; i < ref_codes.size(); ++i)
                 ref_dequantized[i] = dequant_ref[static_cast<uint8_t>(ref_codes[i])];
-            ref_data_ptr = &ref_dequantized;
+            ref_data_ptr = ref_dequantized;
         }
         const auto & ref_array_data = *ref_data_ptr;
         [[maybe_unused]] const auto & ref_offsets = col_y.getOffsets();

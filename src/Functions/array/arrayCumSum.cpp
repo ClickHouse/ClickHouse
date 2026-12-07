@@ -139,7 +139,7 @@ struct ArrayCumSumImpl
             return true;
         }
 
-        const typename ColVecType::Container & data = column->getData();
+        typename ColVecType::ContainerView data = column->getData();
         IColumn::OffsetsView offsets = array.getOffsets();
 
         typename ColVecResult::MutablePtr res_nested;

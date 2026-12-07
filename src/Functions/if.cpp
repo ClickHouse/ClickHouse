@@ -91,7 +91,7 @@ concept is_native_int_or_decimal_v
     (vr) = *(reinterpret_cast<ResultType *>(&tmp));
 
 template <typename ArrayCond, typename ArrayA, typename ArrayB, typename ArrayResult, typename ResultType>
-inline void fillVectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, ArrayResult & res)
+inline void fillVectorVector(ArrayCond cond, ArrayA a, ArrayB b, ArrayResult & res)
 {
 
     size_t size = cond.size();
@@ -111,7 +111,7 @@ inline void fillVectorVector(const ArrayCond & cond, const ArrayA & a, const Arr
 }
 
 template <typename ArrayCond, typename ArrayA, typename B, typename ArrayResult, typename ResultType>
-inline void fillVectorConstant(const ArrayCond & cond, const ArrayA & a, B b, ArrayResult & res)
+inline void fillVectorConstant(ArrayCond cond, ArrayA a, B b, ArrayResult & res)
 {
     size_t size = cond.size();
     for (size_t i = 0; i < size; ++i)
@@ -128,7 +128,7 @@ inline void fillVectorConstant(const ArrayCond & cond, const ArrayA & a, B b, Ar
 }
 
 template <typename ArrayCond, typename A, typename ArrayB, typename ArrayResult, typename ResultType>
-inline void fillConstantVector(const ArrayCond & cond, A a, const ArrayB & b, ArrayResult & res)
+inline void fillConstantVector(ArrayCond cond, A a, ArrayB b, ArrayResult & res)
 {
     size_t size = cond.size();
     for (size_t i = 0; i < size; ++i)
@@ -145,7 +145,7 @@ inline void fillConstantVector(const ArrayCond & cond, A a, const ArrayB & b, Ar
 }
 
 template <typename ArrayCond, typename A, typename B, typename ArrayResult, typename ResultType>
-inline void fillConstantConstant(const ArrayCond & cond, A a, B b, ArrayResult & res)
+inline void fillConstantConstant(ArrayCond cond, A a, B b, ArrayResult & res)
 {
     size_t size = cond.size();
 
@@ -187,13 +187,13 @@ inline void fillConstantConstant(const ArrayCond & cond, A a, B b, ArrayResult &
 template <typename A, typename B, typename ResultType>
 struct NumIfImpl
 {
-    using ArrayCond = PaddedPODArray<UInt8>;
-    using ArrayA = typename ColumnVector<A>::Container;
-    using ArrayB = typename ColumnVector<B>::Container;
+    using ArrayCond = PaddedSpan<const UInt8>;
+    using ArrayA = typename ColumnVector<A>::ContainerView;
+    using ArrayB = typename ColumnVector<B>::ContainerView;
     using ColVecResult = ColumnVector<ResultType>;
     using ArrayResult = typename ColVecResult::Container;
 
-    static ColumnPtr vectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, UInt32)
+    static ColumnPtr vectorVector(ArrayCond cond, ArrayA a, ArrayB b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -202,7 +202,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr vectorConstant(const ArrayCond & cond, const ArrayA & a, B b, UInt32)
+    static ColumnPtr vectorConstant(ArrayCond cond, ArrayA a, B b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -211,7 +211,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr constantVector(const ArrayCond & cond, A a, const ArrayB & b, UInt32)
+    static ColumnPtr constantVector(ArrayCond cond, A a, ArrayB b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -220,7 +220,7 @@ struct NumIfImpl
         return col_res;
     }
 
-    static ColumnPtr constantConstant(const ArrayCond & cond, A a, B b, UInt32)
+    static ColumnPtr constantConstant(ArrayCond cond, A a, B b, UInt32)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size);
@@ -235,14 +235,14 @@ template <typename A, typename B, typename R>
 struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
 {
     using ResultType = Decimal<R>;
-    using ArrayCond = PaddedPODArray<UInt8>;
-    using ArrayA = typename ColumnDecimal<Decimal<A>>::Container;
-    using ArrayB = typename ColumnDecimal<Decimal<B>>::Container;
+    using ArrayCond = PaddedSpan<const UInt8>;
+    using ArrayA = typename ColumnDecimal<Decimal<A>>::ContainerView;
+    using ArrayB = typename ColumnDecimal<Decimal<B>>::ContainerView;
     using ColVecResult = ColumnDecimal<ResultType>;
     using Block = ColumnsWithTypeAndName;
     using ArrayResult = typename ColVecResult::Container;
 
-    static ColumnPtr vectorVector(const ArrayCond & cond, const ArrayA & a, const ArrayB & b, UInt32 scale)
+    static ColumnPtr vectorVector(ArrayCond cond, ArrayA a, ArrayB b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -251,7 +251,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr vectorConstant(const ArrayCond & cond, const ArrayA & a, B b, UInt32 scale)
+    static ColumnPtr vectorConstant(ArrayCond cond, ArrayA a, B b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -260,7 +260,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr constantVector(const ArrayCond & cond, A a, const ArrayB & b, UInt32 scale)
+    static ColumnPtr constantVector(ArrayCond cond, A a, ArrayB b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -269,7 +269,7 @@ struct NumIfImpl<Decimal<A>, Decimal<B>, Decimal<R>>
         return col_res;
     }
 
-    static ColumnPtr constantConstant(const ArrayCond & cond, A a, B b, UInt32 scale)
+    static ColumnPtr constantConstant(ArrayCond cond, A a, B b, UInt32 scale)
     {
         size_t size = cond.size();
         auto col_res = ColVecResult::create(size, scale);
@@ -558,7 +558,7 @@ private:
         const ColumnConst * col_then_const_fixed = checkAndGetColumnConst<ColumnFixedString>(col_then_untyped);
         const ColumnConst * col_else_const_fixed = checkAndGetColumnConst<ColumnFixedString>(col_else_untyped);
 
-        const PaddedPODArray<UInt8> & cond_data = cond_col->getData();
+        PaddedSpan<const UInt8> cond_data = cond_col->getData();
         size_t rows = cond_data.size();
 
         if (isFixedString(result_type))
@@ -647,7 +647,7 @@ private:
         const ColumnConst * col_arr_then_const = checkAndGetColumnConst<ColumnArray>(col_then_untyped);
         const ColumnConst * col_arr_else_const = checkAndGetColumnConst<ColumnArray>(col_else_untyped);
 
-        const PaddedPODArray<UInt8> & cond_data = cond_col->getData();
+        PaddedSpan<const UInt8> cond_data = cond_col->getData();
         size_t rows = cond_data.size();
 
         if ((col_arr_then || col_arr_then_const)

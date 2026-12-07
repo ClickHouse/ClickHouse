@@ -54,7 +54,7 @@ struct KeyMatcherVector
 {
     using T = typename ColumnType::ValueType;
 
-    const typename ColumnType::Container & data;
+    typename ColumnType::ContainerView data;
     T key_value;
 
     [[nodiscard]] bool match(size_t keys_row) const

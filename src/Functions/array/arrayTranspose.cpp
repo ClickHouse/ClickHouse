@@ -307,7 +307,7 @@ private:
         if (!src_col)
             return false;
 
-        const PaddedPODArray<T> & src_vec = src_col->getData();
+        PaddedSpan<const T> src_vec = src_col->getData();
         PaddedPODArray<T> & res_vec = typeid_cast<ColumnType &>(res_data).getData();
         res_vec.resize(src_vec.size());
 

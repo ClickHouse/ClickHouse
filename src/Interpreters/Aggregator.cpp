@@ -629,9 +629,10 @@ static ColumnRawPtrs makeRawKeyColumnsForMerging(const Columns & columns, size_t
 /// Extract aggregate column data from columns with fixed layout (aggregates at positions keys_size..keys_size+aggregates_size-1).
 static Aggregator::AggregateColumnsConstData makeAggregateColumnsData(const Columns & columns, size_t keys_size, size_t aggregates_size)
 {
-    Aggregator::AggregateColumnsConstData aggregate_columns(aggregates_size);
+    Aggregator::AggregateColumnsConstData aggregate_columns;
+    aggregate_columns.reserve(aggregates_size);
     for (size_t i = 0; i < aggregates_size; ++i)
-        aggregate_columns[i] = &typeid_cast<const ColumnAggregateFunction &>(*columns[keys_size + i]).getData();
+        aggregate_columns.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[keys_size + i]).getData());
     return aggregate_columns;
 }
 
@@ -6682,7 +6683,7 @@ void NO_INLINE Aggregator::mergeStreamsImplCase(
                 row_end,
                 places.get(),
                 offsets_of_aggregate_states[j],
-                aggregate_columns_data[j]->data(),
+                aggregate_columns_data[j].data(),
                 (*deferred_ptr)[j].dst_places,
                 (*deferred_ptr)[j].src_places,
                 aggregates_pool);
@@ -6692,7 +6693,7 @@ void NO_INLINE Aggregator::mergeStreamsImplCase(
                 row_end,
                 places.get(),
                 offsets_of_aggregate_states[j],
-                aggregate_columns_data[j]->data(),
+                aggregate_columns_data[j].data(),
                 *thread_pool,
                 is_cancelled,
                 aggregates_pool);
@@ -6768,7 +6769,7 @@ void NO_INLINE Aggregator::mergeStreamsImpl(
         chassert(aggregate_columns_data.size() == 1);
         if (!arena_for_keys)
             arena_for_keys = aggregates_pool;
-        const auto & other_aggregated_counts = *aggregate_columns_data[0];
+        const auto & other_aggregated_counts = aggregate_columns_data[0];
         if (no_more_keys)
         {
             for (size_t row = row_begin; row < row_end; row++)
@@ -6891,7 +6892,7 @@ void NO_INLINE Aggregator::mergeWithoutKeyStreamsImpl(
     if (is_simple_count)
     {
         chassert(aggregate_columns_data.size() == 1);
-        const auto & other_aggregated_counts = *aggregate_columns_data[0];
+        const auto & other_aggregated_counts = aggregate_columns_data[0];
         for (size_t row = row_begin; row < row_end; ++row)
             getCountState(res) += getCountState(other_aggregated_counts[row]);
 
@@ -6905,21 +6906,21 @@ void NO_INLINE Aggregator::mergeWithoutKeyStreamsImpl(
         {
             if (aggregate_functions[i]->isParallelizeMergePrepareNeeded())
             {
-                AggregateDataPtrs data_vec{res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row]};
+                AggregateDataPtrs data_vec{res + offsets_of_aggregate_states[i], aggregate_columns_data[i][row]};
                 aggregate_functions[i]->parallelizeMergePrepare(data_vec, *thread_pool, is_cancelled);
             }
 
             if (aggregate_functions[i]->isAbleToParallelizeMerge() && aggregate_functions[i]->isParallelizeMergePrepareNeeded())
             {
-                AggregateDataPtrs places{res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row]};
+                AggregateDataPtrs places{res + offsets_of_aggregate_states[i], aggregate_columns_data[i][row]};
                 aggregate_functions[i]->parallelizeMergeMulti(places, *thread_pool, is_cancelled, result.aggregates_pool);
             }
             else if (aggregate_functions[i]->isAbleToParallelizeMerge())
                 aggregate_functions[i]->merge(
-                    res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row], *thread_pool, is_cancelled, result.aggregates_pool);
+                    res + offsets_of_aggregate_states[i], aggregate_columns_data[i][row], *thread_pool, is_cancelled, result.aggregates_pool);
             else
                 aggregate_functions[i]->merge(
-                    res + offsets_of_aggregate_states[i], (*aggregate_columns_data[i])[row], result.aggregates_pool);
+                    res + offsets_of_aggregate_states[i], aggregate_columns_data[i][row], result.aggregates_pool);
         }
     }
 }

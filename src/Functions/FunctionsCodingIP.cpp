@@ -339,7 +339,7 @@ private:
 
         if (const ColumnType * col = typeid_cast<const ColumnType *>(column.get()))
         {
-            const typename ColumnType::Container & vec_in = col->getData();
+            typename ColumnType::ContainerView vec_in = col->getData();
 
             auto col_res = ColumnString::create();
 
@@ -615,7 +615,7 @@ public:
 
         if (const ColumnUInt64 * col = typeid_cast<const ColumnUInt64 *>(column.get()))
         {
-            const ColumnUInt64::Container & vec_in = col->getData();
+            ColumnUInt64::ContainerView vec_in = col->getData();
 
             auto col_res = ColumnString::create();
 

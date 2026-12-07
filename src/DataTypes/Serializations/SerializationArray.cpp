@@ -155,7 +155,7 @@ namespace
 {
     void serializeArraySizesPositionIndependent(const IColumn & offsets_column, WriteBuffer & ostr, UInt64 offset, UInt64 limit)
     {
-        const ColumnArray::Offsets & offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
+        ColumnArray::OffsetsView offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
         size_t size = offset_values.size();
 
         if (!size)
@@ -457,7 +457,7 @@ size_t SerializationArray::deserializeOffsetsBinaryBulkAndGetNestedLimit(
     if (!deserializeOffsetsBinaryBulk(offsets_column, limit, settings, cache))
         return 0;
 
-    const ColumnArray::Offsets & offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
+    ColumnArray::OffsetsView offset_values = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
 
     /// Number of values corresponding with `offset_values` must be read.
     size_t last_offset = offset_values.back();

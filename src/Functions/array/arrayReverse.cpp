@@ -204,7 +204,7 @@ bool FunctionArrayReverse::executeNumber(const IColumn & src_data, ColumnArray::
 
     if (const ColVecType * src_data_concrete = checkAndGetColumn<ColVecType>(&src_data))
     {
-        const PaddedPODArray<T> & src_vec = src_data_concrete->getData();
+        PaddedSpan<const T> src_vec = src_data_concrete->getData();
         PaddedPODArray<T> & res_vec = typeid_cast<ColVecType &>(res_data).getData();
         res_vec.resize(src_data.size());
 

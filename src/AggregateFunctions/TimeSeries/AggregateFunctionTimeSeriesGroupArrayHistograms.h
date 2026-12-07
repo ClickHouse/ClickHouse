@@ -50,7 +50,7 @@ template <typename TimestampType>
 struct AggregateFunctionTimeSeriesGroupArrayHistogramsData
 {
     using TimestampColumnType = ColumnVectorOrDecimal<TimestampType>;
-    using Timestamps = typename TimestampColumnType::Container;
+    using TimestampsView = typename TimestampColumnType::ContainerView;
 
     /// Rows `offset` to `offset + size` of `source`, a tuple column held by `sources`, with the timestamps of the first and the last row.
     struct Range
@@ -77,7 +77,7 @@ struct AggregateFunctionTimeSeriesGroupArrayHistogramsData
     VectorWithMemoryTracking<ColumnTuple::Ptr> sources;
     RangesOrder ranges_order = RangesOrder::GloballySorted;
 
-    static const Timestamps & getTimestamps(const ColumnTuple & tuple)
+    static TimestampsView getTimestamps(const ColumnTuple & tuple)
     {
         return assert_cast<const TimestampColumnType &>(tuple.getColumn(TimeSeriesHistogramsColumns::getTimestampPosition())).getData();
     }

@@ -2275,7 +2275,8 @@ ColumnPtr RecordBatchDecoder::decodeRunEndEncoded(
         if (values_null_map)
         {
             auto extended_null_map = ColumnUInt8::create();
-            extended_null_map->getData().assign(values_null_map->getData());
+            const auto & old_null_map = values_null_map->getData();
+            extended_null_map->getData().assign(old_null_map.begin(), old_null_map.end());
             extended_null_map->getData().push_back(default_is_null);
             values_null_map = std::move(extended_null_map);
         }

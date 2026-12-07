@@ -1947,7 +1947,7 @@ ColumnPtr ColumnArray::replicateNumber(OffsetsView replicate_offsets) const
 
     ColumnArray & res_arr = typeid_cast<ColumnArray &>(*res);
 
-    const typename ColVecType::Container & src_data = typeid_cast<const ColVecType &>(*data).getData();
+    typename ColVecType::ContainerView src_data = typeid_cast<const ColVecType &>(*data).getData();
     OffsetsView src_offsets = getOffsets();
 
     typename ColVecType::Container & res_data = typeid_cast<ColVecType &>(res_arr.getData()).getData();

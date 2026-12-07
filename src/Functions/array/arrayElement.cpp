@@ -293,11 +293,14 @@ private:
     static ColumnPtr executeGeneric(
         const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder);
 
+    /// Takes the column of indices rather than a span of them, and takes the span next to the loop that reads it.
+    /// A span in the arguments is live through the whole function, which is inlined into a very large one,
+    /// and the register allocator then keeps the pointer in memory and reloads it for every row.
     template <typename IndexType>
     static ColumnPtr executeConst(
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
-        const PaddedPODArray<IndexType> & indices,
+        const ColumnVector<IndexType> & index_column,
         ArrayImpl::NullMapBuilder<mode> & builder,
         size_t input_rows_count);
 
@@ -1633,7 +1636,7 @@ NO_SANITIZE_UNSIGNED_OVERFLOW
 ColumnPtr FunctionArrayElement<mode>::executeConst(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
-    const PaddedPODArray<IndexType> & indices,
+    const ColumnVector<IndexType> & index_column,
     ArrayImpl::NullMapBuilder<mode> & builder,
     size_t input_rows_count)
 {
@@ -1662,6 +1665,7 @@ ColumnPtr FunctionArrayElement<mode>::executeConst(
         const auto default_marker = static_cast<Position>(array_size);
         size_t num_defaults = 0;
 
+        const auto & indices = index_column.getData();
         for (size_t i = 0; i < rows; ++i)
         {
             IndexType index = indices[i];
@@ -1786,7 +1790,7 @@ ColumnPtr FunctionArrayElement<mode>::executeArgument(
 
     ColumnPtr res = executeNumber<IndexType>(arguments, result_type, index_data, builder);
     if (!res)
-        res = executeConst<IndexType>(arguments, result_type, index_data, builder, input_rows_count);
+        res = executeConst<IndexType>(arguments, result_type, *index, builder, input_rows_count);
     if (!res)
         res = executeString<IndexType>(arguments, index_data, builder);
     if (!res)
@@ -2096,8 +2100,8 @@ struct MatcherStringConst
 template <typename DataType, typename IndexType>
 struct MatcherNumber
 {
-    const PaddedPODArray<DataType> & data;
-    const PaddedPODArray<IndexType> & index;
+    PaddedSpan<const DataType> data;
+    PaddedSpan<const IndexType> index;
 
     [[nodiscard]] bool match(size_t row_data, size_t row_index) const { return data[row_data] == static_cast<DataType>(index[row_index]); }
 };
@@ -2105,7 +2109,7 @@ struct MatcherNumber
 template <typename DataType>
 struct MatcherNumberConst
 {
-    const PaddedPODArray<DataType> & data;
+    PaddedSpan<const DataType> data;
     DataType index;
 
     [[nodiscard]] bool match(size_t row_data, size_t /* row_index */) const { return data[row_data] == index; }
@@ -2635,7 +2639,7 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
             result_null_map = &assert_cast<ColumnUInt8 &>(*null_map_holder).getData();
         }
 
-        auto fill = [&]<typename IndexType>(const PaddedPODArray<IndexType> & indices)
+        auto fill = [&]<typename IndexType>(PaddedSpan<const IndexType> indices)
         {
             size_t out = 0;
             for (size_t row = 0; row < input_rows_count; ++row)
@@ -2743,7 +2747,7 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
         result_null_map = &assert_cast<ColumnUInt8 &>(*null_map_holder).getData();
     }
 
-    auto generic_process = [&]<typename IndexType>(const PaddedPODArray<IndexType> & indices)
+    auto generic_process = [&]<typename IndexType>(PaddedSpan<const IndexType> indices)
     {
         size_t out = 0;
         for (size_t row = 0; row < input_rows_count; ++row)
@@ -2922,7 +2926,7 @@ template <typename T>
         result_data[output_row] = std::bit_cast<T>(word);
     };
 
-    auto process = [&]<typename IndexType>(const PaddedPODArray<IndexType> & indices)
+    auto process = [&]<typename IndexType>(PaddedSpan<const IndexType> indices)
     {
         size_t output_row = 0;
         for (size_t row = 0; row < input_rows_count; ++row)

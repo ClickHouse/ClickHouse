@@ -276,7 +276,7 @@ struct BloomFilterHash
         if (unlikely(!index_column))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column type was passed to the bloom filter index.");
 
-        const typename ColumnDecimal<Type>::Container & vec_from = index_column->getData();
+        typename ColumnDecimal<Type>::ContainerView vec_from = index_column->getData();
 
         for (size_t index = 0, size = vec.size(); index < size; ++index)
         {
@@ -297,7 +297,7 @@ struct BloomFilterHash
         if (unlikely(!index_column))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} was passed to the bloom filter index", column->getName());
 
-        const typename ColumnVector<Type>::Container & vec_from = index_column->getData();
+        typename ColumnVector<Type>::ContainerView vec_from = index_column->getData();
 
         /// Because we're missing the precision of float in the Field.h
         /// to be consistent, we need to convert Float32 to Float64 processing, also see: BloomFilterHash::hashWithField

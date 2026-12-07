@@ -87,7 +87,7 @@ struct ArrayCountImpl
             return ColumnVector<ResultType>::create(array.size(), ResultType(0));
         }
 
-        const IColumn::Filter & filter = column_filter->getData();
+        IColumn::FilterView filter = column_filter->getData();
         IColumn::OffsetsView offsets = array.getOffsets();
         auto out_column = ColumnVector<ResultType>::create(offsets.size());
         typename ColumnVector<ResultType>::Container & out_counts = out_column->getData();

@@ -105,7 +105,7 @@ struct ArrayCumSumNonNegativeImpl
             return false;
 
         IColumn::OffsetsView offsets = array.getOffsets();
-        const typename ColVecType::Container & data = column->getData();
+        typename ColVecType::ContainerView data = column->getData();
 
         typename ColVecResult::MutablePtr res_nested;
         if constexpr (is_decimal<Element>)

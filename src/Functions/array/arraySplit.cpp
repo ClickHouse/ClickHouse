@@ -46,7 +46,7 @@ struct ArraySplitImpl
 
         if (column_cut)
         {
-            const IColumn::Filter & cut = column_cut->getData();
+            IColumn::FilterView cut = column_cut->getData();
 
             size_t pos = 0;
 

@@ -210,7 +210,7 @@ namespace
 template <bool with_where, typename TTLType, typename WhereColumnType, typename ValueExtractor>
 void updateTTLInfo(
     MergeTreeDataPartTTLInfo & ttl_info,
-    const PaddedPODArray<TTLType> & ttl_data,
+    PaddedSpan<const TTLType> ttl_data,
     const WhereColumnType * where_column,
     ValueExtractor && value_extractor)
 {

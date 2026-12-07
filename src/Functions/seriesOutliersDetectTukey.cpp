@@ -108,7 +108,7 @@ private:
         if (!src_data_concrete)
             return false;
 
-        const PaddedPODArray<T> & src_vec = src_data_concrete->getData();
+        PaddedSpan<const T> src_vec = src_data_concrete->getData();
 
         auto outliers = ColumnFloat64::create();
         auto & outlier_data = outliers->getData();

@@ -220,7 +220,7 @@ ColumnPtr IPolygonDictionary::getColumn(
             }
             else
             {
-                auto & attribute_data = attribute_values_column_typed->getData();
+                const auto & attribute_data = attribute_values_column_typed->getData();
                 auto & result_data = result_column_typed.getData();
 
                 if (is_short_circuit)

@@ -91,7 +91,7 @@ typename ColumnVector<IndexType>::Container & ColumnIndex::getIndexesData()
 }
 
 template <typename IndexType>
-const typename ColumnVector<IndexType>::Container & ColumnIndex::getIndexesData() const
+typename ColumnVector<IndexType>::ContainerView ColumnIndex::getIndexesData() const
 {
     const auto * positions_ptr = typeid_cast<const ColumnVector<IndexType> *>(indexes.get());
     if (!positions_ptr)
@@ -261,11 +261,12 @@ void ColumnIndex::insertIndexesRange(const IColumn & column, size_t offset, size
             {
                 using CurIndexType = decltype(cur_type);
                 auto & indexes_data = getIndexesData<CurIndexType>();
-                const auto & column_data = column_ptr->getData();
 
                 size_t size = indexes_data.size();
                 indexes_data.resize(size + limit);
 
+                /// The span is taken after the resize: `column` can be the column of indexes itself.
+                const auto & column_data = column_ptr->getData();
                 for (size_t i = 0; i < limit; ++i)
                     indexes_data[size + i] = static_cast<CurIndexType>(column_data[offset + i]);
             };
@@ -301,11 +302,12 @@ void ColumnIndex::insertIndexesRangeWithShift(const IColumn & column, size_t off
         auto copy = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
         {
             auto & indexes_data = getIndexesData<CurIndexType>();
-            const auto & column_data = column_ptr->getData();
 
             size_t size = indexes_data.size();
             indexes_data.resize(size + limit);
 
+            /// The span is taken after the resize: `column` can be the column of indexes itself.
+            const auto & column_data = column_ptr->getData();
             for (size_t i = 0; i < limit; ++i)
                 indexes_data[size + i] = static_cast<CurIndexType>(static_cast<CurIndexType>(column_data[offset + i]) + shift);
         };
@@ -508,7 +510,7 @@ void ColumnIndex::countRowsInIndexedData(ColumnUInt64::Container & counts) const
 {
     auto counter = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
     {
-        auto & data = getIndexesData<CurIndexType>();
+        const auto & data = getIndexesData<CurIndexType>();
         for (auto pos : data)
             ++counts[pos];
     };
@@ -522,7 +524,7 @@ bool ColumnIndex::containsDefault() const
     auto check_contains_default = [&](auto x)
     {
         using CurIndexType = decltype(x);
-        auto & data = getIndexesData<CurIndexType>();
+        const auto & data = getIndexesData<CurIndexType>();
         for (auto pos : data)
         {
             if (pos == 0)
@@ -564,7 +566,7 @@ void ColumnIndex::collectSerializedValueSizes(
     auto func = [&](auto x)
     {
         using CurIndexType = decltype(x);
-        auto & data = getIndexesData<CurIndexType>();
+        const auto & data = getIndexesData<CurIndexType>();
 
         size_t rows = sizes.size();
         for (size_t i = 0; i < rows; ++i)

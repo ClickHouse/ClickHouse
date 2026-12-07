@@ -48,7 +48,7 @@ struct NumericArraySource : public ArraySourceImpl<NumericArraySource<T>>
     using SinkType = NumericArraySink<T>;
 
     const ColVecType & column;
-    const typename ColVecType::Container & elements;
+    typename ColVecType::ContainerView elements;
     typename ColumnArray::OffsetsView offsets;
 
     size_t row_num = 0;
@@ -431,7 +431,7 @@ struct EnumSource
 
     using SinkType = StringSink;
 
-    const typename Column::Container & data;
+    typename Column::ContainerView data;
     const EnumDataType & data_type;
 
     size_t row_num = 0;

@@ -390,23 +390,23 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// Avoids copying the whole filter into a fresh vector on every window.
         IColumn::Filter constant_mask;
         std::optional<FilterDescription> filter_description;
-        const IColumn::Filter * mask_data = nullptr;
+        std::optional<IColumn::FilterView> mask_data;
         if (constant_filter.always_true)
         {
             constant_mask.assign(num_elements, static_cast<UInt8>(1));
-            mask_data = &constant_mask;
+            mask_data = constant_mask;
         }
         else if (constant_filter.always_false)
         {
             constant_mask.assign(num_elements, static_cast<UInt8>(0));
-            mask_data = &constant_mask;
+            mask_data = constant_mask;
         }
         else
         {
             filter_description.emplace(*filter_column);
             mask_data = filter_description->data;
         }
-        const IColumn::Filter & mask = *mask_data;
+        IColumn::FilterView mask = *mask_data;
 
         size_t survivors = countBytesInFilter(mask);
         /// Skip dead windows, but still emit one structured empty block for the last one
