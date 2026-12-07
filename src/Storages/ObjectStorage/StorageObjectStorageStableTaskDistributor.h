@@ -30,13 +30,18 @@ public:
         std::chrono::milliseconds wait_for_owner_ = std::chrono::milliseconds(0),
         QueryStatusPtr query_status_ = nullptr);
 
-    ObjectInfoPtr getNextTask(size_t number_of_current_replica, const std::atomic_bool * stop_waiting = nullptr);
+    ObjectInfoPtr getNextTask(size_t number_of_current_replica, const std::atomic_bool & stop_waiting);
+
+    /// Returns the next task as `getNextTask` does, and up to `max_tasks - 1` more tasks of the replica that are
+    /// available without waiting and without taking the tasks of other replicas. Returns nothing when there are no more tasks.
+    ObjectInfos getNextTasks(size_t number_of_current_replica, size_t max_tasks, const std::atomic_bool & stop_waiting);
 
 private:
     size_t getReplicaForFile(const String & file_path);
+    ObjectInfoPtr getOwnTask(size_t number_of_current_replica);
     ObjectInfoPtr getPreQueuedFile(size_t number_of_current_replica);
     ObjectInfoPtr getMatchingFileFromIterator(size_t number_of_current_replica);
-    ObjectInfoPtr getAnyUnprocessedFile(size_t number_of_current_replica, const std::atomic_bool * stop_waiting);
+    ObjectInfoPtr getAnyUnprocessedFile(size_t number_of_current_replica, const std::atomic_bool & stop_waiting);
     ObjectInfoPtr takeQueuedFile(size_t replica);
 
     const std::shared_ptr<IObjectIterator> iterator;

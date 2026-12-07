@@ -56,20 +56,46 @@ StorageObjectStorageStableTaskDistributor::StorageObjectStorageStableTaskDistrib
 {
 }
 
-ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getNextTask(size_t number_of_current_replica, const std::atomic_bool * stop_waiting)
+ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getNextTask(size_t number_of_current_replica, const std::atomic_bool & stop_waiting)
 {
     LOG_TRACE(log, "Received request from replica {} looking for a file", number_of_current_replica);
 
-    // 1. Check pre-queued files first
+    if (auto file = getOwnTask(number_of_current_replica))
+        return file;
+
+    return getAnyUnprocessedFile(number_of_current_replica, stop_waiting);
+}
+
+ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getOwnTask(size_t number_of_current_replica)
+{
     if (auto file = getPreQueuedFile(number_of_current_replica))
         return file;
 
-    // 2. Try to find a matching file from the iterator
-    if (auto file = getMatchingFileFromIterator(number_of_current_replica))
-        return file;
+    return getMatchingFileFromIterator(number_of_current_replica);
+}
 
-    // 3. Process unprocessed files if iterator is exhausted
-    return getAnyUnprocessedFile(number_of_current_replica, stop_waiting);
+ObjectInfos StorageObjectStorageStableTaskDistributor::getNextTasks(
+    size_t number_of_current_replica, size_t max_tasks, const std::atomic_bool & stop_waiting)
+{
+    ObjectInfos tasks;
+    auto first_task = getNextTask(number_of_current_replica, stop_waiting);
+    if (!first_task)
+        return tasks;
+
+    tasks.push_back(std::move(first_task));
+    while (tasks.size() < max_tasks)
+    {
+        if (stop_waiting || (query_status && !query_status->checkTimeLimit()))
+            break;
+
+        auto task = getOwnTask(number_of_current_replica);
+        if (!task)
+            break;
+        tasks.push_back(std::move(task));
+    }
+
+    LOG_TRACE(log, "Assigning {} tasks to replica {}", tasks.size(), number_of_current_replica);
+    return tasks;
 }
 
 size_t StorageObjectStorageStableTaskDistributor::getReplicaForFile(const String & file_path)
@@ -216,7 +242,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getMatchingFileFromIter
     return {};
 }
 
-ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getAnyUnprocessedFile(size_t number_of_current_replica, const std::atomic_bool * stop_waiting)
+ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getAnyUnprocessedFile(size_t number_of_current_replica, const std::atomic_bool & stop_waiting)
 {
     std::unique_lock lock(mutex);
 
@@ -322,7 +348,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getAnyUnprocessedFile(s
         if (!should_wait)
             break;
 
-        if ((query_status && !query_status->checkTimeLimit()) || (stop_waiting && *stop_waiting))
+        if ((query_status && !query_status->checkTimeLimit()) || stop_waiting)
             break;
 
         replica_seen_cv.wait_until(lock, std::min(*stealing_allowed_since, std::chrono::steady_clock::now() + cancellation_check_interval));

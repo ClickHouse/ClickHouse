@@ -159,12 +159,12 @@ RemoteQueryExecutor::Extension StorageFileCluster::getTaskIteratorExtension(
         context,
         /* distributed_processing = */ false,
         archive_info && archive_info->isSingleFileRead() ? archive_info->path_in_archive : String{});
-    auto next_callback = [iter = std::move(iterator)](size_t, const std::atomic_bool &) mutable -> ClusterFunctionReadTaskResponsePtr
+    auto next_callback = [iter = std::move(iterator)](size_t, size_t, const std::atomic_bool &) mutable -> ClusterFunctionReadTaskResponses
     {
         auto file = iter->next();
         if (file.empty())
-            return std::make_shared<ClusterFunctionReadTaskResponse>();
-        return std::make_shared<ClusterFunctionReadTaskResponse>(std::move(file));
+            return {};
+        return {std::make_shared<ClusterFunctionReadTaskResponse>(std::move(file))};
     };
     auto callback = std::make_shared<TaskIterator>(std::move(next_callback));
     return RemoteQueryExecutor::Extension{.task_iterator = std::move(callback)};
