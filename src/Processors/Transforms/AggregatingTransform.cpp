@@ -117,11 +117,9 @@ static Chunk convertToChunk(Aggregator::AggregatedChunk && agg_chunk)
 
 namespace
 {
-    /// The bytes of a block for the squashing of a final result: a reasonable constant, the default of the
-    /// setting `preferred_block_size_bytes`.
-    constexpr size_t squashed_block_bytes = 1024 * 1024;
-
-    /// Squashing copies states one by one: a partial result holds them, and a final one can, also inside `Dynamic` or `JSON`.
+    /// Squashing copies states one by one: every copy creates a state and merges the old one into it. A
+    /// partial result holds states, and so does a final one with a column of states, of `sumState` or of
+    /// `any` over states, also inside `Dynamic` or `JSON`.
     bool resultSquashesWithoutStates(const AggregatingTransformParams & params)
     {
         return params.final
@@ -131,45 +129,48 @@ namespace
                 { return hasAggregateFunctionType(column.type) || column.type->hasDynamicStructure(); });
     }
 
-    /// Squashes the small chunks of a final result without aggregate states across the claims of a source of
-    /// the adaptive bucket merge (see `AdaptiveBucketMergingSource`). A claim is sized by its records, so
-    /// keys that repeat over many records still give small chunks. A chunk below an output stream's share of
-    /// a block, in rows and in bytes, stays pending to be squashed with the small chunks of the next claims,
-    /// never past `max_block_size` rows. The other chunks go out as they come.
+    /// Joins the chunks that the claims of a source of the adaptive bucket merge produce for a final result
+    /// without aggregate states (see `AdaptiveBucketMergingSource`) into blocks of `max_block_size` rows or
+    /// `adaptive_merge_block_bytes`, whichever comes first. The merge sources hand their chunks to one
+    /// processor, which forwards them one at a time, and a source takes its next claim only after its chunks
+    /// are gone, so a chunk per unit, thousands of them in a large aggregation, makes the merge tasks wait
+    /// for that processor. Consecutive chunks join until the next one would pass a block, and a unit converts
+    /// into chunks of about a block at most (see `Aggregator::mergeAndConvertAdaptiveBucket`). For example,
+    /// with `max_block_size` of 65,409 and narrow rows, a claim of 16 units of 24,000 rows gives 8 chunks of
+    /// 48,000 rows. After a claim, the joined chunk goes out once it holds an output stream's share of a
+    /// block, in rows or in bytes. A smaller one waits for the chunks of the next claims: a claim is sized by
+    /// its records, so keys that repeat over many records, a top-K and a small result still give small
+    /// chunks, and a claim of 16 units of 10 rows leaves 160 rows waiting. The first chunk of a joined one is
+    /// not copied, so neither is a chunk that goes out alone.
     class AdaptiveClaimChunkSquashing
     {
     public:
         AdaptiveClaimChunkSquashing(size_t max_block_size_, size_t output_streams)
             : max_block_size(max_block_size_)
-            , min_rows(max_block_size_ / output_streams)
-            , min_bytes(squashed_block_bytes / output_streams)
+            , share_rows(max_block_size_ / output_streams)
+            , share_bytes(adaptive_merge_block_bytes / output_streams)
         {
         }
 
-        /// Takes the chunks of a claim: a large chunk goes to `ready`, and a small one stays pending. The
-        /// pending chunks go to `ready` as one chunk before a chunk would take them past `max_block_size`
-        /// rows, and after the claim once they hold an output stream's share of a block.
+        /// Takes the chunks of a claim and sends the blocks that they fill to `ready`.
         void add(Aggregator::AggregatedChunks && claim_chunks, DequeWithMemoryTracking<Chunk> & ready)
         {
             for (auto & agg_chunk : claim_chunks)
             {
                 const size_t rows = agg_chunk.chunk.getNumRows();
-                const size_t bytes = agg_chunk.chunk.bytes();
-                if (rows >= min_rows || bytes >= min_bytes)
-                {
-                    ready.push_back(convertToChunk(std::move(agg_chunk)));
-                    continue;
-                }
-                chassert(!agg_chunk.is_overflows);
                 if (!rows)
                     continue;
-                if (pending_rows + rows > max_block_size)
+                const size_t bytes = agg_chunk.chunk.bytes();
+                if (pending_rows + rows > max_block_size || pending_bytes + bytes > adaptive_merge_block_bytes)
                     flush(ready);
+                chassert(!agg_chunk.is_overflows);
                 pending_rows += rows;
                 pending_bytes += bytes;
                 pending.push_back(std::move(agg_chunk.chunk));
+                if (pending_rows >= max_block_size || pending_bytes >= adaptive_merge_block_bytes)
+                    flush(ready);
             }
-            if (pending_rows >= min_rows || pending_bytes >= min_bytes)
+            if (pending_rows >= share_rows || pending_bytes >= share_bytes)
                 flush(ready);
         }
 
@@ -185,8 +186,8 @@ namespace
 
     private:
         const size_t max_block_size;
-        const size_t min_rows;
-        const size_t min_bytes;
+        const size_t share_rows;
+        const size_t share_bytes;
         Chunks pending;
         size_t pending_rows = 0;
         size_t pending_bytes = 0;
@@ -502,13 +503,12 @@ private:
 
 /// Worker of the adaptive bucket merge: claims runs of `buckets_per_claim` consecutive buckets (see
 /// `Aggregator::adaptiveMergeBucketsPerClaim`) in the order of the session, which takes the heaviest bucket
-/// first under the top-K pruning, and merges each run as one bucket. A run converts into chunks of at least
-/// `max_block_size` rows and a last one of the rows left, or into one chunk per merge unit when the result
-/// holds aggregate states (see `Aggregator::mergeAndConvertAdaptiveBucket`). The chunks are handed out one
-/// per call, and the next run is claimed once the queued ones are gone; the downstream transform forwards
-/// them as they come, since the adaptive output order is free. The task keeps the table of the run merged
-/// last, which the next run takes over. Without states, the small chunks are squashed across the worker's
-/// claims (see `AdaptiveClaimChunkSquashing`).
+/// first under the top-K pruning, and merges each run as one bucket, whose units convert into chunks of at
+/// most a block (see `Aggregator::mergeAndConvertAdaptiveBucket`). Without aggregate states in the result,
+/// the worker joins its chunks into blocks across its claims (see `AdaptiveClaimChunkSquashing`), and a
+/// result of states keeps them as they are. The chunks are handed out one per call, and the next run is
+/// claimed once the queued ones are gone; the downstream transform forwards them as they come, since the
+/// adaptive output order is free. The task keeps the table of the run merged last for the next run.
 class AdaptiveBucketMergingSource final : public ISource
 {
 public:
@@ -2234,8 +2234,9 @@ void AggregatingTransform::initGenerate()
                         pipe.addSimpleTransform(
                             [this](const SharedHeader & header)
                             {
-                                return std::make_shared<SimpleSquashingChunksTransform>(
-                                    header, params->params.max_block_size, squashed_block_bytes);
+                                /// Just a reasonable constant, matches default value for the setting `preferred_block_size_bytes`
+                                static constexpr size_t oneMB = 1024 * 1024;
+                                return std::make_shared<SimpleSquashingChunksTransform>(header, params->params.max_block_size, oneMB);
                             });
                     }
                     /// AggregatingTransform::updatePipeline expects single output port.

@@ -93,6 +93,11 @@ constexpr size_t adaptive_merge_few_threads = 4;
 /// of states walk the claim's arena. So a claim takes at most this many bytes of keys and states:
 /// measurements showed the readers of states as fast with this bound as with one bucket per claim.
 constexpr size_t adaptive_merge_claim_bytes = 512 << 10;
+/// A block of the output of the bucket merge holds `max_block_size` rows or this many bytes, whichever comes
+/// first, the memory by which the merge by partitions bounds its chunks too (see `planPartitionMerge`). A
+/// unit converts into chunks of at most a block, and a merge source joins smaller chunks into blocks (see
+/// `AdaptiveClaimChunkSquashing`).
+constexpr size_t adaptive_merge_block_bytes = 4 << 20;
 /// Once the merge ends, what the producers left is freed in parallel jobs of this many producers each (see
 /// `Aggregator::releaseAdaptiveMergeSources`). Freeing a producer's table, cell index, arenas, staging buffer and
 /// count bins takes about twenty microseconds, as waking a thread of the pool does, so fewer producers do not pay

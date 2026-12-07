@@ -21,7 +21,6 @@
 #include <Interpreters/AdaptiveAggregation/TopK/GrowingCountTopK.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/RowDataStore.h>
-#include <Interpreters/Squashing.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 
 namespace ProfileEvents
@@ -622,42 +621,6 @@ namespace
         /// `forEachSourceTableWithNullKey`).
         std::vector<size_t> null_key_sources;
     };
-
-    /// Squashes the chunks of the units of a bucket, in their order, into chunks of at least `min_rows` rows.
-    /// The last chunk takes the rows that are left. The merge sources hand their chunks to one processor,
-    /// which forwards them one at a time, and a source takes its next bucket only after its chunks are gone.
-    /// A chunk per unit, thousands of them in a large aggregation, makes the merge tasks wait for that
-    /// processor, and the chunks of a top-K hold only a few rows each. The caller guarantees that the chunks
-    /// hold no aggregate states, so the rows of the units that share a chunk are copied into it. A unit that
-    /// makes a chunk alone is passed on as it is, so units that each reach `min_rows` rows are not copied.
-    /// For example, with `min_rows` of 65,409, a bucket of 16 units of 24,000 rows gives 5 chunks of 72,000
-    /// rows and one of 24,000, and a bucket of 16 units of 10 rows gives one chunk of 160 rows. The chunks
-    /// carry no `ChunkInfo` yet: the merge source adds it from the bucket number when it hands a chunk out.
-    void squashUnitChunks(Aggregator::AggregatedChunks & chunks, size_t min_rows)
-    {
-        for (auto run_begin = chunks.begin(); run_begin != chunks.end();)
-        {
-            /// A run takes the units from `run_begin` until its rows reach `min_rows` or the units end.
-            auto run_end = run_begin;
-            size_t run_rows = 0;
-            do
-            {
-                run_rows += run_end->chunk.getNumRows();
-                ++run_end;
-            } while (run_end != chunks.end() && run_rows < min_rows);
-
-            /// A run of several units becomes one chunk, in the place of its first unit.
-            if (std::next(run_begin) != run_end)
-            {
-                Chunks run_chunks;
-                for (auto unit = run_begin; unit != run_end; ++unit)
-                    run_chunks.push_back(std::move(unit->chunk));
-                run_begin->chunk = Squashing::squashWithoutChunkInfo(std::move(run_chunks));
-                chunks.erase(std::next(run_begin), run_end);
-            }
-            run_begin = run_end;
-        }
-    }
 
     /// Decodes the variable-size arguments of argument records of `format` into one column per variable field of
     /// `layout`, in the order of the records. The values of a record follow its key: a `String` as `writeStagedString`
@@ -1365,15 +1328,23 @@ size_t Aggregator::adaptiveMergeBucketsPerClaim(
     size_t claim_records = std::min<size_t>(
         params.max_block_size,
         max_merge_threads > adaptive_merge_few_threads ? adaptive_merge_unit_records : adaptive_merge_unit_records / 2);
-    /// A staged record counts as a group, with its bytes and the states of a row, and a source cell with its
-    /// table's arena.
+    claim_records = std::min(claim_records, std::max<size_t>(1, adaptive_merge_claim_bytes / adaptiveMergeBytesPerGroup(session)));
     const size_t work = std::max<size_t>(1, session.staged_records + session.table_cells);
-    const size_t work_bytes
-        = session.staged_record_bytes + session.staged_records * total_size_of_aggregate_states + session.table_arena_bytes;
-    const size_t bytes_per_group = std::max<size_t>(1, work_bytes / work);
-    claim_records = std::min(claim_records, std::max<size_t>(1, adaptive_merge_claim_bytes / bytes_per_group));
     return std::bit_floor(
         std::clamp<size_t>(ADAPTIVE_AGGREGATION_NUM_BUCKETS * claim_records / work, 1, ADAPTIVE_AGGREGATION_NUM_BUCKETS));
+}
+
+size_t Aggregator::adaptiveMergeBytesPerGroup(const AdaptiveAggregationSession & session) const
+{
+    const size_t groups = std::max<size_t>(1, session.staged_records + session.table_cells);
+    const size_t bytes
+        = session.staged_record_bytes + session.staged_records * total_size_of_aggregate_states + session.table_arena_bytes;
+    return std::max<size_t>(1, bytes / groups);
+}
+
+size_t Aggregator::adaptiveMergeRowsPerChunk(const AdaptiveAggregationSession & session) const
+{
+    return std::clamp<size_t>(adaptive_merge_block_bytes / adaptiveMergeBytesPerGroup(session), 1, params.max_block_size);
 }
 
 template <typename Method>
@@ -1410,6 +1381,7 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
 
     const AdaptivePartitionLayout layout = session.layout;
     const size_t partitions = layout.partitionsPerBucket() * buckets;
+    const size_t rows_per_chunk = adaptiveMergeRowsPerChunk(session);
 
     AdaptiveBucketRecords staged(session, bucket, buckets);
     const std::vector<size_t> partition_records = staged.recordsOfPartitions();
@@ -1656,16 +1628,20 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
         /// A group ranked worse than the threshold has `bucket_top_k` groups ahead of it in the output of the
         /// units converted so far, so the conversion drops it. Before the first selection the threshold is
         /// the worst rank of the order, which drops nothing.
-        auto chunk = convertOneBucketToChunk(
+        /// The unit converts into chunks of at most a block, but into one chunk for a top-K, whose conversion
+        /// keeps few rows, and with the dataflow statistics, which price the chunk of a unit.
+        auto unit_chunks = convertOneBucketToChunks(
             dest,
             arena,
             final,
             bucket,
             updater ? &untruncated_keys : nullptr,
             /*keep_table_buffer=*/true,
-            threshold ? std::optional(threshold->current()) : std::nullopt);
+            threshold ? std::optional(threshold->current()) : std::nullopt,
+            /*max_rows_per_chunk=*/threshold || updater ? 0 : rows_per_chunk);
         if (updater)
         {
+            const auto & chunk = unit_chunks.front();
             if (untruncated_keys.bytes)
                 updater->recordAggregationKeySizes(
                     chunk.chunk, keys_positions, key_types, untruncated_keys.bytes, untruncated_keys.sample_columns);
@@ -1676,6 +1652,7 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
         /// other unit outputs its groups.
         if (threshold)
         {
+            const auto & chunk = unit_chunks.front();
             std::span<const UInt64> ranks = bucketTopKRanks(chunk.chunk);
             /// The conversion outputs a kept NULL key first (see `convertOneBucketToChunkTopKImpl`). When the
             /// threshold took a rank of it before the merge, its exact rank replaces that one instead of
@@ -1688,7 +1665,7 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
             }
             threshold->offer(ranks);
         }
-        chunks.push_back(std::move(chunk));
+        chunks.splice(chunks.end(), unit_chunks);
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationMergeUnits);
 
         /// The conversion copied the keys out of the records, so the unit's records go now.
@@ -1730,13 +1707,6 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     for (size_t b = bucket; b < bucket + buckets; ++b)
         dest.adaptive_merge_bucket_arenas[b].reset();
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationBucketsRetired, buckets);
-
-    /// A result of aggregate states keeps a chunk per unit, because squashing would copy the states one by one:
-    /// every copy creates a state and merges the old one into it. A partial result holds states, and so does the
-    /// final result of a function that returns a state, such as `sumState`.
-    const bool holds_states = !final || std::ranges::any_of(aggregate_functions, &IAggregateFunction::isState);
-    if (!holds_states)
-        squashUnitChunks(chunks, params.max_block_size);
     return chunks;
 }
 

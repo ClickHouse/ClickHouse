@@ -538,7 +538,7 @@ public:
     /// the slots of `bucket`, and converts it, one merge unit at a time, as a step of `task`.
     /// A unit is a run of the bucket's partitions: its records from every producer and the cells of the sources that fall
     /// into it, read through a source's cell index or from its bucket tables, are merged into the destination's bucket
-    /// table, grown for them, which is converted into one chunk, and the unit's staged records are freed. `data[0]` is
+    /// table, grown for them, which is converted, and the unit's staged records are freed. `data[0]` is
     /// the destination of `createAdaptiveMergeDestination`: in front of the adaptive sources (see
     /// `prepareVariantsToMerge`), or with no sources behind it for an external merge. The table is kept, emptied, from
     /// one unit to the next, and taken over from the slot of the bucket the task merged before, so a task allocates and
@@ -550,12 +550,14 @@ public:
     /// `merged_group_count` receives the number of groups that the merge builds over all the bucket's units, before any
     /// top-K truncation. The groups that the top-K pruning skips, with their unit or with their count bin, add none, and
     /// so do the units that a settled ascending top-K skips. `parallel_merge` tells when the source states of one group
-    /// merge together on the pool (see `mergeSourceStates`). The merge returns the chunks of the bucket's units
-    /// squashed into chunks of at least `max_block_size` rows, the last one taking the rows left. A result of aggregate
-    /// states, which a partial merge and a function like `sumState` return, keeps a chunk per unit.
-    /// Every chunk carries `bucket` as its bucket number. The caller guarantees that `buckets` is a power of
-    /// two whose run from `bucket` stays within the buckets, and that it is 1 unless the merge is final,
-    /// feeds no top-K and collects no runtime dataflow statistics (see `adaptiveMergeBucketsPerClaim`).
+    /// merge together on the pool (see `mergeSourceStates`).
+    /// A unit converts into chunks of at most a block (see `adaptive_merge_block_bytes`), whose rows
+    /// `adaptiveMergeRowsPerChunk` estimates, and into one chunk for a top-K, whose conversion keeps few
+    /// rows, and with the runtime dataflow statistics, which price the chunk of a unit. Joining the small
+    /// chunks is up to the caller. Every chunk carries `bucket` as its bucket number. The caller guarantees
+    /// that `buckets` is a power of two whose run from `bucket` stays within the buckets, and that it is 1
+    /// unless the merge is final, feeds no top-K and collects no runtime dataflow statistics (see
+    /// `adaptiveMergeBucketsPerClaim`).
     AggregatedChunks mergeAndConvertAdaptiveBucket(
         ManyAggregatedDataVariants & data,
         AdaptiveAggregationSession & session,
@@ -1345,6 +1347,15 @@ private:
     /// batch: adds the batch's rows to the count bins, its records to the merge-work estimate and to the profile events,
     /// and its footprint and sampled hashes to the thaw evidence (see `adaptiveStagingRepeats`).
     void accountStagedBatch(const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const;
+
+    /// The bytes of keys and states per group of the adaptive merge of `session`: a staged record counts as a
+    /// group, with its bytes and the states of a row, and a source cell with its table's arena.
+    size_t adaptiveMergeBytesPerGroup(const AdaptiveAggregationSession & session) const;
+
+    /// The rows of a block of the output of the adaptive merge of `session` (see
+    /// `adaptive_merge_block_bytes`): `max_block_size`, or fewer when the bytes per group fill the block's
+    /// bytes first.
+    size_t adaptiveMergeRowsPerChunk(const AdaptiveAggregationSession & session) const;
 
     template <typename Method>
     AggregatedChunks mergeAndConvertAdaptiveBucketImpl(
