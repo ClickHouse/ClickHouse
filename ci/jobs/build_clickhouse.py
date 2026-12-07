@@ -44,6 +44,7 @@ BUILD_TYPE_TO_CMAKE = {
     BuildTypes.ARM_TIDY: f"     cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=Debug -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=1 -DENABLE_LEXER_TEST=1 -DENABLE_UTILS=1 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DENABLE_CLANG_TIDY=1 -DENABLE_EXAMPLES=1 -DENABLE_BUZZHOUSE=1",
     BuildTypes.AMD_DARWIN: f"   cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/darwin/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DCMAKE_AR:FILEPATH=/cctools/bin/x86_64-apple-darwin-ar -DCMAKE_INSTALL_NAME_TOOL=/cctools/bin/x86_64-apple-darwin-install_name_tool -DCMAKE_RANLIB:FILEPATH=/cctools/bin/x86_64-apple-darwin-ranlib -DLINKER_NAME=/cctools/bin/x86_64-apple-darwin-ld",
     BuildTypes.ARM_DARWIN: f"   cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/darwin/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_TESTS=1 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DCMAKE_AR:FILEPATH=/cctools/bin/aarch64-apple-darwin-ar -DCMAKE_INSTALL_NAME_TOOL=/cctools/bin/aarch64-apple-darwin-install_name_tool -DCMAKE_RANLIB:FILEPATH=/cctools/bin/aarch64-apple-darwin-ranlib -DLINKER_NAME=/cctools/bin/aarch64-apple-darwin-ld",
+    BuildTypes.AMD_WINDOWS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=0 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/windows/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_LIBRARIES=OFF -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DENABLE_CLICKHOUSE_ALL=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.ARM_V80COMPAT: f"cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE}        -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DNO_ARMV81_OR_HIGHER=1 -DENABLE_BUILD_PROFILING=1 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.AMD_FREEBSD: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/freebsd/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.AMD_ILLUMOS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DSPLIT_DEBUG_SYMBOLS=ON -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/sunos/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
@@ -744,6 +745,19 @@ def main():
             BuildTypes.ARM_TIDY,
         ):
             targets = "-k0 all"
+        elif build_type == BuildTypes.AMD_WINDOWS:
+            # `clickhouse` rather than `clickhouse-bundle`: the bundle pulls in the symlinks,
+            # `clickhouse-keeper` and the self-extracting wrapper, none of which the Windows
+            # port has. It covers everything the port builds - the C++ runtime, the
+            # third-party libraries, Poco, all of `src` and `programs` - so a change to any of
+            # them that does not compile for Windows fails here rather than being found the
+            # next time someone cross-builds by hand.
+            # `clickhouse-windows-ported` is built alongside it because it is derived from the
+            # contrib list rather than from what the binary happens to link, so it keeps a
+            # newly added third-party library covered even when nothing depends on it yet.
+            # `clickhouse-windows-selftest` carries the runtime checks that answering a query
+            # does not reach; it is named here because `ENABLE_UTILS` is off in this build.
+            targets = "clickhouse clickhouse-windows-ported clickhouse-windows-selftest"
         else:
             targets = "clickhouse-bundle"
 
@@ -829,6 +843,221 @@ def main():
         res = results[-1].is_ok()
         if res and thinlto_cache and info.pr_number == 0:
             publish_thinlto_cache(info, release_type, official)
+
+        if build_type == BuildTypes.AMD_WINDOWS and res:
+            # Run what was just linked. Until this existed the Windows port was only ever
+            # compiled, so every runtime assumption in it - the terminal and console-encoding
+            # queries, the socket and file-mapping wrappers, `setThreadName`, the loopback
+            # `WakeupFd` - was untested, and the build doc had to say so. `clickhouse-local`
+            # answering a trivial query exercises the whole startup path: configuration,
+            # the temporary data directory, the thread pools and one query pipeline.
+            #
+            # Wine, not an emulator: this job runs on an `amd64` runner (see
+            # `ci/defs/job_configs.py`) precisely so the `x86_64` PE executes natively.
+            # `WINEPREFIX` under the job's own tmp directory keeps the prefix out of `$HOME`,
+            # and `wineboot --init` creates it up front so the query does not race the
+            # first-run bootstrap. `WINEDEBUG=-all` silences Wine's own diagnostics; a real
+            # failure still comes out of ClickHouse on stderr.
+            # `wine`, not `wine64`: the `wine64` package is only the loader and the DLLs and
+            # installs nothing into `PATH`; `wine` is the launcher, and it selects the 64-bit
+            # loader when it is installed.
+            # The commands below interpolate these directories into shell commands - into `rm -rf`
+            # among others, and into single-quoted configuration text - so a path that the shell
+            # would split or reinterpret could make them act on another directory. Refuse to run
+            # rather than quote each use differently.
+            if shlex.quote(Utils.cwd()) != Utils.cwd():
+                raise RuntimeError(
+                    f"The Windows checks under Wine need a checkout path without characters special to the shell, got {Utils.cwd()!r}"
+                )
+            wine_prefix = f"{Utils.cwd()}/ci/tmp/wineprefix"
+            wine_env = "WINEDEBUG=-all WINEPREFIX=" + wine_prefix
+            backup_dir = f"{Utils.cwd()}/ci/tmp/windows-backup-non-ascii"
+            template_dir = f"{Utils.cwd()}/ci/tmp/windows-template"
+            disks_dir = f"{Utils.cwd()}/ci/tmp/windows-disks"
+            fsync_dir = f"{Utils.cwd()}/ci/tmp/windows-fsync"
+            freeze_dir = f"{Utils.cwd()}/ci/tmp/windows-freeze"
+            unicode_dir = f"{Utils.cwd()}/ci/tmp/windows-unicode-files"
+            plain_rewritable_dir = f"{Utils.cwd()}/ci/tmp/windows-plain-rewritable"
+            cache_dir = f"{Utils.cwd()}/ci/tmp/windows-cache"
+            # A check of the output takes it with `out="$(...)" && test "$out" = ...` rather than
+            # `test "$(...)" = ...`: the status of a command substitution inside an argument is
+            # discarded, so a process that prints the expected result and then fails would pass.
+            wine_commands = [
+                ("Initialize the Wine prefix", f"{wine_env} wine wineboot --init"),
+                ("clickhouse.exe --version", f"{wine_env} wine {build_dir}/programs/clickhouse.exe --version"),
+                (
+                    "clickhouse.exe local --query \"SELECT 1\"",
+                    f'{wine_env} wine {build_dir}/programs/clickhouse.exe local --query "SELECT 1"',
+                ),
+                # Answering a query leaves the rest of the port untested: the emulation
+                # of socket flags Winsock does not have, and the memory limit a job
+                # object imposes, are on no path a `SELECT` takes. See
+                # `utils/windows-selftest`.
+                (
+                    "clickhouse-windows-selftest.exe",
+                    f"{wine_env} wine {build_dir}/utils/windows-selftest/clickhouse-windows-selftest.exe",
+                ),
+                # Backups to a destination named outside ASCII, checked by the name of
+                # the directory on the host - the one thing a code-page conversion on the
+                # way into `std::filesystem` changes without failing the round trip.
+                (
+                    "Backup to a non-ASCII destination",
+                    f"{wine_env} ./utils/windows-selftest/backup-non-ascii-names.sh"
+                    f" {backup_dir} \"$({wine_env} winepath -w {backup_dir})\""
+                    f" wine {build_dir}/programs/clickhouse.exe",
+                ),
+                # A non-ASCII argument reaches the query as UTF-8: the C runtime decodes
+                # `argv` through the active code page, and `main` rebuilds it from the wide
+                # command line. `LC_ALL=C.UTF-8` makes Wine decode the Unix command line as
+                # UTF-8 in the first place. `тест` is `D182D0B5D181D182` in UTF-8.
+                (
+                    "Non-ASCII command-line argument",
+                    f"out=\"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe"
+                    f" local --query \"SELECT hex('тест')\")\" && test \"$out\" = D182D0B5D181D182",
+                ),
+                # A script named outside ASCII, passed as the positional argument: both probes
+                # for an existing file must take the name as UTF-8, not through the code page.
+                (
+                    "Non-ASCII script as the positional argument",
+                    f"rm -rf {unicode_dir} && mkdir -p {unicode_dir}"
+                    f" && printf 'SELECT 42' > {unicode_dir}/тест.sql"
+                    f" && out=\"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe"
+                    f" local Z:{unicode_dir}/тест.sql)\" && test \"$out\" = 42",
+                ),
+                # An existing error log named outside ASCII is kept, and the errors go to a file
+                # with `_new` appended: the probe for the existing file and the file that is
+                # opened must agree on the name.
+                (
+                    "Existing non-ASCII error log is not overwritten",
+                    f"mkdir -p {unicode_dir} && printf 'keep this log' > {unicode_dir}/café.csv"
+                    f" && LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe local"
+                    f" --query \"SELECT * FROM format(CSV, 'x UInt32', 'bad\\n1\\n')"
+                    f" SETTINGS input_format_allow_errors_num = 1, input_format_allow_errors_ratio = 1,"
+                    f" input_format_parallel_parsing = 0,"
+                    f" input_format_record_errors_file_path = 'Z:{unicode_dir}/café.csv' FORMAT Null\""
+                    f" && test \"$(cat {unicode_dir}/café.csv)\" = 'keep this log'"
+                    f" && test -s {unicode_dir}/café.csv_new",
+                ),
+                # A top-level directory named outside ASCII on a `plain_rewritable` disk: created
+                # by one process and listed by another, which reloads it from the metadata. The
+                # probe for reserved names must not convert the name through the code page.
+                # `disks --query` exits with zero even when the command fails, so only the
+                # listing tells what happened; it is printed for the report. `clickhouse-disks`
+                # writes through `std::cout`, which ends lines with CRLF on Windows; the CR is removed
+                # after the assignment rather than with a pipe, which would lose the exit status of `wine`.
+                (
+                    "plain_rewritable directory named outside ASCII",
+                    f"rm -rf {plain_rewritable_dir} && mkdir -p {plain_rewritable_dir}/objects"
+                    f" && printf '<clickhouse><path>{plain_rewritable_dir}/data/</path><storage_configuration><disks><p>"
+                    f"<type>object_storage</type><object_storage_type>local</object_storage_type>"
+                    f"<metadata_type>plain_rewritable</metadata_type><path>{plain_rewritable_dir}/objects/</path>"
+                    f"</p></disks></storage_configuration></clickhouse>' > {plain_rewritable_dir}/config.xml"
+                    f" && LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe disks"
+                    f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"mkdir резерв\" 2>&1"
+                    f" && listing=\"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe disks"
+                    f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"list .\")\""
+                    f" && listing=${{listing//$'\\r'/}}"
+                    f" && echo \"listing: [$listing]\" && find {plain_rewritable_dir}/objects"
+                    f" && test \"$listing\" = резерв",
+                ),
+                # A filesystem cache under a directory named outside ASCII, started over an empty
+                # key directory left from a previous run: loading queues it for removal, and the
+                # path must stay UTF-8 on the way there.
+                (
+                    "Filesystem cache with an empty key directory under a non-ASCII root",
+                    f"rm -rf {cache_dir} && mkdir -p {cache_dir}/data/cache/кэш/abc/abc00000000000000000000000000000"
+                    f" && printf '<clickhouse><storage_configuration><disks><blob><type>local_blob_storage</type>"
+                    f"<path>{cache_dir}/blob/</path></blob><blob_cache><type>cache</type><disk>blob</disk>"
+                    f"<path>кэш/</path><max_size>100Mi</max_size></blob_cache></disks></storage_configuration>"
+                    f"</clickhouse>' > {cache_dir}/config.xml"
+                    f" && out=\"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe local"
+                    f" --config-file {cache_dir}/config.xml --path Z:{cache_dir}/data"
+                    f" --query \"SELECT count() FROM system.filesystem_cache\")\" && test \"$out\" = 0",
+                ),
+                # The numeric stack traces of `system.errors` must not publish runtime
+                # addresses, which defeat ASLR: a frame in the executable is stored as its
+                # offset in the image, any other frame as zero. The image is loaded at or
+                # above `0x140000000`, so every runtime address is above `0x100000000`, and
+                # an offset is below it.
+                (
+                    "No runtime addresses in system.errors",
+                    f"out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --ignore-error"
+                    f" --query \"SELECT throwIf(1); SELECT length(last_error_trace) > 0"
+                    f" AND arrayAll(x -> x < 0x100000000, last_error_trace) FROM system.errors"
+                    f" WHERE name = 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO'\" 2>/dev/null)\" && test \"$out\" = 1",
+                ),
+                # A drive-qualified template path: the colon of `Z:` must not be taken for
+                # the separator of a message name. Wine maps `Z:` to the host's `/`.
+                (
+                    "Template file named by a drive-qualified path",
+                    f"mkdir -p {template_dir} && printf 'Row: ${{x:Quoted}}' > {template_dir}/row.tpl"
+                    f" && out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local"
+                    f" --format_template_row=Z:{template_dir}/row.tpl --query \"SELECT 1 AS x FORMAT Template\")\""
+                    f" && test \"$out\" = 'Row: 1'",
+                ),
+                # The built-in `local` disk is rooted at the root of the current drive (`Z:`
+                # here), so a path on another drive must be refused rather than stripped to
+                # the same relative path on `Z:`. Wine maps `C:` to `drive_c` of the prefix.
+                # The first `remove` checks that a path on the current drive still works.
+                # `disks --query` exits with zero even when the command fails, so only the
+                # files tell what happened.
+                (
+                    "clickhouse.exe disks keeps the drive of a path",
+                    f"rm -rf {disks_dir} {wine_prefix}/drive_c{disks_dir}"
+                    f" && mkdir -p {disks_dir} {wine_prefix}/drive_c{disks_dir}"
+                    f" && printf '<clickhouse><path>{disks_dir}/data/</path></clickhouse>' > {disks_dir}/config.xml"
+                    f" && touch {disks_dir}/control.txt {disks_dir}/victim.txt {wine_prefix}/drive_c{disks_dir}/victim.txt"
+                    f" && {wine_env} wine {build_dir}/programs/clickhouse.exe disks --config-file {disks_dir}/config.xml"
+                    f" --disk local --query \"remove Z:{disks_dir}/control.txt\""
+                    f" && test ! -e {disks_dir}/control.txt"
+                    f" && {{ {wine_env} wine {build_dir}/programs/clickhouse.exe disks --config-file {disks_dir}/config.xml"
+                    f" --disk local --query \"remove C:{disks_dir}/victim.txt\"; true; }}"
+                    f" && test -f {disks_dir}/victim.txt && test -f {wine_prefix}/drive_c{disks_dir}/victim.txt",
+                ),
+                # A persistent `MergeTree` table with `fsync_after_insert`: when the insert
+                # finishes, the files of the part are flushed through descriptors opened for
+                # that alone, which need write access for `FlushFileBuffers`. Two inserts, so
+                # that the second one syncs files other than those of the first.
+                (
+                    "INSERT with fsync_after_insert",
+                    f"rm -rf {fsync_dir} && mkdir -p {fsync_dir}"
+                    f" && out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --path Z:{fsync_dir}"
+                    f" --query \"CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS fsync_after_insert = 1;"
+                    f" INSERT INTO t SELECT number FROM numbers(1000);"
+                    f" INSERT INTO t SELECT number FROM numbers(1000);"
+                    f" SELECT count() FROM t\")\" && test \"$out\" = 2000",
+                ),
+                # `FREEZE` makes the source files read-only before hard-linking them. On
+                # Windows that attribute forbids deletion and is shared by the hard links, so
+                # it would leave both the snapshot and the part undeletable. Nothing but
+                # `shadow/increment.txt` may remain after `UNFREEZE` and `DROP TABLE ... SYNC`.
+                (
+                    "FREEZE, UNFREEZE and DROP remove all part files",
+                    f"rm -rf {freeze_dir} && mkdir -p {freeze_dir}"
+                    f" && {wine_env} wine {build_dir}/programs/clickhouse.exe local --path Z:{freeze_dir}"
+                    f" --query \"CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x;"
+                    f" INSERT INTO t VALUES (1);"
+                    f" ALTER TABLE t FREEZE WITH NAME 's' FORMAT Null;"
+                    f" ALTER TABLE t UNFREEZE WITH NAME 's' FORMAT Null;"
+                    f" DROP TABLE t SYNC\""
+                    f" && test -z \"$(find {freeze_dir}/store {freeze_dir}/shadow -type f ! -name increment.txt)\"",
+                ),
+            ]
+            # Run all of them even after one fails: while the port is being brought up every
+            # round of this job is the only way to learn anything about how the binary behaves,
+            # so one failure should not hide what the commands after it would have said. Each
+            # command gets a result of its own, because `Result.from_commands_run` with
+            # `fail_fast=False` reports the status of the last command only.
+            wine_results = [
+                Result.from_commands_run(
+                    name=f"Run under Wine: {name}",
+                    command=command,
+                    with_info=True,
+                )
+                for name, command in wine_commands
+            ]
+            results.extend(wine_results)
+            res = all(result.is_ok() for result in wine_results)
 
         # Apply BOLT post-link optimization if profiles are available
         if res and use_bolt:
