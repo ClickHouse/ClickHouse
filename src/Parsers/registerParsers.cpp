@@ -2,6 +2,7 @@
 
 #include <Parsers/Access/ParserCheckGrantQuery.h>
 #include <Parsers/Access/ParserCreateMaskingPolicyQuery.h>
+#include <Parsers/Access/ParserCreateQueryMaskingRuleQuery.h>
 #include <Parsers/Access/ParserCreateQuotaQuery.h>
 #include <Parsers/Access/ParserCreateRoleQuery.h>
 #include <Parsers/Access/ParserCreateRowPolicyQuery.h>
@@ -72,6 +73,7 @@ void registerParsers()
     registry.registerParser<ParserCreateIndexQuery>();
     registry.registerParser<ParserCreateMaskingPolicy>();
     registry.registerParser<ParserCreateQuery>();
+    registry.registerParser<ParserCreateQueryMaskingRuleQuery>();
     registry.registerParser<ParserCreateQuotaQuery>();
     registry.registerParser<ParserCreateResourceQuery>();
     registry.registerParser<ParserCreateRoleQuery>();

@@ -1374,6 +1374,8 @@ void LocalServer::setupUsers()
 
     /// The users config was loaded before the storage above was added, so its entities were not checked against it.
     access_control.checkNoDottedNameCollisionsOfUsersConfig();
+
+    access_control.ensureQueryMaskingRulesRead();
 }
 
 void LocalServer::connect()
