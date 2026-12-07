@@ -538,7 +538,8 @@ void ASTTableIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_al
         hash_state.update(name_parts[0]);
         hash_state.update(table_name.size());
         hash_state.update(table_name);
-        ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases);
+        /// Skips `ASTIdentifier::updateTreeHashImpl` deliberately: it would fold the original parts again.
+        ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases); // NOLINT(bugprone-parent-virtual-call)
         return;
     }
 
