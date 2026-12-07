@@ -52,6 +52,18 @@ inline SchedulerAlgorithm parseSchedulerAlgorithm(const String & name)
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown workload scheduler '{}' (expected 'fifo', 'fair', 'las' or 'priority')", name);
 }
 
+inline const char * schedulerAlgorithmName(SchedulerAlgorithm algorithm)
+{
+    switch (algorithm)
+    {
+        case SchedulerAlgorithm::Fifo: return "fifo";
+        case SchedulerAlgorithm::Fair: return "fair";
+        case SchedulerAlgorithm::Las: return "las";
+        case SchedulerAlgorithm::Priority: return "priority";
+    }
+    UNREACHABLE();
+}
+
 /// Pluggable ordering strategy owned by a `RequestQueue`. It owns only the container of pending
 /// requests and the ordering; the enclosing `RequestQueue` owns all the cross-cutting concerns
 /// (mutex, budget, `max_waiting_queries`, counters, activation). All methods are called under the
