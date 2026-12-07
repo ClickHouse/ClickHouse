@@ -306,7 +306,7 @@ void IPolygonDictionary::setup()
     }
 }
 
-void IPolygonDictionary::blockToAttributes(const DB::Block & block)
+void IPolygonDictionary::blockToAttributes(const DB::Block & block, size_t first_row)
 {
     const auto rows = block.rows();
 
@@ -328,7 +328,7 @@ void IPolygonDictionary::blockToAttributes(const DB::Block & block)
     if (configuration.store_polygon_key_column)
         key_attribute_column->assumeMutable()->insertRangeFrom(*key_column, 0, key_column->size());
 
-    extractPolygons(key_column);
+    extractPolygons(key_column, first_row);
 }
 
 void IPolygonDictionary::loadData()
@@ -341,8 +341,12 @@ void IPolygonDictionary::loadData()
         io.pipeline.setConcurrencyControl(false);
 
         Block block;
+        size_t first_row = 0;
         while (executor.pull(block))
-            blockToAttributes(block);
+        {
+            blockToAttributes(block, first_row);
+            first_row += block.rows();
+        }
     });
 
     /// Correct and sort polygons by area, applying the same permutation to `polygon_index_to_attribute_value_index`. The
@@ -554,33 +558,6 @@ struct Offset
     IColumn::Offsets polygon_offsets;
     IColumn::Offsets multi_polygon_offsets;
 
-    IColumn::Offset points_added = 0;
-    IColumn::Offset current_ring = 0;
-    IColumn::Offset current_polygon = 0;
-    IColumn::Offset current_multi_polygon = 0;
-
-    Offset& operator++()
-    {
-        ++points_added;
-        if (points_added <= ring_offsets[current_ring])
-            return *this;
-
-        ++current_ring;
-        if (current_ring < polygon_offsets[current_polygon])
-            return *this;
-
-        ++current_polygon;
-        if (current_polygon < multi_polygon_offsets[current_multi_polygon])
-            return *this;
-
-        ++current_multi_polygon;
-        return *this;
-    }
-
-    bool atLastPolygonOfMultiPolygon() { return current_polygon + 1 == multi_polygon_offsets[current_multi_polygon]; }
-    bool atLastRingOfPolygon() { return current_ring + 1 == polygon_offsets[current_polygon]; }
-    bool atLastPointOfRing() { return points_added == ring_offsets[current_ring]; }
-
     bool allRingsHaveAPositiveArea()
     {
         IColumn::Offset prev_offset = 0;
@@ -594,27 +571,19 @@ struct Offset
     }
 };
 
-struct Data
+/// The point `i` is (x[i * stride], y[i * stride]).
+struct Points
 {
-    VectorWithMemoryTracking<IPolygonDictionary::Polygon> & dest;
-    VectorWithMemoryTracking<size_t> & ids;
-
-    void addPolygon(bool new_multi_polygon = false)
-    {
-        dest.emplace_back();
-        ids.push_back((ids.empty() ? 0 : ids.back() + new_multi_polygon));
-    }
-
-    void addPoint(IPolygonDictionary::Coord x, IPolygonDictionary::Coord y)
-    {
-        auto & last_polygon = dest.back();
-        auto & last_ring = (last_polygon.inners.empty() ? last_polygon.outer : last_polygon.inners.back());
-        last_ring.emplace_back(x, y);
-    }
+    const Float64 * x = nullptr;
+    const Float64 * y = nullptr;
+    size_t stride = 1;
 };
 
-void addNewPoint(IPolygonDictionary::Coord x, IPolygonDictionary::Coord y, Data & data, Offset & offset)
+IPolygonDictionary::Point getPoint(const Points & points, size_t i)
 {
+    const auto x = static_cast<IPolygonDictionary::Coord>(points.x[i * points.stride]);
+    const auto y = static_cast<IPolygonDictionary::Coord>(points.y[i * points.stride]);
+
     if (isNaN(x) || isNaN(y))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "PolygonDictionary polygon point component must not be NaN");
@@ -623,21 +592,7 @@ void addNewPoint(IPolygonDictionary::Coord x, IPolygonDictionary::Coord y, Data 
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "PolygonDictionary polygon point component must not be infinite");
 
-    if (offset.atLastPointOfRing())
-    {
-        if (offset.atLastRingOfPolygon())
-            data.addPolygon(offset.atLastPolygonOfMultiPolygon());
-        else
-        {
-            /** An outer ring is added automatically with a new polygon, thus we need the else statement here.
-             *  This also implies that if we are at this point we have to add an inner ring.
-             */
-            auto & last_polygon = data.dest.back();
-            last_polygon.inners.emplace_back();
-        }
-    }
-    data.addPoint(x, y);
-    ++offset;
+    return {x, y};
 }
 
 const IColumn * unrollMultiPolygons(const ColumnPtr & column, Offset & offset)
@@ -674,28 +629,24 @@ const IColumn * unrollSimplePolygons(const ColumnPtr & column, Offset & offset)
     return ptr_polygons->getDataPtr().get();
 }
 
-void handlePointsReprByArrays(const IColumn * column, Data & data, Offset & offset)
+Points handlePointsReprByArrays(const IColumn * column)
 {
     const auto * ptr_points = typeid_cast<const ColumnArray*>(column);
     const auto * ptr_coord = typeid_cast<const ColumnVector<Float64>*>(&ptr_points->getData());
     if (!ptr_coord)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected coordinates to be of type Float64");
-    const auto & offsets = ptr_points->getOffsets();
     IColumn::Offset prev_offset = 0;
-    for (size_t i = 0; i < offsets.size(); ++i)
+    for (const auto offset : ptr_points->getOffsets())
     {
-        if (offsets[i] - prev_offset != 2)
+        if (offset - prev_offset != 2)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "All points should be two-dimensional");
-        prev_offset = offsets[i];
-        addNewPoint(
-            static_cast<IPolygonDictionary::Coord>(ptr_coord->getElement(2 * i)),
-            static_cast<IPolygonDictionary::Coord>(ptr_coord->getElement(2 * i + 1)),
-            data,
-            offset);
+        prev_offset = offset;
     }
+    const Float64 * data = ptr_coord->getData().data();
+    return {data, data + 1, 2};
 }
 
-void handlePointsReprByTuples(const IColumn * column, Data & data, Offset & offset)
+Points handlePointsReprByTuples(const IColumn * column)
 {
     const auto * ptr_points = typeid_cast<const ColumnTuple*>(column);
     if (!ptr_points)
@@ -706,21 +657,13 @@ void handlePointsReprByTuples(const IColumn * column, Data & data, Offset & offs
     const auto * column_y = typeid_cast<const ColumnVector<Float64>*>(&ptr_points->getColumn(1));
     if (!column_x || !column_y)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected coordinates to be of type Float64");
-    for (size_t i = 0; i < column_x->size(); ++i)
-    {
-        addNewPoint(
-            static_cast<IPolygonDictionary::Coord>(column_x->getElement(i)),
-            static_cast<IPolygonDictionary::Coord>(column_y->getElement(i)),
-            data,
-            offset);
-    }
+    return {column_x->getData().data(), column_y->getData().data(), 1};
 }
 
 }
 
-void IPolygonDictionary::extractPolygons(const ColumnPtr & column)
+void IPolygonDictionary::extractPolygons(const ColumnPtr & column, size_t first_row)
 {
-    Data data = {polygons, polygon_index_to_attribute_value_index};
     Offset offset;
 
     const IColumn * points_collection = nullptr;
@@ -738,17 +681,43 @@ void IPolygonDictionary::extractPolygons(const ColumnPtr & column)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Every ring included in a polygon or excluded from it should contain at least 3 points");
 
-    /** Adding the first empty polygon */
-    data.addPolygon(true);
-
+    Points points;
     switch (configuration.point_type)
     {
         case PointType::Array:
-            handlePointsReprByArrays(points_collection, data, offset);
+            points = handlePointsReprByArrays(points_collection);
             break;
         case PointType::Tuple:
-            handlePointsReprByTuples(points_collection, data, offset);
+            points = handlePointsReprByTuples(points_collection);
             break;
+    }
+
+    const auto & multi_polygon_offsets = offset.multi_polygon_offsets;
+    const auto & polygon_offsets = offset.polygon_offsets;
+    const auto & ring_offsets = offset.ring_offsets;
+
+    size_t polygon = 0;
+    size_t ring = 0;
+    size_t point = 0;
+    for (size_t row = 0; row < multi_polygon_offsets.size(); ++row)
+    {
+        for (; polygon < multi_polygon_offsets[row]; ++polygon)
+        {
+            /// A polygon without rings has no outer ring.
+            if (ring == polygon_offsets[polygon])
+                continue;
+
+            auto & dest = polygons.emplace_back();
+            polygon_index_to_attribute_value_index.push_back(first_row + row);
+
+            const size_t first_ring = ring;
+            for (; ring < polygon_offsets[polygon]; ++ring)
+            {
+                auto & dest_ring = ring == first_ring ? dest.outer : dest.inners.emplace_back();
+                for (; point < ring_offsets[ring]; ++point)
+                    dest_ring.push_back(getPoint(points, point));
+            }
+        }
     }
 }
 
