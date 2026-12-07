@@ -33,6 +33,15 @@ ALTER TABLE $db.records UPDATE _row_exists = 0 WHERE secret = 'secret_1'; -- { s
 UPDATE $db.records SET _row_exists = 0 WHERE secret = 'secret_1' SETTINGS enable_lightweight_update = 1; -- { serverError ACCESS_DENIED }
 EOF
 
+# `x IN (col)` is parsed as `x IN col`, and the identifier is a column here, not a table.
+echo "-- denied: a column on the right side of IN"
+${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
+ALTER TABLE $db.records DELETE WHERE 'secret_1' IN (secret); -- { serverError ACCESS_DENIED }
+DELETE FROM $db.records WHERE 'secret_1' IN secret; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.records UPDATE public = 'x' WHERE 'secret_1' IN (secret); -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.records UPDATE public = toString('secret_1' IN (secret)) WHERE 1; -- { serverError ACCESS_DENIED }
+EOF
+
 echo "-- data unchanged"
 ${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $db.records ORDER BY id"
 

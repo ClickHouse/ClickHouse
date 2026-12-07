@@ -998,10 +998,12 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
 
 /** Replaces the identifiers that name a table, not a column, with `NULL`, so that `RequiredSourceColumnsVisitor`, which
   * runs on the AST as written, does not take them for columns: the right-hand side of `IN` (`x IN t`, `x IN db.t`)
-  * and the first argument of `dictGet` / `joinGet`. If such an identifier does resolve to a column, the function
-  * requires a constant there and the query fails, so no column data is read through it.
+  * and the first argument of `dictGet` / `joinGet`. In these places an identifier may also be a column (`x IN (col)`
+  * is parsed as `x IN col` and compares with the column), so only a name that is not a column of the table
+  * (`is_column`) is replaced. A name that is both a column and a table is kept and checked as a column, which
+  * fails closed.
   */
-static void removeIdentifiersNamingTables(ASTPtr & ast)
+static void removeIdentifiersNamingTables(ASTPtr & ast, const std::function<bool(const String &)> & is_column)
 {
     if (auto * function = ast->as<ASTFunction>(); function && function->arguments)
     {
@@ -1012,12 +1014,15 @@ static void removeIdentifiersNamingTables(ASTPtr & ast)
         else if ((functionIsDictGet(function->name) || functionIsJoinGet(function->name)) && !arguments.empty())
             table_argument = 0;
 
-        if (table_argument && arguments[*table_argument]->as<ASTIdentifier>())
-            arguments[*table_argument] = make_intrusive<ASTLiteral>(Field());
+        if (table_argument)
+        {
+            if (const auto * identifier = arguments[*table_argument]->as<ASTIdentifier>(); identifier && !is_column(identifier->name()))
+                arguments[*table_argument] = make_intrusive<ASTLiteral>(Field());
+        }
     }
 
     for (auto & child : ast->children)
-        removeIdentifiersNamingTables(child);
+        removeIdentifiersNamingTables(child, is_column);
 }
 
 /** Adds `SELECT` on every table column that `expressions` read. Used for the expressions of an `ALTER` that are
@@ -1033,7 +1038,8 @@ static void removeIdentifiersNamingTables(ASTPtr & ast)
   * Names are taken from the statement as written: a name that does not resolve to a column of the current
   * metadata (a column added or renamed by the same statement) is still checked, which fails closed.
   * The identifiers that name a table or a dictionary rather than a column (`x IN t`, `dictGet(d, ...)`) are not
-  * columns of this table; reading those objects is checked when the expression is analyzed.
+  * columns of this table; reading those objects is checked when the expression is analyzed. Without the storage
+  * (an `ON CLUSTER` query for a table that this host does not have) every such identifier is checked as a column.
   * SQL user-defined functions are already expanded by `executeToTable` before the access check.
   */
 void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
@@ -1044,13 +1050,21 @@ void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
     const StoragePtr & storage,
     const ContextPtr & context_)
 {
+    const StorageMetadataHandle metadata_snapshot = storage ? storage->getInMemoryMetadataPtr(context_, /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{};
+    const auto is_column = [&](const String & name)
+    {
+        return !metadata_snapshot
+            || metadata_snapshot->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, name)
+            || metadata_snapshot->isVirtualColumn(name);
+    };
+
     RequiredSourceColumnsVisitor::Data data;
     for (const auto & expression : expressions)
     {
         if (!expression)
             continue;
         ASTPtr copy = expression->clone();
-        removeIdentifiersNamingTables(copy);
+        removeIdentifiersNamingTables(copy, is_column);
         RequiredSourceColumnsVisitor(data).visit(copy);
     }
 
@@ -1063,12 +1077,9 @@ void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
 
     /// A subcolumn inherits the grants of its column, as for `SELECT`. Without the storage (an `ON CLUSTER` query
     /// for a table that this host does not have) the names are checked as written.
-    if (storage)
-    {
-        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context_, /*bypass_metadata_cache=*/ false);
+    if (metadata_snapshot)
         column_names = metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(
             column_names, context_, StorageID(database, table));
-    }
 
     required_access.emplace_back(AccessType::SELECT, database, table, column_names);
 }

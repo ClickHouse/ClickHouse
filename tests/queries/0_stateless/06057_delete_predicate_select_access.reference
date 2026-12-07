@@ -1,4 +1,5 @@
 -- denied: DELETE by a column without SELECT
+-- denied: a column on the right side of IN
 -- data unchanged
 1	public_1
 2	public_2
