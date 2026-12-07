@@ -229,6 +229,7 @@ WHERE event_date >= yesterday() AND current_database = currentDatabase() AND typ
         'frozen wide keys', 'one thread', 'repeated keys', 'one thread wide', 'one stream', 'state column', 'dynamic')
 ORDER BY log_comment;
 
-SELECT log_comment, ProfileEvents['AggregationBucketTopKConversions'] > 0 AS bucket_top_k
+SELECT log_comment, ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 AS froze,
+    ProfileEvents['AggregationBucketTopKConversions'] > 0 AS bucket_top_k
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'top-K';

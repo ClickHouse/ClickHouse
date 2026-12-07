@@ -58,4 +58,4 @@ uniq states	1
 unique keys	1
 wide keys	1
 wide states	1
-top-K	1
+top-K	1	1
