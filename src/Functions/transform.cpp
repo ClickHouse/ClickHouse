@@ -7,6 +7,9 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnNullable.h>
@@ -15,6 +18,9 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeString.h>
@@ -29,6 +35,7 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Common/HashTable/HashMap.h>
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Common/FieldAccurateComparison.h>
 
@@ -49,6 +56,85 @@ namespace Setting
 {
     extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
     extern const SettingsBool optimize_if_transform_strings_to_enum;
+}
+
+namespace
+{
+    /// The value of the row `row` of `column` of the type `type` as a `Field` with its `UUID2` values in the `UUID`
+    /// layout (see `convertUUID2LeavesToUUIDLayout`). Unlike a conversion of the `Field` of the row, it takes the active
+    /// alternative of a `Variant` from the column, so it works for a `Variant` with both `UUID` and `UUID2`.
+    Field getFieldInUUIDLayout(const IColumn & column, size_t row, const IDataType & type)
+    {
+        if (!anyInTypeTree(type, [](const IDataType & t) { return WhichDataType(t).isUUID2(); }))
+            return column[row];
+
+        if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&type))
+        {
+            const auto & column_low_cardinality = assert_cast<const ColumnLowCardinality &>(column);
+            if (column_low_cardinality.isNullAt(row))
+                return Null();
+            return getFieldInUUIDLayout(
+                *column_low_cardinality.getDictionary().getNestedColumn(),
+                column_low_cardinality.getIndexAt(row),
+                *removeNullable(low_cardinality_type->getDictionaryType()));
+        }
+
+        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
+        {
+            const auto & column_nullable = assert_cast<const ColumnNullable &>(column);
+            if (column_nullable.isNullAt(row))
+                return Null();
+            return getFieldInUUIDLayout(column_nullable.getNestedColumn(), row, *nullable_type->getNestedType());
+        }
+
+        if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type))
+        {
+            const auto & column_variant = assert_cast<const ColumnVariant &>(column);
+            const auto discriminator = column_variant.globalDiscriminatorAt(row);
+            if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+                return Null();
+            return getFieldInUUIDLayout(
+                column_variant.getVariantByGlobalDiscriminator(discriminator),
+                column_variant.offsetAt(row),
+                *variant_type->getVariant(discriminator));
+        }
+
+        if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+        {
+            const auto & column_tuple = assert_cast<const ColumnTuple &>(column);
+            const auto & element_types = tuple_type->getElements();
+            Tuple result;
+            result.reserve(element_types.size());
+            for (size_t i = 0; i < element_types.size(); ++i)
+                result.push_back(getFieldInUUIDLayout(column_tuple.getColumn(i), row, *element_types[i]));
+            return result;
+        }
+
+        if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+        {
+            const auto & column_array = assert_cast<const ColumnArray &>(column);
+            const auto & offsets = column_array.getOffsets();
+            const size_t begin = offsets[row - 1];
+            const size_t end = offsets[row];
+            Array result;
+            result.reserve(end - begin);
+            for (size_t i = begin; i < end; ++i)
+                result.push_back(getFieldInUUIDLayout(column_array.getData(), i, *array_type->getNestedType()));
+            return result;
+        }
+
+        if (const auto * map_type = typeid_cast<const DataTypeMap *>(&type))
+        {
+            const auto & column_map = assert_cast<const ColumnMap &>(column);
+            const auto entries = getFieldInUUIDLayout(column_map.getNestedColumn(), row, *map_type->getNestedType());
+            Map result;
+            for (const auto & entry : entries.safeGet<Array>())
+                result.push_back(entry);
+            return result;
+        }
+
+        return convertUUID2LeavesToUUIDLayout(column[row], type);
+    }
 }
 
 namespace
@@ -921,8 +1007,8 @@ namespace
         /// swaps the halves of its representation, so compare both entries with their `UUID` values in the same layout.
         /// A `Field` of a `Dynamic` value has its `UUID2` values in the `UUID` layout (see `ColumnDynamic::get`), so a
         /// `Dynamic` entry, or an entry cast to a `Dynamic` input type (also nested), is compared in the same way.
-        /// The cast to the same type keeps the layouts, and a `Variant` with both `UUID` and `UUID2` cannot be compared
-        /// in the `UUID` layout, because its `Field` does not tell which alternative a value has.
+        /// The values are taken from the columns, because the `Field` of a `Variant` with both `UUID` and `UUID2` does not
+        /// tell which alternative a value has. The cast to the same type keeps the layouts.
         const auto is_dynamic = [](const IDataType & t) { return isDynamic(t); };
         const bool cast_between_uuid_types = !from_type->equals(*from_array_nested_type)
             && (typesHaveDifferentUUIDLayouts(*from_type, *from_array_nested_type)
@@ -937,8 +1023,8 @@ namespace
             const Field original = (*from_column_uncast)[i];
             if (cast_between_uuid_types)
                 return accurateEquals(
-                    convertUUID2LeavesToUUIDLayout((*cache->from_column)[i], *from_type),
-                    convertUUID2LeavesToUUIDLayout(original, *from_array_nested_type));
+                    getFieldInUUIDLayout(*cache->from_column, i, *from_type),
+                    getFieldInUUIDLayout(*from_column_uncast, i, *from_array_nested_type));
             return accurateEquals((*cache->from_column)[i], original);
         };
 
