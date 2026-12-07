@@ -10,9 +10,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # the subquery that the column is from.
 # The test used 10000 GROUP BY keys, and then 10000 aggregate functions with `optimize_syntax_fuse_functions` before.
 # The passes over them do not hash the subquery now.
+# The conditions are the columns themselves, and not comparisons: the resolution of 10000 functions
+# would be most of the time of the test under the thread fuzzer.
 
 COLS=$(seq 1 10000 | sed 's/.*/c& UInt8/' | paste -sd, -)
-CONDITIONS=$(seq 1 10000 | sed 's/.*/c& = 1/' | paste -sd'#' - | sed 's/#/ AND /g')
+CONDITIONS=$(seq 1 10000 | sed 's/.*/c&/' | paste -sd'#' - | sed 's/#/ AND /g')
 QUERY_ID="${CLICKHOUSE_DATABASE}_wide_group_by_$(random_str 10)"
 
 echo "CREATE TABLE wide ($COLS) ENGINE = Memory" | $CLICKHOUSE_CLIENT
