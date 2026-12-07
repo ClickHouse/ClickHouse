@@ -38,3 +38,5 @@ SELECT '(1e100,inf)'::Variant(Tuple(Float32, Float32), Tuple(Float64, Float32)) 
 SELECT '(inf,1)'::Variant(Tuple(Float32, UInt8), Tuple(Float64, UInt8)) AS v, variantType(v), toString(v);
 SELECT JSONExtract('{"v":[1e100,"inf"]}', 'v', 'Variant(Tuple(Float32, String), Tuple(Float64, String))') AS v, variantType(v), toString(v);
 SELECT JSONExtract('{"v":1e100}', 'v', 'Variant(LowCardinality(Float32), Float64)') AS v, variantType(v), toString(v);
+SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(JSON(x Float32), JSON(x Float64))', '{"v":{"x":1e100}}\n{"v":{"x":1e30}}');
+SELECT v, variantType(v) FROM format(JSONEachRow, 'v Variant(Array(JSON(x Float32)), Array(JSON(x Float64)))', '{"v":[{"x":1e100}]}');

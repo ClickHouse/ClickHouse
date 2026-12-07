@@ -35,3 +35,6 @@ inf	Float32
 (inf,1)	Tuple(Float32, UInt8)	(inf,1)
 (1e100,'inf')	Tuple(Float64, String)	(1e100,\'inf\')
 1e100	Float64	1e100
+{"x":1e100}	JSON(x Float64)
+{"x":1e30}	JSON(x Float32)
+['{"x":1e100}']	Array(JSON(x Float64))
