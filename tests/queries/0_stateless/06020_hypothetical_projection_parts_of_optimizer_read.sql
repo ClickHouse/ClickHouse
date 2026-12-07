@@ -6,11 +6,11 @@ SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, optimize_projection
 
 -- the value 50 of c is in one granule of the first part, and the value 77 is in no granule
 CREATE TABLE t_parts (a UInt64, b UInt64, c UInt64, INDEX idx_c c TYPE set(0) GRANULARITY 1)
-    ENGINE = MergeTree PARTITION BY intDiv(a, 10000) ORDER BY a
+    ENGINE = MergeTree PARTITION BY intDiv(a, 1000) ORDER BY a
     SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
 CREATE TABLE t_parts_real AS t_parts;
 ALTER TABLE t_parts_real ADD PROJECTION p_b (SELECT a, b, c ORDER BY b), ADD PROJECTION p_c (SELECT c, count() GROUP BY c);
-INSERT INTO t_parts SELECT number, number % 20, if(number = 3, 50, (number % 2) * 100) FROM numbers(20000);
+INSERT INTO t_parts SELECT number, number % 20, if(number = 3, 50, (number % 2) * 100) FROM numbers(2000);
 INSERT INTO t_parts_real SELECT * FROM t_parts;
 OPTIMIZE TABLE t_parts FINAL;
 OPTIMIZE TABLE t_parts_real FINAL;
