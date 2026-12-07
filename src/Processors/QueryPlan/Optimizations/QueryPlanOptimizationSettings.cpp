@@ -148,7 +148,7 @@ namespace Setting
     extern const SettingsString distributed_plan_force_exchange_kind;
     extern const SettingsString force_optimize_projection_name;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
-    extern const SettingsUInt64 automatic_parallel_replicas_min_bytes_per_replica;
+    extern const SettingsUInt64Auto automatic_parallel_replicas_min_bytes_per_replica;
     extern const SettingsFloat automatic_parallel_replicas_max_duplicated_read_ratio;
     extern const SettingsUInt64 automatic_parallel_replicas_max_counted_ranges;
     extern const SettingsFloat automatic_parallel_replicas_statistics_drift_ratio;
@@ -504,10 +504,11 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     automatic_parallel_replicas_ignore_thresholds = from[Setting::automatic_parallel_replicas_ignore_thresholds];
     automatic_parallel_replicas_require_read_task_per_thread
         = from[Setting::automatic_parallel_replicas_require_read_task_per_thread];
-    automatic_parallel_replicas_min_bytes_per_replica = from[Setting::automatic_parallel_replicas_min_bytes_per_replica];
-    /// 0 is automatic. What a read has to give a replica grows with the threads the replica reads with: below about
-    /// this much for each of them, distributing the read costs more than it saves.
-    if (automatic_parallel_replicas_min_bytes_per_replica == 0 && !automatic_parallel_replicas_ignore_thresholds)
+    const auto & min_bytes_per_replica = from[Setting::automatic_parallel_replicas_min_bytes_per_replica];
+    automatic_parallel_replicas_min_bytes_per_replica = min_bytes_per_replica.valueOr(0);
+    /// What a read has to give a replica grows with the threads the replica reads with: below about this much for
+    /// each of them, distributing the read costs more than it saves.
+    if (min_bytes_per_replica.is_auto && !automatic_parallel_replicas_ignore_thresholds)
     {
         const size_t per_thread = from[Setting::automatic_parallel_replicas_min_bytes_per_replica_thread];
         if (common::mulOverflow(per_thread, std::max<size_t>(max_threads, 1), automatic_parallel_replicas_min_bytes_per_replica))

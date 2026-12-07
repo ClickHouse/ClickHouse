@@ -26,7 +26,7 @@ SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1, parallel
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
 SET max_threads = 1, optimize_move_to_prewhere = 0, optimize_aggregation_in_order = 1;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
-SET automatic_parallel_replicas_min_bytes_per_replica = 1, automatic_parallel_replicas_ignore_thresholds = 0;
+SET automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 0;
 -- One thread on each of 3 replicas needs 3 tasks. A task is at least 8 marks, and with 2 MiB for a task the pool
 -- makes it 42 marks (256 / 3 replicas / 2): the part of 256 marks has 6 of them, a part of 32 marks has none, though
 -- it has 4 tasks of 8 marks.
