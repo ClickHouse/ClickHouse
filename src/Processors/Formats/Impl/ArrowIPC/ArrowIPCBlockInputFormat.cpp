@@ -694,7 +694,7 @@ const ArrowIPC::ArrowField * childField(const ArrowIPC::ArrowField * field, size
 /// Only row-aligned levels propagate it — an Array/Map child lives in a different row space.
 std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
     const ColumnPtr & col, const DataTypePtr & from_type, const DataTypePtr & to_type,
-    std::optional<NullMapView> ancestor_nulls, bool case_insensitive, const ArrowIPC::ArrowField * field,
+    const std::optional<NullMapView> & ancestor_nulls, bool case_insensitive, const ArrowIPC::ArrowField * field,
     const FormatSettings & format_settings, bool repair_variants,
     DroppedStructNulls dropped_struct_nulls = DroppedStructNulls::Impossible)
 {
