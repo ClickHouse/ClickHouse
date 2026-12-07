@@ -581,7 +581,7 @@ TEST(ColumnsHashingPreparedKeys, NullableSplitKeysHashAndBucketAsPackedKeys)
         for (const auto & key : split_keys)
         {
             AggregatedDataWithNullableKeys128Split::LookupResult it;
-            bool inserted;
+            bool inserted = false;
             data.emplace(key, it, inserted);
         }
         ASSERT_GT(data.getBufferSizeInBytes(), 2 * AggregatedDataWithNullableKeys128Split::initial_buffer_bytes);

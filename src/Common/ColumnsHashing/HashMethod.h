@@ -1165,7 +1165,7 @@ private:
     size_t keys_begin = 0;
     bool covers_sub_range = false;
 
-    const char * valuesOf(size_t key) const
+    [[nodiscard]] const char * valuesOf(size_t key) const
     {
         return static_cast<const ColumnFixedSizeHelper *>(actual_columns[key])->getRawDataBegin<1>();
     }
@@ -1208,7 +1208,7 @@ private:
     }
 
     /// The key of a row that the packed keys do not hold.
-    NO_INLINE Key packKey(size_t row) const
+    [[nodiscard]] NO_INLINE Key packKey(size_t row) const
     {
         for (const UInt8 * null_map : null_maps)
             if (null_map && null_map[row])
@@ -1218,7 +1218,7 @@ private:
 
     /// The narrow form of the key of `row` (see `NullableFixedKey`); `with_null` means the row has a NULL.
     template <bool with_null>
-    Narrow packRow(size_t row) const
+    [[nodiscard]] Narrow packRow(size_t row) const
     {
         Narrow key{};
         char * bytes = reinterpret_cast<char *>(&key);

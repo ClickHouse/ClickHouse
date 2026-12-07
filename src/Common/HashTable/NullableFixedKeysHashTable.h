@@ -37,8 +37,8 @@ struct NullableKeys256CompatibleHash
 
     static size_t ALWAYS_INLINE hashOf(const UInt128 & narrow, UInt8 has_null)
     {
-        UInt64 lo;
-        UInt64 hi;
+        UInt64 lo = 0;
+        UInt64 hi = 0;
         memcpy(&lo, &narrow, 8);
         memcpy(&hi, reinterpret_cast<const char *>(&narrow) + 8, 8);
         UInt256 wide;
@@ -122,7 +122,7 @@ public:
     /// A sub-table cell (the prefetch thresholds scale with its size); `getKey` is declared for its type only.
     struct cell_type : public T0::cell_type
     {
-        Key getKey() const;
+        [[nodiscard]] Key getKey() const;
     };
 
     using LookupResult = std::conditional_t<is_set, const void *, StringHashTableLookupResult<TMapped>>;
