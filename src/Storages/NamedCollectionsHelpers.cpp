@@ -538,7 +538,7 @@ std::vector<String> getNamedCollectionsReferencedByTableDefinition(const ASTCrea
 }
 
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context)
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context, bool register_dependency)
 {
     auto collection_name = config.getString(config_prefix + ".name", "");
     if (collection_name.empty())
@@ -566,6 +566,9 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         collection_copy->markQueryOverridden(key);
         collection_copy->setOrUpdate<String>(key, config.getString(config_prefix + '.' + key), {});
     }
+
+    if (!register_dependency)
+        return collection_copy;
 
     /// Register the dictionary that uses this named collection as a dependency,
     /// so that DROP NAMED COLLECTION is blocked while the dictionary exists.

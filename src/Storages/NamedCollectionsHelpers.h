@@ -102,10 +102,12 @@ std::vector<String> getNamedCollectionsReferencedByTableDefinition(const ASTCrea
 /// The dictionary's identity is derived from config_prefix, which has the form
 /// "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse"); the first
 /// component is used as the dictionary root to call StorageID::fromDictionaryConfig.
+/// `register_dependency` is disabled to look at the collection of a dictionary that is not created yet.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
-    ContextPtr context);
+    ContextPtr context,
+    bool register_dependency = true);
 
 /// The named collections the source of a dictionary definition references by its `name` key.
 /// `key_in_config` is the root of the definition (e.g. "dictionary"). The definition is inspected
