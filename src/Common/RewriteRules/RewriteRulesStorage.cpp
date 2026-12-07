@@ -12,6 +12,7 @@
 #include <Interpreters/Context.h>
 #include <Parsers/ParserCreateRewriteRuleQuery.h>
 #include <Parsers/parseQuery.h>
+#include <base/pathToString.h>
 #include <base/scope_guard.h>
 #include <base/sort.h>
 #include <boost/algorithm/hex.hpp>
@@ -19,9 +20,11 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/FailPoint.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
+#include <Common/timespanFromSeconds.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/RewriteRules/RewriteRulesStorage.h>
 
@@ -96,7 +99,7 @@ class RewriteRulesStorage::LocalStorage : public IRewriteRulesStorage, protected
 public:
     LocalStorage(ContextPtr context_, const std::string & path_)
         : WithContext(context_)
-        , root_path(path_)
+        , root_path(pathFromString(path_))
     {
         if (fs::exists(root_path))
             cleanup();
@@ -117,14 +120,16 @@ public:
             const auto & current_path = it->path();
             if (current_path.extension() == ".sql")
             {
-                elements.push_back(current_path.string());
+                /// A `/`-separated UTF-8 string on every platform: `listRules` takes the rule
+                /// name out of it as a string.
+                elements.push_back(pathToGenericString(current_path));
             }
             else
             {
                 LOG_WARNING(
                     getLogger("LocalStorage"),
                     "Unexpected file {} in query rule directory",
-                    current_path.filename().string()
+                    pathToString(current_path.filename())
                 );
             }
         }
@@ -144,7 +149,7 @@ public:
 
     [[nodiscard]] std::string read(const std::string & file_name) const override
     {
-        ReadBufferFromFile in(getPath(file_name));
+        ReadBufferFromFile in(pathToString(getPath(file_name)));
         std::string data;
         readStringUntilEOF(data, in);
         return data;
@@ -178,7 +183,7 @@ public:
         fs::create_directories(root_path);
 
         auto tmp_path = getPath(file_name + ".tmp");
-        WriteBufferFromFile out(tmp_path, data.size(), O_WRONLY | O_CREAT | O_EXCL);
+        WriteBufferFromFile out(pathToString(tmp_path), data.size(), O_WRONLY | O_CREAT | O_EXCL);
 
         /// Remove the temporary file if any step below fails; otherwise every retry for the same rule
         /// would fail on `O_EXCL` until the stale file is cleaned up at the next server start.
@@ -218,21 +223,24 @@ public:
     }
 
 protected:
-    std::string root_path;
+    /// A `std::filesystem::path` and not a string: it does not convert to and from `std::string`
+    /// implicitly on every platform (`path::value_type` is `wchar_t` on Windows), so the
+    /// conversions are spelled out with `pathFromString` / `pathToString` where a string is needed.
+    fs::path root_path;
 
-    [[nodiscard]] std::string getPath(const std::string & file_name) const
+    [[nodiscard]] fs::path getPath(const std::string & file_name) const
     {
-        const auto file_name_as_path = fs::path(file_name);
+        const auto file_name_as_path = pathFromString(file_name);
         if (file_name_as_path.is_absolute())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Filename {} cannot be an absolute path", file_name);
 
-        return fs::path(root_path) / file_name_as_path;
+        return root_path / file_name_as_path;
     }
 
 private:
     void cleanup()
     {
-        std::vector<std::string> files_to_remove;
+        std::vector<fs::path> files_to_remove;
         for (fs::directory_iterator it{root_path}; it != fs::directory_iterator{}; ++it)
         {
             const auto & current_path = it->path();
@@ -320,7 +328,7 @@ public:
         /// Block for the watch WITHOUT holding `zk_mutex`. Holding it here would stall
         /// concurrent `CREATE`/`ALTER`/`DROP RULE` storage operations for the whole
         /// timeout. `Poco::Event::tryWait` is itself thread-safe.
-        if (event->tryWait(timeout))
+        if (event->tryWait(toPocoMilliseconds(timeout)))
         {
             return true;
         }
@@ -494,11 +502,13 @@ private:
 
     std::string getPath(const std::string & file_name) const
     {
-        const auto file_name_as_path = fs::path(file_name);
-        if (file_name_as_path.is_absolute())
+        /// A znode path, not a filesystem path, so it is joined as a string: `std::filesystem`
+        /// would append the host's separator (a backslash on Windows, an ordinary character in
+        /// a znode name) and would not call a path with a leading `/` absolute there.
+        if (file_name.starts_with('/'))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Filename {} cannot be an absolute path", file_name);
 
-        return fs::path(root_path) / file_name_as_path;
+        return zkutil::joinZooKeeperPath(root_path, file_name);
     }
 };
 
@@ -612,7 +622,21 @@ std::vector<std::string> RewriteRulesStorage::listRules() const
     std::vector<std::string> rules;
     rules.reserve(paths.size());
     for (const auto & path : paths)
-        rules.push_back(unescapeForFileName(std::filesystem::path(path).stem()));
+    {
+        /// `path` is a `/`-separated UTF-8 path in both backends: a file of `LocalStorage` read
+        /// back generically, or a child of the Keeper node of `ZooKeeperStorage`. So its stem is
+        /// taken as a string and not through `std::filesystem`, which on Windows would decode the
+        /// name through the active code page and split it at `\` as well.
+        const size_t last_slash = path.rfind('/');
+        std::string_view file_name = path;
+        if (last_slash != std::string::npos)
+            file_name.remove_prefix(last_slash + 1);
+        /// As in `std::filesystem::path::stem`, a leading dot does not start an extension.
+        const size_t last_dot = file_name.rfind('.');
+        if (last_dot != std::string_view::npos && last_dot != 0)
+            file_name = file_name.substr(0, last_dot);
+        rules.push_back(unescapeForFileName(std::string(file_name)));
+    }
     return rules;
 }
 
@@ -674,7 +698,7 @@ std::unique_ptr<RewriteRulesStorage> RewriteRulesStorage::create(const ContextPt
     {
         const auto path = config.getString(
             rewrite_rules_storage_config_path + ".path",
-            std::filesystem::path(context_->getPath()) / "query_rules");
+            pathToGenericString(pathFromString(context_->getPath()) / "query_rules"));
 
         LOG_TRACE(getLogger("RewriteRulesStorage"),
                   "Using local storage for rewrite rules at path: {}", path);
