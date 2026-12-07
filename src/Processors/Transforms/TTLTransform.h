@@ -82,8 +82,6 @@ private:
         ExpressionActionsPtr expression;
         String result_column_name;
         Names required_columns;
-        /// Shares its sizes with another member of its `Nested` column that the part stores.
-        bool keeps_nested_sizes = false;
     };
 
     /// The dependents to recompute at one point of the `algorithms` sequence.
@@ -105,11 +103,10 @@ private:
         const MergeTreeData & storage,
         const StorageMetadataPtr & metadata_snapshot,
         const NameSet & reset_columns,
-        const NameSet & columns_to_leave_alone,
-        const NamesAndTypesList & part_columns);
+        const NameSet & columns_to_leave_alone);
 
     /// Recomputes `dependents` in the block the TTL algorithms have already worked on.
-    void recomputeDependentColumns(Block & block, const VectorWithMemoryTracking<DependentMaterializedColumn> & dependents) const;
+    static void recomputeDependentColumns(Block & block, const VectorWithMemoryTracking<DependentMaterializedColumn> & dependents);
 
     /// Runs the TTL algorithms, recomputing the dependents in between.
     void executeAlgorithms(Block & block);
