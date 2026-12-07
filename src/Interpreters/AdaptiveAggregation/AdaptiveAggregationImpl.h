@@ -182,8 +182,10 @@ struct AdaptiveAggregationSession
     {
     }
 
-    /// Maps a merge claim to its bucket, ordered by pruning bounds when pruning is enabled.
-    UInt32 bucketToMerge(UInt32 claim) const;
+    /// Maps a merge claim to the first of the `buckets_per_claim` consecutive buckets that it merges: claim `n` starts at
+    /// bucket `n * buckets_per_claim`. Under the pruning, whose claims take one bucket each, claim `n` takes the `n`-th
+    /// bucket of the order of the pruning bounds.
+    UInt32 bucketToMerge(UInt32 claim, UInt32 buckets_per_claim) const;
 
     /// Whether some producer froze. Read after the finish barrier.
     bool engaged() const { return frozen_producers > 0; }
@@ -335,7 +337,8 @@ struct AdaptiveAggregationSession
 /// and for a count-first unit the hashes of its best groups and the counts an ascending selection keeps.
 struct AdaptiveMergeTask
 {
-    /// The bucket the task merged last, or -1 before its first.
+    /// The first bucket of the run of buckets that the task merged last, whose slot holds the task's table, or -1 before
+    /// its first.
     Int32 previous_bucket = -1;
 
 

@@ -526,9 +526,12 @@ bool Aggregator::mergePrunesByTopK(
     return adaptiveTopKPrunesWithoutFreeze() && shared.table_cells >= min_table_cells;
 }
 
-UInt32 AdaptiveAggregationSession::bucketToMerge(UInt32 claim) const
+UInt32 AdaptiveAggregationSession::bucketToMerge(UInt32 claim, UInt32 buckets_per_claim) const
 {
-    return top_k_pruning ? top_k_pruning->bucketToMerge(claim) : claim;
+    if (!top_k_pruning)
+        return claim * buckets_per_claim;
+    chassert(buckets_per_claim == 1);
+    return top_k_pruning->bucketToMerge(claim);
 }
 
 void Aggregator::spillAdaptiveTable(

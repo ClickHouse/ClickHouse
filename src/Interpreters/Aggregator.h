@@ -519,24 +519,25 @@ public:
         AdaptiveAggregationSession & shared, size_t producers, bool external_merge, bool collects_statistics) const;
 
     /// The work above which the states of one group of a merge take the pool together (see `mergeSourceStates`), read
-    /// at each group. While the merge has buckets or partitions left to take, the other workers are busy, and only a
-    /// group above `busy` takes the pool. Once every one is taken, the workers that finish wait for the last ones, so a
-    /// group above `idle` takes the pool: merged by one worker, it would hold up the end of the merge.
+    /// at each group. While the merge has claims of partitions or of buckets left to take, the other workers are busy,
+    /// and only a group above `busy` takes the pool. Once every one is taken, the workers that finish wait for the last
+    /// ones, so a group above `idle` takes the pool: merged by one worker, it would hold up the end of the merge.
     struct ParallelMergeThreshold
     {
         size_t busy = 0;
         size_t idle = 0;
-        /// The merge's counter of the buckets or partitions taken, which grows past `total` once every one is taken.
-        /// Without it, the workers count as busy.
+        /// The merge's counter of the claims taken, which grows past `total` once every one is taken. Without it, the
+        /// workers count as busy.
         const std::atomic<UInt32> * taken = nullptr;
         UInt32 total = 0;
 
         [[nodiscard]] size_t get() const { return taken && taken->load(std::memory_order_relaxed) >= total ? idle : busy; }
     };
 
-    /// Merges bucket `bucket` of an adaptive aggregation and converts it, one merge unit at a time, as a step of `task`.
+    /// Merges the `buckets` consecutive buckets from `bucket` of an adaptive aggregation as one bucket, in the slots of
+    /// `bucket`, and converts it, one merge unit at a time, as a step of `task`.
     /// A unit is a run of the bucket's partitions: its records from every producer and the cells of the sources that fall
-    /// into it, read through a source's cell index or from its bucket table, are merged into the destination's bucket
+    /// into it, read through a source's cell index or from its bucket tables, are merged into the destination's bucket
     /// table, grown for them, which is converted into one chunk, and the unit's staged records are freed. `data[0]` is
     /// the destination of `createAdaptiveMergeDestination`: in front of the adaptive sources (see
     /// `prepareVariantsToMerge`), or with no sources behind it for an external merge. The table is kept, emptied, from
@@ -551,9 +552,10 @@ public:
     /// so do the units that a settled ascending top-K skips. `parallel_merge` tells when the source states of one group
     /// merge together on the pool (see `mergeSourceStates`). The merge returns the chunks of the bucket's units
     /// squashed into chunks of at least `max_block_size` rows, the last one taking the rows left. A result of aggregate
-    /// states, which a partial merge and a function like `sumState` return, keeps a chunk per unit.
-    /// The `buckets` buckets from `bucket` merge as one bucket in the slots of `bucket`, so a unit can span several of
-    /// them (see `adaptiveMergeBucketsPerClaim`).
+    /// states, which a partial merge and a function like `sumState` return, keeps a chunk per unit. Every chunk carries
+    /// `bucket` as its bucket number. The caller guarantees that `buckets` is a power of two whose run from `bucket`
+    /// stays within the buckets, and that it is 1 unless the merge is final, feeds no top-K and collects no runtime
+    /// dataflow statistics (see `adaptiveMergeBucketsPerClaim`).
     AggregatedChunks mergeAndConvertAdaptiveBucket(
         ManyAggregatedDataVariants & data,
         AdaptiveAggregationSession & session,

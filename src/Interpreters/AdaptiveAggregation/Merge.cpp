@@ -290,10 +290,11 @@ namespace
     }
 
     /// The staged records of the buckets that a merge task merges as one, partition by partition: the producers' chunks
-    /// of a partition and its spill stream (see `AdaptiveAggregationSession::SpilledPartition`). A merge unit takes the
-    /// partitions [first_sub, end_sub): `forEachInMemoryPartition` hands out their records in memory, valid until
-    /// `release`, and `forEachSpilledBlock` reads their spilled records back a block at a time, once per pass of the
-    /// caller, each block valid only during its call. `release` frees both.
+    /// of a partition and its spill stream (see `AdaptiveAggregationSession::SpilledPartition`). A partition is named by
+    /// its offset `sub` from the first partition of the buckets, which runs past the partitions of one bucket when the
+    /// task merges several. A merge unit takes the partitions [first_sub, end_sub): `forEachInMemoryPartition` hands
+    /// out their records in memory, valid until `release`, and `forEachSpilledBlock` reads their spilled records back a
+    /// block at a time, once per pass of the caller, each block valid only during its call. `release` frees both.
     class AdaptiveBucketRecords
     {
     public:
@@ -350,7 +351,7 @@ namespace
             }
         }
 
-        /// Frees the records of the partitions [first_sub, end_sub) of the bucket: the producers' chunks and the spill
+        /// Frees the records of the partitions [first_sub, end_sub) of the buckets: the producers' chunks and the spill
         /// streams, which a unit that the top-K pruning skips leaves unread. Every producer releases its partitions
         /// in one batch, and the next producer's are prefetched meanwhile.
         void release(size_t first_sub, size_t end_sub)
@@ -396,13 +397,18 @@ namespace
 
     /// A source of the adaptive bucket merge is two-level, or single-level with an index of its cells (see
     /// `DB::AggregatedDataVariants::indexCells`), whose partitions are those of the session's layout, which
-    /// maps a bucket to its partitions. These count and visit the cells of a source's bucket either way.
+    /// maps a bucket to its partitions. These count and visit the cells of a source's buckets either way.
     template <typename Method>
-    size_t sourceBucketSize(DB::AggregatedDataVariants & source, const DB::AdaptivePartitionLayout & layout, size_t bucket)
+    size_t sourceCellCount(DB::AggregatedDataVariants & source, const DB::AdaptivePartitionLayout & layout, size_t bucket, size_t buckets)
     {
         if (source.isTwoLevel())
-            return DB::getDataVariant<Method>(source).data.impls[bucket].size();
-        return source.cellIndex().cellCount(layout.firstPartition(bucket), layout.firstPartition(bucket + 1));
+        {
+            size_t cells = 0;
+            for (size_t b = bucket; b < bucket + buckets; ++b)
+                cells += DB::getDataVariant<Method>(source).data.impls[b].size();
+            return cells;
+        }
+        return source.cellIndex().cellCount(layout.firstPartition(bucket), layout.firstPartition(bucket + buckets));
     }
 
     /// Calls `f(table)` with the table of `source`, a source of the adaptive merge of `Method`, a method that
@@ -1416,7 +1422,8 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     chassert(threshold || !final || !params.bucket_top_k);
     AdaptiveTopKPruning * const pruning = session.top_k_pruning.get();
     chassert(!pruning || threshold);
-    chassert(buckets == 1 || (final && !threshold));
+    chassert(std::has_single_bit(buckets) && static_cast<size_t>(bucket) + buckets <= ADAPTIVE_AGGREGATION_NUM_BUCKETS);
+    chassert(buckets == 1 || (final && !threshold && !updater));
 
     /// A bucket bounded below the threshold holds no group of the top (see `AdaptiveTopKPruning::bucketBound`), so the
     /// merge skips it whole. That spares the bucket the bounds of its bins, which sum 1,024 bins of every producer.
@@ -1432,8 +1439,7 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     {
         size_t source_cells = 0;
         for (size_t i = 1; i < data.size(); ++i)
-            for (size_t b = bucket; b < bucket + buckets; ++b)
-                source_cells += sourceBucketSize<Method>(*data[i], layout, b);
+            source_cells += sourceCellCount<Method>(*data[i], layout, bucket, buckets);
         units = std::min(
             partitions, std::bit_ceil(std::max<size_t>(1, (bucket_records + source_cells) / adaptive_merge_unit_records)));
     }
