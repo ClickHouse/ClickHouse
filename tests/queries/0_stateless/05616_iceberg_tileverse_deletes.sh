@@ -38,13 +38,20 @@ SELECT count() FROM icebergLocal('iceberg-deletes/equality');
 SELECT 'equality-evolved';
 SELECT * FROM icebergLocal('iceberg-deletes/equality-evolved') ORDER BY id;
 SELECT count() FROM icebergLocal('iceberg-deletes/equality-evolved') WHERE category = 'a';
-
--- Format version 3, one data file with id 0..99 and a deletion vector removing positions 10..14, 50, 73, 97..99.
-SELECT 'deletion-vectors';
-SELECT count(), sum(id), countIf(value != id * 1.5), countIf(category != ['a', 'b', 'c'][id % 3 + 1]) FROM icebergLocal('iceberg-deletes/deletion-vectors');
-SELECT arrayFilter(x -> x NOT IN (SELECT id FROM icebergLocal('iceberg-deletes/deletion-vectors')), range(100));
-SELECT id, _row_number FROM icebergLocal('iceberg-deletes/deletion-vectors') WHERE id BETWEEN 9 AND 15 ORDER BY id;
 "
+
+# Format version 3, one data file with id 0..99 and a deletion vector removing positions 10..14, 50, 73, 97..99.
+# When the table was vendored, the paths were rewritten in the metadata, but not in the footer of the Puffin file:
+# the `referenced-data-file` of the vector still names the data file at its original path, so the Puffin file assigns
+# the vector to another file than the manifest does. Such a table is refused. Apache Iceberg (`BaseDeleteLoader`)
+# reads the vector at the offset of the manifest entry without the footer and deletes the 10 positions, as parquetry
+# expects; PyIceberg takes the data file of a vector from the footer and does not apply it. The table is read again
+# below from a copy with the footer corrected, where the vector is applied.
+echo 'deletion-vectors'
+error=$($CLICKHOUSE_LOCAL -q "SELECT count() FROM icebergLocal('iceberg-deletes/deletion-vectors')" 2>&1)
+echo "$error" | grep -o -m1 'ICEBERG_SPECIFICATION_VIOLATION'
+# The message names the path in the footer.
+echo "$error" | grep -c "referenced-data-file. is '/Users/[^']*/dv-gen/work/warehouse/events/data/data-events.parquet'"
 
 # The same table with the bounds corrected, in a scratch copy: both bounds of `file_path` in the delete manifest are
 # rewritten to name the vendored data file, as the paths of the data and delete files were. Then the delete file
@@ -105,12 +112,42 @@ block = compressor.compress(block) + compressor.flush()
 open(path, 'wb').write(data[:size_pos] + write_long(len(block)) + block + sync_marker)
 EOF
 
+# The table with the deletion vector, with the footer of the Puffin file corrected in a scratch copy: its
+# `referenced-data-file` is rewritten to name the vendored data file, as the paths in the metadata were. Then the vector
+# is applied and the 10 positions are deleted, as parquetry expects.
+cp -r iceberg-deletes/deletion-vectors "$WORK_DIR/iceberg-deletes/"
+python3 - "$WORK_DIR"/iceberg-deletes/deletion-vectors/data/00001-1-82c60326-842a-45f9-9b6b-7ebb1f26c0ac-00001.puffin <<'EOF'
+import json
+import struct
+import sys
+
+OLD_ROOT = '/Users/groldan/git/tileverse-io/parquetry-iceberg/internal/parquetry-testkit/fixtures-gen/iceberg-deletes/dv-gen/work/warehouse/events'
+NEW_ROOT = 'file:///iceberg-deletes/deletion-vectors'
+
+path = sys.argv[1]
+data = open(path, 'rb').read()
+# A Puffin file ends with the footer payload (JSON), its length, the flags and the magic.
+payload_pos = len(data) - 12 - struct.unpack('<i', data[-12:-8])[0]
+footer = json.loads(data[payload_pos:-12])
+(blob,) = footer['blobs']
+old_path = blob['properties']['referenced-data-file']
+assert old_path.startswith(OLD_ROOT + '/')
+blob['properties']['referenced-data-file'] = NEW_ROOT + old_path[len(OLD_ROOT):]
+payload = json.dumps(footer).encode()
+open(path, 'wb').write(data[:payload_pos] + payload + struct.pack('<i', len(payload)) + data[-8:])
+EOF
+
 cd "$WORK_DIR" || exit 1
 
 $CLICKHOUSE_LOCAL -q "
 SELECT 'positional, corrected bounds';
 SELECT count(), sum(id), countIf(id BETWEEN 300 AND 399), countIf(id BETWEEN 595 AND 604), countIf(value != id * 1.5) FROM icebergLocal('iceberg-deletes/positional');
 SELECT id, _row_number FROM icebergLocal('iceberg-deletes/positional') WHERE id BETWEEN 298 AND 401 OR id BETWEEN 593 AND 606 ORDER BY id;
+
+SELECT 'deletion-vectors, corrected footer';
+SELECT count(), sum(id), countIf(value != id * 1.5), countIf(category != ['a', 'b', 'c'][id % 3 + 1]) FROM icebergLocal('iceberg-deletes/deletion-vectors');
+SELECT arrayFilter(x -> x NOT IN (SELECT id FROM icebergLocal('iceberg-deletes/deletion-vectors')), range(100));
+SELECT id, _row_number FROM icebergLocal('iceberg-deletes/deletion-vectors') WHERE id BETWEEN 9 AND 15 ORDER BY id;
 "
 
 cd "$CUR_DIR" || exit 1
