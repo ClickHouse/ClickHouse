@@ -293,9 +293,9 @@ ProbeTargetPartPtr UniqueKeyTxnCommit::InsertCommit::makeSSTProbeTarget(const Me
             target->name, target->rows_count);
 #if USE_ROCKSDB
     return std::make_shared<SSTProbeTargetPart>(
-        target.get(),
+        target,
         delete_bitmap_store.readLatestBitmap(target->info),
-        openSSTReaderFromStorage(target->getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, context->getReadSettings()));
+        target->getOrOpenSSTReader());
 #else
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
         "UNIQUE KEY duplicate probing requires RocksDB support (USE_ROCKSDB=1)");
@@ -676,6 +676,24 @@ bool UniqueKeyTxnCommit::DeleteCommit::resolveConflicts()
     checkPartExistence();
     if (target_parts.empty())
         return false;
+
+    /// The scan skipped rows dead at the snapshot, so a matched row dead now was killed after it.
+    for (const auto & t : target_parts)
+    {
+        const auto [latest, latest_csn] = delete_bitmap_store.readBitmap(t.part->info, UNBOUNDED_CSN);
+        DeleteBitmap still_live;
+        still_live.merge(*t.kills);
+        still_live.subtract(*latest);
+        if (still_live.cardinality() != t.kills->cardinality())
+        {
+            if (request.out_conflict_csn)
+                *request.out_conflict_csn = latest_csn;
+            throw Exception(ErrorCodes::ABORTED,
+                "UNIQUE KEY DELETE conflicts with other operation on part {}: {} matched row(s) were deleted concurrently, "
+                "rerun the DELETE",
+                t.part->name, t.kills->cardinality() - still_live.cardinality());
+        }
+    }
 
     stageOwnerMarkerPart();
 
