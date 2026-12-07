@@ -109,6 +109,8 @@ public:
             *  then convert them to full columns.
             */
 
+        CastColumnToType cast_to_elem_type(elem_type);
+
         Columns columns_holder(num_elements);
         ColumnRawPtrs column_ptrs(num_elements);
         for (size_t i = 0; i < num_elements; ++i)
@@ -118,7 +120,7 @@ public:
             ColumnPtr preprocessed_column = arg.column;
 
             if (!arg.type->equals(*elem_type))
-                preprocessed_column = castColumn(arg, elem_type);
+                preprocessed_column = cast_to_elem_type(arg);
             else if (!haveSameAggregateStateVersions(*arg.type, *elem_type))
                 preprocessed_column = relabelAggregateStateVersions(preprocessed_column, elem_type);
 
@@ -166,6 +168,7 @@ private:
             || executeNumber<Decimal64>(columns, out_data, input_rows_count)
             || executeNumber<Decimal128>(columns, out_data, input_rows_count)
             || executeNumber<Decimal256>(columns, out_data, input_rows_count)
+            || executeNumber<Decimal512>(columns, out_data, input_rows_count)
             || executeNumber<DateTime64>(columns, out_data, input_rows_count) || executeString(columns, out_data, input_rows_count)
             || executeNullable(columns, out_data, input_rows_count) || executeTuple(columns, out_data, input_rows_count)
             || executeFixedString(columns, out_data, input_rows_count) || executeGeneric(columns, out_data, input_rows_count);

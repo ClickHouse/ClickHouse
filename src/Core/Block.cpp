@@ -91,7 +91,7 @@ static bool haveCompatibleColumnStructure(const IColumn & actual, const IColumn 
     if (actual_agg && expected_agg)
         return actual_agg->getAggregateFunction()->haveSameStateRepresentation(*expected_agg->getAggregateFunction());
 
-    if (typeid(actual) != typeid(expected))
+    if (!typeidEquals(typeid(actual), typeid(expected)))
         return false;
 
     /// `Variant` is compositional too: its type equality (checked before this point) already
