@@ -253,16 +253,18 @@ bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
 
     /// The storage check may name what the storage guards (e.g. the target of an `Alias` table), and an error of the
     /// column expansion may name the columns. So a user who cannot insert into any column of the table is denied here,
-    /// on the table itself, before either is reached. A grant on some of the columns the insert can write into is enough
-    /// to pass: the exact columns are checked after the expansion. A grant on an `ALIAS` column, or on a `MATERIALIZED`
-    /// column without `insert_allow_materialized_columns`, does not count, because such a column cannot be inserted into.
+    /// on the table itself, before either is reached. A grant on an `ALIAS` column, or on a `MATERIALIZED` column without
+    /// `insert_allow_materialized_columns`, does not count, because such a column cannot be inserted into.
+    /// With a grant on the whole table, the storage check is done here, before the expansion. With a grant only on
+    /// some of the columns, it is left to the caller to do after the exact columns of the insert are checked: otherwise
+    /// an insert into columns without the grant would be denied by the storage check, naming what the storage guards,
+    /// instead of on the table itself.
     if (check_insert_grant)
     {
         const auto access = context_->getAccess();
         const auto & database = query.table_id.getDatabaseName();
         const auto & table_name = query.table_id.getTableName();
-        bool granted = access->isGranted(AccessType::INSERT, database, table_name);
-        if (!granted)
+        if (!access->isGranted(AccessType::INSERT, database, table_name))
         {
             for (const auto & column : metadata_snapshot->getColumns())
             {
@@ -270,14 +272,10 @@ bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
                 if (kind == ColumnDefaultKind::Alias || (kind == ColumnDefaultKind::Materialized && !allow_materialized))
                     continue;
                 if (access->isGranted(AccessType::INSERT, database, table_name, column.name))
-                {
-                    granted = true;
-                    break;
-                }
+                    return false;
             }
-        }
-        if (!granted)
             context_->checkAccess(AccessType::INSERT, query.table_id);
+        }
     }
 
     table->checkInsertIsAllowed(context_);

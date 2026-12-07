@@ -20,6 +20,11 @@ OK
 (ACCESS_DENIED)
 (ACCESS_DENIED)
 (ACCESS_DENIED)
+--- grant on some of the inserted columns of the alias table
+(ACCESS_DENIED)
+INSERT(x, y)
+(ACCESS_DENIED)
+INSERT(x, y)
 --- with the grant
 OK
 OK

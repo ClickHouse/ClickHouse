@@ -61,7 +61,8 @@ public:
     /// If `check_insert_grant` is set and the user cannot insert into any column of the table that the insert can write into
     /// (`MATERIALIZED` columns count only with `allow_materialized`), throws `ACCESS_DENIED` for the table itself instead,
     /// so that neither the storage check nor the column expansion names what the table hides (e.g. the target of an `Alias`
-    /// table and its columns). Returns whether the storage check was done.
+    /// table and its columns). If the user can insert only into some of the columns, the storage check is not done, so that
+    /// it runs after the exact columns of the insert are checked. Returns whether the storage check was done.
     static bool checkStorageInsertAccessBeforeColumnExpansion(
         const ASTInsertQuery & query,
         const StoragePtr & table,

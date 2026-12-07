@@ -12,6 +12,7 @@ no_grant_user="user_05898_no_grant_${CLICKHOUSE_DATABASE}"
 revoked_user="user_05898_revoked_${CLICKHOUSE_DATABASE}"
 column_user="user_05898_column_${CLICKHOUSE_DATABASE}"
 non_insertable_user="user_05898_non_insertable_${CLICKHOUSE_DATABASE}"
+partial_user="user_05898_partial_${CLICKHOUSE_DATABASE}"
 
 # Prints the error code of a query, or OK.
 function result()
@@ -25,19 +26,23 @@ function result()
 }
 
 $CLICKHOUSE_CLIENT --multiline -q "
-    DROP USER IF EXISTS $user, $no_grant_user, $revoked_user, $column_user, $non_insertable_user;
+    DROP USER IF EXISTS $user, $no_grant_user, $revoked_user, $column_user, $non_insertable_user, $partial_user;
     CREATE USER $user IDENTIFIED WITH plaintext_password BY 'password';
     CREATE USER $no_grant_user IDENTIFIED WITH plaintext_password BY 'password';
     CREATE USER $revoked_user IDENTIFIED WITH plaintext_password BY 'password';
     CREATE USER $column_user IDENTIFIED WITH plaintext_password BY 'password';
     CREATE USER $non_insertable_user IDENTIFIED WITH plaintext_password BY 'password';
+    CREATE USER $partial_user IDENTIFIED WITH plaintext_password BY 'password';
     CREATE TABLE target (secret_column_05898 UInt32, alias_05898 UInt32 ALIAS secret_column_05898, materialized_05898 UInt32 MATERIALIZED secret_column_05898) ENGINE = MergeTree ORDER BY secret_column_05898;
     CREATE TABLE alias ENGINE = Alias(currentDatabase(), 'target');
+    CREATE TABLE hidden_05898 (x UInt32, y UInt32) ENGINE = MergeTree ORDER BY tuple();
+    CREATE TABLE partial_alias ENGINE = Alias(currentDatabase(), 'hidden_05898');
     GRANT INSERT ON ${CLICKHOUSE_DATABASE}.alias TO $user;
     GRANT INSERT ON ${CLICKHOUSE_DATABASE}.alias TO $revoked_user;
     REVOKE SHOW TABLES ON ${CLICKHOUSE_DATABASE}.alias FROM $revoked_user;
     GRANT INSERT(secret_column_05898) ON ${CLICKHOUSE_DATABASE}.alias TO $column_user;
     GRANT INSERT(alias_05898, materialized_05898) ON ${CLICKHOUSE_DATABASE}.alias TO $non_insertable_user;
+    GRANT INSERT(x) ON ${CLICKHOUSE_DATABASE}.partial_alias TO $partial_user;
 "
 
 echo "--- no grant on the target table"
@@ -90,6 +95,14 @@ for column in alias_05898 materialized_05898; do
     done
 done
 
+echo "--- grant on some of the inserted columns of the alias table"
+# The insert is denied on the alias table for the columns without the grant, and the target table is not named.
+for async_insert in 0 1; do
+    $CLICKHOUSE_CLIENT --user "$partial_user" --password password --send_logs_level=none \
+        -q "INSERT INTO partial_alias (x, y) SETTINGS async_insert = $async_insert, wait_for_async_insert = 0 VALUES (1, 2)" 2>&1 \
+        | grep -oE '\(ACCESS_DENIED\)|INSERT\(x, y\)|hidden_05898' | sort -u
+done
+
 echo "--- with the grant"
 $CLICKHOUSE_CLIENT -q "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.target TO $user"
 result -q "INSERT INTO alias SETTINGS async_insert = 0 VALUES (4)"
@@ -99,4 +112,4 @@ result -q "INSERT INTO alias SETTINGS async_insert = 1, wait_for_async_insert = 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH ASYNC INSERT QUEUE alias, target"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM target ORDER BY ALL"
 
-$CLICKHOUSE_CLIENT -q "DROP USER $user, $no_grant_user, $revoked_user, $column_user, $non_insertable_user"
+$CLICKHOUSE_CLIENT -q "DROP USER $user, $no_grant_user, $revoked_user, $column_user, $non_insertable_user, $partial_user"
