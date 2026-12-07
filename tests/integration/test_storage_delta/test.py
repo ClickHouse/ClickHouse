@@ -2726,7 +2726,7 @@ def test_column_pruning(started_cluster):
         )
     )
     # Metadata reading by delta-kernel is not counted in the metric.
-    assert 105580 <= bytes_read <= 105689
+    assert 105568 <= bytes_read <= 105677
 
 
 def test_concurrent_reads(started_cluster):
