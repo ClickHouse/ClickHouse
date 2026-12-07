@@ -1061,12 +1061,10 @@ void checkTTLExpressionForAggregateFunctions(const ExpressionActionsPtr & expres
 /// stored metadata is the one place that has to accept it, because a rejection there fails the whole load
 /// rather than the one table; `buildExpression` below then stops such a TTL before it ever executes.
 ///
-/// The built DAG only carries an `ARRAY_JOIN` node when `ActionsVisitor` recognised the literal name
-/// `arrayJoin`, which it does not do for the `unnest` alias when `normalize_function_names = 0` left
-/// the name uncanonicalized (the expression is then built as an ordinary call of a special function
-/// that throws `FUNCTION_IS_SPECIAL` on every later TTL evaluation). The AST is therefore checked as
-/// well, by canonical function name, so the verdict does not depend on that setting or on the
-/// spelling of the alias.
+/// An `arrayJoin` call that is not built as an `ARRAY_JOIN` node of the DAG is an ordinary call of a
+/// special function that throws `FUNCTION_IS_SPECIAL` on every later TTL evaluation. The AST is
+/// therefore checked as well, by canonical function name, so the verdict does not depend on
+/// `normalize_function_names` or on the spelling of the `unnest` alias.
 ///
 /// Either argument may be null: the check on a stored expression runs before that expression is built,
 /// and a stored `GROUP BY ... SET` assignment is checked through the expressions built from it.
@@ -1568,9 +1566,9 @@ ExpressionAndSets TTLDescription::buildExpression(const ContextPtr & context) co
 
     /// The part of a `GROUP BY ... SET` assignment after the aggregation is stored as prebuilt `ExpressionActions`, so it
     /// is screened through the built expression, and it is screened here, because setting up the
-    /// `TTLAggregationAlgorithm` that executes it goes through this function too. A spelling that
-    /// `ActionsVisitor` does not recognise as `arrayJoin` is not built as an `ARRAY_JOIN` node at all and
-    /// throws `FUNCTION_IS_SPECIAL` when executed, which already fails closed.
+    /// `TTLAggregationAlgorithm` that executes it goes through this function too. An `arrayJoin` call
+    /// that is not built as an `ARRAY_JOIN` node throws `FUNCTION_IS_SPECIAL` when executed, which
+    /// already fails closed.
     for (const auto & set_part : set_parts)
         checkTTLExpressionPreservesRowCount(set_part.expression, /*ast=*/ nullptr, /*expression_kind=*/ "GROUP BY SET ");
 

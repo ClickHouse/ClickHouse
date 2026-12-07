@@ -787,8 +787,7 @@ void ASTSelectQuery::writeJSON(WriteBuffer & out) const
         w.writeBool("group_by_with_rollup", true);
     if (group_by_with_cube)
         w.writeBool("group_by_with_cube", true);
-    /// `group_by_with_constant_keys` is not SQL syntax: `ExpressionAnalyzer` derives it after
-    /// inspecting/optimizing constant `GROUP BY` keys, so a parsed AST never legitimately carries it.
+    /// `group_by_with_constant_keys` is not SQL syntax, so a parsed AST never legitimately carries it.
     /// It is intentionally not serialized (and not read back) so `clickhouse_json` cannot lie about
     /// analysis state.
     if (group_by_with_grouping_sets)
@@ -1009,8 +1008,7 @@ void ASTSelectQuery::readJSON(const Poco::JSON::Object & json)
     if (limit_with_ties && !limitLength())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "limit_with_ties requires a LIMIT length clause during AST JSON deserialization");
 
-    /// `ParserSelectQuery` rejects `LIMIT ... WITH TIES` without an `ORDER BY` clause, and
-    /// `InterpreterSelectQuery` otherwise hits a `LOGICAL_ERROR` (`LIMIT WITH TIES without ORDER BY`).
+    /// `ParserSelectQuery` rejects `LIMIT ... WITH TIES` without an `ORDER BY` clause.
     /// Reject the parser-impossible shape at the JSON boundary.
     if (limit_with_ties && !orderBy())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "limit_with_ties requires an ORDER BY clause during AST JSON deserialization");

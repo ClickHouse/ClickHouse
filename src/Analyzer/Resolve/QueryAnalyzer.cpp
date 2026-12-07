@@ -1937,8 +1937,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
 
             if (identifier_resolve_context.allow_to_check_join_tree)
             {
-                /** A column name that is ambiguous between joined tables but also names an alias resolves to the alias,
-                  * as the old analyzer did (`JoinToSubqueryTransformVisitor`, `allow_ambiguous = got_alias`).
+                /** A column name that is ambiguous between joined tables but also names an alias resolves to the alias.
                   * Example: SELECT t1.x AS x FROM t1, t2, t3 WHERE ... ORDER BY x
                   */
                 bool alias_can_take_over = can_check_aliases
@@ -2091,8 +2090,7 @@ void QueryAnalyzer::qualifyColumnNodesWithProjectionNames(const QueryTreeNodes &
     size_t additional_column_qualification_parts_size = additional_column_qualification_parts.size();
     const auto & table_expression_data = scope.getTableExpressionDataOrThrow(table_expression_node);
 
-    /** Compatibility mode that mimics the old analyzer's multiple-joins rewrite
-      * (`JoinToSubqueryTransformVisitor` with `multiple_joins_try_to_keep_original_names = false`):
+    /** Compatibility mode of the setting `analyzer_compatibility_multiple_joins_qualify_column_names`:
       * when there are two or more JOINs, every matcher-expanded column is unconditionally
       * qualified with a single-part prefix (`<qualifier>.<column>`) regardless of whether the
       * bare name would be ambiguous. The qualifier is the table expression alias, a temporary
@@ -3677,8 +3675,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             /// is the accumulated prefixed name (a direct untuple keeps `f_a.1`, a
                             /// chained one follows the prior transformer: `q_p_a.1`, `q_identity(a).1`).
                             /// For REPLACE the prefix is empty and the accumulator is the replaced
-                            /// column name, so this yields `a.1` (matching `ActionsVisitor::doUntuple`,
-                            /// which aliases the untuple to the REPLACE target name).
+                            /// column name, so this yields `a.1`.
                             String element_projection_name = apply_column_name_prefix + apply_prefixed_projection_name
                                 + '.' + getTupleElementName(node_list_nodes[i]);
 

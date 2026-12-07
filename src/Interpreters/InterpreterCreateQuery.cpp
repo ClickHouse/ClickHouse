@@ -4159,8 +4159,8 @@ namespace
 
 /// Settings that would take the population read off the pinned local snapshot, see
 /// `fillMaterializedViewAtomically`. They are forced on the population context, but query-local `SETTINGS`
-/// are reapplied on top of the context later - by the analyzer in `QueryTreeBuilder::buildSelectExpression`
-/// and by the old interpreter in `InterpreterSelectQuery::initSettings` - so a view defined as
+/// are reapplied on top of the context later - by the analyzer in `QueryTreeBuilder::buildSelectExpression` -
+/// so a view defined as
 /// `... POPULATE AS SELECT ... SETTINGS enable_parallel_replicas = 1` would otherwise re-enable remote
 /// reads for the population. Both the setting name and its alias have to be listed, because a `SETTINGS`
 /// clause keeps the name as it was written and resolves the alias only when the change is applied.

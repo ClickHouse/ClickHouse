@@ -10,9 +10,7 @@
 namespace DB
 {
 
-SelectQueryInfo::SelectQueryInfo()
-    : prepared_sets(std::make_shared<PreparedSets>())
-{}
+SelectQueryInfo::SelectQueryInfo() = default;
 
 bool SelectQueryInfo::isFinal() const
 {

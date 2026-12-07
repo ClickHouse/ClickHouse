@@ -2385,12 +2385,9 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         /// ActionsChain::finalize unconditionally sets project_input = true
         /// for every step. But for on-fly mutation application, input columns
         /// like _part_offset (added by addPatchPartsColumns to the first reader)
-        /// must pass through the first step of the first stage.  The old
-        /// analyzer path (ExpressionActionsChain::finalize) only calls
-        /// prependProjectInput starting from step 1, so the first step
-        /// never gets project_input.  For later stages, all steps should
-        /// keep project_input to avoid duplicate columns when the same
-        /// column is updated across multiple stages.
+        /// must pass through the first step of the first stage.  For later
+        /// stages, all steps should keep project_input to avoid duplicate
+        /// columns when the same column is updated across multiple stages.
         if (i == 0 && actions_chain.getStepsSize() > 0)
             actions_chain[0]->getActions()->project_input = false;
 

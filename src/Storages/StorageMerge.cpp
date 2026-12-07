@@ -1666,19 +1666,16 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
             /// Try to reuse cached modified_query_info for tables with the same column structure.
             /// Skip caching for:
-            ///  - the non-analyzer path: getModifiedQueryInfo rewrites _table and _database
-            ///    directly into the cloned AST, so sharing it across tables is incorrect;
+            ///  - a query without a table expression (getModifiedQueryInfo rejects it);
             ///  - tables with row policies (they extend real_column_names differently);
             ///  - storages whose read uses the query tree (`readRequiresAnalyzedQuery`: Merge,
             ///    remote storages and wrappers over either) and views (they interpret
             ///    table_expression for query routing and nested plan building, so sharing a
             ///    representative's table_expression would route reads to the wrong table);
             ///  - when processed_stage > FetchColumns, because createPlanForTable will
-            ///    either convert query_tree->toAST() (analyzer path, referencing the wrong
-            ///    table) or call replaceDatabaseAndTable on the shared AST (non-analyzer
-            ///    path, corrupting the cache).
+            ///    convert query_tree->toAST(), referencing the wrong table.
             /// The cache key includes the database name because getModifiedQueryInfo injects
-            /// a _database constant into the query tree (analyzer path), so tables in
+            /// a _database constant into the query tree, so tables in
             /// different databases must not share cached entries.
             bool can_cache = query_info.table_expression
                 && !row_policy_data_opt
@@ -2596,13 +2593,9 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
 
     /// `RowPolicyFilter::expression` is the parsed policy condition owned by `RowPolicyCache`. That AST is
     /// shared: every query of every user reading this table gets the same nodes, and a policy defined on a
-    /// whole database is shared by all its tables. `TreeRewriter` and `ExpressionAnalyzer` rewrite the AST
-    /// they are given in place - they normalize identifiers, substitute the results of scalar subqueries for
-    /// the subqueries themselves, and record `ASTLiteral::unique_column_name` - so they must be handed a
-    /// private copy. Analyzing the shared AST is both a data race against concurrent readers of the same
-    /// policy and a correctness bug: a scalar subquery such as `USING x <= (SELECT max(v) FROM limits)` gets
-    /// replaced by its value in the cache and is then frozen for the rest of the server's lifetime.
-    /// `generateFilterActions` in `InterpreterSelectQuery` clones for the same reason.
+    /// whole database is shared by all its tables. Work on a private copy, so that no rewrite of the
+    /// expression here can reach the shared AST: that would be a data race against concurrent readers of
+    /// the same policy.
     ASTPtr expr = row_policy_filter_ptr->expression->clone();
 
     /// A read cannot produce `ALIAS` columns or their subcolumns: expand them, unless the expansion reads a virtual column

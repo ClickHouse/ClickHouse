@@ -645,7 +645,7 @@ ReadFromMergeTree::ReadFromMergeTree(
             /// When async reading is enabled, allow to read using more streams.
             /// Will add resize to output_streams_limit to reduce memory usage.
             output_streams_limit = std::min<size_t>(requested_num_streams, max_streams_for_merge_tree_reading);
-            /// We intentionally set `max_streams` to 1 in InterpreterSelectQuery in case of small limit.
+            /// `PlannerJoinTree` intentionally sets `max_streams` to 1 in case of small limit.
             /// Changing it here to `max_streams_for_merge_tree_reading` proven itself as a threat for performance.
             if (requested_num_streams != 1)
                 requested_num_streams = std::max<size_t>(requested_num_streams, max_streams_for_merge_tree_reading);
@@ -2583,10 +2583,9 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
 
         /// The opt-outs that stamp `prefer_multiple_streams` (residual filter above the read,
         /// non-trivial `ORDER BY` expression, `LIMIT BY`, aggregation-/distinct-in-order) are only
-        /// applied by the query-plan entry points that go through `requestReadingInOrder`. The
-        /// legacy `order_optimizer` path (`query_plan_read_in_order = 0` with the old analyzer,
-        /// including the `Merge` children it stamps directly) sets `query_info.input_order_info`
-        /// without that analysis, so it must not take the PrefetchingConcat fast path.
+        /// applied by the query-plan entry points that go through `requestReadingInOrder`. A read
+        /// that got `query_info.input_order_info` without that analysis must not take the
+        /// PrefetchingConcat fast path.
         if (!read_in_order_requested_by_plan_optimizer)
             return false;
 

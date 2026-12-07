@@ -118,7 +118,7 @@ URLTableDelegate makeURLTableDelegate(const String & url, const String & name, C
 ///
 /// The proxy also carries the logical storage ID (`db`.`name`): the table function creates the
 /// nested storage under the internal `_table_function` database, and privilege checks against the
-/// storage ID (e.g. the SELECT check in `InterpreterSelectQuery`) must see the name the user's
+/// storage ID (e.g. the `SELECT` check in `checkAccessRights`) must see the name the user's
 /// grants refer to.
 class StorageURLDatabaseTable final : public StorageProxy
 {

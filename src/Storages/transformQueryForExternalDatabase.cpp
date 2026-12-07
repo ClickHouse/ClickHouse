@@ -29,7 +29,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <Storages/IStorage.h>
 #include <Storages/transformQueryForExternalDatabase.h>
-#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/transformQueryForExternalDatabaseAnalyzer.h>
 
 #include <cmath>

@@ -1681,7 +1681,7 @@ public:
     void setClientConnectedCallback(ClientConnectedCallback && callback) { client_connected_callback = callback; }
     ClientConnectedCallback getClientConnectedCallback() const { return client_connected_callback; }
 
-    /** Set in executeQuery and InterpreterSelectQuery. Then it is used in QueryPipeline,
+    /** Set in `executeQuery` and by the callers that prepare a context of their own for a query. Then it is used in `QueryPipeline`,
       *  to update and monitor information about the total number of resources spent for the query.
       */
     void setProcessListElement(QueryStatusPtr elem);

@@ -29,7 +29,6 @@ struct SelectQueryOptions
     QueryProcessingStage::Enum to_stage;
     size_t subquery_depth;
     bool only_analyze = false;
-    bool modify_inplace = false;
     bool remove_duplicates = false;
     bool ignore_quota = false;
     bool ignore_limits = false;
@@ -39,17 +38,8 @@ struct SelectQueryOptions
     bool ignore_alias = false;
     bool is_internal = false;
     bool is_subquery = false; // non-subquery can also have subquery_depth > 0, e.g. insert select
-    bool with_all_cols = false; /// asterisk include materialized and aliased columns
-    bool settings_limit_offset_done = false;
-    bool is_explain = false; /// The value is true if it's explain statement.
     bool is_create_parameterized_view = false;
-    /// Bypass setting constraints for some internal queries such as projection ASTs.
-    bool ignore_setting_constraints = false;
     bool is_create_view = false; /// this select is a part of CREATE [MATERIALIZED] VIEW query
-
-    /// Bypass access check for select query.
-    /// This allows to skip double access check in some specific cases (e.g. insert into table with materialized view)
-    bool ignore_access_check = false;
 
     /// Check access rights for tables inside subqueries even in only_analyze mode.
     /// This is needed for CREATE MATERIALIZED VIEW validation to ensure user has access to all referenced tables.
@@ -98,12 +88,10 @@ struct SelectQueryOptions
     SelectQueryOptions( /// NOLINT(google-explicit-constructor)
         QueryProcessingStage::Enum stage = QueryProcessingStage::Complete,
         size_t subquery_depth_ = 0,
-        bool is_subquery_ = false,
-        bool settings_limit_offset_done_ = false)
+        bool is_subquery_ = false)
         : to_stage(stage)
         , subquery_depth(subquery_depth_)
         , is_subquery(is_subquery_)
-        , settings_limit_offset_done(settings_limit_offset_done_)
     {
     }
 
@@ -140,14 +128,6 @@ struct SelectQueryOptions
         return *this;
     }
 
-    SelectQueryOptions & modify(bool value = true)
-    {
-        modify_inplace = value;
-        return *this;
-    }
-
-    SelectQueryOptions & noModify() { return modify(false); }
-
     SelectQueryOptions & removeDuplicates(bool value = true)
     {
         remove_duplicates = value;
@@ -178,18 +158,6 @@ struct SelectQueryOptions
         return *this;
     }
 
-    SelectQueryOptions & ignoreSettingConstraints(bool value = true)
-    {
-        ignore_setting_constraints = value;
-        return *this;
-    }
-
-    SelectQueryOptions & ignoreAccessCheck(bool value = true)
-    {
-        ignore_access_check = value;
-        return *this;
-    }
-
     SelectQueryOptions & checkSubqueryTableAccess(bool value = true)
     {
         check_subquery_table_access = value;
@@ -202,22 +170,10 @@ struct SelectQueryOptions
         return *this;
     }
 
-    SelectQueryOptions & setWithAllColumns(bool value = true)
-    {
-        with_all_cols = value;
-        return *this;
-    }
-
     SelectQueryOptions & setShardInfo(UInt32 shard_num_, UInt32 shard_count_)
     {
         shard_num = shard_num_;
         shard_count = shard_count_;
-        return *this;
-    }
-
-    SelectQueryOptions & setExplain(bool value = true)
-    {
-        is_explain = value;
         return *this;
     }
 

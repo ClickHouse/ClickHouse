@@ -50,8 +50,6 @@ using PreparedSetsPtr = std::shared_ptr<PreparedSets>;
 class TableJoin
 {
 public:
-    using NameToTypeMap = std::unordered_map<String, DataTypePtr>;
-
     /// Corresponds to one disjunct
     struct JoinOnClause
     {
@@ -165,7 +163,6 @@ private:
     const size_t sort_right_minimum_perkey_rows = 0;
     const size_t sort_right_maximum_table_rows = 0;
     const bool allow_join_sorting = false;
-    const bool allow_dynamic_type_in_join_keys = false;
     const bool enable_lazy_columns_replication = false;
     const bool enable_software_prefetch_in_join = false;
     /// Old behaviour of `max_rows_in_join` / `max_bytes_in_join`: they spill instead of capping the right side.
@@ -189,9 +186,6 @@ private:
     /// Right columns that an expression computes, whose average size can differ from the one in `right_columns_avg_bytes`.
     NameSet right_columns_computed;
 
-    ASTs key_asts_left;
-    ASTs key_asts_right;
-
     Clauses clauses;
     /// Originally used for inequal join. If there is no any inequal join condition, it will be nullptr.
     std::shared_ptr<ExpressionActions> mixed_join_expression = nullptr;
@@ -208,12 +202,7 @@ private:
     NamesAndTypesList columns_from_joined_table;
     /// Columns will be added to block by JOIN.
     /// It's a subset of columns_from_joined_table
-    /// Note: without corrected Nullability or type, see correctedColumnsAddedByJoin
     NamesAndTypesList columns_added_by_join;
-
-    /// Target type to convert key columns before join
-    NameToTypeMap left_type_map;
-    NameToTypeMap right_type_map;
 
     /// Special-storage right keys whose type is corrected after the join by a USING promotion.
     /// Filled by JoinStepLogical; empty means no key is promoted.
@@ -228,7 +217,6 @@ private:
     /// Example: SELECT r.id as rid from t JOIN r ON t.id = rid
     /// Map: r.id -> rid
     /// Required only for StorageJoin to map join keys back to original column names.
-    /// (workaround for ExpressionAnalyzer)
     std::unordered_map<String, String> right_key_aliases;
 
     VolumePtr tmp_volume;
@@ -245,41 +233,11 @@ private:
     /// Which statistics EXPLAIN ANALYZ` needs from this join
     JoinAnalyzeMode analyze_mode = JoinAnalyzeMode::None;
 
-    Names requiredJoinedNames() const;
-
-    /// Create converting actions and change key column names if required
-    std::optional<ActionsDAG> applyKeyConvertToTable(
-        const ColumnsWithTypeAndName & cols_src,
-        const NameToTypeMap & type_mapping,
-        JoinTableSide table_side,
-        NameToNameMap & key_column_rename,
-        const ContextPtr & context);
-
-    std::optional<ActionsDAG> applyNullsafeWrapper(
-        const ColumnsWithTypeAndName & cols_src,
-        const NameSet & columns_for_nullsafe_comparison,
-        JoinTableSide table_side,
-        NameToNameMap & key_column_rename);
-
-    std::optional<ActionsDAG> applyJoinUseNullsConversion(
-        const ColumnsWithTypeAndName & cols_src,
-        const NameToNameMap & key_column_rename,
-        const ContextPtr & context);
-
-    void applyRename(JoinTableSide side, const NameToNameMap & name_map);
-
-    void addKey(const String & left_name, const String & right_name, const ASTPtr & left_ast, const ASTPtr & right_ast, bool null_safe_comparison = false);
+    void addKey(const String & left_name, const String & right_name, bool null_safe_comparison = false);
 
     void assertHasOneOnExpr() const;
 
-    /// Calculates common supertypes for corresponding join key columns.
-    template <typename LeftNamesAndTypes, typename RightNamesAndTypes>
-    void inferJoinKeyCommonType(const LeftNamesAndTypes & left, const RightNamesAndTypes & right, bool allow_right, bool require_strict_keys_match);
-
     void deduplicateAndQualifyColumnNames(const NameSet & left_table_columns, const String & right_table_prefix);
-
-    std::pair<NameSet, NameSet>
-    getKeysForNullSafeComparion(const ColumnsWithTypeAndName & left_sample_columns, const ColumnsWithTypeAndName & right_sample_columns);
 
 public:
     TableJoin() = default;
@@ -309,8 +267,6 @@ public:
     bool collectExactMatches() const { return analyze_mode == JoinAnalyzeMode::Exact; }
 
     TemporaryDataOnDiskScopePtr getTempDataOnDisk();
-
-    ActionsDAG createJoinedBlockActions(ContextPtr context, PreparedSetsPtr prepared_sets) const;
 
     const std::vector<JoinAlgorithm> & getEnabledJoinAlgorithms() const { return join_algorithms; }
 
@@ -355,7 +311,6 @@ public:
     size_t maxFilesToMerge() const { return max_files_to_merge; }
     const String & temporaryFilesCodec() const { return temporary_files_codec; }
     UInt64 temporaryFilesBufferSize() const { return temporary_files_buffer_size; }
-    bool needStreamWithNonJoinedRows() const;
     bool enableColumnsLazyReplication() const { return enable_lazy_columns_replication; }
     bool enableSoftwarePrefetchInJoin() const { return enable_software_prefetch_in_join; }
     bool legacyJoinSizeLimitsTriggerSpilling() const { return legacy_join_size_limits_trigger_spilling; }
@@ -441,8 +396,6 @@ public:
     bool hasOn() const;
 
     String getOriginalName(const String & column_name) const;
-    NamesWithAliases getNamesWithAliases(const NameSet & required_columns) const;
-    NamesWithAliases getRequiredColumns(const Block & sample, const Names & action_required_columns) const;
 
     size_t rightKeyInclusion(const String & name) const;
     NameSet requiredRightKeys() const;
@@ -462,8 +415,6 @@ public:
         join_expression_value = join_expression_value_;
     }
 
-    bool leftBecomeNullable(const DataTypePtr & column_type) const;
-    bool rightBecomeNullable(const DataTypePtr & column_type) const;
     void addJoinedColumn(const NameAndTypePair & joined_column);
     void setUsedColumn(const NameAndTypePair & joined_column, JoinTableSide side);
     void setUsedColumns(const Names & column_names);
@@ -473,26 +424,8 @@ public:
         columns_added_by_join = columns_added_by_join_value;
     }
 
-    template <typename TColumns>
-    void addJoinedColumnsAndCorrectTypesImpl(TColumns & left_columns, bool correct_nullability);
-
-    void addJoinedColumnsAndCorrectTypes(NamesAndTypesList & left_columns, bool correct_nullability);
-    void addJoinedColumnsAndCorrectTypes(ColumnsWithTypeAndName & left_columns, bool correct_nullability);
-
-    /// Calculate converting actions, rename key columns in required
-    /// For `USING` join we will convert key columns inplace and affect into types in the result table
-    /// For `JOIN ON` we will create new columns with converted keys to join by.
-    std::pair<std::optional<ActionsDAG>, std::optional<ActionsDAG>>
-    createConvertingActions(
-        const ColumnsWithTypeAndName & left_sample_columns,
-        const ColumnsWithTypeAndName & right_sample_columns,
-        const ContextPtr & context);
-
     void setAsofInequality(ASOFJoinInequality inequality) { asof_inequality = inequality; }
     ASOFJoinInequality getAsofInequality() const { return asof_inequality; }
-
-    ASTPtr leftKeysList() const;
-    ASTPtr rightKeysList() const; /// For ON syntax only
 
     void setColumnsFromJoinedTable(NamesAndTypesList columns_from_joined_table_value, const NameSet & left_table_columns, const String & right_table_prefix, const NamesAndTypesList & columns_from_left_table_)
     {
@@ -505,7 +438,6 @@ public:
     void setInputColumns(NamesAndTypesList left_output_columns, NamesAndTypesList right_output_columns);
     const NamesAndTypesList & getOutputColumns(JoinTableSide side) const;
     const NamesAndTypesList & columnsFromJoinedTable() const { return columns_from_joined_table; }
-    const NamesAndTypesList & columnsAddedByJoin() const { return columns_added_by_join; }
 
     /// StorageJoin overrides key names (cause of different names qualification)
     void setRightKeys(const Names & keys) { getOnlyClause().key_names_right = keys; }
@@ -532,8 +464,6 @@ public:
     bool isSpecialStorage() const { return right_storage_join || right_kv_storage; }
 
     std::shared_ptr<const IKeyValueEntity> getStorageKeyValue() { return right_kv_storage; }
-
-    NamesAndTypesList correctedColumnsAddedByJoin() const;
 };
 
 bool allowHashJoinCacheKeys(

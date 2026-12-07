@@ -283,8 +283,8 @@ void IStorage::read(
 
     /// `num_streams` is a read-parallelism request, not a thread budget: the resize must not create more
     /// output ports than there are threads to consume them. That budget is the one the plan runs with, which
-    /// `InterpreterSelectQuery` and `PlannerJoinTree` compute as `max_threads` - except for a synchronous
-    /// remote read, where a thread blocks on a socket instead of running and they raise it to
+    /// `PlannerJoinTree` computes as `max_threads` - except for a synchronous
+    /// remote read, where a thread blocks on a socket instead of running and it raises it to
     /// `max_distributed_connections` (and pass it to `QueryPlan::setMaxThreads`). Make the same choice here,
     /// so that such a read keeps the fan-out it asked for.
     ///
@@ -482,7 +482,7 @@ NameDependencies IStorage::getDependentViewsByColumn(ContextPtr context) const
         {
             const auto & select_query = view_metadata->select.inner_query;
             auto interpreter = InterpreterSelectQueryAnalyzer(
-                select_query, context, SelectQueryOptions{}.noModify().allowCompoundTableIdentifierQualification(false));
+                select_query, context, SelectQueryOptions{}.allowCompoundTableIdentifierQualification(false));
             auto query_tree = interpreter.getQueryTree();
             Names required_columns = collectSelectedColumnsFromTable(query_tree, current_storage_id, context);
 

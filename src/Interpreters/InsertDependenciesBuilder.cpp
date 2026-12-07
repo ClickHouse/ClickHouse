@@ -649,7 +649,7 @@ private:
             QueryExecutionCounters::RepeatedPipelineBuildScope repeated_build_scope(view_id.getFullTableName());
 
             InterpreterSelectQueryAnalyzer interpreter(
-                select_query, local_context, SelectQueryOptions().ignoreAccessCheck(), local_context->getViewSource());
+                select_query, local_context, SelectQueryOptions(), local_context->getViewSource());
             pipeline = interpreter.buildQueryPipeline();
         }
         pipeline.resize(1);

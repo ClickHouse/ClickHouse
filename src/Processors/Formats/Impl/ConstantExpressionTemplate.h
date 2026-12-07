@@ -25,7 +25,7 @@ struct Settings;
 class BlockMissingValues;
 
 /// Deduces template of an expression by replacing literals with dummy columns.
-/// It allows to parse and evaluate similar expressions without using heavy IParsers and ExpressionAnalyzer.
+/// It allows to parse and evaluate similar expressions without using heavy IParsers and expression analysis.
 /// Using ConstantExpressionTemplate for one expression is slower then evaluateConstantExpression(...),
 /// but it's significantly faster for batch of expressions
 class ConstantExpressionTemplate : boost::noncopyable

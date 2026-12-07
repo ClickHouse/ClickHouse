@@ -33,7 +33,7 @@ using DataTypePtr = std::shared_ptr<const IDataType>;
 ///  this could help with `optimize_trivial_count`, Partition Prune in `KeyCondition` and secondary indexes.
 ///  eg: select max(value) from test_table where day2 = today(), filters will be: ((toDate(timestamp) + 1) + 1) = today() .
 
-/// 2. Alias on alias for `required_columns` extracted in `InterpreterSelectQuery.cpp`, it could help get all dependent physical columns for query.
+/// 2. Alias on alias for the required columns of an expression, it could help get all dependent physical columns for query.
 ///  eg: select day2 from test_table. `required_columns` can got require columns from the temporary rewritten AST `((toDate(timestamp) + 1) + 1)`.
 
 

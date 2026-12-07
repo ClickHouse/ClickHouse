@@ -3,16 +3,11 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Core/Block.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTColumnsMatcher.h>
-#include <Parsers/ASTQualifiedAsterisk.h>
-#include <Parsers/ASTSelectIntersectExceptQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/getTableExpressions.h>
-#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
 
 
@@ -31,91 +26,6 @@ PredicateRewriteVisitorData::PredicateRewriteVisitorData(
     , optimize_final(optimize_final_)
     , optimize_with(optimize_with_)
 {
-}
-
-void PredicateRewriteVisitorData::visit(ASTSelectWithUnionQuery & union_select_query, ASTPtr &)
-{
-    auto & internal_select_list = union_select_query.list_of_selects->children;
-
-    for (size_t index = 0; index < internal_select_list.size(); ++index)
-    {
-        if (auto * child_union = internal_select_list[index]->as<ASTSelectWithUnionQuery>())
-        {
-            visit(*child_union, internal_select_list[index]);
-        }
-        else if (auto * child_select = internal_select_list[index]->as<ASTSelectQuery>())
-        {
-            visitInternalSelect(index, *child_select, internal_select_list[index]);
-        }
-        else if (auto * child_intersect_except = internal_select_list[index]->as<ASTSelectIntersectExceptQuery>())
-        {
-            visit(*child_intersect_except, internal_select_list[index]);
-        }
-    }
-}
-
-void PredicateRewriteVisitorData::visitInternalSelect(size_t index, ASTSelectQuery & select_node, ASTPtr & node)
-{
-    if (index == 0)
-        visitFirstInternalSelect(select_node, node);
-    else
-        visitOtherInternalSelect(select_node, node);
-}
-
-void PredicateRewriteVisitorData::visit(ASTSelectIntersectExceptQuery & intersect_except_query, ASTPtr &)
-{
-    auto internal_select_list = intersect_except_query.getListOfSelects();
-    for (size_t index = 0; index < internal_select_list.size(); ++index)
-    {
-        if (auto * union_node = internal_select_list[index]->as<ASTSelectWithUnionQuery>())
-        {
-            visit(*union_node, internal_select_list[index]);
-        }
-        else if (auto * select_node = internal_select_list[index]->as<ASTSelectQuery>())
-        {
-            visitInternalSelect(index, *select_node, internal_select_list[index]);
-        }
-        else if (auto * intersect_node = internal_select_list[index]->as<ASTSelectIntersectExceptQuery>())
-        {
-            visit(*intersect_node, internal_select_list[index]);
-        }
-    }
-}
-
-void PredicateRewriteVisitorData::visitFirstInternalSelect(ASTSelectQuery & select_query, ASTPtr &)
-{
-    /// In this case inner_columns same as outer_columns from table_columns
-    is_rewrite |= rewriteSubquery(select_query, table_columns.columns.getNames());
-}
-
-void PredicateRewriteVisitorData::visitOtherInternalSelect(ASTSelectQuery & select_query, ASTPtr &)
-{
-    /// For non first select, its alias has no more significance, so we can set a temporary alias for them
-    ASTPtr temp_internal_select = select_query.clone();
-    ASTSelectQuery * temp_select_query = temp_internal_select->as<ASTSelectQuery>();
-
-    size_t alias_index = 0;
-    for (auto & ref_select : temp_select_query->refSelect()->children)
-    {
-        if (!ref_select->as<ASTAsterisk>() && !ref_select->as<ASTQualifiedAsterisk>() && !ref_select->as<ASTColumnsListMatcher>()
-            && !ref_select->as<ASTColumnsRegexpMatcher>() && !ref_select->as<ASTIdentifier>())
-        {
-            if (const auto & alias = ref_select->tryGetAlias(); alias.empty())
-                ref_select->setAlias("--predicate_optimizer_" + toString(alias_index++));
-        }
-    }
-
-    const Names internal_columns = InterpreterSelectQueryAnalyzer::getSampleBlock(
-        temp_internal_select,
-        getContext(),
-        SelectQueryOptions().analyze())->getNames();
-
-    if (rewriteSubquery(*temp_select_query, internal_columns))
-    {
-        is_rewrite |= true;
-        select_query.setExpression(ASTSelectQuery::Expression::SELECT, std::move(temp_select_query->refSelect()));
-        select_query.setExpression(ASTSelectQuery::Expression::HAVING, std::move(temp_select_query->refHaving()));
-    }
 }
 
 static void cleanAliasAndCollectIdentifiers(ASTPtr & predicate, std::vector<ASTIdentifier *> & identifiers)

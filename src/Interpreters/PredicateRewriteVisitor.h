@@ -16,21 +16,6 @@ class ASTSelectWithUnionQuery;
 class PredicateRewriteVisitorData : WithContext
 {
 public:
-    bool is_rewrite = false;
-    using TypeToVisit = ASTSelectWithUnionQuery;
-
-    void visit(ASTSelectWithUnionQuery & union_select_query, ASTPtr &);
-
-    static bool needChild(const ASTPtr & node, const ASTPtr & child)
-    {
-        /// Do not descend into the JOIN condition (ON/USING). A subquery there is unrelated
-        /// to the joined table, so rewriteSubquery's positional inner/outer column mapping
-        /// would be invalid (and could read out of bounds).
-        if (child && child->as<ASTTableJoin>())
-            return false;
-        return !(node && node->as<TypeToVisit>());
-    }
-
     PredicateRewriteVisitorData(
         ContextPtr context_,
         const ASTs & predicates_,
@@ -45,17 +30,6 @@ private:
     const TableWithColumnNamesAndTypes & table_columns;
     bool optimize_final;
     bool optimize_with;
-
-    void visitFirstInternalSelect(ASTSelectQuery & select_query, ASTPtr &);
-
-    void visitOtherInternalSelect(ASTSelectQuery & select_query, ASTPtr &);
-
-    void visit(ASTSelectIntersectExceptQuery & intersect_except_query, ASTPtr &);
-
-    void visitInternalSelect(size_t index, ASTSelectQuery & select_node, ASTPtr & node);
 };
-
-using PredicateRewriteMatcher = OneTypeMatcher<PredicateRewriteVisitorData, PredicateRewriteVisitorData::needChild>;
-using PredicateRewriteVisitor = InDepthNodeVisitor<PredicateRewriteMatcher, true>;
 
 }

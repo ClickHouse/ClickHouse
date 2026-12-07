@@ -172,13 +172,8 @@ struct SelectQueryInfo
     /// Configured in StorageDistributed::getQueryProcessingStage()
     ClusterPtr optimized_cluster;
 
-    TreeRewriterResultPtr syntax_analyzer_result;
-
     /// This is an additional filer applied to current table.
     ASTPtr additional_filter_ast;
-
-    /// It is needed for PK analysis based on row_level_policy and additional_filters.
-    ASTs filter_asts;
 
     /// Filter actions dag for current storage.
     /// NOTE: Currently we store two copies of the filter DAGs:
@@ -191,12 +186,7 @@ struct SelectQueryInfo
     /// when the query plan optimizer decides to read in the order of the sorting key.
     InputOrderInfoPtr input_order_info;
 
-    /// Prepared sets are used for indices by storage engine.
-    /// The analyzer stores prepared sets in planner_context and hashes computed of QueryTree instead of AST.
-    /// Example: x IN (1, 2, 3)
-    PreparedSetsPtr prepared_sets;
-
-    /// Cached value of ExpressionAnalysisResult
+    /// Properties of the query, filled by the planner.
     bool has_window = false;
     bool has_order_by = false;
     bool need_aggregate = false;
@@ -211,10 +201,8 @@ struct SelectQueryInfo
 
     [[nodiscard]] ClusterPtr getCluster() const { return !optimized_cluster ? cluster : optimized_cluster; }
 
-    bool settings_limit_offset_done = false;
     bool is_internal = false;
     bool is_secondary_query_root = false;
-    bool is_parameterized_view = false;
     bool optimize_trivial_count = false;
 
     // If not 0, that means it's a trivial limit query.

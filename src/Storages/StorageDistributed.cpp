@@ -87,7 +87,6 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Planner/AnalyzeExpression.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/JoinedTables.h>
@@ -285,9 +284,8 @@ UInt64 getMaximumFileNumber(const std::string & dir_path)
 struct KeyColumns
 {
     /// The source columns of the keys could not be established, and every column of the table has
-    /// to be treated as a key column. Set when the query comes without a query tree (the old analyzer
-    /// cannot be enabled since 26.9, so this is a safeguard) and for a column whose origin cannot be
-    /// traced (see `getKeyColumns`).
+    /// to be treated as a key column. Set when the query comes without a query tree and for a column
+    /// whose origin cannot be traced (see `getKeyColumns`).
     bool unknown = false;
     NameSet names;
 
@@ -303,9 +301,9 @@ KeyColumns getKeyColumns(const SelectQueryInfo & query_info, bool shards_finaliz
 
     if (!query_info.query_tree)
     {
-        /// Internal reads (e.g. of external tables) come with an empty `SelectQueryInfo`, and the old
-        /// interpreter still fills only the AST. Without the keys nothing relies on the shards; with
-        /// them, their source columns cannot be traced from the AST, so check all of them.
+        /// Internal reads (e.g. of external tables) come with an empty `SelectQueryInfo`. Without the
+        /// keys nothing relies on the shards; with them, their source columns cannot be traced from
+        /// the AST, so check all of them.
         const auto * select = query_info.query ? query_info.query->as<ASTSelectQuery>() : nullptr;
         result.unknown = select
             && (select->orderBy() || (shards_finalize_reductions && (select->groupBy() || select->limitBy() || select->distinct)));

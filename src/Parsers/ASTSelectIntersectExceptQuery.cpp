@@ -131,10 +131,7 @@ void ASTSelectIntersectExceptQuery::scopeNonTrailingSettings(ASTPtr & operand)
 
 ASTs ASTSelectIntersectExceptQuery::getListOfSelects() const
 {
-    /**
-     * Because of normalization actual number of selects is 2.
-     * But this is checked in InterpreterSelectIntersectExceptQuery.
-     */
+    /// Because of normalization actual number of selects is 2.
     ASTs selects;
     for (const auto & child : children)
     {

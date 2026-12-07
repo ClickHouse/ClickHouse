@@ -651,7 +651,7 @@ static bool addFilters(
     bool optimize_with = settings[Setting::allow_push_predicate_when_subquery_contains_with];
 
     ASTs predicates{predicate};
-    PredicateRewriteVisitor::Data data(rewrite_context, predicates, table_with_columns, optimize_final, optimize_with);
+    PredicateRewriteVisitorData data(rewrite_context, predicates, table_with_columns, optimize_final, optimize_with);
 
     return data.rewriteSubquery(getSelectQuery(query_ast), table_with_columns.columns.getNames());
 }

@@ -1393,7 +1393,7 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
         result.analyzed_join = table_join;
         result.analyzed_join->resetCollected();
     }
-    else /// TODO: remove. For now ExpressionAnalyzer expects some not empty object here
+    else /// Keep `analyzed_join` not empty for a query without a `JOIN`.
         result.analyzed_join = std::make_shared<TableJoin>();
 
     if (remove_duplicates)

@@ -169,7 +169,7 @@ static std::optional<NamesAndTypesList> getReferencedColumns(const IAST & ast, c
 /// function that keeps a weak reference to its context (`WithContext`) would then fail with `Context has
 /// expired` when the returned actions are executed later, e.g. by `CheckConstraintsTransform`. Rebuild
 /// the ordinary functions with the caller's context, which the caller keeps alive while it executes the
-/// actions, as `ExpressionAnalyzer` constructed them. Subqueries are skipped: they own their contexts.
+/// actions. Subqueries are skipped: they own their contexts.
 class RebuildFunctionsWithContextVisitor : public InDepthQueryTreeVisitor<RebuildFunctionsWithContextVisitor>
 {
 public:
@@ -191,7 +191,7 @@ public:
 
         /// The argument names the analyzer passed are not kept in the query tree, but a function may
         /// depend on them: `formatRow` writes them to the header of the output format. Restore them
-        /// from the expression as written, like `ExpressionAnalyzer` named the arguments.
+        /// from the expression as written.
         auto argument_columns = function_node->getArgumentColumns();
         const auto & arguments = function_node->getArguments().getNodes();
         for (size_t i = 0; i < arguments.size(); ++i)
@@ -307,8 +307,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
 
     /// `rewrite_in_to_join` turns `x IN (SELECT ...)` into a correlated `EXISTS`, whose subquery
     /// only the planner of a whole query can execute. Standalone actions are executed on a block
-    /// alone (e.g. by `CheckConstraintsTransform`), so keep the plain `IN` with its set, as
-    /// `ExpressionAnalyzer` did.
+    /// alone (e.g. by `CheckConstraintsTransform`), so keep the plain `IN` with its set.
     execution_context->setSetting("rewrite_in_to_join", false);
 
     /// The Analyzer keeps scalar subqueries in the query tree, while the legacy
@@ -394,7 +393,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     /// the expression: the block it is later executed on contains only `available_columns`, so an
     /// expression such as `INDEX idx length(_table) TYPE minmax` would be accepted here and then fail
     /// on every `INSERT` with `NOT_FOUND_COLUMN_IN_BLOCK`.  Drop them, so that such an identifier is
-    /// rejected with `UNKNOWN_IDENTIFIER`, as with `ExpressionAnalyzer`.  A caller that does provide
+    /// rejected with `UNKNOWN_IDENTIFIER`.  A caller that does provide
     /// a virtual column passes it in `available_columns`, which makes it a regular column here.
     {
         StorageInMemoryMetadata metadata_without_virtuals;
@@ -408,7 +407,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     auto planner_context = std::make_shared<PlannerContext>(execution_context, global_planner_context, SelectQueryOptions{});
 
     /// Under a materialized view the subqueries of the expression read the source table from the inserted block,
-    /// as the rest of the view's query does (@sa `interpretSubqueryWithAnalyzer`).
+    /// as the rest of the view's query does.
     const StoragePtr view_source = getViewSourceIfRead(execution_context, /* reads_view_source */ true);
 
     QueryAnalyzer analyzer(
@@ -597,7 +596,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
 
 /// Sort DAG nodes by their position in `available_columns` (table/header order).
 /// `PlannerActionsVisitor` registers inputs in expression first-use order, while the
-/// legacy `ExpressionAnalyzer` kept source columns in header order; the relative order
+/// callers expect the source columns in header order; the relative order
 /// is observable through `ActionsDAG::updateHeader` (and thus `FilterStep` headers).
 static void sortNodesByAvailableColumnsOrder(
     std::vector<const ActionsDAG::Node *> & nodes, const NamesAndTypesList & available_columns)
@@ -647,16 +646,15 @@ static String getConstantASTName(const ColumnConst & constant, const DataTypePtr
 /// Apply the `add_aliases=false` post-processing branch in place: rebuild constant
 /// and function `result_name`s in AST style (so KeyCondition can match subexpression
 /// names against WHERE clause names), override top-level output names from
-/// `ast_column_names`, and append source columns to outputs (matching the old
-/// `ExpressionAnalyzer::getActions(false, false)` behavior).
+/// `ast_column_names`, and append source columns to outputs.
 static void applyASTNamingAndAppendSourceColumns(
     ActionsDAG & actions, const std::vector<String> & ast_column_names, const NamesAndTypesList & available_columns, const ContextPtr & context)
 {
     auto & outputs = actions.getOutputs();
 
     /// Rename constant and function nodes to match AST naming conventions.
-    /// PlannerActionsVisitor names constants with type suffixes (e.g. "1_UInt8")
-    /// while the old ExpressionAnalyzer used AST-based names (e.g. "1").
+    /// PlannerActionsVisitor names constants with type suffixes (e.g. "1_UInt8"),
+    /// while the AST-based name has none (e.g. "1").
     /// KeyCondition matches key subexpression names against WHERE clause names
     /// derived from ASTs, so intermediate nodes must use AST-compatible naming.
     /// Process in topological order (getNodes() returns leaves first) so that
@@ -716,26 +714,24 @@ static void applyASTNamingAndAppendSourceColumns(
             const_cast<ActionsDAG::Node *>(outputs[i])->result_name = ast_column_names[i];
     }
 
-    /// Keep one output per name, as the legacy `ExpressionAnalyzer` did: its outputs were
-    /// filled by name, so an expression listed twice (e.g. a column used by two skip indices
-    /// in the combined recalculation list of `MutateTask`) produced a single column. A
+    /// Keep one output per name: an expression listed twice (e.g. a column used by two skip indices
+    /// in the combined recalculation list of `MutateTask`) produces a single column. A
     /// duplicate column in the result block would be written twice by the part writer.
     {
         NameSet seen_names;
         std::erase_if(outputs, [&](const ActionsDAG::Node * output) { return !seen_names.insert(output->result_name).second; });
     }
 
-    /// Add source columns to outputs to match ExpressionAnalyzer::getActions(false) behavior.
-    /// The old code included all source columns in the output; buildActionsDAGFromExpressionNode
-    /// only outputs the expression results.
+    /// Add source columns to outputs: `buildActionsDAGFromExpressionNode` only outputs the
+    /// expression results, while the callers of this mode expect all source columns in the output.
     ///
-    /// The legacy DAG listed the source columns in `available_columns` (table/header)
+    /// The callers expect the source columns in `available_columns` (table/header)
     /// order, while `PlannerActionsVisitor` registers inputs in first-use order.  The
     /// relative order of these appended columns is observable: `ActionsDAG::updateHeader`
     /// (and thus `FilterStep`/`ExpressionStep` headers) materializes outputs in output
     /// order, so e.g. a row-policy filter `b > a` over header `[a, b, c]` would otherwise
     /// produce header `[b, a, c]` after the filter column is removed.  Sort the appended
-    /// inputs by their position in `available_columns` to preserve the legacy order.
+    /// inputs by their position in `available_columns`.
     std::vector<const ActionsDAG::Node *> inputs_to_add;
     for (const auto * input : actions.getInputs())
     {
@@ -804,12 +800,11 @@ ActionsDAG analyzeExpressionToActionsDAG(
     }
     else if (add_aliases && !project_result)
     {
-        /// Mirror `ExpressionAnalyzer::getActionsDAG(true, false)`: add aliases
-        /// for the projection outputs, append all source columns to outputs,
-        /// then prune outputs to (alias names ∪ source-column names).  Without
-        /// the pruning step the DAG keeps the original non-aliased expression
-        /// output alongside the alias, which diverges from the legacy header
-        /// shape (e.g. `expr AS x` would expose both `expr` and `x`).
+        /// Add aliases for the projection outputs, append all source columns to
+        /// outputs, then prune outputs to (alias names ∪ source-column names).
+        /// Without the pruning step the DAG keeps the original non-aliased
+        /// expression output alongside the alias (e.g. `expr AS x` would expose
+        /// both `expr` and `x`).
         /// Source columns must be appended to outputs before `removeUnusedActions`
         /// because the `NameSet` overload looks only at outputs — inputs are not
         /// reachable by name there.
@@ -826,11 +821,8 @@ ActionsDAG analyzeExpressionToActionsDAG(
 
         actions.addAliases(rename_pairs);
 
-        /// Rebuild outputs as source columns (inputs) first, then the expression
-        /// aliases — matching the legacy `ExpressionAnalyzer::getActionsDAG(true, false)`
-        /// output order.  The legacy DAG seeded its outputs with all source columns
-        /// (in source order) and only afterwards appended the expression results, so
-        /// the header was `[source columns..., expression aliases...]`.
+        /// Rebuild outputs as source columns (inputs, in source order) first, then the
+        /// expression aliases, so the header is `[source columns..., expression aliases...]`.
         /// `FilterStep`/`ActionsDAG::updateHeader` materialize the result block in
         /// output order, and the sole caller of this mode
         /// (`ReadFinalForExternalReplicaStorage`, which keeps the filter column) relies
@@ -874,9 +866,8 @@ ExpressionActionsPtr analyzeExpressionToActions(
 {
     auto dag = analyzeExpressionToActionsDAG(
         expression_ast, available_columns, context, add_aliases, /* project_result */ true, build_subquery_sets);
-    /// Match ExpressionAnalyzer::getActions(add_aliases, remove_unused_result=true) which constructs
-    /// ExpressionActions with project_inputs = add_aliases && remove_unused_result. With the default
-    /// project_result=true in the DAG, remove_unused_result is effectively true here.
+    /// `ExpressionActions` gets `project_inputs = add_aliases`: with `project_result = true` the DAG
+    /// projects to the expression columns exactly when the aliases are added.
     return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context, compile_expressions), add_aliases);
 }
 
@@ -934,9 +925,7 @@ AnalyzedExpressionWithSampleBlock analyzeExpressionToActionsAndSampleBlock(
         sample_block = ExpressionActions(std::move(sample_dag), ExpressionActionsSettings(context)).getSampleBlock();
     }
 
-    /// Apply AST-style intermediate renaming and append source columns to outputs
-    /// so the resulting `ExpressionActions` matches the legacy
-    /// `ExpressionAnalyzer::getActions(false, false)` shape.
+    /// Apply AST-style intermediate renaming and append source columns to outputs.
     applyASTNamingAndAppendSourceColumns(actions, names_no_aliases, available_columns, context);
 
     AnalyzedExpressionWithSampleBlock result;

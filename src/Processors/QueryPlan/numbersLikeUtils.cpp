@@ -178,9 +178,9 @@ bool shouldPushdownLimit(const SelectQueryInfo & query_info, const LimitInfo & l
     /// The function may sit in any clause, e.g. only in WHERE through a WITH alias, and still multiply the rows.
     ///
     /// The whole query is walked on purpose, and the walk is deliberately not narrowed to the
-    /// definitions an alias substitution can still reach. Under the old analyzer a top-level
-    /// `WITH arrayJoin(...) AS unused` survives into this AST even when nothing references it,
-    /// so such a query is classified as row-expanding although it expands nothing. That costs no
+    /// definitions an alias substitution can still reach. When a top-level
+    /// `WITH arrayJoin(...) AS unused` survives into this AST although nothing references it,
+    /// the query is classified as row-expanding although it expands nothing. That costs no
     /// behaviour: the verdict is consumed only through `getLimitFromQueryInfo`, whose only readers
     /// are the `limit` hint of `ReadFromSystemNumbersStep` and `ReadFromSystemPrimesStep`, and the
     /// outer `LIMIT` still reaches those sources through the plan. Refusing the hint therefore

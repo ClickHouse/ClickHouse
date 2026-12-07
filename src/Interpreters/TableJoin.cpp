@@ -13,17 +13,11 @@
 
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeDynamic.h>
-#include <Functions/IFunctionAdaptors.h>
-#include <Functions/tuple.h>
 
 #include <Dictionaries/DictionaryStructure.h>
 
 #include <Interpreters/ExternalDictionariesLoader.h>
-#include <Interpreters/TreeRewriter.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -77,7 +71,6 @@ namespace Setting
     extern const SettingsUInt64 partial_merge_join_left_table_buffer_bytes;
     extern const SettingsUInt64 partial_merge_join_rows_in_right_blocks;
     extern const SettingsString temporary_files_codec;
-    extern const SettingsBool allow_dynamic_type_in_join_keys;
     extern const SettingsBool enable_lazy_columns_replication;
     extern const SettingsBool enable_software_prefetch_in_join;
     extern const SettingsBool legacy_join_size_limits_trigger_spilling;
@@ -94,29 +87,9 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int TYPE_MISMATCH;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
-    extern const int INCOMPATIBLE_TYPE_OF_JOIN;
-    extern const int ILLEGAL_COLUMN;
-}
-
-namespace
-{
-
-std::string formatTypeMap(const TableJoin::NameToTypeMap & target, const TableJoin::NameToTypeMap & source)
-{
-    std::vector<std::string> text;
-    for (const auto & [k, v] : target)
-    {
-        auto src_type_it = source.find(k);
-        std::string src_type_name = src_type_it != source.end() ? src_type_it->second->getName() : "";
-        text.push_back(fmt::format("{} : {} -> {}", k, src_type_name, v->getName()));
-    }
-    return fmt::format("{}", fmt::join(text, ", "));
-}
-
 }
 
 namespace
@@ -229,7 +202,6 @@ TableJoin::TableJoin(
     , sort_right_minimum_perkey_rows(settings[Setting::join_to_sort_minimum_perkey_rows])
     , sort_right_maximum_table_rows(settings[Setting::join_to_sort_maximum_table_rows])
     , allow_join_sorting(settings[Setting::allow_join_right_table_sorting])
-    , allow_dynamic_type_in_join_keys(settings[Setting::allow_dynamic_type_in_join_keys])
     , enable_lazy_columns_replication(settings[Setting::enable_lazy_columns_replication])
     , enable_software_prefetch_in_join(settings[Setting::enable_software_prefetch_in_join])
     , legacy_join_size_limits_trigger_spilling(settings[Setting::legacy_join_size_limits_trigger_spilling])
@@ -270,7 +242,6 @@ TableJoin::TableJoin(const JoinSettings & settings, bool join_use_nulls_, Volume
     , sort_right_minimum_perkey_rows(settings.join_to_sort_minimum_perkey_rows)
     , sort_right_maximum_table_rows(settings.join_to_sort_maximum_table_rows)
     , allow_join_sorting(settings.allow_experimental_join_right_table_sorting)
-    , allow_dynamic_type_in_join_keys(settings.allow_dynamic_type_in_join_keys)
     , enable_lazy_columns_replication(settings.enable_lazy_columns_replication)
     , enable_software_prefetch_in_join(settings.enable_software_prefetch_in_join)
     , legacy_join_size_limits_trigger_spilling(settings.legacy_join_size_limits_trigger_spilling)
@@ -339,11 +310,6 @@ bool TableJoin::hasOn() const
 void TableJoin::resetKeys()
 {
     clauses.clear();
-
-    key_asts_left.clear();
-    key_asts_right.clear();
-    left_type_map.clear();
-    right_type_map.clear();
 }
 
 void TableJoin::resetCollected()
@@ -355,18 +321,11 @@ void TableJoin::resetCollected()
     result_columns_from_left_table.clear();
     original_names.clear();
     renames.clear();
-    left_type_map.clear();
-    right_type_map.clear();
 }
 
 void TableJoin::addUsingKey(const ASTPtr & ast)
 {
-    /** For USING key and right key AST are the same.
-      * Example:
-      * SELECT ... FROM t1 JOIN t2 USING (key)
-      * Both key_asts_left and key_asts_right will reference the same ASTIdentifer `key`
-      */
-    addKey(ast->getColumnName(), renamedRightColumnName(ast->getAliasOrColumnName()), ast, ast);
+    addKey(ast->getColumnName(), renamedRightColumnName(ast->getAliasOrColumnName()));
 }
 
 void TableJoin::addDisjunct()
@@ -379,7 +338,7 @@ void TableJoin::addDisjunct()
 
 void TableJoin::addOnKeys(ASTPtr & left_table_ast, ASTPtr & right_table_ast, bool null_safe_comparison)
 {
-    addKey(left_table_ast->getColumnName(), right_table_ast->getAliasOrColumnName(), left_table_ast, right_table_ast, null_safe_comparison);
+    addKey(left_table_ast->getColumnName(), right_table_ast->getAliasOrColumnName(), null_safe_comparison);
     right_key_aliases[right_table_ast->getColumnName()] = right_table_ast->getAliasOrColumnName();
 }
 
@@ -442,63 +401,6 @@ String TableJoin::getOriginalName(const String & column_name) const
     return column_name;
 }
 
-NamesWithAliases TableJoin::getNamesWithAliases(const NameSet & required_columns) const
-{
-    NamesWithAliases out;
-    out.reserve(required_columns.size());
-    for (const auto & name : required_columns)
-    {
-        auto original_name = getOriginalName(name);
-        out.emplace_back(original_name, name);
-    }
-    return out;
-}
-
-ASTPtr TableJoin::leftKeysList() const
-{
-    ASTPtr keys_list = make_intrusive<ASTExpressionList>();
-    keys_list->children = key_asts_left;
-
-    for (const auto & clause : clauses)
-    {
-        if (clause.on_filter_condition_left)
-            keys_list->children.push_back(clause.on_filter_condition_left);
-    }
-    return keys_list;
-}
-
-ASTPtr TableJoin::rightKeysList() const
-{
-    ASTPtr keys_list = make_intrusive<ASTExpressionList>();
-
-    if (hasOn())
-        keys_list->children = key_asts_right;
-
-    for (const auto & clause : clauses)
-    {
-        if (clause.on_filter_condition_right)
-            keys_list->children.push_back(clause.on_filter_condition_right);
-    }
-    return keys_list;
-}
-
-Names TableJoin::requiredJoinedNames() const
-{
-    Names key_names_right = getAllNames(JoinTableSide::Right);
-    NameSet required_columns_set(key_names_right.begin(), key_names_right.end());
-    for (const auto & joined_column : columns_added_by_join)
-        required_columns_set.insert(joined_column.name);
-
-    /*
-     * In case of `SELECT count() FROM ... JOIN .. ON NULL` required columns set for right table is empty.
-     * But we have to get at least one column from right table to know the number of rows.
-     */
-    if (required_columns_set.empty() && !columns_from_joined_table.empty())
-        return {columns_from_joined_table.begin()->name};
-
-    return Names(required_columns_set.begin(), required_columns_set.end());
-}
-
 NameSet TableJoin::requiredRightKeys() const
 {
     NameSet required;
@@ -511,17 +413,6 @@ NameSet TableJoin::requiredRightKeys() const
         return true;
     });
     return required;
-}
-
-NamesWithAliases TableJoin::getRequiredColumns(const Block & sample, const Names & action_required_columns) const
-{
-    NameSet required_columns(action_required_columns.begin(), action_required_columns.end());
-
-    for (auto & column : requiredJoinedNames())
-        if (!sample.has(column))
-            required_columns.insert(column);
-
-    return getNamesWithAliases(required_columns);
 }
 
 Block TableJoin::getRequiredRightKeys(const Block & right_table_keys, std::vector<String> & keys_sources) const
@@ -559,16 +450,6 @@ Block TableJoin::getRequiredRightKeys(const Block & right_table_keys, std::vecto
         return true;
     });
     return required_right_keys;
-}
-
-bool TableJoin::leftBecomeNullable(const DataTypePtr & column_type) const
-{
-    return forceNullableLeft() && JoinCommon::canBecomeNullable(column_type);
-}
-
-bool TableJoin::rightBecomeNullable(const DataTypePtr & column_type) const
-{
-    return forceNullableRight() && JoinCommon::canBecomeNullable(column_type);
 }
 
 void TableJoin::setUsedColumns(const Names & column_names)
@@ -629,81 +510,6 @@ void TableJoin::addJoinedColumn(const NameAndTypePair & joined_column)
     setUsedColumn(joined_column, JoinTableSide::Right);
 }
 
-NamesAndTypesList TableJoin::correctedColumnsAddedByJoin() const
-{
-    NamesAndTypesList result;
-    for (const auto & col : columns_added_by_join)
-    {
-        DataTypePtr type = col.type;
-        if (hasUsing())
-        {
-            if (auto it = right_type_map.find(col.name); it != right_type_map.end())
-                type = it->second;
-        }
-
-        if (rightBecomeNullable(type))
-            type = JoinCommon::convertTypeToNullable(type);
-        result.emplace_back(col.name, type);
-    }
-
-    return result;
-}
-
-void TableJoin::addJoinedColumnsAndCorrectTypes(NamesAndTypesList & left_columns, bool correct_nullability)
-{
-    addJoinedColumnsAndCorrectTypesImpl(left_columns, correct_nullability);
-}
-
-void TableJoin::addJoinedColumnsAndCorrectTypes(ColumnsWithTypeAndName & left_columns, bool correct_nullability)
-{
-    addJoinedColumnsAndCorrectTypesImpl(left_columns, correct_nullability);
-}
-
-template <typename TColumns>
-void TableJoin::addJoinedColumnsAndCorrectTypesImpl(TColumns & left_columns, bool correct_nullability)
-{
-    static_assert(std::is_same_v<typename TColumns::value_type, ColumnWithTypeAndName> ||
-                  std::is_same_v<typename TColumns::value_type, NameAndTypePair>);
-
-    constexpr bool has_column = std::is_same_v<typename TColumns::value_type, ColumnWithTypeAndName>;
-    for (auto & col : left_columns)
-    {
-        if (hasUsing())
-        {
-            /*
-             * Join with `USING` semantic allows to have columns with changed types in result table.
-             * But `JOIN ON` should preserve types from original table.
-             * So we need to know changed types in result tables before further analysis (e.g. analyzeAggregation)
-             * For `JOIN ON expr1 == expr2` we will infer common type later in makeTableJoin,
-             *   when part of plan built and types of expression will be known.
-             */
-            bool require_strict_keys_match = isEnabledAlgorithm(JoinAlgorithm::FULL_SORTING_MERGE)
-        || isEnabledAlgorithm(JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE);
-            inferJoinKeyCommonType(left_columns, columns_from_joined_table, !isSpecialStorage(), require_strict_keys_match);
-
-            if (auto it = left_type_map.find(col.name); it != left_type_map.end())
-            {
-                col.type = it->second;
-                if constexpr (has_column)
-                    col.column = nullptr;
-            }
-        }
-
-        if (correct_nullability && leftBecomeNullable(col.type))
-        {
-            col.type = JoinCommon::convertTypeToNullable(col.type);
-            if constexpr (has_column)
-                col.column = nullptr;
-        }
-    }
-
-    for (const auto & col : correctedColumnsAddedByJoin())
-        if constexpr (has_column)
-            left_columns.emplace_back(nullptr, col.type, col.name);
-        else
-            left_columns.emplace_back(col.name, col.type);
-}
-
 bool TableJoin::sameStrictnessAndKind(JoinStrictness strictness_, JoinKind kind_) const
 {
     if (strictness_ == strictness() && kind_ == kind())
@@ -723,423 +529,6 @@ bool TableJoin::sameStrictnessAndKind(JoinStrictness strictness_, JoinKind kind_
 bool TableJoin::oneDisjunct() const
 {
     return clauses.size() == 1 && !clauses.front().isEmpty();
-}
-
-bool TableJoin::needStreamWithNonJoinedRows() const
-{
-    if (strictness() == JoinStrictness::Asof ||
-        strictness() == JoinStrictness::Semi)
-        return false;
-    return isRightOrFull(kind());
-}
-
-static void renameIfNeeded(String & name, const NameToNameMap & renames)
-{
-    if (const auto it = renames.find(name); it != renames.end())
-        name = it->second;
-}
-
-static void makeColumnNameUnique(const ColumnsWithTypeAndName & source_columns, String & name)
-{
-    for (const auto & source_col : source_columns)
-    {
-        if (source_col.name != name)
-            continue;
-
-        /// Duplicate found, slow path
-        NameSet names;
-        for (const auto & col : source_columns)
-            names.insert(col.name);
-
-        String base_name = name;
-        for (size_t i = 0; ; ++i)
-        {
-            name = base_name + "_" + toString(i);
-            if (!names.contains(name))
-                return;
-        }
-    }
-}
-
-static std::optional<ActionsDAG> createWrapWithTupleActions(
-    const ColumnsWithTypeAndName & source_columns,
-    std::unordered_set<std::string_view> && column_names_to_wrap,
-    NameToNameMap & new_names)
-{
-    if (column_names_to_wrap.empty())
-        return {};
-
-    ActionsDAG actions_dag(source_columns);
-
-    FunctionOverloadResolverPtr func_builder = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
-
-    for (const auto * input_node : actions_dag.getInputs())
-    {
-        const auto & column_name = input_node->result_name;
-        auto it = column_names_to_wrap.find(column_name);
-        if (it == column_names_to_wrap.end())
-            continue;
-        column_names_to_wrap.erase(it);
-
-        String node_name = "__wrapNullsafe(" + column_name + ")";
-        makeColumnNameUnique(source_columns, node_name);
-
-        const auto & dst_node = actions_dag.addFunction(func_builder, {input_node}, node_name);
-        new_names[column_name] = dst_node.result_name;
-        actions_dag.addOrReplaceInOutputs(dst_node);
-    }
-
-    if (!column_names_to_wrap.empty())
-        throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK, "Can't find columns {} in input columns [{}]",
-                        fmt::join(column_names_to_wrap, ", "), Block(source_columns).dumpNames());
-
-    return actions_dag;
-}
-
-/// Wrap only those keys that are nullable on both sides
-std::pair<NameSet, NameSet> TableJoin::getKeysForNullSafeComparion(const ColumnsWithTypeAndName & left_sample_columns, const ColumnsWithTypeAndName & right_sample_columns)
-{
-    std::unordered_map<String, size_t> left_idx;
-    for (size_t i = 0; i < left_sample_columns.size(); ++i)
-        left_idx[left_sample_columns[i].name] = i;
-
-    std::unordered_map<String, size_t> right_idx;
-    for (size_t i = 0; i < right_sample_columns.size(); ++i)
-        right_idx[right_sample_columns[i].name] = i;
-
-    NameSet left_keys_to_wrap;
-    NameSet right_keys_to_wrap;
-
-    for (const auto & clause : clauses)
-    {
-        for (size_t i : clause.nullsafe_compare_key_indexes)
-        {
-            const auto & left_key = clause.key_names_left[i];
-            const auto & right_key = clause.key_names_right[i];
-            auto lit = left_idx.find(left_key);
-            auto rit = right_idx.find(right_key);
-            /// A key may be absent from the input columns when it is not a plain column but an
-            /// expression that is not materialized into the join input block (e.g. a scalar
-            /// subquery `(SELECT ...)` used as a join key with the old analyzer). There is nothing
-            /// to wrap here; leave the key as is and let the regular key validation produce a
-            /// proper NOT_FOUND_COLUMN_IN_BLOCK error, exactly as the non null-safe path does.
-            if (lit == left_idx.end() || rit == right_idx.end())
-                continue;
-
-            if (!left_sample_columns[lit->second].type->isNullable() || !right_sample_columns[rit->second].type->isNullable())
-                continue;
-
-            left_keys_to_wrap.insert(left_key);
-            right_keys_to_wrap.insert(right_key);
-        }
-    }
-
-    return {left_keys_to_wrap, right_keys_to_wrap};
-}
-
-static void mergeDags(std::optional<ActionsDAG> & result_dag, std::optional<ActionsDAG> && new_dag)
-{
-    if (!new_dag)
-        return;
-    if (result_dag)
-        result_dag->mergeInplace(std::move(*new_dag));
-    else
-        result_dag = std::move(new_dag);
-}
-
-std::pair<std::optional<ActionsDAG>, std::optional<ActionsDAG>>
-TableJoin::createConvertingActions(
-    const ColumnsWithTypeAndName & left_sample_columns,
-    const ColumnsWithTypeAndName & right_sample_columns,
-    const ContextPtr & context)
-{
-    std::optional<ActionsDAG> left_dag;
-    std::optional<ActionsDAG> right_dag;
-    /** If the types are not equal, we need to convert them to a common type.
-      * Example:
-      *   SELECT * FROM t1 JOIN t2 ON t1.a = t2.b
-      * Assume that t1.a is UInt16 and t2.b is Int8. The supertype for them is Int32.
-      * The query will be semantically transformed to:
-      *   SELECT * FROM t1 JOIN t2 ON CAST(t1.a AS 'Int32') = CAST(t2.b AS 'Int32')
-      * As a result, the user will get the original columns `a` and `b` without `CAST`.
-      *
-      */
-    NameToNameMap left_column_rename;
-    NameToNameMap right_column_rename;
-
-    /// FullSortingMerge join algorithm doesn't support joining keys with different types (e.g. String and Nullable(String))
-    bool require_strict_keys_match = isEnabledAlgorithm(JoinAlgorithm::FULL_SORTING_MERGE)
-        || isEnabledAlgorithm(JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE);
-    inferJoinKeyCommonType(left_sample_columns, right_sample_columns, !isSpecialStorage(), require_strict_keys_match);
-    if (!left_type_map.empty() || !right_type_map.empty())
-    {
-        left_dag = applyKeyConvertToTable(left_sample_columns, left_type_map, JoinTableSide::Left, left_column_rename, context);
-        right_dag = applyKeyConvertToTable(right_sample_columns, right_type_map, JoinTableSide::Right, right_column_rename, context);
-    }
-
-    /**
-      * Similarly, when we have a null-safe comparison (a IS NOT DISTICT FROM b),
-      * we need to wrap keys with a non-nullable type.
-      * The type `tuple` can be used for this purpose,
-      * because value tuple(NULL) is not NULL itself (moreover it has type Tuple(Nullable(T) which is not Nullable).
-      * Thus, join algorithm will match keys with values tuple(NULL).
-      * Example:
-      *   SELECT * FROM t1 JOIN t2 ON t1.a <=> t2.b
-      * This will be semantically transformed to:
-      *   SELECT * FROM t1 JOIN t2 ON tuple(t1.a) == tuple(t2.b)
-      */
-    if (isSpecialStorage() && std::ranges::any_of(clauses, [](const auto & clause) { return !clause.nullsafe_compare_key_indexes.empty(); }))
-        throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "Null-safe comparison is not supported for StorageJoin");
-
-    auto [left_keys_nullsafe_comparison, right_keys_nullsafe_comparison] = getKeysForNullSafeComparion(
-        left_dag ? left_dag->getResultColumns() : left_sample_columns,
-        right_dag ? right_dag->getResultColumns() : right_sample_columns);
-    if (!left_keys_nullsafe_comparison.empty() || !right_keys_nullsafe_comparison.empty())
-    {
-        auto new_left_dag = applyNullsafeWrapper(
-            left_dag ? left_dag->getResultColumns() : left_sample_columns,
-            left_keys_nullsafe_comparison, JoinTableSide::Left, left_column_rename);
-        mergeDags(left_dag, std::move(new_left_dag));
-
-        auto new_right_dag = applyNullsafeWrapper(
-            right_dag ? right_dag->getResultColumns() : right_sample_columns,
-            right_keys_nullsafe_comparison, JoinTableSide::Right, right_column_rename);
-        mergeDags(right_dag, std::move(new_right_dag));
-    }
-
-    if (forceNullableLeft())
-    {
-        auto new_left_dag = applyJoinUseNullsConversion(
-            left_dag ? left_dag->getResultColumns() : left_sample_columns,
-            left_column_rename,
-            context);
-        mergeDags(left_dag, std::move(new_left_dag));
-    }
-
-    if (forceNullableRight())
-    {
-        auto new_right_dag = applyJoinUseNullsConversion(
-            right_dag ? right_dag->getResultColumns() : right_sample_columns,
-            right_column_rename,
-            context);
-        mergeDags(right_dag, std::move(new_right_dag));
-    }
-
-    return {std::move(left_dag), std::move(right_dag)};
-}
-
-template <typename LeftNamesAndTypes, typename RightNamesAndTypes>
-void TableJoin::inferJoinKeyCommonType(const LeftNamesAndTypes & left, const RightNamesAndTypes & right, bool allow_right, bool require_strict_keys_match)
-{
-    if (!left_type_map.empty() || !right_type_map.empty())
-        return;
-
-    NameToTypeMap left_types;
-    for (const auto & col : left)
-        left_types[col.name] = col.type;
-
-    NameToTypeMap right_types;
-    for (const auto & col : right)
-        right_types[renamedRightColumnName(col.name)] = col.type;
-
-    if (strictness() == JoinStrictness::Asof)
-    {
-        if (clauses.size() != 1)
-            throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "ASOF join over multiple keys is not supported");
-    }
-
-    forAllKeys(clauses, [&](const auto & left_key_name, const auto & right_key_name)
-    {
-        auto ltypeit = left_types.find(left_key_name);
-        auto rtypeit = right_types.find(right_key_name);
-        if (ltypeit == left_types.end() || rtypeit == right_types.end())
-        {
-            /// Name mismatch, give up
-            left_type_map.clear();
-            right_type_map.clear();
-            return false;
-        }
-        const auto & ltype = ltypeit->second;
-        const auto & rtype = rtypeit->second;
-
-        if (!allow_dynamic_type_in_join_keys)
-        {
-            bool is_left_key_dynamic = hasDynamicType(ltype);
-            bool is_right_key_dynamic = hasDynamicType(rtype);
-
-            if (is_left_key_dynamic || is_right_key_dynamic)
-            {
-                throw DB::Exception(
-                    ErrorCodes::ILLEGAL_COLUMN,
-                    "JOIN on keys with Dynamic type is not supported: key {} has type {}. In order to use this key in JOIN you should cast it to any other type",
-                    is_left_key_dynamic ? left_key_name : right_key_name,
-                    is_left_key_dynamic ? ltype->getName() : rtype->getName());
-            }
-        }
-
-        bool type_equals = require_strict_keys_match ? ltype->equals(*rtype) : JoinCommon::typesEqualUpToNullability(ltype, rtype);
-        if (type_equals)
-            return true;
-
-        DataTypePtr common_type;
-        try
-        {
-            /// TODO(vdimir): use getMostSubtype if possible
-            common_type = DB::getLeastSupertype(DataTypes{ltype, rtype});
-        }
-        catch (DB::Exception & ex)
-        {
-            throw DB::Exception(ErrorCodes::TYPE_MISMATCH,
-                "Can't infer common type for joined columns: {}: {} at left, {}: {} at right. {}",
-                left_key_name, ltype->getName(),
-                right_key_name, rtype->getName(),
-                ex.message());
-        }
-
-        if (!allow_right && !common_type->equals(*rtype))
-        {
-            throw DB::Exception(ErrorCodes::TYPE_MISMATCH,
-                "Can't change type for right table: {}: {} -> {}.",
-                right_key_name, rtype->getName(), common_type->getName());
-        }
-        left_type_map[left_key_name] = right_type_map[right_key_name] = common_type;
-
-        return true;
-    });
-
-    if (!left_type_map.empty() || !right_type_map.empty())
-    {
-        LOG_TRACE(
-            getLogger("TableJoin"),
-            "Infer supertype for joined columns. Left: [{}], Right: [{}]",
-            formatTypeMap(left_type_map, left_types),
-            formatTypeMap(right_type_map, right_types));
-    }
-}
-
-static std::optional<ActionsDAG> changeKeyTypes(const ColumnsWithTypeAndName & cols_src,
-                                    const TableJoin::NameToTypeMap & type_mapping,
-                                    bool add_new_cols,
-                                    NameToNameMap & key_column_rename,
-                                    const ContextPtr & context)
-{
-    ColumnsWithTypeAndName cols_dst = cols_src;
-    bool has_some_to_do = false;
-    for (auto & col : cols_dst)
-    {
-        if (auto it = type_mapping.find(col.name); it != type_mapping.end() && col.type != it->second)
-        {
-            col.type = it->second;
-            col.column = nullptr;
-            has_some_to_do = true;
-        }
-    }
-    if (!has_some_to_do)
-        return {};
-
-    return ActionsDAG::makeConvertingActions(
-        /* source= */ cols_src,
-        /* result= */ cols_dst,
-        /* mode= */ ActionsDAG::MatchColumnsMode::Name,
-        /* context= */ context,
-        /* ignore_constant_values= */ true,
-        /* add_cast_columns= */ add_new_cols,
-        /* new_names= */ &key_column_rename);
-}
-
-static std::optional<ActionsDAG> changeTypesToNullable(
-    const ColumnsWithTypeAndName & cols_src,
-    const NameSet & exception_cols,
-    const ContextPtr & context)
-{
-    ColumnsWithTypeAndName cols_dst = cols_src;
-    bool has_some_to_do = false;
-    for (auto & col : cols_dst)
-    {
-        if (exception_cols.contains(col.name))
-            continue;
-        col.type = JoinCommon::convertTypeToNullable(col.type);
-        col.column = nullptr;
-        has_some_to_do = true;
-    }
-
-    if (!has_some_to_do)
-        return {};
-
-    return ActionsDAG::makeConvertingActions(
-        /* source= */ cols_src,
-        /* result= */ cols_dst,
-        /* mode= */ ActionsDAG::MatchColumnsMode::Name,
-        /* context= */ context,
-        /* ignore_constant_values= */ true,
-        /* add_cast_columns= */ false,
-        /* new_names= */ nullptr);
-}
-
-std::optional<ActionsDAG> TableJoin::applyKeyConvertToTable(
-    const ColumnsWithTypeAndName & cols_src,
-    const NameToTypeMap & type_mapping,
-    JoinTableSide table_side,
-    NameToNameMap & key_column_rename,
-    const ContextPtr & context)
-{
-    if (type_mapping.empty())
-        return {};
-
-    /// Create DAG to convert key columns
-    auto convert_dag = changeKeyTypes(cols_src, type_mapping, !hasUsing(), key_column_rename, context);
-    applyRename(table_side, key_column_rename);
-    return convert_dag;
-}
-
-std::optional<ActionsDAG> TableJoin::applyNullsafeWrapper(
-    const ColumnsWithTypeAndName & cols_src,
-    const NameSet & columns_for_nullsafe_comparison,
-    JoinTableSide table_side,
-    NameToNameMap & key_column_rename)
-{
-    if (columns_for_nullsafe_comparison.empty())
-        return {};
-
-    std::unordered_set<std::string_view> column_names_to_wrap;
-    for (const auto & name : columns_for_nullsafe_comparison)
-    {
-        /// Take into account column renaming for type conversion
-        /// if we changed key `a == b` to `_CAST(a, 'UInt64') = b` we need to wrap `tuple(_CAST(a, 'UInt64')) = tuple(b)`
-        if (auto it = key_column_rename.find(name); it != key_column_rename.end())
-            column_names_to_wrap.insert(it->second);
-        else
-            column_names_to_wrap.insert(name);
-    }
-
-    /// Create DAG to wrap keys with tuple for null-safe comparison
-    auto null_safe_wrap_dag = createWrapWithTupleActions(cols_src, std::move(column_names_to_wrap), key_column_rename);
-    for (auto & clause : clauses)
-    {
-        for (size_t i : clause.nullsafe_compare_key_indexes)
-        {
-            if (table_side == JoinTableSide::Left)
-                renameIfNeeded(clause.key_names_left[i], key_column_rename);
-            else
-                renameIfNeeded(clause.key_names_right[i], key_column_rename);
-        }
-    }
-
-    return null_safe_wrap_dag;
-}
-
-std::optional<ActionsDAG> TableJoin::applyJoinUseNullsConversion(
-    const ColumnsWithTypeAndName & cols_src,
-    const NameToNameMap & key_column_rename,
-    const ContextPtr & context)
-{
-    /// Do not need to make nullable temporary columns that would be used only as join keys, but is not visible to user
-    NameSet exclude_columns;
-    for (const auto & it : key_column_rename)
-        exclude_columns.insert(it.second);
-
-    /// Create DAG to make columns nullable if needed
-    return changeTypesToNullable(cols_src, exclude_columns, context);
 }
 
 void TableJoin::setStorageJoin(std::shared_ptr<const IKeyValueEntity> storage)
@@ -1172,14 +561,9 @@ void TableJoin::setRename(const String & from, const String & to)
     renames[from] = to;
 }
 
-void TableJoin::addKey(const String & left_name, const String & right_name,
-                       const ASTPtr & left_ast, const ASTPtr & right_ast,
-                       bool null_safe_comparison)
+void TableJoin::addKey(const String & left_name, const String & right_name, bool null_safe_comparison)
 {
     clauses.back().addKey(left_name, right_name, null_safe_comparison);
-
-    key_asts_left.emplace_back(left_ast);
-    key_asts_right.emplace_back(right_ast ? right_ast : left_ast);
 }
 
 static void addJoinConditionWithAnd(ASTPtr & current_cond, const ASTPtr & new_cond)
@@ -1230,19 +614,6 @@ Names TableJoin::getAllNames(JoinTableSide side) const
     return res;
 }
 
-void TableJoin::applyRename(JoinTableSide side, const NameToNameMap & name_map)
-{
-    auto rename_callback = [&name_map](auto & key_name)
-    {
-        renameIfNeeded(key_name, name_map);
-        return true;
-    };
-    if (side == JoinTableSide::Left)
-        forAllKeys<LeftSideTag>(clauses, rename_callback);
-    else
-        forAllKeys<RightSideTag>(clauses, rename_callback);
-}
-
 void TableJoin::assertHasOneOnExpr() const
 {
     if (!oneDisjunct())
@@ -1259,15 +630,6 @@ void TableJoin::resetToCross()
 {
     this->resetKeys();
     this->table_join.kind = JoinKind::Cross;
-}
-
-ActionsDAG TableJoin::createJoinedBlockActions(ContextPtr context, PreparedSetsPtr prepared_sets) const
-{
-    ASTPtr expression_list = rightKeysList();
-    auto syntax_result = TreeRewriter(context).analyze(expression_list, columnsFromJoinedTable());
-    ExpressionAnalyzer analyzer(expression_list, syntax_result, context);
-    analyzer.getPreparedSets() = std::move(prepared_sets);
-    return analyzer.getActionsDAG(true, false);
 }
 
 bool TableJoin::isEnabledAlgorithm(const std::vector<JoinAlgorithm> & join_algorithms, JoinAlgorithm val)
@@ -1287,8 +649,6 @@ size_t TableJoin::getMaxMemoryUsage() const
 
 void TableJoin::swapSides()
 {
-    std::swap(key_asts_left, key_asts_right);
-    std::swap(left_type_map, right_type_map);
     for (auto & clause : clauses)
     {
         std::swap(clause.key_names_left, clause.key_names_right);
