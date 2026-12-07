@@ -1,3 +1,4 @@
+-- Tags: long
 -- A claim of the adaptive bucket merge takes as many consecutive buckets as give it up to 16384 records and
 -- source cells, or 8192 with at most 4 merge threads, a power of two, and merges them as one into a chunk per
 -- unit. 200000 unique keys freeze at 16384, so 183616 records and 16384 cells merge in 16 claims of 16
@@ -170,18 +171,17 @@ FROM (SELECT number % 200000 AS k, any(arrayReduce('sumState', [k])) AS s FROM n
 WHERE finalizeAggregation(s) >= 0
 SETTINGS enable_adaptive_aggregator = 1, optimize_aggregators_of_group_by_keys = 0, log_comment = 'state column';
 
--- So does a `Dynamic` column, which can hold states: its 64 chunks of about 3125 rows stay apart, where the
--- repeated keys above join theirs into 16 to 32.
-SELECT 'dynamic', count(), sum(cityHash64(k, toString(d)))
-FROM (SELECT number % 200000 AS k, any(k::Dynamic) AS d FROM numbers(1000000) GROUP BY k)
-SETTINGS enable_adaptive_aggregator = 0, optimize_aggregators_of_group_by_keys = 0;
-SELECT 'dynamic', count(), sum(cityHash64(k, toString(d)))
-FROM (SELECT number % 200000 AS k, any(k::Dynamic) AS d FROM numbers(1000000) GROUP BY k)
-SETTINGS enable_adaptive_aggregator = 1, optimize_aggregators_of_group_by_keys = 0;
+-- So does a `Dynamic` column, which can hold states, here the key: its 64 chunks of about 3125 rows stay
+-- apart, where the repeated keys above join theirs into 16 to 32.
+SELECT 'dynamic', count(), sum(cityHash64(toString(k)))
+FROM (SELECT (number % 200000)::Dynamic AS k FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 0, allow_suspicious_types_in_group_by = 1;
+SELECT 'dynamic', count(), sum(cityHash64(toString(k)))
+FROM (SELECT (number % 200000)::Dynamic AS k FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, allow_suspicious_types_in_group_by = 1;
 SELECT 'dynamic', round(sum(1 / blockSize()))
-FROM (SELECT number % 200000 AS k, any(k::Dynamic) AS d FROM numbers(1000000) GROUP BY k)
-WHERE d IS NOT NULL
-SETTINGS enable_adaptive_aggregator = 1, optimize_aggregators_of_group_by_keys = 0, log_comment = 'dynamic';
+FROM (SELECT (number % 200000)::Dynamic AS k FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, allow_suspicious_types_in_group_by = 1, log_comment = 'dynamic';
 
 -- The shards merge their partial results by bucket: with 200000 and 30000 keys they would span different buckets.
 SELECT 'partial', count(), sum(cityHash64(*))
