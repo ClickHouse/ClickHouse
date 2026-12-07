@@ -2545,8 +2545,16 @@ NameSet ReplicatedMergeTreeQueue::MutationsSnapshot::getColumnsChangedOnFly() co
 
     for (const auto & [partition_id, mutations] : mutations_by_partition)
     {
+        /// ALTERs newer than `max_mutation_version_to_include` are kept only for their renames and drops
+        /// (see `getMutationsSnapshot`), so only those commands change columns on the fly.
+        const Int64 max_mutation_version_to_include = getMaxMutationVersionForPartition(params, partition_id);
         for (const auto & [version, entry] : mutations)
-            addColumnsChangedOnFly(entry->commands, res);
+        {
+            if (version > max_mutation_version_to_include)
+                addColumnsChangedOnFly(getMetadataMutationCommands(entry->commands), res);
+            else
+                addColumnsChangedOnFly(entry->commands, res);
+        }
     }
     return res;
 }
