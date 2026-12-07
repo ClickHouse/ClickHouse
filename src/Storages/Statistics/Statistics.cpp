@@ -547,66 +547,74 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
     /// `maximum_error`, and for values that it knows to be absent. Any other value that it looked up is not certainly
     /// frequent, and the histogram gives a range for its rows: an untracked value occurs at most `maximum_error` times, and
     /// a tracked value with fewer guaranteed rows at most its counter plus `maximum_error` times, with its counted rows, which
-    /// include an estimate, as the lower end. Both are estimated like values outside of the MCV list, within this range.
+    /// include an estimate, as the lower end. Such a value is estimated by the other statistics in the same order as without
+    /// the histogram, within this range: the histogram only narrows their estimates, and it replaces the assumption that all
+    /// distinct values are equally frequent by the one that the values that are not certainly frequent are.
+    const StatisticsHistogram * histogram = nullptr;
     std::optional<StatisticsHistogram::EqualBounds> bounds;
     if (auto it = stats.find(StatisticsType::Histogram); it != stats.end())
     {
-        const auto & histogram = assert_cast<const StatisticsHistogram &>(*it->second);
-        const auto histogram_estimate = histogram.estimateEqualWithBounds(val);
+        histogram = &assert_cast<const StatisticsHistogram &>(*it->second);
+        const auto histogram_estimate = histogram->estimateEqualWithBounds(val);
         if (histogram_estimate.rows)
             return histogram_estimate.rows;
-
         bounds = histogram_estimate.bounds;
-        if (bounds && hasCardinality())
+    }
+
+    /// Clamps an estimate into the bounds of the histogram. Without an estimate, the bounds apply to the default that
+    /// `ConditionSelectivityEstimator::ColumnEstimator::estimateRanges` would use, which can be far above the upper bound.
+    auto clamp_to_bounds = [&](std::optional<Float64> estimate) -> std::optional<Float64>
+    {
+        if (!bounds)
+            return estimate;
+        if (!estimate)
+            estimate = static_cast<Float64>(getNonNullRowCount()) * ConditionSelectivityEstimator::getEqualFactor(stats_desc.data_type);
+        return std::clamp(*estimate, bounds->lower, bounds->upper);
+    };
+
+    const IStatistics * uniq_stats = findUniqStats(stats);
+    if (stats_desc.data_type->isValueRepresentedByNumber() && uniq_stats != nullptr && stats.contains(StatisticsType::TDigest))
+    {
+        /// 2048 is the default number of buckets in TDigest. In this case, TDigest stores exactly one value (with many rows) for every bucket.
+        if (uniq_stats->estimateCardinality() < 2048)
         {
-            const auto summary = histogram.getNonFrequentSummary();
+            return clamp_to_bounds(stats.at(StatisticsType::TDigest)->estimateEqual(val));
+        }
+    }
+#if USE_DATASKETCHES
+    if (stats.contains(StatisticsType::CountMinSketch))
+    {
+        const auto estimate = stats.at(StatisticsType::CountMinSketch)->estimateEqual(val);
+        /// A count-min sketch never underestimates, and neither does the upper bound of the histogram, so the smaller one is
+        /// closer to the rows of the value. The lower end of the bounds includes an estimate for a tracked value, which can
+        /// be above its rows, so it does not apply.
+        if (estimate && bounds)
+            return std::min(*estimate, bounds->upper);
+        return clamp_to_bounds(estimate);
+    }
+#endif
+    if (hasCardinality())
+    {
+        if (bounds)
+        {
+            const auto summary = histogram->getNonFrequentSummary();
             /// PostgreSQL's estimate for values outside of the MCV list: the rows that are not certainly frequent values,
             /// spread uniformly over the remaining distinct values.
             const UInt64 cardinality = estimateCardinality();
             const UInt64 remaining_values = cardinality > summary.frequent_values ? cardinality - summary.frequent_values : 0;
             const Float64 remaining_rows = std::max(0.0, summary.finite_rows - summary.frequent_rows);
-            return std::clamp(remaining_rows / static_cast<Float64>(std::max<UInt64>(1, remaining_values)), bounds->lower, bounds->upper);
+            return clamp_to_bounds(remaining_rows / static_cast<Float64>(std::max<UInt64>(1, remaining_values)));
         }
+
+        UInt64 distinct_values = estimateCardinality();
+        if (distinct_values == 0 || rows == 0)
+            return 0;
+        /// Uniq ignores NULLs, so divide non-NULL row count by distinct values.
+        /// `getNonNullRowCount` returns `rows` when null-count tracking is absent.
+        return static_cast<Float64>(getNonNullRowCount()) / static_cast<Float64>(distinct_values);
     }
 
-    auto estimate_without_histogram = [&]() -> std::optional<Float64>
-    {
-        const IStatistics * uniq_stats = findUniqStats(stats);
-        if (stats_desc.data_type->isValueRepresentedByNumber() && uniq_stats != nullptr && stats.contains(StatisticsType::TDigest))
-        {
-            /// 2048 is the default number of buckets in TDigest. In this case, TDigest stores exactly one value (with many rows) for every bucket.
-            if (uniq_stats->estimateCardinality() < 2048)
-            {
-                return stats.at(StatisticsType::TDigest)->estimateEqual(val);
-            }
-        }
-#if USE_DATASKETCHES
-        if (stats.contains(StatisticsType::CountMinSketch))
-        {
-            return stats.at(StatisticsType::CountMinSketch)->estimateEqual(val);
-        }
-#endif
-        if (hasCardinality())
-        {
-            UInt64 distinct_values = estimateCardinality();
-            if (distinct_values == 0 || rows == 0)
-                return 0;
-            /// Uniq ignores NULLs, so divide non-NULL row count by distinct values.
-            /// `getNonNullRowCount` returns `rows` when null-count tracking is absent.
-            return static_cast<Float64>(getNonNullRowCount()) / static_cast<Float64>(distinct_values);
-        }
-
-        return std::nullopt;
-    };
-
-    auto estimate = estimate_without_histogram();
-    if (!bounds)
-        return estimate;
-    /// Without another estimate, the bounds apply to the default that `ConditionSelectivityEstimator::ColumnEstimator::estimateRanges`
-    /// would use, which can be far above the upper bound.
-    if (!estimate)
-        estimate = static_cast<Float64>(getNonNullRowCount()) * ConditionSelectivityEstimator::getEqualFactor(stats_desc.data_type);
-    return std::clamp(*estimate, bounds->lower, bounds->upper);
+    return clamp_to_bounds(std::nullopt);
 }
 
 std::optional<Float64> ColumnStatistics::estimateRange(const Range & range) const

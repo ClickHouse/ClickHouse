@@ -2699,11 +2699,13 @@ EXPLAIN indexes = 1 SELECT count() FROM test_stats WHERE value > 5000;
     value whose counter plus subtracted rows exceed the maximum error is certainly one of the most
     common values, and its equality estimate is the rows it is counted with. A value that is not tracked
     is known to be absent if no row was evicted or if it is outside of the range of the evicted values.
-    Otherwise it has at most as many rows as the maximum error, which caps its estimate: with `uniq` or
-    `uniq_v2`, the rows that are not certainly most common values spread over the remaining distinct
-    values, else the estimate of the other available statistics, or the default estimate of an equality
-    if there is none. The other tracked values are estimated the same way, between the rows they are
-    counted with and their counter plus the maximum error. Range estimates count each tracked value with
+    Otherwise it has at most as many rows as the maximum error, which caps its estimate. Below that cap, it
+    is estimated by the other statistics of the column in the same order as without `histogram(M)`:
+    `tdigest` if `uniq` or `uniq_v2` counts fewer than 2048 distinct values, else `countmin`, else, with
+    `uniq` or `uniq_v2`, the rows that are not certainly most common values spread over the remaining
+    distinct values, else the default estimate of an equality. The other tracked values are estimated
+    the same way, between the rows they are counted with and their counter plus the maximum error, except
+    that the estimate of `countmin`, which never underestimates, is only capped. Range estimates count each tracked value with
     the rows it is counted with, and the other rows with the cumulative distribution of the t-digest,
     interpolated between the means of its centroids, after the rows counted with the tracked values are
     taken out of it.
