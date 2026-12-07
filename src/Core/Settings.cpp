@@ -6503,7 +6503,7 @@ An operation is not moved if:
 - the constant is not finite, or it is zero in `*` or `/`;
 - the operation is `divideExact` with an integer result;
 - out of `min`, `max` and `avg`: the result is an integer and the operation can overflow for some value of `x`, for example `x * 2` or `x + 1` for an `Int64` `x`. For an `Int32` `x`, `x * 2` is an `Int64` and is moved;
-- out of `avg`: the result is an integer, and `x` has more than 32 bits or the result has more than 64 bits. Then the sum of `x` can overflow sooner than the sum of the expression;
+- out of `avg`: the result is an integer, and the operation is `+` or `-`, the constant is `-1`, or the result has more than 64 bits. Then the sum of `x` can overflow where the sum of the expression does not, for example in `avg(x - 2147483647)` over more than 2^32 rows of an `Int32` `x` equal to 2147483647;
 - out of `sum`: the result is an integer that is summed in a wider type than `x`, for example `x * toInt128(2)` for an `Int64` `x`.
 
 For example, `min(date + 1)` is not moved, so it is not answered from the statistics.

@@ -174,8 +174,8 @@ public:
 
         /// Integer arithmetic wraps around on overflow, so moved out of `min`, `max` or `avg` it must overflow for no value of
         /// its argument. `sum` and `avg` add up an integer of at most 64 bits in a 64-bit integer, and a wider one in its own
-        /// type: `sum(x) * c` wraps around like `sum(x * c)` only in the same width, and in `avg` the sum of an `x` of at
-        /// most 32 bits cannot overflow within 2^32 rows.
+        /// type: `sum(x) * c` wraps around like `sum(x * c)` only in the same width. In `avg`, the sum of `x` can overflow where
+        /// the sum of `x + c` does not, and where the sum of `x * c` does not only for `c = -1` (2^63 against -2^63).
         const auto result_type = removeNullable(removeLowCardinality(arithmetic_function_node_typed->getResultType()));
         const auto argument_type = removeNullable(removeLowCardinality(
             arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1]->getResultType()));
@@ -190,7 +190,8 @@ public:
                 return;
 
             if (lower_aggregate_function_name == "avg"
-                && (!isNativeInteger(result_type) || argument_type->getSizeOfValueInMemory() > 4))
+                && (arithmetic_function_name != "multiply" || !isNativeInteger(result_type)
+                    || constant_node->getValue() == Field(Int64(-1))))
                 return;
         }
 
