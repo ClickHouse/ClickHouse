@@ -365,7 +365,8 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
         {
             /// We only interested in the size of compressed state, not the serialized representation itself.
             NullWriteBuffer wb;
-            CompressedWriteBuffer wbuf(wb);
+            /// Adaptive: the sample is usually a few bytes, and this runs per aggregate function of every priced table.
+            CompressedWriteBuffer wbuf(wb, /*codec_=*/ nullptr, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true);
 
             /// In single-level case (bucket == -1) we need to choose smaller sampling periods, because we have only one hash table.
             /// In two-level case we sample across 256 buckets, so we can use a larger period.
@@ -393,8 +394,7 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
             /// multiply by the sampling period - on a hundred cheap states (a `count` state is a varint)
             /// that fixed cost outweighs the states themselves. The replicas write their states into full
             /// blocks, where it is amortized away, so charge only the compressed payload.
-            const size_t frames = (wbuf.count() + DBMS_DEFAULT_BUFFER_SIZE - 1) / DBMS_DEFAULT_BUFFER_SIZE;
-            const size_t frame_overhead = frames * (sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE);
+            const size_t frame_overhead = wbuf.getFlushCount() * (sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE);
             const size_t payload = wb.count() > frame_overhead ? wb.count() - frame_overhead : 0;
             res += it ? static_cast<size_t>(table.size() * payload / ((it + period - 1) / period)) : 0;
         }
@@ -414,12 +414,12 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
         for (size_t j = 0; j < params.aggregates_size; ++j)
         {
             NullWriteBuffer wb;
-            CompressedWriteBuffer wbuf(wb);
+            CompressedWriteBuffer wbuf(wb, /*codec_=*/ nullptr, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true);
             is_simple_count ? writeVarUInt(getCountState(result.without_key), wbuf)
                             : aggregate_functions[j]->serialize(result.without_key + offsets_of_aggregate_states[j], wbuf);
             wbuf.finalize();
-            /// One state, one frame: charge the payload, as above.
-            const size_t frame_overhead = sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE;
+            /// Charge the payload, as above.
+            const size_t frame_overhead = wbuf.getFlushCount() * (sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE);
             res += wb.count() > frame_overhead ? wb.count() - frame_overhead : 0;
         }
         return res;
