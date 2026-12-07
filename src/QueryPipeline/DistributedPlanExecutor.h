@@ -184,6 +184,8 @@ protected:
     virtual bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) = 0;
     /// Hands the tasks that `startStage` only queued to the senders; called before a wait for a stage and at the end of `start`.
     virtual void dispatchQueuedTasks() {}
+    /// Called by `start` before the first stage.
+    virtual void prepareStart() {}
 
     [[nodiscard]] virtual bool waitsForFilterOnlyStages() const { return false; }
 

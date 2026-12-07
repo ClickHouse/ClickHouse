@@ -214,7 +214,42 @@ void RemoteTaskDispatcher::stopSending(WorkerSendQueue & queue)
     queue.send_in_flight = false;
 }
 
-/// TODO AI made this decision: each worker is opened by its sender just before its first batch, not all workers up front.
+void RemoteTaskDispatcher::openWorkers(const SetWithMemoryTracking<WorkerIndex> & workers)
+{
+    std::mutex failure_mutex;
+    std::exception_ptr first_failure;
+    /// Declared before the pool, so the jobs it joins can still use it.
+    auto open = [&](WorkerIndex worker, const std::shared_ptr<WorkerSendQueue> & queue)
+    {
+        try
+        {
+            openOnWorker(worker, *queue);
+        }
+        catch (...)
+        {
+            std::lock_guard lock(failure_mutex);
+            if (!first_failure)
+                first_failure = std::current_exception();
+        }
+    };
+    ThreadPool open_pool(CurrentMetrics::DistributedPlanTaskDispatchThreads, CurrentMetrics::DistributedPlanTaskDispatchThreadsActive,
+        CurrentMetrics::DistributedPlanTaskDispatchThreadsScheduled, std::max<size_t>(workers.size(), 1), /*max_free_threads=*/ 0, /*queue_size=*/ 0);
+    for (const auto worker : workers)
+    {
+        auto & queue = send_queues[worker];
+        if (!queue)
+            queue = std::make_shared<WorkerSendQueue>();
+        open_pool.scheduleOrThrow([&open, worker, queue, thread_group = CurrentThread::getGroup()]
+        {
+            ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
+            open(worker, queue);
+        });
+    }
+    open_pool.wait();
+    if (first_failure)
+        std::rethrow_exception(first_failure);
+}
+
 std::optional<String> RemoteTaskDispatcher::openOnWorker(WorkerIndex worker, WorkerSendQueue & queue)
 {
     {

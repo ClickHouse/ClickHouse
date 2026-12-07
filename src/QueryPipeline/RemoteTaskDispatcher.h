@@ -5,6 +5,7 @@
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Logger.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SettingsChanges.h>
 #include <Common/ThreadPool.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -31,6 +32,9 @@ public:
     RemoteTaskDispatcher(const UUID & unique_query_id_, const VectorWithMemoryTracking<WorkerAddress> & workers,
         String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_,
         ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
+
+    /// Opens the query on `workers` in parallel and waits for them; throws the first failure, for example a refusal.
+    void openWorkers(const SetWithMemoryTracking<WorkerIndex> & workers);
 
     /// Queues the tasks of one stage; `flush` sends them.
     void enqueueStage(StagePerWorker stage);

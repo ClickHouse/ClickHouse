@@ -1514,6 +1514,15 @@ public:
         ProfileEvents::increment(ProfileEvents::DistributedPlanHostsUsed, distinct_hosts.size());
     }
 
+    void prepareStart() override
+    {
+        /// A worker beyond its `max_queries` refuses the open, so a refused query fails before any of its tasks is sent.
+        SetWithMemoryTracking<WorkerIndex> workers;
+        for (const auto & [task_id, worker_index] : task_to_host_map->getTaskWorkerIndices())
+            workers.insert(worker_index);
+        dispatcher->openWorkers(workers);
+    }
+
     void cleanup() override
     {
         dispatcher->cleanup();
@@ -1776,6 +1785,7 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
 void DistributedQueryPlanExecutor::start()
 {
     LOG_DEBUG(logger, "Starting distributed query, unique id: {}", toString(unique_query_id));
+    prepareStart();
 
     /// Start from the root stages (those no other stage depends on) so the recursion can start each
     /// consumer before its streaming producers. Entering at an arbitrary stage could start a producer
