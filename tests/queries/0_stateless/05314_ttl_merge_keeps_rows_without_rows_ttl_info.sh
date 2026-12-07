@@ -73,8 +73,8 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 # B, W, G: a column, DELETE WHERE or GROUP BY TTL replaced by a rows TTL without materializing it.
-# B and its ReplicatedMergeTree twin R also hold 10 rows that the new rows TTL does remove. R is a single part,
-# because a replicated table assigns merges while its merges are stopped.
+# B and its ReplicatedMergeTree twin R also hold 10 rows that the new rows TTL does remove. A replicated table
+# assigns merges while its merges are stopped, so R is a single part and its TTL merges are stopped too.
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_b (d DateTime, x UInt64, s String TTL d + INTERVAL 1 HOUR)
     ENGINE = MergeTree ORDER BY x PARTITION BY tuple() SETTINGS $SETTINGS;
@@ -89,6 +89,7 @@ $CLICKHOUSE_CLIENT -q "
 
     SYSTEM STOP MERGES t_b;
     SYSTEM STOP MERGES t_r;
+    SYSTEM STOP TTL MERGES t_r;
     SYSTEM STOP MERGES t_w;
     SYSTEM STOP MERGES t_g;
 "
@@ -110,6 +111,7 @@ done
 for t in t_a t_m t_b t_r t_w t_g; do
     $CLICKHOUSE_CLIENT -q "SYSTEM START MERGES $t"
 done
+$CLICKHOUSE_CLIENT -q "SYSTEM START TTL MERGES t_r"
 
 # Only a DELETE TTL that has expired for every row drops a part, so no TTL merge takes the parts of A, B and R,
 # and the TTL drop of M takes only its native part.
