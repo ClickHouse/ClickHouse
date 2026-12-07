@@ -146,7 +146,7 @@ void putRunsInPositionOrder(size_t * first, size_t size, size_t offset, const Co
 /// In a range sorted by `less` that holds the positions `offset`, `offset + 1`, ... in some order,
 /// puts every run of elements that `less` considers equal in the order of their positions.
 template <typename Comparator>
-void sortEqualByPosition(size_t * first, size_t * last, size_t offset, const Comparator & less, PaddedPODArray<UInt32> & buffer)
+void sortEqualByPosition(size_t * first, const size_t * last, size_t offset, const Comparator & less, PaddedPODArray<UInt32> & buffer)
 {
     const size_t size = static_cast<size_t>(last - first);
     size_t pos = 1;
