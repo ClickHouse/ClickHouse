@@ -320,6 +320,7 @@ public:
         const URIParams & params = {},
         bool glob_url = false,
         bool need_only_count_ = false,
+        bool count_in_one_chunk_ = false,
         StorageID storage_id_ = StorageID::createEmpty(),
         ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_ = nullptr);
 
@@ -388,6 +389,7 @@ private:
     /// True when the read sends a request body (POST). Body-dependent responses must not use the
     /// row-count cache, whose key does not account for the body.
     bool has_request_body;
+    const bool count_in_one_chunk;
     /// Set when the reads check `READ ON URL` for the redirect targets, see `IStorageURLBase::check_redirect_access`.
     bool check_redirect_access;
     StorageID storage_id;
