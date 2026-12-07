@@ -534,6 +534,9 @@ public:
     {
         return output_streams_limit ? std::min(output_streams_limit, requested_num_streams) : requested_num_streams;
     }
+    /// The number of output streams a default (unordered) read of the ranges of `result` creates: unlike
+    /// `getNumOutputStreams`, it takes into account the reduction of the number of streams for small reads.
+    [[nodiscard]] size_t estimateNumOutputStreams(const AnalysisResult & result) const;
     /// Lower the number of output streams when another read shares the pipeline width with this one.
     /// The internal width of an asynchronous read pool is kept.
     void limitNumOutputStreams(size_t num_streams)
@@ -1022,6 +1025,22 @@ private:
     /// ports is a part of the plan: the JOIN above consumes exactly one port per layer and pairs the
     /// ports of its two sides positionally (see `QueryPipelineBuilder::joinPipelinesYShapedByShards`).
     size_t getNumStreamsWhenNothingToRead(const AnalysisResult & result) const;
+
+    struct DefaultReadStreams
+    {
+        size_t num_streams;
+        bool pool_cuts_tasks_of_exact_size;
+    };
+
+    /// Reduces `num_streams` of a default (unordered) read of `parts_with_ranges` when the read is small,
+    /// and lowers `min_marks_for_concurrent_read` to match the number of streams.
+    DefaultReadStreams adjustNumStreamsForDefaultRead(
+        const RangesInDataParts & parts_with_ranges,
+        const Names & column_names,
+        size_t num_streams,
+        size_t sum_marks,
+        const VectorWithMemoryTracking<size_t> & sum_marks_in_parts,
+        size_t & min_marks_for_concurrent_read) const;
 
     Pipe spreadMarkRangesAmongStreams(
         RangesInDataParts && parts_with_ranges,

@@ -472,7 +472,8 @@ bool optimizePrimaryKeyFilterElimination(
     /// Split the original number of streams by marks instead of doubling the pipeline width,
     /// which would also increase the memory of a high-cardinality `GROUP BY`. With asynchronous
     /// reads the budget is the output width of the original read, not its internal read pool width.
-    const size_t num_streams = reading->getNumOutputStreams();
+    /// It is the width that the original read actually creates, after its reduction for small reads.
+    const size_t num_streams = reading->estimateNumOutputStreams(*ordinary_analysis);
     size_t exact_num_streams = num_streams;
     if (!boundary_parts.empty())
     {

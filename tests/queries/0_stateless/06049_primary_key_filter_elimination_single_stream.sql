@@ -1,6 +1,7 @@
 -- With a single stream, the exact and boundary reads would each need one stream, and their union
 -- would feed two partial aggregations instead of one, which can double the memory of a `GROUP BY`.
--- The rewrite must keep the original read in that case.
+-- The rewrite must keep the original read in that case, also when more streams are requested
+-- but the original read is narrowed to one stream because it is small.
 
 SET max_threads = 1,
     serialize_query_plan = 0,
@@ -12,6 +13,8 @@ SET max_threads = 1,
     optimize_move_to_prewhere = 0,
     compile_expressions = 0,
     use_query_condition_cache = 0,
+    merge_tree_min_rows_for_concurrent_read = 64,
+    merge_tree_min_bytes_for_concurrent_read = 1,
     merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 
 DROP TABLE IF EXISTS pk_filter_elimination_single_stream;
@@ -27,6 +30,17 @@ SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 100000000, min_ins
 SELECT 'single_stream', countIf(explain LIKE '%Primary key proven filter%')
 FROM (EXPLAIN description = 1 SELECT amount, uniqExact(tenant) FROM pk_filter_elimination_single_stream WHERE ts < 1900 GROUP BY amount
     SETTINGS query_plan_optimize_primary_key_filter_elimination = 1);
+
+-- Two streams are requested, but the read is too small for concurrent reading, so it creates one stream.
+SELECT 'small_read', countIf(explain LIKE '%Primary key proven filter%')
+FROM (EXPLAIN description = 1 SELECT amount, uniqExact(tenant) FROM pk_filter_elimination_single_stream WHERE ts < 1900 GROUP BY amount
+    SETTINGS query_plan_optimize_primary_key_filter_elimination = 1, max_threads = 2,
+        merge_tree_min_rows_for_concurrent_read = 20000000, merge_tree_min_bytes_for_concurrent_read = 1000000000);
+
+SELECT 'small_read_aggregations', countIf(explain LIKE '%AggregatingTransform%')
+FROM (EXPLAIN PIPELINE SELECT amount, uniqExact(tenant) FROM pk_filter_elimination_single_stream WHERE ts < 1900 GROUP BY amount
+    SETTINGS query_plan_optimize_primary_key_filter_elimination = 1, max_threads = 2,
+        merge_tree_min_rows_for_concurrent_read = 20000000, merge_tree_min_bytes_for_concurrent_read = 1000000000);
 
 -- With two streams, the same query is rewritten.
 SELECT 'two_streams', countIf(explain LIKE '%Primary key proven filter%') > 0

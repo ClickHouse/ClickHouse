@@ -60,6 +60,10 @@ protected:
         context->setSetting("compile_expressions", Field(false));
         context->setSetting("compile_aggregate_expressions", Field(false));
         context->setSetting("use_query_condition_cache", Field(false));
+        /// Let the small table be read in two streams: a read with boundary ranges is split only when
+        /// the original read creates at least two streams, one for each of the replacement reads.
+        context->setSetting("merge_tree_min_rows_for_concurrent_read", Field(UInt64(8)));
+        context->setSetting("merge_tree_min_bytes_for_concurrent_read", Field(UInt64(1)));
         MainThreadStatus::getInstance();
         tryRegisterFunctions();
         tryRegisterAggregateFunctions();
@@ -170,7 +174,7 @@ protected:
         MergeTreeDataSelectExecutor executor(*storage);
         return executor.readFromParts(
             snapshot_data.parts, snapshot_data.mutations_snapshot, Names{"k", "amount"}, storage_snapshot,
-            query_info, context, /*max_block_size=*/7, /*num_streams=*/1);
+            query_info, context, /*max_block_size=*/7, /*num_streams=*/2);
     }
 
     [[nodiscard]] std::unique_ptr<AggregatingStep> makeAggregate(const SharedHeader & header) const

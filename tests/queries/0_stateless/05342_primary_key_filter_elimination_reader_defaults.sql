@@ -1,4 +1,7 @@
 SET serialize_query_plan = 0,
+    -- Let the small tables be read in two streams, so that the reads can be split between them.
+    merge_tree_min_rows_for_concurrent_read = 8,
+    merge_tree_min_bytes_for_concurrent_read = 1,
     enable_parallel_replicas = 0,
     optimize_use_projections = 0,
     optimize_use_implicit_projections = 0,

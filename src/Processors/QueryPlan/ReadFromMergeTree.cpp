@@ -2143,6 +2143,113 @@ static void capStreamsByReadBytes(
         log);
 }
 
+ReadFromMergeTree::DefaultReadStreams ReadFromMergeTree::adjustNumStreamsForDefaultRead(
+    const RangesInDataParts & parts_with_ranges,
+    const Names & column_names,
+    size_t num_streams,
+    size_t sum_marks,
+    const VectorWithMemoryTracking<size_t> & sum_marks_in_parts,
+    size_t & min_marks_for_concurrent_read) const
+{
+    const auto & settings = context->getSettingsRef();
+    if (num_streams <= 1)
+        return {num_streams, false};
+
+    const size_t initial_num_streams = num_streams;
+
+    /// Reduce the number of num_streams if the data is small.
+    /// The comparison is done with a division rather than with `num_streams * min_marks_for_concurrent_read`,
+    /// because `num_streams` is derived from `max_streams_to_max_threads_ratio`, which is a `Float64` setting,
+    /// and the product can overflow. `min_marks_for_concurrent_read` is always at least one.
+    if (sum_marks / min_marks_for_concurrent_read < num_streams && parts_with_ranges.size() < num_streams)
+    {
+        /*
+        If the data is fragmented, then allocate the size of parts to num_streams. If the data is not fragmented, besides the sum_marks and
+        min_marks_for_concurrent_read, involve the system cores to get the num_streams. Increase the num_streams and decrease the min_marks_for_concurrent_read
+        if the data is small but system has plentiful cores. It helps to improve the parallel performance of `MergeTreeRead` significantly.
+        Make sure the new num_streams `num_streams * increase_num_streams_ratio` will not exceed the previous calculated prev_num_streams.
+        The new min_marks_for_concurrent_read `min_marks_for_concurrent_read / increase_num_streams_ratio` should be larger than 8.
+        https://github.com/ClickHouse/ClickHouse/pull/53867
+        */
+        /// The ceiling division is written without `sum_marks + min_marks_for_concurrent_read - 1`,
+        /// which overflows for huge `merge_tree_min_read_task_size`.
+        if (sum_marks / min_marks_for_concurrent_read + (sum_marks % min_marks_for_concurrent_read != 0) > parts_with_ranges.size())
+        {
+            const size_t prev_num_streams = num_streams;
+            num_streams = sum_marks / min_marks_for_concurrent_read + (sum_marks % min_marks_for_concurrent_read != 0);
+            const size_t increase_num_streams_ratio = std::min(prev_num_streams / num_streams, min_marks_for_concurrent_read / 8);
+            if (increase_num_streams_ratio > 1)
+            {
+                num_streams = num_streams * increase_num_streams_ratio;
+                min_marks_for_concurrent_read = (sum_marks + num_streams - 1) / num_streams;
+            }
+        }
+        else
+            num_streams = parts_with_ranges.size();
+    }
+
+    const bool is_local_unordered_read
+        = !is_parallel_reading_from_replicas && !isQueryWithFinal() && !checkAnyPartOnRemoteFS(parts_with_ranges);
+
+    /// Only the plain read pool cuts tasks of exactly `min_marks_for_concurrent_read` marks
+    /// (adaptive granularity, local prefetched pool not allowed), so only its task size is lowered.
+    const bool pool_cuts_tasks_of_exact_size = is_local_unordered_read && data.canUseAdaptiveGranularity()
+        && !settings[Setting::allow_prefetched_read_pool_for_local_filesystem];
+
+    /// Returns the task size that cuts the share of each of `streams` streams into `tasks_per_stream`
+    /// tasks. It only lowers the current task size, and not below `merge_tree_min_read_task_size`.
+    const auto task_marks_for_share = [&](size_t streams, size_t tasks_per_stream)
+    {
+        const size_t min_task_marks = settings[Setting::merge_tree_min_read_task_size];
+        return std::min(
+            min_marks_for_concurrent_read, std::max(sum_marks / streams / tasks_per_stream, min_task_marks));
+    };
+
+    /// If the reduction above left some streams without a task, use smaller tasks, not below
+    /// `merge_tree_min_read_task_size`. A single stream stays one (it reads in order). With the columns
+    /// cache, the pool does not align tasks to the stripes of the cache when a stripe exceeds the share
+    /// of a stream, so the small tasks stay small.
+    if (allow_spreading_small_read && pool_cuts_tasks_of_exact_size
+        && requested_num_streams <= MIN_STREAMS_TO_CAP_BY_READ_BYTES && num_streams > 1 && num_streams < initial_num_streams)
+    {
+        static constexpr size_t tasks_per_stream = 3;
+        const size_t task_marks = task_marks_for_share(initial_num_streams, tasks_per_stream);
+        size_t tasks = 0;
+        for (const size_t part_marks : sum_marks_in_parts)
+            tasks += std::max<size_t>(1, part_marks / task_marks);
+        if (std::min(tasks, initial_num_streams) > num_streams)
+        {
+            num_streams = std::min(tasks, initial_num_streams);
+            min_marks_for_concurrent_read = task_marks;
+        }
+    }
+
+    /// The per-stream cost the cap trades against was measured for local reads. Remote reads
+    /// have their own latency and prefetch tradeoffs, and they already get separate
+    /// `..._for_remote_filesystem` concurrency thresholds above, so leave them alone.
+    if (is_local_unordered_read
+        && settings[Setting::merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability] == 0)
+        capStreamsByReadBytes(
+            num_streams, parts_with_ranges, column_names, storage_snapshot, mutations_snapshot, context, settings, log);
+
+    return {num_streams, pool_cuts_tasks_of_exact_size};
+}
+
+size_t ReadFromMergeTree::estimateNumOutputStreams(const AnalysisResult & result) const
+{
+    const auto & settings = context->getSettingsRef();
+    PartRangesReadInfo info(result.parts_with_ranges, settings, *data_settings);
+    if (info.sum_marks == 0)
+        return 0;
+
+    size_t num_streams = adjustNumStreamsForDefaultRead(
+        result.parts_with_ranges, result.column_names_to_read, requested_num_streams,
+        info.sum_marks, info.sum_marks_in_parts, info.min_marks_for_concurrent_read).num_streams;
+    if (output_streams_limit)
+        num_streams = std::min(num_streams, output_streams_limit);
+    return num_streams;
+}
+
 Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
     RangesInDataParts && parts_with_ranges,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -2164,82 +2271,19 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
 
     if (num_streams > 1)
     {
-        const size_t initial_num_streams = num_streams;
+        const auto adjusted = adjustNumStreamsForDefaultRead(
+            parts_with_ranges, column_names, num_streams, info.sum_marks, info.sum_marks_in_parts, info.min_marks_for_concurrent_read);
+        num_streams = adjusted.num_streams;
+        const bool pool_cuts_tasks_of_exact_size = adjusted.pool_cuts_tasks_of_exact_size;
 
-        /// Reduce the number of num_streams if the data is small.
-        /// The comparison is done with a division rather than with `num_streams * info.min_marks_for_concurrent_read`,
-        /// because `num_streams` is derived from `max_streams_to_max_threads_ratio`, which is a `Float64` setting,
-        /// and the product can overflow. `info.min_marks_for_concurrent_read` is always at least one.
-        if (info.sum_marks / info.min_marks_for_concurrent_read < num_streams && parts_with_ranges.size() < num_streams)
-        {
-            /*
-            If the data is fragmented, then allocate the size of parts to num_streams. If the data is not fragmented, besides the sum_marks and
-            min_marks_for_concurrent_read, involve the system cores to get the num_streams. Increase the num_streams and decrease the min_marks_for_concurrent_read
-            if the data is small but system has plentiful cores. It helps to improve the parallel performance of `MergeTreeRead` significantly.
-            Make sure the new num_streams `num_streams * increase_num_streams_ratio` will not exceed the previous calculated prev_num_streams.
-            The new info.min_marks_for_concurrent_read `info.min_marks_for_concurrent_read / increase_num_streams_ratio` should be larger than 8.
-            https://github.com/ClickHouse/ClickHouse/pull/53867
-            */
-            /// The ceiling division is written without `sum_marks + min_marks_for_concurrent_read - 1`,
-            /// which overflows for huge `merge_tree_min_read_task_size`.
-            if (info.sum_marks / info.min_marks_for_concurrent_read + (info.sum_marks % info.min_marks_for_concurrent_read != 0) > parts_with_ranges.size())
-            {
-                const size_t prev_num_streams = num_streams;
-                num_streams = info.sum_marks / info.min_marks_for_concurrent_read + (info.sum_marks % info.min_marks_for_concurrent_read != 0);
-                const size_t increase_num_streams_ratio = std::min(prev_num_streams / num_streams, info.min_marks_for_concurrent_read / 8);
-                if (increase_num_streams_ratio > 1)
-                {
-                    num_streams = num_streams * increase_num_streams_ratio;
-                    info.min_marks_for_concurrent_read = (info.sum_marks + num_streams - 1) / num_streams;
-                }
-            }
-            else
-                num_streams = parts_with_ranges.size();
-        }
-
-        const bool is_local_unordered_read
-            = !is_parallel_reading_from_replicas && !isQueryWithFinal() && !checkAnyPartOnRemoteFS(parts_with_ranges);
-
-        /// Only the plain read pool cuts tasks of exactly `info.min_marks_for_concurrent_read` marks
-        /// (adaptive granularity, local prefetched pool not allowed), so only its task size is lowered.
-        const bool pool_cuts_tasks_of_exact_size = is_local_unordered_read && data.canUseAdaptiveGranularity()
-            && !settings[Setting::allow_prefetched_read_pool_for_local_filesystem];
-
-        /// Returns the task size that cuts the share of each of `streams` streams into `tasks_per_stream`
-        /// tasks. It only lowers the current task size, and not below `merge_tree_min_read_task_size`.
+        /// The task size that cuts the share of each of `streams` streams into `tasks_per_stream` tasks.
+        /// It only lowers the current task size, and not below `merge_tree_min_read_task_size`.
         const auto task_marks_for_share = [&](size_t streams, size_t tasks_per_stream)
         {
             const size_t min_task_marks = settings[Setting::merge_tree_min_read_task_size];
             return std::min(
                 info.min_marks_for_concurrent_read, std::max(info.sum_marks / streams / tasks_per_stream, min_task_marks));
         };
-
-        /// If the reduction above left some streams without a task, use smaller tasks, not below
-        /// `merge_tree_min_read_task_size`. A single stream stays one (it reads in order). With the columns
-        /// cache, the pool does not align tasks to the stripes of the cache when a stripe exceeds the share
-        /// of a stream, so the small tasks stay small.
-        if (allow_spreading_small_read && pool_cuts_tasks_of_exact_size
-            && requested_num_streams <= MIN_STREAMS_TO_CAP_BY_READ_BYTES && num_streams > 1 && num_streams < initial_num_streams)
-        {
-            static constexpr size_t tasks_per_stream = 3;
-            const size_t task_marks = task_marks_for_share(initial_num_streams, tasks_per_stream);
-            size_t tasks = 0;
-            for (const size_t part_marks : info.sum_marks_in_parts)
-                tasks += std::max<size_t>(1, part_marks / task_marks);
-            if (std::min(tasks, initial_num_streams) > num_streams)
-            {
-                num_streams = std::min(tasks, initial_num_streams);
-                info.min_marks_for_concurrent_read = task_marks;
-            }
-        }
-
-        /// The per-stream cost the cap trades against was measured for local reads. Remote reads
-        /// have their own latency and prefetch tradeoffs, and they already get separate
-        /// `..._for_remote_filesystem` concurrency thresholds above, so leave them alone.
-        if (is_local_unordered_read
-            && settings[Setting::merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability] == 0)
-            capStreamsByReadBytes(
-                num_streams, parts_with_ranges, column_names, storage_snapshot, mutations_snapshot, context, settings, log);
 
         /// The number of streams is final here, which fixes the share of the marks that a stream gets. A
         /// stream that has read its share takes tasks from the shares of other streams, one task at a time,
