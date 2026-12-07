@@ -335,9 +335,8 @@ void DatabaseOnDisk::removeDetachedPermanentlyFlag(ContextPtr local_context, con
     {
         fs::path detached_permanently_flag(table_metadata_path + detached_suffix);
 
-        /// fsync the parent directory so the unlink survives a power loss (a directory-entry
-        /// change is durable only after the directory is fsync'd; the guard fsyncs on destruction).
-        /// Only when a marker exists: createTable calls this on every CREATE TABLE, usually without one.
+        /// The guard fsyncs the parent directory on destruction, so the unlink survives a power loss.
+        /// Only when a marker exists: createTable calls this on every CREATE TABLE.
         SyncGuardPtr dir_sync_guard;
         if (local_context->getSettingsRef()[Setting::fsync_metadata] && db_disk->existsFile(pathToGenericString(detached_permanently_flag)))
             dir_sync_guard = db_disk->getDirectorySyncGuard(getMetadataPath());
@@ -398,10 +397,8 @@ void DatabaseOnDisk::detachTablePermanently(ContextPtr query_context, const Stri
     {
         auto db_disk = getDisk();
 
-        /// fsync the parent directory so the marker survives a power loss, else the table silently
-        /// re-attaches on restart. The marker is an empty file, so only its directory entry matters
-        /// (a directory-entry change is durable only after the directory is fsync'd; the guard
-        /// fsyncs on destruction).
+        /// The guard fsyncs the parent directory on destruction, so the marker survives a power loss.
+        /// The marker is an empty file, so only its directory entry matters.
         SyncGuardPtr dir_sync_guard;
         if (query_context->getSettingsRef()[Setting::fsync_metadata])
             dir_sync_guard = db_disk->getDirectorySyncGuard(getMetadataPath());
