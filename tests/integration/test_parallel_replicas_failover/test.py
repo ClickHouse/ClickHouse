@@ -56,7 +56,8 @@ def create_tables(cluster, table_name, skip_last_replica):
         node3.query(f"SYSTEM SYNC REPLICA {table_name}")
 
 
-def test_skip_replicas_without_table(start_cluster):
+@pytest.mark.parametrize("parallel_replicas_plan_based", [0, 1])
+def test_skip_replicas_without_table(start_cluster, parallel_replicas_plan_based):
     cluster_name = "test_1_shard_3_replicas"
     table_name = "tt"
     create_tables(cluster_name, table_name, skip_last_replica=True)
@@ -74,6 +75,7 @@ def test_skip_replicas_without_table(start_cluster):
                 "enable_parallel_replicas": 2,
                 "max_parallel_replicas": 3,
                 "cluster_for_parallel_replicas": cluster_name,
+                "parallel_replicas_plan_based": parallel_replicas_plan_based,
                 "log_comment": log_comment,
             },
         )
@@ -89,6 +91,43 @@ def test_skip_replicas_without_table(start_cluster):
     )
     node1.query(f"DROP TABLE {table_name} SYNC")
     node2.query(f"DROP TABLE {table_name} SYNC")
+
+
+def test_skip_replicas_without_table_of_in_set(start_cluster):
+    """Plan-based parallel replicas ship the plan of an `IN` set with the fragment, so a replica reads the table of the
+    set too. A replica without it fails when it deserializes the plan, and is excluded. Query-based parallel replicas
+    check only the table of the read when connecting, so they fail on such a replica."""
+    cluster_name = "test_1_shard_3_replicas"
+    create_tables(cluster_name, "tt", skip_last_replica=False)
+    create_tables(cluster_name, "st", skip_last_replica=True)
+
+    node1.query("SYSTEM ENABLE FAILPOINT parallel_replicas_wait_for_unused_replicas")
+    log_comment = uuid.uuid4()
+    assert (
+        node1.query(
+            "SELECT key, count() FROM tt WHERE key IN (SELECT key FROM st WHERE key < 2) GROUP BY key ORDER BY key",
+            settings={
+                "enable_parallel_replicas": 2,
+                "max_parallel_replicas": 3,
+                "cluster_for_parallel_replicas": cluster_name,
+                "parallel_replicas_plan_based": 1,
+                "log_comment": log_comment,
+            },
+        )
+        == "0\t1000\n1\t1000\n"
+    )
+
+    node1.query("SYSTEM FLUSH LOGS")
+    assert (
+        node1.query(
+            f"SELECT ProfileEvents['DistributedConnectionMissingTable'], ProfileEvents['ParallelReplicasUnavailableCount'] FROM system.query_log WHERE type = 'QueryFinish' AND query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND log_comment = '{log_comment}' AND type = 'QueryFinish' AND initial_query_id = query_id)  SETTINGS enable_parallel_replicas=0"
+        )
+        == "1\t1\n"
+    )
+    for node in (node1, node2, node3):
+        node.query("DROP TABLE tt SYNC")
+    for node in (node1, node2):
+        node.query("DROP TABLE st SYNC")
 
 
 def test_skip_unresponsive_replicas(start_cluster):
