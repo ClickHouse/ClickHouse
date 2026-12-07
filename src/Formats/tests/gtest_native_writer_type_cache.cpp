@@ -164,7 +164,7 @@ TEST(NativeWriterTypeCache, KeepsTheSerializationsForTheFirstKindsOnly)
     constexpr size_t limit = NativeWriterTypeCache::max_serializations_per_type;
 
     NativeWriterTypeCache type_cache;
-    std::vector<NativeWriterTypeCache::Serialization> kept;
+    VectorWithMemoryTracking<NativeWriterTypeCache::Serialization> kept;
     for (size_t rows : {50, 70})
     {
         for (size_t sparse_elements = 0; sparse_elements < kinds; ++sparse_elements)
