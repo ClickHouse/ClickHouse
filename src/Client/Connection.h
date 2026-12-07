@@ -154,8 +154,8 @@ public:
     void sendQueryPlan(const QueryPlan & query_plan) override;
 
     void sendCancel() override;
-    /// Best effort: never throws, never waits for the socket and never calls the async callback, which belongs to a
-    /// coroutine suspended on this connection. The connection must be disconnected afterwards.
+    /// Best effort: skips `Cancel` if the socket is not writable, and never calls the async callback, which belongs to
+    /// a coroutine suspended on this connection. The connection must be disconnected afterwards.
     void sendCancelNoWait();
 
     void sendData(const Block & block, const String & name/* = "" */, bool scalar/* = false */) override;

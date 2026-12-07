@@ -1301,24 +1301,19 @@ void Connection::sendCancel()
 
 void Connection::sendCancelNoWait()
 {
-    if (!out)
+    if (!out || !socket)
         return;
 
-    /// With an async callback the write is non-blocking, and the callback is called when the socket is not writable.
-    out->setAsyncCallback([](int, Poco::Timespan, AsyncEventTimeoutType, const std::string &, uint32_t)
+    if (!socket->poll(0, Poco::Net::Socket::SELECT_WRITE))
     {
-        throw Exception(ErrorCodes::SOCKET_TIMEOUT, "Socket is not writable");
-    });
-    SCOPE_EXIT(out->setAsyncCallback(async_callback));
+        LOG_DEBUG(log_wrapper.get(), "Did not send Cancel to {}: the socket is not writable", getDescription());
+        return;
+    }
 
-    try
-    {
-        sendCancel();
-    }
-    catch (...)
-    {
-        LOG_DEBUG(log_wrapper.get(), "Did not send Cancel to {}: {}", getDescription(), getCurrentExceptionMessage(/* with_stacktrace= */ false));
-    }
+    /// A few bytes written to a writable socket do not wait.
+    out->setAsyncCallback({});
+    SCOPE_EXIT(out->setAsyncCallback(async_callback));
+    sendCancel();
 }
 
 
