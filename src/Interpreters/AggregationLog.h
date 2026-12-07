@@ -46,6 +46,7 @@ struct AggregationLogElement
     UInt64 group_by_two_level_threshold{};
     UInt64 group_by_two_level_threshold_bytes{};
     bool adaptive = false;
+    UInt64 adaptive_staged_records{};
 
     UInt32 threads{};
     UInt64 input_rows{};

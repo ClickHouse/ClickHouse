@@ -197,12 +197,13 @@ ColumnsDescription AggregationLogElement::getColumnsDescription()
         {"two_level_conversions", uint32, "Number of hash tables that `group_by_two_level_threshold` or `group_by_two_level_threshold_bytes` converted to two-level while aggregating."},
         {"group_by_two_level_threshold", uint64, "The `group_by_two_level_threshold` that applied to the aggregation. 0 when its tables could not become two-level, as with a single stream and no external aggregation, where nothing would merge the buckets in parallel."},
         {"group_by_two_level_threshold_bytes", uint64, "The `group_by_two_level_threshold_bytes` that applied to the aggregation, 0 in the same cases as `group_by_two_level_threshold`."},
-        {"adaptive", uint8, "1 if the adaptive aggregation staged some of the rows instead of putting them into the hash tables, see `enable_adaptive_aggregator`."},
+        {"adaptive", uint8, "1 if the adaptive aggregation froze the hash table of some thread and staged rows instead of putting them into it, see `enable_adaptive_aggregator`."},
+        {"adaptive_staged_records", uint64, "Records the adaptive aggregation staged instead of putting them into the hash tables, merged into the result by buckets. Their keys are not in `keys_before_merge`."},
 
         {"threads", uint32, "Number of threads that aggregated the input: the aggregating processors of the step, one per stream of the pipeline."},
         {"input_rows", uint64, "Rows the aggregation read. For a merge, the rows of partially aggregated results, which are their keys."},
         {"input_bytes", uint64, "Uncompressed bytes the aggregation read."},
-        {"keys_before_merge", nullable_uint64, "Sum of the keys of the hash tables when their threads finished aggregating, before the tables were merged. Compare with `output_rows` to see how many keys the threads shared. It does not include the keys already written to disk, see `spilled_keys`. NULL if no hash table was built."},
+        {"keys_before_merge", nullable_uint64, "Sum of the keys of the hash tables when their threads finished aggregating, before the tables were merged. Compare with `output_rows` to see how many keys the threads shared. It does not include the keys already written to disk, see `spilled_keys`, or the records the adaptive aggregation staged, see `adaptive_staged_records`. NULL if no hash table was built."},
         {"max_hash_table_keys", nullable_uint64, "The most keys one hash table had when its thread finished aggregating. Compare with `keys_before_merge` divided by `hash_tables` to see how evenly the keys were spread over the threads. NULL if no hash table was built."},
         {"output_rows", uint64, "Rows the step produced: the keys of the result, with the totals of `WITH TOTALS` and the overflow row of `group_by_overflow_mode = 'any'` where the step produces them."},
 
@@ -265,6 +266,7 @@ void AggregationLogElement::appendToBlock(MutableColumns & columns) const
     columns[i++]->insert(group_by_two_level_threshold);
     columns[i++]->insert(group_by_two_level_threshold_bytes);
     columns[i++]->insert(static_cast<UInt8>(adaptive));
+    columns[i++]->insert(adaptive_staged_records);
 
     columns[i++]->insert(threads);
     columns[i++]->insert(input_rows);
@@ -423,6 +425,7 @@ AggregationLogElements AggregationLog::collect(const Processors & processors, co
             element.spilled_parts += counters.spilled_parts.load(std::memory_order_relaxed);
             element.spilled_keys += counters.spilled_keys.load(std::memory_order_relaxed);
             element.adaptive |= counters.adaptive_engaged.load(std::memory_order_relaxed);
+            element.adaptive_staged_records += counters.adaptive_staged_records.load(std::memory_order_relaxed);
             if (const auto * spill_scope = aggregator.getSpillScope())
                 element.spilled_bytes += spill_scope->getSpilledBytes();
             if (auto peak = aggregator.getPeakMemoryUsage())

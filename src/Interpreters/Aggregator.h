@@ -818,6 +818,8 @@ public:
         std::atomic<UInt64> spilled_keys{0};
         /// Some producer of the adaptive aggregation froze its table (see `AdaptiveAggregationSession::engaged`).
         std::atomic<bool> adaptive_engaged{false};
+        /// The records the producers of the adaptive aggregation staged instead of putting them into their tables.
+        std::atomic<UInt64> adaptive_staged_records{0};
         /// The method of the first finished table that has one, `AggregatedDataVariants::Type::EMPTY` before it.
         std::atomic<AggregatedDataVariants::Type> method{AggregatedDataVariants::Type::EMPTY};
     };
@@ -827,6 +829,7 @@ public:
     /// Records a table whose thread finished aggregating into it, in `LogCounters`. Called once per table.
     void recordFinishedTable(const AggregatedDataVariants & variants) const;
     void recordAdaptiveEngaged() const { log_counters.adaptive_engaged.store(true, std::memory_order_relaxed); }
+    void recordAdaptiveStagedRecords(UInt64 records) const { log_counters.adaptive_staged_records.fetch_add(records, std::memory_order_relaxed); }
 
     /// The size of the aggregate states of one key, without what the states allocate outside of it.
     size_t getAggregateStatesSize() const { return total_size_of_aggregate_states; }

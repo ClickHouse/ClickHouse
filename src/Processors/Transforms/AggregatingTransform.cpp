@@ -1987,7 +1987,10 @@ void AggregatingTransform::initGenerate()
     /// Hand this thread's staged records and count bins over before the finish barrier below: the
     /// last finisher assembles the merge assuming the session holds every producer's contribution.
     if (adaptive_context)
+    {
+        params->aggregator.recordAdaptiveStagedRecords(adaptive_context->total_staged_records);
         params->aggregator.finishAdaptiveProducer(variants, *adaptive_context);
+    }
 
     if (many_data->num_finished.fetch_add(1) + 1 < many_data->num_producers)
     {
