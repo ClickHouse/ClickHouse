@@ -79,7 +79,7 @@ void CohereProvider::rerank(const AIRerankRequest & ai_rerank_request, const Con
     if (status != Poco::Net::HTTPResponse::HTTP_OK)
     {
         throw AIProviderHTTPException(
-            status, PreformattedMessage::create("AI provider error: {}", formatProviderError(static_cast<int>(status), response_body)));
+            status, PreformattedMessage::create("AI provider error: {}", formatProviderError(static_cast<int>(status), response_body, api_key)));
     }
 
     Poco::JSON::Parser parser;
