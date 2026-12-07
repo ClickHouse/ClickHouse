@@ -1,11 +1,12 @@
 -- denied: DELETE by a column without SELECT
 -- denied: a column on the right side of IN
+-- denied: a column qualified with the table
 -- data unchanged
 1	public_1
 2	public_2
 3	public_3
 4	public_4
--- allowed: a table on the right side of IN
+-- allowed: a table on the right side of IN, granted columns qualified with the table
 1	public_1
 2	public_2
 3	updated_lw

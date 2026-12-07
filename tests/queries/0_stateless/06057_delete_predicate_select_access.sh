@@ -42,11 +42,19 @@ ALTER TABLE $db.records UPDATE public = 'x' WHERE 'secret_1' IN (secret); -- { s
 ALTER TABLE $db.records UPDATE public = toString('secret_1' IN (secret)) WHERE 1; -- { serverError ACCESS_DENIED }
 EOF
 
+echo "-- denied: a column qualified with the table"
+${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
+ALTER TABLE $db.records UPDATE public = toString('secret_1' IN (records.secret)) WHERE 1; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.records DELETE WHERE 'secret_1' IN ($db.records.secret); -- { serverError ACCESS_DENIED }
+DELETE FROM $db.records WHERE records.secret = 'secret_1'; -- { serverError ACCESS_DENIED }
+EOF
+
 echo "-- data unchanged"
 ${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $db.records ORDER BY id"
 
-echo "-- allowed: a table on the right side of IN"
+echo "-- allowed: a table on the right side of IN, granted columns qualified with the table"
 ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
+ALTER TABLE $db.records UPDATE public = records.public WHERE $db.records.id = 1;
 ALTER TABLE $db.records UPDATE public = 'updated' WHERE id IN ids;
 UPDATE $db.records SET public = concat(public, '_lw') WHERE id IN $db.ids SETTINGS enable_lightweight_update = 1;
 SELECT id, public FROM $db.records ORDER BY id;

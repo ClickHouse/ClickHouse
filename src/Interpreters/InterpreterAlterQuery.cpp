@@ -42,6 +42,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
@@ -996,33 +997,140 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
         required_access.emplace_back(AccessType::SET_DEFINER, definer_name);
 }
 
-/** Replaces the identifiers that name a table, not a column, with `NULL`, so that `RequiredSourceColumnsVisitor`, which
-  * runs on the AST as written, does not take them for columns: the right-hand side of `IN` (`x IN t`, `x IN db.t`)
-  * and the first argument of `dictGet` / `joinGet`. In these places an identifier may also be a column (`x IN (col)`
-  * is parsed as `x IN col` and compares with the column), so only a name that is not a column of the table
-  * (`is_column`) is replaced. A name that is both a column and a table is kept and checked as a column, which
-  * fails closed.
-  */
-static void removeIdentifiersNamingTables(ASTPtr & ast, const std::function<bool(const String &)> & is_column)
+namespace
 {
-    if (auto * function = ast->as<ASTFunction>(); function && function->arguments)
-    {
-        auto & arguments = function->arguments->children;
-        std::optional<size_t> table_argument;
-        if (functionIsInOrGlobalInOperator(function->name) && arguments.size() == 2)
-            table_argument = 1;
-        else if ((functionIsDictGet(function->name) || functionIsJoinGet(function->name)) && !arguments.empty())
-            table_argument = 0;
 
-        if (table_argument)
-        {
-            if (const auto * identifier = arguments[*table_argument]->as<ASTIdentifier>(); identifier && !is_column(identifier->name()))
-                arguments[*table_argument] = make_intrusive<ASTLiteral>(Field());
-        }
+/** Prepares a copy of an expression of an `ALTER` for `RequiredSourceColumnsVisitor`, which runs on the AST as written
+  * and takes every identifier for a column:
+  *  - A column may be qualified with the table (`t.col` or `db.t.col`, as the analyzer accepts in a mutation). Such an
+  *    identifier is replaced with the unqualified name, so that the grant on the column applies. If the qualified name
+  *    is a column too (a subcolumn `col` of a column `t`), the identifier is kept and the unqualified name is added to
+  *    `extra_columns`, so both are checked.
+  *  - An identifier may name a table rather than a column: on the right side of `IN` (`x IN t`, `x IN db.t`) and in
+  *    the first argument of `dictGet` / `joinGet`. In these places it may also be a column (`x IN (col)` is parsed as
+  *    `x IN col` and compares with the column), so it is replaced with `NULL` only if it is not a column of the table
+  *    in either form; reading the other table is checked when the expression is analyzed.
+  * Without the metadata (an `ON CLUSTER` query for a table that this host does not have) every name may be a column,
+  * so every form of it is checked, which fails closed.
+  */
+class ColumnIdentifiersPreparer
+{
+public:
+    ColumnIdentifiersPreparer(const String & database_, const String & table_, const StorageMetadataHandle & metadata_)
+        : database(database_), table(table_), metadata(metadata_)
+    {
     }
 
-    for (auto & child : ast->children)
-        removeIdentifiersNamingTables(child, is_column);
+    void prepare(ASTPtr & ast, NameSet & extra_columns) const
+    {
+        if (ast->as<ASTSubquery>())
+            return;
+
+        if (const auto * identifier = ast->as<ASTIdentifier>())
+        {
+            prepareIdentifier(ast, *identifier, extra_columns);
+            return;
+        }
+
+        if (auto * function = ast->as<ASTFunction>(); function && function->arguments)
+        {
+            auto & arguments = function->arguments->children;
+            std::optional<size_t> table_argument;
+            if (functionIsInOrGlobalInOperator(function->name) && arguments.size() == 2)
+                table_argument = 1;
+            else if ((functionIsDictGet(function->name) || functionIsJoinGet(function->name)) && !arguments.empty())
+                table_argument = 0;
+
+            if (table_argument)
+            {
+                if (const auto * identifier = arguments[*table_argument]->as<ASTIdentifier>(); identifier && !mayBeColumn(*identifier))
+                    arguments[*table_argument] = make_intrusive<ASTLiteral>(Field());
+            }
+        }
+
+        for (auto & child : ast->children)
+            prepare(child, extra_columns);
+    }
+
+private:
+    const String & database;
+    const String & table;
+    const StorageMetadataHandle & metadata;
+
+    bool isColumn(const String & name) const
+    {
+        return !metadata
+            || metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, name)
+            || metadata->isVirtualColumn(name);
+    }
+
+    /// The number of leading parts of `identifier` that qualify a column with this table: 1 for `t.col`, 2 for
+    /// `db.t.col`, and 0 if it is not qualified with this table.
+    std::vector<size_t> tableQualifierLengths(const ASTIdentifier & identifier) const
+    {
+        std::vector<size_t> lengths;
+        const auto & parts = identifier.name_parts;
+        /// A part given by a query parameter is only known later, it does not name this table.
+        if (std::ranges::any_of(parts, [](const String & part) { return part.empty(); }))
+            return lengths;
+        if (parts.size() >= 2 && parts[0] == table)
+            lengths.push_back(1);
+        if (parts.size() >= 3 && parts[0] == database && parts[1] == table)
+            lengths.push_back(2);
+        return lengths;
+    }
+
+    static String joinParts(const std::vector<String> & parts, size_t from)
+    {
+        String result;
+        for (size_t i = from; i < parts.size(); ++i)
+        {
+            if (i != from)
+                result += '.';
+            result += parts[i];
+        }
+        return result;
+    }
+
+    bool mayBeColumn(const ASTIdentifier & identifier) const
+    {
+        if (isColumn(identifier.name()))
+            return true;
+        for (size_t length : tableQualifierLengths(identifier))
+            if (isColumn(joinParts(identifier.name_parts, length)))
+                return true;
+        return false;
+    }
+
+    void prepareIdentifier(ASTPtr & ast, const ASTIdentifier & identifier, NameSet & extra_columns) const
+    {
+        const auto lengths = tableQualifierLengths(identifier);
+        if (lengths.empty())
+            return;
+
+        const bool full_name_is_column = isColumn(identifier.name());
+        std::optional<size_t> replacement;
+        for (size_t length : lengths)
+        {
+            const String unqualified = joinParts(identifier.name_parts, length);
+            if (!isColumn(unqualified))
+                continue;
+            if (full_name_is_column || replacement)
+                extra_columns.insert(unqualified);
+            else
+                replacement = length;
+        }
+
+        if (replacement)
+        {
+            auto unqualified = make_intrusive<ASTIdentifier>(
+                std::vector<String>(identifier.name_parts.begin() + *replacement, identifier.name_parts.end()));
+            unqualified->alias = identifier.alias;
+            ast = std::move(unqualified);
+        }
+    }
+};
+
 }
 
 /** Adds `SELECT` on every table column that `expressions` read. Used for the expressions of an `ALTER` that are
@@ -1037,9 +1145,8 @@ static void removeIdentifiersNamingTables(ASTPtr & ast, const std::function<bool
   *
   * Names are taken from the statement as written: a name that does not resolve to a column of the current
   * metadata (a column added or renamed by the same statement) is still checked, which fails closed.
-  * The identifiers that name a table or a dictionary rather than a column (`x IN t`, `dictGet(d, ...)`) are not
-  * columns of this table; reading those objects is checked when the expression is analyzed. Without the storage
-  * (an `ON CLUSTER` query for a table that this host does not have) every such identifier is checked as a column.
+  * A column may be qualified with the table, and an identifier may name another table or a dictionary rather than
+  * a column (`x IN t`, `dictGet(d, ...)`), see `ColumnIdentifiersPreparer`.
   * SQL user-defined functions are already expanded by `executeToTable` before the access check.
   */
 void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
@@ -1051,24 +1158,21 @@ void InterpreterAlterQuery::addRequiredSelectAccessForExpressions(
     const ContextPtr & context_)
 {
     const StorageMetadataHandle metadata_snapshot = storage ? storage->getInMemoryMetadataPtr(context_, /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{};
-    const auto is_column = [&](const String & name)
-    {
-        return !metadata_snapshot
-            || metadata_snapshot->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, name)
-            || metadata_snapshot->isVirtualColumn(name);
-    };
+    const ColumnIdentifiersPreparer preparer(database, table, metadata_snapshot);
 
     RequiredSourceColumnsVisitor::Data data;
+    NameSet extra_columns;
     for (const auto & expression : expressions)
     {
         if (!expression)
             continue;
         ASTPtr copy = expression->clone();
-        removeIdentifiersNamingTables(copy, is_column);
+        preparer.prepare(copy, extra_columns);
         RequiredSourceColumnsVisitor(data).visit(copy);
     }
 
-    const NameSet referenced = data.requiredColumns();
+    NameSet referenced = data.requiredColumns();
+    referenced.insert(extra_columns.begin(), extra_columns.end());
     if (referenced.empty())
         return;
 
