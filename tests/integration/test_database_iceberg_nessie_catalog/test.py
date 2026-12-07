@@ -626,4 +626,20 @@ def test_branch_url(started_cluster):
     # Reloads the config, which must again be the one of the branch.
     node.query("ALTER DATABASE nessie_branch MODIFY SETTING auth_header = 'Authorization: Bearer dummy2'")
     check_tables()
+
+    # Writes go to the branch as well: a new namespace, commits, a schema change and a drop.
+    namespace = f"{branch}_clickhouse_ns"
+    table = f"nessie_branch.`{namespace}.w`"
+    settings = {"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1}
+    node.query(f"CREATE TABLE {table} (id Int32) ENGINE = Iceberg", settings=settings)
+    node.query(f"INSERT INTO {table} VALUES (1)", settings=settings)
+    node.query(f"ALTER TABLE {table} ADD COLUMN data Nullable(String)", settings=settings)
+    node.query(f"INSERT INTO {table} VALUES (2, 'new')", settings=settings)
+
+    branch_catalog = load_catalog_impl(started_cluster, branch)
+    assert node.query(f"SELECT id, data FROM {table} ORDER BY id") == "1\t\\N\n2\tnew\n"
+    assert (namespace,) not in load_catalog_impl(started_cluster).list_namespaces()
+
+    node.query(f"DROP TABLE {table}", settings=settings)
+    assert (namespace, "w") not in branch_catalog.list_tables((namespace,))
     node.query("DROP DATABASE nessie_branch")
