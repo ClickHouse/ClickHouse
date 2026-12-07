@@ -140,6 +140,9 @@ public:
         an exception will be thrown.
 
         If queue already finished an exception will be thrown.
+
+        If no worker runs for this queue and the thread pool gives no thread in update_queue_push_timeout_milliseconds,
+        all pending update units are refused and an exception will be thrown.
     */
     void tryPushToUpdateQueueOrThrow(CacheDictionaryUpdateUnitPtr<dictionary_key_type> & update_unit_ptr);
 
@@ -151,6 +154,8 @@ public:
         an exception will be thrown.
 
         If queue already finished an exception will be thrown.
+
+        If the update unit was refused because the thread pool gave no thread, an exception will be thrown.
     */
     void waitForCurrentUpdateFinish(CacheDictionaryUpdateUnitPtr<dictionary_key_type> & update_unit_ptr) const;
 

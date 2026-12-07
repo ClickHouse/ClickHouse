@@ -78,6 +78,18 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::tryPushToUpdateQueueOrThro
     if (update_queue.isFinished())
         return;
 
+    /// A worker or another lookup can settle this request while the caller waits for the mutex.
+    /// Then there is nothing to schedule, and no reason to wait for a thread again.
+    {
+        std::lock_guard unit_lock(update_unit_ptr->update_mutex);
+
+        if (update_unit_ptr->is_refused)
+            throw noFreeThreadException(dictionary_name_for_logs);
+
+        if (update_unit_ptr->is_done || update_unit_ptr->current_exception || update_unit_ptr->is_discarded)
+            return;
+    }
+
     /// A worker that has just left still holds its thread for a moment. So a dictionary without a worker waits a little for a thread.
     Int64 wait_microseconds = running_workers == 0 ? configuration.update_queue_push_timeout_milliseconds * 1000 : 0;
 

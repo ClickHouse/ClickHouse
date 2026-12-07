@@ -18,7 +18,8 @@ LAYOUT(CACHE(SIZE_IN_CELLS 4096 MAX_THREADS_FOR_UPDATES 100000));
 
 SELECT dictGet('d_cache', 'v', toUInt64(7));
 SELECT countIf(dictGet('d_cache', 'v', number) != 'none') FROM numbers(2000);
-SELECT count() FROM numbers_mt(200000) WHERE dictGet('d_cache', 'v', number % 1000) = 'v' || toString(number % 1000) SETTINGS max_threads = 8;
+-- More distinct keys than cells in the cache, so the threads request keys from the source all the time.
+SELECT count() FROM numbers_mt(200000) WHERE dictGet('d_cache', 'v', number % 100000) = 'v' || toString(number % 100000) SETTINGS max_threads = 8, max_block_size = 1000;
 
 SELECT 'eager load';
 CREATE DICTIONARY d_eager (id UInt64, v String DEFAULT 'none')
