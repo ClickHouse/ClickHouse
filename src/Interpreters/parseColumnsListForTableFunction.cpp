@@ -1,6 +1,5 @@
 #include <Core/Settings.h>
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <Compression/CompressionFactory.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -182,16 +181,15 @@ void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & s
     });
 }
 
-void enableCodecsForStoredDefinition(const ContextMutablePtr & context)
+void markContextForStoredDefinition(const ContextMutablePtr & context)
 {
-    for (const auto & name : CompressionCodecFactory::instance().getGateSettingNames())
-        context->setSetting(name, Field(true));
+    context->setCheckAggregateFunctionsAgainstSettings(false);
 }
 
 ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context)
 {
     auto stored_context = Context::createCopy(context);
-    enableCodecsForStoredDefinition(stored_context);
+    markContextForStoredDefinition(stored_context);
     return stored_context;
 }
 
@@ -218,8 +216,8 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     for (const auto & [name, type] : columns.getAll())
     {
         validateDataType(type, validation_settings);
-        /// Persistent table functions reparse their structure without a query context, the definition was validated on creation.
-        if (context->hasQueryContext())
+        /// Persistent table functions reparse their structure without a query context or as a stored definition, it was validated on creation.
+        if (context->shouldCheckAggregateFunctionsAgainstSettings())
             validateAggregateFunctionTypes(type, context->getSettingsRef());
     }
     return columns;
@@ -263,7 +261,7 @@ bool tryParseColumnsListFromString(
         for (const auto & [name, type] : columns.getAll())
         {
             validateDataType(type, validation_settings);
-            if (validate_aggregate_functions && context->hasQueryContext())
+            if (validate_aggregate_functions && context->shouldCheckAggregateFunctionsAgainstSettings())
                 validateAggregateFunctionTypes(type, context->getSettingsRef());
         }
         return true;

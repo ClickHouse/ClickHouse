@@ -479,8 +479,8 @@ private:
         AggregateFunctionProperties properties;
         auto action = NullsAction::EMPTY;
         auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
-        /// Key and default expressions of a table are analysed under the global context, which has no query settings.
-        if (getContext()->hasQueryContext())
+        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
+        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
             aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
         return aggregate_function;
     }

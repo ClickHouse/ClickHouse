@@ -214,3 +214,31 @@ INSERT INTO estimate_wallaby_projection_copy SELECT toFloat64(number) FROM numbe
 SELECT count() FROM estimate_wallaby_projection_copy;
 DROP TABLE estimate_wallaby_projection_copy;
 DROP TABLE estimate_wallaby_projection_source;
+
+-- A stored definition is analyzed with the settings of the query as they are, a function in it reads their actual values.
+DROP TABLE IF EXISTS estimate_wallaby_get_setting_ttl;
+DROP TABLE IF EXISTS estimate_wallaby_get_setting_values;
+SET enable_wallaby_codec = 0;
+CREATE TABLE estimate_wallaby_get_setting_ttl (d Date) ENGINE = MergeTree ORDER BY tuple() TTL d DELETE WHERE getSetting('enable_wallaby_codec');
+INSERT INTO estimate_wallaby_get_setting_ttl VALUES ('2020-01-01');
+OPTIMIZE TABLE estimate_wallaby_get_setting_ttl FINAL;
+SELECT count() FROM estimate_wallaby_get_setting_ttl;
+CREATE TABLE estimate_wallaby_get_setting_values AS values(CAST(256, if(getSetting('enable_wallaby_codec'), 'UInt8', 'UInt64')));
+DETACH TABLE estimate_wallaby_get_setting_values;
+ATTACH TABLE estimate_wallaby_get_setting_values;
+SELECT * FROM estimate_wallaby_get_setting_values;
+DROP TABLE estimate_wallaby_get_setting_ttl;
+DROP TABLE estimate_wallaby_get_setting_values;
+
+-- A column TTL is checked when it is defined, and not on an unrelated `ALTER`.
+DROP TABLE IF EXISTS estimate_wallaby_column_ttl;
+SET enable_wallaby_codec = 0;
+CREATE TABLE estimate_wallaby_column_ttl (d Date, x Float64 TTL d + toIntervalDay(toUInt32(arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x])))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_column_ttl (d Date, x Float64 TTL d + toIntervalDay(toUInt32(arrayReduce('estimateCompressionRatio(\'Wallaby\')', [x])))) ENGINE = MergeTree ORDER BY tuple();
+SET enable_wallaby_codec = 0;
+ALTER TABLE estimate_wallaby_column_ttl ADD COLUMN unrelated UInt8;
+ALTER TABLE estimate_wallaby_column_ttl MODIFY COLUMN unrelated UInt8 TTL d + toIntervalDay(toUInt32(arrayReduce('estimateCompressionRatio(\'Wallaby\')', [toFloat64(unrelated)]))); -- { serverError BAD_ARGUMENTS }
+DETACH TABLE estimate_wallaby_column_ttl;
+ATTACH TABLE estimate_wallaby_column_ttl;
+DROP TABLE estimate_wallaby_column_ttl;

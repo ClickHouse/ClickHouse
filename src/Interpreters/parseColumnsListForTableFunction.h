@@ -32,12 +32,12 @@ void validateDataType(const DataTypePtr & type, const DataTypeValidationSettings
 /// For a type chosen for storage by a fresh definition (`CREATE`, `ALTER`), not for types of already stored data.
 void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings);
 
-/// Enables in `context` every setting that gates a codec, so that the aggregates in a stored definition (a default, a projection,
-/// a TTL), which was checked against the settings of the query that defined it, are not checked against the settings of the
-/// current query (`IAggregateFunction::checkAllowedBySettings`). The query context is kept: other functions may need it.
-void enableCodecsForStoredDefinition(const ContextMutablePtr & context);
+/// Marks `context` as the context of a stored definition (a default, a projection, a TTL), which was checked against the settings of
+/// the query that defined it, so that the aggregates in it are not checked against the settings of the current query
+/// (`IAggregateFunction::checkAllowedBySettings`). The settings and the query context are kept: the expression may read them.
+void markContextForStoredDefinition(const ContextMutablePtr & context);
 
-/// A copy of `context` with `enableCodecsForStoredDefinition` applied.
+/// A copy of `context` with `markContextForStoredDefinition` applied.
 ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context);
 
 /// Parses a common argument for table functions such as table structure given in string

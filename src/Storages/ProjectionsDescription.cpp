@@ -434,7 +434,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     /// (`IAggregateFunction::checkAllowedBySettings`). A fresh definition (`CREATE`, `ADD PROJECTION`) is checked against the
     /// settings of the query that defines it.
     if (!check_settings_of_query)
-        enableCodecsForStoredDefinition(mut_context);
+        markContextForStoredDefinition(mut_context);
 
     /// The same for the key expressions of the projection, which are analysed with the settings of `query_context` otherwise.
     ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);

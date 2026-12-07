@@ -2049,18 +2049,26 @@ void AlterCommands::apply(
 
     /// Changes in columns may lead to changes in TTL expressions.
     auto column_ttl_asts = metadata_copy.columns.getColumnTTLs();
+    const auto stored_column_ttl_asts = metadata.columns.getColumnTTLs();
     metadata_copy.column_ttls_by_name.clear();
     for (const auto & [name, ast] : column_ttl_asts)
     {
         try
         {
+            /// A column TTL that this `ALTER` leaves as it was is a stored definition: it was checked against the settings of
+            /// the query that defined it, so the aggregates in it are not checked against the settings of this query
+            /// (`IAggregateFunction::checkAllowedBySettings`). A column TTL has no `RECOMPRESS`, so nothing else is trusted.
+            auto stored_ast = stored_column_ttl_asts.find(name);
+            const bool is_stored_definition = stored_ast != stored_column_ttl_asts.end()
+                && stored_ast->second->getTreeHash(/*ignore_aliases=*/ false) == ast->getTreeHash(/*ignore_aliases=*/ false);
             auto new_ttl_entry = TTLDescription::getTTLFromAST(
                 ast,
                 metadata_copy.columns,
                 context,
                 metadata_copy.primary_key,
                 context->getSettingsRef()[Setting::allow_suspicious_ttl_expressions] ? TTLValidationMode::SkipValidation
-                                                                                     : TTLValidationMode::Validate);
+                                                                                     : TTLValidationMode::Validate,
+                /*trust_recompression_codec=*/ is_stored_definition);
             metadata_copy.column_ttls_by_name[name] = new_ttl_entry;
         }
         catch (const Exception & exception)
@@ -2600,7 +2608,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         execution_context->setAllowCompoundTableIdentifierQualification(false);
                         /// They were checked against the settings of the query that defined them, the aggregates in them are not
                         /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
-                        enableCodecsForStoredDefinition(execution_context);
+                        markContextForStoredDefinition(execution_context);
                         auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns);
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)

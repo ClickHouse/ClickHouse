@@ -1219,7 +1219,7 @@ ContextPtr getTTLExpressionContext(const ContextPtr & context)
     return ttl_context;
 }
 
-/// The context to analyze a stored TTL expression (the timestamp, `DELETE WHERE`, `GROUP BY ... SET`). It enables every codec,
+/// The context to analyze a stored TTL expression (the timestamp, `DELETE WHERE`, `GROUP BY ... SET`). It is marked as a stored definition,
 /// so that the aggregates in it are not checked against the settings of a query that does not define them
 /// (`IAggregateFunction::checkAllowedBySettings`): a fresh definition is checked separately, with the settings of the query.
 ContextPtr getTTLAggregationContext(const ContextPtr & context)
