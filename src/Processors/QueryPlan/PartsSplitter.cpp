@@ -1014,7 +1014,7 @@ static ActionsDAG buildLayerFilter(
     /// (`CAST(json.b, 'String')` under `cast_keep_nullable`), and rows the table sorted into a layer
     /// would fall out of that layer's filter.
     /// A key may repeat a column (`ORDER BY (k, k)`), and `ActionsDAG::merge` binds every input to its own output.
-    std::unordered_map<String, const ActionsDAG::Node *> inputs;
+    UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> inputs;
     ActionsDAG::NodeRawConstPtrs key_columns;
     for (size_t i = 0; i < num_key_columns; ++i)
     {
