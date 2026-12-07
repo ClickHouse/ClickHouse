@@ -16,7 +16,7 @@ s1 = cluster.add_instance(
     "s1",
     main_configs=["configs/merge_tree.xml", "configs/storage_configuration.xml"],
     with_zookeeper=True,
-    tmpfs=["/jbod1:size=100M", "/jbod2:size=100M", "/write_once:size=100M"],
+    tmpfs=["/jbod1:size=100M", "/jbod2:size=100M", "/write_once:size=100M", "/read_only:size=100M"],
 )
 
 PART = "all_0_0_0"
@@ -122,6 +122,31 @@ def move_to_shard(name):
     )
 
 
+def set_read_only(read_only, timeout=60):
+    """Make the `read_only` disk's filesystem read-only (a read-only bind mount over it) or writable
+    again, and wait until the disk check thread reports it."""
+    mode = "ro" if read_only else "rw"
+    deadline = time.monotonic() + timeout
+    if read_only:
+        s1.exec_in_container(["mount", "--bind", "/read_only", "/read_only"], user="root")
+    # The check thread writes a probe file there, so the remount can fail as busy for a moment.
+    while True:
+        try:
+            s1.exec_in_container(["mount", "-o", f"remount,{mode},bind", "/read_only"], user="root")
+            break
+        except Exception:
+            assert time.monotonic() < deadline, f"cannot remount /read_only as {mode}"
+            time.sleep(0.5)
+    if not read_only:
+        s1.exec_in_container(["umount", "/read_only"], user="root", nothrow=True)
+    while True:
+        actual = s1.query("SELECT is_read_only FROM system.disks WHERE name = 'read_only'").strip()
+        if actual == str(int(read_only)):
+            return
+        assert time.monotonic() < deadline, f"disk read_only reports is_read_only = {actual}"
+        time.sleep(0.2)
+
+
 def test_move_does_not_destroy_foreign_detached_part(started_cluster):
     """The destination parked its own part under the name the incoming clone wants."""
     name = create_tables("t_conflict")
@@ -211,19 +236,32 @@ def test_move_reuses_its_own_published_part(started_cluster):
     drop_tables(name)
 
 
-def test_move_refuses_conflict_on_a_disk_attach_cannot_see(started_cluster):
-    """The occupant sits on a write-once disk, which `getDetachedParts` deliberately skips.
+@pytest.mark.parametrize(
+    "disk, is_read_only_and_write_once",
+    [
+        # Plain metadata makes the disk write-once.
+        ("write_once", "0\t1"),
+        # A local disk whose filesystem turned read-only. `getDetachedParts` skips the two
+        # independently, so each needs its own case.
+        ("read_only", "1\t0"),
+    ],
+)
+def test_move_refuses_conflict_on_a_disk_attach_cannot_see(
+    started_cluster, disk, is_read_only_and_write_once
+):
+    """The occupant sits on a disk that `getDetachedParts` deliberately skips.
 
     `DESTINATION_ATTACH` builds its candidates from that enumeration, so accepting such an
     occupant as this entry's own publication would report success here and then fail at attach
     time with an unrelated-looking NO_REPLICA_HAS_PART. Reuse has to mean "the publication attach
     will consume", so the clone must refuse here instead."""
-    name = create_tables("t_hidden", dst_settings=", storage_policy = 'with_write_once'")
+    name = create_tables("t_hidden", dst_settings=f", storage_policy = 'with_{disk}'")
 
     s0.query(f"INSERT INTO {name} VALUES (1, 'from_s0')")
-    # A write-once disk rejects FETCH PART and MOVE PART, which is why such an occupant only ever
-    # arrives as a directory - "produced on another machine", as getDetachedParts puts it. The copy
-    # is byte-identical to the part the move will fetch, so only the disk makes it unreusable.
+    # Neither disk accepts FETCH PART or MOVE PART, which is why such an occupant only ever arrives
+    # as a directory - "produced on another machine", as getDetachedParts puts it, or left there
+    # before the filesystem turned read-only. The copy is byte-identical to the part the move will
+    # fetch, so only the disk makes it unreusable.
     src_part = s0.query(
         f"SELECT path FROM system.parts WHERE database = currentDatabase()"
         f" AND table = '{name}' AND active"
@@ -232,30 +270,41 @@ def test_move_refuses_conflict_on_a_disk_attach_cannot_see(started_cluster):
         f"SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase()"
         f" AND name = '{name}'"
     ).strip()
-    detached_dir = f"/write_once/store/{dst_uuid[:3]}/{dst_uuid}/detached"
+    detached_dir = f"/{disk}/store/{dst_uuid[:3]}/{dst_uuid}/detached"
     occupant = f"{detached_dir}/{PART}"
     started_cluster.copy_file_from_container_to_container(s0, src_part, s1, "/tmp/")
     s1.exec_in_container(
         ["bash", "-c", f"mkdir -p {detached_dir} && cp -r /tmp/{PART} {occupant}"]
     )
-    # The premise of the whole test: the probe finds it, the enumeration does not.
-    assert detached_rows(s1, name) == "", "the occupant must be invisible to getDetachedParts"
 
-    move_to_shard(name)
-    wait_for_clone_outcome(s1, name)
+    try:
+        if disk == "read_only":
+            set_read_only(True)
+        assert (
+            s1.query(f"SELECT is_read_only, is_write_once FROM system.disks WHERE name = '{disk}'").strip()
+            == is_read_only_and_write_once
+        )
+        # The premise of the whole test: the probe finds it, the enumeration does not.
+        assert detached_rows(s1, name) == "", "the occupant must be invisible to getDetachedParts"
 
-    assert not reused_detached_part(s1, name), "an occupant ATTACH cannot see was reused"
-    assert not published_to_detached(s1, name), "clone published over an occupied name"
-    assert "DIRECTORY_ALREADY_EXISTS" in s1.query(
-        f"SELECT last_exception FROM system.replication_queue"
-        f" WHERE database = currentDatabase() AND table = '{name}'"
-        f" AND type = 'CLONE_PART_FROM_SHARD'"
-    ), "the refusal has to name the conflict on this entry, not stall later at attach"
-    # Never modified, never removed.
-    assert (
-        s1.exec_in_container(["bash", "-c", f"cd {occupant} && md5sum * | sort"])
-        == s1.exec_in_container(["bash", "-c", f"cd /tmp/{PART} && md5sum * | sort"])
-    )
+        move_to_shard(name)
+        wait_for_clone_outcome(s1, name)
+
+        assert not reused_detached_part(s1, name), "an occupant ATTACH cannot see was reused"
+        assert not published_to_detached(s1, name), "clone published over an occupied name"
+        assert "DIRECTORY_ALREADY_EXISTS" in s1.query(
+            f"SELECT last_exception FROM system.replication_queue"
+            f" WHERE database = currentDatabase() AND table = '{name}'"
+            f" AND type = 'CLONE_PART_FROM_SHARD'"
+        ), "the refusal has to name the conflict on this entry, not stall later at attach"
+        # Never modified, never removed.
+        assert (
+            s1.exec_in_container(["bash", "-c", f"cd {occupant} && md5sum * | sort"])
+            == s1.exec_in_container(["bash", "-c", f"cd /tmp/{PART} && md5sum * | sort"])
+        )
+    finally:
+        if disk == "read_only":
+            set_read_only(False)
 
     drop_tables(name)
 

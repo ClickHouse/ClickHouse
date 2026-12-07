@@ -1,4 +1,6 @@
 <clickhouse>
+    <!-- Lets a local disk notice that its filesystem was remounted read-only, which `getDetachedParts` then skips. -->
+    <local_disk_check_period_ms>100</local_disk_check_period_ms>
     <storage_configuration>
         <disks>
             <jbod1>
@@ -14,6 +16,9 @@
                 <metadata_type>plain</metadata_type>
                 <path>/write_once/</path>
             </write_once>
+            <read_only>
+                <path>/read_only/</path>
+            </read_only>
         </disks>
         <policies>
             <two_disks>
@@ -36,6 +41,16 @@
                     </second>
                 </volumes>
             </with_write_once>
+            <with_read_only>
+                <volumes>
+                    <first>
+                        <disk>jbod1</disk>
+                    </first>
+                    <second>
+                        <disk>read_only</disk>
+                    </second>
+                </volumes>
+            </with_read_only>
         </policies>
     </storage_configuration>
 </clickhouse>
