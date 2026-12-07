@@ -74,6 +74,7 @@ String doSendTask(const String & endpoint_uri, const String & task_id, std::func
 
     auto in = BuilderRWBufferFromHTTP(uri)
         .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+        .withBypassProxy(true)
         .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
         .withTimeouts(timeouts)
         .withSettings(read_settings)
@@ -161,6 +162,7 @@ DistributedQueryTaskStatus getTaskStatus(const String & endpoint_uri, const Stri
 
     auto in = BuilderRWBufferFromHTTP(uri)
         .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+        .withBypassProxy(true)
         .withMethod(Poco::Net::HTTPRequest::HTTP_GET)
         .withTimeouts(timeouts)
         .withSettings(read_settings)
@@ -206,6 +208,7 @@ void cancelTask(const String & endpoint_uri, const String & task_id, const Conte
 
     auto in = BuilderRWBufferFromHTTP(uri)
         .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+        .withBypassProxy(true)
         .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
         .withTimeouts(timeouts)
         .withSettings(read_settings)
@@ -243,6 +246,7 @@ void forgetTask(const String & endpoint_uri, const String & task_id, const Conte
 
     auto in = BuilderRWBufferFromHTTP(uri)
         .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+        .withBypassProxy(true)
         .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
         .withTimeouts(timeouts)
         .withSettings(read_settings)
