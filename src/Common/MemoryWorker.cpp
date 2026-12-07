@@ -763,7 +763,14 @@ MemoryWorker::MemoryUsage MemoryWorker::getMemoryUsage(bool log_error)
 #if HAS_MEMORY_STATISTICS_OS
             if (os_memory_statistics != nullptr)
             {
-                usage.resident = os_memory_statistics->get().resident;
+                const auto statistics = os_memory_statistics->get();
+#if defined(OS_LINUX)
+                /// `resident` also counts the pages of mapped files, for example of the files that `clickhouse-local`
+                /// reads with `mmap`. The kernel can reclaim them and the cgroup source does not count them, so skip them.
+                usage.resident = statistics.resident - statistics.shared;
+#else
+                usage.resident = statistics.resident;
+#endif
                 break;
             }
 #endif
