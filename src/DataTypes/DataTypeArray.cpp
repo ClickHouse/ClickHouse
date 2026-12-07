@@ -48,7 +48,7 @@ Field DataTypeArray::getDefault() const
 
 bool DataTypeArray::equals(const IDataType & rhs) const
 {
-    return typeid(rhs) == typeid(*this) && nested->equals(*static_cast<const DataTypeArray &>(rhs).nested);
+    return typeidEquals(typeid(rhs), typeid(*this)) && nested->equals(*static_cast<const DataTypeArray &>(rhs).nested);
 }
 
 void DataTypeArray::updateHashImpl(SipHash & hash) const
@@ -86,7 +86,7 @@ DataTypePtr DataTypeArray::doCloneWithChildren(const DataTypes & new_children) c
 /// The data of the array elements, which a subcolumn of the array is resolved against.
 static IDataType::SubstreamData getArrayElementsData(const IDataType::SubstreamData & data)
 {
-    const auto & array_serialization = assert_cast<const SerializationArray &>(*removeNamedSerialization(data.serialization));
+    const auto & array_serialization = removeNamedSerializationAndCast<SerializationArray>(data.serialization);
     IDataType::SubstreamData nested_data(array_serialization.getNestedSerialization());
     nested_data.type = assert_cast<const DataTypeArray &>(*data.type).getNestedType();
     nested_data.column = data.column ? assert_cast<const ColumnArray &>(*data.column).getDataPtr() : nullptr;

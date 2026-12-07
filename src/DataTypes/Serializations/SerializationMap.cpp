@@ -1075,7 +1075,7 @@ template <typename KeyColumn, typename ValueColumn, typename IndexColumn>
 void splitMapToBucketsTyped(
     const IColumn & src_keys_col,
     const IColumn & src_values_col,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys_raw,
     std::vector<IColumn *> & dst_values_raw,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
@@ -1130,7 +1130,7 @@ void splitMapToBucketsTyped(
 template <typename KeyColumn, typename ValueColumn>
 void splitMapToBucketsDispatchByIndex(
     const IColumn & src_keys, const IColumn & src_values,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys, std::vector<IColumn *> & dst_values,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
     IColumn & bucket_index_column,
@@ -1151,7 +1151,7 @@ void splitMapToBucketsDispatchByIndex(
 template <typename KeyColumn>
 void splitMapToBucketsDispatchByValue(
     const IColumn & src_keys, const IColumn & src_values,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys, std::vector<IColumn *> & dst_values,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
     IColumn & bucket_index_column,
@@ -1173,7 +1173,7 @@ void splitMapToBucketsDispatchByValue(
 /// for any other type it falls back to the `IColumn` interface (virtual dispatch).
 void splitMapToBucketsDispatch(
     const IColumn & src_keys, const IColumn & src_values,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys, std::vector<IColumn *> & dst_values,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
     IColumn & bucket_index_column,

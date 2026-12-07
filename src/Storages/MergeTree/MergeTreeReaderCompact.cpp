@@ -110,7 +110,7 @@ void MergeTreeReaderCompact::fillColumnPositions()
             /// the requested column's storage type in that case. Restricted to that specific serialization so it does
             /// not change presence decisions for ordinary subcolumns (e.g. of sparse columns).
             const auto * custom = column_to_read.getTypeInStorage()->getCustomSerialization();
-            const bool is_quantize = custom && typeid(*custom) == typeid(SerializationQuantizedVector);
+            const bool is_quantize = custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector));
             /// For a Quantize column the part's serialization is the re-wrapped one that lost the companion
             /// subcolumns, so the presence is decided from the storage type and its own custom serialization.
             const bool has_subcolumn = is_quantize
@@ -926,6 +926,8 @@ void MergeTreeReaderCompact::accumulateGranuleForColumnsCache(
         accumulation.stripe = stripe;
         accumulation.first_mark = mark;
         accumulation.column = column.cloneEmpty();
+        /// The copy must own its data, see `MergeTreeReaderWide::accumulateRowsForColumnsCache`.
+        accumulation.column->ensureOwnership();
         /// The rows of the block from this granule to the end of the stripe, not the whole stripe,
         /// see `MergeTreeReaderWide::accumulateRowsForColumnsCache`.
         const auto & index_granularity = data_part_info_for_read->getIndexGranularity();

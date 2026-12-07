@@ -735,7 +735,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
     bool throw_if_null,
     bool allow_dynamic_subcolumns) const
 {
-    const auto & object_serialization = dynamic_cast<const SerializationObject &>(*removeNamedSerialization(data.serialization));
+    const auto & object_serialization = removeNamedSerializationAndCast<SerializationObject>(data.serialization);
     const auto & typed_paths_serializations = object_serialization.getTypedPathsSerializations();
     const auto & dynamic_path_serialization = object_serialization.getDynamicPathSerialization();
 

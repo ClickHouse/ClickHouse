@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/Serializations/SerializationMapKeyValue.h>
+#include <DataTypes/Serializations/SerializationNamed.h>
 #include <DataTypes/Serializations/SerializationTuple.h>
 #include <DataTypes/Serializations/SerializationInfoSettings.h>
 #include <Parsers/IAST.h>
@@ -143,7 +144,7 @@ SerializationPtr DataTypeMap::doGetSerialization(const SerializationInfoSettings
 
 bool DataTypeMap::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     const DataTypeMap & rhs_map = static_cast<const DataTypeMap &>(rhs);
@@ -187,7 +188,7 @@ MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_na
     ReadBufferFromString buf(subcolumn_name.substr(KEY_SUBCOLUMN_PREFIX.size()));
     try
     {
-        key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, FormatSettings{});
+        key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
     }
     catch (...) // Ok: the name simply does not denote a key of this map
     {
@@ -219,7 +220,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
 
     /// Create a serialization that reads the bucket containing the requested key.
     auto map_serialization_ptr = removeNamedSerialization(data.serialization);
-    const auto & map_serialization = assert_cast<const SerializationMap &>(*map_serialization_ptr);
+    const auto & map_serialization = removeNamedSerializationAndCast<SerializationMap>(map_serialization_ptr);
 
     /// The bucket of a key is the hash of its bits. The two zeros are equal, but their bits differ,
     /// so the other zero may be in another bucket. A key with a float zero at any depth, e.g. in a `Tuple`
