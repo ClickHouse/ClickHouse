@@ -1479,7 +1479,7 @@ void ColumnObject::updateHashFast(SipHash & hash) const
     shared_data->updateHashFast(hash);
 }
 
-ColumnPtr ColumnObject::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnObject::filter(FilterView filt, ssize_t result_size_hint) const
 {
     /// The columns below are freshly created here and nobody else references them, so
     /// `IColumn::mutate` on an rvalue only detaches them without copying. Passing them to the
@@ -1499,7 +1499,7 @@ ColumnPtr ColumnObject::filter(const Filter & filt, ssize_t result_size_hint) co
     return ColumnObject::create(std::move(filtered_typed_paths), std::move(filtered_dynamic_paths), std::move(filtered_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
 }
 
-void ColumnObject::filter(const Filter & filt)
+void ColumnObject::filter(FilterView filt)
 {
     for (auto & [path, column] : typed_paths)
         column->assumeMutable()->filter(filt);
@@ -1512,7 +1512,7 @@ void ColumnObject::filter(const Filter & filt)
     statistics.reset();
 }
 
-void ColumnObject::expand(const Filter & mask, bool inverted)
+void ColumnObject::expand(FilterView mask, bool inverted)
 {
     for (auto & [_, column] : typed_paths)
         column->expand(mask, inverted);
@@ -1521,7 +1521,7 @@ void ColumnObject::expand(const Filter & mask, bool inverted)
     shared_data->expand(mask, inverted);
 }
 
-ColumnPtr ColumnObject::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnObject::permute(PermutationView perm, size_t limit) const
 {
     /// See the comment in `filter`: these columns are exclusively owned here, so `IColumn::mutate`
     /// on an rvalue is free, while the `const ColumnPtr &` overload of `create` would deep copy them.
@@ -1557,7 +1557,7 @@ ColumnPtr ColumnObject::index(const IColumn & indexes, size_t limit) const
     return ColumnObject::create(std::move(indexed_typed_paths), std::move(indexed_dynamic_paths), std::move(indexed_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
 }
 
-ColumnPtr ColumnObject::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnObject::replicate(OffsetsView replicate_offsets) const
 {
     /// See the comment in `filter`: these columns are exclusively owned here, so `IColumn::mutate`
     /// on an rvalue is free, while the `const ColumnPtr &` overload of `create` would deep copy them.
@@ -1575,7 +1575,7 @@ ColumnPtr ColumnObject::replicate(const Offsets & replicate_offsets) const
     return ColumnObject::create(std::move(replicated_typed_paths), std::move(replicated_dynamic_paths), std::move(replicated_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnObject::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnObject::scatter(size_t num_columns, SelectorView selector) const
 {
     VectorWithMemoryTracking<UnorderedMapWithMemoryTracking<String, MutableColumnPtr>> scattered_typed_paths(num_columns);
     for (auto & typed_paths_ : scattered_typed_paths)

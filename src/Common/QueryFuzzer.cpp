@@ -2992,6 +2992,7 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
            "ZSTD",
            "ZXC",
            "GDeflate",
+           "MinLZ",
            "AES_128_GCM_SIV",
            "AES_256_GCM_SIV",
            "Delta",
@@ -3048,6 +3049,12 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
         else if (chosen == "GDeflate" && fuzz_rand() % 2 == 0)
             /// Optional compression level, 1 (fastest) to 12 (densest); default is 6.
             return makeASTFunction("GDeflate", make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 12 + 1)));
+        else if (chosen == "MinLZ" && fuzz_rand() % 2 == 0)
+        {
+            /// Optional compression level: -1, 1 or 2; default is 1.
+            const UInt64 level = fuzz_rand() % 3;
+            return makeASTFunction("MinLZ", level == 0 ? make_intrusive<ASTLiteral>(Int64(-1)) : make_intrusive<ASTLiteral>(level));
+        }
         else if ((chosen == "Delta" || chosen == "DoubleDelta" || chosen == "Gorilla") && fuzz_rand() % 2 == 0)
         {
             /// Optional data byte-size argument, shared by the three delta-style codecs.
@@ -5329,6 +5336,11 @@ ASTPtr QueryFuzzer::fuzzLiteralUnderExpressionList(ASTPtr child)
         {
             static const Strings theta_ops = {"uniqThetaUnion", "uniqThetaIntersect", "uniqThetaNot"};
             child = makeASTFunction(pickRandomly(fuzz_rand, theta_ops), child, child->clone());
+        }
+        /// Intersect two states of a function that supports it; both sides have the same type.
+        else if ((agg == "uniqState" || agg == "uniqExactState" || agg == "uniqThetaState") && fuzz_rand() % 3 == 0)
+        {
+            child = makeASTFunction("intersectAggregations", child, child->clone());
         }
         if (fuzz_rand() % 3 == 0)
             child = makeASTFunction("finalizeAggregation", child);
