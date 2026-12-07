@@ -155,6 +155,11 @@ URI::URI(
             URIConverter::modifyURI(uri, mapper);
     }
 
+    /// S3 URLs do not support user information. Examine the URL before and after the scheme mapping
+    /// and the encoding of '?' above. Do not put the URL into the message, because it contains a secret.
+    if (!original_uri.getUserInfo().empty() || !uri.getUserInfo().empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
+
     /// Defer handling of non-versionId, non-presigned queries until after style detection.
 
     bool is_using_aws_private_link_interface = re2::RE2::FullMatch(uri.getAuthority(), aws_private_link_style_pattern);
@@ -169,7 +174,7 @@ URI::URI(
             storage_name = "S3";
             bucket = "default";
             is_virtual_hosted_style = false;
-            endpoint = uri.getScheme() + "://" + uri.getAuthority();
+            endpoint = makeEndpoint(uri);
             if (!uri.getPath().empty())
                 key = uri.getPath().substr(1);
         }
@@ -215,6 +220,13 @@ std::string URI::applySchemeMapper(const std::string & url)
     return mapped_origin + url.substr(path_begin);
 }
 
+std::string URI::makeEndpoint(const Poco::URI & uri)
+{
+    Poco::URI origin = uri;
+    origin.setUserInfo("");
+    return origin.getScheme() + "://" + origin.getAuthority();
+}
+
 bool URI::tryInitPathStyle()
 {
     /// Case when bucket name and key represented in the path of S3 URL.
@@ -226,7 +238,7 @@ bool URI::tryInitPathStyle()
         return false;
 
     is_virtual_hosted_style = false;
-    endpoint = uri.getScheme() + "://" + uri.getAuthority();
+    endpoint = makeEndpoint(uri);
     return true;
 }
 

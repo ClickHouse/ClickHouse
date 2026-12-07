@@ -305,7 +305,7 @@ std::optional<S3::URI> getRegionalURIForGlobalEndpoint(
     endpoint.setHost(fmt::format("s3.{}.amazonaws.com", region));
 
     S3::URI result;
-    result.endpoint = endpoint.getScheme() + "://" + endpoint.getAuthority();
+    result.endpoint = S3::URI::makeEndpoint(endpoint);
     result.bucket = bucket;
     result.is_virtual_hosted_style = use_virtual_addressing;
     result.uri = endpoint;

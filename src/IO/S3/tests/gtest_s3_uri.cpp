@@ -46,7 +46,54 @@ TEST(IOTestS3URI, PathStyleWithKey)
 
 namespace DB::ErrorCodes
 {
+extern const int BAD_ARGUMENTS;
 extern const int UNACCEPTABLE_URL;
+}
+
+TEST(IOTestS3URI, UserInfoIsRejected)
+{
+    using namespace DB;
+
+    const auto rejected = [](const std::string & url, S3UriStyle style)
+    {
+        try
+        {
+            S3::URI(url, /* allow_archive_path_syntax */ false, /* keep_presigned_query_parameters */ true, style);
+            FAIL() << "accepted " << url;
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::BAD_ARGUMENTS) << url;
+            EXPECT_EQ(e.message(), "User information is not supported in an S3 URL") << url;
+        }
+    };
+
+    for (const auto style : {S3UriStyle::AUTO, S3UriStyle::PATH, S3UriStyle::VIRTUAL_HOSTED})
+    {
+        rejected("http://usr:SECRET@minio1:9001/root/key", style);
+        rejected("http://SECRET@minio1:9001/root/key", style);
+        rejected("https://usr:SECRET@s3.us-east-1.amazonaws.com/bucket-name/key", style);
+        rejected("https://usr:SECRET@bucket-name.s3.us-east-1.amazonaws.com/key", style);
+        rejected("http://usr:SECRET@minio1:9001/root/data/file_??.csv", style);
+    }
+
+    /// The constructor encodes a '?' that is not a query and parses the URL again. It examines this result too.
+    rejected("http://minio1:9001?SECRET@minio1:9001/root/key", S3UriStyle::AUTO);
+    /// The user information before the scheme mapping is rejected too.
+    rejected("s3://usr:SECRET@bucket-name/key", S3UriStyle::AUTO);
+}
+
+TEST(IOTestS3URI, MakeEndpoint)
+{
+    using namespace DB;
+
+    EXPECT_EQ(S3::URI::makeEndpoint(Poco::URI("http://usr:SECRET@minio1:9001/root/key")), "http://minio1:9001");
+    EXPECT_EQ(S3::URI::makeEndpoint(Poco::URI("https://s3.us-east-1.amazonaws.com:443/bucket-name")), "https://s3.us-east-1.amazonaws.com");
+    EXPECT_EQ(S3::URI::makeEndpoint(Poco::URI("http://[::1]:9000/root/key?versionId=1")), "http://[::1]:9000");
+
+    /// Endpoints of URLs without user information do not change.
+    EXPECT_EQ(S3::URI("http://minio1:9001/root/key").endpoint, "http://minio1:9001");
+    EXPECT_EQ(S3::URI("https://s3.us-east-1.amazonaws.com/bucket-name/key").endpoint, "https://s3.us-east-1.amazonaws.com");
 }
 
 /// `S3::URI::checkRemoteHostFilter` accepts a URL when its endpoint and bucket match an <s3_bucket>

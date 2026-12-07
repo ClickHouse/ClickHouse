@@ -68,6 +68,9 @@ struct URI
     /// Everything after the authority is kept verbatim. A URL with a scheme that has no mapper is returned as is.
     static std::string applySchemeMapper(const std::string & url);
 
+    /// `scheme://host[:port]` of the URI, without the user information.
+    static std::string makeEndpoint(const Poco::URI & uri);
+
 private:
     bool tryInitPathStyle();
     bool tryInitVirtualHostedStyle(bool is_using_aws_private_link_interface, bool use_strict_pattern);

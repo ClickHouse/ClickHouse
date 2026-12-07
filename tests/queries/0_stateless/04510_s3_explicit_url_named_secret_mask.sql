@@ -149,8 +149,8 @@ SELECT * FROM s3('url_exprstruct', 'CSV', 'SEKRIT_EXPRSTRUCT', 'TSV',
                  concat('struc', 'ture') = 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 
 -- The URL itself can carry credentials: the userinfo and presigned-URL query parameters must be
--- masked while the host, path and non-credential parameters stay visible. The one-character bucket
--- makes S3 URI validation reject the query before any network access.
+-- masked while the host, path and non-credential parameters stay visible. S3 URI validation rejects
+-- the query before any network access.
 SELECT * FROM s3('https://user:SEKRIT_PW@localhost:11111/x?X-Amz-Signature=SEKRIT_SIG&partNumber=7',
                  'TSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 
