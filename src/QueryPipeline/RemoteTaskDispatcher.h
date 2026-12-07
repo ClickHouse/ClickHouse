@@ -33,7 +33,8 @@ public:
         String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_,
         ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
 
-    /// Opens the query on `workers` in parallel and waits for them; throws the first failure, for example a refusal.
+    /// Opens the query on `workers` in parallel and waits for them; throws the first failure, for example a refusal, or when the
+    /// query is cancelled meanwhile.
     void openWorkers(const SetWithMemoryTracking<WorkerIndex> & workers);
 
     /// Queues the tasks of one stage; `flush` sends them.

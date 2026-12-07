@@ -14,6 +14,7 @@
 #include <IO/HTTPCommon.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <utility>
 
 namespace CurrentMetrics
@@ -214,40 +215,65 @@ void RemoteTaskDispatcher::stopSending(WorkerSendQueue & queue)
     queue.send_in_flight = false;
 }
 
+/// TODO AI made this decision: the opens run on the senders and the query thread checks the cancellation every 100 ms while it
+/// waits, since it holds the source's `executor_mutex`, which `onCancel` takes: a worker that does not answer holds up neither
+/// `KILL QUERY` nor `max_execution_time`. An open still in flight then finds the teardown started and cleans its token up.
 void RemoteTaskDispatcher::openWorkers(const SetWithMemoryTracking<WorkerIndex> & workers)
 {
-    std::mutex failure_mutex;
-    std::exception_ptr first_failure;
-    /// Declared before the pool, so the jobs it joins can still use it.
-    auto open = [&](WorkerIndex worker, const std::shared_ptr<WorkerSendQueue> & queue)
+    struct PendingOpens
     {
-        try
-        {
-            openOnWorker(worker, *queue);
-        }
-        catch (...)
-        {
-            std::lock_guard lock(failure_mutex);
-            if (!first_failure)
-                first_failure = std::current_exception();
-        }
+        std::mutex mutex;
+        std::condition_variable all_done;
+        size_t left = 0;
+        std::exception_ptr first_failure;
     };
-    ThreadPool open_pool(CurrentMetrics::DistributedPlanTaskDispatchThreads, CurrentMetrics::DistributedPlanTaskDispatchThreadsActive,
-        CurrentMetrics::DistributedPlanTaskDispatchThreadsScheduled, std::max<size_t>(workers.size(), 1), /*max_free_threads=*/ 0, /*queue_size=*/ 0);
+    auto pending = std::make_shared<PendingOpens>();
     for (const auto worker : workers)
     {
         auto & queue = send_queues[worker];
         if (!queue)
             queue = std::make_shared<WorkerSendQueue>();
-        open_pool.scheduleOrThrow([&open, worker, queue, thread_group = CurrentThread::getGroup()]
+        {
+            std::lock_guard lock(pending->mutex);
+            ++pending->left;
+        }
+        task_senders->scheduleOrThrow([this, worker, queue, pending, thread_group = CurrentThread::getGroup()]
         {
             ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_QUERY_TASK);
-            open(worker, queue);
+            std::exception_ptr failure;
+            try
+            {
+                openOnWorker(worker, *queue);
+            }
+            catch (...)
+            {
+                failure = std::current_exception();
+            }
+            std::lock_guard lock(pending->mutex);
+            if (failure && !pending->first_failure)
+                pending->first_failure = failure;
+            if (--pending->left == 0)
+                pending->all_done.notify_all();
         });
     }
-    open_pool.wait();
-    if (first_failure)
-        std::rethrow_exception(first_failure);
+
+    std::unique_lock lock(pending->mutex);
+    while (!pending->all_done.wait_for(lock, std::chrono::milliseconds(100), [&] { return pending->left == 0; }))
+    {
+        lock.unlock();
+        try
+        {
+            running_tasks.checkCancelled();
+        }
+        catch (...)
+        {
+            LOG_DEBUG(logger, "Stopped waiting for the query to open on its workers: {}", getCurrentExceptionMessage(false));
+            throw;
+        }
+        lock.lock();
+    }
+    if (pending->first_failure)
+        std::rethrow_exception(pending->first_failure);
 }
 
 std::optional<String> RemoteTaskDispatcher::openOnWorker(WorkerIndex worker, WorkerSendQueue & queue)

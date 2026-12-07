@@ -30,6 +30,7 @@ namespace FailPoints
 {
     extern const char stateless_worker_pause_before_start_task[];
     extern const char stateless_worker_open_query_reply_lost[];
+    extern const char stateless_worker_pause_before_open_query[];
 }
 
 StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_queries, UInt64 query_lease_ms)
@@ -377,6 +378,7 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         auto unique_query_id = params.get("query_id");
         body->ignoreAll();
         body.reset();
+        FailPointInjection::pauseFailPoint(FailPoints::stateless_worker_pause_before_open_query);
         const auto opened = task_runner->openQuery(unique_query_id);
         if (!opened)
         {

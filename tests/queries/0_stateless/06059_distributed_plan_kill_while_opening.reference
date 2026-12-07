@@ -1,0 +1,8 @@
+-- The coordinator stops waiting for the opens while the workers still hold them.
+stopped_waiting_while_held: 1
+client_got_query_was_cancelled: 1
+-- Released, the opens reach every worker of the query (opened = 2), each finds the query torn down and cleans its token
+-- up (every_opened_cleaned_up), and no batch of tasks is sent (batches = 0).
+┌─opened─┬─every_opened_cleaned_up─┬─batches─┐
+│      2 │                       1 │       0 │
+└────────┴─────────────────────────┴─────────┘

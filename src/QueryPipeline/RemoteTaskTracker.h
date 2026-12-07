@@ -65,6 +65,9 @@ public:
 
     [[nodiscard]] bool cancelStarted();
 
+    /// Throws when the query is cancelled or over its time limit.
+    void checkCancelled();
+
     /// Tears down the query on its workers when it ends, once: a task never sent is dropped, the query is cancelled where sent
     /// tasks have not ended and they are waited for, and every worker the query was opened on cleans it up. Each worker is torn
     /// down in parallel and without the lock, so that the pollers can exit. It can run on the killed query's own thread, so its
@@ -105,8 +108,6 @@ private:
     /// check threads call it from their catch blocks, so a failure there surfaces through
     /// `checkCancelled` instead of escaping the thread and terminating the server.
     void recordFailure(std::exception_ptr exception);
-
-    void checkCancelled();
 
     /// Pushes a warning to the client under the task's id.
     void pushInitiatorLogLine(const String & query_id, const String & text);
