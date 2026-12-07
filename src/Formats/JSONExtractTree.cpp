@@ -207,7 +207,9 @@ const ColumnType * getStoredValue(const typename JSONParser::Element & element, 
 }
 
 /// The text of the date time `value` of a type with `type_time_zone`, read in `time_zone` as the parsers below read it.
-Int64 readDateTimeInTimeZone(time_t value, const TimezoneMixin & type_time_zone, const DateLUTImpl & time_zone)
+/// `value` is `DateLUTImpl::Time`, not `time_t`: where `time_t` is another type than `Int64` (`long` and `long long` on macOS),
+/// `toDateTimeComponents` would take the template overload for a day number and lose the time of day.
+Int64 readDateTimeInTimeZone(DateLUTImpl::Time value, const TimezoneMixin & type_time_zone, const DateLUTImpl & time_zone)
 {
     const auto & text_time_zone = type_time_zone.hasExplicitTimeZone() ? type_time_zone.getTimeZone() : DateLUT::instance();
     auto components = text_time_zone.toDateTimeComponents(value);
