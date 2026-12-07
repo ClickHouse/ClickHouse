@@ -4,7 +4,6 @@
 
 #if USE_AWS_S3
 #include <Common/HTTPHeaderFilter.h>
-#include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -223,14 +222,6 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
     const bool allow_archive_path_syntax = settings[Setting::allow_archive_path_syntax];
     const bool keep_presigned_query_parameters = !settings[Setting::compatibility_s3_presigned_url_query_in_path];
     const bool reject_user_info = !ignore_url_user_info;
-    const auto warn_if_user_info_ignored = [](const S3::URI & uri)
-    {
-        if (uri.user_info_ignored)
-            LOG_WARNING(
-                getLogger("StorageS3Configuration"),
-                "An S3 URL of a stored table definition has user information. User information is not supported in an S3 URL, "
-                "so it is ignored. Remove it from the table definition.");
-    };
 
     if (!recognize_gcs_virtual_hosted_urls)
     {
@@ -241,7 +232,6 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
             settings[Setting::s3_uri_style],
             /* validate_bucket_name */ true,
             reject_user_info);
-        warn_if_user_info_ignored(uri);
         endpoint_settings_url = uri.uri.toString();
         return uri;
     }
@@ -272,7 +262,8 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
             && host.size() > default_host_suffix.size() && host.ends_with(default_host_suffix))
         {
             /// Any '@' in the authority, also an empty user information, which `Poco::URI` does not keep.
-            if (std::string_view(mapped_url).substr(scheme_end + 3, path_begin - scheme_end - 3).contains('@'))
+            const bool has_user_info = std::string_view(mapped_url).substr(scheme_end + 3, path_begin - scheme_end - 3).contains('@');
+            if (has_user_info && reject_user_info)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in a GCS URL");
 
             const String bucket = host.substr(0, host.size() - default_host_suffix.size());
@@ -282,13 +273,16 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
                 keep_presigned_query_parameters,
                 S3UriStyle::PATH,
                 /* validate_bucket_name */ false);
+            uri.user_info_ignored = has_user_info;
             S3::URI::validateGCSBucket(uri.bucket, uri.uri);
 
             /// The `<s3>` endpoint sections are matched by URL prefix against the URL as the user wrote it, as on
             /// the S3-compatibility path: a section for `https://<bucket>.storage.googleapis.com/` must keep
             /// applying, and one for the canonical endpoint must not take its place.
             const String original_url = allow_archive_path_syntax ? getURIAndArchivePattern(mapped_url).first : mapped_url;
-            endpoint_settings_url = Poco::URI(original_url).toString();
+            Poco::URI settings_uri(original_url);
+            settings_uri.setUserInfo("");
+            endpoint_settings_url = settings_uri.toString();
             return uri;
         }
     }
@@ -300,7 +294,6 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
         settings[Setting::s3_uri_style],
         /* validate_bucket_name */ false,
         reject_user_info);
-    warn_if_user_info_ignored(uri);
     S3::URI::validateGCSBucket(uri.bucket, uri.uri);
     endpoint_settings_url = uri.uri.toString();
     return uri;

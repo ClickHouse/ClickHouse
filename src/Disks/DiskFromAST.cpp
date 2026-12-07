@@ -22,6 +22,10 @@
 
 #include "config.h"
 
+#if USE_AWS_S3
+#include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
+#endif
+
 #include <algorithm>
 #include <memory>
 #include <set>
@@ -33,6 +37,18 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+}
+
+/// A custom disk loaded from existing metadata may have ignored user information in its S3 endpoint.
+/// New SQL may not use such a disk, because new SQL may not have user information in an S3 URL.
+static void checkNoIgnoredS3UserInfo([[maybe_unused]] ObjectStoragePtr storage)
+{
+#if USE_AWS_S3
+    while (auto inner = storage->getUnderlying())
+        storage = std::move(inner);
+    if (const auto * s3_storage = dynamic_cast<const S3ObjectStorage *>(storage.get()); s3_storage && s3_storage->getURI().user_info_ignored)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
+#endif
 }
 
 /// Checks the endpoints a custom disk and the custom disks it wraps were built with, in every location:
@@ -61,7 +77,10 @@ static void checkCustomDiskRemoteHosts(DiskPtr disk, const ContextPtr & context)
         else
         {
             for (const auto & [_, storage] : object_disk->getObjectStorages())
+            {
                 storage->checkRemoteHostFilter(filter);
+                checkNoIgnoredS3UserInfo(storage);
+            }
             return;
         }
     }

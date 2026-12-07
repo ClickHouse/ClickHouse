@@ -103,11 +103,16 @@ TEST(IOTestS3URI, UserInfoInStoredDefinition)
             /* reject_user_info */ false);
     };
 
-    for (const auto * url : {"http://usr:pw@minio1:9001/root/key", "http://usr:pw@@minio1:9001/root/key", "http://@minio1:9001/root/key"})
+    for (const auto * url : {
+             "http://usr:pw@minio1:9001/root/key",
+             "http://usr:pw@@minio1:9001/root/key",
+             "http://@minio1:9001/root/key",
+             "http://usr?pw@minio1:9001/root/key"})
     {
         const auto uri = parse(url);
         EXPECT_TRUE(uri.user_info_ignored) << url;
         EXPECT_EQ(uri.uri.getUserInfo(), "") << url;
+        EXPECT_EQ(std::string_view(uri.uri_str), "http://minio1:9001/root/key") << url;
         EXPECT_EQ(uri.endpoint, "http://minio1:9001") << url;
         EXPECT_EQ(uri.bucket, "root") << url;
         EXPECT_EQ(uri.key, "key") << url;
@@ -115,11 +120,24 @@ TEST(IOTestS3URI, UserInfoInStoredDefinition)
 
     const auto virtual_hosted = parse("https://usr:pw@bucket-name.s3.us-east-1.amazonaws.com/key");
     EXPECT_TRUE(virtual_hosted.user_info_ignored);
+    EXPECT_EQ(std::string_view(virtual_hosted.uri_str), "https://bucket-name.s3.us-east-1.amazonaws.com/key");
     EXPECT_EQ(virtual_hosted.endpoint, "https://s3.us-east-1.amazonaws.com");
     EXPECT_EQ(virtual_hosted.bucket, "bucket-name");
     EXPECT_EQ(virtual_hosted.key, "key");
 
-    EXPECT_FALSE(parse("http://minio1:9001/root/key").user_info_ignored);
+    /// `uri_str` is the URL before the scheme mapping.
+    const auto mapped = parse("s3://usr:pw@bucket-name/key");
+    EXPECT_TRUE(mapped.user_info_ignored);
+    EXPECT_EQ(std::string_view(mapped.uri_str), "s3://bucket-name/key");
+
+    /// A '?' in the key stays as it is.
+    const auto with_question_mark = parse("http://usr:pw@minio1:9001/root/file_?.csv");
+    EXPECT_EQ(std::string_view(with_question_mark.uri_str), "http://minio1:9001/root/file_?.csv");
+    EXPECT_EQ(with_question_mark.key, "file_?.csv");
+
+    const auto clean = parse("http://minio1:9001/root/key");
+    EXPECT_FALSE(clean.user_info_ignored);
+    EXPECT_EQ(std::string_view(clean.uri_str), "http://minio1:9001/root/key");
 }
 
 TEST(IOTestS3URI, MakeEndpoint)

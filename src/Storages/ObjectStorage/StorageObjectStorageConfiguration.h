@@ -167,6 +167,9 @@ public:
     [[nodiscard]] virtual bool isStaticConfiguration() const { return true; }
 
     [[nodiscard]] virtual bool isDataLakeConfiguration() const { return false; }
+
+    /// True if the URL had user information and `ignore_url_user_info` made it ignored (only S3 URLs).
+    [[nodiscard]] virtual bool isURLUserInfoIgnored() const { return false; }
     [[nodiscard]] virtual bool isIcebergConfiguration() const { return false; }
 
     [[nodiscard]] virtual bool supportsFullyQualifiedPaths() const { return false; }
@@ -448,8 +451,8 @@ public:
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
 
-    /// Set by the storage or the table function when the definition is replayed from stored metadata. Such a definition
-    /// may have an S3 URL with user information from an older version: it is ignored with a warning, not rejected.
+    /// Set for a definition replayed from stored metadata: an S3 URL with user information is ignored with a warning, not rejected.
+    /// A named collection gives its URL at each load, so this also applies to a URL that `ALTER NAMED COLLECTION` set later.
     bool ignore_url_user_info = false;
 
     /// Set by `initialize` when the arguments come from a named collection.
