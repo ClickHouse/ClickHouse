@@ -678,6 +678,26 @@ Total time a query was sleeping to conform 'max_backup_bandwidth_for_server' thr
 
 Time spent writing backup metadata to .backup file
 
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+The size of the data that BigQuery estimated the read sessions of the BigQuery Storage Read API to scan, which is what reading them to the end is billed for. It is known before any row is read, and does not depend on how many rows satisfy the row restriction.
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+Size of the Arrow record batches received from the BigQuery Storage Read API.
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+Number of read sessions created in the BigQuery Storage Read API.
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+Number of times a stream of the BigQuery Storage Read API was reopened at the row it stopped at after the connection broke.
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+Number of streams that BigQuery split the read sessions of the BigQuery Storage Read API into.
+
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
 Number of blobs lock errors occurred during BlobCopier execution
@@ -2412,6 +2432,30 @@ Amount of data (uncompressed, before compression) written for JOIN in external m
 
 Number of times a temporary file was written to disk for JOIN in external memory.
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+Number of compressed bytes written for LIMIT BY in external memory.
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+Number of times temporary files were merged for LIMIT BY in external memory.
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+Number of buffered rows retained in memory for the final external LIMIT BY merge.
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+Number of buffered rows selected for spilling before the final external LIMIT BY merge.
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+Amount of data (uncompressed, before compression) written for LIMIT BY in external memory.
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+Number of times a temporary file was written to disk for LIMIT BY in external memory.
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 Number of compressed bytes written to temporary files to free the memory taken by the buffered data of packed data parts being written.
@@ -3087,6 +3131,10 @@ Total time spent reading Iceberg `metadata.json` files from storage, including d
 ### IcebergMetadataJSONReads {#icebergmetadatajsonreads}
 
 Number of Iceberg `metadata.json` files read from storage (not served from the Iceberg metadata cache).
+
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+Number of times all schemas and snapshots of an Iceberg `metadata.json` were registered in the schema processor of the table.
 
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
@@ -7447,6 +7495,14 @@ Total time spent rebuilding `unique_key_index.sst` at load time (sequential read
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 Total wall-clock time the per-partition UNIQUE KEY mutex was held across all acquisitions on this server (sum of hold-time microseconds).
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+Number of times an opened UNIQUE KEY SST reader was found in the reader cache, so the SST didn't have to be reopened.
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+Number of times an opened UNIQUE KEY SST reader was not in the reader cache, so the SST had to be reopened (footer + index + filter blocks loaded).
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 

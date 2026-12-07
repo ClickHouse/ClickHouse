@@ -11,7 +11,6 @@ from ci.defs.job_configs import JobConfigs
 from ci.jobs.scripts.workflow_hooks.filter_job import (
     PR_SINGLE_ARCH_SKIPPED_BUILDS,
     PR_SINGLE_ARCH_SKIPPED_JOBS,
-    configure_amd_release_thinlto,
     configure_performance_shards,
     configure_toolchain_builds,
     should_skip_job,
@@ -32,8 +31,8 @@ CORE_BLOCKING_JOB_NAMES = [
         substr in job.name
         for substr in (
             "_debug, parallel",
-            "_binary, parallel",
-            "_binary, sequential",
+            "_release, parallel",
+            "_release, sequential",
             "_asan_ubsan, db disk, distributed plan, targeted",
         )
     )
@@ -45,7 +44,7 @@ CORE_BLOCKING_JOB_NAMES = [
 # Starts right after its build, like the gate, but is not part of it: its coverage-based
 # selection grows with the PR, and on the largest PRs it ran 100-160 minutes, which delayed
 # stage 2 by up to an hour. It was the only failing gate job on 2.1% of PR commits, and stage 2
-# has integration jobs of its own (the full `arm_binary` run and the other targeted ones).
+# has integration jobs of its own (the full `arm_release` run and the other targeted ones).
 UNGATED_INTEGRATION_JOB_NAMES = [
     job.name
     for job in JobConfigs.integration_test_targeted_pr_jobs
@@ -65,24 +64,32 @@ CODE_REVIEW_BLOCKING_JOBS = [
 
 REGULAR_BUILD_NAMES = [job.name for job in JobConfigs.build_jobs]
 
+WINDOWS_BUILD_JOB = next(
+    job for job in JobConfigs.special_build_jobs if "(amd_windows)" in job.name
+)
+
+SPECIAL_BUILD_JOBS_EXCEPT_WINDOWS = [
+    job for job in JobConfigs.special_build_pr_jobs if job.name != WINDOWS_BUILD_JOB.name
+]
+
 PLAIN_FUNCTIONAL_TEST_JOB = [
     j for j in JobConfigs.functional_tests_jobs if "amd_debug, parallel" in j.name
 ][0]
 
 # Pull requests run the integration tests only in targeted jobs (the changed tests, the
 # tests covering the changed lines and the tests that failed in the PR before, each run
-# once), except for the full `arm_binary` run below and, with the `ci-coverage` or
+# once), except for the full `arm_release` run below and, with the `ci-coverage` or
 # `ci-llvm-coverage` label, the full LLVM coverage run and the tests excluded from it.
 INTEGRATION_TARGETED_JOBS = JobConfigs.integration_test_targeted_pr_jobs
 
 # The LLVM coverage jobs run in pull requests only with the `ci-coverage` or `ci-llvm-coverage`
-# label (see `should_skip_job`); by default these `arm_binary` jobs run the same configurations instead.
+# label (see `should_skip_job`); by default these `arm_release` jobs run the same configurations instead.
 # Master runs the coverage jobs on every commit.
 FUNCTIONAL_COVERAGE_REPLACEMENT_JOBS = (
-    JobConfigs.functional_tests_arm_binary_coverage_replacement_pr_jobs
+    JobConfigs.functional_tests_arm_release_coverage_replacement_pr_jobs
 )
 INTEGRATION_COVERAGE_REPLACEMENT_JOBS = (
-    JobConfigs.integration_test_arm_binary_coverage_replacement_pr_jobs
+    JobConfigs.integration_test_arm_release_coverage_replacement_pr_jobs
 )
 
 PLAIN_INTEGRATION_TEST_JOB = [
@@ -109,14 +116,16 @@ workflow = Workflow.Config(
             job.set_run_after(STYLE_AND_FAST_TESTS)
             for job in JobConfigs.extra_validation_build_jobs
         ],
+        # First wave, like the regular builds: nearly every test now runs on the release
+        # binary, so it must start as early as possible rather than after the other builds.
         *[
-            job.set_run_after(REGULAR_BUILD_NAMES)
+            job.set_run_after(STYLE_AND_FAST_TESTS)
             for job in JobConfigs.release_build_jobs
         ],
         # The other cross-compiled builds run in the merge queue, see `MERGE_QUEUE_SPECIAL_BUILD_TYPES`.
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
-            for job in JobConfigs.special_build_pr_jobs
+            for job in SPECIAL_BUILD_JOBS_EXCEPT_WINDOWS
         ],
         # Gated like the regular builds rather than like the special ones: it is the only job
         # that compiles the standalone parser at all, and it needs no build artifact, so there
@@ -125,6 +134,7 @@ workflow = Workflow.Config(
             job.set_run_after(STYLE_AND_FAST_TESTS)
             for job in JobConfigs.wasm_parser_build_jobs
         ],
+        WINDOWS_BUILD_JOB,
         *[
             job.set_run_after(STYLE_AND_FAST_TESTS)
             for job in JobConfigs.build_llvm_coverage_job
@@ -148,9 +158,9 @@ workflow = Workflow.Config(
         # not block, through `enable_open_issues_check`.
         *JobConfigs.ast_fuzzer_targeted_pr_jobs,
         *JobConfigs.stateless_tests_flaky_pr_jobs,
-        # The non-sanitizer (`amd_binary`) flaky check, so a test that is only
+        # The non-sanitizer (`amd_release`) flaky check, so a test that is only
         # too slow (or only flaky) without a sanitizer is reported in the PR.
-        *JobConfigs.stateless_tests_flaky_amd_binary_jobs,
+        *JobConfigs.stateless_tests_flaky_amd_release_jobs,
         *JobConfigs.integration_test_asan_flaky_pr_jobs,
         # Per-arch Bugfix Validation Checks (functional + integration tests on
         # both amd64 and aarch64). Each per-arch variant has
@@ -192,7 +202,11 @@ workflow = Workflow.Config(
         ],
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
-            for job in JobConfigs.functional_tests_arm_binary_plan_based_parallel_replicas_jobs
+            for job in JobConfigs.functional_tests_arm_release_plan_based_parallel_replicas_jobs
+        ],
+        *[
+            job.set_run_after(CORE_BLOCKING_JOB_NAMES)
+            for job in JobConfigs.functional_tests_arm_release_clock_offset_jobs
         ],
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
@@ -260,7 +274,7 @@ workflow = Workflow.Config(
         ],
         JobConfigs.llvm_coverage_job,
         # Waits for the integration jobs of this workflow, which upload the compliance results.
-        # The full `arm_binary` run (or, with `ci-coverage`, the LLVM coverage run) is the one that
+        # The full `arm_release` run (or, with `ci-coverage`, the LLVM coverage run) is the one that
         # always runs the compliance suite.
         JobConfigs.promql_compliance_job.set_run_after(
             INTEGRATION_TARGETED_JOBS
@@ -317,7 +331,6 @@ workflow = Workflow.Config(
         "python3 ./ci/jobs/scripts/workflow_hooks/review_threads.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/pr_labels_and_category.py",
         configure_performance_shards,
-        configure_amd_release_thinlto,
         configure_toolchain_builds,
         "python3 ./ci/jobs/scripts/workflow_hooks/version_log.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/team_notifications.py",
@@ -337,7 +350,7 @@ workflow = Workflow.Config(
         "fast": "Fast test",
         "functional": PLAIN_FUNCTIONAL_TEST_JOB.name,
         "build_debug": "Build (amd_debug)",
-        "build": "Build (amd_binary)",
+        "build": "Build (amd_release)",
     },
     runs_on_label_prefix="pr-",
     ai_orchestrator=Workflow.OrchestratorAI.Config(

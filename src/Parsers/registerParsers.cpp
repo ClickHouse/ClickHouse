@@ -26,6 +26,7 @@
 #include <Parsers/ParserCreateRewriteRuleQuery.h>
 #include <Parsers/ParserCreateWorkloadQuery.h>
 #include <Parsers/ParserDeleteQuery.h>
+#include <Parsers/ParserDescribeCacheQuery.h>
 #include <Parsers/ParserDescribeTableQuery.h>
 #include <Parsers/ParserDropQuery.h>
 #include <Parsers/ParserDropRewriteRuleQuery.h>
@@ -85,6 +86,7 @@ void registerParsers()
     registry.registerParser<ParserCreateUserQuery>();
     registry.registerParser<ParserCreateWorkloadQuery>();
     registry.registerParser<ParserDeleteQuery>();
+    registry.registerParser<ParserDescribeCacheQuery>();
     registry.registerParser<ParserDescribeTableQuery>();
     registry.registerParser<ParserDropQuery>();
     registry.registerParser<ParserDropRewriteRuleQuery>();

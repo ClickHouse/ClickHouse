@@ -13,6 +13,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/thread_local_rng.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/FieldVisitorToString.h>
@@ -324,7 +325,7 @@ namespace FailPoints
     extern const char segfault_write_access[];
 }
 
-static TSA_NO_THREAD_SAFETY_ANALYSIS void triggerSanitizerError()
+[[maybe_unused]] static TSA_NO_THREAD_SAFETY_ANALYSIS void triggerSanitizerError()
 {
 #if defined(ADDRESS_SANITIZER)
     const auto data = std::make_unique_for_overwrite<char[]>(16);
@@ -597,6 +598,15 @@ static String httpRequestURLForLogging(const ContextPtr & context)
     return String(stripQueryAndFragment(url));
 }
 
+/// `IAST::formatForLogging` for the query text in `system.query_log` and the like: credentials anywhere in the text,
+/// like in a URL in a string literal, are hidden too (`maskCredentialsInText`), before the text is cut.
+static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
+{
+    String text = ast.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
 String formatQueryForLogging(const String & query, const Settings & settings)
 {
     const char * pos = query.data();
@@ -615,7 +625,7 @@ String formatQueryForLogging(const String & query, const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks],
         /*skip_insignificant*/ true);
-    return ast ? ast->formatForLogging(settings[Setting::log_queries_cut_to_length]) : "";
+    return ast ? formatASTForQueryLog(*ast, settings[Setting::log_queries_cut_to_length]) : "";
 }
 
 QueryLogElement logQueryStart(
@@ -653,7 +663,7 @@ QueryLogElement logQueryStart(
     /// is not surfaced. Falls back to `query_ast` when no override is given.
     const ASTPtr & formatted_query_ast = ast_for_formatted_query ? ast_for_formatted_query : query_ast;
     if (formatted_query_ast && settings[Setting::log_formatted_queries])
-        elem.formatted_query = formatted_query_ast->formatForLogging();
+        elem.formatted_query = formatASTForQueryLog(*formatted_query_ast);
     elem.normalized_query_hash = normalized_query_hash;
     elem.query_kind = query_ast ? query_ast->getQueryKind() : IAST::QueryKind::Select;
 
@@ -810,7 +820,7 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     /// opted in to caching via explicit SETTINGS use_query_cache = true even when the outer query doesn't use the cache.
     query_pipeline.finalizeWriteInQueryResultCache();
 
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = getProcessorsProfileLogInfo(query_pipeline.getProcessors());
+    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = query_pipeline.getProcessorsProfileLogInfo();
 
     /// The pipeline is reset below, so its dump can only be logged here.
     if (!processors_profile_infos.empty())
@@ -953,6 +963,28 @@ static void excludeFromOuterQueryQuota(const ASTPtr & query_ast, const QueryStat
 }
 
 
+/// The text of a query for logging: `query_masking_rules`, then `maskCredentialsInText`, then cut. Masked before it is
+/// cut, which could leave a partial credential that is no longer recognized.
+static String maskQueryTextForLogging(const String & query, size_t max_length)
+{
+    String text = wipeSensitiveDataAndCutToLength(query, 0, true);
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
+/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`.
+static String formatHidingSecretsOnly(const IAST & ast)
+{
+    WriteBufferFromOwnString buf;
+    IAST::FormatSettings settings(/*one_line=*/ true);
+    settings.show_secrets = false;
+    settings.print_pretty_type_names = false;
+    settings.identifier_quoting_rule = IdentifierQuotingRule::WhenNecessary;
+    settings.identifier_quoting_style = IdentifierQuotingStyle::Backticks;
+    ast.format(buf, settings);
+    return buf.str();
+}
+
 /// The document is written into a buffer that grows from here up to the limit, rather than
 /// starting at `DBMS_DEFAULT_BUFFER_SIZE`, which every plan would then allocate in full.
 static constexpr size_t PLAN_RENDER_INITIAL_CHUNK_SIZE = 4096;
@@ -962,6 +994,7 @@ static void writeQueryPlanError(String & query_plan, String reason)
 {
     /// The reason can be the message of any exception thrown while rendering the plan, which may
     /// quote what it was rendering.
+    maskSecretsInText(reason);
     if (auto masker = SensitiveDataMasker::getInstance())
         masker->wipeSensitiveData(reason);
 
@@ -1050,7 +1083,7 @@ static void logSQLSecurityOverriddenBodies(
         row.exception = elem.exception;
 
         row.current_database = body->current_database;
-        row.query = body->query->formatForLogging(max_query_length);
+        row.query = formatASTForQueryLog(*body->query, max_query_length);
         row.normalized_query_hash = normalizedQueryHash(row.query, false);
         row.query_kind = body->query->getQueryKind();
 
@@ -1404,7 +1437,7 @@ void logExceptionBeforeStart(
         /// original `query` column and does not expose result-template secrets (see logQueryStart).
         const ASTPtr & formatted_query_ast = ast_for_formatted_query ? ast_for_formatted_query : ast;
         if (settings[Setting::log_formatted_queries])
-            elem.formatted_query = formatted_query_ast->formatForLogging();
+            elem.formatted_query = formatASTForQueryLog(*formatted_query_ast);
     }
 
     addPrivilegesInfoToQueryLogElement(elem, context);
@@ -2999,28 +3032,19 @@ static BlockIO executeQueryImpl(
 
                 String formatted1 = format_ast(out_ast);
 
-                /// The query can become more verbose after formatting, so:
-                size_t size_t_max = -1;
-                size_t new_max_query_size = 0;
-                if (max_query_size_for_query_text == 0)
-                    new_max_query_size = 0;
-                else if (max_query_size_for_query_text > (size_t_max - 1000) / 2)
-                    new_max_query_size = size_t_max;
-                else
-                    new_max_query_size = 1000 + 2 * max_query_size_for_query_text;
-
                 ASTPtr ast2;
                 try
                 {
-                    /// Reparse with the same limits the query text itself was parsed with: a server-owned
+                    /// Reparse with the same depth and backtracking limits the query text itself was parsed with: a server-owned
                     /// query (see `QueryFlags::parse_server_owned_query_without_limits`) may exceed the
                     /// caller's parser limits, and this verification must not reject what the main parse accepted.
+                    /// No size limit: the formatted text can be much longer than the query, e.g. `x BETWEEN a AND b` prints `x` twice.
                     ast2 = parseQuery(
                         parser,
                         formatted1.data(),
                         formatted1.data() + formatted1.size(),
                         "",
-                        new_max_query_size,
+                        /*max_query_size=*/0,
                         max_parser_depth_for_query_text,
                         max_parser_backtracks_for_query_text);
                 }
@@ -3158,14 +3182,20 @@ static BlockIO executeQueryImpl(
         /// MUST go before any modification (except for prepared statements,
         /// since it substitute parameters and without them query does not contain
         /// parameters), to keep query as-is in query_log and server log.
+        /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskCredentialsInText`
+        /// before the text is cut, which could leave a partial credential it no longer recognizes.
         if (out_ast && out_ast->hasSecretParts())
         {
-            /// IAST::formatForLogging() wipes secret parts in AST and then calls wipeSensitiveDataAndCutToLength().
-            query_for_logging = out_ast->formatForLogging(log_queries_cut_to_length);
+            /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
+            /// the query hide these values too. Compared without `query_masking_rules`, whose replacements would
+            /// stop the comparison.
+            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+
+            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
         }
         else
         {
-            query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+            query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         }
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -3313,7 +3343,7 @@ static BlockIO executeQueryImpl(
 
         /// Mask secrets via the AST when it parsed and carries secret parts (e.g. table-function
         /// credentials), matching the non-exception branch above. Plain
-        /// `wipeSensitiveDataAndCutToLength` only applies regex masking and would leave such
+        /// `maskQueryTextForLogging` only masks the text and would leave such
         /// secrets visible — in particular for a query rejected by a `REJECT` rule, whose
         /// `query_for_logging` was already computed with AST masking before `astTraversal` threw.
         ///
@@ -3327,9 +3357,9 @@ static BlockIO executeQueryImpl(
         /// which case `out_ast` is the right (and only) AST to mask.
         const ASTPtr & ast_for_query_logging = ast_for_formatted_query ? ast_for_formatted_query : out_ast;
         if (ast_for_query_logging && ast_for_query_logging->hasSecretParts())
-            query_for_logging = ast_for_query_logging->formatForLogging(log_queries_cut_to_length);
+            query_for_logging = formatASTForQueryLog(*ast_for_query_logging, log_queries_cut_to_length);
         else
-            query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+            query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         logQuery(query_for_logging, context, internal, stage);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -4260,7 +4290,7 @@ static BlockIO executeQueryImpl(
                     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
                     try
                     {
-                        logProcessorProfile(context, query_pipeline.getProcessors(), elem.exception_code, elem.exception);
+                        logProcessorProfile(context, query_pipeline, elem.exception_code, elem.exception);
                     }
                     catch (...)
                     {
@@ -5354,7 +5384,7 @@ void executeQuery(
 
     /// Everything that reports progress through the context reaches the output format too, not only the
     /// caller's callback (`X-ClickHouse-Summary`), so the format sees the same counters as the summary.
-    const auto caller_progress_callback = context->getProgressCallback();
+    auto caller_progress_callback = context->getProgressCallback();
     auto output_format_for_progress = std::make_shared<OutputFormatForProgress>();
     context->setProgressCallback([caller_progress_callback, output_format_for_progress](const Progress & progress)
     {
@@ -5365,7 +5395,8 @@ void executeQuery(
     /// The context may serve the next query (startup scripts), and the format must not outlive the response.
     SCOPE_EXIT({
         output_format_for_progress->set(nullptr);
-        context->setProgressCallback(caller_progress_callback);
+        /// Moved: a copy could allocate and throw out of the scope guard.
+        context->setProgressCallback(std::move(caller_progress_callback));
     });
 
     try
