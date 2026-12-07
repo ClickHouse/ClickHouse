@@ -49,5 +49,7 @@ local plan 1
 475625	999988020
 221406	999986017
 990195	999964539
+filter installed on every replica
+1	1
 granules skipped on the replicas
 1
