@@ -12,6 +12,7 @@
 #include <Common/memory.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/IAST.h>
+#include <base/defines.h>
 #include <base/unaligned.h>
 #include <base/unit.h>
 
@@ -19,6 +20,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 
 namespace DB
 {
@@ -46,8 +48,8 @@ namespace
 /// which is the most that `MergeTree` writes by default, at every level but 7 (the encoder needs 4.4 MiB at the level 6,
 /// and the decoder 1.25 MiB); the level 7 has tables of more than 10 MiB, which are not kept.
 ///
-/// The blocks without entropy coding (all the blocks of the levels below 4) are decompressed without working memory,
-/// so no context is taken for them.
+/// No context is taken for what needs no working memory: the blocks without entropy coding (all the blocks of
+/// the levels below 4) are decompressed without it, and so is small data compressed at the levels -1 and 1.
 enum class Direction : UInt8
 {
     Compression,
@@ -135,7 +137,11 @@ public:
     [[nodiscard]] bool decompress(const UInt8 * block, size_t block_size, UInt8 * data, size_t data_size)
     {
         if (!MinLZ::needsScratchToDecompress(block, block_size))
-            return MinLZ::decompress(block, block_size, data, data_size, no_scratch);
+        {
+            const bool res = MinLZ::decompress(block, block_size, data, data_size, no_scratch);
+            chassert(no_scratch.allocatedBytes() == 0);
+            return res;
+        }
 
         /// What is allocated in `ServerOwnedMemoryScope` has to be freed in it, and a `MEMORY_LIMIT_EXCEEDED`
         /// exception thrown in the scope would be freed out of it.
@@ -228,8 +234,13 @@ protected:
         const char * chunk = source;
         char * out = dest;
 
-        CompressionContextHolder context;
-        MinLZ::Scratch & scratch = context.scratch();
+        /// A context is taken only if the working memory is needed: for the encoder (the first chunk is the largest
+        /// one), or for the second block of a level that has a classic alternative.
+        std::optional<CompressionContextHolder> context;
+        MinLZ::Scratch no_scratch;
+        const bool needs_scratch = classicAlternative(level) != 0
+            || MinLZ::needsScratchToCompress(std::min<size_t>(source_size, MAX_CHUNK_SIZE), level);
+        MinLZ::Scratch & scratch = needs_scratch ? context.emplace().scratch() : no_scratch;
 
         do
         {
@@ -260,6 +271,7 @@ protected:
             out = block + block_size;
         } while (chunk != source_end);
 
+        chassert(no_scratch.allocatedBytes() == 0);
         return static_cast<UInt32>(out - dest);
     }
 

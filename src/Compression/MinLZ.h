@@ -55,7 +55,13 @@ public:
     };
 
     Scratch() = default;
-    ~Scratch();
+
+    /// An object that was never used costs nothing to create and to destroy.
+    ~Scratch()
+    {
+        if (allocated_bytes)
+            shrinkTo(0);
+    }
 
     Scratch(const Scratch &) = delete;
     Scratch & operator=(const Scratch &) = delete;
@@ -89,6 +95,11 @@ private:
 /// `maxCompressedSize(size)` bytes. Returns the size of the block, which is at most `size + 2`.
 /// The buffers must not overlap. `level` must be valid.
 size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level, Scratch & scratch);
+
+/// Whether `compress` may take working memory for `size` bytes of data at the level: small data of the levels
+/// -1 and 1 is compressed with tables on the stack. If it is false, `compress` does not touch `scratch`,
+/// so a caller that keeps the working memory elsewhere does not have to bring it.
+bool needsScratchToCompress(size_t size, int level);
 
 /// Decompresses the block of `src_size` bytes at `src` into `dst`. The block must contain exactly `dst_size` bytes
 /// of data. Returns false if the block is malformed or contains a different amount of data. In that case the

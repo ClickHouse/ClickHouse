@@ -29,6 +29,10 @@
 #include <base/MemorySanitizer.h>
 #include <base/sanitizer_defs.h>
 
+#if __has_include(<sanitizer/asan_interface.h>) && defined(ADDRESS_SANITIZER)
+#    include <sanitizer/asan_interface.h>
+#endif
+
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -964,10 +968,15 @@ NO_INLINE size_t encodeLevel2Small(UInt8 * dst, const UInt8 * src, size_t size, 
         dst, src, size, clearedTable<UInt16>(scratch, 1 << long_table_bits), short_table);
 }
 
+/// The data of up to this size has tables of positions of 16 bits, which are on the stack, except for the long table
+/// of the level 2.
+constexpr size_t MAX_SMALL_SIZE = 64 << 10;
+
 /// Writes the operations for the data. Returns their size, or 0 if the data does not become smaller.
+/// What takes memory from the scratch here is what `needsScratchToCompress` tells.
 size_t encodeOperations(UInt8 * dst, const UInt8 * src, size_t size, int level, Scratch & scratch)
 {
-    const bool is_small = size <= (64 << 10);
+    const bool is_small = size <= MAX_SMALL_SIZE;
     switch (level)
     {
         case -1:
@@ -1781,13 +1790,6 @@ void freeScratch(UInt8 * data, [[maybe_unused]] size_t capacity)
 
 }
 
-Scratch::~Scratch()
-{
-    for (auto & part : parts)
-        if (part.data)
-            freeScratch(part.data, part.capacity);
-}
-
 void Scratch::release(Buffer & buffer)
 {
     if (!buffer.data)
@@ -1829,6 +1831,12 @@ UInt8 * Scratch::get(Part part, size_t size)
     return buffer.data;
 }
 
+
+bool needsScratchToCompress(size_t size, int level)
+{
+    /// See `compress` and `encodeOperations`.
+    return size >= MIN_COMPRESSIBLE_SIZE && (level >= 2 || size > MAX_SMALL_SIZE);
+}
 
 size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level, Scratch & scratch)
 {

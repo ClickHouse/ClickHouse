@@ -1952,6 +1952,7 @@ TEST(MinLZTest, ScratchIsNotAState)
     MinLZ::Scratch used;
     size_t largest = 0;
     size_t blocks_with_entropy_coding = 0;
+    size_t compressed_without_scratch = 0;
 
     for (const size_t kind : std::initializer_list<size_t>{5, 0, 3, 4, 1, 2})
     {
@@ -1973,6 +1974,21 @@ TEST(MinLZTest, ScratchIsNotAState)
                 block.resize(MinLZ::compress(data.data(), size, block.data(), level, used));
                 ASSERT_EQ(expected.size(), block.size());
                 ASSERT_EQ(0, memcmp(expected.data(), block.data(), block.size()));
+
+                /// Small data of the levels -1 and 1 is compressed without the working memory, and the data
+                /// of a few bytes is stored as is at every level.
+                if (!MinLZ::needsScratchToCompress(size, level))
+                {
+                    ASSERT_TRUE(level < 2 || size < 16);
+                    ASSERT_LE(size, 65536);
+                    MinLZ::Scratch unused;
+                    PaddedPODArray<UInt8> again(MinLZ::maxCompressedSize(size));
+                    again.resize(MinLZ::compress(data.data(), size, again.data(), level, unused));
+                    ASSERT_EQ(expected.size(), again.size());
+                    ASSERT_EQ(0, memcmp(expected.data(), again.data(), again.size()));
+                    ASSERT_EQ(unused.allocatedBytes(), 0);
+                    ++compressed_without_scratch;
+                }
 
                 PaddedPODArray<UInt8> decoded(size);
                 ASSERT_TRUE(MinLZ::decompress(block.data(), block.size(), decoded.data(), size, used));
@@ -2016,6 +2032,7 @@ TEST(MinLZTest, ScratchIsNotAState)
     used.shrinkTo(0);
     EXPECT_EQ(used.allocatedBytes(), 0);
     EXPECT_GT(blocks_with_entropy_coding, 0);
+    EXPECT_GT(compressed_without_scratch, 0);
 }
 
 #if USE_X86_64_MULTITARGET_CODE
