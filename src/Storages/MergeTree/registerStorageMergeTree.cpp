@@ -2200,6 +2200,8 @@ Data with an expired `TTL` is removed when ClickHouse merges data parts.
 
 When ClickHouse detects that data is expired, it performs an off-schedule merge. To control the frequency of such merges, you can set `merge_with_ttl_timeout`. If the value is too low, it will perform many off-schedule merges that may consume a lot of resources.
 
+A part whose rows expire one after another is merged every `merge_with_ttl_timeout` while it has both expired and unexpired rows, and every merge rewrites the whole part. For the rules deleting rows, `ttl_only_drop_parts` avoids that by dropping a part when all its rows have expired. For the `GROUP BY` rules, `ttl_group_by_only_fully_expired_parts` does it by starting a merge for a part only when all its rows have expired for a rule, so the part is rewritten once per rule.
+
 If you perform the `SELECT` query between merges, you may get expired data. To avoid it, use the [OPTIMIZE](/reference/statements/optimize) query before `SELECT`.
 
 **See Also**

@@ -49,6 +49,16 @@ struct PartProperties
         /// The earliest due time among the unfinished column TTLs, as opposed to `part_min_ttl`,
         /// which is the minimum across the row TTLs as well.
         const time_t column_min_ttl;
+        /// The row TTLs taken apart, for the tables which apply the `GROUP BY` TTLs only to fully expired parts
+        /// (see the `ttl_group_by_only_fully_expired_parts` setting): `has_any_non_finished_row_ttls` and `part_min_ttl`
+        /// are about both kinds together.
+        /// The TTLs deleting rows (table and `WHERE`): whether any of them is unfinished, and the earliest time a row expires for one.
+        const bool has_any_non_finished_row_delete_ttls = false;
+        const time_t row_delete_min_ttl = 0;
+        /// The `GROUP BY` TTLs: whether any of them is unfinished, and the earliest time at which all the rows of the part
+        /// have expired for one, i.e. the minimum of the `max` bounds of the unfinished ones.
+        const bool has_any_non_finished_group_by_ttls = false;
+        const time_t group_by_min_of_max_ttl = 0;
     };
     const std::optional<GeneralTTLInfo> general_ttl_info = std::nullopt;
 

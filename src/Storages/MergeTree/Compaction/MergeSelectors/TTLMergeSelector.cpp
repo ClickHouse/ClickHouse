@@ -257,13 +257,18 @@ time_t TTLPartDropMergeSelector::getTTLAppliedAt(const PartitionStatistics &) co
     return 0;
 }
 
-TTLRowDeleteMergeSelector::TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
+TTLRowDeleteMergeSelector::TTLRowDeleteMergeSelector(
+    const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_, bool group_by_only_fully_expired_parts_)
     : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
+    , group_by_only_fully_expired_parts(group_by_only_fully_expired_parts_)
 {
 }
 
 time_t TTLRowDeleteMergeSelector::getTTLForPart(const PartProperties & part) const
 {
+    if (group_by_only_fully_expired_parts)
+        return part.general_ttl_info->row_delete_min_ttl;
+
     return part.general_ttl_info->part_min_ttl;
 }
 
@@ -275,10 +280,39 @@ bool TTLRowDeleteMergeSelector::canConsiderPart(const PartProperties & part) con
     if (!part.general_ttl_info.has_value())
         return false;
 
+    if (group_by_only_fully_expired_parts)
+        return part.general_ttl_info->has_any_non_finished_row_delete_ttls;
+
     return part.general_ttl_info->has_any_non_finished_row_ttls;
 }
 
 time_t TTLRowDeleteMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
+{
+    return partition_stats.delete_ttl_applied_at;
+}
+
+TTLGroupByMergeSelector::TTLGroupByMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
+    : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
+{
+}
+
+time_t TTLGroupByMergeSelector::getTTLForPart(const PartProperties & part) const
+{
+    return part.general_ttl_info->group_by_min_of_max_ttl;
+}
+
+bool TTLGroupByMergeSelector::canConsiderPart(const PartProperties & part) const
+{
+    if (part.is_in_volume_where_merges_avoid)
+        return false;
+
+    if (!part.general_ttl_info.has_value())
+        return false;
+
+    return part.general_ttl_info->has_any_non_finished_group_by_ttls;
+}
+
+time_t TTLGroupByMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
 {
     return partition_stats.delete_ttl_applied_at;
 }

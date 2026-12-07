@@ -82,6 +82,20 @@ struct MergeTreeDataPartTTLInfos
     /// The earliest time at which a column TTL becomes due. Zero if there is no unfinished column TTL.
     [[nodiscard]] time_t getMinimalNonFinishedColumnTTL() const;
 
+    /// Has any TTL deleting rows (table or `WHERE`) which is not calculated on a completely expired part:
+    /// the row TTLs without the `GROUP BY` ones.
+    [[nodiscard]] bool hasAnyNonFinishedRowDeleteTTLs() const;
+
+    /// The earliest time at which a row expires for an unfinished TTL deleting rows (table or `WHERE`). Zero if there is none.
+    [[nodiscard]] time_t getMinimalNonFinishedRowDeleteTTL() const;
+
+    /// Has any `GROUP BY` TTL which is not calculated on a completely expired part.
+    [[nodiscard]] bool hasAnyNonFinishedGroupByTTLs() const;
+
+    /// The earliest time at which all the rows of the part have expired for some unfinished `GROUP BY` TTL:
+    /// the minimum of their `max` bounds. Zero if there is no unfinished `GROUP BY` TTL.
+    [[nodiscard]] time_t getMinimalNonFinishedGroupByMaxTTL() const;
+
     void updatePartMinMaxTTL(const MergeTreeDataPartTTLInfo & ttl_info)
     {
         if (ttl_info.finished())

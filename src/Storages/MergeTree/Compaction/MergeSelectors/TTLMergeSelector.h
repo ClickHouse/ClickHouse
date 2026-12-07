@@ -90,10 +90,14 @@ private:
 };
 
 /// Select parts that have some expired row ttls.
+///
+/// With `group_by_only_fully_expired_parts_` the `GROUP BY` TTLs are left to `TTLGroupByMergeSelector`:
+/// only the TTLs deleting rows (table and `WHERE`) make a part eligible here.
 class TTLRowDeleteMergeSelector : public ITTLMergeSelector
 {
 public:
-    TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
+    TTLRowDeleteMergeSelector(
+        const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_, bool group_by_only_fully_expired_parts_ = false);
 
 private:
     [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
@@ -102,6 +106,34 @@ private:
     /// are finished for part - it will be considered by TTLPartDropMergeSelector.
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
+    [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
+
+    const bool group_by_only_fully_expired_parts;
+};
+
+/// Select parts whose rows have all expired for some `GROUP BY` ttl, see the `ttl_group_by_only_fully_expired_parts` setting.
+///
+/// A `GROUP BY` TTL is applied by rewriting the part, and a part with both expired and unexpired rows is eligible for
+/// `TTLRowDeleteMergeSelector` again after every `merge_with_ttl_timeout`: when the rows of a part expire one after another
+/// (e.g. a part of a month with a TTL counted from the time of each row), the part is rewritten many times, and every time
+/// only the rows expired since the previous merge are aggregated. This selector waits until a rule has nothing left to wait
+/// for in the part, so the part is rewritten once per rule, and the rule gets finished by that merge.
+///
+/// Like a column TTL, a `GROUP BY` TTL can't be honoured by dropping the part, so the selector runs regardless of
+/// `ttl_only_drop_parts`. And unlike `TTLPartDropMergeSelector`, it doesn't wait for the other TTLs of the table:
+/// that one takes a part only when its rows have expired for every unfinished TTL.
+class TTLGroupByMergeSelector : public ITTLMergeSelector
+{
+public:
+    TTLGroupByMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
+
+private:
+    /// Returns the earliest time at which all the rows of the part have expired for an unfinished `GROUP BY` TTL.
+    [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
+
+    [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
+
+    /// Shares the timeout and the time with `TTLRowDeleteMergeSelector`: both assign `TTLDelete` merges.
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 

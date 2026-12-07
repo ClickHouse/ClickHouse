@@ -28,6 +28,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
     extern const MergeTreeSettingsUInt64 min_partition_age_to_force_merge_seconds;
     extern const MergeTreeSettingsBool ttl_only_drop_parts;
+    extern const MergeTreeSettingsBool ttl_group_by_only_fully_expired_parts;
     extern const MergeTreeSettingsUInt64 parts_to_throw_insert;
     extern const MergeTreeSettingsMergeSelectorAlgorithm merge_selector_algorithm;
     extern const MergeTreeSettingsBool merge_selector_enable_heuristic_to_remove_small_parts_at_right;
@@ -90,17 +91,36 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
             return pack(ctx, std::move(merge_ranges), MergeType::TTLDrop);
     }
 
+    /// With `ttl_group_by_only_fully_expired_parts` a `GROUP BY` TTL doesn't make a part with unexpired rows eligible for a merge.
+    const bool group_by_only_fully_expired_parts = ctx.merge_tree_settings[MergeTreeSetting::ttl_group_by_only_fully_expired_parts];
+
     /// Delete rows - 2 priority
     if (!ctx.merge_constraints.empty() && !ctx.merge_tree_settings[MergeTreeSetting::ttl_only_drop_parts])
     {
         TTLRowDeleteMergeSelector delete_ttl_selector(
-            ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_ttl_timeout], ctx.current_time);
+            ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_ttl_timeout], ctx.current_time,
+            group_by_only_fully_expired_parts);
 
         if (auto merge_ranges = delete_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
             return pack(ctx, std::move(merge_ranges), MergeType::TTLDelete);
     }
 
-    /// Delete columns - 3 priority
+    /// Aggregate rows - 3 priority
+    ///
+    /// The parts whose rows have all expired for some `GROUP BY` TTL. Dropping a part is no alternative to aggregating
+    /// its rows, so, like the selector of the column TTLs below, this one runs regardless of `ttl_only_drop_parts`.
+    /// The drop selector above doesn't take such a part while the table has another TTL which is not due yet for it,
+    /// e.g. the next `GROUP BY` rule or the rule deleting the rows.
+    if (!ctx.merge_constraints.empty() && group_by_only_fully_expired_parts && ctx.metadata_snapshot.hasAnyGroupByTTL())
+    {
+        TTLGroupByMergeSelector group_by_ttl_selector(
+            ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_ttl_timeout], ctx.current_time);
+
+        if (auto merge_ranges = group_by_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
+            return pack(ctx, std::move(merge_ranges), MergeType::TTLDelete);
+    }
+
+    /// Delete columns - 4 priority
     ///
     /// `ttl_only_drop_parts` trades the merges that delete expired rows for dropping whole parts once
     /// every row in them has expired. A column TTL has no such alternative - the only way to clear an
@@ -114,7 +134,7 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
             return pack(ctx, std::move(merge_ranges), MergeType::TTLDelete);
     }
 
-    /// Recompression - 4 priority
+    /// Recompression - 5 priority
     if (!ctx.merge_constraints.empty() && ctx.metadata_snapshot.hasAnyRecompressionTTL())
     {
         TTLRecompressMergeSelector recompress_ttl_selector(

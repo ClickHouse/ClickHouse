@@ -1,0 +1,27 @@
+partly_expired_disabled
+2	7	[3,4]
+merged	1
+fully_expired_enabled
+1	7	[7]
+merged	1
+fully_expired_enabled_drop_parts
+1	7	[7]
+merged	1
+fully_expired_enabled_drop_parts_delete
+1	7	[7]
+merged	1
+partly_expired_enabled
+3	7	[1,2,4]
+merged	0
+partly_expired_enabled_drop_parts
+3	7	[1,2,4]
+merged	0
+fully_expired_disabled_drop_parts
+3	7	[1,2,4]
+merged	0
+the rule is applied once
+fully_expired_enabled	1
+fully_expired_enabled_drop_parts	1
+fully_expired_enabled_drop_parts_delete	1
+other merges apply the rule too
+2	7	[3,4]

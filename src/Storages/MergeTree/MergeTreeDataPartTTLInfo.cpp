@@ -336,6 +336,48 @@ time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedColumnTTL() const
     return min_ttl;
 }
 
+bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedRowDeleteTTLs() const
+{
+    if (table_ttl.initialized() && !table_ttl.finished())
+        return true;
+
+    return hasAnyNonFinishedTTLInMap(rows_where_ttl);
+}
+
+time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedRowDeleteTTL() const
+{
+    time_t min_ttl = 0;
+
+    auto update = [&](const MergeTreeDataPartTTLInfo & info)
+    {
+        if (info.initialized() && !info.finished() && info.min && (!min_ttl || info.min < min_ttl))
+            min_ttl = info.min;
+    };
+
+    update(table_ttl);
+    for (const auto & [name, info] : rows_where_ttl)
+        update(info);
+
+    return min_ttl;
+}
+
+bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedGroupByTTLs() const
+{
+    return hasAnyNonFinishedTTLInMap(group_by_ttl);
+}
+
+time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByMaxTTL() const
+{
+    time_t min_of_max_ttl = 0;
+
+    for (const auto & [name, info] : group_by_ttl)
+        if (info.initialized() && !info.finished())
+            if (info.max && (!min_of_max_ttl || info.max < min_of_max_ttl))
+                min_of_max_ttl = info.max;
+
+    return min_of_max_ttl;
+}
+
 bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedTTLs() const
 {
     if (table_ttl.initialized() && !table_ttl.finished())
