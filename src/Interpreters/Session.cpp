@@ -811,9 +811,9 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
     /// Set user information for the new context: current profiles, roles, access rights.
     if (user_id && !query_context->getAccess()->tryGetUser())
     {
-        /// A detached context is copied from the global context: it takes the user of the session context,
-        /// which `EXECUTE AS` may have switched away from the authenticated user.
-        const UUID context_user_id = (detached && session_context) ? session_context->getUserID().value_or(*user_id) : *user_id;
+        /// The user of the session context, which `EXECUTE AS` may have switched away from the authenticated user:
+        /// a detached context is copied from the global context, and a dropped user fails here.
+        const UUID context_user_id = session_context ? session_context->getUserID().value_or(*user_id) : *user_id;
         query_context->setUser(context_user_id, effective_external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
     }
 
