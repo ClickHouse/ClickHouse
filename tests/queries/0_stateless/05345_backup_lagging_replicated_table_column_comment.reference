@@ -1,4 +1,5 @@
 MODIFY COLUMN c COMMENT 'new', ADD COLUMN d UInt64
+queued before backup	0
 source	k	
 source	c	new
 source	y	y
@@ -10,6 +11,7 @@ restored	y	y
 restored	z	local
 restored	d	
 MODIFY COLUMN c REMOVE COMMENT
+queued before backup	0
 source	k	
 source	c	
 source	y	y
@@ -19,6 +21,7 @@ restored	c
 restored	y	y
 restored	z	local
 DROP COLUMN c, RENAME COLUMN y TO c
+queued before backup	1
 source	k	
 source	c	y
 source	z	local
