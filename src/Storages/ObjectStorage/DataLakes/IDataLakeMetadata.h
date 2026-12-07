@@ -14,6 +14,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IStorage_fwd.h>
+#include <Storages/IStorageWriteSession.h>
 #include <Storages/MinMaxCountStatistics.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeTableStateSnapshot.h>
 #include <Storages/MutationCommands.h>
@@ -187,6 +188,20 @@ public:
         throwNotImplemented("write");
     }
 
+    /// See `IStorage::beginWrite`. nullptr if the sinks from `write` finish their part of the insert themselves.
+    virtual StorageWriteSessionPtr beginWrite(
+        SharedHeader /*sample_block*/,
+        StorageMetadataPtr /*metadata_snapshot*/,
+        const StorageID & /*table_id*/,
+        ObjectStoragePtr /*object_storage*/,
+        StorageObjectStorageConfigurationPtr /*configuration*/,
+        const std::optional<FormatSettings> & /*format_settings*/,
+        ContextPtr /*context*/,
+        std::shared_ptr<DataLake::ICatalog> /*catalog*/)
+    {
+        return nullptr;
+    }
+
     virtual bool optimize(
         const StorageMetadataPtr & /*metadata_snapshot*/,
         ContextPtr /*context*/,
@@ -210,6 +225,12 @@ public:
     }
 
     virtual void checkMutationIsPossible(const MutationCommands & /*commands*/) { throwNotImplemented("mutations"); }
+
+    static bool supportsTruncate() { return false; }
+    virtual void truncate(ContextPtr /*context*/, std::shared_ptr<DataLake::ICatalog> /*catalog*/, const StorageID & /*storage_id*/)
+    {
+        throwNotImplemented("truncate");
+    }
 
     virtual void addDeleteTransformers(ObjectInfoPtr, QueryPipelineBuilder &, const std::optional<FormatSettings> &, FormatParserSharedResourcesPtr, ContextPtr) const { }
     virtual void checkAlterIsPossible(const AlterCommands & /*commands*/) { throwNotImplemented("alter"); }

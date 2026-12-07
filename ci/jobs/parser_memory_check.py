@@ -81,12 +81,12 @@ def get_merge_base_profiler_url() -> str:
         prefix = _Environment.get_s3_prefix_static(
             pr_number=0, branch="master", sha=sha, workflow_name="MasterCI"
         )
-        # `build_arm_release` is the baseline of master commits made before
-        # `clickhouse-examples` moved to the non-ThinLTO `arm_binary` build.
-        # Its verdicts were checked to match a non-LTO baseline. Commits are
-        # walked newest first, so it is used only until the first master commit
+        # `build_arm_binary` is the baseline of master commits made before
+        # `clickhouse-examples` moved to the non-ThinLTO `arm_debug` build.
+        # Both are non-LTO, so their verdicts match. Commits are walked newest
+        # first, so the old location is used only until the first master commit
         # with the new artifact; remove it once all tracked commits have it.
-        for build in ("build_arm_binary", "build_arm_release"):
+        for build in ("build_arm_debug", "build_arm_binary"):
             url = f"{MASTER_PROFILER_BASE_URL}/{prefix}/{build}/clickhouse-examples"
             if Shell.check(f"curl -sfI '{url}' > /dev/null"):
                 print(f"Using master binary {build} from commit {sha[:12]}")

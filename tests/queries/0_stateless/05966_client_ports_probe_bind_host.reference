@@ -1,0 +1,4 @@
+-- source address not assigned to this host: nothing is probed
+NETWORK_ERROR
+-- bindable source address, no answer from either port: the probes wait out the timeout
+SOCKET_TIMEOUT
