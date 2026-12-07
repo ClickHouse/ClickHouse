@@ -155,6 +155,22 @@ SYSTEM START MERGES t_stale_subcolumn_overwritten_v2;
 ALTER TABLE t_stale_subcolumn_overwritten_v2 UPDATE v = v WHERE 1 SETTINGS mutations_sync = 2;
 SELECT 'materialized', id, b, b.x FROM t_stale_subcolumn_overwritten_v2 ORDER BY id;
 
+SELECT 'an omitted column updated by the pending UPDATE, with a pending type change adding a subcolumn';
+
+DROP TABLE IF EXISTS t_stale_subcolumn_omitted;
+CREATE TABLE t_stale_subcolumn_omitted (id UInt8, a Array(UInt32), v UInt8) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = '10G', skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+INSERT INTO t_stale_subcolumn_omitted VALUES (1, [], 0);
+SYSTEM STOP MERGES t_stale_subcolumn_omitted;
+ALTER TABLE t_stale_subcolumn_omitted UPDATE a = [7, 8, 9] WHERE 1;
+ALTER TABLE t_stale_subcolumn_omitted MODIFY COLUMN a Array(Nullable(UInt32));
+SELECT 'pending', a, a.null, a.size0 FROM t_stale_subcolumn_omitted;
+SELECT 'pending', a.null FROM t_stale_subcolumn_omitted;
+SYSTEM START MERGES t_stale_subcolumn_omitted;
+ALTER TABLE t_stale_subcolumn_omitted UPDATE v = v WHERE 1 SETTINGS mutations_sync = 2;
+SELECT 'materialized', a, a.null, a.size0 FROM t_stale_subcolumn_omitted;
+SELECT 'materialized', a.null FROM t_stale_subcolumn_omitted;
+
 DROP TABLE t_stale_subcolumn, t_stale_subcolumn_wide, t_stale_subcolumn_map, t_stale_subcolumn_delete,
     t_stale_subcolumn_nested, t_stale_subcolumn_missing, t_stale_subcolumn_partial, t_stale_subcolumn_patch,
-    t_stale_subcolumn_overwritten_v1, t_stale_subcolumn_overwritten_v2;
+    t_stale_subcolumn_overwritten_v1, t_stale_subcolumn_overwritten_v2, t_stale_subcolumn_omitted;

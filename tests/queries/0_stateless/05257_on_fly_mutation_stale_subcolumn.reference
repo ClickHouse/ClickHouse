@@ -46,3 +46,8 @@ pending	0	(500,501)	500
 pending	1	(101,201)	101
 materialized	0	(500,501)	500
 materialized	1	(101,201)	101
+an omitted column updated by the pending UPDATE, with a pending type change adding a subcolumn
+pending	[7,8,9]	[0,0,0]	3
+pending	[0,0,0]
+materialized	[7,8,9]	[0,0,0]	3
+materialized	[0,0,0]
