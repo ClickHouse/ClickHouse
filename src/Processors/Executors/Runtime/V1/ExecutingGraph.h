@@ -163,6 +163,10 @@ public:
     ExecutingGraph(std::shared_ptr<Processors> processors_, bool profile_processors_, MemoryReservation * memory_reservation_);
     ~ExecutingGraph();
 
+    /// Sets the list to which the graph adds the profiles of the processors that it removes from
+    /// `processors`. The caller sets it before the execution starts.
+    void setRemovedProcessorProfiles(RemovedProcessorProfilesPtr profiles) { removed_processor_profiles = std::move(profiles); }
+
     /// Called after workers stop, including cancellation and exception paths.
     void detachSpillables();
     /// `thread_num` is the number of the calling thread, as in `updateNode`.
@@ -262,6 +266,9 @@ private:
 
     /// Shared with QueryPipeline.
     std::shared_ptr<Processors> processors;
+    /// Shared with `QueryPipeline`. Null if `setRemovedProcessorProfiles` was not called: the graph then
+    /// keeps no profiles of the processors that it removes. `processors_mutex` guards it as well.
+    RemovedProcessorProfilesPtr removed_processor_profiles;
     std::mutex processors_mutex;
 
     struct PendingRemovalGroup
