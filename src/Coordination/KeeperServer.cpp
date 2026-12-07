@@ -1548,7 +1548,7 @@ KeeperServer::ConfigUpdateState KeeperServer::applyConfigUpdate(
 
         auto resp = raft_instance->add_srv(static_cast<nuraft::srv_config>(*add));
         resp->get();
-        return resp->get_accepted() ? Accepted : Declined;
+        return resp->get_accepted() ? JoinStarted : Declined;
     }
     if (const auto * remove = std::get_if<RemoveRaftServer>(&action))
     {

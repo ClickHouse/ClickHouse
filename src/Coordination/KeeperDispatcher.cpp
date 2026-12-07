@@ -81,6 +81,8 @@ namespace CoordinationSetting
     extern const CoordinationSettingsMilliseconds container_gc_period_ms;
     extern const CoordinationSettingsNonZeroUInt64 container_gc_batch_size;
     extern const CoordinationSettingsMilliseconds container_gc_max_never_used_interval_ms;
+    extern const CoordinationSettingsUInt64 configuration_change_tries_count;
+    extern const CoordinationSettingsMilliseconds heart_beat_interval_ms;
     extern const CoordinationSettingsUInt64 max_request_queue_size;
     extern const CoordinationSettingsUInt64 max_requests_batch_bytes_size;
     extern const CoordinationSettingsNonZeroUInt64 max_requests_batch_size;
@@ -767,22 +769,43 @@ void KeeperDispatcher::clusterUpdateThread()
             return;
         const auto & action = update.action;
 
-        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change); res == Accepted)
+        /// The server joined after the add was queued: joining it again could undo a later removal
+        if (const auto * add = std::get_if<AddRaftServer>(&action); add && update.config_log_idx_when_queued
+            && server->getKeeperStateMachine()->getLastConfigLogIdxWithServer(add->id) > *update.config_log_idx_when_queued)
+        {
+            LOG_DEBUG(log, "Processing config update {}: the server joined, done", action);
+            continue;
+        }
+
+        /// `rcfg` waits for the configuration and queues the add again by itself.
+        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
+            res == Accepted || (res == JoinStarted && update.accepted))
         {
             LOG_DEBUG(log, "Processing config update {}: accepted", action);
             if (update.accepted)
                 update.accepted->store(true);
+        }
+        else if (res == JoinStarted
+            && ++update.joins_started >= keeper_context->getCoordinationSettings()[CoordinationSetting::configuration_change_tries_count])
+        {
+            LOG_WARNING(log, "Not waiting for config update {} anymore: started {} joins (configuration_change_tries_count), "
+                "the server is added only if the last one succeeds", action, update.joins_started);
         }
         else
         {
             last_command_was_leader_change = res == WaitBeforeChangingLeader;
 
             (void)cluster_update_queue.pushFront(update);
-            LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
+            LOG_DEBUG(log, "Processing config update {}: {}, backoff", action, res == JoinStarted ? "join started" : "declined");
 
-            std::this_thread::sleep_for(last_command_was_leader_change
-                ? std::chrono::milliseconds(keeper_context->getCoordinationSettings()[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds())
-                : 50ms);
+            const auto & settings = keeper_context->getCoordinationSettings();
+            auto backoff = std::chrono::milliseconds(50);
+            if (last_command_was_leader_change)
+                backoff = std::chrono::milliseconds(settings[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds());
+            else if (!update.accepted && std::holds_alternative<AddRaftServer>(action))
+                /// NuRaft logs a warning for every `add_srv` it declines
+                backoff = std::max(backoff, std::chrono::milliseconds(settings[CoordinationSetting::heart_beat_interval_ms].totalMilliseconds()));
+            std::this_thread::sleep_for(backoff);
         }
     }
 }
@@ -792,9 +815,15 @@ void KeeperDispatcher::pushClusterUpdates(ClusterUpdateActions && actions, std::
     if (keeper_context->isShutdownCalled()) return;
     for (auto && action : actions)
     {
-        if (!cluster_update_queue.push({std::move(action), accepted}))
+        QueuedClusterUpdate update{std::move(action), accepted};
+        if (!accepted && std::holds_alternative<AddRaftServer>(update.action))
+        {
+            if (const auto config = server->getKeeperStateMachine()->getClusterConfig())
+                update.config_log_idx_when_queued = config->get_log_idx();
+        }
+        if (!cluster_update_queue.push(update))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot push configuration update");
-        LOG_DEBUG(log, "Processing config update {}: pushed", action);
+        LOG_DEBUG(log, "Processing config update {}: pushed", update.action);
     }
 }
 

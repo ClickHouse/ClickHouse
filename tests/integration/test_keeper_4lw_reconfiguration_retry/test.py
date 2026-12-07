@@ -3,7 +3,8 @@
 `rcfg` makes as many attempts per action as its `retry` field asks (one retry when it is absent),
 never waits past `max_total_wait_time_ms`, queues an action again once its previous copy was
 accepted (never while that copy is still waiting, whatever else is queued), and rejects a negative
-`retry` before running any action.
+`retry` before running any action. A ZooKeeper `reconfig` add that never joins is given up after
+`configuration_change_tries_count` joins, and the updates queued behind it then proceed.
 """
 
 import json
@@ -291,3 +292,37 @@ def test_retry_does_not_wait_for_other_queued_updates(started_cluster):
     assert (12, "pushed") in events[:second_push], info
     assert (12, "accepted") not in events[:second_push], info
     assert max_outstanding(events, 10) <= 1, info
+
+
+def test_zookeeper_reconfig_add_is_given_up_after_configured_joins(started_cluster):
+    # Members added by the other tests never join; their queued copies would delay this one.
+    node.restart_clickhouse()
+    keeper_utils.wait_until_connected(cluster, node)
+
+    joins_before = int(node.count_in_log("sent join request to peer 20"))
+    zk = keeper_utils.get_fake_zk(cluster, "node")
+    try:
+        zk.reconfig(
+            joining=f"server.20={UNREACHABLE_ENDPOINT}", leaving=None, new_members=None
+        )
+        # Queued behind the add, so it is applied only once the add is given up.
+        zk.reconfig(
+            joining="server.1=node:9234;participant;5", leaving=None, new_members=None
+        )
+        deadline = time.monotonic() + 60
+        while True:
+            config = zk.get("/keeper/config")[0].decode("utf-8")
+            if "server.1=node:9234;participant;5" in config:
+                break
+            assert time.monotonic() < deadline, config
+            time.sleep(0.5)
+    finally:
+        zk.stop()
+        zk.close()
+
+    # configuration_change_tries_count is 2: one more join after the first fails, then the add is given up.
+    deadline = time.monotonic() + 10
+    while int(node.count_in_log("sent join request to peer 20")) - joins_before < 2:
+        assert time.monotonic() < deadline
+        time.sleep(0.5)
+    assert int(node.count_in_log("sent join request to peer 20")) - joins_before == 2
