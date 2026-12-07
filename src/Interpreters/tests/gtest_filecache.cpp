@@ -84,6 +84,7 @@ namespace ProfileEvents
     extern const Event FilesystemCacheReserveAheadRetries;
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheSkippedBusyPriorityLock;
+    extern const Event FilesystemCacheLoadMetadataMicroseconds;
 }
 
 using namespace std::chrono_literals;
@@ -5136,10 +5137,23 @@ TEST_F(FileCacheTest, FailedAsynchronousLoadDoesNotLeakIntoGlobalThreadPool)
 
     auto settings = getSettingsForLoadTests(/* max_size */ 1000);
     settings[FileCacheSetting::load_metadata_asynchronously] = true;
+    const auto load_metadata_microseconds_before = ProfileEvents::global_counters[ProfileEvents::FilesystemCacheLoadMetadataMicroseconds];
     {
         auto cache = DB::FileCache("FailedAsynchronousLoad", settings);
         cache.initialize();
+
+        /// The cache shutdown stops the load, so it must fail before the cache is destroyed.
+        Stopwatch watch;
+        while (ProfileEvents::global_counters[ProfileEvents::FilesystemCacheLoadMetadataMicroseconds] == load_metadata_microseconds_before)
+        {
+            ASSERT_LT(watch.elapsedSeconds(), 60) << "The metadata load did not finish";
+            sleepForMilliseconds(10);
+        }
+        ASSERT_THROW(cache.getEvictionPolicyType(), DB::Exception);
     }
+
+    /// The pool worker keeps the error of a finished job only after `join` returns.
+    sleepForMilliseconds(100);
 
     /// A thread which fails to start must report its own error and not the one of the failed load.
     CannotAllocateThreadFaultInjector::setFaultProbability(1.0);
