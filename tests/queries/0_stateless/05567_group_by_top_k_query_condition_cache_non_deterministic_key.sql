@@ -6,6 +6,9 @@
 -- first key, and so the top-K boundary. The granules emptied by the boundary of one query must not be reused from
 -- the query condition cache by the next one.
 
+-- Disable force_primary_key_reverse_order: the rows the boundary lets the reader skip follow the sorting key direction.
+SET force_primary_key_reverse_order = 0;
+
 SET serialize_query_plan = 0;
 SET enable_parallel_replicas = 0;
 SET max_rows_to_group_by = 0;
