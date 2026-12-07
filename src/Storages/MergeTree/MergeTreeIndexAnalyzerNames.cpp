@@ -19,6 +19,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/Utils.h>
@@ -52,21 +53,115 @@ namespace Setting
 namespace
 {
 
+/// The folded constants of a resolved key expression: the names of their source expressions with
+/// their values, see `foldedConstantMatches`.
+using FoldedConstants = std::unordered_map<String, std::pair<DataTypePtr, Field>>;
+
+/// Whether two nodes of key expressions compute the same: the same functions of the same inputs,
+/// with the same values of the constants. `LowCardinality` is only a representation of the same
+/// values, which can depend on the settings (e.g. `if` of string constants returns
+/// `LowCardinality(String)` with `optimize_if_transform_const_strings_to_lowcardinality`), so it is ignored.
+bool isSameKeyExpressionNode(const ActionsDAG::Node * lhs, const ActionsDAG::Node * rhs)
+{
+    while (lhs->type == ActionsDAG::ActionType::ALIAS)
+        lhs = lhs->children.front();
+    while (rhs->type == ActionsDAG::ActionType::ALIAS)
+        rhs = rhs->children.front();
+
+    if (lhs->type != rhs->type || !removeLowCardinality(lhs->result_type)->equals(*removeLowCardinality(rhs->result_type)))
+        return false;
+
+    const bool lhs_is_const = lhs->column && isColumnConst(*lhs->column);
+    const bool rhs_is_const = rhs->column && isColumnConst(*rhs->column);
+    if (lhs_is_const != rhs_is_const)
+        return false;
+    /// A constant of a set or a lambda has no comparable value; its name identifies it.
+    if (lhs_is_const && !lhs->result_type->isComparable())
+    {
+        if (lhs->result_name != rhs->result_name)
+            return false;
+    }
+    else if (lhs_is_const && (*lhs->column)[0] != (*rhs->column)[0])
+        return false;
+
+    switch (lhs->type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+            return lhs->result_name == rhs->result_name;
+        case ActionsDAG::ActionType::COLUMN:
+            return lhs_is_const || lhs->result_name == rhs->result_name;
+        case ActionsDAG::ActionType::FUNCTION:
+            if (!lhs->function_base || !rhs->function_base || lhs->function_base->getName() != rhs->function_base->getName())
+                return false;
+            break;
+        default:
+            if (lhs->result_name != rhs->result_name)
+                return false;
+            break;
+    }
+
+    if (lhs->children.size() != rhs->children.size())
+        return false;
+    for (size_t i = 0; i < lhs->children.size(); ++i)
+        if (!isSameKeyExpressionNode(lhs->children[i], rhs->children[i]))
+            return false;
+    return true;
+}
+
 /// The analyzer folds constant subexpressions with the settings of the query, which can give them a
 /// different value than the stored key has (e.g. `least_greatest_legacy_null_behavior` changes the
 /// value of `greatest(NULL, 1)`), and the rewrite passes then build on that value (e.g. an `if` with
 /// a constant condition collapses to one of its branches). Then the rewritten expression is not
-/// another name of the stored key, but a different expression. Check that every folded constant has
-/// the same value as the subexpression of the same name in the stored key expression, which was folded
-/// when the key was built. A constant that cannot be found there is not proven equal either, unless it
-/// is a value-preserving conversion introduced by a rewrite pass, see `isEnumCastIntroducedByRewrite`.
-bool foldedConstantMatchesKeyExpression(const ConstantNode & constant_node, const ActionsDAG & key_dag);
+/// another name of the stored key, but a different expression.
+///
+/// The stored key expression names a folded constant by its value, so its source expression cannot
+/// be looked up there. Instead, resolve the key expressions again with the settings of the query,
+/// without the rewrite passes, and check that the result computes the same as the stored key
+/// expression, with the same values of all folded constants. Then the constants folded when the
+/// query tree of the key expressions is resolved have the values of the stored key, and the
+/// constants the later passes fold are checked against them, see `foldedConstantMatches`.
+bool resolvesAsStoredKeyExpression(
+    const ASTPtr & expression_list_ast,
+    const ActionsDAG & key_dag,
+    const Names & column_names,
+    const NamesAndTypesList & source_columns,
+    const ContextPtr & context)
+{
+    auto resolved = analyzeExpressionToActionsDAG(expression_list_ast->clone(), source_columns, context);
+    for (const auto & column_name : column_names)
+    {
+        const auto * resolved_output = resolved.tryFindInOutputs(column_name);
+        const auto * stored_output = key_dag.tryFindInOutputs(column_name);
+        if (!resolved_output || !stored_output || !isSameKeyExpressionNode(resolved_output, stored_output))
+            return false;
+    }
+    return true;
+}
+
+void collectFoldedConstants(const QueryTreeNodePtr & node, FoldedConstants & folded_constants)
+{
+    if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
+        folded_constants.emplace(
+            constant_node->getSourceExpression()->toAST()->getColumnName(),
+            std::make_pair(constant_node->getResultType(), constant_node->getValue()));
+
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectFoldedConstants(child, folded_constants);
+}
+
+/// Check that a constant folded by a rewrite pass has the same value as the subexpression of the
+/// same name had when the key expressions were resolved (which is the value of the stored key, see
+/// `resolvesAsStoredKeyExpression`). A constant that cannot be found there is not proven equal either,
+/// unless it is a value-preserving conversion introduced by a rewrite pass, see
+/// `isEnumCastIntroducedByRewrite`.
+bool foldedConstantMatches(const ConstantNode & constant_node, const FoldedConstants & folded_constants);
 
 /// `IfTransformStringsToEnumPass` replaces the string constants of `if` and `transform` with folded
 /// `_CAST(<string constant>, 'Enum...')`, where the enum is built from these very strings, and casts
 /// the result back to `String`. Such a constant is not in the stored key, but the conversion of a
 /// string to an enum does not depend on the settings, so it has a proven value if its argument has.
-bool isEnumCastIntroducedByRewrite(const ConstantNode & constant_node, const ActionsDAG & key_dag)
+bool isEnumCastIntroducedByRewrite(const ConstantNode & constant_node, const FoldedConstants & folded_constants)
 {
     const auto * function = constant_node.getSourceExpression()->as<FunctionNode>();
     if (!function || function->getFunctionName() != "_CAST")
@@ -101,38 +196,28 @@ bool isEnumCastIntroducedByRewrite(const ConstantNode & constant_node, const Act
     if (!isEnum(result_type) || !isString(argument_type))
         return false;
 
-    return !argument->hasSourceExpression() || foldedConstantMatchesKeyExpression(*argument, key_dag);
+    return !argument->hasSourceExpression() || foldedConstantMatches(*argument, folded_constants);
 }
 
-bool foldedConstantMatchesKeyExpression(const ConstantNode & constant_node, const ActionsDAG & key_dag)
+bool foldedConstantMatches(const ConstantNode & constant_node, const FoldedConstants & folded_constants)
 {
     const String name = constant_node.getSourceExpression()->toAST()->getColumnName();
-    const ActionsDAG::Node * key_node = nullptr;
-    for (const auto & candidate : key_dag.getNodes())
-    {
-        if (candidate.result_name == name)
-        {
-            key_node = &candidate;
-            break;
-        }
-    }
+    auto it = folded_constants.find(name);
+    if (it == folded_constants.end())
+        return isEnumCastIntroducedByRewrite(constant_node, folded_constants);
 
-    if (!key_node)
-        return isEnumCastIntroducedByRewrite(constant_node, key_dag);
-
-    return key_node->column && isColumnConst(*key_node->column)
-        && key_node->result_type->equals(*constant_node.getResultType())
-        && (*key_node->column)[0] == constant_node.getValue();
+    const auto & [type, value] = it->second;
+    return type->equals(*constant_node.getResultType()) && value == constant_node.getValue();
 }
 
-bool foldedConstantsMatchKeyExpression(const QueryTreeNodePtr & node, const ActionsDAG & key_dag)
+bool foldedConstantsMatch(const QueryTreeNodePtr & node, const FoldedConstants & folded_constants)
 {
     if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression()
-        && !foldedConstantMatchesKeyExpression(*constant_node, key_dag))
+        && !foldedConstantMatches(*constant_node, folded_constants))
         return false;
 
     for (const auto & child : node->getChildren())
-        if (child && !foldedConstantsMatchKeyExpression(child, key_dag))
+        if (child && !foldedConstantsMatch(child, folded_constants))
             return false;
 
     return true;
@@ -149,6 +234,7 @@ bool foldedConstantsMatchKeyExpression(const QueryTreeNodePtr & node, const Acti
 std::optional<ActionsDAG> buildRewrittenExpressionWithAnalyzer(
     const ASTPtr & expression_list_ast,
     const ExpressionActionsPtr & expression,
+    const Names & column_names,
     const Names & columns_without_subcolumns,
     bool in_filter,
     const std::function<void(StorageInMemoryMetadata &)> & register_key,
@@ -245,13 +331,26 @@ std::optional<ActionsDAG> buildRewrittenExpressionWithAnalyzer(
     addQueryTreePasses(query_tree_pass_manager);
 
     /// Check the folded constants after every pass: a pass can remove a folded constant
-    /// (e.g. the condition of an `if`) after building on its value.
-    const auto & key_dag = expression->getActionsDAG();
+    /// (e.g. the condition of an `if`) after building on its value. The first pass resolves the
+    /// query tree; the constants it folds have the values of the stored key, see
+    /// `resolvesAsStoredKeyExpression`.
+    if (!resolvesAsStoredKeyExpression(expression_list_ast, expression->getActionsDAG(), column_names, source_columns, context))
+        return std::nullopt;
+
+    FoldedConstants folded_constants;
+    bool is_first_pass = true;
     for (const auto & pass : query_tree_pass_manager.getPasses())
     {
         pass->run(query_tree, context);
         auto key_expressions_node = get_key_expressions_node(query_tree);
-        if (!key_expressions_node || !foldedConstantsMatchKeyExpression(key_expressions_node, key_dag))
+        if (!key_expressions_node)
+            return std::nullopt;
+        if (is_first_pass)
+        {
+            collectFoldedConstants(key_expressions_node, folded_constants);
+            is_first_pass = false;
+        }
+        else if (!foldedConstantsMatch(key_expressions_node, folded_constants))
             return std::nullopt;
     }
 
@@ -333,7 +432,7 @@ AlternativeKeyExpressionPtr computeAlternativeExpression(
     auto execution_context = Context::createCopy(context);
 
     auto dag = buildRewrittenExpressionWithAnalyzer(
-        expression_list_ast, expression, columns_without_subcolumns, in_filter, register_key, execution_context);
+        expression_list_ast, expression, column_names, columns_without_subcolumns, in_filter, register_key, execution_context);
     if (!dag)
         return nullptr;
 
