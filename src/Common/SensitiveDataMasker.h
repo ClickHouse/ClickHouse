@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <vector>
 #include <base/defines.h>
 #include <Common/MultiVersion.h>
@@ -64,6 +65,10 @@ public:
     /// Returns the number of matched rules.
     size_t wipeSensitiveData(std::string & data) const;
     size_t wipeSensitiveDataThrow(std::string & data) const;
+
+    /// Whether `wipeSensitiveData` would mask anything in `data`. Leaves `data` and the
+    /// `QueryMaskingRulesMatch` profile event alone, since nothing is masked.
+    [[nodiscard]] bool hasSensitiveData(std::string_view data) const;
 
     /// Replaces the rules from the server config.
     static void setInstance(std::unique_ptr<SensitiveDataMasker>&& sensitive_data_masker_);
