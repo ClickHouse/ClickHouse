@@ -12,10 +12,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # instead of overwriting `data.tsv`. A stale negative answer of the object storage is emulated by removing the
 # object behind the back of the table - through another table over the same key.
 # `TRUNCATE TABLE` removes the object of the starting key, and the key is free again for a plain insert.
+# The cache of `count()` from files is disabled: it keeps the number of rows of `data.tsv` until the object is
+# modified after the cache entry was registered, comparing the modification time reported by the object storage
+# with the clock of the server, so with a shifted server clock it reports the rows of the overwritten object.
 
 PREFIX="05291_committed_starting_key/${CLICKHOUSE_DATABASE}"
 
-${CLICKHOUSE_CLIENT} --query "
+${CLICKHOUSE_CLIENT} --use_cache_for_count_from_files 0 --query "
     CREATE TABLE test_05291 (x UInt64) ENGINE = S3(s3_conn, filename='${PREFIX}/data.tsv', format=TSV);
     CREATE TABLE test_05291_other (x UInt64) ENGINE = S3(s3_conn, filename='${PREFIX}/data.tsv', format=TSV);
 
