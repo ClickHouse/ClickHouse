@@ -37,6 +37,7 @@
 namespace ProfileEvents
 {
     extern const Event CompileRegexpFunction;
+    extern const Event RegexpBitstreamRows;
 }
 
 namespace DB
@@ -1010,6 +1011,7 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
 void matchRegexpBitstream(
     const RegexpBitstreamMatcher & matcher, const UInt8 * chars, const UInt64 * offsets, size_t num_rows, UInt8 * res, bool negate)
 {
+    ProfileEvents::increment(ProfileEvents::RegexpBitstreamRows, num_rows);
     if (num_rows == 0)
         return;
 
