@@ -578,7 +578,8 @@ public:
 
     /// Reads changelog files from disk (see computeStartToReadFrom for the start index), truncates
     /// broken entries, and removes files after them. Dispatches to the serial or parallel reader.
-    void readChangelogAndInitWriter(uint64_t last_commited_log_index, uint64_t logs_to_keep);
+    /// With `load_last_commited_entry`, the entry at `last_commited_log_index` is also read when `logs_to_keep` is 0.
+    void readChangelogAndInitWriter(uint64_t last_commited_log_index, uint64_t logs_to_keep, bool load_last_commited_entry = false);
 
     /// Add entry to log with index.
     void appendEntry(uint64_t index, const LogEntryPtr & log_entry);
@@ -707,12 +708,15 @@ private:
 
     /// Serial startup read: files streamed one by one, each record inserted via addEntryWithLocation.
     /// Fallback for compression, a single in-scope file, streams=0, or forced testing.
-    void readChangelogAndInitWriterSerialLocked(uint64_t last_commited_log_index, uint64_t start_to_read_from) TSA_REQUIRES(writer_mutex);
+    void readChangelogAndInitWriterSerialLocked(uint64_t last_commited_log_index, uint64_t start_to_read_from, uint64_t reserved_logs_start)
+        TSA_REQUIRES(writer_mutex);
 
     /// Parallel metadata read (all in-scope files concurrently) + serial stitch.
     void readChangelogAndInitWriterParallelLocked(
-        uint64_t last_commited_log_index, uint64_t start_to_read_from, std::vector<ChangelogFileDescriptionPtr> in_scope_files)
-        TSA_REQUIRES(writer_mutex);
+        uint64_t last_commited_log_index,
+        uint64_t start_to_read_from,
+        uint64_t reserved_logs_start,
+        std::vector<ChangelogFileDescriptionPtr> in_scope_files) TSA_REQUIRES(writer_mutex);
 
     /// Outcome of reading the last in-scope changelog file, as needed by finalizeChangelogsAfterRead.
     /// A trimmed-down, header-visible stand-in for the serial/parallel readers' own (.cpp-local)
@@ -796,7 +800,7 @@ private:
     mutable std::mutex durable_idx_mutex;
     std::condition_variable durable_idx_cv;
     uint64_t last_durable_idx{0};
-    /// Incremented by `discardAllEntries`: a flush requested before a discard does not set `last_durable_idx`
+    /// Incremented where `writeAt` and `discardAllEntries` lower `last_durable_idx`: a flush requested before does not set it
     uint64_t durable_idx_epoch{0};
 
     nuraft::wptr<nuraft::raft_server> raft_server;

@@ -783,6 +783,8 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
 
     state_manager->getLogStore()->setRaftServer(raft_instance);
     /// The local logs are not preprocessed until the commit index reaches the last local log index, which a discard lowers.
+    /// A follower also lowers it on the next append request. A node that becomes leader before one arrives commits only its
+    /// own config entry at `last_log_index + 1`, which does not reach the old index, so without this it rejects writes.
     state_manager->getLogStore()->setDiscardAllCallback([this](uint64_t last_log_index)
     {
         if (last_log_index < last_log_idx_on_disk)

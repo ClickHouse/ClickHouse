@@ -538,7 +538,9 @@ bool KeeperStateMachine::discardLogNotContinuingSnapshot()
     }
     else if (snapshot_idx + 1 == start_idx && start_idx < next_slot)
     {
-        /// Terms never decrease along a log, so a log continuing the snapshot starts with a term >= the snapshot's.
+        /// A compaction or a `discard_all` up to the snapshot's index left this log. Only an older version, whose install
+        /// compacted before checking the term, leaves one that does not continue the snapshot. Terms never decrease along a log,
+        /// so a log continuing the snapshot starts with a term >= the snapshot's; a higher term proves nothing, so the log is kept.
         if (log_store->term_at(start_idx) >= snapshot_term)
             return false;
         checked_idx = start_idx;

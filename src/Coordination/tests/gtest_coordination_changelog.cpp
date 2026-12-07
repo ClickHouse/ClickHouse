@@ -1002,6 +1002,10 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtPreviousFile)
     EXPECT_FALSE(fs::exists("./logs/changelog_21_25.bin" + this->extension));
     EXPECT_FALSE(fs::exists("./logs/changelog_26_30.bin" + this->extension));
     EXPECT_FALSE(fs::exists("./logs/changelog_31_35.bin" + this->extension));
+    /// The flush queued by writeAt before the rewrite does not raise the durable index past it.
+    for (size_t i = 0; i < 20 && changelog.last_durable_index() == 6; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_EQ(changelog.last_durable_index(), 6);
 
     changelog.end_of_append_batch(0, 0);
     EXPECT_EQ(changelog.size(), 7);

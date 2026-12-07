@@ -1002,11 +1002,11 @@ ChangelogFileStartupReadResult readChangelogFile(
 }
 
 /// Shared between the serial and parallel startup readers: validates the very first in-scope
-/// changelog file against `start_to_read_from`/`last_commited_log_index`. Throws CORRUPTED_DATA if
+/// changelog file against `reserved_logs_start`/`last_commited_log_index`. Throws CORRUPTED_DATA if
 /// this file starts more than one index past what should already be committed (data loss); warns
 /// (but doesn't fail) if fewer logs than requested are retained on disk.
 void checkFirstChangelogFile(
-    uint64_t from_log_index, uint64_t to_log_index, uint64_t last_commited_log_index, uint64_t start_to_read_from, LoggerPtr log)
+    uint64_t from_log_index, uint64_t to_log_index, uint64_t last_commited_log_index, uint64_t reserved_logs_start, LoggerPtr log)
 {
     LOG_INFO(
         log, "from log index: {}, to log index: {}, last committed log index: {}", from_log_index, to_log_index, last_commited_log_index);
@@ -1019,12 +1019,12 @@ void checkFirstChangelogFile(
             last_commited_log_index,
             from_log_index);
 
-    if (from_log_index > start_to_read_from)
+    if (from_log_index > reserved_logs_start)
         LOG_WARNING(
             log,
             "Don't have required amount of reserved log records. Need to read from {}, smallest available log index on disk "
             "{}.",
-            start_to_read_from,
+            reserved_logs_start,
             from_log_index);
 }
 
@@ -1063,6 +1063,7 @@ struct StitchState
 StitchState replayStartupMetadata(
     const std::vector<ChangelogFileStartupReadResult> & results,
     uint64_t start_to_read_from,
+    uint64_t reserved_logs_start,
     uint64_t last_commited_log_index,
     LoggerPtr log)
 {
@@ -1107,7 +1108,7 @@ StitchState replayStartupMetadata(
         if (!stitch_state.last_log_read_result)
         {
             checkFirstChangelogFile(
-                file_description->from_log_index, file_description->to_log_index, last_commited_log_index, start_to_read_from, log);
+                file_description->from_log_index, file_description->to_log_index, last_commited_log_index, reserved_logs_start, log);
         }
         else if (file_description->from_log_index > stitch_state.last_read_index
                  && (file_description->from_log_index - stitch_state.last_read_index) > 1)
@@ -3770,7 +3771,7 @@ Changelog::Changelog(
     }
 }
 
-void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uint64_t logs_to_keep)
+void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uint64_t logs_to_keep, bool load_last_commited_entry)
 {
     std::lock_guard writer_lock(writer_mutex);
 
@@ -3782,6 +3783,11 @@ void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uin
         start_to_read_from -= logs_to_keep;
     else
         start_to_read_from = 1;
+
+    /// Fewer reserved logs on disk than `logs_to_keep` asks for are warned about
+    const uint64_t reserved_logs_start = start_to_read_from;
+    if (load_last_commited_entry && last_commited_log_index > 0)
+        start_to_read_from = std::min(start_to_read_from, last_commited_log_index);
 
     /// Files with to_log_index >= start_to_read_from, in from_log_index order.
     std::vector<ChangelogFileDescriptionPtr> in_scope_files;
@@ -3804,15 +3810,16 @@ void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uin
         || startup_read_max_streams <= 1 || in_scope_files.size() <= 1;
 
     if (use_serial_read)
-        readChangelogAndInitWriterSerialLocked(last_commited_log_index, start_to_read_from);
+        readChangelogAndInitWriterSerialLocked(last_commited_log_index, start_to_read_from, reserved_logs_start);
     else
-        readChangelogAndInitWriterParallelLocked(last_commited_log_index, start_to_read_from, std::move(in_scope_files));
+        readChangelogAndInitWriterParallelLocked(last_commited_log_index, start_to_read_from, reserved_logs_start, std::move(in_scope_files));
 
     initialized = true;
 }
 
 /// Keep this control flow in sync with replayStartupMetadata, which mirrors it over metadata only.
-void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_log_index, uint64_t start_to_read_from)
+void Changelog::readChangelogAndInitWriterSerialLocked(
+    uint64_t last_commited_log_index, uint64_t start_to_read_from, uint64_t reserved_logs_start)
 {
     std::optional<ChangelogReadResult> last_log_read_result;
 
@@ -3835,7 +3842,7 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
                     changelog_description.from_log_index,
                     changelog_description.to_log_index,
                     last_commited_log_index,
-                    start_to_read_from,
+                    reserved_logs_start,
                     log);
             }
             else if (changelog_description.from_log_index > last_read_index && (changelog_description.from_log_index - last_read_index) > 1)
@@ -4016,7 +4023,10 @@ void Changelog::finalizeChangelogsAfterRead(
 }
 
 void Changelog::readChangelogAndInitWriterParallelLocked(
-    uint64_t last_commited_log_index, uint64_t start_to_read_from, std::vector<ChangelogFileDescriptionPtr> in_scope_files)
+    uint64_t last_commited_log_index,
+    uint64_t start_to_read_from,
+    uint64_t reserved_logs_start,
+    std::vector<ChangelogFileDescriptionPtr> in_scope_files)
 {
     chassert(in_scope_files.size() > 1);
     chassert(startup_read_max_streams > 0);
@@ -4064,7 +4074,7 @@ void Changelog::readChangelogAndInitWriterParallelLocked(
 
     /// (2) metadata replay, decisions only. (3) build entry_storage state from the result.
     Stopwatch stitch_watch;
-    StitchState stitch_state = replayStartupMetadata(results, start_to_read_from, last_commited_log_index, log);
+    StitchState stitch_state = replayStartupMetadata(results, start_to_read_from, reserved_logs_start, last_commited_log_index, log);
     materializeEntryStorage(entry_storage, results, stitch_state, unlimited_cache_mode);
     max_log_id.store(stitch_state.last_read_index, std::memory_order_relaxed);
     ProfileEvents::increment(ProfileEvents::KeeperChangelogStartupStitchMicroseconds, stitch_watch.elapsedMicroseconds());
@@ -4403,6 +4413,7 @@ void Changelog::writeAt(uint64_t index, const LogEntryPtr & log_entry)
         /// longer durably persisted. Without this, the NuRaft follower durability
         /// loop would see the stale high value and skip waiting for the fsync.
         std::lock_guard lock{durable_idx_mutex};
+        ++durable_idx_epoch;
         last_durable_idx = std::min(last_durable_idx, index - 1);
     }
 

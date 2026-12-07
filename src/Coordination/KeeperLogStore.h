@@ -19,7 +19,7 @@ public:
     KeeperLogStore(LogFileSettings log_file_settings, FlushSettings flush_settings, ReadAheadSettings readahead_settings, KeeperContextPtr keeper_context);
 
     /// Read log storage from filesystem starting from last_commited_log_index
-    void init(uint64_t last_commited_log_index, uint64_t logs_to_keep);
+    void init(uint64_t last_commited_log_index, uint64_t logs_to_keep, bool load_last_commited_entry = false);
 
     uint64_t start_index() const override;
 

@@ -42,10 +42,10 @@ uint64_t KeeperLogStore::start_index() const
     return changelog.getStartIndex();
 }
 
-void KeeperLogStore::init(uint64_t last_commited_log_index, uint64_t logs_to_keep)
+void KeeperLogStore::init(uint64_t last_commited_log_index, uint64_t logs_to_keep, bool load_last_commited_entry)
 {
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-    changelog.readChangelogAndInitWriter(last_commited_log_index, logs_to_keep);
+    changelog.readChangelogAndInitWriter(last_commited_log_index, logs_to_keep, load_last_commited_entry);
 }
 
 uint64_t KeeperLogStore::next_slot() const
