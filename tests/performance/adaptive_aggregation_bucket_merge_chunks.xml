@@ -1,7 +1,9 @@
 <test>
     <!-- Aggregations whose tables freeze and whose result is small enough that a claim of the adaptive bucket merge
-         spans several buckets, or whose small chunks a source squashes across its claims. The result goes to the client,
-         or to a step after the aggregation that runs in several streams. -->
+         spans several buckets, or whose small chunks a source squashes across its claims, and a large result of wide
+         keys, whose units convert into chunks of about a block. The result goes to the client, or to a step after the
+         aggregation that runs in several streams. -->
+    <query>SELECT concat(toString(number), repeat('x', 100)) AS k, count() FROM numbers_mt(10000000) GROUP BY k FORMAT Null</query>
     <query>SELECT number FROM numbers(300000) GROUP BY number FORMAT Null</query>
     <query>SELECT number AS k, count(), sum(number), max(number) FROM numbers(200000) GROUP BY k FORMAT Null</query>
     <query>SELECT number AS k, sumState(number) FROM numbers(200000) GROUP BY k FORMAT Null</query>
