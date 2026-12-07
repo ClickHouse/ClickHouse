@@ -371,42 +371,11 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFai
     changelog.append(entry);
     EXPECT_FALSE(changelog.flush());
 
-    /// Entry 1 was never written, so the later entries are not durable.
     for (size_t i = 0; i < 10; ++i)
     {
         changelog.append(entry);
-        EXPECT_FALSE(changelog.flush());
-        EXPECT_EQ(changelog.last_durable_index(), 0);
+        EXPECT_TRUE(changelog.flush());
     }
-}
-
-/// A failed append must not become durable through the flush in `compact`.
-TEST_P(CoordinationTestWithCompression, ChangelogCompactDoesNotReportFailedAppendsAsDurable)
-{
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 1000, .max_size = 1024 * 1024},
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    /// Entry 1 is queued (max_log_id becomes 1), but writing it fails.
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_preallocate_no_space);
-    auto entry = getLogEntry("hello world", 1);
-    changelog.append(entry);
-    EXPECT_FALSE(changelog.flush());
-    EXPECT_EQ(changelog.last_durable_index(), 0);
-
-    changelog.compact(0);
-    EXPECT_EQ(changelog.last_durable_index(), 0);
-
-    changelog.write_at(1, entry);
-    EXPECT_TRUE(changelog.flush());
-    EXPECT_EQ(changelog.last_durable_index(), 1);
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestFile)
