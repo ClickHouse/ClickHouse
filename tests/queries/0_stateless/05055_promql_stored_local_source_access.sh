@@ -4,6 +4,7 @@
 
 # A reader of a table created AS prometheusQuery over a local TimeSeries table must hold
 # SELECT on that source before the source is looked up, so a rename or a drop is not revealed.
+# The source is qualified: a stored table is attached at server start with `default` as the current database.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -15,7 +16,7 @@ $CLICKHOUSE_CLIENT -m -q "
 SET allow_experimental_time_series_table = 1;
 DROP USER IF EXISTS $user;
 CREATE TABLE ts_src ENGINE = TimeSeries;
-CREATE TABLE ts_stored AS prometheusQuery(ts_src, 'm', 140);
+CREATE TABLE ts_stored AS prometheusQuery(${CLICKHOUSE_DATABASE}.ts_src, 'm', 140);
 CREATE USER $user;
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.ts_stored TO $user;
 "
@@ -36,7 +37,7 @@ $CLICKHOUSE_CLIENT -m -q "
 SET allow_experimental_time_series_table = 1;
 CREATE TABLE ts_src ENGINE = TimeSeries;
 DROP TABLE ts_stored;
-CREATE TABLE ts_stored AS prometheusQuery(ts_src, 'm', 140);
+CREATE TABLE ts_stored AS prometheusQuery(${CLICKHOUSE_DATABASE}.ts_src, 'm', 140);
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO $user;
 "
 reader
