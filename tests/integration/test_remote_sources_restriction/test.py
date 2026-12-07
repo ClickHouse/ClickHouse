@@ -25,6 +25,7 @@ node = cluster.add_instance(
         "configs/restriction.xml",
         "configs/interserver_credentials.xml",
         "configs/keeper.xml",
+        "configs/clusters.xml",
     ],
     user_configs=["configs/users.xml"],
 )

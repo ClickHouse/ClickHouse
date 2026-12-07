@@ -1,0 +1,13 @@
+<clickhouse>
+    <!-- For `QueryRunner` with a cluster. -->
+    <remote_servers>
+        <some_cluster>
+            <shard>
+                <replica>
+                    <host>localhost</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </some_cluster>
+    </remote_servers>
+</clickhouse>
