@@ -213,9 +213,10 @@ private:
 /// Input and output formats need a context. The function object can outlive the query that created it, so it keeps no context.
 ContextPtr getExecutionContext()
 {
-    if (auto query_context = CurrentThread::tryGetQueryContext())
-        return query_context;
-    return Context::getGlobalContextInstance();
+    auto query_context = CurrentThread::tryGetQueryContext();
+    if (!query_context)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A WebAssembly aggregate function is called outside of a query");
+    return query_context;
 }
 
 /** An aggregate function whose logic is in a WebAssembly module.

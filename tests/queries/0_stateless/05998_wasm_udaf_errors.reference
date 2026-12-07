@@ -3,5 +3,13 @@
 -- guest errors
 -- the function is correct after the errors of other functions
 45
+-- cancellation
+no key: stopped
+key: stopped
+window: stopped
+arrayReduce: stopped
+finalize: stopped
+finalizeAggregation: stopped
+finalizeAggregation of initializeAggregation: stopped
 -- drop
 0

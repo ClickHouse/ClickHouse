@@ -104,6 +104,7 @@ public:
                             "Argument for function {} must have type AggregateFunction - state "
                             "of aggregate function.", getName());
 
+        aggregate_function = type->getFunction();
         return type->getReturnType();
     }
 
@@ -184,6 +185,16 @@ public:
 
         return result_column_ptr;
     }
+
+    void cancelExecution() const override
+    {
+        if (aggregate_function)
+            aggregate_function->cancelExecution();
+    }
+
+private:
+    /// The function of the argument type: it merges and finalizes the states of the argument column.
+    mutable AggregateFunctionPtr aggregate_function;
 };
 
 }

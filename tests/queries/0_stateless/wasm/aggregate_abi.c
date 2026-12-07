@@ -143,7 +143,9 @@ Span * wsum_accumulate(Span * input, uint32_t num_rows)
     return res;
 }
 
-Span * wsum_merge(Span * input, uint32_t num_rows)
+/* The input is a state Int64 and one Array(Int64). The result is the sum of all of them.
+ * Several steps use this body. `noinline` keeps one copy of it in the module. */
+__attribute__((noinline)) static Span * sum_states(Span * input, uint32_t num_rows)
 {
     Span * res = clickhouse_create_buffer(num_rows * 8);
     if (!res)
@@ -160,6 +162,11 @@ Span * wsum_merge(Span * input, uint32_t num_rows)
         out = write_u64(out, state);
     }
     return res;
+}
+
+Span * wsum_merge(Span * input, uint32_t num_rows)
+{
+    return sum_states(input, num_rows);
 }
 
 /* avg(x Float64): the state is Tuple(sum Float64, count UInt64), and `finalize` returns Float64. */
@@ -244,7 +251,7 @@ static int is_less(const uint8_t * lhs, uint32_t lhs_size, const uint8_t * rhs, 
     return lhs_size < rhs_size;
 }
 
-static Span * max_string(Span * input, uint32_t num_rows)
+__attribute__((noinline)) static Span * max_string(Span * input, uint32_t num_rows)
 {
     /* Each result is a string of the input, so the output is not longer than the input. */
     Span * res = clickhouse_create_buffer(input->size);
@@ -310,25 +317,85 @@ Span * maxstr_finalize(Span * input, uint32_t num_rows)
 
 Span * nomerge_accumulate(Span * input, uint32_t num_rows)
 {
-    return wsum_merge(input, num_rows);
+    return sum_states(input, num_rows);
 }
 
-/* `accumulate` does not return. */
+/* `accumulate` and `finalize` that run for some minutes and then return a correct result.
+ * A test of the cancellation checks that the query ends long before the step does.
+ * The loops end, so a query that is not stopped does not block the server forever. */
 
-static volatile uint32_t spin = 1;
+static volatile uint64_t spin = 0;
+
+__attribute__((noinline)) static void run_for_long_time(void)
+{
+    for (uint64_t i = 0; i < (1ull << 39); ++i)
+        spin = spin + 1;
+}
 
 Span * loop_accumulate(Span * input, uint32_t num_rows)
 {
-    (void)input;
-    (void)num_rows;
-    while (spin)
-        ++spin;
-    return NULL;
+    run_for_long_time();
+    return sum_states(input, num_rows);
 }
 
 Span * loop_merge(Span * input, uint32_t num_rows)
 {
-    return wsum_merge(input, num_rows);
+    return sum_states(input, num_rows);
+}
+
+Span * slowfin_accumulate(Span * input, uint32_t num_rows)
+{
+    return sum_states(input, num_rows);
+}
+
+Span * slowfin_merge(Span * input, uint32_t num_rows)
+{
+    return sum_states(input, num_rows);
+}
+
+Span * slowfin_finalize(Span * input, uint32_t num_rows)
+{
+    run_for_long_time();
+
+    Span * res = clickhouse_create_buffer(num_rows * 8);
+    if (!res)
+        return NULL;
+    Reader in = {input->data, input->data + input->size};
+    uint8_t * out = res->data;
+    for (uint32_t row = 0; row < num_rows; ++row)
+        out = write_u64(out, read_u64(&in));
+    return res;
+}
+
+/* The steps `merge` and `finalize` that fail. The state is String, so a long state is in heap memory. */
+
+Span * failmerge_accumulate(Span * input, uint32_t num_rows)
+{
+    return max_string(input, num_rows);
+}
+
+Span * failmerge_merge(Span * input, uint32_t num_rows)
+{
+    (void)input;
+    (void)num_rows;
+    return NULL;
+}
+
+Span * failfin_accumulate(Span * input, uint32_t num_rows)
+{
+    return max_string(input, num_rows);
+}
+
+Span * failfin_merge(Span * input, uint32_t num_rows)
+{
+    return max_string(input, num_rows);
+}
+
+Span * failfin_finalize(Span * input, uint32_t num_rows)
+{
+    (void)input;
+    (void)num_rows;
+    return NULL;
 }
 
 /* `accumulate` returns one state too many. */
@@ -347,5 +414,5 @@ Span * extrarow_accumulate(Span * input, uint32_t num_rows)
 
 Span * extrarow_merge(Span * input, uint32_t num_rows)
 {
-    return wsum_merge(input, num_rows);
+    return sum_states(input, num_rows);
 }

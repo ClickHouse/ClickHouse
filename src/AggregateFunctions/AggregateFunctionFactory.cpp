@@ -618,9 +618,11 @@ AggregateFunctionPtr AggregateFunctionFactory::getImpl(
         if (has_null_arguments)
             return nullptr;
 
-        /// The function object owns its WebAssembly instances and reads their limits here.
-        const Settings & settings = query_context ? query_context->getSettingsRef() : Context::getGlobalContextInstance()->getSettingsRef();
-        return createAggregateFunctionUserDefinedWasm(name, std::move(user_defined_function), argument_types, parameters, settings);
+        /// The function object owns its WebAssembly instances and reads their limits from the settings of the query.
+        if (!query_context)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "WebAssembly aggregate function {} is created outside of a query", name);
+        return createAggregateFunctionUserDefinedWasm(
+            name, std::move(user_defined_function), argument_types, parameters, query_context->getSettingsRef());
     }
 
     /// Combinators of aggregate functions.

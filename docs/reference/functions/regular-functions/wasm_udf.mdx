@@ -508,6 +508,7 @@ ARGUMENTS ( name type[, ...] | type[, ...] )
 
 **Parameters**:
 
+- `function_name`: The name of the function. It cannot be the name of a built-in function, in any letter case if the name of the built-in function is case-insensitive. It cannot end with the suffix of an aggregate function combinator, such as `If`, `Array`, `State` or `Merge`.
 - `FROM 'module_name' :: 'export_prefix'`: The module and the prefix of the names of its exported functions. The default prefix is `function_name`.
 - `ARGUMENTS`: The argument types. The function must have at least one argument. An argument type cannot be `Nullable` or `LowCardinality`, and an argument cannot have the name `state`.
 - `STATE`: The type of the state of one group. The default is `String`. The type can be a number, `Decimal`, `String`, `FixedString`, a date or time type, `UUID`, `IPv4`, `IPv6`, `Enum`, or an `Array`, `Tuple`, `Map` or `Nullable` of these types.
@@ -668,6 +669,12 @@ The state exists only in memory, inside one query on one server. ClickHouse cann
 - A state as a `GROUP BY` or `DISTINCT` key, and a conversion between a state and `String`.
 
 The function does not accept parameters or the `RESPECT NULLS` modifier.
+
+In some cases ClickHouse calls the module for one row at a time, and a query with many rows is slow:
+
+- A `Nullable` argument together with `GROUP BY`.
+- The `-Merge` combinator and the function `finalizeAggregation`: one call for each state.
+- A window function: one call for each row of the frame.
 
 The limits in [Settings](#settings) apply to each call of an exported function.
 When a query is cancelled, ClickHouse stops the calls of the module that run at that moment.

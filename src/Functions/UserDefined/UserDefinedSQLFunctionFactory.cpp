@@ -284,6 +284,14 @@ bool UserDefinedSQLFunctionFactory::createFunction(const ContextMutablePtr & cur
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The name of aggregate function '{}' cannot end with '{}': it is the suffix of an aggregate function combinator",
                 function_name, combinator->getName());
+
+        /// A case-insensitive built-in function has priority, so the new function would never run.
+        if (FunctionFactory::instance().isCaseInsensitive(function_name)
+            || AggregateFunctionFactory::instance().isCaseInsensitive(function_name)
+            || WindowFunctionFactory::instance().isCaseInsensitive(function_name))
+            throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS,
+                "Aggregate function '{}' cannot be created: a built-in function has this name, and its name is case-insensitive",
+                function_name);
     }
 
     return registerFunction(current_context, function_name, std::move(create_function_query), throw_if_exists, replace_if_exists);

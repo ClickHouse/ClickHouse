@@ -37,6 +37,8 @@ CREATE AGGREGATE FUNCTION ${P}bad LANGUAGE WASM FROM '${MODULE}' :: 'wsum' ARGUM
 -- A name with a combinator suffix is not possible to call.
 CREATE AGGREGATE FUNCTION ${P}badIf LANGUAGE WASM FROM '${MODULE}' :: 'wsum' ARGUMENTS (x Int64, w Int64) STATE Int64; -- { serverError BAD_ARGUMENTS }
 CREATE AGGREGATE FUNCTION sum LANGUAGE WASM FROM '${MODULE}' :: 'wsum' ARGUMENTS (x Int64, w Int64) STATE Int64; -- { serverError FUNCTION_ALREADY_EXISTS }
+-- The name of the built-in \`sum\` is case-insensitive, so \`Sum\` always means the built-in function.
+CREATE AGGREGATE FUNCTION Sum LANGUAGE WASM FROM '${MODULE}' :: 'wsum' ARGUMENTS (x Int64, w Int64) STATE Int64; -- { serverError FUNCTION_ALREADY_EXISTS }
 
 CREATE AGGREGATE FUNCTION ${P}wsum LANGUAGE WASM FROM '${MODULE}' :: 'wsum'
     ARGUMENTS (x Int64, w Int64) STATE Int64 SETTINGS serialization_format = 'RowBinary';
@@ -53,14 +55,6 @@ CREATE AGGREGATE FUNCTION ${P}loop LANGUAGE WASM FROM '${MODULE}' :: 'loop'
     ARGUMENTS (x Int64) STATE Int64 SETTINGS serialization_format = 'RowBinary';
 SELECT ${P}loop(number) FROM numbers(10) SETTINGS webassembly_udf_max_fuel = 1000; -- { serverError WASM_ERROR }
 
--- Without fuel, only the cancellation of the query stops the guest.
-CREATE AGGREGATE FUNCTION ${P}loop_no_fuel LANGUAGE WASM FROM '${MODULE}' :: 'loop'
-    ARGUMENTS (x Int64) STATE Int64 SETTINGS serialization_format = 'RowBinary', webassembly_udf_enable_fuel = false;
-SELECT ${P}loop_no_fuel(number) FROM numbers(10) SETTINGS max_execution_time = 0.5; -- { serverError TIMEOUT_EXCEEDED, QUERY_WAS_CANCELLED, WASM_ERROR }
-SELECT number % 3 AS k, ${P}loop_no_fuel(number) FROM numbers(10) GROUP BY k SETTINGS max_execution_time = 0.5; -- { serverError TIMEOUT_EXCEEDED, QUERY_WAS_CANCELLED, WASM_ERROR }
-SELECT ${P}loop_no_fuel(number) OVER (ORDER BY number) FROM numbers(10) SETTINGS max_execution_time = 0.5; -- { serverError TIMEOUT_EXCEEDED, QUERY_WAS_CANCELLED, WASM_ERROR }
-SELECT arrayReduce('${P}loop_no_fuel', [number]) FROM numbers(10) SETTINGS max_execution_time = 0.5; -- { serverError TIMEOUT_EXCEEDED, QUERY_WAS_CANCELLED, WASM_ERROR }
-
 -- The guest returns too many states.
 CREATE AGGREGATE FUNCTION ${P}extrarow LANGUAGE WASM FROM '${MODULE}' :: 'extrarow'
     ARGUMENTS (x Int64) STATE Int64 SETTINGS serialization_format = 'RowBinary';
@@ -70,9 +64,58 @@ SELECT ${P}extrarow(number) FROM numbers(10); -- { serverError WASM_ERROR }
 CREATE AGGREGATE FUNCTION ${P}wsum_msgpack LANGUAGE WASM FROM '${MODULE}' :: 'wsum' ARGUMENTS (x Int64, w Int64) STATE Int64;
 SELECT ${P}wsum_msgpack(number, 1) FROM numbers(10); -- { serverError WASM_ERROR }
 
+-- The steps \`merge\` and \`finalize\` that fail. The states are long strings in heap memory.
+-- ClickHouse must destroy each state exactly once. A build with sanitizers checks it.
+CREATE AGGREGATE FUNCTION ${P}failmerge LANGUAGE WASM FROM '${MODULE}' :: 'failmerge'
+    ARGUMENTS (s String) STATE String SETTINGS serialization_format = 'RowBinary';
+CREATE AGGREGATE FUNCTION ${P}failfin LANGUAGE WASM FROM '${MODULE}' :: 'failfin'
+    ARGUMENTS (s String) STATE String RETURNS UInt64 SETTINGS serialization_format = 'RowBinary';
+
+SELECT k, ${P}failmerge(s) FROM (SELECT number % 1000 AS k, repeat(toString(number), 10) AS s FROM numbers_mt(100000)) GROUP BY k FORMAT Null
+SETTINGS max_threads = 4, max_block_size = 1000, enable_adaptive_aggregator = 0, group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 0; -- { serverError WASM_ERROR }
+SELECT k, ${P}failmerge(s) FROM (SELECT number % 1000 AS k, repeat(toString(number), 10) AS s FROM numbers_mt(100000)) GROUP BY k FORMAT Null
+SETTINGS max_threads = 4, max_block_size = 1000, enable_adaptive_aggregator = 0, group_by_two_level_threshold = 0, group_by_two_level_threshold_bytes = 0; -- { serverError WASM_ERROR }
+SELECT ${P}failmergeMerge(st) FROM (SELECT ${P}failmergeState(repeat(toString(number), 10)) AS st FROM numbers(100) GROUP BY number % 10) FORMAT Null; -- { serverError WASM_ERROR }
+SELECT k, ${P}failfin(s) FROM (SELECT number % 1000 AS k, repeat(toString(number), 10) AS s FROM numbers_mt(100000)) GROUP BY k FORMAT Null
+SETTINGS max_threads = 4, max_block_size = 1000, enable_adaptive_aggregator = 0, group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 0; -- { serverError WASM_ERROR }
+
 SELECT '-- the function is correct after the errors of other functions';
 SELECT ${P}wsum(number, 1) FROM numbers(10);
 
+-- Without fuel, only the cancellation of the query stops the guest.
+CREATE AGGREGATE FUNCTION ${P}loop_no_fuel LANGUAGE WASM FROM '${MODULE}' :: 'loop'
+    ARGUMENTS (x Int64) STATE Int64 SETTINGS serialization_format = 'RowBinary', webassembly_udf_enable_fuel = false;
+CREATE AGGREGATE FUNCTION ${P}slowfin LANGUAGE WASM FROM '${MODULE}' :: 'slowfin'
+    ARGUMENTS (x Int64) STATE Int64 RETURNS Int64 SETTINGS serialization_format = 'RowBinary', webassembly_udf_enable_fuel = false;
+EOF
+
+# The guest step of these functions runs for some minutes. A query that the timeout stops ends long before that.
+# The error code depends on which thread reports first, so the check is the time.
+function check_stopped()
+{
+    local start elapsed error
+    start=$(date +%s)
+    error=$(${CLICKHOUSE_CLIENT} --max_execution_time 0.5 --query "$2" 2>&1 | grep -o -E 'TIMEOUT_EXCEEDED|QUERY_WAS_CANCELLED|WASM_ERROR' | head -1)
+    elapsed=$(( $(date +%s) - start ))
+    if [[ -n "$error" && "$elapsed" -lt 30 ]]
+    then
+        echo "$1: stopped"
+    else
+        echo "$1: not stopped after ${elapsed} seconds, error '${error}'"
+    fi
+}
+
+echo '-- cancellation'
+check_stopped 'no key' "SELECT ${P}loop_no_fuel(number) FROM numbers(10)"
+check_stopped 'key' "SELECT number % 3 AS k, ${P}loop_no_fuel(number) FROM numbers(10) GROUP BY k"
+check_stopped 'window' "SELECT ${P}loop_no_fuel(number) OVER (ORDER BY number) FROM numbers(10)"
+check_stopped 'arrayReduce' "SELECT arrayReduce('${P}loop_no_fuel', [number]) FROM numbers(10)"
+check_stopped 'finalize' "SELECT ${P}slowfin(number) FROM numbers(10)"
+check_stopped 'finalizeAggregation' "SELECT finalizeAggregation(${P}slowfinState(number)) FROM numbers(10)"
+# The state column of `initializeAggregation` has its own function object.
+check_stopped 'finalizeAggregation of initializeAggregation' "SELECT finalizeAggregation(initializeAggregation('${P}slowfinState', number)) FROM numbers(10)"
+
+${CLICKHOUSE_CLIENT} << EOF
 SELECT '-- drop';
 DROP FUNCTION ${P}wsum;
 SELECT ${P}wsum(number, 1) FROM numbers(10); -- { serverError UNKNOWN_FUNCTION }
@@ -80,7 +123,10 @@ SELECT count() FROM system.functions WHERE name = '${P}wsum';
 
 DROP FUNCTION ${P}loop;
 DROP FUNCTION ${P}loop_no_fuel;
+DROP FUNCTION ${P}slowfin;
 DROP FUNCTION ${P}extrarow;
 DROP FUNCTION ${P}wsum_msgpack;
+DROP FUNCTION ${P}failmerge;
+DROP FUNCTION ${P}failfin;
 DELETE FROM system.webassembly_modules WHERE name = '${MODULE}';
 EOF

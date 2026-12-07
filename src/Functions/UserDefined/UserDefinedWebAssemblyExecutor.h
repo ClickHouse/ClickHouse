@@ -25,6 +25,7 @@ class UserDefinedWebAssemblyExecutor
 public:
     /// Returns the input block for the rows `[start, start + length)` of the caller.
     /// The block can have fewer rows than `length`: an aggregate function puts the rows of one group into one row.
+    /// The executor also calls it to measure a range that it does not run. The last block before a `ConsumeResult` is the one that ran.
     using BuildBlock = std::function<Block(size_t start, size_t length)>;
     /// Gets the result of the guest call for the block of the rows `[start, start + length)`.
     using ConsumeResult = std::function<void(size_t start, size_t length, MutableColumnPtr result)>;

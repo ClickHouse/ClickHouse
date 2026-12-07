@@ -12,6 +12,11 @@ SELECT formatQuerySingleLine('CREATE AGGREGATE FUNCTION f LANGUAGE WASM DETERMIN
 -- The formatted query has the same meaning.
 SELECT formatQuerySingleLine(formatQuerySingleLine('CREATE AGGREGATE FUNCTION f LANGUAGE WASM FROM \'m\' :: \'prefix\' ARGUMENTS (x Float64, w Float64) STATE Tuple(Float64, UInt64) RETURNS Float64 ABI BUFFERED_V1 DETERMINISTIC SETTINGS serialization_format = \'RowBinary\'')) FORMAT TSVRaw;
 
+-- The AST JSON keeps `AGGREGATE`, `STATE` and `RETURNS`.
+SELECT formatQueryFromJSON(parseQueryToJSON('CREATE AGGREGATE FUNCTION f LANGUAGE WASM FROM \'m\' ARGUMENTS (x Int64) STATE Int64')) FORMAT TSVRaw;
+SELECT formatQueryFromJSON(parseQueryToJSON('CREATE AGGREGATE FUNCTION f LANGUAGE WASM FROM \'m\' ARGUMENTS (s String) RETURNS UInt64')) FORMAT TSVRaw;
+SELECT formatQueryFromJSON(parseQueryToJSON('CREATE AGGREGATE FUNCTION f LANGUAGE WASM FROM \'m\' :: \'prefix\' ARGUMENTS (x Float64) STATE Tuple(Float64, UInt64) RETURNS Float64')) FORMAT TSVRaw;
+
 -- `RETURNS` is necessary when `STATE` is omitted.
 SELECT formatQuery('CREATE AGGREGATE FUNCTION f LANGUAGE WASM FROM \'m\' ARGUMENTS (x Int64)'); -- { serverError SYNTAX_ERROR }
 -- `STATE` is only for aggregate functions.
