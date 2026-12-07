@@ -82,19 +82,10 @@ String IFourLetterCommand::toName(int32_t code)
 
 int32_t IFourLetterCommand::toCode(std::string_view name)
 {
-    chassert(name.size() == sizeof(int32_t));
     int32_t res = 0;
     std::memcpy(&res, name.data(), sizeof(int32_t));
     /// keep consistent with Coordination::read method by changing big endian to little endian.
     return std::byteswap(res);
-}
-
-std::optional<int32_t> IFourLetterCommand::tryToCode(std::string_view name)
-{
-    name = trimWhitespace(name);
-    if (name.size() != sizeof(int32_t))
-        return std::nullopt;
-    return toCode(name);
 }
 
 IFourLetterCommand::~IFourLetterCommand() = default;
@@ -206,12 +197,6 @@ void FourLetterCommandFactory::registerCommands(KeeperDispatcher & keeper_dispat
         FourLetterCommandPtr feature_flags_command = std::make_shared<FeatureFlagsCommand>(keeper_dispatcher);
         factory.registerCommand(feature_flags_command);
 
-        FourLetterCommandPtr backpressure_on_command = std::make_shared<SlowMemberBackpressureOnCommand>(keeper_dispatcher);
-        factory.registerCommand(backpressure_on_command);
-
-        FourLetterCommandPtr backpressure_off_command = std::make_shared<SlowMemberBackpressureOffCommand>(keeper_dispatcher);
-        factory.registerCommand(backpressure_off_command);
-
         FourLetterCommandPtr yield_leadership_command = std::make_shared<YieldLeadershipCommand>(keeper_dispatcher);
         factory.registerCommand(yield_leadership_command);
 
@@ -279,8 +264,8 @@ void FourLetterCommandFactory::initializeAllowList(KeeperDispatcher & keeper_dis
             return;
         }
 
-        if (auto code = IFourLetterCommand::tryToCode(token); code && commands.contains(*code))
-            allow_list.push_back(*code);
+        if (auto code = IFourLetterCommand::toCode(token); commands.contains(code))
+            allow_list.push_back(code);
         else
             LOG_WARNING(log, "Find invalid keeper 4lw command {} when initializing, ignore it.", token);
     }
@@ -337,7 +322,6 @@ String MonitorCommand::run()
     print(ret, "outstanding_requests", keeper_info.outstanding_requests_count);
 
     print(ret, "server_state", keeper_info.getRole());
-    print(ret, "slow_member_backpressure", keeper_info.is_slow_member_backpressure ? 1 : 0);
 
     const auto storage_stats = state_machine.getStorageStats();
 
@@ -618,7 +602,7 @@ String LogInfoCommand::run()
         writeText('\n', ret);
     };
     append("first_log_idx", log_info.first_log_idx);
-    append("first_log_term", log_info.first_log_term);
+    append("first_log_term", log_info.first_log_idx);
     append("last_log_idx", log_info.last_log_idx);
     append("last_log_term", log_info.last_log_term);
     append("last_committed_log_idx", log_info.last_committed_log_idx);
@@ -675,37 +659,6 @@ String FeatureFlagsCommand::run()
     return ret.str();
 }
 
-String SlowMemberBackpressureOnCommand::run()
-{
-    if (!keeper_dispatcher.requestSlowMemberBackpressure(true))
-        return "Failed to send slow member backpressure ON request to leader.";
-
-    /// Only the leader holds the setting, so reading it back says which of the
-    /// two things just happened: this node applied it itself, or it sent the
-    /// request on to the node it believes leads. A sent request is not a
-    /// switched setting - the leader refuses one that arrives after it has
-    /// stopped leading - so there is nothing to promise about writes yet.
-    if (!keeper_dispatcher.isSlowMemberBackpressure())
-        return "Sent slow member backpressure ON request to leader. Check "
-               "`zk_slow_member_backpressure` in `mntr` on the leader, which "
-               "`zk_server_state` identifies, to see whether it took effect.";
-
-    /// Both caveats matter to whoever just typed this and neither is visible
-    /// from `mntr`: writes now go at the speed of the slowest voting replica,
-    /// and the setting does not survive a leader change.
-    return "Slow member backpressure is ON. Writes now commit at the speed of "
-           "the slowest reachable voting replica; replicas with "
-           "`can_become_leader` off are not waited for. A new leader switches "
-           "it off, so send this again after a leader change.";
-}
-
-String SlowMemberBackpressureOffCommand::run()
-{
-    return keeper_dispatcher.requestSlowMemberBackpressure(false)
-        ? "Sent slow member backpressure OFF request to leader."
-        : "Failed to send slow member backpressure OFF request to leader.";
-}
-
 String YieldLeadershipCommand::run()
 {
     keeper_dispatcher.yieldLeadership();
@@ -729,7 +682,6 @@ String JemallocDumpStats::run()
 
 String JemallocFlushProfile::run()
 {
-    /// The dump keeps runtime addresses: it stays on the local disk, and only its path is returned.
     return std::string{Jemalloc::flushProfile("/tmp/jemalloc_keeper")};
 }
 
