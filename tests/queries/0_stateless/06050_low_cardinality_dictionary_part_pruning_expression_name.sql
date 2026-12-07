@@ -20,7 +20,8 @@ SELECT count() FROM t_lc_expression_name WHERE lower(s) = 'a' AND `lower(s)` = '
 SELECT count() FROM t_lc_expression_name WHERE lower(s) = 'a' AND `lower(s)` = 'z' SETTINGS use_skip_indexes_on_data_read = 0;
 SELECT count() FROM t_lc_expression_name WHERE lower(s) = 'a' SETTINGS use_skip_indexes_on_data_read = 0;
 
--- The column is still used for pruning when the filter has no expression named like it.
-SELECT count() FROM t_lc_expression_name WHERE `lower(s)` = 'a' SETTINGS use_skip_indexes_on_data_read = 0;
+-- The parts are still pruned by the column when the filter has no expression named like it, and not pruned when it has.
+SELECT 'plain column', sum(parts) FROM (EXPLAIN ESTIMATE SELECT id FROM t_lc_expression_name WHERE `lower(s)` = 'a');
+SELECT 'expression named like the column', sum(parts) FROM (EXPLAIN ESTIMATE SELECT id FROM t_lc_expression_name WHERE lower(s) = 'a' AND `lower(s)` = 'z');
 
 DROP TABLE t_lc_expression_name;

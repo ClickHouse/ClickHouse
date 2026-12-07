@@ -516,7 +516,9 @@ IndexDescription createImplicitSetIndexDescription(const String & column_name, c
         IMPLICIT_LOW_CARDINALITY_DICTIONARY_INDEX_PREFIX + column_name);
 
     index_ast->granularity = ASTIndexDeclaration::DEFAULT_INDEX_GRANULARITY;
-    return IndexDescription::getIndexFromAST(index_ast, columns, /* is_implicitly_created */ true, /* escape_index_filenames */ true, context);
+    /// Built by the server itself over a single plain column, so there is nothing to validate.
+    return IndexDescription::getIndexFromAST(
+        index_ast, columns, /* is_implicitly_created */ true, /* escape_index_filenames */ true, context, /* validate_expressions = */ false);
 }
 
 IndexDescription createImplicitMinMaxIndexDescription(
