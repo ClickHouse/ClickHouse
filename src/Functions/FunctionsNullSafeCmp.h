@@ -235,6 +235,26 @@ public:
         extract_nested_column_info(columns_with_type_and_name[0], left_null_map, left_is_null_constant, left_nested);
         extract_nested_column_info(columns_with_type_and_name[1], right_null_map, right_is_null_constant, right_nested);
 
+        /// A `NULL` constant decides every row by the NULLs alone. Its nested value is only the default of the type,
+        /// which is not a value of the SQL operand, so it is not compared: the comparison could reject it, e.g. the empty
+        /// name of a `FixedString` compared with an `Enum` with `validate_enum_literals_in_operators`.
+        if (left_is_null_constant || right_is_null_constant)
+        {
+            const ColumnPtr & other_null_map = left_is_null_constant ? right_null_map : left_null_map;
+            const bool other_is_null_constant = left_is_null_constant ? right_is_null_constant : left_is_null_constant;
+            const ColumnUInt8::Container * other_nulls
+                = other_null_map ? &assert_cast<const ColumnUInt8 &>(*other_null_map).getData() : nullptr;
+
+            auto res = ColumnUInt8::create(input_rows_count);
+            auto & res_data = res->getData();
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                const bool other_is_null = other_is_null_constant || (other_nulls && (*other_nulls)[i]);
+                res_data[i] = other_is_null == is_equal_mode;
+            }
+            return res;
+        }
+
         /// Accurate value comparison of the non-Nullable nested columns (always yields UInt8).
         FunctionOverloadResolverPtr comparator = std::make_unique<FunctionToOverloadResolverAdaptor>(
             std::make_shared<FunctionComparison<CompareOp, CompareName, true /*is null safe*/>>(params));
