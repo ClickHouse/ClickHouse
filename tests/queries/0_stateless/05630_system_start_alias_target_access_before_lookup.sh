@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-parallel
 # no-fasttest: needs the `PostgreSQL` database engine
+# no-parallel: it creates a database at an unreachable host, which every concurrent scan of `system.tables` or `system.columns` reaches
 
 # `SYSTEM START MERGES` on an `Alias` resolves its target to release a `SYSTEM STOP MERGES` taken on it. The
 # target is looked up only when the user may run the statement on it as well: the lookup may reach an external
