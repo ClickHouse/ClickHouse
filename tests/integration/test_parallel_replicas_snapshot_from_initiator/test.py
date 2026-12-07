@@ -3,6 +3,7 @@ import uuid
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 
@@ -98,9 +99,16 @@ def test_plan_based_replica_with_changed_table_is_excluded(start_cluster):
     # Only node1 has the new type, as if the `ALTER` had not reached the others yet.
     nodes[1].query(f"ALTER TABLE {table_name} MODIFY COLUMN value String")
 
+    # The other replicas stop before they deserialize the plan, so node1 fails before any ranges are assigned. Otherwise
+    # they could read everything first, and node1 would be cancelled as unused before its error arrives.
+    failpoint = "tcp_handler_pause_before_query_plan_deserialization"
+    healthy_nodes = [node for node in nodes if node != nodes[1]]
+    for node in healthy_nodes:
+        node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+
     query_id = str(uuid.uuid4())
-    assert (
-        nodes[0].query(
+    try:
+        request = nodes[0].get_query_request(
             f"SELECT sum(value), any(toTypeName(value)) FROM {table_name}",
             settings={
                 "enable_parallel_replicas": 2,
@@ -113,17 +121,23 @@ def test_plan_based_replica_with_changed_table_is_excluded(start_cluster):
             },
             query_id=query_id,
         )
-        == "499500\tUInt32\n"
-    )
 
-    nodes[0].query("SYSTEM FLUSH LOGS query_log")
-    assert (
-        nodes[0].query(
-            "SELECT ProfileEvents['ParallelReplicasExcludedReplicaWithChangedTable'] FROM system.query_log "
-            f"WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        for node in healthy_nodes:
+            node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE")
+
+        # The initiator has excluded node1.
+        assert_eq_with_retry(
+            nodes[0],
+            "SELECT ProfileEvents['ParallelReplicasExcludedReplicaWithChangedTable'] FROM system.processes "
+            f"WHERE query_id = '{query_id}'",
+            "1",
+            retry_count=120,
         )
-        == "1\n"
-    )
+    finally:
+        for node in healthy_nodes:
+            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+
+    assert request.get_answer() == "499500\tUInt32\n"
 
     for node in nodes:
         node.query(f"DROP TABLE {table_name} SYNC")
