@@ -1505,6 +1505,19 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     if (ignore_if_not_iceberg && !table_metadata.isDefaultReadableTable())
         return nullptr;
 
+    return createTableFromMetadata(
+        name, context_, table_metadata, catalog, settings_version, lightweight, ignore_if_not_iceberg, use_stateful_tables, allow_cluster_storage);
+}
+
+StoragePtr DatabaseDataLake::createTableFromMetadata(
+    const String & name, ContextPtr context_, const DataLake::TableMetadata & table_metadata,
+    const std::shared_ptr<DataLake::ICatalog> & catalog,
+    const MultiVersion<DatabaseDataLakeSettings>::Version & settings_version,
+    bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables, bool allow_cluster_storage) const
+{
+    const DatabaseDataLakeSettings & settings = *settings_version;
+    const bool with_vended_credentials = settings[DatabaseDataLakeSetting::vended_credentials].value;
+
     if (!lightweight && !table_metadata.isDefaultReadableTable())
     {
         throw Exception::createRuntime(ErrorCodes::DATALAKE_DATABASE_ERROR, table_metadata.getReasonWhyTableIsUnreadable());
@@ -2172,13 +2185,9 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
         shutdownStatefulTables();
 }
 
-std::shared_ptr<IcebergMetadata> DatabaseDataLake::getIcebergMetadata(const String & name, ContextPtr context_) const
+std::shared_ptr<IcebergMetadata> DatabaseDataLake::getIcebergMetadata(const StoragePtr & table, ContextPtr context_) const
 {
-    auto table = tryGetTableImpl(
-        name, context_, /* lightweight */ false, /* ignore_if_not_iceberg */ false,
-        /* use_stateful_tables */ false, /* allow_cluster_storage */ false);
-    if (!table)
-        throw Exception(ErrorCodes::CANNOT_GET_CREATE_TABLE_QUERY, "Table `{}` doesn't exist", name);
+    const auto name = table->getStorageID().getFullTableName();
     auto object_storage_table = castStorage<StorageObjectStorage>(table, DeferredTable::Skip);
     if (!object_storage_table)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected object storage for table `{}`", name);
@@ -2215,9 +2224,11 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     const DatabaseDataLakeSettings & settings = *settings_version;
 
     auto catalog = getCatalog();
-    auto table_metadata = DataLake::TableMetadata().withLocation().withSchema();
+    auto table_metadata = DataLake::TableMetadata().withLocation().withSchema().withDataLakeSpecificProperties();
     if (settings[DatabaseDataLakeSetting::force_add_bucket])
         table_metadata.withForceAddBucket();
+    if (settings[DatabaseDataLakeSetting::vended_credentials])
+        table_metadata.withStorageCredentials();
 
     const auto [namespace_name, table_name] = DataLake::parseTableName(name);
 
@@ -2255,7 +2266,12 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     auto columns = getTableSchema(*catalog, table_metadata, settings);
     if (table_metadata.isDefaultReadableTable() && catalog->getTableFormat(table_metadata) == DataLake::DataLakeTableFormat::ICEBERG)
     {
-        auto definition = getIcebergMetadata(name, context_)->getCurrentTableDefinition(context_);
+        /// Use the same catalog response for the location, metadata pointer, and credentials.
+        /// A second lookup could resolve a replacement table with the same name.
+        auto table = createTableFromMetadata(
+            name, context_, table_metadata, catalog, settings_version,
+            /* lightweight */ false, /* ignore_if_not_iceberg */ false, /* use_stateful_tables */ false, /* allow_cluster_storage */ false);
+        auto definition = getIcebergMetadata(table, context_)->getCurrentTableDefinition(context_);
         columns = std::move(definition.columns);
         if (definition.keys_representable)
         {

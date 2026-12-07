@@ -1,9 +1,11 @@
 import io
 import json
 import logging
+import os
 import psycopg2
 import random
 import re
+import shlex
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -35,6 +37,7 @@ from pyiceberg.types import (
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_secret_key, minio_access_key
 from helpers.client import QueryRuntimeException
+from helpers.mock_servers import start_mock_servers
 from helpers.s3_tools import get_file_contents, list_s3_objects
 from helpers.resource_soak import QueryLog, ResourceSampler, soak_iterations
 
@@ -2149,6 +2152,54 @@ def test_show_create_current_keys(started_cluster, partitioned, sorted_table):
             "cluster_for_parallel_replicas": "cluster_simple",
         },
     ).strip()
+
+
+def test_show_create_replaced_table(started_cluster):
+    node = started_cluster.instances["node1"]
+    catalog = load_catalog_impl(started_cluster)
+    namespace = f"show_replaced_{uuid.uuid4().hex}"
+    catalog.create_namespace(namespace)
+    responses = []
+    for column, location in [("k", "old_data"), ("after", "new_data")]:
+        catalog.create_table(
+            identifier=f"{namespace}.{column}",
+            schema=Schema(NestedField(field_id=1, name=column, field_type=LongType(), required=False)),
+            location=f"s3://warehouse-rest/{namespace}/{location}",
+            partition_spec=PartitionSpec(PartitionField(
+                source_id=1, field_id=1000, transform=IdentityTransform(), name=column,
+            )),
+            sort_order=SortOrder(SortField(source_id=1, transform=IdentityTransform())),
+        )
+        response = requests.get(
+            f"http://localhost:{started_cluster.iceberg_rest_catalog_port}/v1/namespaces/{namespace}/tables/{column}"
+        )
+        response.raise_for_status()
+        responses.append(response.json())
+
+    # Each `LoadTable` resolves a different table, making a repeated lookup observable.
+    port = 8182
+    start_mock_servers(
+        started_cluster, os.path.dirname(__file__),
+        [("replacement_catalog.py", "node1", port, [shlex.quote(json.dumps(responses))])],
+    )
+    database = f"show_replaced_{uuid.uuid4().hex}"
+    try:
+        node.query(
+            f"CREATE DATABASE {database} ENGINE = DataLakeCatalog('http://localhost:{port}/v1', "
+            f"'{minio_access_key}', '{minio_secret_key}') "
+            "SETTINGS catalog_type = 'rest', warehouse = 'demo', "
+            "storage_endpoint = 'http://minio1:9001/warehouse-rest'",
+            settings={"allow_database_iceberg": 1},
+        )
+        for column, location in [("k", "old_data"), ("after", "new_data")]:
+            definition = node.query(f"SHOW CREATE TABLE {database}.`ns.replace` FORMAT TSVRaw")
+            assert f"`{column}` Nullable(Int64)" in definition
+            assert f"PARTITION BY {column}\n" in definition
+            assert f"ORDER BY {column}\n" in definition
+            assert f"http://minio1:9001/warehouse-rest/{namespace}/{location}/" in definition
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {database}")
+        node.exec_in_container(["pkill", "-f", "^python3 /tmp/replacement_catalog.py"])
 
 
 def test_show_create_evolved_keys(started_cluster):

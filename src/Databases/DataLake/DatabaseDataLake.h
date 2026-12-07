@@ -226,7 +226,14 @@ private:
     StoragePtr tryGetTableImpl(
         const String & name, ContextPtr context, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables = true, bool allow_cluster_storage = true) const;
 
-    std::shared_ptr<IcebergMetadata> getIcebergMetadata(const String & name, ContextPtr context) const;
+    /// Builds storage from an already resolved catalog response without looking up the table again.
+    StoragePtr createTableFromMetadata(
+        const String & name, ContextPtr context, const DataLake::TableMetadata & table_metadata,
+        const std::shared_ptr<DataLake::ICatalog> & catalog,
+        const MultiVersion<DatabaseDataLakeSettings>::Version & settings_version,
+        bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables, bool allow_cluster_storage) const;
+
+    std::shared_ptr<IcebergMetadata> getIcebergMetadata(const StoragePtr & table, ContextPtr context) const;
 
     void evictStatefulTable(const String & name) const;
 
