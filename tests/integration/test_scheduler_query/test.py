@@ -353,7 +353,7 @@ def test_max_queries_per_second() -> None:
     node.query(
         """
         create resource query (query);
-        create workload all settings max_queries_per_second=2, max_burst_queries=1;
+        create workload all settings max_queries_per_second=0.5, max_burst_queries=1;
         """
     )
 
@@ -362,15 +362,17 @@ def test_max_queries_per_second() -> None:
             "select max_speed, max_burst from system.scheduler where "
             "resource='query' and type='allocation_rate_limit'"
         )
-        == "2\t1\n"
+        == "0.5\t1\n"
     )
 
-    # The bucket admits while it is not in debt: two queries start at once, then one every 500ms
+    # The bucket admits while it is not in debt: two queries start at once, then one every 2 seconds.
+    # The rate is low enough for every query to finish before the bucket recovers, even in slow builds,
+    # so the later queries are always throttled.
     start = time.time()
     for _ in range(5):
         node.query("select 1 settings workload='all'")
     elapsed = time.time() - start
-    assert elapsed >= 1.4, f"queries were not throttled: {elapsed}s"
+    assert elapsed >= 5.5, f"queries were not throttled: {elapsed}s"
 
     assert (
         int(
