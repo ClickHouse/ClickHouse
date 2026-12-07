@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <Common/MapWithMemoryTracking.h>
 #include <base/types.h>
 
 #include "config.h"
@@ -392,7 +393,7 @@ private:
 
     /// The session credentials of S3 Express One Zone by the name of the bucket.
     mutable std::mutex s3express_sessions_mutex;
-    mutable std::map<String, AWS::Credentials, std::less<>> s3express_sessions TSA_GUARDED_BY(s3express_sessions_mutex);
+    mutable MapWithMemoryTracking<String, AWS::Credentials, std::less<>> s3express_sessions TSA_GUARDED_BY(s3express_sessions_mutex);
 
     LoggerPtr log;
 };
@@ -401,8 +402,6 @@ class ClientFactory
 {
 public:
     static constexpr size_t AES256_KEY_BYTES = 32;
-
-    ~ClientFactory();
 
     static ClientFactory & instance();
 

@@ -71,7 +71,7 @@ namespace DB::AWS
 
 enum class ErrorType : uint8_t
 {
-#define M(NAME, VALUE) NAME = VALUE,
+#define M(NAME, VALUE) NAME = (VALUE),
     APPLY_FOR_AWS_ERROR_TYPES(M)
 #undef M
 };
@@ -94,7 +94,7 @@ struct Error
     /// The headers of the response.
     HTTPHeaders headers;
     /// The other fields of the error document, by name, such as `Region`, `Endpoint` or `BucketName` of S3.
-    std::map<String, String, std::less<>> details;
+    MapWithMemoryTracking<String, String, std::less<>> details;
 
     Error() = default;
     Error(ErrorType type_, String code_, String message_, bool retryable_)
@@ -103,7 +103,7 @@ struct Error
     }
 
     /// An empty string if there is no such field.
-    const String & getDetail(std::string_view name) const;
+    [[nodiscard]] const String & getDetail(std::string_view name) const;
 };
 
 template <typename Result>

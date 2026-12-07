@@ -86,21 +86,19 @@ HTTPRequest ServiceClient::createRequest(HTTPMethod method) const
     return request;
 }
 
-Outcome<HTTPResponse> ServiceClient::send(HTTPRequest & request) const
-{
-    return sendImpl(request, nullptr);
-}
-
 Outcome<String> ServiceClient::sendAndReadBody(HTTPRequest & request) const
 {
-    String body;
-    auto outcome = sendImpl(request, &body);
+    auto outcome = send(request);
     if (!outcome)
         return std::unexpected(std::move(outcome.error()));
-    return body;
+
+    /// The body is read after the retries. A response with a status of success tells that the service
+    /// has done the request, and a request that changes something must not be sent once more
+    /// only because the rest of the response is lost: the exception goes to the caller.
+    return outcome->readBody();
 }
 
-Outcome<HTTPResponse> ServiceClient::sendImpl(HTTPRequest & request, String * body) const
+Outcome<HTTPResponse> ServiceClient::send(HTTPRequest & request) const
 {
     if (!configuration.user_agent.empty() && !request.headers.contains("user-agent"))
         request.headers["user-agent"] = configuration.user_agent;
@@ -125,11 +123,7 @@ Outcome<HTTPResponse> ServiceClient::sendImpl(HTTPRequest & request, String * bo
 
             HTTPResponse response = http_client->makeRequest(request);
             if (response.isSuccess())
-            {
-                if (body)
-                    *body = response.readBody();
                 return response;
-            }
 
             if (configuration.error_parser && !response.client_error)
             {
@@ -145,6 +139,8 @@ Outcome<HTTPResponse> ServiceClient::sendImpl(HTTPRequest & request, String * bo
         }
         catch (...)
         {
+            /// Ok: a failure of the network becomes the error of the attempt,
+            /// and an exception of another kind is thrown again.
             error = makeErrorFromCurrentNetworkException();
         }
 

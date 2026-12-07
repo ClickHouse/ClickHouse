@@ -36,3 +36,7 @@ http://www.appinf.com/properties/
 # Not complete links: f-strings in ci/jobs/build_toolchain.py, cut at the version placeholder.
 https://github.com/madler/zlib/releases/download/v
 https://github.com/facebook/zstd/releases/download/v
+
+# Not a page: the beginning of the endpoint of the AWS IAM Identity Center portal in src/IO/S3/Credentials.cpp,
+# which the code completes with a region.
+https://portal.sso

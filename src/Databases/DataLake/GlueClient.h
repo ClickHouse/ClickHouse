@@ -157,7 +157,7 @@ public:
     static Poco::JSON::Object::Ptr toJSON(const TableInput & table_input);
     static Table tableFromJSON(const Poco::JSON::Object::Ptr & object);
 
-    /// The endpoint of Glue in a region, such as `https://glue.us-east-1.amazonaws.com`.
+    /// The endpoint of Glue in a region: `https` and a host such as `glue.us-east-1.amazonaws.com`.
     /// The variants of the endpoint, with FIPS or with both IPv4 and IPv6, are chosen as all the clients of AWS do:
     /// by `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT`, or by `use_fips_endpoint` and `use_dualstack_endpoint` of the profile.
     static String getEndpointForRegion(const String & region);

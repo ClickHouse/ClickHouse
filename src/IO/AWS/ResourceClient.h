@@ -39,7 +39,8 @@ public:
         std::optional<ServiceClient::ErrorFormat> error_format_ = {});
 
     /// A request for a URL such as `http://169.254.169.254/latest/api/token`. The path is sent as it is in the URL.
-    static HTTPRequest createRequest(HTTPMethod method, const String & url);
+    /// The scheme can be left out, it is `http` then.
+    static HTTPRequest createRequest(HTTPMethod method, const String & url_);
 
     Response send(HTTPRequest & request) const;
 

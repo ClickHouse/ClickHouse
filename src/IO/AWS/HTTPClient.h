@@ -27,11 +27,11 @@ struct HTTPResponse
     String remote_address;
     std::optional<Error> client_error;
 
-    bool hasHeader(std::string_view name) const { return headers.contains(name); }
+    [[nodiscard]] bool hasHeader(std::string_view name) const { return headers.contains(name); }
     /// An empty string if there is no such header.
-    const String & getHeader(std::string_view name) const;
+    [[nodiscard]] const String & getHeader(std::string_view name) const;
 
-    bool isSuccess() const { return !client_error && status >= 200 && status < 300; }
+    [[nodiscard]] bool isSuccess() const { return !client_error && status >= 200 && status < 300; }
 
     /// Reads what is left of the body.
     String readBody();
@@ -54,7 +54,7 @@ public:
     /// This is how a client is shut down.
     virtual void disableRequestProcessing() = 0;
     virtual void enableRequestProcessing() = 0;
-    virtual bool isRequestProcessingEnabled() const = 0;
+    [[nodiscard]] virtual bool isRequestProcessingEnabled() const = 0;
 };
 
 using HTTPClientPtr = std::shared_ptr<IHTTPClient>;
@@ -65,10 +65,10 @@ class IRetryStrategy
 public:
     virtual ~IRetryStrategy() = default;
 
-    virtual bool shouldRetry(const Error & error, size_t attempted_retries) const = 0;
-    virtual std::chrono::milliseconds getDelayBeforeNextRetry(const Error & error, size_t attempted_retries) const = 0;
+    [[nodiscard]] virtual bool shouldRetry(const Error & error, size_t attempted_retries) const = 0;
+    [[nodiscard]] virtual std::chrono::milliseconds getDelayBeforeNextRetry(const Error & error, size_t attempted_retries) const = 0;
     /// The number of attempts including the first one: what is reported to the service in `amz-sdk-request`.
-    virtual size_t getMaxAttempts() const = 0;
+    [[nodiscard]] virtual size_t getMaxAttempts() const = 0;
 };
 
 using RetryStrategyPtr = std::shared_ptr<IRetryStrategy>;
@@ -82,9 +82,9 @@ public:
     {
     }
 
-    bool shouldRetry(const Error & error, size_t attempted_retries) const override;
-    std::chrono::milliseconds getDelayBeforeNextRetry(const Error & error, size_t attempted_retries) const override;
-    size_t getMaxAttempts() const override { return max_retries + 1; }
+    [[nodiscard]] bool shouldRetry(const Error & error, size_t attempted_retries) const override;
+    [[nodiscard]] std::chrono::milliseconds getDelayBeforeNextRetry(const Error & error, size_t attempted_retries) const override;
+    [[nodiscard]] size_t getMaxAttempts() const override { return max_retries + 1; }
 
 private:
     const size_t max_retries;

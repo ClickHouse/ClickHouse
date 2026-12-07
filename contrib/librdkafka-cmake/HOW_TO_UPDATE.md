@@ -17,10 +17,11 @@ which is included in upstream 2.15.1 and was dropped together with its `Fix styl
 
 ## ClickHouse only fixes
 
-- Prefix librdkafka cJSON functions with `kafka_` prefix to separate them from AWS cJSON functions.
-  Upstream 2.15.1 re-imported a newer cJSON, so the rename had to be redone on the new `src/cJSON.[ch]`.
-  Note the newly added non-static helpers, in particular `cJSON_Duplicate_rec`: a missed one is only
-  visible at the final link, as a duplicate symbol against `aws-c-common`'s copy of cJSON.
+- Prefix librdkafka cJSON functions with `kafka_` prefix. It separated them from the cJSON functions of
+  `aws-c-common`, which ClickHouse no longer contains. If no other library of the build brings its own
+  cJSON, the rename can be dropped at the next update. While it is kept: upstream 2.15.1 re-imported
+  a newer cJSON, so the rename had to be redone on the new `src/cJSON.[ch]`, including the newly added
+  non-static helpers, in particular `cJSON_Duplicate_rec`.
 - Uncurlify: ClickHouse does not compile `src/rdhttp.c`; `contrib/librdkafka-cmake/rdhttp_poco.c` implements
   the HTTP client on top of Poco and `src/rdhttp_curl_compat.h` declares the few remaining curl names.
 
@@ -107,7 +108,8 @@ https://github.com/confluentinc/librdkafka/compare/master...ClickHouse:librdkafk
 
 ### ClickHouse-specific fixes for 2.8 (cannot be upstreamed)
 
-* Calling 'kafka_' prefixed versions of cJSON to avoid clashes with aws-c-common's version of cJSON:
+* Calling 'kafka_' prefixed versions of cJSON to avoid clashes with aws-c-common's version of cJSON
+  (not needed since ClickHouse stopped using the AWS SDK):
 
     https://github.com/ClickHouse/ClickHouse/pull/94343
 

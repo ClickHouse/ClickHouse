@@ -76,7 +76,7 @@ String normalizePath(std::string_view path)
 }
 
 /// The parameters of a query string as it is in the URL: `name=value` pairs separated by `&`, percent-encoded.
-void parseQueryString(std::string_view query_string, std::map<String, std::optional<String>> & query)
+void parseQueryString(std::string_view query_string, DB::AWS::HTTPQuery & query)
 {
     while (!query_string.empty())
     {

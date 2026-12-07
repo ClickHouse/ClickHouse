@@ -72,7 +72,7 @@ String formatUUID(std::string_view bytes)
     return res;
 }
 
-void parseHeaders(std::string_view data, std::map<String, String, std::less<>> & headers)
+void parseHeaders(std::string_view data, MapWithMemoryTracking<String, String, std::less<>> & headers)
 {
     size_t pos = 0;
 

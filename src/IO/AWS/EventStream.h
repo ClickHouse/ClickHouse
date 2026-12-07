@@ -4,6 +4,7 @@
 
 #if USE_AWS_S3
 
+#include <Common/MapWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <map>
@@ -36,11 +37,11 @@ struct EventStreamMessage
     /// The value of a header is kept as a text whatever its type is: a string or bytes as they are,
     /// an integer and a timestamp (milliseconds since the epoch) in decimal, a boolean as `true` or `false`,
     /// a UUID in hex.
-    std::map<String, String, std::less<>> headers;
+    MapWithMemoryTracking<String, String, std::less<>> headers;
     String payload;
 
     /// An empty string if there is no such header.
-    const String & getHeader(std::string_view name) const;
+    [[nodiscard]] const String & getHeader(std::string_view name) const;
 };
 
 /// Reads the next message of the stream. Returns false if the stream ends where a message would begin.

@@ -1,3 +1,4 @@
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/AWS/Signer.h>
 
 #if USE_AWS_S3
@@ -21,7 +22,7 @@ const std::string_view UNSIGNED_PAYLOAD = "UNSIGNED-PAYLOAD";
 namespace
 {
 
-using SecretBytes = std::vector<uint8_t, NoDumpAllocator<uint8_t>>;
+using SecretBytes = std::vector<uint8_t, NoDumpAllocator<uint8_t>>; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: what `hmacSHA256` returns
 
 /// These headers are changed by proxies or by the HTTP client itself, so they are left out of the signature.
 bool shouldSignHeader(std::string_view name)
@@ -81,10 +82,10 @@ CanonicalHeaders canonicalizeHeaders(const HTTPHeaders & headers)
     return res;
 }
 
-String canonicalizeQuery(const std::map<String, std::optional<String>> & query)
+String canonicalizeQuery(const HTTPQuery & query)
 {
     /// The parameters are ordered by their encoded names, and then by their encoded values.
-    std::vector<std::pair<String, String>> parameters;
+    VectorWithMemoryTracking<std::pair<String, String>> parameters;
     parameters.reserve(query.size());
     for (const auto & [name, value] : query)
         parameters.emplace_back(encodeURIComponent(name), value ? encodeURIComponent(*value) : String{});

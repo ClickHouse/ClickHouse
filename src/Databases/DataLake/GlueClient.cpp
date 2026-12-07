@@ -33,7 +33,7 @@ namespace
 class RetryStrategy final : public DB::AWS::ExponentialRetryStrategy
 {
 public:
-    bool shouldRetry(const DB::AWS::Error & error, size_t attempted_retries) const override
+    [[nodiscard]] bool shouldRetry(const DB::AWS::Error & error, size_t attempted_retries) const override
     {
         if (attempted_retries + 1 >= getMaxAttempts())
             return false;

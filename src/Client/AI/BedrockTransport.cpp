@@ -88,7 +88,7 @@ String getErrorMessage(const String & body)
 /// is worth sending again.
 AWS::Error makeBedrockError(String name, const String & message, int status)
 {
-    /// "ValidationException", which also comes as "ValidationException:http://internal.amazon.com/coral/..."
+    /// "ValidationException", which also comes with the URI of a namespace after a colon,
     /// and as "com.amazon.coral.validate#ValidationException".
     if (size_t pound = name.find('#'); pound != String::npos)
         name.erase(0, pound + 1);

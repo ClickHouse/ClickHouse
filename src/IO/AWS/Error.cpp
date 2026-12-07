@@ -1,3 +1,4 @@
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <IO/AWS/Error.h>
 
 #if USE_AWS_S3
@@ -28,9 +29,9 @@ struct KnownError
 };
 
 /// The names are matched exactly, with the case.
-const std::unordered_map<std::string_view, KnownError> & getKnownErrors()
+const UnorderedMapWithMemoryTracking<std::string_view, KnownError> & getKnownErrors()
 {
-    static const std::unordered_map<std::string_view, KnownError> known_errors
+    static const UnorderedMapWithMemoryTracking<std::string_view, KnownError> known_errors
     {
         {"IncompleteSignature", {ErrorType::INCOMPLETE_SIGNATURE, false}},
         {"IncompleteSignatureException", {ErrorType::INCOMPLETE_SIGNATURE, false}},

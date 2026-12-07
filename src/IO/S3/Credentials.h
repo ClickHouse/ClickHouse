@@ -15,6 +15,7 @@
 #    include <IO/S3Defines.h>
 
 #    include <Common/Logger_fwd.h>
+#    include <Common/VectorWithMemoryTracking.h>
 #    include <Common/SecretString.h>
 #    include <Common/Silk/FiberMutex.h>
 
@@ -43,10 +44,10 @@ public:
     void setLoaded();
 
     void setNeedRefresh() { last_loaded_ms = 0; }
-    bool isSetNeedRefresh() const { return last_loaded_ms == 0; }
+    [[nodiscard]] bool isSetNeedRefresh() const { return last_loaded_ms == 0; }
 
     /// Also true if the credentials have not been obtained yet, or after `setNeedRefresh`.
-    bool isTimeToRefresh(Int64 reload_frequency_ms) const;
+    [[nodiscard]] bool isTimeToRefresh(Int64 reload_frequency_ms) const;
 
 private:
     Int64 last_loaded_ms = 0;
@@ -106,7 +107,7 @@ public:
     /// Returns false if the service has given no credentials. The previous ones are kept then.
     bool load();
 
-    const AWS::Credentials & getCredentials() const { return credentials; }
+    [[nodiscard]] const AWS::Credentials & getCredentials() const { return credentials; }
 
 private:
     std::shared_ptr<AWSEC2MetadataClient> client;
@@ -177,7 +178,7 @@ public:
     void setNeedRefresh() override;
 
     /// The STS endpoint which the next request for credentials is sent to.
-    String getStsEndpoint() const;
+    [[nodiscard]] String getStsEndpoint() const;
 
     struct CacheKey
     {
@@ -200,7 +201,7 @@ private:
     void reload();
 
     /// Sends `AssumeRoleWithWebIdentity` to the endpoint. Returns empty credentials if STS has not given any.
-    AWS::Credentials requestCredentials(const String & sts_endpoint, std::string_view token) const;
+    [[nodiscard]] AWS::Credentials requestCredentials(const String & sts_endpoint, std::string_view token) const;
 
     std::unique_ptr<AWS::ResourceClient> client;
 
@@ -350,7 +351,7 @@ public:
 
 private:
     void reload();
-    bool expiresSoon() const;
+    [[nodiscard]] bool expiresSoon() const;
 
     /// nullptr if the endpoint is not allowed. Then the provider has no credentials.
     std::unique_ptr<AWS::ResourceClient> client;
@@ -376,13 +377,13 @@ public:
     AWS::Credentials getCredentials() override;
     void setNeedRefresh() override;
 
-    const std::vector<AWS::CredentialsProviderPtr> & getProviders() const { return providers; }
+    [[nodiscard]] const VectorWithMemoryTracking<AWS::CredentialsProviderPtr> & getProviders() const { return providers; }
 
 private:
     void addProvider(AWS::CredentialsProviderPtr provider);
 
     /// Not changed after the constructor.
-    std::vector<AWS::CredentialsProviderPtr> providers;
+    VectorWithMemoryTracking<AWS::CredentialsProviderPtr> providers;
 
     Silk::FiberMutex mutex;
     AWS::CredentialsProviderPtr cached_provider;
@@ -394,7 +395,7 @@ public:
     AssumeRoleRequest(String role_arn_, String role_session_name_, String external_id_, String policy_);
 
     /// The parameters go into a form-encoded POST body. A session policy is too long for a URL.
-    String serializePayload() const;
+    [[nodiscard]] String serializePayload() const;
 
 private:
     String role_arn;
@@ -441,9 +442,9 @@ public:
         const DB::S3::PocoHTTPClientConfiguration & client_configuration,
         std::string_view sts_endpoint_override = "");
 
-    AssumeRoleOutcome assumeRole(const AssumeRoleRequest & request) const;
+    [[nodiscard]] AssumeRoleOutcome assumeRole(const AssumeRoleRequest & request) const;
 
-    const String & getEndpoint() const { return endpoint; }
+    [[nodiscard]] const String & getEndpoint() const { return endpoint; }
 
 private:
     String endpoint;

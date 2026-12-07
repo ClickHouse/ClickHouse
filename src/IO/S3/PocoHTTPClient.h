@@ -48,6 +48,12 @@ namespace DB::S3
 /// HTTP 400 from S3 with non-empty `x-amz-bucket-region` (wrong SigV4 signing region for the bucket).
 bool isS3WrongSigningRegionBadRequest(int status_code, const Poco::Net::HTTPMessage & response);
 
+/// Percent-encodes anew a path that is percent-encoded already or is not encoded at all, such as the path
+/// of a redirect, which a server can return decoded. The result is `AWS::encodePath` of the decoded path,
+/// except for an encoded slash (`%2F`): it is a part of a path segment, not a separator of segments,
+/// and it stays encoded.
+String reencodeRequestPath(std::string_view encoded_path);
+
 /// Renders an HTTP response code for logs and error messages.
 /// The status is zero when no response has been received at all, e.g. after a network error.
 /// Printing that as a number is confusing.
@@ -190,7 +196,7 @@ public:
 
     void disableRequestProcessing() override;
     void enableRequestProcessing() override;
-    bool isRequestProcessingEnabled() const override { return !request_processing_disabled_flag.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool isRequestProcessingEnabled() const override { return !request_processing_disabled_flag.load(std::memory_order_relaxed); }
 
 private:
 

@@ -193,7 +193,8 @@ static RequestFn makeDeleteObjectsRequest(const String & delete_checksum_algorit
         request.objects.push_back({.key = uri.key, .version_id = {}});
         request.setUploadChecksumAlgorithm(DB::S3::RequestChecksum::getDeleteChecksumAlgorithm(request_settings, client->isS3ExpressBucket(), /*md5_rejected_by_server=*/false));
 
-        (void)client->deleteObjects(request);
+        /// Only the request that is sent matters: the test looks at what the server has received.
+        [[maybe_unused]] auto outcome = client->deleteObjects(request);
     };
 }
 
@@ -3632,5 +3633,30 @@ TEST(IOTestAwsS3Client, AssumeRoleInvalidationDuringRefreshIsKept)
 }
 
 #endif
+
+/// The path of a redirect is written to the request line encoded the same way as the path of the request,
+/// whether the server has returned it encoded or not.
+TEST(IOTestAwsS3Client, ReencodeRequestPath)
+{
+    using DB::S3::reencodeRequestPath;
+
+    EXPECT_EQ(reencodeRequestPath(""), "");
+    EXPECT_EQ(reencodeRequestPath("/"), "/");
+    EXPECT_EQ(reencodeRequestPath("/bucket/dir/key.csv"), "/bucket/dir/key.csv");
+
+    /// A path that is not encoded.
+    EXPECT_EQ(reencodeRequestPath("/bucket/a key+b=c&d.csv"), "/bucket/a%20key%2Bb%3Dc%26d.csv");
+    EXPECT_EQ(reencodeRequestPath("/bucket/\xD0\xBA\xD0\xBB\xD1\x8E\xD1\x87"), "/bucket/%D0%BA%D0%BB%D1%8E%D1%87");
+
+    /// A path that is encoded already is not encoded twice, and lower case of the escapes becomes upper case.
+    EXPECT_EQ(reencodeRequestPath("/bucket/a%20key%2Bb%3Dc%26d.csv"), "/bucket/a%20key%2Bb%3Dc%26d.csv");
+    EXPECT_EQ(reencodeRequestPath("/bucket/a%2bb%3dc"), "/bucket/a%2Bb%3Dc");
+
+    /// An encoded slash is a part of a segment, and the empty segments are kept.
+    EXPECT_EQ(reencodeRequestPath("/bucket/a%2Fb//c/"), "/bucket/a%2Fb//c/");
+
+    /// The characters that need no encoding.
+    EXPECT_EQ(reencodeRequestPath("/bucket/A-Za-z0-9_.~"), "/bucket/A-Za-z0-9_.~");
+}
 
 #endif

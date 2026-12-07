@@ -4,6 +4,7 @@
 
 #if USE_AWS_S3
 
+#include <Common/MapWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <map>
@@ -40,7 +41,10 @@ enum class HTTPMethod : uint8_t
 std::string_view toString(HTTPMethod method);
 
 /// The names are in lower case.
-using HTTPHeaders = std::map<String, String, std::less<>>;
+using HTTPHeaders = MapWithMemoryTracking<String, String, std::less<>>;
+
+/// The parameters of the query string, not encoded. A parameter without a value is sent as a bare name.
+using HTTPQuery = MapWithMemoryTracking<String, std::optional<String>>;
 
 /// Percent-encodes every byte except the unreserved characters of RFC 3986: letters, digits, `-`, `.`, `_` and `~`.
 /// This is the encoding that the Signature Version 4 prescribes.
@@ -66,7 +70,7 @@ struct HTTPRequest
     String path = "/";
     /// Neither the names nor the values are encoded. A parameter without a value, such as the `uploads` of
     /// `POST /key?uploads`, is sent without the equals sign. The parameters are sent in the order of their names.
-    std::map<String, std::optional<String>> query;
+    HTTPQuery query;
 
     HTTPHeaders headers;
 
@@ -78,9 +82,9 @@ struct HTTPRequest
     void setEndpoint(const String & endpoint);
 
     void setHeader(std::string_view name, String value);
-    bool hasHeader(std::string_view name) const;
+    [[nodiscard]] bool hasHeader(std::string_view name) const;
     /// An empty string if there is no such header.
-    const String & getHeader(std::string_view name) const;
+    [[nodiscard]] const String & getHeader(std::string_view name) const;
     void removeHeader(std::string_view name);
 
     void setBody(String data);
@@ -90,12 +94,12 @@ struct HTTPRequest
     void setContentLength();
 
     /// The host, and the port if it is not the default one of the scheme. This is the value of the `Host` header.
-    String getAuthority() const;
+    [[nodiscard]] String getAuthority() const;
     /// The query string as it is sent, with the leading question mark; empty if there are no parameters.
-    String getQueryString() const;
+    [[nodiscard]] String getQueryString() const;
     /// The path and the query string.
-    String getTarget() const;
-    String getURL() const;
+    [[nodiscard]] String getTarget() const;
+    [[nodiscard]] String getURL() const;
 };
 
 }

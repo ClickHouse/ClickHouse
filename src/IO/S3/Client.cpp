@@ -165,10 +165,10 @@ struct Client::RequestTarget
     /// The request is signed with the credentials of a session of S3 Express One Zone.
     bool s3express_session = false;
 
-    String getAuthority() const { return port ? host + ":" + std::to_string(port) : host; }
+    [[nodiscard]] String getAuthority() const { return port ? host + ":" + std::to_string(port) : host; }
 
     /// Without the key.
-    String getURL() const
+    [[nodiscard]] String getURL() const
     {
         String url = scheme + "://" + getAuthority();
         for (const auto & segment : path_segments)
@@ -775,7 +775,7 @@ Outcome<Client::RequestTarget> Client::resolveRequestTarget(
         if (!zone)
             return std::unexpected(makeEndpointResolutionError("Unrecognized S3Express bucket name format."));
 
-        /// `https://s3.region.amazonaws.com` gives `https://bucket.s3express-zone.region.amazonaws.com`.
+        /// The host `s3.region.amazonaws.com` gives `bucket.s3express-zone.region.amazonaws.com`.
         url = parseEndpointURL(expandRegionToAmazonPath(region), "https");
         target.scheme = url.scheme;
         target.host = fmt::format("{}.s3express-{}{}", bucket, *zone, std::string_view(url.host).substr(std::min<size_t>(2, url.host.size())));
@@ -1029,6 +1029,7 @@ Outcome<AWS::HTTPResponse> Client::sendHTTPRequest(AWS::HTTPRequest & http_reque
         catch (...)
         {
             /// A failure of the network while the credentials were obtained or while the body of the error was read.
+            /// Ok: it becomes the error of the attempt, and an exception of another kind is thrown again.
             error = AWS::makeErrorFromCurrentNetworkException();
         }
 
@@ -2185,8 +2186,6 @@ void ClientCacheRegistry::clearCacheForAll()
 }
 
 ClientFactory::ClientFactory() = default;
-
-ClientFactory::~ClientFactory() = default;
 
 ClientFactory & ClientFactory::instance()
 {

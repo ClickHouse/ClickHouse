@@ -4,6 +4,7 @@
 
 #if USE_AWS_S3
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/AWS/Credentials.h>
 #include <IO/AWS/DateTime.h>
 #include <IO/AWS/Error.h>
@@ -46,7 +47,7 @@ template <typename Result>
 using Outcome = AWS::Outcome<Result>;
 
 /// The metadata of an object that a user defines: the `x-amz-meta-` headers without the prefix.
-using Metadata = std::map<String, String>;
+using Metadata = std::map<String, String>; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the same type as `ObjectAttributes`, no conversion
 
 /// Used for `S3Express` and user-requested upload checksums.
 /// `Algorithm` and the helpers that do not depend on the requests live in `IO/S3/ChecksumAlgorithm.h`.
@@ -123,9 +124,9 @@ struct Request
 
     Request() = default;
     Request(const Request &) = default;
-    Request(Request &&) = default;
+    Request(Request &&) noexcept = default;
     Request & operator=(const Request &) = default;
-    Request & operator=(Request &&) = default;
+    Request & operator=(Request &&) noexcept = default;
     virtual ~Request() = default;
 
     /// A header that is sent, and signed, in addition to the ones that the request makes of its fields.
@@ -274,8 +275,8 @@ struct ListObjectsV2Request : Request
 struct ListObjectsV2Result
 {
     bool is_truncated = false;
-    std::vector<Object> contents;
-    std::vector<String> common_prefixes;
+    VectorWithMemoryTracking<Object> contents;
+    VectorWithMemoryTracking<String> common_prefixes;
     String next_continuation_token;
     int key_count = 0;
 
@@ -297,8 +298,8 @@ struct ListObjectsRequest : Request
 struct ListObjectsResult
 {
     bool is_truncated = false;
-    std::vector<Object> contents;
-    std::vector<String> common_prefixes;
+    VectorWithMemoryTracking<Object> contents;
+    VectorWithMemoryTracking<String> common_prefixes;
     String next_marker;
 
     static Outcome<ListObjectsResult> parse(AWS::HTTPResponse & response);
@@ -322,7 +323,7 @@ struct GetObjectTaggingRequest : Request
 
 struct GetObjectTaggingResult
 {
-    std::vector<Tag> tag_set;
+    VectorWithMemoryTracking<Tag> tag_set;
 
     static Outcome<GetObjectTaggingResult> parse(AWS::HTTPResponse & response);
 };
@@ -333,7 +334,7 @@ struct PutObjectTaggingRequest : Request
 
     String key;
     String version_id;
-    std::vector<Tag> tag_set;
+    VectorWithMemoryTracking<Tag> tag_set;
 
     /// S3 does not take this request without a digest of its body.
     BodyChecksum getBodyChecksum() const override { return hasFlexibleChecksum() ? BodyChecksum::Flexible : BodyChecksum::ContentMD5; }
@@ -482,7 +483,7 @@ struct CompleteMultipartUploadRequest : Request, RequestWithIdempotencyId
 
     String key;
     String upload_id;
-    std::vector<CompletedPart> parts;
+    VectorWithMemoryTracking<CompletedPart> parts;
     String if_match;
     String if_none_match;
 
@@ -555,7 +556,7 @@ struct DeleteObjectsRequest : Request
 {
     static constexpr std::string_view name = "DeleteObjects";
 
-    std::vector<ObjectIdentifier> objects;
+    VectorWithMemoryTracking<ObjectIdentifier> objects;
     /// Report only the objects that could not be deleted.
     bool quiet = false;
 
@@ -574,7 +575,7 @@ struct DeleteObjectsResult
         String message;
     };
 
-    std::vector<DeleteError> errors;
+    VectorWithMemoryTracking<DeleteError> errors;
 
     static Outcome<DeleteObjectsResult> parse(AWS::HTTPResponse & response);
 };
@@ -599,7 +600,7 @@ struct ComposeObjectRequest : Request
     static constexpr std::string_view name = "ComposeObject";
 
     String key;
-    std::vector<String> component_names;
+    VectorWithMemoryTracking<String> component_names;
     String content_type;
 
     void toHTTPRequest(AWS::HTTPRequest & http_request) const;

@@ -86,7 +86,6 @@ namespace CurrentMetrics
 
 namespace DB::ErrorCodes
 {
-    extern const int NOT_IMPLEMENTED;
     extern const int TOO_MANY_REDIRECTS;
     extern const int DNS_ERROR;
     extern const int AUTHENTICATION_FAILED;
@@ -116,6 +115,25 @@ bool isS3WrongSigningRegionBadRequest(int status_code, const Poco::Net::HTTPMess
     if (!response.has("x-amz-bucket-region"))
         return false;
     return !response.get("x-amz-bucket-region").empty();
+}
+
+String reencodeRequestPath(std::string_view encoded_path)
+{
+    String res;
+    size_t pos = 0;
+    while (true)
+    {
+        const size_t end = std::min(encoded_path.find('/', pos), encoded_path.size());
+
+        /// Inside a segment a slash is one more character to encode.
+        res += AWS::encodeURIComponent(AWS::decodeURIComponent(encoded_path.substr(pos, end - pos)));
+
+        if (end == encoded_path.size())
+            break;
+        res += '/';
+        pos = end + 1;
+    }
+    return res;
 }
 
 String httpResponseCodeToString(int response_code)
@@ -739,10 +757,18 @@ void PocoHTTPClient::makeRequestInternalImpl(AWS::HTTPRequest & request, AWS::HT
                 auto location = poco_response.get("location");
                 remote_host_filter.checkURL(Poco::URI(location));
                 uri = location;
-                /// The location is taken as the server has encoded it.
-                path_and_query = Poco::URI(location, /* enable_url_encoding */ false).getPathAndQuery();
+
+                /// The path of the location is encoded anew: a server can return it decoded.
+                /// The query string is taken as the server has encoded it.
+                const Poco::URI location_uri(location, /* enable_url_encoding */ false);
+                path_and_query = reencodeRequestPath(location_uri.getPath());
                 if (path_and_query.empty())
                     path_and_query = "/";
+                if (const auto & query = location_uri.getRawQuery(); !query.empty())
+                {
+                    path_and_query += '?';
+                    path_and_query += query;
+                }
                 if (enable_s3_requests_logging)
                     LOG_TEST(log, "Redirecting request to new location: {}", location);
 

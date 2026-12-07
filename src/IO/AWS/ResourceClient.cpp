@@ -96,10 +96,14 @@ ResourceClient::ResourceClient(
 {
 }
 
-HTTPRequest ResourceClient::createRequest(HTTPMethod method, const String & url)
+HTTPRequest ResourceClient::createRequest(HTTPMethod method, const String & url_)
 {
     HTTPRequest request;
     request.method = method;
+
+    /// A URL without a scheme is an `http` one: the endpoint of the instance metadata service
+    /// is given as `host:port` as well.
+    const String url = url_.contains("://") ? url_ : "http://" + url_;
 
     Poco::URI uri(url);
     request.setEndpoint(uri.getScheme() + "://" + uri.getAuthority());
@@ -155,7 +159,8 @@ ResourceClient::Response ResourceClient::send(HTTPRequest & request) const
         }
         catch (...)
         {
-            /// The body of the response could not be read.
+            /// The body of the response could not be read. Ok: a failure of the network becomes
+            /// the error of the attempt, and an exception of another kind is thrown again.
             error = makeErrorFromCurrentNetworkException();
         }
 

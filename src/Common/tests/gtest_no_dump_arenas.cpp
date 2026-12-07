@@ -82,7 +82,7 @@ TEST(NoDumpArenas, AWSCredentialsAreExcludedFromCoreDump)
     EXPECT_TRUE(isExcludedFromCoreDump(std::string_view(credentials.session_token).data()));
 
     /// The credentials are copied on their way from a provider to a request.
-    DB::AWS::Credentials copy = credentials;
+    DB::AWS::Credentials copy = credentials; /// NOLINT(performance-unnecessary-copy-initialization): the copy is what is checked
     EXPECT_EQ(std::string_view(copy.secret_access_key), secret);
     EXPECT_NE(std::string_view(copy.secret_access_key).data(), std::string_view(credentials.secret_access_key).data());
     EXPECT_TRUE(isExcludedFromCoreDump(std::string_view(copy.secret_access_key).data()));

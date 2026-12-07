@@ -23,7 +23,7 @@ const String & HTTPResponse::getHeader(std::string_view name) const
     return it == headers.end() ? empty_string : it->second;
 }
 
-String HTTPResponse::readBody()
+String HTTPResponse::readBody() /// NOLINT(readability-make-member-function-const): it consumes the body
 {
     String res;
     if (body)

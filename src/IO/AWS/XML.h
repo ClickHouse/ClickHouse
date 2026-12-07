@@ -4,6 +4,7 @@
 
 #if USE_AWS_S3
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <Poco/AutoPtr.h>
@@ -35,10 +36,10 @@ String getName(const Node * node);
 const Node * getChild(const Node * node, std::string_view name);
 
 /// All child elements with the name, in the order of the document.
-std::vector<const Node *> getChildren(const Node * node, std::string_view name);
+VectorWithMemoryTracking<const Node *> getChildren(const Node * node, std::string_view name);
 
 /// All child elements.
-std::vector<const Node *> getChildren(const Node * node);
+VectorWithMemoryTracking<const Node *> getChildren(const Node * node);
 
 /// The text of an element; an empty string if the node is nullptr.
 String getText(const Node * node);

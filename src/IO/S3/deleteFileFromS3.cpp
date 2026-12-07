@@ -151,7 +151,7 @@ void deleteFilesFromS3(
 
         while (current_position < keys.size())
         {
-            std::vector<S3::ObjectIdentifier> current_chunk;
+            VectorWithMemoryTracking<S3::ObjectIdentifier> current_chunk;
             String comma_separated_keys;
             size_t first_position = current_position;
             for (; current_position < keys.size() && current_chunk.size() < batch_size; ++current_position)

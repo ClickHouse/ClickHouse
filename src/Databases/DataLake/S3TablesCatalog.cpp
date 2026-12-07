@@ -186,7 +186,7 @@ bool S3TablesCatalog::tryGetTableMetadata(
     if (result.hasStorageCredentials())
     {
         auto creds = std::dynamic_pointer_cast<S3Credentials>(result.getStorageCredentials());
-        if (creds && creds->isComplete())
+        if (creds && !creds->isEmpty())
             need_credentials = false;
     }
 

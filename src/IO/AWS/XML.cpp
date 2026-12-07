@@ -84,9 +84,9 @@ const Node * getChild(const Node * node, std::string_view name)
     return nullptr;
 }
 
-std::vector<const Node *> getChildren(const Node * node, std::string_view name)
+VectorWithMemoryTracking<const Node *> getChildren(const Node * node, std::string_view name)
 {
-    std::vector<const Node *> res;
+    VectorWithMemoryTracking<const Node *> res;
     if (!node)
         return res;
     for (const Node * child = node->firstChild(); child; child = child->nextSibling())
@@ -95,9 +95,9 @@ std::vector<const Node *> getChildren(const Node * node, std::string_view name)
     return res;
 }
 
-std::vector<const Node *> getChildren(const Node * node)
+VectorWithMemoryTracking<const Node *> getChildren(const Node * node)
 {
-    std::vector<const Node *> res;
+    VectorWithMemoryTracking<const Node *> res;
     if (!node)
         return res;
     for (const Node * child = node->firstChild(); child; child = child->nextSibling())

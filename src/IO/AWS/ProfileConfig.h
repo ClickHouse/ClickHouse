@@ -4,6 +4,7 @@
 
 #if USE_AWS_S3
 
+#include <Common/MapWithMemoryTracking.h>
 #include <IO/AWS/Credentials.h>
 
 #include <map>
@@ -17,32 +18,32 @@ namespace DB::AWS
 /// A section of a file: the settings by their names.
 struct Profile
 {
-    std::map<String, String, std::less<>> values;
+    MapWithMemoryTracking<String, String, std::less<>> values;
 
     /// An empty string if there is no such setting.
-    const String & getValue(std::string_view name) const;
+    [[nodiscard]] const String & getValue(std::string_view name) const;
 
     /// The credentials of the profile: `aws_access_key_id`, `aws_secret_access_key` and `aws_session_token`.
-    Credentials getCredentials() const;
+    [[nodiscard]] Credentials getCredentials() const;
 };
 
 struct ProfileConfig
 {
     /// By the name of the profile.
-    std::map<String, Profile, std::less<>> profiles;
+    MapWithMemoryTracking<String, Profile, std::less<>> profiles;
     /// The `[sso-session name]` sections, which several profiles can refer to with `sso_session`.
-    std::map<String, Profile, std::less<>> sso_sessions;
+    MapWithMemoryTracking<String, Profile, std::less<>> sso_sessions;
     /// The `[services name]` sections of the configuration file, which a profile refers to with `services`.
     /// A setting of a service there is nested, and its name goes after the name of the service and a dot:
     /// `endpoint_url` under `bedrock =` is `bedrock.endpoint_url`.
-    std::map<String, Profile, std::less<>> services;
+    MapWithMemoryTracking<String, Profile, std::less<>> services;
 
     /// nullptr if there is no such profile.
-    const Profile * tryGetProfile(std::string_view name) const;
+    [[nodiscard]] const Profile * tryGetProfile(std::string_view name) const;
 
     /// The `[sso-session name]` section that the profile refers to with `sso_session`, with the name of the section.
     /// nullptr if the profile does not refer to a section, or if there is no such section.
-    const std::pair<const String, Profile> * tryGetSSOSession(const Profile & profile) const;
+    [[nodiscard]] const std::pair<const String, Profile> * tryGetSSOSession(const Profile & profile) const;
 
     /// In the configuration file a profile is `[profile name]`, and only the default one is `[default]`.
     /// In the credentials file a profile is `[name]`.

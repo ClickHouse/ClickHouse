@@ -608,7 +608,7 @@ static void putObjectsTagOnS3(
             throw S3Exception(err.type, "{} (Code: {}) while getting tagging of S3 object path {}",
                               err.message, static_cast<size_t>(err.type), object_key);
         }
-        const std::vector<S3::Tag> & existing_tag_set = get_outcome->tag_set;
+        const auto & existing_tag_set = get_outcome->tag_set;
         const bool present = (
             std::find_if(
                 existing_tag_set.begin(),

@@ -55,16 +55,14 @@ public:
     /// Returns the response if its status tells a success. The body of the response is not read yet.
     Outcome<HTTPResponse> send(HTTPRequest & request) const;
 
-    /// The same, but returns the body of the response. A failure to read the body is an error to retry as well.
+    /// The same, but returns the body of the response. A failure to read the body is an exception,
+    /// and the request is not sent again: the service has done it already.
     Outcome<String> sendAndReadBody(HTTPRequest & request) const;
 
     const Configuration & getConfiguration() const { return configuration; }
     const HTTPClientPtr & getHTTPClient() const { return http_client; }
 
 private:
-    /// Reads the body of a successful response into `body` if it is not nullptr.
-    Outcome<HTTPResponse> sendImpl(HTTPRequest & request, String * body) const;
-
     const HTTPClientPtr http_client;
     const CredentialsProviderPtr credentials_provider;
     const RetryStrategyPtr retry_strategy;
