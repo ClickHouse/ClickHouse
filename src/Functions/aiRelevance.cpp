@@ -340,7 +340,7 @@ endpoint differs from both.
             "France');\nSELECT url, text, aiRelevance('capital of France', text, map('credentials', 'ai_rerank_credentials', 'model', "
             "'rerank-v3.5')) AS score\nFROM docs\nWHERE category = 'geography'\nORDER BY score DESC\nLIMIT 2",
             ""}},
-        .introduced_in = {26, 10},
+        .introduced_in = {26, 12},
         .category = FunctionDocumentation::Category::AI});
 
     factory.registerAlias("AIRelevance", "aiRelevance");
