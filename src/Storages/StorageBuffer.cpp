@@ -594,7 +594,7 @@ void StorageBuffer::read(
                         columns_to_read.push_back(*get_destination_column(column_name));
 
                     auto read_query = buildQueryToReadColumnsFromTableExpression(
-                        columns_to_read, std::make_shared<TableNode>(destination, local_context), local_context);
+                        columns_to_read, std::make_shared<TableNode>(destination, destination_lock, destination_snapshot), local_context);
                     InterpreterSelectQueryAnalyzer interpreter(read_query, local_context, SelectQueryOptions().subquery());
                     if (query_info.storage_limits)
                         interpreter.addStorageLimits(*query_info.storage_limits);
