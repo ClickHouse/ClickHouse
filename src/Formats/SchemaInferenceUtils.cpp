@@ -748,13 +748,12 @@ namespace
 
         };
 
-        /// Inference does not walk into these types and merges them together with the simple types.
         const TypeIndexesSet types_to_not_descend = {TypeIndex::LowCardinality, TypeIndex::Object, TypeIndex::Variant};
 
         auto transform_complex_types = [&](DataTypes & data_types, TypeIndexesSet & type_indexes)
         {
-            if (!type_indexes.contains(TypeIndex::Nullable) && !type_indexes.contains(TypeIndex::Array)
-                && !type_indexes.contains(TypeIndex::Tuple) && !type_indexes.contains(TypeIndex::Map))
+            /// Inference merges the kinds it does not descend into together with the simple types.
+            if (std::ranges::any_of(types_to_not_descend, [&](TypeIndex index) { return type_indexes.contains(index); }))
             {
                 transform_simple_types(data_types, type_indexes);
                 return;

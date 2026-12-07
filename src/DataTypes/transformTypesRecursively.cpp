@@ -8,8 +8,6 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <Formats/SchemaInferenceUtils.h>
 
-#include <numeric>
-#include <optional>
 #include <unordered_set>
 
 
@@ -27,84 +25,36 @@ TypeIndexesSet getTypesIndexes(const DataTypes & types)
     return type_indexes;
 }
 
-bool isComplexType(TypeIndex index)
+/// Transforms child `i` of all the types together, for every `i`, and rebuilds a type only when one of its children changed.
+void transformChildren(
+    DataTypes & types,
+    const std::function<void(DataTypes &, TypeIndexesSet &)> & transform_simple_types,
+    const std::function<void(DataTypes &, TypeIndexesSet &)> & transform_complex_types,
+    const FormatSettings * format_settings,
+    const TypeIndexesSet & types_to_not_descend)
 {
-    switch (index)
+    std::vector<DataTypes> children(types.size());
+    DataTypes paired(types.size());
+    for (size_t child = 0; child != types[0]->getNumberOfChildren(); ++child)
     {
-        case TypeIndex::Nullable:
-        case TypeIndex::LowCardinality:
-        case TypeIndex::Array:
-        case TypeIndex::Map:
-        case TypeIndex::Tuple:
-        case TypeIndex::Object:
-        case TypeIndex::Variant:
-            return true;
-        default:
-            return false;
+        for (size_t i = 0; i != types.size(); ++i)
+            paired[i] = types[i]->getChild(child);
+        transformTypesRecursively(paired, transform_simple_types, transform_complex_types, format_settings, types_to_not_descend);
+        for (size_t i = 0; i != types.size(); ++i)
+            children[i].push_back(std::move(paired[i]));
     }
-}
 
-bool hasEqualsAmbiguousAlternatives(const DataTypes & alternatives)
-{
-    for (size_t i = 0; i + 1 < alternatives.size(); ++i)
-        for (size_t j = i + 1; j < alternatives.size(); ++j)
-            if (alternatives[i]->equals(*alternatives[j]))
-                return true;
-    return false;
-}
-
-/// For the types of one complex kind, the index of the child of each type paired with each child of the first one,
-/// or nothing when their children do not line up.
-std::optional<std::vector<std::vector<size_t>>> pairChildren(const DataTypes & types, TypeIndex kind)
-{
-    const size_t num_children = types[0]->getNumberOfChildren();
-    std::vector<std::vector<size_t>> positions(types.size(), std::vector<size_t>(num_children));
     for (size_t i = 0; i != types.size(); ++i)
     {
-        if (types[i]->getNumberOfChildren() != num_children)
-            return {};
-        std::iota(positions[i].begin(), positions[i].end(), 0);
-    }
-
-    if (kind == TypeIndex::Tuple)
-    {
-        const auto & first = assert_cast<const DataTypeTuple &>(*types[0]);
-        for (const auto & type : types)
+        for (size_t child = 0; child != children[i].size(); ++child)
         {
-            const auto & tuple = assert_cast<const DataTypeTuple &>(*type);
-            if (tuple.hasExplicitNames() != first.hasExplicitNames() || tuple.getElementNames() != first.getElementNames())
-                return {};
-        }
-    }
-    else if (kind == TypeIndex::Object)
-    {
-        /// The children are the typed paths in the order of their names, so the same set of paths pairs them by path.
-        const auto & first_paths = assert_cast<const DataTypeObject &>(*types[0]).getTypedPaths();
-        for (const auto & type : types)
-            for (const auto & [path, _] : assert_cast<const DataTypeObject &>(*type).getTypedPaths())
-                if (!first_paths.contains(path))
-                    return {};
-    }
-    else if (kind == TypeIndex::Variant)
-    {
-        /// The position of an alternative is the order of the names, which `equals` does not compare.
-        for (size_t i = 0; i != types.size(); ++i)
-        {
-            const auto & alternatives = assert_cast<const DataTypeVariant &>(*types[i]).getVariants();
-            if (hasEqualsAmbiguousAlternatives(alternatives))
-                return {};
-            for (size_t child = 0; child != num_children; ++child)
+            if (children[i][child].get() != types[i]->getChild(child).get())
             {
-                auto it = std::ranges::find_if(
-                    alternatives, [&](const DataTypePtr & alternative) { return alternative->equals(*types[0]->getChild(child)); });
-                if (it == alternatives.end())
-                    return {};
-                positions[i][child] = it - alternatives.begin();
+                types[i] = types[i]->cloneWithChildren(children[i]);
+                break;
             }
         }
     }
-
-    return positions;
 }
 
 }
@@ -118,32 +68,28 @@ void transformTypesRecursively(
 {
     TypeIndexesSet type_indexes = getTypesIndexes(types);
 
-    for (const auto wrapper : {TypeIndex::Nullable, TypeIndex::LowCardinality})
+    /// Nullable
+    if (type_indexes.contains(TypeIndex::Nullable) && !types_to_not_descend.contains(TypeIndex::Nullable))
     {
-        if (!type_indexes.contains(wrapper) || types_to_not_descend.contains(wrapper))
-            continue;
-
         DataTypes nested_types;
         nested_types.reserve(types.size());
         for (const auto & type : types)
-            nested_types.push_back(type->getTypeId() == wrapper ? type->getChild(0) : type);
+            nested_types.push_back(removeNullable(type));
 
         transformTypesRecursively(nested_types, transform_simple_types, transform_complex_types, format_settings, types_to_not_descend);
         for (size_t i = 0; i != types.size(); ++i)
         {
             const auto & nested = nested_types[i];
-            if (types[i]->getTypeId() != wrapper)
+            if (types[i]->getTypeId() != TypeIndex::Nullable)
             {
                 types[i] = nested;
                 continue;
             }
 
-            /// Type could be changed so it cannot be inside the wrapper anymore.
-            bool can_be_wrapped = nested->canBeInsideLowCardinality();
-            if (wrapper == TypeIndex::Nullable)
-                can_be_wrapped = format_settings ? canBeInsideNullableBySchemaSettings(nested, *format_settings) : nested->canBeInsideNullable();
-
-            if (!can_be_wrapped)
+            /// Type could be changed so it cannot be inside Nullable anymore.
+            const bool can_be_nullable = format_settings ? canBeInsideNullableBySchemaSettings(nested, *format_settings)
+                                                         : nested->canBeInsideNullable();
+            if (!can_be_nullable)
                 types[i] = nested;
             else if (nested.get() != types[i]->getChild(0).get())
                 types[i] = types[i]->cloneWithChildren({nested});
@@ -159,52 +105,162 @@ void transformTypesRecursively(
         return;
     }
 
-    if (std::ranges::none_of(type_indexes, isComplexType))
+    /// LowCardinality
+    if (type_indexes.contains(TypeIndex::LowCardinality) && !types_to_not_descend.contains(TypeIndex::LowCardinality))
     {
-        transform_simple_types(types, type_indexes);
+        DataTypes nested_types;
+        nested_types.reserve(types.size());
+        for (const auto & type : types)
+            nested_types.push_back(removeLowCardinality(type));
+
+        transformTypesRecursively(nested_types, transform_simple_types, transform_complex_types, format_settings, types_to_not_descend);
+        for (size_t i = 0; i != types.size(); ++i)
+        {
+            const auto & nested = nested_types[i];
+            if (types[i]->getTypeId() != TypeIndex::LowCardinality)
+            {
+                types[i] = nested;
+                continue;
+            }
+
+            /// Type could be changed so it cannot be inside LowCardinality anymore.
+            if (!nested->canBeInsideLowCardinality())
+                types[i] = nested;
+            else if (nested.get() != types[i]->getChild(0).get())
+                types[i] = types[i]->cloneWithChildren({nested});
+        }
+
+        if (transform_complex_types)
+        {
+            /// Some types could be changed.
+            type_indexes = getTypesIndexes(types);
+            transform_complex_types(types, type_indexes);
+        }
+
         return;
     }
 
-    const TypeIndex kind = *type_indexes.begin();
-    std::optional<std::vector<std::vector<size_t>>> positions;
-    if (type_indexes.size() == 1 && !types_to_not_descend.contains(kind))
-        positions = pairChildren(types, kind);
-
-    if (positions)
+    /// Arrays
+    if (type_indexes.contains(TypeIndex::Array))
     {
-        std::vector<DataTypes> children(types.size());
-        for (size_t i = 0; i != types.size(); ++i)
-            children[i] = types[i]->getChildren();
+        /// All types are Array
+        if (type_indexes.size() == 1 && !types_to_not_descend.contains(TypeIndex::Array))
+            transformChildren(types, transform_simple_types, transform_complex_types, format_settings, types_to_not_descend);
 
-        DataTypes paired(types.size());
-        for (size_t child = 0; child != children[0].size(); ++child)
-        {
-            for (size_t i = 0; i != types.size(); ++i)
-                paired[i] = children[i][(*positions)[i][child]];
-            transformTypesRecursively(paired, transform_simple_types, transform_complex_types, format_settings, types_to_not_descend);
-            for (size_t i = 0; i != types.size(); ++i)
-                children[i][(*positions)[i][child]] = std::move(paired[i]);
-        }
+        if (transform_complex_types)
+            transform_complex_types(types, type_indexes);
 
-        for (size_t i = 0; i != types.size(); ++i)
-        {
-            for (size_t child = 0; child != children[i].size(); ++child)
-            {
-                if (children[i][child].get() != types[i]->getChild(child).get())
-                {
-                    types[i] = types[i]->cloneWithChildren(children[i]);
-                    break;
-                }
-            }
-        }
+        return;
     }
 
-    if (transform_complex_types)
-        transform_complex_types(types, type_indexes);
+    /// Tuples
+    if (type_indexes.contains(TypeIndex::Tuple))
+    {
+        /// All types are Tuple with the same element names and naming mode.
+        if (type_indexes.size() == 1 && !types_to_not_descend.contains(TypeIndex::Tuple))
+        {
+            const auto & first = assert_cast<const DataTypeTuple &>(*types[0]);
+            const bool same_elements = std::ranges::all_of(types, [&](const DataTypePtr & type)
+            {
+                const auto & tuple = assert_cast<const DataTypeTuple &>(*type);
+                return tuple.hasExplicitNames() == first.hasExplicitNames() && tuple.getElementNames() == first.getElementNames();
+            });
+
+            if (same_elements)
+                transformChildren(types, transform_simple_types, transform_complex_types, format_settings, types_to_not_descend);
+        }
+
+        if (transform_complex_types)
+            transform_complex_types(types, type_indexes);
+
+        return;
+    }
+
+    /// Maps
+    if (type_indexes.contains(TypeIndex::Map))
+    {
+        /// All types are Map
+        if (type_indexes.size() == 1 && !types_to_not_descend.contains(TypeIndex::Map))
+            transformChildren(types, transform_simple_types, transform_complex_types, format_settings, types_to_not_descend);
+
+        if (transform_complex_types)
+            transform_complex_types(types, type_indexes);
+
+        return;
+    }
+
+    /// JSON
+    if (type_indexes.contains(TypeIndex::Object))
+    {
+        /// All types are JSON with the same set of typed paths. The children of a JSON are its typed paths in the order
+        /// of their names, so the same set of typed paths pairs them by path.
+        if (type_indexes.size() == 1 && !types_to_not_descend.contains(TypeIndex::Object))
+        {
+            const auto & first_paths = assert_cast<const DataTypeObject &>(*types[0]).getTypedPaths();
+            const bool same_paths = std::ranges::all_of(types, [&](const DataTypePtr & type)
+            {
+                const auto & paths = assert_cast<const DataTypeObject &>(*type).getTypedPaths();
+                return paths.size() == first_paths.size()
+                    && std::ranges::all_of(paths, [&](const auto & path) { return first_paths.contains(path.first); });
+            });
+
+            if (same_paths)
+                transformChildren(types, transform_simple_types, transform_complex_types, format_settings, types_to_not_descend);
+        }
+
+        if (transform_complex_types)
+            transform_complex_types(types, type_indexes);
+
+        return;
+    }
+
+    /// Variants
+    if (type_indexes.contains(TypeIndex::Variant))
+    {
+        /// All types are Variant with identical alternatives, which their order of names lines up by position.
+        if (type_indexes.size() == 1 && !types_to_not_descend.contains(TypeIndex::Variant))
+        {
+            const auto & first_alternatives = assert_cast<const DataTypeVariant &>(*types[0]).getVariants();
+            const bool same_alternatives = std::ranges::all_of(types, [&](const DataTypePtr & type)
+            {
+                return std::ranges::equal(
+                    assert_cast<const DataTypeVariant &>(*type).getVariants(), first_alternatives,
+                    [](const DataTypePtr & lhs, const DataTypePtr & rhs) { return lhs->getName() == rhs->getName(); });
+            });
+
+            if (same_alternatives)
+                transformChildren(types, transform_simple_types, transform_complex_types, format_settings, types_to_not_descend);
+        }
+
+        if (transform_complex_types)
+            transform_complex_types(types, type_indexes);
+
+        return;
+    }
+
+    /// A Nullable or LowCardinality not to descend into.
+    if (type_indexes.contains(TypeIndex::Nullable) || type_indexes.contains(TypeIndex::LowCardinality))
+    {
+        if (transform_complex_types)
+            transform_complex_types(types, type_indexes);
+
+        return;
+    }
+
+    transform_simple_types(types, type_indexes);
 }
 
 namespace
 {
+
+bool hasEqualsAmbiguousAlternatives(const DataTypes & alternatives)
+{
+    for (size_t i = 0; i + 1 < alternatives.size(); ++i)
+        for (size_t j = i + 1; j < alternatives.size(); ++j)
+            if (alternatives[i]->equals(*alternatives[j]))
+                return true;
+    return false;
+}
 
 DataTypePtr replaceNestedTypesInPairImpl(
     const DataTypePtr & left,

@@ -1,4 +1,3 @@
-#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -96,26 +95,23 @@ TEST(TransformTypesRecursively, JSON)
 
 TEST(TransformTypesRecursively, Variant)
 {
+    /// Variants with identical alternatives are walked by position, and a rebuilt one keeps its discriminator order.
+    auto result = Walk{}({typeFromString("Variant(UInt32, UInt8)"), typeFromString("Variant(UInt32, UInt8)")});
+    EXPECT_EQ(getNames(assert_cast<const DataTypeVariant &>(*result[0]).getVariants()), (Names{"UInt32", "UInt16"}));
+
+    /// Neither the same alternatives in another discriminator order nor a different set of alternatives is walked.
     auto uint8 = std::make_shared<DataTypeUInt8>();
     auto string = std::make_shared<DataTypeString>();
-
-    /// Alternatives are paired by `equals`, and each Variant keeps its discriminator order.
-    auto result = Walk{}({
+    DataTypes reordered{
         std::make_shared<DataTypeVariant>(DataTypes{uint8, string}, DataTypeVariant::FixedDiscriminatorOrder{}),
-        std::make_shared<DataTypeVariant>(DataTypes{string, uint8}, DataTypeVariant::FixedDiscriminatorOrder{})});
-    EXPECT_EQ(getNames(assert_cast<const DataTypeVariant &>(*result[0]).getVariants()), (Names{"UInt16", "String"}));
-    EXPECT_EQ(getNames(assert_cast<const DataTypeVariant &>(*result[1]).getVariants()), (Names{"String", "UInt16"}));
+        std::make_shared<DataTypeVariant>(DataTypes{string, uint8}, DataTypeVariant::FixedDiscriminatorOrder{})};
+    Walk walk;
+    auto reordered_result = walk(reordered);
+    EXPECT_EQ(reordered_result[0].get(), reordered[0].get());
+    EXPECT_EQ(reordered_result[1].get(), reordered[1].get());
+    EXPECT_EQ(walk.simple_calls, 0);
+    EXPECT_EQ(walk.complex_calls, 1);
 
-    /// A Variant holding two `equals`-equal alternatives is not walked.
-    Walk ambiguous;
-    auto ambiguous_variant = std::make_shared<DataTypeVariant>(
-        DataTypes{std::make_shared<DataTypeDateTime>("UTC"), std::make_shared<DataTypeDateTime>("Asia/Tokyo"), uint8},
-        DataTypeVariant::FixedDiscriminatorOrder{});
-    EXPECT_EQ(ambiguous({ambiguous_variant, ambiguous_variant})[0].get(), ambiguous_variant.get());
-    EXPECT_EQ(ambiguous.simple_calls, 0);
-    EXPECT_EQ(ambiguous.complex_calls, 1);
-
-    /// Neither is one with a different set of alternatives.
     EXPECT_EQ(getNames(Walk{}({typeFromString("Variant(UInt8, String)"), typeFromString("Variant(UInt8, Int8)")})),
         (Names{"Variant(String, UInt8)", "Variant(Int8, UInt8)"}));
 }

@@ -10,8 +10,8 @@ struct FormatSettings;
 
 /// Applies custom transformation functions to provided types recursively, walking them together.
 /// A Nullable or LowCardinality is unwrapped on the types that have it. Types of one complex kind are descended into when they line up:
-/// any Array or Map; a Tuple of the same size, element names and naming mode; a JSON with the same set of typed paths, paired by path;
-/// a Variant with the same set of alternatives, paired by `equals`, when no type holds two `equals`-equal alternatives.
+/// any Array or Map; a Tuple with the same element names and naming mode; a JSON with the same set of typed paths, paired by path;
+/// a Variant with identical alternatives.
 /// A type is rebuilt with `cloneWithChildren` only when one of its children changed.
 /// Function transform_simple_types is applied to types that are not complex.
 /// Function transform_complex_types is applied to complex types after the recursive call to their nested types, or without it
