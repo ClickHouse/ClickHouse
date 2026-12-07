@@ -11,6 +11,7 @@
 #include <Common/DateLUT.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StackTrace.h>
+#include <Common/maskURIPassword.h>
 #include <Common/logger_useful.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 
@@ -128,15 +129,7 @@ void KafkaConsumer::createConsumer(cppkafka::Configuration consumer_config)
         cleanAssignment();
         waited_for_assignment = 0;
 
-        // for now we use slower (but reliable) sync commit in main loop, so no need to repeat
-        // try
-        // {
-        //     consumer->commit();
-        // }
-        // catch (cppkafka::HandleException & e)
-        // {
-        //     LOG_WARNING(log, "Commit error: {}", e.what());
-        // }
+        /// For now we use the slower (but reliable) synchronous commit in the main loop, so there is no need to commit here.
         num_rebalance_revocations++;
     });
 
@@ -604,6 +597,8 @@ void KafkaConsumer::trackCurrentBlockStart(const cppkafka::Message & message)
 void KafkaConsumer::setExceptionInfo(const std::string & text, bool with_stacktrace)
 {
     std::string enriched_text = text;
+    /// Errors of librdkafka do not come through `DB::Exception`, which masks credentials.
+    maskSecretsInText(enriched_text);
 
     if (with_stacktrace)
     {

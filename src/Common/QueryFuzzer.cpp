@@ -110,6 +110,7 @@
 #include <Parsers/ASTUseQuery.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/ASTWithElement.h>
+#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTCreateQuotaQuery.h>
 #include <Parsers/Access/ASTCreateRoleQuery.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
@@ -1122,8 +1123,7 @@ ASTPtr QueryFuzzer::makeFuzzedColumnTransformers()
                 makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x")),
                 makeASTFunction(func, make_intrusive<ASTIdentifier>("x")));
             lambda->setIsLambdaFunction(true);
-            apply->lambda = lambda;
-            apply->lambda_arg = "x";
+            apply->set(apply->lambda, lambda);
         }
         else
         {
@@ -2992,6 +2992,7 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
            "ZSTD",
            "ZXC",
            "GDeflate",
+           "MinLZ",
            "AES_128_GCM_SIV",
            "AES_256_GCM_SIV",
            "Delta",
@@ -3048,6 +3049,12 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
         else if (chosen == "GDeflate" && fuzz_rand() % 2 == 0)
             /// Optional compression level, 1 (fastest) to 12 (densest); default is 6.
             return makeASTFunction("GDeflate", make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 12 + 1)));
+        else if (chosen == "MinLZ" && fuzz_rand() % 2 == 0)
+        {
+            /// Optional compression level: -1, 1 or 2; default is 1.
+            const UInt64 level = fuzz_rand() % 3;
+            return makeASTFunction("MinLZ", level == 0 ? make_intrusive<ASTLiteral>(Int64(-1)) : make_intrusive<ASTLiteral>(level));
+        }
         else if ((chosen == "Delta" || chosen == "DoubleDelta" || chosen == "Gorilla") && fuzz_rand() % 2 == 0)
         {
             /// Optional data byte-size argument, shared by the three delta-style codecs.
@@ -5330,6 +5337,11 @@ ASTPtr QueryFuzzer::fuzzLiteralUnderExpressionList(ASTPtr child)
             static const Strings theta_ops = {"uniqThetaUnion", "uniqThetaIntersect", "uniqThetaNot"};
             child = makeASTFunction(pickRandomly(fuzz_rand, theta_ops), child, child->clone());
         }
+        /// Intersect two states of a function that supports it; both sides have the same type.
+        else if ((agg == "uniqState" || agg == "uniqExactState" || agg == "uniqThetaState") && fuzz_rand() % 3 == 0)
+        {
+            child = makeASTFunction("intersectAggregations", child, child->clone());
+        }
         if (fuzz_rand() % 3 == 0)
             child = makeASTFunction("finalizeAggregation", child);
     }
@@ -5642,6 +5654,20 @@ void QueryFuzzer::fuzzChildrenWithAlias(IAST & parent, ASTPtr & aliased_member)
     if (slot.has_value() && slot.value() < parent.children.size())
     {
         aliased_member = parent.children[slot.value()];
+    }
+}
+
+/// Fuzz `children` for a node whose members alias entries of it, the members being those that
+/// `IAST::forEachPointerToChild` names. `fuzz` can swap an element outright, so every such member
+/// is pointed at the new element afterwards.
+void QueryFuzzer::fuzzChildrenAndUpdatePointers(IAST & parent)
+{
+    for (auto & child : parent.children)
+    {
+        const IAST * old_ptr = child.get();
+        fuzz(child);
+        if (child.get() != old_ptr)
+            parent.updatePointerToChild(old_ptr, child);
     }
 }
 
@@ -7110,7 +7136,7 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
              "detectLanguage",
              "detectLanguageMixed"},
             /// Word-level NLP (language/extension + word)
-            {"stem", "lemmatize", "synonyms"},
+            {"stem", "lemmatize"},
             /// AI functions over (text, const String arg, [params]): instruction / condition / language / model
             {"aiEmbed", "aiExtract", "aiFilter", "aiTranslate"},
             /// AI functions over (text, const Array(String) categories, [params])
@@ -9696,7 +9722,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     {
         if (fuzz_rand() % 50 == 0)
             apply->column_name_prefix = fuzz_rand() % 2 == 0 ? "" : "f_";
-        fuzz(apply->children);
+        /// The lambda or the parameters of the function are among the children.
+        fuzzChildrenAndUpdatePointers(*apply);
     }
     else if (auto * except_transformer = typeid_cast<ASTColumnsExceptTransformer *>(ast.get()))
     {
@@ -10119,9 +10146,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
 
             /// Clear all mode-specific fields so no stale data from the old mode remains.
             ttl_elem->if_exists = false;
-            ttl_elem->group_by_key.clear();
-            ttl_elem->group_by_assignments.clear();
-            ttl_elem->recompression_codec.reset();
+            ttl_elem->setGroupBy({}, {});
+            ttl_elem->setRecompressionCodec(nullptr);
 
             if (ttl_elem->mode == TTLMode::MOVE)
             {
@@ -10129,7 +10155,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
             else if (ttl_elem->mode == TTLMode::RECOMPRESS)
             {
-                ttl_elem->recompression_codec = makeASTFunction("CODEC", makeASTFunction("LZ4"));
+                ttl_elem->setRecompressionCodec(makeASTFunction("CODEC", makeASTFunction("LZ4")));
             }
         }
         if (ttl_elem->mode == TTLMode::MOVE)
@@ -10142,27 +10168,38 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         else if (ttl_elem->mode == TTLMode::GROUP_BY)
         {
-            if (ttl_elem->group_by_key.empty())
+            ASTs keys = ttl_elem->group_by_key;
+            ASTs assignments = ttl_elem->group_by_assignments;
+            if (keys.empty())
             {
                 /// GROUP_BY requires at least one key; seed with the TTL expression.
-                ttl_elem->group_by_key.push_back(ttl_elem->ttl()->clone());
+                keys.push_back(ttl_elem->ttl()->clone());
             }
             /// The key has to be a prefix of the sorting key, so permuting it reaches that check
-            if (ttl_elem->group_by_key.size() > 1 && fuzz_rand() % 20 == 0)
-                std::shuffle(ttl_elem->group_by_key.begin(), ttl_elem->group_by_key.end(), fuzz_rand);
-            if (ttl_elem->group_by_assignments.size() > 1 && fuzz_rand() % 20 == 0)
-                std::shuffle(ttl_elem->group_by_assignments.begin(), ttl_elem->group_by_assignments.end(), fuzz_rand);
-            fuzz(ttl_elem->group_by_key);
-            fuzz(ttl_elem->group_by_assignments);
+            if (keys.size() > 1 && fuzz_rand() % 20 == 0)
+                std::shuffle(keys.begin(), keys.end(), fuzz_rand);
+            if (assignments.size() > 1 && fuzz_rand() % 20 == 0)
+                std::shuffle(assignments.begin(), assignments.end(), fuzz_rand);
+            ttl_elem->setGroupBy(std::move(keys), std::move(assignments));
         }
         else if (ttl_elem->mode == TTLMode::RECOMPRESS && fuzz_rand() % 10 == 0)
         {
             /// RECOMPRESS requires a codec; synthesize CODEC(LZ4) and immediately randomize it.
-            ttl_elem->recompression_codec.reset();
-            ttl_elem->recompression_codec = makeASTFunction("CODEC", makeASTFunction("LZ4"));
-            fuzzCodecFunction(*ttl_elem->recompression_codec->as<ASTFunction>());
+            auto codec = makeASTFunction("CODEC", makeASTFunction("LZ4"));
+            fuzzCodecFunction(*codec);
+            ttl_elem->setRecompressionCodec(codec);
         }
-        fuzz(ttl_elem->children);
+        /// The keys and the assignments of `GROUP BY` are among the children, as well as the codec of
+        /// `RECOMPRESS`, which is not an expression and is fuzzed only by `fuzzCodecFunction`.
+        for (auto & child : ttl_elem->children)
+        {
+            if (child == ttl_elem->recompression_codec)
+                continue;
+            const IAST * old_ptr = child.get();
+            fuzz(child);
+            if (child.get() != old_ptr)
+                ttl_elem->updatePointerToChild(old_ptr, child);
+        }
     }
     else if (auto * stats_decl = typeid_cast<ASTStatisticsDeclaration *>(ast.get()))
     {
@@ -10268,7 +10305,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             show_tables->like.clear();
         else if (fuzz_rand() % 20 == 0)
             show_tables->like = makeFuzzedLikePattern();
-        fuzz(show_tables->children);
+        /// The `WHERE` and `LIMIT` expressions are among the children.
+        fuzzChildrenAndUpdatePointers(*show_tables);
     }
     else if (auto * show_columns = typeid_cast<ASTShowColumnsQuery *>(ast.get()))
     {
@@ -10284,13 +10322,15 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             show_columns->like.clear();
         else if (fuzz_rand() % 20 == 0)
             show_columns->like = makeFuzzedLikePattern();
-        fuzz(show_columns->children);
+        /// The `WHERE` and `LIMIT` expressions are among the children.
+        fuzzChildrenAndUpdatePointers(*show_columns);
     }
     else if (auto * show_indexes = typeid_cast<ASTShowIndexesQuery *>(ast.get()))
     {
         if (fuzz_rand() % 10 == 0)
             show_indexes->extended = !show_indexes->extended;
-        fuzz(show_indexes->children);
+        /// The `WHERE` expression is among the children.
+        fuzzChildrenAndUpdatePointers(*show_indexes);
     }
     else if (auto * show_functions = typeid_cast<ASTShowFunctionsQuery *>(ast.get()))
     {
@@ -10560,9 +10600,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         if (create_policy->is_restrictive.has_value() && fuzz_rand() % 10 == 0)
             create_policy->is_restrictive = !*create_policy->is_restrictive;
-        for (auto & [filter_type, filter_expr] : create_policy->filters)
-            if (filter_expr)
-                fuzz(filter_expr);
+        /// The filters are the children.
+        fuzzChildrenAndUpdatePointers(*create_policy);
     }
     else if (auto * create_quota = typeid_cast<ASTCreateQuotaQuery *>(ast.get()))
     {
@@ -10636,9 +10675,21 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     {
         if (fuzz_rand() % 10 == 0)
             backup->kind = (backup->kind == ASTBackupQuery::BACKUP) ? ASTBackupQuery::RESTORE : ASTBackupQuery::BACKUP;
-        if (backup->settings)
-            fuzz(backup->settings);
-        fuzz(backup->children);
+        /// The settings and the partitions of the elements are among the children. `fuzz` can swap
+        /// a child outright, and the members that point to the names of the backups are typed,
+        /// so a swapped name is not taken.
+        for (auto & child : backup->children)
+        {
+            const IAST * old_ptr = child.get();
+            ASTPtr fuzzed = child;
+            fuzz(fuzzed);
+            if (fuzzed.get() == old_ptr)
+                continue;
+            if (old_ptr == backup->backup_name || old_ptr == backup->base_backup_name || old_ptr == backup->base_snapshot_name)
+                continue;
+            child = std::move(fuzzed);
+            backup->updatePointerToChild(old_ptr, child);
+        }
     }
     else if (auto * check_table = typeid_cast<ASTCheckTableQuery *>(ast.get()))
     {
@@ -10656,9 +10707,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         {
             if (!check_table->part_name.empty() && fuzz_rand() % 10 == 0)
                 check_table->part_name.clear();
-            if (check_table->partition)
-                fuzz(check_table->partition);
-            fuzz(check_table->children);
+            /// The partition is one of the children.
+            fuzzChildrenAndUpdatePointers(*check_table);
         }
     }
     else if (auto * describe = typeid_cast<ASTDescribeQuery *>(ast.get()))
@@ -10694,6 +10744,11 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             else if (!snapshot->element.table_name.empty())
                 snapshot->element.type = ASTSnapshotQuery::TABLE;
         }
+    }
+    else if (auto * create_masking_policy = typeid_cast<ASTCreateMaskingPolicyQuery *>(ast.get()))
+    {
+        /// The expressions are the children.
+        fuzzChildrenAndUpdatePointers(*create_masking_policy);
     }
     else
     {
