@@ -85,6 +85,7 @@ struct HashJoinBuildLayout
     size_t num_build_streams;
     size_t num_slots;
     bool widen_probe = false;
+    std::optional<HashJoinProbeEntry> previous_probe{};
 
     /// One-bucket maps behind one slot, whatever the number of build streams.
     static HashJoinBuildLayout oneBucket(size_t num_build_streams) { return {false, std::max<size_t>(1, num_build_streams), 1}; }
@@ -96,10 +97,11 @@ struct HashJoinBuildLayout
         return {true, streams, std::min<size_t>(std::bit_ceil(streams), NUM_HASH_TABLE_BUCKETS)};
     }
 
-    [[nodiscard]] HashJoinBuildLayout withWideProbe() const
+    [[nodiscard]] HashJoinBuildLayout withWideProbe(std::optional<HashJoinProbeEntry> previous_probe_) const
     {
         HashJoinBuildLayout layout = *this;
         layout.widen_probe = true;
+        layout.previous_probe = previous_probe_;
         return layout;
     }
 };
@@ -278,7 +280,7 @@ public:
     /// stream, so its output row order stays reproducible.
     bool supportParallelJoin() const override { return build_layout.num_slots > 1; }
     size_t getMaxBuildThreads() const override { return build_layout.num_build_streams; }
-    bool resizeProbeSideToMaxStreams() const override { return build_layout.widen_probe; }
+    bool resizeProbeSideToMaxStreams(size_t num_streams, size_t max_block_size) const override;
 
     bool supportParallelNonJoinedBlocksProcessing() const override;
 
@@ -848,6 +850,8 @@ private:
 
     /// Rows emitted from hash-table matches across all probe threads (excludes default/miss rows).
     std::optional<size_t> hash_table_matches;
+    std::atomic<size_t> probe_rows{0};
+    std::atomic<size_t> probe_blocks{0};
 
     /// Whether the maps store keys alone, see `JoinMapsKind::Set`. Decided once, before they are created.
     bool use_set_maps = false;

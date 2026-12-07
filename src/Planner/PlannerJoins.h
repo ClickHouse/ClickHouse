@@ -6,6 +6,7 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/TableJoin.h>
@@ -273,6 +274,7 @@ struct JoinAlgorithmParams
 
     std::optional<UInt64> rhs_size_estimation;
     bool keep_probe_width = false;
+    std::optional<HashJoinProbeEntry> previous_probe;
     std::optional<UInt64> result_rows_estimation;
 
     /// The rows of the right side from this host's own estimate of its read, for the choice of packed `String` keys when

@@ -173,9 +173,9 @@ size_t SpillingHashJoin::getMaxBuildThreads() const
     return hash_join->getMaxBuildThreads();
 }
 
-bool SpillingHashJoin::resizeProbeSideToMaxStreams() const
+bool SpillingHashJoin::resizeProbeSideToMaxStreams(size_t num_streams, size_t max_block_size) const
 {
-    return hash_join->resizeProbeSideToMaxStreams();
+    return hash_join->resizeProbeSideToMaxStreams(num_streams, max_block_size);
 }
 
 std::string SpillingHashJoin::getAlgorithm() const

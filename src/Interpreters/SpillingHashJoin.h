@@ -107,7 +107,7 @@ public:
 
     bool supportParallelJoin() const override;
     size_t getMaxBuildThreads() const override;
-    bool resizeProbeSideToMaxStreams() const override;
+    bool resizeProbeSideToMaxStreams(size_t num_streams, size_t max_block_size) const override;
     bool supportParallelNonJoinedBlocksProcessing() const override;
     bool isParallelNonJoinedProcessingEnabled() const override;
 

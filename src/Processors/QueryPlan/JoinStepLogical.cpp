@@ -2817,12 +2817,20 @@ void JoinStepLogical::buildPhysicalJoin(
         if (join_step->right_relation.estimated_rows)
             join_step->join_algorithm_params->rhs_size_estimation = join_step->right_relation.estimated_rows;
 
+        /// The probe that the previous run of this join measured replaces its estimate.
+        if (join_output_key_hash)
+            join_step->join_algorithm_params->previous_probe = getHashJoinProbeHint(StatsCollectingParams{
+                /*key_=*/join_output_key_hash,
+                /*enable=*/optimization_settings.collect_hash_table_stats_during_joins,
+                optimization_settings.max_entries_for_hash_table_stats,
+                optimization_settings.max_size_to_preallocate_for_joins});
+
         /// An exact or index-derived count bounds the rows read; a statistics estimate does not. An estimate of
         /// at most one row is trusted anyway: if it is wrong, the probe only keeps its single stream.
         const auto & probe = join_step->left_relation;
         const auto & build = join_step->right_relation;
         const auto & op = join_step->getJoinOperator();
-        join_step->join_algorithm_params->keep_probe_width = (probe.estimated_rows
+        join_step->join_algorithm_params->keep_probe_width = (!join_step->join_algorithm_params->previous_probe && probe.estimated_rows
             && (*probe.estimated_rows <= 1
                 || ((probe.rows_exact || probe.source == RowEstimateSource::PrimaryIndex)
                     && *probe.estimated_rows <= join_settings.max_block_size)))

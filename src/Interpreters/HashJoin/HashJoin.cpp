@@ -1562,6 +1562,12 @@ JoinResultPtr HashJoin::joinBlock(Block block)
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot join after data has been released");
 
+    if (stats_collecting_params.match.isCollectionAndUseEnabled() && block.rows() != 0)
+    {
+        probe_rows.fetch_add(block.rows(), std::memory_order_relaxed);
+        probe_blocks.fetch_add(1, std::memory_order_relaxed);
+    }
+
     for (const auto & onexpr : table_join->getClauses())
     {
         auto cond_column_name = onexpr.condColumnNames();
@@ -1572,6 +1578,16 @@ JoinResultPtr HashJoin::joinBlock(Block block)
     materializeColumnsFromLeftBlock(block);
 
     return std::make_unique<ContinuationResult>(*this, ScatteredBlock(std::move(block)));
+}
+
+bool HashJoin::resizeProbeSideToMaxStreams(size_t num_streams, size_t max_block_size) const
+{
+    if (!build_layout.widen_probe)
+        return false;
+    /// A probe that its previous run measured at most one block per stream and at most `max_block_size` rows keeps its width.
+    if (const auto & probe = build_layout.previous_probe)
+        return probe->rows > max_block_size || probe->blocks > num_streams;
+    return num_streams == 1;
 }
 
 HashJoin::~HashJoin()
@@ -1597,6 +1613,11 @@ HashJoin::~HashJoin()
 
             if (stats_collecting_params.match.isCollectionAndUseEnabled() && probe_phase_finished && hash_table_matches.has_value())
                 getHashTablesStatistics<HashJoinMatchEntry>().update({.matches = *hash_table_matches}, stats_collecting_params.match);
+
+            if (stats_collecting_params.match.isCollectionAndUseEnabled() && probe_phase_finished)
+                getHashTablesStatistics<HashJoinProbeEntry>().update(
+                    {.rows = probe_rows.load(std::memory_order_relaxed), .blocks = probe_blocks.load(std::memory_order_relaxed)},
+                    stats_collecting_params.match);
         }
     }
     catch (...)

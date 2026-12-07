@@ -27,6 +27,8 @@ DROP TABLE IF EXISTS t_probe_width_memory;
 DROP TABLE IF EXISTS t_probe_width_memory_one;
 DROP TABLE IF EXISTS t_probe_width_arrays;
 DROP TABLE IF EXISTS t_probe_width_grown;
+DROP TABLE IF EXISTS t_probe_width_one_block;
+DROP TABLE IF EXISTS t_probe_width_facts;
 
 -- 1000 rows with an estimate, below the threshold: the layout is serial.
 CREATE TABLE t_probe_width_dim (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
@@ -146,6 +148,60 @@ SELECT 'cached size of a grown probe, cache hit', countIf(explain LIKE '%r[cache
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT count() FROM t_probe_width_dim AS l JOIN t_probe_width_grown AS r ON l.k = r.k SETTINGS query_plan_join_swap_table = 'true');
 SELECT 'cached size of a grown probe', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM t_probe_width_dim AS l JOIN t_probe_width_grown AS r ON l.k = r.k SETTINGS query_plan_join_swap_table = 'true');
+
+-- From the next run on, the probe of the previous run decides instead of the estimates and the number of streams:
+-- a probe keeps its width if it had at most `max_block_size` rows and at most one block per stream.
+SELECT 'two-stream probe, first run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_dim AS r ON l.number = r.k);
+SELECT count() FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_dim AS r ON l.number = r.k FORMAT Null;
+SELECT 'two-stream probe, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_dim AS r ON l.number = r.k);
+
+SELECT 'small probe, first run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM numbers(1000) AS l JOIN t_probe_width_dim AS r ON l.number = r.k);
+SELECT count() FROM numbers(1000) AS l JOIN t_probe_width_dim AS r ON l.number = r.k FORMAT Null;
+SELECT 'small probe, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM numbers(1000) AS l JOIN t_probe_width_dim AS r ON l.number = r.k);
+
+-- One block of more than `max_block_size` rows.
+CREATE TABLE t_probe_width_one_block (k UInt64) ENGINE = Memory;
+INSERT INTO t_probe_width_one_block SELECT number FROM numbers(100000) SETTINGS max_block_size = 1000000, max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+SELECT 'one-block probe, first run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM t_probe_width_one_block AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
+SELECT count() FROM t_probe_width_one_block AS l JOIN t_probe_width_dim AS r ON l.k = r.k FORMAT Null;
+SELECT 'one-block probe, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM t_probe_width_one_block AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
+
+-- Fewer than `max_block_size` rows in more blocks than streams.
+SELECT 'probe of small blocks, first run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT number FROM numbers(650000) WHERE number % 100 = 0) AS l JOIN t_probe_width_dim AS r ON l.number = r.k SETTINGS min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0);
+SELECT count() FROM (SELECT number FROM numbers(650000) WHERE number % 100 = 0) AS l JOIN t_probe_width_dim AS r ON l.number = r.k SETTINGS min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0 FORMAT Null;
+SELECT 'probe of small blocks, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT number FROM numbers(650000) WHERE number % 100 = 0) AS l JOIN t_probe_width_dim AS r ON l.number = r.k SETTINGS min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0);
+
+-- The rows of the previous run replace a wrong estimate.
+SELECT 'ties estimated as one row, estimated', countIf(explain LIKE '%l[no_stats~1] ⋈ %')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats ORDER BY intDiv(k, 1000000) LIMIT 1 WITH TIES) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
+SELECT 'ties estimated as one row, first run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats ORDER BY intDiv(k, 1000000) LIMIT 1 WITH TIES) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
+SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats ORDER BY intDiv(k, 1000000) LIMIT 1 WITH TIES) AS l JOIN t_probe_width_dim AS r ON l.v = r.k FORMAT Null;
+SELECT 'ties estimated as one row, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats ORDER BY intDiv(k, 1000000) LIMIT 1 WITH TIES) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
+
+-- A remote probe of two shards and a remote right side, whose cached size makes the layout serial.
+CREATE TABLE t_probe_width_facts (k UInt64, s String) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', auto_statistics_types = '';
+INSERT INTO t_probe_width_facts SELECT number % 1000, toString(number) FROM numbers(200000);
+SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts)) AS l JOIN (SELECT * FROM remote('127.0.0.1', currentDatabase(), t_probe_width_dim)) AS r ON l.k = r.k FORMAT Null;
+SELECT 'two-shard probe, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts)) AS l JOIN (SELECT * FROM remote('127.0.0.1', currentDatabase(), t_probe_width_dim)) AS r ON l.k = r.k);
+
+-- A widened two-stream probe of a RIGHT join returns the same rows.
+SELECT count(), sum(cityHash64(r.k, r.v, l.number)) FROM (SELECT number FROM numbers(500, 500000) UNION ALL SELECT number FROM numbers(500, 500000)) AS l RIGHT JOIN t_probe_width_dim AS r ON l.number = r.k;
+SELECT 'two-stream RIGHT probe, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count(), sum(cityHash64(r.k, r.v, l.number)) FROM (SELECT number FROM numbers(500, 500000) UNION ALL SELECT number FROM numbers(500, 500000)) AS l RIGHT JOIN t_probe_width_dim AS r ON l.number = r.k);
+SELECT count(), sum(cityHash64(r.k, r.v, l.number)) FROM (SELECT number FROM numbers(500, 500000) UNION ALL SELECT number FROM numbers(500, 500000)) AS l RIGHT JOIN t_probe_width_dim AS r ON l.number = r.k;
+SELECT count(), sum(cityHash64(r.k, r.v, l.number)) FROM (SELECT number FROM numbers(500, 500000) UNION ALL SELECT number FROM numbers(500, 500000)) AS l RIGHT JOIN t_probe_width_dim AS r ON l.number = r.k SETTINGS collect_hash_table_stats_during_joins = 0;
 SET collect_hash_table_stats_during_joins = 0, use_hash_table_stats_for_join_reordering = 0;
 
 -- Results do not change, and RIGHT and FULL joins emit each unmatched right row once.
@@ -162,3 +218,5 @@ DROP TABLE t_probe_width_memory;
 DROP TABLE t_probe_width_memory_one;
 DROP TABLE t_probe_width_arrays;
 DROP TABLE t_probe_width_grown;
+DROP TABLE t_probe_width_one_block;
+DROP TABLE t_probe_width_facts;

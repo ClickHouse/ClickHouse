@@ -1233,7 +1233,7 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     /// `PARALLEL` tells the kinds that can have a parallel layout from the ones that always build one part.
     if (!parallel_layout && params.hash_join_layout == HashJoinLayout::AUTO && !params.keep_probe_width
         && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, params.rhs_size_estimation, params.parallel_hash_join_threshold))
-        build_layout = build_layout.withWideProbe();
+        build_layout = build_layout.withWideProbe(params.previous_probe);
 
     if (table_join->kind() == JoinKind::Paste)
         return std::make_shared<PasteJoin>(table_join, right_table_expression_header);

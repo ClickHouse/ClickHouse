@@ -104,6 +104,12 @@ std::optional<HashTablesCacheStatistics> getHashTablesCacheStatistics()
         res.hits += hash_join_match_stats->hits;
         res.misses += hash_join_match_stats->misses;
     }
+    if (auto hash_join_probe_stats = getHashTablesStatistics<HashJoinProbeEntry>().getCacheStats())
+    {
+        res.entries += hash_join_probe_stats->entries;
+        res.hits += hash_join_probe_stats->hits;
+        res.misses += hash_join_probe_stats->misses;
+    }
     if (auto radix_uniq_exact_stats = getHashTablesStatistics<RadixUniqExactEntry>().getCacheStats())
     {
         res.entries += radix_uniq_exact_stats->entries;
@@ -175,8 +181,16 @@ std::optional<HashJoinMatchEntry> getHashJoinMatchHint(const DB::StatsCollecting
     return std::nullopt;
 }
 
+std::optional<HashJoinProbeEntry> getHashJoinProbeHint(const DB::StatsCollectingParams & stats_collecting_params)
+{
+    if (stats_collecting_params.isCollectionAndUseEnabled())
+        return DB::getHashTablesStatistics<HashJoinProbeEntry>().getSizeHint(stats_collecting_params);
+    return std::nullopt;
+}
+
 template class HashTablesStatistics<AggregationEntry>;
 template class HashTablesStatistics<HashJoinEntry>;
 template class HashTablesStatistics<HashJoinMatchEntry>;
+template class HashTablesStatistics<HashJoinProbeEntry>;
 template class HashTablesStatistics<RadixUniqExactEntry>;
 }

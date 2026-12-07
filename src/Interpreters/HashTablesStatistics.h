@@ -133,6 +133,20 @@ struct HashJoinMatchEntry
     size_t matches; // number of hash-table matches for a specific hash join.
 };
 
+/// The rows and blocks that the probe side of a hash join processed on a run that read the whole probe side.
+struct HashJoinProbeEntry
+{
+    [[nodiscard]] bool shouldBeUpdated(const HashJoinProbeEntry & new_entry) const
+    {
+        return rows < new_entry.rows || blocks < new_entry.blocks || new_entry.rows < rows / 2 || new_entry.blocks < blocks / 2;
+    }
+
+    [[nodiscard]] std::string dump() const { return fmt::format("rows={}, blocks={}", rows, blocks); }
+
+    size_t rows;
+    size_t blocks;
+};
+
 /// The statistics of the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`).
 struct RadixUniqExactEntry
 {
@@ -201,4 +215,5 @@ std::optional<HashTablesCacheStatistics> getHashTablesCacheStatistics();
 std::optional<AggregationEntry> getSizeHint(const DB::StatsCollectingParams & stats_collecting_params, size_t tables_cnt);
 std::optional<HashJoinEntry> getSizeHint(const DB::StatsCollectingParams & stats_collecting_params);
 std::optional<HashJoinMatchEntry> getHashJoinMatchHint(const DB::StatsCollectingParams & stats_collecting_params);
+std::optional<HashJoinProbeEntry> getHashJoinProbeHint(const DB::StatsCollectingParams & stats_collecting_params);
 }
