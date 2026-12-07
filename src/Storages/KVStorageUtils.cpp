@@ -26,7 +26,6 @@
 #include <Functions/IFunction.h>
 
 #include <Storages/MergeTree/KeyCondition.h>
-#include <IO/WriteBufferFromString.h>
 
 namespace DB
 {
@@ -214,13 +213,6 @@ bool traverseDAGFilterSingleColumn(
         /// `IN` compares the key with the set elements in their own type (see `Set::execute`).
         if (floatValuesMissKeyValues(set_column_ptr, set_data_type_ptr, primary_key_type, removeLowCardinalityAndNullable(set_data_type_ptr)))
             return false;
-
-        /// `IN` matches a floating-point zero of the set with the key value that converts to the zero of either
-        /// sign (`'-0'` for a `String` key), but the cast below yields only one serialized key (`'0'`).
-        /// Check before the cast, which loses the information that the element is a floating-point zero.
-        for (size_t row = 0; row < set_column_ptr->size(); ++row)
-            if (anyFieldSatisfies((*set_column_ptr)[row], isFloatZeroField))
-                return false;
 
         // In case set values can be safely casted to PK data type, simply convert them,
         // and return as filter.
@@ -468,11 +460,6 @@ bool traverseDAGFilter(
                     Field field;
                     set_elements[col]->get(row, field);
 
-                    /// A floating-point zero matches the key value that converts to the zero of either sign
-                    /// (`'-0'` for a `String` key), but the conversion below yields only one key (`'0'`).
-                    if (anyFieldSatisfies(field, isFloatZeroField))
-                        return false;
-
                     /// Converted with the type of the element it comes from, and with the wrappers
                     /// stripped: without it a date-family element is reinterpreted in the key's unit space.
                     DataTypePtr element_type;
@@ -556,13 +543,6 @@ bool traverseDAGFilter(
     return false;
 }
 
-/// `-0.` and `0.` are equal but serialize to different keys, and the readers merge equal keys before the lookup,
-/// so a key set holding a floating-point zero cannot find both.
-bool hasFloatZeroKey(const FieldVector & keys)
-{
-    return std::ranges::any_of(keys, [](const Field & key) { return anyFieldSatisfies(key, isFloatZeroField); });
-}
-
 }
 
 std::pair<FieldVectorPtr, bool> getFilterKeys(
@@ -576,7 +556,7 @@ std::pair<FieldVectorPtr, bool> getFilterKeys(
     FieldVectorPtr res = std::make_shared<FieldVector>();
     auto matched_keys = traverseDAGFilterSingleColumn(primary_key, primary_key_type, predicate, context, res);
 
-    return std::make_pair(res, !matched_keys || hasFloatZeroKey(*res));
+    return std::make_pair(res, !matched_keys);
 }
 
 std::pair<FieldVectorPtr, bool> getFilterKeys(
@@ -593,7 +573,7 @@ std::pair<FieldVectorPtr, bool> getFilterKeys(
     FieldVectorPtr res = std::make_shared<FieldVector>();
     auto matched_keys = traverseDAGFilter(primary_keys, primary_key_types, predicate, context, res);
 
-    return std::make_pair(res, !matched_keys || hasFloatZeroKey(*res));
+    return std::make_pair(res, !matched_keys);
 }
 
 std::vector<std::string> serializeKeysToRawString(

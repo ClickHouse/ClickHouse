@@ -9,6 +9,8 @@
 
 #include <Poco/JSON/Array.h>
 
+#include <algorithm>
+
 
 namespace DB
 {
@@ -17,6 +19,15 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+}
+
+bool ASTTTLElement::hasSecretParts() const
+{
+    auto has_secret_parts = [](const ASTPtr & ast) { return ast->hasSecretParts(); };
+    return std::ranges::any_of(group_by_key, has_secret_parts)
+        || std::ranges::any_of(group_by_assignments, has_secret_parts)
+        || (recompression_codec && recompression_codec->hasSecretParts())
+        || childrenHaveSecretParts();
 }
 
 ASTPtr ASTTTLElement::clone() const
@@ -120,12 +131,7 @@ void ASTTTLElement::readJSON(const Poco::JSON::Object & json)
 
     auto where_child = r.readExpressionChild("where_expr");
     if (where_child)
-    {
-        /// `ParserTTLElement` accepts `WHERE` only after `DELETE`, the only mode that applies it.
-        if (mode != TTLMode::DELETE)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "'where_expr' is only valid for TTL DELETE during AST JSON deserialization");
         setWhere(std::move(where_child));
-    }
 
     auto arr = r.getArray("group_by_key");
     if (arr)
