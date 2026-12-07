@@ -108,7 +108,7 @@ void IColumn::updateHashWithValueRange(size_t begin, size_t end, SipHash & hash)
         updateHashWithValue(i, hash);
 }
 
-ColumnPtr IColumn::createWithOffsets(const Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+ColumnPtr IColumn::createWithOffsets(OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     if (offsets.size() + shift != size())
         throw Exception(
@@ -140,7 +140,7 @@ ColumnPtr IColumn::createWithOffsets(const Offsets & offsets, const ColumnConst 
     return res;
 }
 
-size_t IColumn::estimateCardinalityInPermutedRange(const IColumn::Permutation & /*permutation*/, const EqualRange & equal_range) const
+size_t IColumn::estimateCardinalityInPermutedRange(IColumn::PermutationView /*permutation*/, const EqualRange & equal_range) const
 {
     return equal_range.size();
 }
@@ -352,7 +352,7 @@ bool isColumnConst(const IColumn & column)
 }
 
 template <typename Derived, typename Parent>
-VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatter(size_t num_columns, const IColumn::Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatter(size_t num_columns, IColumn::SelectorView selector) const
 {
     const auto & self = static_cast<const Derived &>(*this);
     size_t num_rows = self.size();
@@ -384,7 +384,7 @@ void IColumnHelper<Derived, Parent>::gather(ColumnGathererStream & gatherer)
 }
 
 void IColumn::insertFromEither(
-    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, const Filter & condition)
+    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, FilterView condition)
 {
     for (size_t row = 0; row < condition.size(); ++row)
     {
@@ -396,7 +396,7 @@ void IColumn::insertFromEither(
 }
 
 template <bool src_true_is_const, bool src_false_is_const, typename Derived>
-static void insertFromEitherImpl(Derived & dst, const IColumn & src_true, const IColumn & src_false, const IColumn::Filter & condition)
+static void insertFromEitherImpl(Derived & dst, const IColumn & src_true, const IColumn & src_false, IColumn::FilterView condition)
 {
     static constexpr size_t chunk_size = 64;
 
@@ -448,7 +448,7 @@ static void insertFromEitherImpl(Derived & dst, const IColumn & src_true, const 
 
 template <typename Derived, typename Parent>
 void IColumnHelper<Derived, Parent>::insertFromEither(
-    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, const IColumn::Filter & condition)
+    const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
 {
     auto & dst = static_cast<Derived &>(*this);
     if (src_true_is_const && src_false_is_const)

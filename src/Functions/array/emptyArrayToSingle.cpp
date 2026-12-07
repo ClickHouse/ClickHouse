@@ -46,7 +46,7 @@ namespace
 
         template <typename T, bool nullable>
         bool executeNumber(
-            const IColumn & src_data, const ColumnArray::Offsets & src_offsets,
+            const IColumn & src_data, ColumnArray::OffsetsView src_offsets,
             IColumn & res_data_col, ColumnArray::Offsets & res_offsets,
             const NullMap * src_null_map,
             NullMap * res_null_map,
@@ -113,7 +113,7 @@ namespace
 
         template <bool nullable>
         bool executeFixedString(
-            const IColumn & src_data, const ColumnArray::Offsets & src_offsets,
+            const IColumn & src_data, ColumnArray::OffsetsView src_offsets,
             IColumn & res_data_col, ColumnArray::Offsets & res_offsets,
             const NullMap * src_null_map,
             NullMap * res_null_map)
@@ -179,7 +179,7 @@ namespace
 
         template <bool nullable>
         bool executeString(
-            const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets,
+            const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets,
             IColumn & res_data_col, ColumnArray::Offsets & res_array_offsets,
             const NullMap * src_null_map,
             NullMap * res_null_map)
@@ -271,7 +271,7 @@ namespace
 
         template <bool nullable>
         void executeGeneric(
-            const IColumn & src_data, const ColumnArray::Offsets & src_offsets,
+            const IColumn & src_data, ColumnArray::OffsetsView src_offsets,
             IColumn & res_data, ColumnArray::Offsets & res_offsets,
             const NullMap * src_null_map,
             NullMap * res_null_map,
@@ -323,7 +323,7 @@ namespace
 
         template <bool nullable>
         void executeDispatch(
-            const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets,
+            const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets,
             IColumn & res_data_col, ColumnArray::Offsets & res_array_offsets,
             const NullMap * src_null_map,
             NullMap * res_null_map,
