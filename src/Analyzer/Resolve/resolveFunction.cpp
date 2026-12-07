@@ -1800,7 +1800,7 @@ ProjectionNames QueryAnalyzer::resolveInWithCorrelatedSubquery(
         const bool right_is_bool = isBool(right_key_type);
         if (which_right.isFloat() || right_is_bool)
         {
-            /// The set compares floats by their bits: `nan` is a member of a set with `nan`, `-0.` is not of one with `0.`.
+            /// The set compares floats by their bits after replacing `-0.` with `0.`, so `nan` is a member of a set with `nan`.
             /// It converts a key of a `Bool` column even of the same type, turning every byte but 0 into `true`, and
             /// compares bytes.
             String reinterpret_function_name = "reinterpretAsUInt64";
@@ -1810,15 +1810,25 @@ ProjectionNames QueryAnalyzer::resolveInWithCorrelatedSubquery(
                 reinterpret_function_name = "reinterpretAsUInt16";
             else if (which_right.isFloat32())
                 reinterpret_function_name = "reinterpretAsUInt32";
-            auto left_value = left_key_type->getName() == right_key_type->getName() && !right_is_bool ? make_unresolved_key(i) : make_converted_left_key();
-            comparisons.push_back(make_function_node("equals",
-                {make_function_node(reinterpret_function_name, {std::move(left_value)}),
-                 make_function_node(reinterpret_function_name, {std::move(right_value)})}));
+            auto make_key_bits = [&](const std::function<QueryTreeNodePtr()> & make_value)
+            {
+                auto bits = make_function_node(reinterpret_function_name, {make_value()});
+                if (right_is_bool)
+                    return bits;
+                return make_function_node("if",
+                    {make_function_node("equals", {make_value(), std::make_shared<ConstantNode>(static_cast<UInt64>(0))}),
+                     std::make_shared<ConstantNode>(static_cast<UInt64>(0)),
+                     std::move(bits)});
+            };
+            const bool convert_left = left_key_type->getName() != right_key_type->getName() || right_is_bool;
+            auto make_left_value = [&] { return convert_left ? make_converted_left_key() : make_unresolved_key(i); };
+            auto make_right_value = [&] { return QueryTreeNodePtr(std::make_shared<IdentifierNode>(Identifier{column_names[i]})); };
+            comparisons.push_back(make_function_node("equals", {make_key_bits(make_left_value), make_key_bits(make_right_value)}));
         }
         else if (left_key_type->getName() == right_key_type->getName()
             || (isNativeInteger(left_key_type) && isNativeInteger(right_key_type) && !isBool(left_key_type) && !isBool(right_key_type)))
         {
-            /// Not for a float on the left: `equals` merged into a join condition compares floats by bits, so `-0. = 0` fails.
+            /// Not for a float on the left, which the set converts to the key type first.
             comparisons.push_back(make_function_node("equals", {make_unresolved_key(i), std::move(right_value)}));
         }
         else
