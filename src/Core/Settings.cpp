@@ -618,6 +618,10 @@ See also:
     DECLARE(Milliseconds, rabbitmq_max_wait_ms, 5000, R"(
 The wait time for reading from RabbitMQ before retry.
 )", 0) \
+    DECLARE(Milliseconds, pulsar_max_wait_ms, 5000, R"(
+The wait time for reading from Pulsar before retry.
+)", 0, \
+        {"26.12", 5000, 5000, "New setting for the Pulsar storage engine: the wait time for reading from Pulsar before retry."}) \
     DECLARE(UInt64, poll_interval, DBMS_DEFAULT_POLL_INTERVAL, R"(
 Block at the query wait loop on the server for the specified number of seconds.
 )", 0) \
@@ -755,14 +759,20 @@ Max number of requests that can be issued simultaneously before hitting request 
     DECLARE(UInt64, s3_list_object_keys_size, S3::DEFAULT_LIST_OBJECT_KEYS_SIZE, R"(
 Maximum number of files that could be returned in batch by ListObject request
 )", 0) \
-    DECLARE(UInt64, s3_list_object_parallelism, 1, R"(
+    DECLARE(UInt64, s3_list_object_parallelism, 16, R"(
 Number of concurrent `ListObjects` requests used to list files when the path contains globs, for reads from S3-compatible object storage: the `s3` table function, the `S3` table engine, the `s3Cluster` table function, and the `gcs`, `cosn`, `oss` aliases of them.
 
-When greater than `1`, the matching files are listed by walking the "directory" tree (the common prefixes formed by the `/` delimiter) with this many threads in parallel, instead of paginating the whole prefix in a single serial stream. This can dramatically speed up queries over buckets with millions of objects, especially for hierarchically partitioned layouts (e.g. `year=*/month=*/`), where whole non-matching subtrees are pruned during the walk.
+When greater than `1`, the matching files are listed by walking the "directory" tree (the common prefixes formed by the `/` delimiter) with up to this many threads in parallel, instead of paginating the whole prefix in a single serial stream. This can dramatically speed up queries over buckets with millions of objects, especially for hierarchically partitioned layouts (e.g. `year=*/month=*/`), where whole non-matching subtrees are pruned during the walk.
 
-A value of `1` (the default) keeps the previous serial listing behavior. Recursive globs (`**`) always use serial listing.
+The listing starts as the serial listing does: with the first two pages (see `s3_list_object_keys_size`) of the keys under the fixed prefix of the path. If all keys fit in them, the listing is the same as the serial one: the same requests, and the files in the lexicographic order of their keys. Otherwise the files of these pages come first. If the pages show many "directories" with few files each, none of which the path excludes, the listing goes on as the serial one. Otherwise the walk lists only the keys after these pages, with threads that are started on demand. The exceptions are a query that reads the `_tags` virtual column and an S3 Express directory bucket: there the walk starts right away.
+
+The walk lists the files in an unspecified order, so they are read in an unspecified order too. It also lists every "directory" with a request of its own, with the `/` delimiter, and probes the keys with requests for a single key, while the serial listing requests only the fixed prefix of the path, without a delimiter, `s3_list_object_keys_size` keys per page. So the credentials must allow such requests: a bucket policy that allows `s3:ListBucket` only for that exact prefix, only without a delimiter, or only with a certain number of keys per page, is enough for the serial listing, but not for the walk. Use `s3_list_object_parallelism = 1` with such a policy.
+
+Schema inference and the detection of hive partitioning always use the serial listing, so their results do not depend on this setting.
+
+A value of `0` or `1` keeps the serial listing, as in the versions before 26.12. Recursive globs (`**`) always use serial listing.
 )", 0, \
-        {"26.12", 1, 1, "New setting to list globbed paths on S3-compatible object storage (the `s3` and `s3Cluster` table functions, the `S3` table engine, and their `gcs`, `cosn`, `oss` aliases) with several concurrent `ListObjects` requests by walking the common-prefix tree in parallel."}) \
+        {"26.12", 1, 16, "New setting to list globbed paths on S3-compatible object storage (the `s3` and `s3Cluster` table functions, the `S3` table engine, and their `gcs`, `cosn`, `oss` aliases) with several concurrent `ListObjects` requests by walking the common-prefix tree in parallel. previous_value=1 so `compatibility` with versions before 26.12 restores the pre-existing behavior (serial listing)."}) \
     DECLARE(Bool, s3_use_adaptive_timeouts, S3::DEFAULT_USE_ADAPTIVE_TIMEOUTS, R"(
 When set to `true` than for all s3 requests first two attempts are made with low send and receive timeouts.
 When set to `false` than all attempts are made with identical timeouts.
@@ -847,9 +857,15 @@ Disable it for S3-compatible storages that reject user-defined object metadata. 
 )", 0, \
         {"26.11", true, true, "New setting to disable the idempotency id in the metadata of objects uploaded to S3."}) \
     DECLARE(Bool, s3_validate_etag_on_read, true, R"(
-When reading an object from S3 (or an S3-compatible store such as GCS), check that every GET request returns the same ETag that was observed when the object was listed. A single file read issues many ranged GET requests; if the object is overwritten in place between them (for example by an external writer rewriting a fixed key), the reads can otherwise be stitched together from two different object generations and surface as a corrupted checksum or parse error. When a mismatch is detected the read fails with `S3_OBJECT_CHANGED_DURING_READ` instead of returning inconsistent data. Disable only for workloads that intentionally read objects that are being overwritten and can tolerate inconsistent reads. Not applied to the files of Iceberg tables that are read without an object metadata request (manifests, and Parquet and ORC data files read through a table), which are never overwritten.
+When reading an object from S3 (or an S3-compatible store such as GCS), check that every GET request returns the same ETag that was observed when the object was listed. With the native GCS client (`use_native_gcs`), every read request is instead pinned to the object generation observed at listing time with an `IfGenerationMatch` precondition. A single file read issues many ranged GET requests; if the object is overwritten in place between them (for example by an external writer rewriting a fixed key), the reads can otherwise be stitched together from two different object generations and surface as a corrupted checksum or parse error. When a mismatch is detected the read fails with `S3_OBJECT_CHANGED_DURING_READ` instead of returning inconsistent data. Disable only for workloads that intentionally read objects that are being overwritten and can tolerate inconsistent reads. Not applied to the files of Iceberg tables that are read without an object metadata request (manifests, and Parquet and ORC data files read through a table), which are never overwritten.
 )", 0, \
         {"26.7", false, true, "New setting to detect concurrent in-place overwrites of S3/GCS objects during a read by validating the GET response ETag against the listed one. previous_value=false so `compatibility` with versions before 26.7 restores the pre-existing behavior (no validation)."}) \
+    DECLARE(Bool, use_native_gcs, false, R"(
+Experimental. Use the native Google Cloud Storage client (google-cloud-cpp, the GCS JSON API) for the `gcs` table function and dynamic disks with `object_storage_type = gcs`, instead of the default S3-compatibility path (the GCS XML API via the AWS SDK). The `GCS` table engine always uses the S3-compatibility path.
+
+For the `gcs` table function, the native client authenticates with Application Default Credentials, `google_adc_*` refresh-token credentials, `NOSIGN` or `use_environment_credentials = 0` rather than S3 HMAC access-key/secret pairs. Service-account keys are available for server-configured GCS disks. Enable it to talk to GCS natively; leave it disabled (the default) to keep the existing S3-compatible behavior, including positional HMAC credentials.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to use the native Google Cloud SDK (google-cloud-cpp) for the `gcs` table function and dynamic GCS disks instead of the S3-compatibility path. Default `false` keeps the existing S3-compatible behavior."}) \
     DECLARE(Bool, azure_validate_etag_on_read, true, R"(
 When reading a blob from Azure Blob Storage through the `azureBlobStorage` / `azureBlobStorageCluster` table functions or the `AzureBlobStorage` table engine, pin every `GET` request to the generation of the blob that was observed when it was listed by sending its `ETag` in `If-Match`, and check the `ETag` of the response. A single file read issues many ranged `GET` requests; if the blob is overwritten in place between them (for example by an external writer rewriting a fixed key), the reads can otherwise be stitched together from two different generations of the blob and surface as a corrupted checksum or parse error. The size recorded at listing time is also used as the right bound of the read, so it is only correct for the generation it was recorded for. When a mismatch is detected the read fails with `AZURE_OBJECT_CHANGED_DURING_READ` instead of returning inconsistent data. Disable only for workloads that intentionally read blobs that are being overwritten and can tolerate inconsistent reads. Not applied to the files of Iceberg tables that are read without an object metadata request (manifests, and Parquet and ORC data files read through a table), which are never overwritten.
 )", 0, \
@@ -1069,6 +1085,25 @@ Possible values:
 Timeout in seconds for a single Arrow Flight request. It bounds the whole request: for a read that is the entire result stream, not just the wait for the first record batch. Zero means no timeout, in which case a Flight server that accepts a request and never answers blocks the query until the connection is closed.
 )", 0, \
         {"26.10", 0, 300, "New setting bounding a single Arrow Flight request. No timeout was set before, so a Flight server that accepted a request and never answered blocked the query indefinitely; 0 restores that behavior."}) \
+    DECLARE(Bool, bigquery_use_storage_read_api, false, R"(
+Read from BigQuery (the `bigquery` table function and the `BigQuery` table engine) through the [BigQuery Storage Read API](https://cloud.google.com/bigquery/docs/reference/storage) instead of the `tabledata.list` method of the REST API.
+
+The Storage Read API returns the rows as Arrow record batches over several streams that are read in parallel, at most as many as the query has threads for. Only the columns the query uses are read, and the conditions of `WHERE` that BigQuery evaluates the same way as ClickHouse are sent to BigQuery (see `bigquery_storage_read_api_filter_push_down`), which uses them to skip partitions and clustered blocks. It is much faster than `tabledata.list`, which returns the rows as JSON through one sequential cursor.
+
+The Storage Read API has requirements that `tabledata.list` does not have:
+- The credentials need the permission `bigquery.readsessions.create` (the role `roles/bigquery.readSessionUser`) on the project the read session is created in. It is the billing project: the `billing_project` argument, by default the project of the service account, or else the project of the table.
+- The data read is billed to that project, while `tabledata.list` is free of charge.
+- `INTERVAL` and `RANGE` columns cannot be read.
+
+The number of read sessions, the number of streams and the size of the data that BigQuery estimates the sessions to scan are available as the profile events `BigQueryStorageReadSessions`, `BigQueryStorageReadStreams` and `BigQueryStorageReadEstimatedBytesScanned`.
+)", 0, \
+        {"26.12", false, false, "New setting to read from BigQuery through the Storage Read API (parallel streams of Arrow record batches with projection and filter pushdown) instead of `tabledata.list`."}) \
+    DECLARE(Bool, bigquery_storage_read_api_filter_push_down, true, R"(
+When reading from BigQuery through the Storage Read API (`bigquery_use_storage_read_api`), send the conditions of `WHERE` that BigQuery evaluates the same way as ClickHouse to BigQuery as the row restriction of the read session, so that BigQuery returns only the rows that satisfy them and skips the partitions and clustered blocks that have none.
+
+These are comparisons of a column with a constant (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) for columns of the types `INT64`, `FLOAT64`, `BOOL`, `STRING` (without a collation), `DATE`, `DATETIME` (declared in a time zone with a fixed offset, such as `UTC`), `TIMESTAMP`, `NUMERIC` and `BIGNUMERIC`, combined with `AND`, `OR` and `NOT`. The whole condition is still evaluated by ClickHouse, so a condition that is not sent only means that more rows are read. `EXPLAIN actions = 1` shows the row restriction of a query.
+)", 0, \
+        {"26.12", true, true, "New setting to push the filter of a query down to BigQuery when reading through the Storage Read API."}) \
     DECLARE(UInt64, hsts_max_age, 0, R"(
 Expired time for HSTS. 0 means disable HSTS.
 )", 0) \
@@ -1099,7 +1134,8 @@ The cache applies to both wide and compact parts, including the parts of project
 An entry holds a contiguous range of granules of one stripe: a granule enters the cache only after it has been read from its first row to its last, a read is served from the cache granule by granule, and ranges written by different reads are merged, so reads that cut a part into different mark ranges share the entries.
 
 The cache also applies to `Parquet` files read from the local filesystem (the `file` table function and the `File` table engine), from object storages (`s3`, `azureBlobStorage` and their table engines), and by data lake tables. There an entry holds a chunk of 65536 rows of a column of one row group (the last chunk of a row group can be shorter), keyed by the path of the file, its version (the ETag of an object, or the modification time, inode and size of a local file), the column of the file and the type it is read as. A row group that uses the cache is read in these chunks, whatever the block size settings. A chunk is written to the cache as it is decoded, without a copy, if all its rows were read before any filter was applied to them: with `PREWHERE`, that is the case for the columns of the filter, while the other columns are read only for the rows that pass it. A column of a row group is served from the cache when all its chunks are there, so the chunks of a column that cannot all be written are taken back out of the cache. A local file is cached only once it has not been modified for a few seconds, so that its version identifies its content.
-)", EXPERIMENTAL, \
+)", BETA, \
+        {"26.12", false, false, "The columns cache was moved to Beta."}, \
         {"26.10", false, false, "New experimental setting to enable columns cache for MergeTree tables, disabled by default."}) \
     DECLARE(Bool, enable_reads_from_columns_cache, true, R"(
 Whether to read from the columns cache when `use_columns_cache` is enabled. Accepts 0 or 1. By default, 1 (enabled).
@@ -2853,7 +2889,7 @@ The plan carries the same information [`EXPLAIN ANALYZE`](/reference/statements/
 
 Only `SELECT` queries executed with the analyzer (`enable_analyzer = 1`, the default) are captured, and only where the row itself is written, so [`log_queries`](/reference/settings/session-settings/log#log_queries) must also be enabled. A query that failed during execution is captured with the plan it was running but without statistics. The column is empty on `QueryStart` rows, because no plan exists yet when they are written.
 
-The plan is masked with the [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) of the server, like the `query` column. A query in which a rule matches, in its text or in a query parameter, stores no plan, because constant folding can carry the masked text into the plan in a form no rule matches. Otherwise every text the plan holds, such as filter conditions, `IN` lists and output column names, is masked before it is stored. A query with secret arguments, such as the key of `encrypt`, stores no plan either, because they cannot be reliably hidden inside it.
+The plan is masked with the [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) of the server, like the `query` column. A query in which a rule matches, in its text or in a query parameter, stores no plan, because constant folding can carry the masked text into the plan in a form no rule matches. Otherwise every text the plan holds, such as filter conditions, `IN` lists and output column names, is masked before it is stored, and the credentials in it, such as those of a URL, are hidden like in the `query` column. A query with secret arguments, such as the key of `encrypt`, stores no plan either, because they cannot be reliably hidden inside it.
 
 Enabling this setting makes the captured query collect per-processor timings, which is the same instrumentation [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) uses, so it is not free. Queries that are not captured are unaffected. Use [`log_query_plans_probability`](/reference/settings/session-settings/log-query#log_query_plans_probability) to capture only a random sample of queries.
 
@@ -3142,9 +3178,11 @@ Possible values:
     DECLARE(Int64, http_zlib_compression_level, 3, R"(
 Sets the level of data compression in the response to an HTTP request if [enable_http_compression = 1](#enable_http_compression).
 
-The setting applies only to the zlib-based methods: `gzip` and `deflate`. The level for other methods (such as `zstd`, `lz4`, `br`, `xz`) is set by [output_format_compression_level](/reference/settings/formats/output-format#output_format_compression_level).
+The setting applies only to the zlib-based methods: `gzip` and `deflate`. Other methods (such as `zstd`, `lz4`, `br`, `xz`) use a fixed level, which is not configurable.
 
-Possible values: Numbers from 1 to 12. Levels above `9` require the default build with `libdeflate`; a build without `libdeflate` supports levels 1 to 9.
+The setting does not apply to the response body compressed by the [compression](#compression) setting or by a file extension in the URL path: its level is set by [output_format_compression_level](/reference/settings/formats/output-format#output_format_compression_level).
+
+Possible values: Numbers from 1 to 12.
 )", 0) \
     DECLARE(SnappyMode, snappy_mode, SnappyMode::Basic, R"(
 Controls the wire format used for snappy compression for generic file I/O paths such as `file` and `url`. HTTP `Content-Encoding: snappy` always uses the framing format and ignores this setting.
@@ -3398,6 +3436,17 @@ Not applied to `FINAL`, `ASOF`, joins with several disjuncts in `ON`, or when re
 )", 0, \
         {"26.10", false, true, "Enabled by default. A `full_sorting_merge` or `parallel_full_sorting_merge` JOIN of two MergeTree tables whose keys contain a prefix of both primary keys now runs as independent merge joins over primary-key ranges in parallel, instead of a single-threaded merge join. Hash joins are affected only when neither join runtime filters nor spilling to disk are in effect."}, \
         {"25.4", false, false, "New setting"}) \
+    \
+    DECLARE(Bool, query_plan_join_shard_by_partitions, false, R"(
+Execute a JOIN of two `MergeTree` tables partition by partition if both tables are partitioned by the same function of the join keys, for example both are `PARTITION BY toYYYYMM(date)` and joined `ON l.date = r.date`. Rows with equal join keys are then in the partitions with the same ID in both tables, so each group of partitions is joined with its own small hash table in its own stream, without scattering the rows by the hash of the keys. Partitions which cannot produce result rows are not read, for example for `INNER JOIN` the partitions present in only one table.
+
+If there are at least as many partitions to read as `max_threads`, they are split into `max_threads` groups of about the same size, and each group is read and joined by one thread. If there are fewer, every partition is a group, and the threads are divided between the groups in proportion to their sizes, at least one for a group, like the threads of a `Merge` table are divided between its tables. A join whose tables have one partition in common is executed as usual, but the other partitions are not read.
+
+A join which may spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) spills by groups: the threshold is divided between the groups in proportion to their threads, each group switches to the external join when its own right side reaches its share, and the other groups stay in memory. The share of a group is at least 1 MiB for each of its threads, or the whole threshold if it is less.
+
+Supported for `hash` and `parallel_hash` algorithms and `INNER`, `LEFT`, `RIGHT` and `FULL` joins with a single disjunct of equality conditions. Every element of the partition key must be a function of one column, which is a join key. Not applied if the partition key depends on a floating-point column or on a `DateTime` without an explicit time zone, or applies a function to an `Int8` or `Int16` column (the column could be an `Enum` when the parts were written), and to a table with a part whose partition is not the one the current partition key gives for the values in the part, which is possible after `ALTER TABLE ... MODIFY COLUMN` of a partition key column.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting"}) \
     \
     DECLARE(Bool, query_plan_join_multiway_merge, false, R"(
 Execute a subtree of `full_sorting_merge` inner joins whose keys are equal to each other as one merge join of all its inputs instead of a tree of two-input joins. Every input is read once in the order of the key and every column is copied to the result once.
@@ -4120,9 +4169,9 @@ Possible values:
 - `break`: stop executing the query and return the partial result.
 )", 0) \
     DECLARE(UInt64, prefer_external_sort_block_bytes, DEFAULT_BLOCK_SIZE * 256, R"(
-Preferred block size in bytes for spill files used by external `ORDER BY` and `DISTINCT`. Smaller blocks reduce memory usage when merging spill files.
+Preferred block size in bytes for the spill files of external `ORDER BY`, `DISTINCT` and `LIMIT BY`, and for the blocks that merging these files returns. Smaller blocks reduce memory usage when merging spill files.
 
-The block size is estimated from average row size, so blocks with unusually large rows can exceed this target. Set to `0` to size blocks by the row limit only.
+The block size is estimated from average row size, and a block keeps at least 128 rows, so blocks with large rows can exceed this target. Set to `0` to size blocks by the row limit only.
 )", 0, \
         {"24.5", 0, DEFAULT_BLOCK_SIZE * 256, "Prefer maximum block bytes for external sort, reduce the memory usage during merging."}) \
     DECLARE(UInt64, max_bytes_before_external_sort, 0, R"(
@@ -4155,7 +4204,8 @@ If memory usage after remerge does not reduced by this ratio, remerge will be di
     \
     DECLARE(UInt64, max_bytes_before_external_distinct, 0, R"(
 Query memory threshold, in bytes, for spilling `DISTINCT` data to disk. Actual memory usage can exceed
-this threshold.
+this threshold. Spilling also waits until `DISTINCT` itself holds the smaller of the threshold and about
+16 MiB, since spilling less would free little memory.
 
 `0` disables this threshold. If `max_bytes_ratio_before_external_distinct` also provides a threshold,
 the smaller is used. Set both settings to `0` to disable spilling.
@@ -4172,6 +4222,26 @@ Values must be at least `0` and less than `1`. `0` disables this threshold. With
 query, server or user memory limit, the ratio has no effect.
 )", 0, \
         {"26.9", 0., 0.5, "New setting to enable spilling of `DISTINCT` to disk when memory usage exceeds the given ratio of available memory. If 0, only `max_bytes_before_external_distinct` applies."}) \
+    DECLARE(UInt64, max_bytes_before_external_limit_by, 0, R"(
+Query memory threshold, in bytes, for spilling `LIMIT BY` data to disk. Actual memory usage can exceed
+this threshold. Spilling also waits until `LIMIT BY` itself holds the smaller of the threshold and about
+16 MiB, since spilling less would free little memory. A negative limit or offset does not spill.
+
+`0` disables this threshold. If `max_bytes_ratio_before_external_limit_by` also provides a threshold,
+the smaller is used. Set both settings to `0` to disable spilling.
+
+See [LIMIT BY in external memory](/reference/statements/select/limit-by#limit-by-in-external-memory).
+)", 0, \
+        {"26.12", 0, 0, "New setting to enable spilling of `LIMIT BY` to disk when memory usage exceeds the given threshold in bytes. If 0, only `max_bytes_ratio_before_external_limit_by` applies."}) \
+    DECLARE(Double, max_bytes_ratio_before_external_limit_by, 0.5, R"(
+Fraction of the memory available under the query's `max_memory_usage` and the server or user memory limits,
+used to calculate the external `LIMIT BY` threshold at the start of execution. For example, `0.5` uses half
+of the available memory. The userspace page cache above `page_cache_min_size` counts as available memory.
+
+Values must be at least `0` and less than `1`. `0` disables this threshold. Without an applicable
+query, server or user memory limit, the ratio has no effect.
+)", 0, \
+        {"26.12", 0., 0.5, "New setting to enable spilling of `LIMIT BY` to disk when memory usage exceeds the given ratio of available memory. If 0, only `max_bytes_before_external_limit_by` applies."}) \
     \
     DECLARE(UInt64, max_bytes_before_external_set, 0, R"(
 Query memory threshold, in bytes, for spilling the set of `IN` with a subquery to disk, while the set is
@@ -4596,8 +4666,7 @@ and
 [`max_bytes_ratio_before_external_join`](#max_bytes_ratio_before_external_join).
 Because it is a cap rather than a trigger, setting it at or below the spill
 threshold normally makes the query fail before the join can spill at all —
-unless the join is spill-capable and `enable_adaptive_memory_spill_scheduler`
-forces a spill first, or
+unless
 `legacy_join_size_limits_trigger_spilling` turns this limit back into a spill
 trigger for the part of a join that already runs on disk.
 
@@ -4804,6 +4873,14 @@ Possible values:
 
 - Any positive integer. Recommended range of values: \[1000, 100000\].
 )", 0) \
+    DECLARE(UInt64ZeroOrAtLeastTwo, max_external_merge_fan_in, 64, R"(
+Limits the number of temporary files merged simultaneously for external sorting, including sorting for `full_sorting_merge` joins, external `DISTINCT` and external `LIMIT BY`. Any remaining in-memory run joins only the final merge and does not count toward this limit. Larger collections are reduced through intermediate merges on disk, which combine the smallest files first to minimize the amount of data rewritten.
+
+Smaller nonzero values reduce the number of active readers but can require more disk I/O. This setting does not change the spill threshold or bound total query memory.
+
+Possible values are `0` for unlimited fan-in, or integers starting from `2`. With `0`, all temporary files enter the final merge directly, without intermediate merges.
+)", 0, \
+        {"26.12", 0, 64, "New setting to limit the number of temporary files merged simultaneously for external sorting, including sorting for `full_sorting_merge` JOINs, external `DISTINCT` and external `LIMIT BY`. Any remaining in-memory run joins only the final merge and does not count toward this limit. A value of `0` preserves unlimited fan-in."}) \
     DECLARE(UInt64, join_on_disk_max_files_to_merge, 64, R"(
 Limits the number of files allowed for parallel sorting in MergeJoin operations when they are executed on disk.
 
@@ -5447,6 +5524,8 @@ Enables [GROUP BY](/reference/statements/select/group-by) optimization in [SELEC
 
 It also applies to a single `uniqExact` (or `count(DISTINCT)`) without `GROUP BY` over a table sorted by its argument: the distinct values are counted as they arrive in order, so they are not kept in memory. With several threads, the read is split into ranges of the sorting key that are counted in parallel; when it cannot be split (for example, for a floating-point argument or a function of the sorting key), the usual aggregation is used.
 
+With several threads, the read of one part, or of parts whose ranges of the sorting key do not overlap, can be split into ranges of the leading primary key columns that are `GROUP BY` keys. Every range is then aggregated by its own thread, without a final merge.
+
 Projections are chosen before the order of aggregation. If a [projection](/reference/engines/table-engines/mergetree-family/mergetree#projections) reads fewer granules than the table, it is used even when it is not sorted by the `GROUP BY` key, and the aggregation then keeps all the groups in memory instead of aggregating in order.
 
 Possible values:
@@ -5482,6 +5561,10 @@ Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adapt
 With this setting, repeated staged keys do not thaw a table, and a remembered verdict is ignored. The external aggregation settings still allow a growing frozen table to be written to disk and replaced with a new learning table.
 )", 0, \
         {"26.11", false, false, "New setting to keep the adaptive aggregator's local tables frozen whatever the repeats of the staged keys, ignoring a thaw verdict remembered in the hash-table statistics."}) \
+    DECLARE(Bool, adaptive_aggregator_combine_arg_min_max, true, R"(
+Lets the adaptive aggregator (see `enable_adaptive_aggregator`) combine rows of the same key that arrive close together into one, when every aggregate function is `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` or `min` by the same integer, `Decimal32`, `Decimal64`, date, time, `Enum` or `IPv4` column, optionally with `any` and `count`. Deduplication queries such as `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` then use less memory and often run faster, most when the table is sorted by the key or by time. The results are the same, except which of several rows with an equal ordering value `argMax` or `argMin` returns, and which row `any` takes its value from: it may be the row that `argMax` or `argMin` selects. Parallel aggregation does not define either anyway.
+)", 0, \
+        {"26.12", false, true, "New setting to combine rows of the same key in the adaptive aggregator when every aggregate function is argMax, argMin, max or min by the same column."}) \
     DECLARE(Bool, read_in_order_use_buffering, true, R"(
 Use buffering before merging while reading in order of primary key. It increases the parallelism of query execution
 )", 0, \
@@ -5817,11 +5900,11 @@ Disabled by default.
 )", 0, \
         {"26.5", false, false, "New setting to allow `from_zk` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
     DECLARE_WITH_ALIAS(Bool, s3_allow_server_credentials_in_user_queries, false, R"(
-Allow S3, Azure Blob Storage and MongoDB access that originates from user SQL to use server-managed credentials.
+Allow S3, native GCS, Azure Blob Storage and MongoDB access that originates from user SQL to use server-managed credentials.
 
 Also available under the alias `allow_server_credentials_in_user_queries`, as it applies to Azure as well.
 
-When disabled (the default), the `s3`/`s3Cluster` table functions, the `S3`/`S3Queue` engines, S3 named collections, dynamic `disk(type=s3, ...)` definitions, `BACKUP`/`RESTORE TO S3`, DataLake table-data reads, and `DataLakeCatalog` databases (Glue, BigLake) may not resolve credentials from the environment, instance metadata (IMDS), IRSA, ECS, instance profile, SSO, AWS config/credentials files, or the GCP OAuth metadata service. A request that asks for one of those server-managed sources (for example `use_environment_credentials = 1` or `http_client = gcp_oauth`) without supplying usable explicit credentials is rejected with `ACCESS_DENIED`. A request that asks for none of them is sent unsigned (anonymous), the same as if `NOSIGN` had been given.
+When disabled (the default), the `s3`/`s3Cluster` table functions, the `S3`/`S3Queue` engines, S3 named collections, dynamic `disk(type=s3, ...)` definitions, `BACKUP`/`RESTORE TO S3`, DataLake table-data reads, and `DataLakeCatalog` databases (Glue, BigLake) may not resolve credentials from the environment, instance metadata (IMDS), IRSA, ECS, instance profile, SSO, AWS config/credentials files, or the GCP OAuth metadata service. Native `gcs` table functions and dynamic native-GCS `disk(...)` definitions may not use Application Default Credentials, which likewise resolve the server's identity. A request that asks for one of those server-managed sources (for example `use_environment_credentials = 1`, `http_client = gcp_oauth`, or a credential-less native GCS request) without supplying usable explicit credentials is rejected with `ACCESS_DENIED`. A request that asks for none of them is sent unsigned (anonymous), the same as if `NOSIGN` had been given.
 
 `role_arn`-based STS assume-role (`extra_credentials(role_arn = '...')`) stays allowed even when this setting is disabled: the target role must explicitly trust the identity the server runs under, and only the assumed role's credentials ever sign the query's S3 requests, so the server's own credentials are not exposed to the query. This is the documented way to grant ClickHouse Cloud access to a private bucket. The role is assumed with the query's own base keys when the query supplies a complete pair; otherwise the STS AssumeRole call is signed by the server's ambient identity. Static keys from the server `<s3>`/endpoint config or from a named collection are never used as the STS base for a query-supplied role, and a `role_arn` configured in the server `<s3>` config is not applied to user queries at all. Dynamic `disk(type=s3, role_arn=...)` definitions remain covered by the restriction.
 
@@ -6011,7 +6094,7 @@ See also:
 )", 0) \
     \
     DECLARE(UInt64, min_free_disk_space_for_temporary_data, 0, R"(
-The minimum disk space to keep while writing temporary data used in external sorting and aggregation.
+The minimum free disk space, in bytes, to keep while writing temporary data for external sorting, `full_sorting_merge` joins, aggregation, `DISTINCT` and `LIMIT BY`.
 )", 0) \
     \
     DECLARE(DefaultTableEngine, default_temporary_table_engine, DefaultTableEngine::Memory, R"(
@@ -6125,6 +6208,23 @@ Possible values:
 - 1 - The truncated parts are removed at once.
 )", 0, \
         {"26.12", true, false, "New setting. `TRUNCATE` of a `MergeTree` table keeps the removed parts for `old_parts_lifetime` seconds instead of removing them at once"}) \
+    DECLARE(Bool, drop_partition_removes_parts_immediately, false, R"(
+If enabled, these queries remove the parts they drop from disk at once:
+
+- `DROP PARTITION` and `DROP PART`
+- `DETACH PARTITION` and `DETACH PART`
+- `REPLACE PARTITION`
+
+This applies to non-replicated `MergeTree` tables. Replicated tables always remove the parts at once. So does `REPLACE PARTITION` of a table created with the deprecated `MergeTree(date_column, ...)` syntax.
+
+Otherwise the dropped parts become inactive and are removed after `old_parts_lifetime` seconds, like the source parts of a merge. Running queries and readers with a stale list of parts can still read them.
+
+Possible values:
+
+- 0 - The dropped parts are removed after `old_parts_lifetime` seconds.
+- 1 - The dropped parts are removed at once.
+)", 0, \
+        {"26.12", true, false, "New setting. `DROP PARTITION`, `DROP PART`, `DETACH PARTITION|PART` and `REPLACE PARTITION` of a `MergeTree` table keep the removed parts for `old_parts_lifetime` seconds instead of removing them at once"}) \
     DECLARE(Bool, enable_scalar_subquery_optimization, true, R"(
 If it is set to true, prevent scalar subqueries from (de)serializing large scalar values and possibly avoid running the same subquery more than once.
 )", 0, \
@@ -6895,6 +6995,40 @@ Note that this is a compatibility setting for the analyzer to allow running some
         {"25.6", true, true, "New setting for backward compatibility with the old analyzer."}, \
         {"25.5", true, true, "New setting for backward compatibility with the old analyzer."}, \
         {"25.4", true, true, "New setting for backward compatibility with the old analyzer."}) \
+    DECLARE(Bool, implicit_merge_of_aggregate_function_states, true, R"(
+If an aggregate function is called with a single argument that is a state of the same aggregate function (a value of type [`AggregateFunction`](/reference/data-types/aggregatefunction)), the function merges the states, as if it was called with the [`-Merge`](/reference/functions/aggregate-functions/combinators#-merge) combinator: `sum(state)` is the same as `sumMerge(state)`.
+
+It also applies under other combinators: `sumIf(state, cond)` is the same as `sumMergeIf(state, cond)`, and `sumState(state)` is the same as `sumMergeState(state)`. Under the `-Tuple` combinator, the states are merged if every element of the tuple is a state of the function: `sumTuple((state1, state2))` is the same as `sumMergeTuple((state1, state2))`.
+
+The state must be compatible with the function, as for the `-Merge` combinator: `quantile(0.9)(state)` merges states of type `AggregateFunction(quantile(0.5), UInt64)`, while `uniqCombined(12)(state)` throws an exception for a state of type `AggregateFunction(uniqCombined(17), String)`.
+A state of another aggregate function is not merged: it is processed as an ordinary value by the functions that support it, or the query fails.
+To merge states regardless of the function, use the aggregate function [`merge`](/reference/functions/aggregate-functions/merge).
+
+The setting applies to the calls of aggregate functions in a query, including window functions. Functions that take the name of an aggregate function as an argument, such as `arrayReduce` and `initializeAggregation`, use the function exactly as it is named: pass `'sumMerge'` or `'merge'` to them to merge states.
+The setting does not apply to the query of a [projection](/reference/engines/table-engines/mergetree-family/mergetree#projections) either, because the parts store the result of this query: use the `-Merge` combinator in it. A query with `sum(state)` uses a projection with `sumMerge(state)`.
+
+If the setting is disabled, a state is always processed as an ordinary value, as in ClickHouse versions before 26.12.
+It makes a difference for the functions that accept values of any type: for a state of type `AggregateFunction(count)`, `count(state)` returns the merged count if the setting is enabled, and the number of rows if it is disabled.
+
+**Example**
+
+```sql
+SELECT sum(s), uniq(u), quantileExact(0.9)(q)
+FROM
+(
+    SELECT sumState(number) AS s, uniqState(number % 7) AS u, quantileExactState(number) AS q
+    FROM numbers(100)
+    GROUP BY number % 10
+);
+```
+
+```text
+┌─sum(s)─┬─uniq(u)─┬─quantileExact(0.9)(q)─┐
+│   4950 │       7 │                    90 │
+└────────┴─────────┴───────────────────────┘
+```
+)", 0, \
+        {"26.12", false, true, "New setting: an aggregate function merges the states of the same aggregate function passed as its single argument, so `sum(state)` is the same as `sumMerge(state)`. Previously, a state was always processed as an ordinary value, which is restored by `compatibility` below 26.12."}) \
     DECLARE(Bool, aggregate_functions_null_for_empty, false, R"(
 Enables or disables rewriting all aggregate functions in a query, adding [-OrNull](/reference/functions/aggregate-functions/combinators#-ornull) suffix to them. Enable it for SQL standard compatibility.
 It is implemented via query rewrite (similar to [count_distinct_implementation](#count_distinct_implementation) setting) to get consistent results for distributed queries.
@@ -7280,7 +7414,7 @@ If true, mutations (UPDATEs and DELETEs) which are not materialized in data part
 Allows lightweight updates, which write only the updated values to patch parts instead of rewriting whole data parts as a mutation does.
 
 If disabled, the `UPDATE` statement throws an exception, and `ALTER TABLE ... UPDATE` and lightweight `DELETE` do not use lightweight updates even if `alter_update_mode` or `lightweight_delete_mode` request them (with `lightweight_force` or `lightweight_update_force` they throw an exception).
-)", 0, allow_experimental_lightweight_update, \
+)", BETA, allow_experimental_lightweight_update, \
         {"25.8", false, true, "Lightweight updates were moved to Beta. Added an alias for setting 'allow_experimental_lightweight_update'."}, \
         {"25.5", false, false, "A new setting. At the time the setting was named `allow_experimental_lightweight_update`, which is now an alias of it."}) \
     DECLARE(Bool, apply_patch_parts, true, R"(
@@ -8331,6 +8465,17 @@ Possible values:
 - 1 - Enable
 )", 0, \
         {"26.6", false, true, "New setting that pushes a per-stream LIMIT BY into the sort pipeline when LIMIT BY's columns are a prefix of ORDER BY, reducing rows flowing through the final merge."}) \
+    DECLARE(Bool, query_plan_push_down_limit_below_limit_by, true, R"(
+For `ORDER BY ... LIMIT BY ... LIMIT` queries where [query_plan_push_limit_by_into_sort](#query_plan_push_limit_by_into_sort) applies, each sorted stream stops reading once the rows that `LIMIT BY` returns from this stream alone reach the `LIMIT` plus its `OFFSET`, because every further row of that stream sorts after them and cannot reach the result.
+
+Only takes effect if setting [query_plan_push_limit_by_into_sort](#query_plan_push_limit_by_into_sort) is 1.
+
+Possible values:
+
+- 0 - Disable
+- 1 - Enable
+)", 0, \
+        {"26.12", false, true, "New setting that lets each sorted stream of an `ORDER BY ... LIMIT BY ... LIMIT` query stop reading once the rows that `LIMIT BY` returns from it reach the `LIMIT`."}) \
     DECLARE(Bool, query_plan_fuse_filter_into_array_join, true, R"(
 Toggles a query-plan-level optimization which fuses a filter on `ARRAY JOIN`ed element columns into the `ARRAY JOIN` step, filtering the arrays in element space before expansion so that filtered-out elements are never expanded or replicated.
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
@@ -8825,12 +8970,20 @@ This is a per-user setting that controls whether a routed path-style request is 
         {"26.10", false, true, "Enabled by default: the HTTP interface interprets a `/database/` component of the URL path as the current database."}, \
         {"26.8", false, false, "New setting to recognize a database name in the URL path of HTTP requests."}) \
     DECLARE(Bool, http_allow_table_as_file, true, R"(
-If enabled, the HTTP interface recognizes the last URL path component as a table name in the form `table`, `table.format`, or `table.format.compression`. For `GET` and `HEAD`, the path is interpreted as `SELECT * FROM table`; for a path-based `PUT`, it identifies the existing destination table and input format for the upload.
+If enabled, the HTTP interface recognizes the last URL path component as a table name in the form `table`, `table.format`, or `table.format.compression`. For `GET` and `HEAD`, the path is interpreted as `SELECT * FROM table`; for a path-based `PUT`, it identifies the destination table and input format for the upload. The table must exist, unless [`http_put_create_table_with_inferred_schema_if_not_exists`](#http_put_create_table_with_inferred_schema_if_not_exists) is enabled.
 
 Like [`http_allow_database_as_path`](#http_allow_database_as_path), this is a per-user setting; routing of path-style requests is gated globally by the server-level `http_allow_path_requests` configuration setting (routing happens before authentication).
 )", 0, \
         {"26.10", false, true, "Enabled by default: the HTTP interface interprets the last URL path component as `table[.format[.compression]]` and answers it with `SELECT * FROM table`."}, \
         {"26.8", false, false, "New setting to recognize a table name in the URL path of HTTP requests, with optional format/compression extensions."}) \
+    DECLARE(Bool, http_put_create_table_with_inferred_schema_if_not_exists, false, R"(
+If enabled, a path-based HTTP `PUT` upload (such as `PUT /database/table.CSV`) creates the destination table when it does not exist, instead of failing with `UNKNOWN_TABLE`.
+
+The structure of the table is inferred from the uploaded data, the same way as for the `file`, `url` and `s3` table functions, so the format must support [schema inference](/concepts/features/operations/insert/schema-inference) and the schema inference settings apply. The table is created as by a `CREATE TABLE` query without the `ENGINE` and `ORDER BY` clauses: with the engine from the [`default_table_engine`](/reference/settings/session-settings/default#default_table_engine) setting and with an empty primary key.
+
+Creating the table requires the privileges of such a `CREATE TABLE` query (the `CREATE TABLE` privilege and, if the server requires grants for table engines, the `TABLE ENGINE` privilege for the default engine) in addition to the `INSERT` privilege. If the table exists, the setting has no effect, and the data is inserted into the existing table.
+)", 0, \
+        {"26.12", false, false, "New setting to create the destination table of a path-based HTTP `PUT` upload, with the structure inferred from the uploaded data."}) \
     DECLARE(Bool, http_allow_filters_as_path, true, R"(
 If enabled, the HTTP interface recognizes `/name=value/` components in the path (hive partitioning style) and translates them to filters combined with AND. Operators `>`, `<`, `>=`, `<=`, `!=`, `<>` are also recognized.
 
@@ -9037,7 +9190,7 @@ Max wait time when trying to read data for remote disk
 Max attempts to read with backoff
 )", 0) \
     DECLARE(Bool, cluster_function_process_archive_on_multiple_nodes, true, R"(
-If set to `true`, increases performance of processing archives in cluster functions. Should be set to `false` for compatibility and to avoid errors during upgrade to 25.7+ if using cluster functions with archives on earlier versions.
+If set to `true`, increases performance of processing archives in cluster functions. Should be set to `false` for compatibility and to avoid errors during upgrade to 25.7+ if using cluster functions with archives on earlier versions. It has no effect on `fileCluster`, which reads all files of an archive on the same node.
 )", 0, \
         {"25.7", false, true, "New setting"}) \
     DECLARE(UInt64, max_streams_for_files_processing_in_cluster_functions, 0, R"(
@@ -10191,7 +10344,7 @@ Use up to `max_parallel_replicas` the number of replicas from each shard for SEL
 )", 0, enable_parallel_replicas, \
         {"24.10", false, false, "Parallel replicas with read tasks became the Beta tier feature. The setting is also known by its alias `enable_parallel_replicas`."}) \
     DECLARE(UInt64, automatic_parallel_replicas_mode, 0, R"(
-Enable automatic switching to execution with parallel replicas based on collected statistics. Requires `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1` and providing `cluster_for_parallel_replicas`. With `enable_parallel_replicas = 2` parallel replicas are forced and the automatic mode is not applied.
+Enable automatic switching to execution with parallel replicas based on collected statistics. Requires `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1`, `enable_shared_storage_snapshot_in_query = 1` and providing `cluster_for_parallel_replicas`. With `enable_parallel_replicas = 2` parallel replicas are forced and the automatic mode is not applied.
 0 - disabled, 1 - enabled, 2 - only statistics collection is enabled (switching to execution with parallel replicas is disabled).
 )", 0, \
         {"25.12", 0, 0, "New setting"}) \
@@ -10226,6 +10379,12 @@ keeps running on one node, however the time comparison turns out.
 Set to 1 to accept any amount of duplicated reading, which restores the behaviour of only comparing times.
 )", 0, \
         {"26.10", 1.0, 0.5, "Automatic parallel replicas now declines a query that would repeat more than half of its reading on every replica. Previously there was no limit, which is what 1 still asks for."}) \
+    DECLARE(UInt64, automatic_parallel_replicas_max_counted_ranges, 1'000'000, R"(
+The number of ranges of compressed blocks automatic parallel replicas keep to measure the bytes a query reads while
+collecting its statistics. When it is exceeded, the bytes of the ranges kept are counted, the ranges are freed, and the
+counting starts over, so a block read both before and after is counted twice. 0 means no limit.
+)", 0, \
+        {"26.12", 0, 1'000'000, "New setting."}) \
     DECLARE(Float, automatic_parallel_replicas_statistics_drift_ratio, 1.5, R"(
 How much the rows a read selects may differ from the rows it selected when automatic parallel replicas collected its
 statistics, as the ratio of the larger to the smaller, before the statistics are considered stale and collected again
@@ -10414,6 +10573,18 @@ Turn it off to keep the condition above the read on the initiator, as versions b
 Allow parallel replicas to execute the outer query of a simple view over `MergeTree` tables (instead of the view's inner query), improving parallelization across nodes. Also applies to `UNION ALL` views whose branches all read from different `MergeTree` tables.
 )", BETA, \
         {"26.4", false, false, "New setting"}) \
+    DECLARE(SQLSecurityViewIsolation, sql_security_view_isolation, SQLSecurityViewIsolation::OPAQUE, R"(
+What a `SQL SECURITY DEFINER` or `NONE` view that hides rows from the user who reads it takes from the query of that user.
+
+Possible values:
+- `opaque` — Nothing. The view is read in full, and the conditions of the query are applied to its result.
+- `key_lookup` — The conditions of the form `column = constant` and `column IN (constants)`, if `column` is a column of the primary key or of the partition key of the `MergeTree` table the view reads. They are applied inside the view.
+
+`key_lookup` trades isolation for performance. From the amount of data a query reads, the user can learn if the rows that the view hides contain a given value of a key column. Do not use it if the values of the key columns are confidential.
+
+The value that the user who reads the view sets is ignored. The setting works only in the settings of the definer of the view, or in the default profile for a `SQL SECURITY NONE` view.
+)", 0, \
+        {"26.12", "opaque", "opaque", "New setting"}) \
     DECLARE(Bool, distributed_index_analysis, false, R"(
 Index analysis will be distributed across replicas.
 Beneficial for shared storage and huge amount of data in cluster.
@@ -10713,9 +10884,18 @@ Multiply the number of fetched nearest neighbors from the vector similarity inde
     DECLARE(Bool, vector_search_use_quantized_codes, false, R"(
 Enables a two-stage approximate vector search without index (brute force scan) over a `Quantized`-compressed column. When enabled, `ORDER BY L2Distance|cosineDistance(vec, reference) LIMIT k` against a column encoded with a `Quantized(...)` codec will
 1. scan and filter the quantized vectors (this step produces `k * vector_search_index_fetch_multiplier` results), and
-2. rescore the found vectors against original, full-precision vectors.
+2. rescore the found vectors against original, full-precision vectors (unless `vector_search_quantized_codes_with_rescoring = 0`).
 )", 0, \
         {"26.7", false, false, "New setting to opt into the two-stage approximate vector-search optimization over a Quantize(...) column codec; queries stay exact by default."}) \
+    DECLARE(Bool, vector_search_quantized_codes_with_rescoring, true, R"(
+If ClickHouse rescores the rows found by the vector search over the quantized codes (see `vector_search_use_quantized_codes`).
+With rescoring, ClickHouse computes the exact distance for the candidate rows from the full-precision vectors.
+Without rescoring, the rows are ordered by the approximate distance computed from the codes.
+The full-precision vectors are then not read, unless the query uses them otherwise.
+A selected `L2Distance` or `cosineDistance` returns the approximate distance, and `vector_search_index_fetch_multiplier` has no effect.
+Methods `rabitq` and `turboquant` cannot estimate `L2Distance`, nor `cosineDistance` over an `Array(UInt8)` column: such a query throws an exception without rescoring.
+)", 0, \
+        {"26.12", true, true, "New setting to skip the rescoring of the vector search over the quantized codes."}) \
     DECLARE(Bool, mongodb_throw_on_unsupported_query, true, R"(
 If enabled, MongoDB tables will return an error when a MongoDB query cannot be built. Otherwise, ClickHouse reads the full table and processes it locally.
 )", 0, \
@@ -10786,6 +10966,7 @@ Controls how data is split into tasks when executing a CLUSTER TABLE FUNCTION.
 This setting defines the granularity of work distribution across the cluster:
 - `file` — each task processes an entire file.
 - `bucket` — tasks are created per internal data block within a file (for example, Parquet row groups).
+  Formats without internal blocks, such as `CSV`, stay one task per file.
 
 Choosing finer granularity (like `bucket`) can improve parallelism when working with a small number of large files.
 For instance, if a Parquet file contains multiple row groups, enabling `bucket` granularity allows each group to be processed independently by different workers.
@@ -10851,13 +11032,20 @@ Possible values:
 
 - `auto` — `parallel_hash_join_threshold` decides, from the estimated number of rows in the right table. See that setting for a join without an estimate.
 - `serial` — the hash table is one part, filled by one thread, whatever the estimate.
-- `parallel` — the hash table is split into parts that up to `max_threads` threads fill at the same time (one thread with `max_threads = 1`), whatever the estimate.
+- `parallel` — the hash table is split into parts that up to `max_threads` threads fill at the same time (one thread with `max_threads = 1`), whatever the estimate. A grace hash join then also splits the hash table of a bucket that it loads from disk, and the streams of the query pipeline that join the bucket load it together, on up to `max_threads` threads. The join starts no threads for that: the load runs on the threads of the query, as the rest of the pipeline does. Under a memory limit, this needs more memory than loading on one thread.
+
+  A grace hash join still loads a bucket on one thread when:
+
+  - the join runs in one stream, as with `max_threads = 1`.
+  - the bucket's right-side data is one part. A part ends after the block that brings it to 8 MiB, so a bucket below 8 MiB is one part, and so is a bucket written as one block.
+  - `max_bytes_in_join` is set, or `legacy_join_size_limits_trigger_spilling` is enabled.
+  - the empty split hash table would take more than a quarter of the spill threshold (`max_bytes_before_external_join` or `max_bytes_ratio_before_external_join`).
 
 Some joins always build one part, whatever the value:
 
 - joins of other kinds, such as `CROSS`;
 - a join with a `Join` table or a key-value storage on the right;
-- each bucket of a grace hash join;
+- each bucket of a grace hash join, except the buckets that `parallel` loads on several threads;
 - the hash join that `join_algorithm = 'auto'` starts with when the join cannot spill to disk (for example with `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join` both `0`) and can switch to a partial merge join instead;
 - each per-shard join of `query_plan_join_shard_by_pk_ranges`.
 )", 0, \
@@ -10918,14 +11106,49 @@ snapshot, for [`use_iceberg_table_statistics_ndv`](#use_iceberg_table_statistics
 or Unity catalog throws.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting."}) \
+    DECLARE(Bool, iceberg_insert_merge_manifests, true, R"(
+An `INSERT` into an Iceberg table of format version 2 merges its new manifest files with the small manifest files of the
+previous snapshot, the way `MergeAppend` of Iceberg Java does, instead of only adding new manifest files. This bounds the
+number of manifest files that many small inserts leave behind, which otherwise grows with every insert and slows down
+reading until `OPTIMIZE TABLE ... MANIFEST` is run.
+
+The new manifest file of a partition takes over the entries of the newest manifest files of the previous snapshot with the
+same single partition, up to [iceberg_insert_manifest_target_size_bytes](#iceberg_insert_manifest_target_size_bytes) bytes
+of them, once there are at least [iceberg_insert_manifest_min_count_to_merge](#iceberg_insert_manifest_min_count_to_merge)
+manifest files together with the new one. Only manifest files with the partition spec, the schema and the file format of the
+insert are merged, and only of a single partition, so that `ALTER TABLE ... DROP PARTITION` keeps working. Nothing is merged
+with [iceberg_insert_single_manifest_for_all_partitions](#iceberg_insert_single_manifest_for_all_partitions).
+)", 0, \
+        {"26.12", false, true, "New setting."}) \
+    DECLARE(UInt64, iceberg_insert_manifest_min_count_to_merge, 20, R"(
+The minimum number of manifest files of a partition, the new manifest file of an `INSERT` into an Iceberg table included,
+before they are merged, see [iceberg_insert_merge_manifests](#iceberg_insert_merge_manifests).
+)", 0, \
+        {"26.12", 20, 20, "New setting."}) \
+    DECLARE(UInt64, iceberg_insert_manifest_target_size_bytes, 8388608, R"(
+The maximum total size of the manifest files of the previous snapshot that the new manifest file of an `INSERT` into an
+Iceberg table takes over, see
+[iceberg_insert_merge_manifests](#iceberg_insert_merge_manifests).
+)", 0, \
+        {"26.12", 8388608, 8388608, "New setting."}) \
     DECLARE(Bool, iceberg_insert_single_manifest_for_all_partitions, false, R"(
 An `INSERT` into a partitioned Iceberg table writes one manifest file for all the partitions it touches, like Spark
-and PyIceberg, instead of one manifest file per partition. This holds per insert stream: every stream commits its own
-snapshot with its own manifest, so an `INSERT` writes exactly one manifest only with `max_insert_threads = 1`.
+and PyIceberg, instead of one manifest file per partition. The insert streams commit together, so it is one manifest
+per snapshot the `INSERT` commits, see `iceberg_insert_snapshot_interval_minutes`.
 `OPTIMIZE TABLE ... MANIFEST` then also merges manifests of different partitions into one.
 `ALTER TABLE ... DROP PARTITION` cannot drop a partition whose manifest is shared with other partitions.
 )", 0, \
         {"26.11", false, false, "New setting."}) \
+    DECLARE(Float, iceberg_insert_snapshot_interval_minutes, 0, R"(
+How often, in minutes, an `INSERT` into an Iceberg table commits the rows it has inserted so far, so they become visible
+before the `INSERT` ends. A fraction of a minute is allowed. Every insert stream commits the data files it has written
+in a snapshot of their own at the first block it consumes once this interval has passed since it began or started its
+last commit, and the rest are committed at the end. So with `max_insert_threads` greater than `1`, every stream commits
+its own snapshots. With `0`, the `INSERT` commits one snapshot. An incremental refresh of a materialized view always
+commits one snapshot. A failure of the `INSERT` does not roll back the snapshots it has committed, and once the commit
+of a snapshot fails, the `INSERT` commits no more snapshots.
+)", 0, \
+        {"26.12", 0, 0, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_max_partitions, 100, R"(
 Max allowed partitions count per one insert operation for Iceberg table engine.
 )", 0, \
@@ -11045,6 +11268,20 @@ Possible values:
 - 1 - Enable
 )", 0, \
         {"25.12", false, true, "New setting. Add optimization to remove unused columns in query plan."}) \
+    DECLARE(Bool, query_plan_remove_unused_subcolumns, true, R"(
+Toggles a query-plan-level optimization which reads the subcolumns of a column in place of the whole column when the query uses nothing else of it. For example, `SELECT t.a FROM (SELECT * FROM tab)` reads only `t.a`.
+Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
+
+<Note>
+This is an expert-level setting which should only be used for debugging by developers. The setting may change in future in backward-incompatible ways or be removed.
+</Note>
+
+Possible values:
+
+- 0 - Disable
+- 1 - Enable
+)", 0, \
+        {"26.12", false, true, "New setting to read the subcolumns of a column in place of the whole column when the query uses nothing else of it."}) \
     DECLARE(Bool, kill_throw_if_noop, true, R"(
 Controls whether [`KILL QUERY`](/reference/statements/kill#kill-query) and [`KILL MUTATION`](/reference/statements/kill#kill-mutation) throw an exception when their `WHERE` clauses match no rows.
 
@@ -11174,7 +11411,7 @@ Max retries for parts update when using `select_sequential_consistency` with `Sh
 )", 0, \
         {"26.5", 10, 10, "New setting to reduce sporadic UNFINISHED errors in queries with sequential consistency for SharedMergeTree."}) \
     DECLARE(UInt64, max_bytes_before_external_join, 0, R"(
-If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk once it exceeds this many bytes. That happens only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. Once a non-zero threshold makes a join spill-capable, `enable_adaptive_memory_spill_scheduler` can force it to spill under memory pressure before the threshold is reached. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills, so the scheduler has nothing to trigger. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
+If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk once it exceeds this many bytes. That happens only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
 )", 0, \
         {"26.4", 0, 0, "New setting to control automatic spilling of hash joins to disk. Non-zero value enables spilling and sets the byte threshold."}) \
     DECLARE(Double, max_bytes_ratio_before_external_join, 0.5, R"(
@@ -11196,9 +11433,19 @@ Use hash tables that store the join keys alone, without a reference to a right r
 )", 0, \
         {"26.9", false, true, "New setting to store the join keys alone, without a reference to a right row, in the hash tables of joins whose result can never contain a value taken from a right row (`LEFT ANTI`, and `LEFT SEMI` when no right column is selected)."}) \
     DECLARE(Bool, enable_robin_hood_hash_for_joins, false, R"(
-Allow the hash tables of a hash join that splits its hash table into parts (see `hash_join_layout`) to switch to the Robin Hood mode when they become large, as the hash tables of aggregation do. A right table with more than about 8 million keys then takes up to two times less memory for its hash table, but the lookups of the join can be slower, depending on the keys.
+Makes the hash tables of a hash join that splits its hash table into parts (see `hash_join_layout`) switch to the Robin Hood mode when they become large, as the hash tables of aggregation do. A right table with more than about 8 million keys then takes up to two times less memory for its hash table, but the lookups of the join can be slower, depending on the keys.
+
+When it is enabled, `enable_robin_hood_hash_under_memory_pressure` has no effect. A join with a smaller right table then spills to disk or fails as it would without the Robin Hood mode.
 )", 0, \
         {"26.11", true, false, "New setting. In 26.10 the hash tables of the `parallel_hash` join used the Robin Hood mode when they became large, which saves memory but can make large joins slower."}) \
+    DECLARE(Bool, enable_robin_hood_hash_under_memory_pressure, true, R"(
+Lets a hash join stay in memory where it would otherwise spill to disk or fail with `MEMORY_LIMIT_EXCEEDED`, and return the same result. It applies to a hash join that splits its hash table into parts (see `hash_join_layout`). To do so, the join switches the parts to the Robin Hood mode. A part in that mode holds up to about 1.8 times more keys in the same memory, but its lookups can be slower.
+
+A part switches instead of growing when growing it would make the join spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) or exceed the memory limit of the query (`max_memory_usage`, or the limit of the user or of the server). If the join reaches its spill threshold anyway, it first rebuilds its parts in the Robin Hood mode in half their memory, when that is enough to stay in memory. The parts it did not rebuild switch when they next grow.
+
+It has no effect when `enable_robin_hood_hash_for_joins` is enabled. When both settings are disabled, the parts never switch to the Robin Hood mode.
+)", 0, \
+        {"26.12", false, true, "New setting. A hash join switches its hash tables to the Robin Hood mode when growing them would make it spill to disk or exceed the memory limit. At its spill threshold, it rebuilds them in that mode in half their memory."}) \
     DECLARE(Bool, enable_packed_string_keys_in_hash_join, true, R"(
 Makes `hash`, `parallel_hash` and `grace_hash` joins on a single `String` or `Nullable(String)` key faster and lowers their memory use. A join with `OR` qualifies when each of its conditions has a single such key.
 
@@ -11378,6 +11625,12 @@ Allows creation of tables with the [TimeSeries](/reference/engines/table-engines
 Read from the recent samples table of a [TimeSeries](/reference/engines/table-engines/integrations/time-series) table instead of the main samples table when the whole requested time range fits in the TTL window of the recent samples table (see the `recent_samples_ttl_seconds` setting of the TimeSeries table engine).
 )", PRIVATE_PREVIEW, \
         {"26.8", true, true, "New setting to read from the recent samples table of a TimeSeries table when the requested time range fits in its TTL window."}) \
+    DECLARE(Bool, enable_pulsar, false, R"(
+Allows creation of tables with the `Pulsar` table engine. Possible values:
+- 0 — the `Pulsar` table engine is disabled.
+- 1 — the `Pulsar` table engine is enabled.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to gate the new experimental `Pulsar` table engine."}) \
     DECLARE(UInt64, unique_key_max_encoded_size, 256, R"(
 Maximum size (in bytes) of the order-preserving binary encoding of a single `UNIQUE KEY` row.
 )", EXPERIMENTAL, \
@@ -11408,10 +11661,22 @@ Enables the `Quantized` compression codec.
 Enables the `SZ3` compression codec.
 )", EXPERIMENTAL, \
         {"26.8", false, false, "New setting to enable the experimental `SZ3` compression codec individually, without the `allow_experimental_codecs`."}) \
+    DECLARE(Bool, enable_wallaby_codec, false, R"(
+Allows using the experimental `Wallaby` compression codec.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to enable the experimental `Wallaby` compression codec individually, without the `allow_experimental_codecs`."}) \
+    DECLARE(Bool, enable_t64_codec_mask_variants, false, R"(
+Allows using the experimental `byte_mask` and `bit_mask` variants of the `T64` compression codec.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to enable the experimental `byte_mask` and `bit_mask` variants of the `T64` compression codec."}) \
     DECLARE(Bool, enable_gdeflate_codec, false, R"(
 Enables the `GDeflate` compression codec.
 )", EXPERIMENTAL, \
         {"26.11", false, false, "New setting to enable the experimental `GDeflate` compression codec."}) \
+    DECLARE(Bool, enable_minlz_codec, false, R"(
+Enables the `MinLZ` compression codec.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to enable the experimental `MinLZ` compression codec."}) \
     DECLARE(Bool, enable_zxc_codec, false, R"(
 Enables the `ZXC` compression codec.
 )", BETA, \
@@ -11709,11 +11974,6 @@ An explicit `SETTINGS` clause in the query still takes precedence.
 )", BETA, \
         {"26.10", false, false, "The `trino` dialect was moved to Beta."}, \
         {"26.9", false, false, "New setting to enable the `trino` value of the `dialect` setting, which translates Trino SQL syntax and maps Trino function names to ClickHouse equivalents."}) \
-    DECLARE(Bool, enable_adaptive_memory_spill_scheduler, false, R"(
-Adaptively spill eligible aggregation, sorting, `DISTINCT`, and hash-join processors to external storage under query memory pressure.
-Supported hash joins include `grace_hash` and the adaptive `hash` / `parallel_hash` path.
-)", EXPERIMENTAL, \
-        {"25.2", false, false, "New setting. Enable spill memory data into external storage adaptively."}) \
     DECLARE(Bool, allow_delta_lake_create_table, false, R"(
 Allow creating a new DeltaLake table using delta-kernel-rs or registering an existing one into a catalog. Creating a partitioned table (`PARTITION BY`) is not supported yet. In a `DataLakeCatalog` database the table is registered with its Delta schema, so declared ClickHouse types that map to a wider Delta type (e.g. `UInt8` -> `short`, `FixedString(N)` -> `string`) are read back as the Delta-mapped type rather than the declared one.
 )", EXPERIMENTAL, \
@@ -11885,6 +12145,10 @@ With `make_distributed_plan`, send join runtime filters built in one stage to th
 When `send_logs_level` forwards stateless-worker task logs to the coordinator, each worker task buffers at most this many log lines between status polls. Lines beyond the bound are dropped and their count is reported to the client. `0` means unbounded (never drops, but a stalled status poll can grow the buffer without limit).
 )", EXPERIMENTAL, \
         {"26.10", 100000, 100000, "New setting bounding how many log lines a stateless-worker task buffers for forwarding to the coordinator between status polls; excess lines are dropped and counted. New feature, so the previous value equals the default."}) \
+    DECLARE(Bool, enable_mssql, false, R"(
+Enable the `MSSQL` table engine and the `mssql` table function for integration with Microsoft SQL Server.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting."}) \
     DECLARE_WITH_ALIAS(Bool, enable_ytsaurus_table_engine, false, R"(
 Enable the `YTsaurus` table engine for integration with YTsaurus.
 )", EXPERIMENTAL, allow_experimental_ytsaurus_table_engine, \
@@ -11934,11 +12198,15 @@ Maximum number of elements in runtime filter that are stored as is in a set. Whe
         {"25.10", 10000, 10000, "New setting"}) \
     DECLARE(UInt64, join_runtime_bloom_filter_bytes, 512_KiB, R"(
 Size in bytes of a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
+
+A runtime filter that is not sent between servers rounds the size down to a multiple of 32 bytes, but not below 32 bytes.
 )", 0, \
         {"26.9", 512_KiB, 512_KiB, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 512_KiB, 512_KiB, "New setting"}) \
     DECLARE(UInt64, join_runtime_bloom_filter_hash_functions, 3, R"(
 Number of hash functions in a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
+
+It applies only to a runtime filter sent between servers (see `distributed_plan_join_runtime_filters`). Any other runtime filter sets one bit in each of the 8 words of a 32-byte block.
 )", 0, \
         {"26.9", 3, 3, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 3, 3, "New setting"}) \
@@ -11954,6 +12222,8 @@ Number of blocks that are skipped before trying to dynamically re-enable a runti
         {"26.1", 30, 30, "New setting"}) \
     DECLARE(Double, join_runtime_bloom_filter_max_ratio_of_set_bits, 0.7, R"(
 If the number of set bits in a runtime bloom filter exceeds this ratio the filter is completely disabled to reduce the overhead.
+
+A runtime filter that is not sent between servers sets 8 bits per key, so it is disabled at about the same false positive rate instead: when its ratio of set bits exceeds this ratio to the power of `join_runtime_bloom_filter_hash_functions` / 8 (0.875 with the default settings).
 )", 0, \
         {"26.9", 0.7, 0.7, "The JOIN runtime filters became a Production tier feature."}, \
         {"26.1", 0.7, 0.7, "New setting"}) \
@@ -12400,7 +12670,10 @@ Enable table function `eval`.
         {"26.11", 4, 16, "Obsolete setting, formerly an alias of `iceberg_manifest_decode_concurrency`."}) \
     MAKE_OBSOLETE(M, NonZeroUInt64, iceberg_file_entries_queue_size, 100, \
         {"26.11", 100, 100, "Obsolete setting: there is no queue between Iceberg manifest parsing and the query any more."}, \
-        {"26.9", 100, 100, "New setting for the previously hardcoded capacity of the queue between the Iceberg data manifest decode tasks and the query."})
+        {"26.9", 100, 100, "New setting for the previously hardcoded capacity of the queue between the Iceberg data manifest decode tasks and the query."}) \
+    MAKE_OBSOLETE(M, Bool, enable_adaptive_memory_spill_scheduler, false, \
+        {"26.12", false, false, "Obsolete: the adaptive memory spill scheduler has been removed. Memory reservations of workloads spill processors to disk under memory pressure instead."}, \
+        {"25.2", false, false, "New setting. Enable spill memory data into external storage adaptively."})
     /** The section above is for obsolete settings. Do not add anything there. */
 #endif /// __CLION_IDE__
 
