@@ -127,11 +127,11 @@ INSERT INTO t_overflow_values_nested_dt VALUES ([toDate32('2200-01-01')]);
 SELECT * FROM t_overflow_values_nested_dt;
 DROP TABLE t_overflow_values_nested_dt;
 
-SELECT '-- an integer carried by Dynamic or Variant follows the setting like CAST';
+SELECT '-- an integer carried by Variant follows the setting like CAST, an ambiguous Dynamic integer is stored only in range';
 SET input_format_values_deduce_templates_of_expressions = 0;
 SET date_time_overflow_behavior = 'throw';
 CREATE TABLE t_overflow_values_dynamic (a Time) ENGINE = Memory;
-INSERT INTO t_overflow_values_dynamic VALUES (CAST(toInt64(4000000) AS Dynamic)); -- { error VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+INSERT INTO t_overflow_values_dynamic SETTINGS input_format_null_as_default = 0 VALUES (CAST(toInt64(4000000) AS Dynamic)); -- { error TYPE_MISMATCH }
 INSERT INTO t_overflow_values_dynamic VALUES (CAST(toInt64(4000000) AS Variant(Int64, String))); -- { error VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 INSERT INTO t_overflow_values_dynamic VALUES (CAST(toInt64(100) AS Dynamic));
 SELECT toInt32(a) FROM t_overflow_values_dynamic;
@@ -140,4 +140,27 @@ SELECT a FROM values('a Array(Time)', [CAST(toInt64(4000000) AS Variant(Int64, S
 SET date_time_overflow_behavior = 'saturate';
 SELECT arrayMap(x -> toInt32(x), a), a = CAST([CAST(toInt64(4000000) AS Variant(Int64, String))] AS Array(Time))
 FROM values('a Array(Time)', [CAST(toInt64(4000000) AS Variant(Int64, String))]);
-SELECT arrayMap(x -> toInt32(x), a) FROM values('a Array(Time)', [CAST(toInt64(4000000) AS Dynamic)]);
+SELECT arrayMap(x -> toInt32(x), a) FROM values('a Array(Time)', [CAST(toInt64(4000000) AS Dynamic)]); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT arrayMap(x -> toInt32(x), a) FROM values('a Array(Time)', [CAST(toInt64(100) AS Dynamic)]);
+-- The integer of a `Date32` in `Dynamic` is its day number, not a unix timestamp: it must not become 1970-01-01.
+SELECT a FROM values('a Array(Date)', [CAST(toDate32('2200-01-01') AS Dynamic)]); -- { serverError ARGUMENT_OUT_OF_BOUND }
+CREATE TABLE t_overflow_values_dynamic_date (a Date) ENGINE = Memory;
+INSERT INTO t_overflow_values_dynamic_date SETTINGS input_format_null_as_default = 0 VALUES (CAST(toDate32('2200-01-01') AS Dynamic)); -- { error TYPE_MISMATCH }
+INSERT INTO t_overflow_values_dynamic_date VALUES (CAST(toDate32('2000-01-01') AS Dynamic));
+SELECT a FROM t_overflow_values_dynamic_date;
+DROP TABLE t_overflow_values_dynamic_date;
+-- A scalar `values` constant knows its active alternative and follows the setting like `CAST`.
+SELECT a, a = CAST(toDate32('2200-01-01') AS Date) FROM values('a Date', CAST(toDate32('2200-01-01') AS Dynamic));
+
+SELECT '-- under the default ignore, a Date32 element outside the DateTime range is rejected, not wrapped';
+SET date_time_overflow_behavior = 'ignore';
+SELECT a FROM values('a Array(DateTime(''UTC''))', [toDate32('2200-01-01')]); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT a FROM values('a Array(DateTime(''UTC''))', [toDate32('1900-01-01')]); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT a FROM values('a Array(DateTime(''UTC''))', [toDate('2149-01-01')]); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT a FROM values('a DateTime(''UTC'')', toDate32('2200-01-01')); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT a, t FROM values('a Array(DateTime(''UTC'')), t Tuple(DateTime(''UTC''))', ([toDate32('2000-01-01')], tuple(toDate('2000-01-01'))));
+CREATE TABLE t_overflow_values_nested_ignore (arr Array(DateTime('UTC'))) ENGINE = Memory;
+INSERT INTO t_overflow_values_nested_ignore SETTINGS input_format_null_as_default = 0 VALUES ([toDate32('2200-01-01')]); -- { error TYPE_MISMATCH }
+INSERT INTO t_overflow_values_nested_ignore VALUES ([toDate32('2000-01-01')]);
+SELECT * FROM t_overflow_values_nested_ignore;
+DROP TABLE t_overflow_values_nested_ignore;

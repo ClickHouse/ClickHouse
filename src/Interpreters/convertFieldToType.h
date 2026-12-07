@@ -72,6 +72,10 @@ class IDataType;
   * `ignore` keeps rejecting it, so `values('x Date', toUInt64(65536))` is an `ARGUMENT_OUT_OF_BOUND` error.
   * A typed `Date32` or `DateTime` source is not read as such an integer: a `Date32` stored into `Date` follows
   * the setting the same way (with its day number), and a `DateTime` stored into `Time` is its time of day.
+  * The integer of a `Dynamic` constant (or of a `Variant` with a typed alternative) may be either, so under
+  * `throw` and `saturate` it is stored only when it is within the range of the target type, and is rejected
+  * (Null) otherwise. A `Date` / `Date32` whose timestamp is outside the range of `DateTime` is rejected for
+  * a `DateTime` target under the default `ignore` mode, also as an element of a composite.
   *
   * The strictness checks apply recursively inside composite types (Tuple, Array, Map), so e.g. a
   * Tuple(Decimal64(2)) element inside an Array is also checked for precision loss, and a Float32 element

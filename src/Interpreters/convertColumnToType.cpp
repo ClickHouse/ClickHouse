@@ -395,9 +395,10 @@ void retagBoolInField(Field & field, const DataTypePtr & type)
 /// that range, and inserting it into a `DateTime` column would truncate it modulo 2^32, so such a value is not
 /// representable. This guards the `Field` fallback whatever wraps the source (`Nullable`, `LowCardinality`, the
 /// active alternative of `Dynamic`/`Variant`) or the target; the plain types take the same check in
-/// `tryConvertBetweenDateAndDateTimeColumnNative`. Composites are not covered: inside `Array`/`Tuple`/`Map`, the
-/// elements are converted without a source hint, except for a materialization caller, which gets the source
-/// element type as the hint and therefore the `CAST` result (wrapped under the default `ignore`, as `CAST` does).
+/// `tryConvertBetweenDateAndDateTimeColumnNative`. Inside `Array`/`Tuple`/`Map`, the elements are converted
+/// without a source hint, except for a materialization caller, which gets the source element type as the hint:
+/// `convertFieldToType` then rejects such an element itself under the default `ignore` mode, and gives the `CAST`
+/// result under `throw` and `saturate`.
 bool dateTimeValueFitsStorage(const Field & field, const IDataType & type)
 {
     if (field.isNull())

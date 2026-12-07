@@ -59,7 +59,12 @@
 {'k':'2106-02-06 00:00:00'}
 2106-02-06 00:00:00
 ['2106-02-06 00:00:00']
--- an integer carried by Dynamic or Variant follows the setting like CAST
+-- an integer carried by Variant follows the setting like CAST, an ambiguous Dynamic integer is stored only in range
 100
 [3599999]	1
-[3599999]
+[100]
+2000-01-01
+2149-06-06	1
+-- under the default ignore, a Date32 element outside the DateTime range is rejected, not wrapped
+['2000-01-01 00:00:00']	('2000-01-01 00:00:00')
+['2000-01-01 00:00:00']

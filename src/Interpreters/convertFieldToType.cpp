@@ -653,20 +653,30 @@ Field materializeIntegerAsDateOrTime(
     return static_cast<Int64>(value);
 }
 
-/// Whether an integer `Field` with this source type hint is a plain number for `materializeIntegerAsDateOrTime`. An
-/// `Int64` / `UInt64` is also the carrier of a typed value - the day number of a `Date32`, the timestamp of a
-/// `DateTime`, the value of an `Enum` or an `Interval` - and reading it as a raw number would store a wrong value:
+/// How an integer `Field` with this source type hint is read by `materializeIntegerAsDateOrTime`. An `Int64` /
+/// `UInt64` is also the carrier of a typed value - the day number of a `Date32`, the timestamp of a `DateTime`, the
+/// value of an `Enum` or an `Interval` - and reading it as a raw number would store a wrong value:
 /// `toDate32('2200-01-01')` would become a unix timestamp in 1970, and `toDateTime('2026-01-02 12:34:56')` a `Time`
-/// duration of 56 years. Such a source keeps the conversion it gets under the default `ignore` mode.
-///
-/// The `Field` of a `Dynamic` constant carries no type, so its integer is read as a plain number - the only reading
-/// available, and the one the range check of the default `ignore` mode already applies to it. A `Variant` constant
-/// does not carry its discriminator either: its integer is a plain number unless an alternative of the `Variant` is
-/// a typed value with an integer carrier (`Variant(Int64, Date32)` is ambiguous and keeps the conversion of `ignore`).
-bool isPlainIntegerSourceHint(const IDataType * from_type_hint)
+/// duration of 56 years.
+enum class IntegerSourceKind : uint8_t
+{
+    /// A plain number: it follows `date_time_overflow_behavior` like `CAST` of that number.
+    Plain,
+    /// A typed value of a known type: it keeps the conversion it gets under the default `ignore` mode (the typed
+    /// sources that `CAST` converts differently, such as `Date32` -> `Date`, have their own branches above).
+    Typed,
+    /// Either of the two, and the `Field` does not tell which: the `Field` of a `Dynamic` constant carries no type,
+    /// and the one of a `Variant` constant does not carry its discriminator, so `Variant(Int64, Date32)` is ambiguous.
+    /// The callers that know the constant's column resolve the active alternative before getting here (see
+    /// `resolveActiveAlternativeType` in `convertColumnToType`), but the `INSERT ... VALUES` expression fallback
+    /// passes only the `Field` and an element of a composite has no column of its own.
+    Ambiguous,
+};
+
+IntegerSourceKind classifyIntegerSourceHint(const IDataType * from_type_hint)
 {
     if (!from_type_hint)
-        return true;
+        return IntegerSourceKind::Plain;
     const IDataType * hint = from_type_hint;
     while (true)
     {
@@ -678,7 +688,7 @@ bool isPlainIntegerSourceHint(const IDataType * from_type_hint)
             break;
     }
     if (isDynamic(*hint))
-        return true;
+        return IntegerSourceKind::Ambiguous;
     if (const auto * variant_hint = typeid_cast<const DataTypeVariant *>(hint))
     {
         for (const auto & alternative : variant_hint->getVariants())
@@ -686,13 +696,34 @@ bool isPlainIntegerSourceHint(const IDataType * from_type_hint)
             const auto carrier = alternative->getDefault().getType();
             const bool integer_carrier
                 = carrier == Field::Types::UInt64 || carrier == Field::Types::Int64 || carrier == Field::Types::Bool;
-            if (integer_carrier && !isPlainIntegerSourceHint(alternative.get()))
-                return false;
+            if (integer_carrier && classifyIntegerSourceHint(alternative.get()) != IntegerSourceKind::Plain)
+                return IntegerSourceKind::Ambiguous;
         }
-        return true;
+        return IntegerSourceKind::Plain;
     }
     const WhichDataType which_hint(*hint);
-    return (which_hint.isNativeInt() || which_hint.isNativeUInt()) && hint->getName() != "Bool";
+    if ((which_hint.isNativeInt() || which_hint.isNativeUInt()) && hint->getName() != "Bool")
+        return IntegerSourceKind::Plain;
+    return IntegerSourceKind::Typed;
+}
+
+/// Whether an integer is stored as is into a `Date`, `Date32`, `DateTime` or `Time` column by
+/// `materializeIntegerAsDateOrTime`: it is within the range of the type, and for a `Date` / `Date32` it is a day
+/// number rather than a unix timestamp. Only such an integer is stored from an `IntegerSourceKind::Ambiguous` source:
+/// both of its readings then agree with what the default `ignore` mode stores, while for any other integer a typed
+/// reading and a plain reading would store different values (an out-of-range `Int64` clamped by `saturate`, or the
+/// day number of a `Date32` read as a unix timestamp), and choosing one of them could store a wrong value.
+template <typename T>
+bool integerFitsDateOrTimeAsIs(T value, const WhichDataType & which_type)
+{
+    if (which_type.isTime())
+        return !accurate::greaterOp(value, MAX_TIME_TIMESTAMP) && !accurate::lessOp(value, -MAX_TIME_TIMESTAMP);
+    if (which_type.isDateTime())
+        return !accurate::greaterOp(value, MAX_DATETIME_TIMESTAMP) && !accurate::lessOp(value, 0);
+    if (which_type.isDate())
+        return !accurate::greaterOp(value, DATE_LUT_MAX_DAY_NUM) && !accurate::lessOp(value, 0);
+    chassert(which_type.isDate32());
+    return !accurate::greaterOp(value, DATE_LUT_MAX_EXTEND_DAY_NUM) && !accurate::lessOp(value, DATE_LUT_MIN_EXTEND_DAY_NUM);
 }
 
 /// The type of a composite source - an `Array`, a `Tuple` or a `Map` - whose elements a materialization caller
@@ -846,6 +877,20 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         return static_cast<UInt64>(std::max<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))), 0));
     };
 
+    /// The timestamp of a `Date` / `Date32` converted to `DateTime`. An exact caller keeps it even outside the range of
+    /// `DateTime`, see the `Date32` -> `DateTime` branch below. A materialization caller under the default `ignore` mode
+    /// stores it, and a timestamp outside the `UInt32` storage of `DateTime` would be truncated modulo 2^32 by the
+    /// insertion, so it is not representable (Null), the same as for such a scalar constant in `convertColumnToType`
+    /// (`dateTimeValueFitsStorage`) - also as an element of an `Array`, a `Tuple` or a `Map`, which gets the source
+    /// element type as its hint (see `compositeSourceHint`) and so reaches the branches below.
+    const auto datetime_to_store = [&](Int64 seconds) -> Field
+    {
+        if (!strict && convert_inexact_floats
+            && (seconds < 0 || seconds > static_cast<Int64>(std::numeric_limits<UInt32>::max())))
+            return {};
+        return seconds;
+    };
+
     /// `ToDate32Impl` is not parameterized by the overflow behavior - `Date32` covers the whole
     /// representable day-number range - so the column path applies no range handling either.
     const auto seconds_to_date32 = [&](Int64 seconds) -> Field
@@ -868,7 +913,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         const Int64 day_num = static_cast<UInt16>(src.safeGet<UInt64>());
         if (materialize_with_overflow_behavior)
             return day_num_to_datetime(day_num, /*from_date32=*/false);
-        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<UInt16>(day_num)));
+        return datetime_to_store(static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<UInt16>(day_num))));
     }
     if (which_type.isDateTime() && which_from_type.isDate32())
     {
@@ -881,7 +926,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         const Int32 day_num = static_cast<Int32>(src.safeGet<Int32>());
         if (materialize_with_overflow_behavior)
             return day_num_to_datetime(day_num, /*from_date32=*/true);
-        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(day_num));
+        return datetime_to_store(static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(day_num)));
     }
     if (which_type.isDateTime64() && which_from_type.isDate())
     {
@@ -1207,13 +1252,28 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         if (!strict && convert_inexact_floats
             && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore
             && (which_type.isDate() || which_type.isDate32() || which_type.isDateTime() || which_type.isTime())
-            && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64)
-            && isPlainIntegerSourceHint(from_type_hint))
+            && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
         {
             /// A materialization caller that asked for `throw` or `saturate`, see `materializeIntegerAsDateOrTime`.
-            if (src.getType() == Field::Types::UInt64)
-                return materializeIntegerAsDateOrTime(src.safeGet<UInt64>(), which_type, type, format_settings.date_time_overflow_behavior);
-            return materializeIntegerAsDateOrTime(src.safeGet<Int64>(), which_type, type, format_settings.date_time_overflow_behavior);
+            const IntegerSourceKind source_kind = classifyIntegerSourceHint(from_type_hint);
+            const auto materialize = [&](auto value) -> std::optional<Field>
+            {
+                if (source_kind == IntegerSourceKind::Plain)
+                    return materializeIntegerAsDateOrTime(value, which_type, type, format_settings.date_time_overflow_behavior);
+                if (source_kind == IntegerSourceKind::Ambiguous)
+                {
+                    /// Not a value to store: neither reading of the integer is known to be the right one.
+                    if (!integerFitsDateOrTimeAsIs(value, which_type))
+                        return Field{};
+                    return materializeIntegerAsDateOrTime(value, which_type, type, format_settings.date_time_overflow_behavior);
+                }
+                return std::nullopt;
+            };
+            std::optional<Field> materialized = src.getType() == Field::Types::UInt64
+                ? materialize(src.safeGet<UInt64>())
+                : materialize(src.safeGet<Int64>());
+            if (materialized)
+                return std::move(*materialized);
         }
 
         if (which_type.isDate() && src.getType() == Field::Types::UInt64)
