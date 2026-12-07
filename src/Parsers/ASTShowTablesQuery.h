@@ -4,7 +4,6 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOutput.h>
 
-namespace Poco::JSON { class Object; }
 
 namespace DB
 {
@@ -26,7 +25,7 @@ public:
     bool caches = false;
     bool full = false;
 
-    IAST * from{};
+    IAST * from;
 
     String cluster_str;
     String like;
@@ -40,10 +39,11 @@ public:
     String getID(char) const override { return "ShowTables"; }
     ASTPtr clone() const override;
     QueryKind getQueryKind() const override { return QueryKind::Show; }
-    void writeJSON(WriteBuffer & out) const override;
-    void readJSON(const Poco::JSON::Object & json) override;
 
     String getFrom() const;
+
+    /// `where_expression` and `limit_length` are not in `children`, so they are checked here.
+    bool hasSecretParts() const override;
 
 protected:
     void formatLike(WriteBuffer & ostr, const FormatSettings & settings) const;

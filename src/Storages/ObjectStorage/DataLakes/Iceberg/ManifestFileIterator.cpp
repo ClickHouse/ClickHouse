@@ -5,7 +5,6 @@
 
 #include <compare>
 #include <optional>
-#include <unordered_set>
 
 #include <Interpreters/IcebergMetadataLog.h>
 
@@ -18,7 +17,6 @@
 #include <Core/TypeId.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Poco/JSON/Parser.h>
-#include <Poco/String.h>
 #include <Storages/ColumnsDescription.h>
 #include <Parsers/ASTFunction.h>
 #include <Common/quoteString.h>
@@ -49,55 +47,6 @@ using namespace DB;
 
 namespace
 {
-    /// Iceberg store decimal values as unscaled value with two's-complement big-endian binary
-    /// using the minimum number of bytes for the value
-    /// Our decimal binary representation is little endian
-    /// so we cannot reuse our default code for parsing it.
-    ///
-    /// NOTE: It's very weird, but Decimal values for lower bound and upper bound
-    /// are stored rounded, without fractional part. What is more strange
-    /// the integer part is rounded mathematically correctly according to fractional part.
-    /// Example: 17.22 -> 17, 8888.999 -> 8889, 1423.77 -> 1424.
-    /// I've checked two implementations: Spark and Amazon Athena and both of them
-    /// do this.
-    ///
-    /// The problem is -- we cannot use rounded values for lower bounds and upper bounds.
-    /// Example: upper_bound(x) = 17.22, but it's rounded 17.00, now condition WHERE x >= 17.21 will
-    /// check rounded value and say: "Oh largest value is 17, so values bigger than 17.21 cannot be in this file,
-    /// let's skip it". But it will produce incorrect result since actual value (17.22 >= 17.21) is stored in this file.
-    ///
-    /// To handle this issue we subtract 1 from the integral part for lower_bound and add 1 to integral
-    /// part of upper_bound. This produces: 17.22 -> [16.0, 18.0]. So this is more rough boundary,
-    /// but at least it doesn't lead to incorrect results.
-    template <typename DecimalType>
-    std::optional<DB::Field> deserializeDecimalBound(const std::string & str, UInt32 scale, bool lower_bound)
-    {
-        using NativeType = typename DecimalType::NativeType;
-        using UnsignedType = make_unsigned_t<NativeType>;
-
-        if (str.size() > sizeof(NativeType))
-            return std::nullopt;
-
-        /// Accumulate into the unsigned counterpart, pre-filled with the sign bits,
-        /// so that the sign extension comes out of the shifts themselves.
-        UnsignedType unscaled = (str[0] & 0x80) ? ~UnsignedType(0) : UnsignedType(0);
-        for (const auto byte : str)
-            unscaled = (unscaled << 8) | static_cast<UInt8>(byte);
-
-        NativeType unscaled_value = static_cast<NativeType>(unscaled);
-
-        if (scale)
-        {
-            NativeType scaler = lower_bound ? -10 : 10;
-            for (UInt32 i = 1; i < scale; ++i)
-                scaler *= 10;
-
-            unscaled_value += scaler;
-        }
-
-        return DB::DecimalField<DecimalType>(unscaled_value, scale);
-    }
-
     /// Iceberg stores lower_bounds and upper_bounds serialized with some custom deserialization as bytes array
     /// https://iceberg.apache.org/spec/#appendix-d-single-value-serialization
     std::optional<DB::Field> deserializeFieldFromBinaryRepr(std::string str, DB::DataTypePtr expected_type, bool lower_bound)
@@ -106,23 +55,62 @@ namespace
         auto column = non_nullable_type->createColumn();
         if (DB::WhichDataType(non_nullable_type).isDecimal())
         {
-            if (str.empty())
-                return std::nullopt;
+            /// Iceberg store decimal values as unscaled value with two's-complement big-endian binary
+            /// using the minimum number of bytes for the value
+            /// Our decimal binary representation is little endian
+            /// so we cannot reuse our default code for parsing it.
+            int64_t unscaled_value = 0;
 
-            const UInt32 scale = DB::getDecimalScale(*non_nullable_type);
-            if (DB::checkDecimal<DB::Decimal32>(*non_nullable_type))
-                return deserializeDecimalBound<DB::Decimal32>(str, scale, lower_bound);
-            if (DB::checkDecimal<DB::Decimal64>(*non_nullable_type))
-                return deserializeDecimalBound<DB::Decimal64>(str, scale, lower_bound);
-            if (DB::checkDecimal<DB::Decimal128>(*non_nullable_type))
-                return deserializeDecimalBound<DB::Decimal128>(str, scale, lower_bound);
-            if (DB::checkDecimal<DB::Decimal256>(*non_nullable_type))
-                return deserializeDecimalBound<DB::Decimal256>(str, scale, lower_bound);
-            return std::nullopt;
-        }
-        else if (non_nullable_type->getTypeId() == DB::TypeIndex::Variant)
-        {
-            return std::nullopt;
+            // Convert from big-endian to signed int
+            for (const auto byte : str)
+                unscaled_value = (unscaled_value << 8) | static_cast<uint8_t>(byte);
+
+            /// Add sign
+            if (str[0] & 0x80)
+            {
+                int64_t sign_extension = -1;
+                sign_extension <<= (str.size() * 8);
+                unscaled_value |= sign_extension;
+            }
+
+            /// NOTE: It's very weird, but Decimal values for lower bound and upper bound
+            /// are stored rounded, without fractional part. What is more strange
+            /// the integer part is rounded mathematically correctly according to fractional part.
+            /// Example: 17.22 -> 17, 8888.999 -> 8889, 1423.77 -> 1424.
+            /// I've checked two implementations: Spark and Amazon Athena and both of them
+            /// do this.
+            ///
+            /// The problem is -- we cannot use rounded values for lower bounds and upper bounds.
+            /// Example: upper_bound(x) = 17.22, but it's rounded 17.00, now condition WHERE x >= 17.21 will
+            /// check rounded value and say: "Oh largest value is 17, so values bigger than 17.21 cannot be in this file,
+            /// let's skip it". But it will produce incorrect result since actual value (17.22 >= 17.21) is stored in this file.
+            ///
+            /// To handle this issue we subtract 1 from the integral part for lower_bound and add 1 to integral
+            /// part of upper_bound. This produces: 17.22 -> [16.0, 18.0]. So this is more rough boundary,
+            /// but at least it doesn't lead to incorrect results.
+            if (int32_t scale = DB::getDecimalScale(*non_nullable_type))
+            {
+                int64_t scaler = lower_bound ? -10 : 10;
+                while (--scale)
+                    scaler *= 10;
+
+                unscaled_value += scaler;
+            }
+
+            if (const auto * decimal_type = DB::checkDecimal<DB::Decimal32>(*non_nullable_type))
+            {
+                DB::DecimalField<DB::Decimal32> result(static_cast<Int32>(unscaled_value), decimal_type->getScale());
+                return result;
+            }
+            if (const auto * decimal_type = DB::checkDecimal<DB::Decimal64>(*non_nullable_type))
+            {
+                DB::DecimalField<DB::Decimal64> result(unscaled_value, decimal_type->getScale());
+                return result;
+            }
+            else
+            {
+                return std::nullopt;
+            }
         }
         else
         {
@@ -167,43 +155,24 @@ bool ManifestFileIterator::ManifestFileEntriesHandle::areAllDataFilesSortedBySor
     return true;
 }
 
-bool ManifestFileIterator::ManifestFileEntriesHandle::areAllDataFilesEligibleForLazyMaterialization(Int32 table_schema_id) const
+std::optional<Int64> ManifestFileIterator::ManifestFileEntriesHandle::getRowsCountInAllFilesExcludingDeleted(FileContentType content) const
 {
-    /// Equality deletes force reading all physical columns of the data files they apply to
-    /// (see IcebergMetadata::getInitialSchemaByPath), so the pruned main read is impossible.
-    if (!equality_delete_files->empty())
-        return false;
-
-    for (const auto & file : *data_files)
-    {
-        /// Only the Parquet reader provides physical row numbers (ChunkInfoRowNumbers)
-        /// for the main read and positional re-reads (FormatFilterInfo::rows_to_read)
-        /// for the lazy read.
-        if (Poco::toUpper(file->parsed_entry->file_format) != "PARQUET")
-            return false;
-
-        /// Schema evolution forces reading all physical columns as well.
-        if (file->resolved_schema_id != table_schema_id)
-            return false;
-    }
-    return true;
-}
-
-std::optional<UInt64> ManifestFileIterator::ManifestFileEntriesHandle::getRowsCountInAllFilesExcludingDeleted(FileContentType content) const
-{
-    UInt64 result = 0;
-    /// `record_count` is a required file-level field in all format versions, so the sum is
-    /// exact: no fallback to optional per-column statistics is needed. The field is parsed
-    /// as a raw Int64 though, so a corrupted manifest file may carry a negative value; it
-    /// is reported as "count unavailable" rather than summed (a negative contribution would
-    /// silently produce a wrong -- or, after the conversion to size_t, absurdly huge --
-    /// count) and rather than rejected (the count is only an optimization, a malformed
-    /// value must not make the table unreadable).
+    Int64 result = 0;
     for (const auto & file : getFilesWithoutDeleted(content))
     {
-        if (file->parsed_entry->record_count < 0)
+        /// Have at least one column with rows count
+        bool found = false;
+        for (const auto & [column, column_info] : file->parsed_entry->columns_infos)
+        {
+            if (column_info.rows_count.has_value())
+            {
+                result += *column_info.rows_count;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
             return std::nullopt;
-        result += static_cast<UInt64>(file->parsed_entry->record_count);
     }
     return result;
 }
@@ -250,12 +219,14 @@ ManifestFileIterator::~ManifestFileIterator() = default;
 
 std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
     std::shared_ptr<AvroForIcebergDeserializer> manifest_file_deserializer_,
-    const IcebergPathFromMetadata & path_to_manifest_file_,
-    const IcebergPathResolver & path_resolver_,
+    const String & manifest_file_name_,
+    const String & common_path_,
     IcebergSchemaProcessor & schema_processor,
     Int64 inherited_sequence_number_,
     Int64 inherited_snapshot_id_,
+    const String & table_location_,
     DB::ContextPtr context_,
+    const String & path_to_manifest_file_,
     std::shared_ptr<const ActionsDAG> filter_dag_,
     Int32 table_snapshot_schema_id_)
 {
@@ -263,7 +234,7 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
         context_,
         [&] { return manifest_file_deserializer_->getMetadataContent(); },
         DB::IcebergMetadataLogLevel::ManifestFileMetadata,
-        path_resolver_.getTableRoot(),
+        common_path_,
         path_to_manifest_file_,
         std::nullopt,
         std::nullopt);
@@ -280,6 +251,10 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
                 DB::ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Required columns are not found in manifest file: {}", column_name);
     }
 
+    if (manifest_format_version > 1 && !manifest_file_deserializer_->hasPath(f_sequence_number))
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Required columns are not found in manifest file: {}", f_sequence_number);
+
     Poco::JSON::Parser parser;
 
     auto partition_spec_json_string = manifest_file_deserializer_->tryGetAvroMetadataValue("partition-spec");
@@ -290,7 +265,6 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
     const Poco::JSON::Array::Ptr & partition_specification = partition_spec_json.extract<Poco::JSON::Array::Ptr>();
 
     DB::NamesAndTypesList partition_columns_description;
-    std::unordered_set<String> partition_columns_seen;
     auto partition_key_ast = make_intrusive<ASTFunction>();
     partition_key_ast->name = "tuple";
     partition_key_ast->arguments = make_intrusive<DB::ASTExpressionList>();
@@ -301,7 +275,7 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "Cannot read Iceberg table: manifest file '{}' doesn't have field '{}' in its metadata",
-            path_to_manifest_file_,
+            manifest_file_name_,
             f_schema);
 
     Poco::Dynamic::Var json = parser.parse(*schema_json_string);
@@ -332,25 +306,23 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
             continue;
 
         partition_key_ast->as<ASTFunction>()->arguments->children.emplace_back(std::move(partition_ast));
-        /// One source column may back several partition fields (e.g. hours(ts) and identity ts).
-        /// The tuple key AST keeps one child per field, but getKeyFromAST resolves identifiers
-        /// against these input columns, which must contain each source column at most once.
-        if (partition_columns_seen.insert(numeric_column_name).second)
-            partition_columns_description.emplace_back(numeric_column_name, removeNullable(manifest_file_column_characteristics->type));
+        partition_columns_description.emplace_back(numeric_column_name, removeNullable(manifest_file_column_characteristics->type));
     }
 
     std::optional<DB::KeyDescription> partition_key_description;
     if (!partition_columns_description.empty())
         partition_key_description.emplace(
-            DB::KeyDescription::getKeyFromAST(std::move(partition_key_ast), ColumnsDescription(partition_columns_description), {}, context_));
+            DB::KeyDescription::getKeyFromAST(std::move(partition_key_ast), ColumnsDescription(partition_columns_description), context_));
 
     size_t total_rows = manifest_file_deserializer_->rows();
 
     return std::shared_ptr<ManifestFileIterator>(new ManifestFileIterator(
         std::move(manifest_file_deserializer_),
         path_to_manifest_file_,
+        manifest_file_name_,
         manifest_format_version,
-        path_resolver_,
+        common_path_,
+        table_location_,
         schema_processor,
         inherited_sequence_number_,
         inherited_snapshot_id_,
@@ -365,9 +337,11 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
 
 ManifestFileIterator::ManifestFileIterator(
     std::shared_ptr<AvroForIcebergDeserializer> manifest_file_deserializer_,
-    const IcebergPathFromMetadata & path_to_manifest_file_,
+    const String & path_to_manifest_file_,
+    const String & manifest_file_name_,
     Int32 format_version_,
-    const IcebergPathResolver & path_resolver_,
+    const String & common_path_,
+    const String & table_location_,
     IcebergSchemaProcessor & schema_processor,
     Int64 inherited_sequence_number_,
     Int64 inherited_snapshot_id_,
@@ -380,8 +354,10 @@ ManifestFileIterator::ManifestFileIterator(
     Int32 table_snapshot_schema_id_)
     : manifest_file_deserializer(std::move(manifest_file_deserializer_))
     , path_to_manifest_file(path_to_manifest_file_)
+    , manifest_file_name(manifest_file_name_)
     , format_version(format_version_)
-    , path_resolver(path_resolver_)
+    , common_path(common_path_)
+    , table_location(table_location_)
     , inherited_sequence_number(inherited_sequence_number_)
     , inherited_snapshot_id(inherited_snapshot_id_)
     , context(context_)
@@ -415,7 +391,7 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
             context,
             [&] { return manifest_file_deserializer->getContent(row_index); },
             DB::IcebergMetadataLogLevel::ManifestFileEntry,
-            path_resolver.getTableRoot(),
+            common_path,
             path_to_manifest_file,
             row_index,
             std::nullopt);
@@ -423,8 +399,9 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
     }
 
     /// Compute inherited/resolved fields
+    const auto file_path = getProperFilePathFromMetadataInfo(parsed_entry->file_path_key, common_path, table_location);
 
-    Int64 resolved_snapshot_id = 0;
+    Int64 resolved_snapshot_id;
     if (parsed_entry->parsed_snapshot_id.has_value())
     {
         resolved_snapshot_id = *parsed_entry->parsed_snapshot_id;
@@ -434,7 +411,7 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
         throw Exception(
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
             "Cannot read Iceberg table: manifest file '{}' has entry with snapshot_id 'null' for which write file schema is unknown",
-            path_to_manifest_file);
+            manifest_file_name);
     }
     else
     {
@@ -444,19 +421,20 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
     const auto schema_id_opt = schema_processor_ptr->tryGetSchemaIdForSnapshot(resolved_snapshot_id);
     if (!schema_id_opt.has_value())
     {
-        /// This is expected when the referenced snapshot was expired by the catalog (snapshot expiry is a
-        /// normal Iceberg housekeeping operation). For example, after a compaction ("replace" operation),
-        /// the new snapshot's manifest list inherits manifests from the now-expired parent snapshot, and
-        /// those manifests still carry the original snapshot_id. The manifest file's own Avro header
-        /// records the correct schema_id for the data files it describes, so falling back to
-        /// manifest_schema_id is safe and correct in this case.
-        LOG_DEBUG(
-            getLogger("ManifestFileIterator"),
-            "Manifest file '{}' has entry with snapshot_id '{}' whose snapshot metadata is not present "
-            "(snapshot may have been expired by the catalog). Falling back to manifest schema_id {}.",
-            path_to_manifest_file,
-            resolved_snapshot_id,
-            manifest_schema_id);
+        /// Error logged but not thrown to avoid breaking whole query because of backward compatibility reasons.
+        /// That's actually an error because it can lead to incorrect query results, so we are creating an exception to put it to system.error_log.
+        try
+        {
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Cannot read Iceberg table: manifest file '{}' has entry with snapshot_id '{}' for which write file schema is unknown",
+                manifest_file_name,
+                resolved_snapshot_id);
+        }
+        catch (const Exception &)
+        {
+            tryLogCurrentException("ICEBERG_SPECIFICATION_VIOLATION", "", LogsLevel::error);
+        }
     }
     const auto resolved_schema_id = schema_id_opt.has_value() ? *schema_id_opt : manifest_schema_id;
 
@@ -480,26 +458,24 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
     }
 
     auto entry = std::make_shared<ProcessedManifestFileEntry>(
-        parsed_entry, common_partition_specification, resolved_sequence_number, resolved_schema_id);
+        parsed_entry, common_partition_specification, file_path, resolved_sequence_number, resolved_schema_id);
 
 
     PruningReturnStatus pruning_status = PruningReturnStatus::NOT_PRUNED;
     if (filter_dag)
     {
+        const ManifestFilesPruner * current_pruner = getOrCreatePruner(entry->resolved_schema_id);
+
         /// Compute per-column hyperrectangles for DATA files
         std::unordered_map<Int32, DB::Range> hyperrectangles;
         if (parsed_entry->content_type == FileContentType::DATA)
         {
-            for (const auto & [column_id, bounds] : parsed_entry->value_bounds)
+            for (const auto & [column_id, column_type] : current_pruner->getMinMaxColumnTypes())
             {
-                auto field_characteristics = schema_processor_ptr->tryGetFieldCharacteristics(resolved_schema_id, column_id);
-                /// If we don't have column characteristics, bounds don't have any sense.
-                /// This happens if the subfield is inside map or array, because we don't support
-                /// name generation for such subfields (we support names of nested subfields in structs only).
-                if (!field_characteristics)
+                auto bounds_it = parsed_entry->value_bounds.find(column_id);
+                if (bounds_it == parsed_entry->value_bounds.end())
                     continue;
-
-                const auto & name_and_type = *field_characteristics;
+                const auto & bounds = bounds_it->second;
 
                 String left_str;
                 String right_str;
@@ -507,13 +483,12 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
                 if (!bounds.first.tryGet(left_str) || !bounds.second.tryGet(right_str))
                     continue;
 
-                if (const auto type_id = name_and_type.type->getTypeId();
-                    type_id == DB::TypeIndex::Tuple || type_id == DB::TypeIndex::Map || type_id == DB::TypeIndex::Array
-                    || type_id == DB::TypeIndex::Variant)
+                if (const auto type_id = column_type->getTypeId();
+                    type_id == DB::TypeIndex::Tuple || type_id == DB::TypeIndex::Map || type_id == DB::TypeIndex::Array)
                     continue;
 
-                auto left = deserializeFieldFromBinaryRepr(left_str, name_and_type.type, true);
-                auto right = deserializeFieldFromBinaryRepr(right_str, name_and_type.type, false);
+                auto left = deserializeFieldFromBinaryRepr(left_str, column_type, true);
+                auto right = deserializeFieldFromBinaryRepr(right_str, column_type, false);
                 if (!left || !right)
                     continue;
 
@@ -521,14 +496,13 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
             }
         }
 
-        const ManifestFilesPruner * current_pruner = getOrCreatePruner(entry->resolved_schema_id);
         pruning_status = current_pruner->canBePruned(entry, hyperrectangles);
     }
     insertRowToLogTable(
         context,
         [&] { return manifest_file_deserializer->getContent(row_index); },
         DB::IcebergMetadataLogLevel::ManifestFileEntry,
-        path_resolver.getTableRoot(),
+        common_path,
         path_to_manifest_file,
         row_index,
         pruning_status);

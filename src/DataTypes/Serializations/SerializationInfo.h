@@ -40,15 +40,7 @@ public:
         size_t num_rows = 0;
         size_t num_defaults = 0;
 
-        /// True when `num_defaults` was counted exactly rather than sampled. Consumers
-        /// that would produce wrong results from a sampled estimate (trivial count
-        /// rewrite, sparsity pruning) must require this flag.
-        bool exact_num_defaults = false;
-
-        /// `exact` controls whether `num_defaults` is computed precisely (O(rows)
-        /// per column, sets `exact_num_defaults`) or sampled (cheap, leaves the flag
-        /// at its current value).
-        void add(const IColumn & column, bool exact);
+        void add(const IColumn & column);
         void add(const Data & other);
         void remove(const Data & other);
         void addDefaults(size_t length);
@@ -76,10 +68,18 @@ public:
         const SerializationInfoSettings & new_settings) const;
 
     virtual void serialializeKindStackBinary(WriteBuffer & out) const;
-    virtual void deserializeFromKindsBinary(ReadBuffer & in);
 
-    virtual void writeJSON(WriteBuffer & out, const String * name) const;
+    /// Reads the kind stacks, then checks them with `checkKindStacks`.
+    void deserializeFromKindsBinary(ReadBuffer & in, ISerialization::KindSet allowed_kinds);
+
+    /// Only reads the kind stacks, without a check. Use `deserializeFromKindsBinary` to read and check.
+    virtual void readKindStacksBinary(ReadBuffer & in);
+
+    /// Checks the kind stack with `ISerialization::checkKindStack`. Subclasses also check the stacks of their elements.
+    virtual void checkKindStacks(ISerialization::KindSet allowed_kinds) const;
+
     virtual void toJSON(Poco::JSON::Object & object) const;
+    /// Only parses the object and does not check the kind stacks. To read a stored info, use `SerializationInfoByName::readJSON`.
     virtual void fromJSON(const Poco::JSON::Object & object);
 
     void setKindStack(ISerialization::KindStack kind_stack_) { kind_stack = kind_stack_; }
@@ -90,9 +90,10 @@ public:
 
     static ISerialization::KindStack chooseKindStack(const Data & data, const SerializationInfoSettings & settings);
 
-protected:
-    virtual void writeJSONFields(WriteBuffer & out, const String * name) const;
+    /// The kinds that MergeTree writes to the disk. Other kinds are only for data in memory and Native.
+    static constexpr ISerialization::KindSet persistent_kinds{ISerialization::Kind::DEFAULT, ISerialization::Kind::SPARSE};
 
+protected:
     const SerializationInfoSettings settings;
 
     ISerialization::KindStack kind_stack;
@@ -140,6 +141,7 @@ public:
 
     bool needsPersistence() const;
 
+    /// Rejects a kind stack that is not valid for data on the disk (see `SerializationInfo::persistent_kinds`).
     static SerializationInfoByName readJSON(const NamesAndTypesList & columns, ReadBuffer & in);
 
     static SerializationInfoByName readJSONFromString(const NamesAndTypesList & columns, const std::string & str);

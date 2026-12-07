@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Core/BlockInfo.h>
-#include <Core/Block_fwd.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
@@ -9,7 +8,6 @@
 #include <initializer_list>
 #include <vector>
 #include <Common/StringHashForHeterogeneousLookup.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 class SipHash;
@@ -20,7 +18,7 @@ namespace DB
 class ISerialization;
 class SerializationInfoByName;
 using SerializationPtr = std::shared_ptr<const ISerialization>;
-using Serializations = VectorWithMemoryTracking<SerializationPtr>;
+using Serializations = std::vector<SerializationPtr>;
 
 /** Container for set of columns for bunch of rows in memory.
   * This is unit of data processing.
@@ -33,7 +31,7 @@ class Block
 {
 private:
     using Container = ColumnsWithTypeAndName;
-    using IndexByName = UnorderedMapWithMemoryTracking<String, size_t, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>;
+    using IndexByName = std::unordered_map<String, size_t, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>;
 
     Container data;
     IndexByName index_by_name;
@@ -205,6 +203,13 @@ void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::s
 
 void assertBlocksHaveEqualStructureAllowReplicated(const Block & lhs, const Block & rhs, std::string_view context_description);
 
+/// Compare the number, the names and the types of the columns, and the columns themselves with `IColumn::structureEquals`,
+/// so, unlike for `blocksHaveEqualStructure`, a column in a special representation (e.g. sparse) differs from an
+/// ordinary column of the same type. It is the check for a block from an untrusted source (e.g. another server)
+/// before its columns are appended to the columns of another block or cast to their classes.
+/// Both blocks must have the columns.
+bool blocksHaveIdenticalStructure(const Block & lhs, const Block & rhs);
+
 /// Actual header is compatible to desired if block have equal structure except constants.
 /// It is allowed when column from actual header is constant, but in desired is not.
 /// If both columns are constant, it is checked that they have the same value.
@@ -220,7 +225,7 @@ void removeSpecialColumnRepresentations(Block & block);
 Block materializeBlock(const Block & block, bool remove_special_column_representations = true);
 void materializeBlockInplace(Block & block, bool remove_special_column_representations = true);
 
-Block concatenateBlocks(const Blocks & blocks);
+Block concatenateBlocks(const std::vector<Block> & blocks);
 
 /// If the block has no columns, adds a dummy column with given number of rows.
 /// Without it, things like ExpressionActions can't tell many rows to output.

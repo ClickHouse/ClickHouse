@@ -7,6 +7,14 @@ if __name__ == "__main__":
     info = Info()
     if info.workflow_name == "BackportPR":
         assert info.base_branch
+
+        if info.fork_name != info.repo_name:
+            print(
+                f"ERROR: Backport PR comes from a fork [{info.fork_name}]. "
+                f"Only internal contributions are allowed for release branches."
+            )
+            sys.exit(-1)
+
         # Ensure base branch is fetched.
         # We use treeless fetch (--filter=tree:0) and no-tags to minimize data transfer.
         Shell.run(
@@ -30,7 +38,7 @@ if __name__ == "__main__":
             sys.exit(-1)
 
         if not info.get_changed_files():
-            print("ERROR: No Files changed in the Backport PR.")
+            print(f"ERROR: No Files changed in the Backport PR.")
             sys.exit(-1)
     else:
         assert False, f"Unsupported workflow name [{info.workflow_name}]"

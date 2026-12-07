@@ -1,18 +1,19 @@
 #include <Storages/MergeTree/MergeTreeIndexBloomFilter.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFunction.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/FieldAccurateComparison.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeFixedString.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <Functions/FunctionsMiscellaneous.h>
+#include <Functions/IFunction.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/BloomFilterHash.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
@@ -22,8 +23,8 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSubquery.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/RPNBuilder.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -32,6 +33,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CORRUPTED_DATA;
     extern const int ILLEGAL_COLUMN;
     extern const int INCORRECT_QUERY;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -91,9 +93,22 @@ void MergeTreeIndexGranuleBloomFilter::deserializeBinary(ReadBuffer & istr, Merg
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
 
     readVarUInt(total_rows, istr);
+    if (total_rows == 0)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Bloom filter index granule has zero rows");
 
-    static size_t atom_size = 8;
-    size_t bytes_size = (bits_per_row * total_rows + atom_size - 1) / atom_size;
+    static constexpr size_t atom_size = 8;
+    size_t bits_size = 0;
+    if (common::mulOverflow(bits_per_row, total_rows, bits_size)
+        || common::addOverflow(bits_size, atom_size - 1, bits_size))
+    {
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Bloom filter index granule size overflows for {} rows and {} bits per row",
+            total_rows,
+            bits_per_row);
+    }
+
+    size_t bytes_size = bits_size / atom_size;
     size_t read_size = bytes_size;
     for (auto & filter : bloom_filters)
     {
@@ -202,16 +217,267 @@ struct MapIndexInfo
     Field key_field;
 };
 
+const ActionsDAG::Node * getWithoutAlias(const ActionsDAG::Node * node)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+    {
+        chassert(node->children.size() == 1);
+        node = node->children.front();
+    }
+    return node;
+}
+
+/// Compares expressions by structure: index expressions come from the old analyzer, so names differ and lambdas may be folded.
+class ExpressionMatcher
+{
+public:
+    static bool isSame(const ActionsDAG::Node * query_node, const ActionsDAG::Node * index_node)
+    {
+        return match({.node = query_node}, {.node = index_node});
+    }
+
+private:
+    struct Scope;
+
+    /// Either a node of the DAG of `scope`, or a column captured by a folded lambda.
+    struct Operand
+    {
+        const ActionsDAG::Node * node = nullptr;
+        const ColumnWithTypeAndName * captured_column = nullptr;
+        const Scope * scope = nullptr;
+    };
+
+    /// The body of a lambda: its inputs are captured operands or lambda arguments.
+    struct Scope
+    {
+        const LambdaCapture * capture = nullptr;
+        std::vector<Operand> captured = {};
+        size_t depth = 0;
+    };
+
+    struct Lambda
+    {
+        const LambdaCapture * capture = nullptr;
+        const ActionsDAG * body = nullptr;
+        std::vector<Operand> captured = {};
+    };
+
+    static Operand resolve(Operand operand)
+    {
+        while (operand.node)
+        {
+            operand.node = getWithoutAlias(operand.node);
+            if (operand.node->type != ActionsDAG::ActionType::INPUT || !operand.scope)
+                break;
+
+            const auto & captured_names = operand.scope->capture->captured_names;
+            auto it = std::ranges::find(captured_names, operand.node->result_name);
+            if (it == captured_names.end())
+                break;
+            operand = operand.scope->captured[static_cast<size_t>(it - captured_names.begin())];
+        }
+        return operand;
+    }
+
+    static std::optional<ColumnWithTypeAndName> getConstant(const Operand & operand)
+    {
+        ColumnWithTypeAndName constant;
+        if (operand.captured_column)
+            constant = *operand.captured_column;
+        else if (operand.node->column && isColumnConst(*operand.node->column))
+            constant = {operand.node->column, operand.node->result_type, ""};
+        else
+            return std::nullopt;
+
+        WhichDataType which(constant.type);
+        if (which.isFunction() || which.isSet())
+            return std::nullopt;
+
+        /// Constants of the index expression have no rows.
+        if (const auto * column_const = typeid_cast<const ColumnConst *>(constant.column.get()))
+            constant.column = column_const->getDataColumnPtr();
+        if (constant.column->empty())
+            return std::nullopt;
+        return constant;
+    }
+
+    static std::optional<Lambda> getLambda(const Operand & operand)
+    {
+        if (operand.node && operand.node->type == ActionsDAG::ActionType::FUNCTION)
+        {
+            const auto * function = typeid_cast<const FunctionCapture *>(operand.node->function_base.get());
+            if (!function)
+                return std::nullopt;
+
+            Lambda lambda{.capture = &function->getCapture(), .body = &function->getAcionsDAG()};
+            for (const auto * child : operand.node->children)
+                lambda.captured.push_back({.node = child, .scope = operand.scope});
+            return lambda;
+        }
+
+        ColumnPtr column = operand.captured_column ? operand.captured_column->column : ColumnPtr(operand.node->column);
+        if (!column)
+            return std::nullopt;
+        if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
+            column = column_const->getDataColumnPtr();
+
+        const auto * column_function = typeid_cast<const ColumnFunction *>(column.get());
+        if (!column_function)
+            return std::nullopt;
+        const auto * function = typeid_cast<const FunctionExpression *>(column_function->getFunction().get());
+        if (!function)
+            return std::nullopt;
+
+        Lambda lambda{.capture = &function->getCapture(), .body = &function->getAcionsDAG()};
+        for (const auto & captured_column : column_function->getCapturedColumns())
+            lambda.captured.push_back({.captured_column = &captured_column});
+        return lambda;
+    }
+
+    static const ActionsDAG::Node * getLambdaResult(const Lambda & lambda)
+    {
+        for (const auto * output : lambda.body->getOutputs())
+            if (output->result_name == lambda.capture->return_name)
+                return output;
+        return nullptr;
+    }
+
+    static std::optional<size_t> getLambdaArgumentIndex(const Operand & operand)
+    {
+        size_t index = 0;
+        for (const auto & argument : operand.scope->capture->lambda_arguments)
+        {
+            if (argument.name == operand.node->result_name)
+                return index;
+            ++index;
+        }
+        return std::nullopt;
+    }
+
+    static bool matchLambdas(const Lambda & query, const Operand & query_operand, const Lambda & index, const Operand & index_operand)
+    {
+        auto same_type = [](const auto & lhs, const auto & rhs) { return lhs.type->equals(*rhs.type); };
+        if (!std::ranges::equal(query.capture->lambda_arguments, index.capture->lambda_arguments, same_type)
+            || !query.capture->return_type->equals(*index.capture->return_type))
+            return false;
+
+        const auto * query_result = getLambdaResult(query);
+        const auto * index_result = getLambdaResult(index);
+        if (!query_result || !index_result)
+            return false;
+
+        size_t depth = (query_operand.scope ? query_operand.scope->depth : 0) + 1;
+        if (depth != (index_operand.scope ? index_operand.scope->depth : 0) + 1)
+            return false;
+
+        Scope query_scope{.capture = query.capture, .captured = query.captured, .depth = depth};
+        Scope index_scope{.capture = index.capture, .captured = index.captured, .depth = depth};
+        return match({.node = query_result, .scope = &query_scope}, {.node = index_result, .scope = &index_scope});
+    }
+
+    static bool match(Operand query, Operand index)
+    {
+        query = resolve(query);
+        index = resolve(index);
+
+        auto query_constant = getConstant(query);
+        auto index_constant = getConstant(index);
+        if (query_constant || index_constant)
+            return query_constant && index_constant && query_constant->type->equals(*index_constant->type)
+                && (*query_constant->column)[0] == (*index_constant->column)[0];
+
+        auto query_lambda = getLambda(query);
+        auto index_lambda = getLambda(index);
+        if (query_lambda || index_lambda)
+            return query_lambda && index_lambda && matchLambdas(*query_lambda, query, *index_lambda, index);
+
+        if (!query.node || !index.node || query.node->type != index.node->type)
+            return false;
+
+        switch (query.node->type)
+        {
+            case ActionsDAG::ActionType::INPUT:
+            {
+                if (!query.scope || !index.scope)
+                    return !query.scope && !index.scope && query.node->result_name == index.node->result_name;
+
+                auto query_argument = getLambdaArgumentIndex(query);
+                return query_argument && query.scope->depth == index.scope->depth && query_argument == getLambdaArgumentIndex(index);
+            }
+            case ActionsDAG::ActionType::FUNCTION:
+                if (query.node->function_base->getName() != index.node->function_base->getName())
+                    return false;
+                [[fallthrough]];
+            case ActionsDAG::ActionType::ARRAY_JOIN:
+            {
+                if (query.node->children.size() != index.node->children.size())
+                    return false;
+                for (size_t i = 0; i < query.node->children.size(); ++i)
+                {
+                    Operand query_child{.node = query.node->children[i], .scope = query.scope};
+                    Operand index_child{.node = index.node->children[i], .scope = index.scope};
+                    if (!match(query_child, index_child))
+                        return false;
+                }
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+};
+
+std::optional<size_t> findIndexPosition(
+    const Block & header, const ActionsDAG::NodeRawConstPtrs & index_nodes, const RPNBuilderTreeNode & node)
+{
+    auto position = header.findPositionByName(node.getColumnName());
+    if (position && ExpressionMatcher::isSame(node.getDAGNode(), index_nodes[*position]))
+        return position;
+    return std::nullopt;
+}
+
+/// `map_node` is nullptr for the table column `map_column_name` itself.
+std::optional<size_t> findMapIndexPosition(
+    const Block & header,
+    const ActionsDAG::NodeRawConstPtrs & index_nodes,
+    const String & function_name,
+    const String & map_column_name,
+    const ActionsDAG::Node * map_node)
+{
+    auto position = header.findPositionByName(fmt::format("{}({})", function_name, map_column_name));
+    if (!position)
+        return std::nullopt;
+
+    const auto * index_node = getWithoutAlias(index_nodes[*position]);
+    if (index_node->type != ActionsDAG::ActionType::FUNCTION || !index_node->function_base
+        || index_node->function_base->getName() != function_name || index_node->children.size() != 1)
+        return std::nullopt;
+
+    const auto * argument = getWithoutAlias(index_node->children.front());
+    if (!isMap(argument->result_type))
+        return std::nullopt;
+
+    bool same_map = map_node
+        ? ExpressionMatcher::isSame(map_node, argument)
+        : argument->type == ActionsDAG::ActionType::INPUT && argument->result_name == map_column_name;
+    if (!same_map)
+        return std::nullopt;
+
+    return position;
+}
+
 /// Try to resolve a Map column against the bloom filter index header by the map column name
 /// and the key as a Field. Returns std::nullopt if neither `mapKeys(<col>)` nor `mapValues(<col>)`
 /// is present in the index.
-std::optional<MapIndexInfo> tryResolveMapIndexInfo(const String & map_column_name, const Field & key_field, const Block & header)
+std::optional<MapIndexInfo> tryResolveMapIndexInfo(
+    const String & map_column_name,
+    const Field & key_field,
+    const Block & header,
+    const ActionsDAG::NodeRawConstPtrs & index_nodes,
+    const ActionsDAG::Node * map_node)
 {
-    auto map_keys_index_column_name = fmt::format("mapKeys({})", map_column_name);
-    auto map_values_index_column_name = fmt::format("mapValues({})", map_column_name);
-
-    auto keys_position = header.findPositionByName(map_keys_index_column_name);
-    auto values_position = header.findPositionByName(map_values_index_column_name);
+    auto keys_position = findMapIndexPosition(header, index_nodes, "mapKeys", map_column_name, map_node);
+    auto values_position = findMapIndexPosition(header, index_nodes, "mapValues", map_column_name, map_node);
 
     if (!keys_position && !values_position)
         return std::nullopt;
@@ -234,7 +500,8 @@ std::optional<MapIndexInfo> tryResolveMapIndexInfo(const String & map_column_nam
 /// Try to parse a Map subcolumn reference like `map.key_<serialized_key>` and resolve it
 /// against the bloom filter index header. The subcolumn name format is produced by
 /// `FunctionToSubcolumnsPass`.
-std::optional<MapIndexInfo> tryParseMapSubcolumn(const String & column_name, const Block & header)
+std::optional<MapIndexInfo> tryParseMapSubcolumn(
+    const String & column_name, const Block & header, const ActionsDAG::NodeRawConstPtrs & index_nodes)
 {
     auto parsed = tryParseMapSubcolumnName(column_name);
     if (!parsed)
@@ -242,13 +509,12 @@ std::optional<MapIndexInfo> tryParseMapSubcolumn(const String & column_name, con
 
     auto & [map_column_name, serialized_key] = *parsed;
 
-    auto map_keys_index_column_name = fmt::format("mapKeys({})", map_column_name);
-    if (!header.has(map_keys_index_column_name))
-        return tryResolveMapIndexInfo(map_column_name, {}, header);
+    auto keys_position = findMapIndexPosition(header, index_nodes, "mapKeys", map_column_name, nullptr);
+    if (!keys_position)
+        return tryResolveMapIndexInfo(map_column_name, {}, header, index_nodes, nullptr);
 
     /// Deserialize the key from its text representation using the key type from the index header.
-    size_t keys_position = header.getPositionByName(map_keys_index_column_name);
-    const DataTypePtr & index_type = header.getByPosition(keys_position).type;
+    const DataTypePtr & index_type = header.getByPosition(*keys_position).type;
     const auto & array_type = assert_cast<const DataTypeArray &>(*index_type);
     const auto & key_type = array_type.getNestedType();
 
@@ -259,12 +525,13 @@ std::optional<MapIndexInfo> tryParseMapSubcolumn(const String & column_name, con
     Field key_field;
     key_column->get(0, key_field);
 
-    return tryResolveMapIndexInfo(map_column_name, key_field, header);
+    return tryResolveMapIndexInfo(map_column_name, key_field, header, index_nodes, nullptr);
 }
 
 /// Try to resolve a `MapIndexInfo` from a key node that is either an `arrayElement(map, key)`
 /// function call or a `map.key_<serialized_key>` subcolumn reference.
-std::optional<MapIndexInfo> tryResolveMapInfoFromNode(const RPNBuilderTreeNode & key_node, const Block & header)
+std::optional<MapIndexInfo> tryResolveMapInfoFromNode(
+    const RPNBuilderTreeNode & key_node, const Block & header, const ActionsDAG::NodeRawConstPtrs & index_nodes)
 {
     if (key_node.isFunction())
     {
@@ -279,18 +546,23 @@ std::optional<MapIndexInfo> tryResolveMapInfoFromNode(const RPNBuilderTreeNode &
             if (!second_argument.tryGetConstant(constant_value, constant_type))
                 return std::nullopt;
 
-            return tryResolveMapIndexInfo(first_argument.getColumnName(), constant_value, header);
+            return tryResolveMapIndexInfo(
+                first_argument.getColumnName(), constant_value, header, index_nodes, first_argument.getDAGNode());
         }
     }
 
-    return tryParseMapSubcolumn(key_node.getColumnName(), header);
+    return tryParseMapSubcolumn(key_node.getColumnName(), header, index_nodes);
 }
 
 }
 
 MergeTreeIndexConditionBloomFilter::MergeTreeIndexConditionBloomFilter(
-    const ActionsDAG::Node * predicate, ContextPtr context_, const Block & header_, size_t hash_functions_)
-    : WithContext(context_), header(header_), hash_functions(hash_functions_)
+    const ActionsDAG::Node * predicate,
+    ContextPtr context_,
+    const Block & header_,
+    size_t hash_functions_,
+    ActionsDAG::NodeRawConstPtrs index_nodes_)
+    : WithContext(context_), header(header_), hash_functions(hash_functions_), index_nodes(std::move(index_nodes_))
 {
     if (!predicate)
     {
@@ -431,25 +703,6 @@ bool MergeTreeIndexConditionBloomFilter::extractAtomFromTree(const RPNBuilderTre
     return traverseFunction(node, out, nullptr /*parent*/);
 }
 
-namespace
-{
-
-/// Hash the JSON path string and append a predicate entry for bloom filter index.
-void fillJSONPathBloomPredicate(
-    const JSONSubcolumnIndexInfo & json_info,
-    const Block & header,
-    MergeTreeIndexConditionBloomFilter::RPNElement & out)
-{
-    const DataTypePtr & index_type = header.getByPosition(json_info.header_position).type;
-    const auto actual_type = BloomFilter::getPrimitiveType(index_type);
-    Field path_field(json_info.path);
-    out.predicate.emplace_back(std::make_pair(
-        json_info.header_position,
-        BloomFilterHash::hashWithField(actual_type.get(), path_field)));
-}
-
-}
-
 bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNode & node, RPNElement & out, const RPNBuilderTreeNode * parent)
 {
     if (!node.isFunction())
@@ -467,25 +720,6 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
             auto argument = function.getArgumentAt(i);
             if (traverseFunction(argument, out, &node))
                 return true;
-        }
-    }
-
-    /// Handle isNotNull for JSON subcolumns: isNotNull(json.some.path)
-    /// When a JSON path is absent, the value is NULL (for Dynamic/Nullable types),
-    /// so isNotNull(NULL) = false — always safe to skip granules where path is absent.
-    if (function_name == "isNotNull" && arguments_size == 1)
-    {
-        auto arg = function.getArgumentAt(0);
-        if (auto json_info = tryMatchNodeToJSONIndex(arg, header, "JSONAllPaths"))
-        {
-            auto arg_type = arg.getDAGNode()->result_type;
-            /// It doesn't make sense to use bloom filter for isNotNull on non-Nullable type, as isNotNull will be always true.
-            if (!canContainNull(*arg_type))
-                return false;
-
-            fillJSONPathBloomPredicate(*json_info, header, out);
-            out.function = RPNElement::FUNCTION_HAS;
-            return true;
         }
     }
 
@@ -548,22 +782,6 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
     return false;
 }
 
-/// True when converting the constant to the element type yields the exact bytes the index holds, so
-/// hashing it is equivalent to the comparison. Floats are excluded: `-0.0` equals but hashes apart.
-static bool bloomFilterHashDomainMatches(const DataTypePtr & value_type, const DataTypePtr & nested_type)
-{
-    if (!value_type)
-        return false;
-
-    auto value = removeLowCardinalityAndNullable(value_type);
-    auto element = removeLowCardinalityAndNullable(nested_type);
-
-    if (isFloat(value) || isFloat(element))
-        return false;
-
-    return (isInteger(value) && isInteger(element)) || value->equals(*element);
-}
-
 bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
     const String & function_name,
     const RPNBuilderTreeNode & key_node,
@@ -572,12 +790,10 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
     const ColumnPtr & column,
     RPNElement & out)
 {
-    auto key_node_column_name = key_node.getColumnName();
-
-    if (header.has(key_node_column_name))
+    if (auto key_position = findIndexPosition(header, index_nodes, key_node))
     {
         size_t row_size = column->size();
-        size_t position = header.getPositionByName(key_node_column_name);
+        size_t position = *key_position;
         const DataTypePtr & index_type = header.getByPosition(position).type;
         const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, index_type);
         out.predicate.emplace_back(std::make_pair(position, BloomFilterHash::hashWithColumn(index_type, converted_column, 0, row_size)));
@@ -587,47 +803,6 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
         if (function_name == "notIn"  || function_name == "globalNotIn")
             out.function = RPNElement::FUNCTION_NOT_IN;
-
-        /// `nullIn` (transform_null_in=1) selects the same rows as `in` only for a NULL-free,
-        /// single-column, non-Array set whose type matches the index; otherwise no pruning.
-        if ((function_name == "nullIn" || function_name == "globalNullIn") && prepared_set
-            && prepared_set->getDataTypes().size() == 1 && !prepared_set->hasNull()
-            && prepared_set->areTypesEqual(0, index_type)
-            && !typeid_cast<const DataTypeArray *>(index_type.get()))
-            out.function = RPNElement::FUNCTION_IN;
-
-        return true;
-    }
-
-    /// Try to match the column name to a JSONAllPaths index for JSON subcolumn IN filtering.
-    /// tryMatchNodeToJSONIndex handles both plain subcolumns and CAST-wrapped expressions.
-    /// NOT IN is not supported because after BoolMask inversion it never skips any granules.
-    /// nullIn/globalNullIn are deliberately not wired here: JSON paths need per-path NULL checks.
-    if (auto json_info = tryMatchNodeToJSONIndex(key_node, header, "JSONAllPaths"))
-    {
-        if (function_name != "in" && function_name != "globalIn")
-            return false;
-
-        if (!prepared_set)
-            return false;
-
-        auto key_type = key_node.getDAGNode()->result_type;
-
-        /// Check safety: if key type is non-Nullable and the set contains the default value,
-        /// we cannot skip granules where the path is absent.
-        if (!canContainNull(*key_type))
-        {
-            auto default_column_to_check = key_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
-            ColumnWithTypeAndName default_column_with_type_to_check{default_column_to_check, key_type, ""};
-            ColumnsWithTypeAndName default_columns_with_type_to_check = {default_column_with_type_to_check};
-            auto result = prepared_set->execute(default_columns_with_type_to_check, false);
-            const auto & result_data = assert_cast<const ColumnUInt8 &>(*result).getData();
-            if (result_data[0])
-                return false;
-        }
-
-        fillJSONPathBloomPredicate(*json_info, header, out);
-        out.function = RPNElement::FUNCTION_IN;
 
         return true;
     }
@@ -660,7 +835,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
     }
 
     /// Handle both `arrayElement(map, 'key') IN (set)` and `map.key_<serialized_key> IN (set)`.
-    if (auto map_info = tryResolveMapInfoFromNode(key_node, header))
+    if (auto map_info = tryResolveMapInfoFromNode(key_node, header, index_nodes))
     {
         /** It is important to ignore keys like column_map['Key'] IN ('') because if the key does not exist in the map
           * we return the default value for arrayElement.
@@ -704,7 +879,6 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
             return false;
         }
 
-        /// nullIn/globalNullIn are deliberately not wired here, as in the JSON branch above.
         if (function_name == "in" || function_name == "globalIn")
             out.function = RPNElement::FUNCTION_IN;
 
@@ -714,119 +888,16 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
         return true;
     }
 
-    /// `arrayJoin(col) IN (set)` needs a set element in the granule, same as `hasAny(col, set)`.
-    /// `notIn` is not derivable: a granule holding a set element still yields rows outside the set.
-    if (function_name != "in" && function_name != "globalIn")
-        return false;
-    if (!column)
-        return false;
-
-    auto array_join_argument = key_node.getArrayJoinArgument();
-    if (!array_join_argument)
-        return false;
-
-    auto array_column_name = array_join_argument->getColumnName();
-    if (!header.has(array_column_name))
-        return false;
-
-    size_t position = header.getPositionByName(array_column_name);
-    const auto * array_type = typeid_cast<const DataTypeArray *>(header.getByPosition(position).type.get());
-    if (!array_type)
-        return false;
-
-    const auto & array_nested_type = array_type->getNestedType();
-    if (!bloomFilterHashDomainMatches(type, array_nested_type))
-        return false;
-
-    const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, array_nested_type);
-    out.predicate.emplace_back(
-        std::make_pair(position, BloomFilterHash::hashWithColumn(array_nested_type, converted_column, 0, column->size())));
-    out.function = RPNElement::FUNCTION_HAS_ANY;
-    return true;
+    return false;
 }
 
 
-/// The array-search functions coerce the constant with CAST before comparing it to the elements:
-/// `hasAny`/`hasAll`, and `has`/`indexOf` over a `FixedString` element, cast both sides to the least
-/// supertype (hasAllAny.h, arrayIndex.h `executeGeneric`), and `has`/`indexOf` over a `LowCardinality`
-/// element cast the constant straight to the dictionary type (LowCardinalityExecutionHelpers.h
-/// `dictionaryIndexForConstant`). A CAST of `FixedString` to `String` strips the trailing zero
-/// padding, while `convertFieldToType` keeps it, so the index hashed a value the function never
-/// compares and wrongly pruned granules.
-///
-/// Replicate that coercion at the `Field` level: strip the padding of a `FixedString` constant, then
-/// re-pad it to the width of the element type, which is the stored form of every element the function
-/// can match. Returns a null `Field` (the `convertFieldToType` convention) when no stored element can
-/// match, or when the runtime CAST would throw `TOO_LARGE_STRING_SIZE`; the caller must then decline
-/// the index, so that the error stays reachable instead of turning into silently pruned granules.
-static Field coerceStringFieldLikeSearchFunction(
-    const Field & field, const DataTypePtr & value_type, const DataTypePtr & actual_type, bool cast_to_supertype)
-{
-    if (field.isNull())
-        return {};
-
-    String value = field.safeGet<String>();
-    const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(actual_type.get());
-
-    if (isFixedString(removeLowCardinalityAndNullable(value_type)))
-    {
-        /// The direct cast to a dictionary type rejects a `FixedString` constant wider than the
-        /// element up front, by width alone, while the supertype cast strips the padding first.
-        if (!cast_to_supertype && fixed_string_type && value.size() > fixed_string_type->getN())
-            return {};
-
-        value.resize(value.find_last_not_of('\0') + 1);
-    }
-
-    if (fixed_string_type)
-    {
-        if (value.size() > fixed_string_type->getN())
-            return {};
-
-        value.resize(fixed_string_type->getN(), '\0');
-    }
-
-    return Field(std::move(value));
-}
-
-/// True for the element/constant types whose comparison `coerceStringFieldLikeSearchFunction`
-/// replicates. Numeric elements take `executeIntegral`, which compares without coercing.
-static bool searchFunctionCoercesConstant(const DataTypePtr & value_type, const DataTypePtr & actual_type)
-{
-    return value_type
-        && isStringOrFixedString(removeLowCardinalityAndNullable(value_type))
-        && isStringOrFixedString(actual_type);
-}
-
-/// Convert a constant for hashing against the elements of an indexed array column, the way the
-/// functions built on arrayIndex.h (`has`, `indexOf`, `mapContainsKey`, `mapContainsValue`,
-/// `mapContains`, and `has` over a `Map`) compare it. Over a plain `String` element they compare
-/// the constant's raw padded bytes (arrayIndex.h `executeString`), so the padded form is the value
-/// to hash. The test must read the type before `getPrimitiveType` strips `LowCardinality`, whose
-/// elements do coerce.
-static Field convertConstantForArrayIndexFunction(
-    const Field & value_field, const DataTypePtr & value_type, const DataTypePtr & nested_type, const DataTypePtr & actual_type)
-{
-    if (WhichDataType(removeNullable(nested_type)).isString() || !searchFunctionCoercesConstant(value_type, actual_type))
-        return convertFieldToType(value_field, *actual_type, value_type.get());
-
-    return coerceStringFieldLikeSearchFunction(value_field, value_type, actual_type, /*cast_to_supertype=*/ !nested_type->lowCardinality());
-}
-
-static ColumnPtr createColumnFromConstantArray(
-    const Field & value_field, const DataTypePtr & value_type, const DataTypePtr & actual_type, bool coerce_like_search_function)
+static ColumnPtr createColumnFromConstantArray(const Field & value_field, const DataTypePtr & actual_type)
 {
     if (value_field.getType() != Field::Types::Array)
         return nullptr;
 
-    DataTypePtr element_type;
-    if (coerce_like_search_function && value_type)
-        if (const auto * value_array_type = typeid_cast<const DataTypeArray *>(removeLowCardinalityAndNullable(value_type).get()))
-            element_type = value_array_type->getNestedType();
-
-    const bool coerce = element_type && searchFunctionCoercesConstant(element_type, actual_type);
     const bool is_nullable = actual_type->isNullable();
-    const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(actual_type.get());
     auto mutable_column = actual_type->createColumn();
 
     for (const auto & f : value_field.safeGet<Array>())
@@ -834,19 +905,7 @@ static ColumnPtr createColumnFromConstantArray(
         if ((f.isNull() && !is_nullable) || f.isDecimal(f.getType())) /// NOLINT(readability-static-accessed-through-instance)
             return nullptr;
 
-        /// `has(<constant array>, <indexed scalar>)` compares the `Field`s without a cast.
-        /// An over-wide value therefore cannot match a narrower `FixedString` scalar, but
-        /// `ColumnFixedString::insert` would throw while preparing the index. Decline the
-        /// index and let the function evaluate normally instead.
-        if (!coerce && fixed_string_type && f.getType() == Field::Types::String
-            && f.safeGet<String>().size() > fixed_string_type->getN())
-        {
-            return nullptr;
-        }
-
-        Field converted = coerce
-            ? coerceStringFieldLikeSearchFunction(f, element_type, actual_type, /*cast_to_supertype=*/ true)
-            : convertFieldToType(f, *actual_type);
+        auto converted = convertFieldToType(f, *actual_type);
         if (converted.isNull())
             return nullptr;
 
@@ -945,35 +1004,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
 {
     auto key_column_name = key_node.getColumnName();
 
-    /// `arrayJoin(col) = const` needs an element equal to the constant, same as `has(col, const)`.
-    /// `notEquals` is not derivable: a granule holding the constant still yields differing rows.
-    if (function_name == "equals")
+    if (auto key_position = findIndexPosition(header, index_nodes, key_node))
     {
-        if (auto array_join_argument = key_node.getArrayJoinArgument())
-        {
-            auto array_column_name = array_join_argument->getColumnName();
-            if (header.has(array_column_name))
-            {
-                size_t position = header.getPositionByName(array_column_name);
-                const auto * array_type = typeid_cast<const DataTypeArray *>(header.getByPosition(position).type.get());
-                if (array_type && bloomFilterHashDomainMatches(value_type, array_type->getNestedType()))
-                {
-                    const DataTypePtr actual_type = BloomFilter::getPrimitiveType(array_type->getNestedType());
-                    auto converted_field = convertFieldToType(value_field, *actual_type, value_type.get());
-                    if (converted_field.isNull())
-                        return false;
-
-                    out.function = RPNElement::FUNCTION_HAS;
-                    out.predicate.emplace_back(std::make_pair(position, BloomFilterHash::hashWithField(actual_type.get(), converted_field)));
-                    return true;
-                }
-            }
-        }
-    }
-
-    if (header.has(key_column_name))
-    {
-        size_t position = header.getPositionByName(key_column_name);
+        size_t position = *key_position;
         const DataTypePtr & index_type = header.getByPosition(position).type;
         const auto * array_type = typeid_cast<const DataTypeArray *>(index_type.get());
 
@@ -987,9 +1020,8 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 if (function_name == "has" || indexOfCanUseBloomFilter(parent))
                 {
                     out.function = RPNElement::FUNCTION_HAS;
-                    const DataTypePtr & nested_type = array_type->getNestedType();
-                    const DataTypePtr actual_type = BloomFilter::getPrimitiveType(nested_type);
-                    Field converted_field = convertConstantForArrayIndexFunction(value_field, value_type, nested_type, actual_type);
+                    const DataTypePtr actual_type = BloomFilter::getPrimitiveType(array_type->getNestedType());
+                    auto converted_field = convertFieldToType(value_field, *actual_type, value_type.get());
                     if (converted_field.isNull())
                         return false;
 
@@ -998,10 +1030,8 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
             }
             else if (function_name == "has")
             {
-                /// `has(<constant array>, <indexed scalar>)` compares `Field`s directly
-                /// (arrayIndex.h `executeConst`), so it needs the padded form and no coercion.
                 const DataTypePtr actual_type = BloomFilter::getPrimitiveType(index_type);
-                ColumnPtr column = createColumnFromConstantArray(value_field, value_type, actual_type, /*coerce_like_search_function=*/ false);
+                ColumnPtr column = createColumnFromConstantArray(value_field, actual_type);
 
                 if (!column)
                     return false;
@@ -1016,7 +1046,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 return false;
 
             const DataTypePtr actual_type = BloomFilter::getPrimitiveType(array_type->getNestedType());
-            ColumnPtr column = createColumnFromConstantArray(value_field, value_type, actual_type, /*coerce_like_search_function=*/ true);
+            ColumnPtr column = createColumnFromConstantArray(value_field, actual_type);
 
             if (!column)
                 return false;
@@ -1033,27 +1063,6 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
 
             out.function = function_name == "equals" ? RPNElement::FUNCTION_EQUALS : RPNElement::FUNCTION_NOT_EQUALS;
             const DataTypePtr actual_type = BloomFilter::getPrimitiveType(index_type);
-
-            /// Where equality compares zero-padded, the constant can equal a stored value of a different byte
-            /// length, while the index holds only the hash of each value's exact bytes. It is then usable only
-            /// for a `FixedString(N)` index at least as wide, where padding gives the one value that can match.
-            if (isStringOrFixedString(actual_type) && value_field.getType() == Field::Types::String)
-            {
-                /// A `Variant` or `Dynamic` constant carries the nested padded value under its
-                /// declared type, so an active `FixedString` alternative cannot be told from a `String` one.
-                const WhichDataType which_constant(removeLowCardinalityAndNullable(value_type));
-                const bool constant_may_be_fixed_string
-                    = which_constant.isFixedString() || which_constant.isVariant() || which_constant.isDynamic();
-                const size_t constant_bytes = value_field.safeGet<String>().size();
-                const auto * fixed_index_type = typeid_cast<const DataTypeFixedString *>(actual_type.get());
-
-                if (constant_may_be_fixed_string && !fixed_index_type)
-                    return false;
-
-                if (fixed_index_type && fixed_index_type->getN() < constant_bytes)
-                    return false;
-            }
-
             auto converted_field = convertFieldToType(value_field, *actual_type, value_type.get());
             if (converted_field.isNull())
                 return false;
@@ -1064,34 +1073,14 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
         return true;
     }
 
-    /// Try to match the column name to a JSONAllPaths index for JSON subcolumn filtering.
-    /// tryMatchNodeToJSONIndex handles both plain subcolumns and CAST-wrapped expressions
-    /// like `json.some.path = value`, `json.some.path.:Type = value`, or `json.path::Type = value`.
-    if (auto json_info = tryMatchNodeToJSONIndex(key_node, header, "JSONAllPaths"))
-    {
-        if (function_name != "equals")
-            return false;
-
-        auto key_type = key_node.getDAGNode()->result_type;
-        if (!isJSONPathFilterSafe(key_type, value_field))
-            return false;
-
-        out.function = RPNElement::FUNCTION_EQUALS;
-        fillJSONPathBloomPredicate(*json_info, header, out);
-
-        return true;
-    }
-
     if (function_name == "mapContainsValue" || function_name == "mapContainsKey" || function_name == "mapContains" || function_name == "has")
     {
-        auto map_keys_index_column_name = fmt::format("mapKeys({})", key_column_name);
-        if (function_name == "mapContainsValue")
-            map_keys_index_column_name = fmt::format("mapValues({})", key_column_name);
-
-        if (!header.has(map_keys_index_column_name))
+        auto map_index_position = findMapIndexPosition(
+            header, index_nodes, function_name == "mapContainsValue" ? "mapValues" : "mapKeys", key_column_name, key_node.getDAGNode());
+        if (!map_index_position)
             return false;
 
-        size_t position = header.getPositionByName(map_keys_index_column_name);
+        size_t position = *map_index_position;
 
         const DataTypePtr & index_type = header.getByPosition(position).type;
         const auto * array_type = typeid_cast<const DataTypeArray *>(index_type.get());
@@ -1099,35 +1088,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
         if (!array_type)
             return false;
 
-        /// `mapContainsKey`/`mapContainsValue`/`mapContains`, and `has` over a `Map`, are adapters
-        /// of the same arrayIndex.h machinery, so the constant must be coerced the same way as for
-        /// `has` over an array. The `mapKeys`/`mapValues` index expression strips the
-        /// `LowCardinality` wrapper of the key/value type, so the coercion mode must be read from
-        /// the `Map` type itself, not from the index header.
-        DataTypePtr element_type;
-        if (const auto * map_type = typeid_cast<const DataTypeMap *>(key_node.getDAGNode()->result_type.get()))
-        {
-            element_type = function_name == "mapContainsValue" ? map_type->getValueType() : map_type->getKeyType();
-
-            /// The `mapContains*` adapters run over the keys/values subcolumn, which keeps the
-            /// wrapper, so they compare against the dictionary. `has` over a `Map` instead goes
-            /// through `executeMap`, which rewrites the map to an array of its keys and strips
-            /// `LowCardinality` from both arguments before comparing (arrayIndex.h), so it compares
-            /// the raw padded bytes exactly like `has` over an `Array(String)`.
-            if (function_name == "has")
-                element_type = recursiveRemoveLowCardinality(element_type);
-        }
-
         out.function = RPNElement::FUNCTION_HAS;
         const DataTypePtr actual_type = BloomFilter::getPrimitiveType(array_type->getNestedType());
-
-        /// Without the `Map` type the padded and the coerced form cannot be told apart.
-        if (!element_type && searchFunctionCoercesConstant(value_type, actual_type))
-            return false;
-
-        Field converted_field = element_type
-            ? convertConstantForArrayIndexFunction(value_field, value_type, element_type, actual_type)
-            : convertFieldToType(value_field, *actual_type, value_type.get());
+        auto converted_field = convertFieldToType(value_field, *actual_type, value_type.get());
         if (converted_field.isNull())
             return false;
 
@@ -1164,7 +1127,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
     /// Handle both `arrayElement(map, 'key') = value` and `map.key_<serialized_key> = value`.
     if (function_name == "equals" || function_name == "notEquals")
     {
-        if (auto map_info = tryResolveMapInfoFromNode(key_node, header))
+        if (auto map_info = tryResolveMapInfoFromNode(key_node, header, index_nodes))
         {
             /** It is important to ignore keys like column_map['Key'] = '' because if the key does not exist in the map
               * we return the default value for arrayElement.
@@ -1210,8 +1173,8 @@ MergeTreeIndexAggregatorBloomFilter::MergeTreeIndexAggregatorBloomFilter(
     size_t bits_per_row_, size_t hash_functions_, const Names & columns_name_)
     : bits_per_row(bits_per_row_), hash_functions(hash_functions_), index_columns_name(columns_name_), column_hashes(columns_name_.size())
 {
-    chassert(bits_per_row != 0);
-    chassert(hash_functions != 0);
+    assert(bits_per_row != 0);
+    assert(hash_functions != 0);
 }
 
 bool MergeTreeIndexAggregatorBloomFilter::empty() const
@@ -1239,11 +1202,7 @@ void MergeTreeIndexAggregatorBloomFilter::update(const Block & block, size_t * p
     for (size_t column = 0; column < index_columns_name.size(); ++column)
     {
         const auto & column_and_type = block.getByName(index_columns_name[column]);
-        /// A bloom filter only needs the set of distinct hashes, so for LowCardinality
-        /// columns this returns one hash per distinct dictionary value present in the
-        /// granule instead of one per row -- turning O(rows) hash-set inserts into
-        /// O(distinct). For other columns it is one hash per row, as before.
-        auto index_column = BloomFilterHash::hashWithColumnDistinct(column_and_type.type, column_and_type.column, *pos, max_read_rows);
+        auto index_column = BloomFilterHash::hashWithColumn(column_and_type.type, column_and_type.column, *pos, max_read_rows);
 
         const auto & index_col = checkAndGetColumn<ColumnUInt64>(*index_column);
         const auto & index_data = index_col.getData();
@@ -1256,16 +1215,15 @@ void MergeTreeIndexAggregatorBloomFilter::update(const Block & block, size_t * p
 }
 
 MergeTreeIndexBloomFilter::MergeTreeIndexBloomFilter(
-    StorageMetadataPtr metadata_snapshot_,
     const IndexDescription & index_,
     size_t bits_per_row_,
     size_t hash_functions_)
-    : IMergeTreeIndex(std::move(metadata_snapshot_), index_)
+    : IMergeTreeIndex(index_)
     , bits_per_row(bits_per_row_)
     , hash_functions(hash_functions_)
 {
-    chassert(bits_per_row != 0);
-    chassert(hash_functions != 0);
+    assert(bits_per_row != 0);
+    assert(hash_functions != 0);
 }
 
 MergeTreeIndexGranulePtr MergeTreeIndexBloomFilter::createIndexGranule() const
@@ -1280,7 +1238,8 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexBloomFilter::createIndexAggregator() c
 
 MergeTreeIndexConditionPtr MergeTreeIndexBloomFilter::createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const
 {
-    return std::make_shared<MergeTreeIndexConditionBloomFilter>(predicate, context, index.sample_block, hash_functions);
+    return std::make_shared<MergeTreeIndexConditionBloomFilter>(
+        predicate, context, index.sample_block, hash_functions, index.expression->getActionsDAG().getOutputs());
 }
 
 static void assertIndexColumnsType(const Block & header)
@@ -1303,7 +1262,7 @@ static void assertIndexColumnsType(const Block & header)
 }
 
 MergeTreeIndexPtr bloomFilterIndexCreator(
-    StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & /*settings*/)
+    const IndexDescription & index)
 {
     double false_positive_rate = 0.025;
 
@@ -1316,10 +1275,10 @@ MergeTreeIndexPtr bloomFilterIndexCreator(
     const auto & bits_per_row_and_size_of_hash_functions = BloomFilterHash::calculationBestPractices(false_positive_rate);
 
     return std::make_shared<MergeTreeIndexBloomFilter>(
-        std::move(metadata_snapshot), index, bits_per_row_and_size_of_hash_functions.first, bits_per_row_and_size_of_hash_functions.second);
+        index, bits_per_row_and_size_of_hash_functions.first, bits_per_row_and_size_of_hash_functions.second);
 }
 
-void bloomFilterIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & /*settings*/)
+void bloomFilterIndexValidator(const IndexDescription & index, bool attach)
 {
     assertIndexColumnsType(index.sample_block);
 

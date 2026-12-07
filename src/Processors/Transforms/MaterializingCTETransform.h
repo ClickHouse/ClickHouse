@@ -8,7 +8,7 @@
 namespace DB
 {
 
-class MaterializingCTETransform final : public IAccumulatingTransform
+class MaterializingCTETransform : public IAccumulatingTransform
 {
 public:
     MaterializingCTETransform(
@@ -30,9 +30,7 @@ private:
     MaterializedCTEPtr materialized_cte;
     QueryPipeline table_out;
     std::unique_ptr<PushingPipelineExecutor> executor;
-
-    bool is_initialized;
-    Stopwatch watch;
+    bool is_initialized = false;
 };
 
 }

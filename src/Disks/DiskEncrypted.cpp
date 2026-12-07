@@ -2,9 +2,7 @@
 
 #if USE_SSL
 #include <Disks/DiskFactory.h>
-#include <IO/ReadPipeline.h>
-#include <Interpreters/Context.h>
-#include <Interpreters/Cache/EncryptionHeaderCache.h>
+#include <Disks/loadLocalDiskConfig.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <IO/FileEncryptionCommon.h>
@@ -16,9 +14,13 @@
 #include <boost/algorithm/hex.hpp>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
+
 #if CLICKHOUSE_CLOUD
 #include <Core/KMS.h>
 #endif
+
+#include <algorithm>
+#include <filesystem>
 
 
 namespace DB
@@ -188,6 +190,16 @@ namespace
         return parseAlgorithmFromString(config.getString(path));
     }
 
+    void checkCustomDiskPathIsInsideWrappedDisk(const String & path)
+    {
+        std::filesystem::path fs_path(path);
+        if (fs_path.is_absolute() || std::ranges::any_of(fs_path, [](const auto & component) { return component == ".."; }))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Path of the encrypted custom disk must be relative to the wrapped disk and must not contain `..`, but got {}",
+                quoteString(path));
+    }
+
     /// Reads the name of a wrapped disk & the path on the wrapped disk and then finds that disk in a disk map.
     void getDiskAndPathFromConfig(const Poco::Util::AbstractConfiguration & config, const String & config_prefix, const DisksMap & map,
                                   DiskPtr & out_disk, String & out_path)
@@ -328,6 +340,7 @@ DiskEncrypted::DiskEncrypted(const String & name_, std::unique_ptr<const DiskEnc
     , disk_path(settings_->disk_path)
     , disk_absolute_path(settings_->wrapped_disk->getPath() + settings_->disk_path)
     , current_settings(std::move(settings_))
+    , use_fake_transaction(config_.getBool(config_prefix_ + ".use_fake_transaction", true))
 {
     delegate->createDirectories(disk_path);
 }
@@ -339,6 +352,7 @@ DiskEncrypted::DiskEncrypted(const String & name_, std::unique_ptr<const DiskEnc
     , disk_path(settings_->disk_path)
     , disk_absolute_path(settings_->wrapped_disk->getPath() + settings_->disk_path)
     , current_settings(std::move(settings_))
+    , use_fake_transaction(true)
 {
     delegate->createDirectories(disk_path);
 }
@@ -425,38 +439,27 @@ void DiskEncrypted::copyFile(
 }
 
 
-void DiskEncrypted::prepareRead(
+std::unique_ptr<ReadBufferFromFileBase> DiskEncrypted::readFile(
     const String & path,
     const ReadSettings & settings,
-    std::optional<size_t> read_hint,
-    ReadPipeline & pipeline) const
+    std::optional<size_t> read_hint) const
 {
     if (read_hint && *read_hint > 0)
         read_hint = *read_hint + FileEncryption::Header::kSize;
 
     auto wrapped_path = wrappedPath(path);
-    delegate->prepareRead(wrapped_path, settings, read_hint, pipeline);
-
-    auto encryption_settings = current_settings.get();
-    pipeline.needDecryption(
-        path,
-        settings.local_fs_settings.buffer_size,
-        [encryption_settings](UInt128 key_fingerprint, const String & path_for_logs) -> String
-        {
-            return encryption_settings->findKeyByFingerprint(key_fingerprint, path_for_logs);
-        });
-
-    /// Only cache encryption headers when the backend assigns a fresh blob path to every write
-    /// (`areBlobPathsRandom`): then a rewrite / replace / rename never rebinds an existing path to
-    /// different ciphertext, so the cache can never serve a stale header and needs no invalidation.
-    /// Deterministic-path backends (plain / plain-rewritable, local, web) reuse the path on rewrite
-    /// and are excluded.
-    if (delegate->areBlobPathsRandom())
+    auto buffer = delegate->readFile(wrapped_path, settings, read_hint);
+    if (buffer->eof())
     {
-        if (auto global_context = Context::getGlobalContextInstance())
-            if (auto cache = global_context->getEncryptionHeaderCache())
-                pipeline.needEncryptionHeaderCache(std::move(cache));
+        /// File is empty, that's a normal case, see DiskEncrypted::truncateFile().
+        /// There is no header so we just return `ReadBufferFromString("")`.
+        return std::make_unique<ReadBufferFromFileDecorator>(std::make_unique<ReadBufferFromString>(std::string_view{}), wrapped_path);
     }
+    auto encryption_settings = current_settings.get();
+    FileEncryption::Header header = readHeader(*buffer);
+    String key = encryption_settings->findKeyByFingerprint(header.key_fingerprint, path);
+    chassert(settings.local_fs_buffer_size != 0);
+    return std::make_unique<ReadBufferFromEncryptedFile>(path, settings.local_fs_buffer_size, std::move(buffer), key, header);
 }
 
 size_t DiskEncrypted::getFileSize(const String & path) const
@@ -525,26 +528,35 @@ void DiskEncrypted::applyNewSettings(
     IDisk::applyNewSettings(config, context, config_prefix, disk_map);
 }
 
-void registerDiskEncrypted(DiskFactory & factory, bool global_skip_access_check);
 void registerDiskEncrypted(DiskFactory & factory, bool global_skip_access_check)
 {
     auto creator = [global_skip_access_check](
         const String & name,
         const Poco::Util::AbstractConfiguration & config,
         const String & config_prefix,
-        ContextPtr,
+        ContextPtr context,
         const DisksMap & map,
-        bool, bool) -> DiskPtr
+        bool attach,
+        bool custom_disk) -> DiskPtr
     {
         bool skip_access_check = global_skip_access_check || config.getBool(config_prefix + ".skip_access_check", false);
+
+        if (custom_disk && !attach)
+        {
+            DiskPtr wrapped_disk;
+            String path;
+            getDiskAndPathFromConfig(config, config_prefix, map, wrapped_disk, path);
+
+            checkCustomDiskPathIsInsideWrappedDisk(path);
+            if (!wrapped_disk->isRemote())
+                checkCustomLocalDiskPath(wrapped_disk->getPath() + path, context);
+        }
+
         DiskPtr disk = std::make_shared<DiskEncrypted>(name, config, config_prefix, map);
         disk->startup(skip_access_check);
         return disk;
     };
-    factory.registerDiskType("encrypted", creator, Documentation{
-        .description = "Wraps another disk and transparently encrypts and decrypts data using AES, so that data at rest is encrypted on the underlying disk.",
-        .syntax = "disk(type = encrypted, disk = underlying_disk, key = '...')",
-        .related = {"local"}});
+    factory.registerDiskType("encrypted", creator);
 }
 
 }
