@@ -3554,7 +3554,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         auto table = std::make_shared<UnpublishedTable>();
         table->storage = std::move(res);
         table->database = std::move(database);
-        table->uuid_lock = std::move(uuid_lock);
+        /// In ClickHouse Cloud, the lock is moved above for Shared databases, which do not get here: ClusteredVectorMergeTree is
+        /// refused in databases other than Atomic (see createTable).
+        table->uuid_lock = std::move(uuid_lock); // NOLINT(bugprone-use-after-move)
         table->clear_caches = clear_caches;
         *unpublished = std::move(table);
         return true;
