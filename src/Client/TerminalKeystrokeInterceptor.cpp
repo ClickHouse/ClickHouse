@@ -264,8 +264,10 @@ std::string TerminalKeystrokeInterceptor::takeUnhandledInput()
 void TerminalKeystrokeInterceptor::runImpl(const DB::TerminalKeystrokeInterceptor::CallbackMap & map)
 {
 #if defined(OS_WINDOWS)
+    /// The console keys that `readKeystroke` cannot spell as ASCII are dropped, so the text typed ahead could not be
+    /// replayed as it was typed: it is thrown away, as before.
     char ch = 0;
-    while (readKeystroke(fd, ch))
+    if (readKeystroke(fd, ch))
     {
         auto it = map.find(ch);
         if (it != map.end())
@@ -273,8 +275,6 @@ void TerminalKeystrokeInterceptor::runImpl(const DB::TerminalKeystrokeIntercepto
             auto fn = it->second;
             fn();
         }
-        else
-            unhandled_input += ch;
     }
 #else
     int available = 0;
