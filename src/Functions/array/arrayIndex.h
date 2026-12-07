@@ -284,8 +284,8 @@ public:
         const Data & data,
         const Target & target,
         size_t array_size,
-        const std::optional<NullMapView> null_map_data,
-        const std::optional<NullMapView> null_map_item,
+        const UInt8 * null_map_data,
+        const UInt8 * null_map_item,
         size_t row_index,
         ArrOffset current_offset)
     {
@@ -345,8 +345,8 @@ private:
         const Data & data,
         const Target & target,
         size_t array_size,
-        const std::optional<NullMapView> null_map_data,
-        const std::optional<NullMapView> null_map_item,
+        const UInt8 * null_map_data,
+        const UInt8 * null_map_item,
         size_t row_index,
         ArrOffset current_offset)
     {
@@ -363,7 +363,7 @@ private:
         return linearSearch<Case>(data, target, array_size, null_map_data, null_map_item, row_index, current_offset);
     }
 
-    static constexpr bool hasNull(const std::optional<NullMapView> null_map, size_t i) noexcept { return (*null_map)[i]; }
+    static constexpr bool hasNull(const UInt8 * null_map, size_t i) noexcept { return null_map[i]; }
 
     template <size_t Case, typename Data, typename Target>
     static void process(
@@ -371,8 +371,8 @@ private:
         ColumnArray::OffsetsView offsets,
         const Target & target,
         ResultArr & result,
-        [[maybe_unused]] const std::optional<NullMapView> null_map_data,
-        [[maybe_unused]] const std::optional<NullMapView> null_map_item)
+        [[maybe_unused]] const UInt8 * null_map_data,
+        [[maybe_unused]] const UInt8 * null_map_item)
     {
         if constexpr (std::is_same_v<Data, IColumn> && std::is_same_v<Target, IColumn>)
         {
@@ -401,17 +401,21 @@ public:
         ColumnArray::OffsetsView offsets,
         const Target & value,
         ResultArr & result,
-        const std::optional<NullMapView> null_map_data,
-        const std::optional<NullMapView> null_map_item)
+        const std::optional<NullMapView> & null_map_data,
+        const std::optional<NullMapView> & null_map_item)
     {
+        /// The functions above take a null map as a pointer to its bytes, which is null if there is no map.
+        /// They are instantiated for every pair of types and for each of the four cases, and the search loop reads the map
+        /// for every element. An optional view there is 24 bytes that are passed in memory, with a check of presence
+        /// at every access, and the code of the instantiations was larger by one fifth.
         if (!null_map_data && !null_map_item)
-            process<1>(data, offsets, value, result, null_map_data, null_map_item);
-        else if (!null_map_data && null_map_item)
-            process<2>(data, offsets, value, result, null_map_data, null_map_item);
-        else if (null_map_data && !null_map_item)
-            process<3>(data, offsets, value, result, null_map_data, null_map_item);
+            process<1>(data, offsets, value, result, nullptr, nullptr);
+        else if (!null_map_data)
+            process<2>(data, offsets, value, result, nullptr, null_map_item->data());
+        else if (!null_map_item)
+            process<3>(data, offsets, value, result, null_map_data->data(), nullptr);
         else
-            process<4>(data, offsets, value, result, null_map_data, null_map_item);
+            process<4>(data, offsets, value, result, null_map_data->data(), null_map_item->data());
     }
 };
 
