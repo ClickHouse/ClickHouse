@@ -816,9 +816,20 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         return static_cast<Int32>(
             static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone().toDayNum(src.safeGet<UInt64>()).toUnderType());
     }
+    /// `DateTime` stores `UInt32`, and its canonical `Field` type is `UInt64`. Return a representable
+    /// timestamp as `UInt64`, so that it can be inserted into the column with `tryInsert` (a `Variant`
+    /// alternative is chosen that way), and keep an unrepresentable one as the exact `Int64` bound.
+    const auto timestamp_for_datetime = [](Int64 seconds) -> Field
+    {
+        if (seconds >= 0 && seconds <= static_cast<Int64>(std::numeric_limits<UInt32>::max()))
+            return static_cast<UInt64>(seconds);
+        return seconds;
+    };
+
     if (which_type.isDateTime() && which_from_type.isDate())
     {
-        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<UInt16>(src.safeGet<UInt64>())));
+        return timestamp_for_datetime(
+            static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<UInt16>(src.safeGet<UInt64>()))));
     }
     if (which_type.isDateTime() && which_from_type.isDate32())
     {
@@ -827,7 +838,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// 1973. The exact timestamp is kept even when it falls outside the range of `DateTime` - it is then
         /// simply outside the range of every stored value, which is what the exact-bound users
         /// (`SetUtils`, `KeyCondition`) need. This mirrors the `Date` -> `DateTime` branch above.
-        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
+        return timestamp_for_datetime(
+            static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>()))));
     }
     if (which_type.isDateTime64() && which_from_type.isDate())
     {
@@ -1611,9 +1623,22 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// exact alternative, so set membership stays consistent with the `=` operator. The
         /// lossy fallback therefore runs only when `strict` is false, and it only rounds floats
         /// when `convert_inexact_floats` was requested by the caller (the `values`/insert path).
+        ///
+        /// A converted value is accepted only if the alternative's column can hold it. Some typed
+        /// conversions keep an exact bound that the column cannot store (a `Date32` before 1970 converted
+        /// to `DateTime` gives a negative `Int64` timestamp), which is fine for a comparison but cannot be
+        /// inserted into the `Variant` column; such an alternative is skipped.
+        const auto convert_to_alternative = [&](const IDataType & variant, bool strict_pass) -> Field
+        {
+            Field res = tryConvertFieldToType(src, variant, from_type_hint, format_settings, strict_pass, strict_pass ? false : convert_inexact_floats);
+            if (res.isNull() || variant.createColumn()->tryInsert(res))
+                return res;
+            return {};
+        };
+
         for (const auto & variant : type_variant->getVariants())
         {
-            auto res = tryConvertFieldToType(src, *variant, from_type_hint, format_settings, /*strict=*/true);
+            auto res = convert_to_alternative(*variant, /*strict_pass=*/true);
             if (!res.isNull())
                 return res;
         }
@@ -1622,7 +1647,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         {
             for (const auto & variant : type_variant->getVariants())
             {
-                auto res = tryConvertFieldToType(src, *variant, from_type_hint, format_settings, /*strict=*/false, convert_inexact_floats);
+                auto res = convert_to_alternative(*variant, /*strict_pass=*/false);
                 if (!res.isNull())
                     return res;
             }
