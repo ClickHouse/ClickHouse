@@ -99,9 +99,21 @@ private:
             checkChunk(begin, end);
         checked_cost += STRING_CHECK_COST + (end - begin);
         if (!chunk_valid) [[unlikely]]
-            return UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(begin), end - begin);
+            return isStringValid(begin, end);
         /// In a valid chunk, a string is cut only by a continuation byte at its start or right after it.
         return (begin == end || !isContinuation(*begin)) && (end == chunk_end || !isContinuation(*end));
+    }
+
+    /// `extractAll` and `replaceRegexpAll` search a string once per match: check it only once.
+    NO_INLINE bool isStringValid(const uint8_t * begin, const uint8_t * end)
+    {
+        if (begin != string_begin || end != string_end)
+        {
+            string_begin = begin;
+            string_end = end;
+            string_valid = UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(begin), end - begin);
+        }
+        return string_valid;
     }
 
     /// Doubles the chunk if checking its strings alone would cost more, else halves it; a far string is alone.
@@ -136,6 +148,10 @@ private:
     bool chunk_valid = false;
     /// What checking the flagged strings of the chunk on their own would have cost, in bytes.
     size_t checked_cost = 0;
+    /// The string of an invalid chunk checked last, and whether it is valid UTF-8 (at first, the empty string).
+    const uint8_t * string_begin = nullptr;
+    const uint8_t * string_end = nullptr;
+    bool string_valid = true;
 };
 
 /// Get a JIT matcher for `pattern` with the given flags, compiling and caching it on demand.

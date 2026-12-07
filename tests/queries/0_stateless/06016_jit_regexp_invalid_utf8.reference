@@ -48,3 +48,5 @@ D0B6E2	0	0
 ^.*$	1
 [^/]+	1
 x[^a]*$	1
+-- many matches in a long invalid row, which is checked once
+200000	1

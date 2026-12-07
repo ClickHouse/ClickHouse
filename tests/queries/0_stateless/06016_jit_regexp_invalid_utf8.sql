@@ -88,3 +88,7 @@ SELECT '[^/]+', (SELECT sum(cityHash64(s, match(s, '[^/]+'), extract(s, '[^/]+')
 SELECT 'x[^a]*$', (SELECT sum(cityHash64(s, match(s, 'x[^a]*$'), extract(s, 'x[^a]*$'), extractAll(s, 'x[^a]*$'), replaceRegexpOne(s, 'x[^a]*$', '<\\0>'), replaceRegexpAll(s, 'x[^a]*$', '<\\0>'))) FROM t_jit_regexp_chunks)
     = (SELECT sum(cityHash64(s, match(s, 'x[^a]*$'), extract(s, 'x[^a]*$'), extractAll(s, 'x[^a]*$'), replaceRegexpOne(s, 'x[^a]*$', '<\\0>'), replaceRegexpAll(s, 'x[^a]*$', '<\\0>'))) FROM t_jit_regexp_chunks SETTINGS compile_regular_expressions = 0);
 DROP TABLE t_jit_regexp_chunks;
+
+SELECT '-- many matches in a long invalid row, which is checked once';
+SELECT length(extractAll(materialize(concat(repeat('é/', 200000), unhex('FF'))), '[^/]+/')),
+    length(replaceRegexpAll(materialize(concat(repeat('é/', 200000), unhex('FF'))), '[^/]+/', ''));
