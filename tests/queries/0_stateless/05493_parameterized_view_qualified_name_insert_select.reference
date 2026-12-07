@@ -39,3 +39,7 @@ the query tree keeps the name of the view v.y in one part
 1
 EXPLAIN SYNTAX in a subquery does not inline the view v.y for v.y(...)
 FROM v.y(
+a subquery and a stored view read the view v.y
+1
+7
+7

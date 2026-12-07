@@ -129,5 +129,15 @@ ${CLICKHOUSE_CLIENT} -q "SELECT countIf(explain LIKE '%FROM \`v.y\`(p = 7)%') FR
 echo 'EXPLAIN SYNTAX in a subquery does not inline the view v.y for v.y(...)'
 ${CLICKHOUSE_CLIENT} -q "SELECT * FROM (EXPLAIN SYNTAX SELECT * FROM v.y(p = 7))" 2>&1 | grep -o -m1 "_CAST(7\|FROM v.y("
 
+echo 'a subquery and a stored view read the view v.y'
+${CLICKHOUSE_CLIENT} -q "
+    SELECT 7 IN (SELECT x FROM \`v.y\`(p = 7));
+    CREATE VIEW w_dotted AS SELECT x FROM \`v.y\`(p = 7);
+    SELECT x FROM w_dotted;
+    DETACH TABLE w_dotted;
+    ATTACH TABLE w_dotted;
+    SELECT x FROM w_dotted;
+"
+
 ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "DROP DATABASE ${r} SYNC"
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${a} SYNC"
