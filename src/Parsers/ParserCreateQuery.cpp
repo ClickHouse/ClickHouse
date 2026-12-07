@@ -3203,6 +3203,7 @@ This two-stage search reads fewer bytes than a normal full-precision scan at the
 For `Array(Int8)` and `Array(UInt8)` columns, the `int8` method and the `prefix` method with format `int8` are not supported.
 
 The codec can only be set in `CREATE TABLE`, it cannot be added, removed, or changed through `ALTER TABLE`, including with `ADD COLUMN ... CODEC(Quantized(...))`.
+Only tables of the `MergeTree` family store the codes, so other table engines, such as `Memory`, `Log` or `File`, refuse the codec.
 It cannot be chained with any other codec (not even an encryption codec such as `AES_128_GCM_SIV`).
 For more details, see [Vector search with quantized codecs](/reference/engines/table-engines/mergetree-family/annindexes#vector-search-with-quantized-codecs).
 
