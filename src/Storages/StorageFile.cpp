@@ -2408,6 +2408,7 @@ StorageFileSource::StorageFileSource(
     FilesIteratorPtr files_iterator_,
     std::unique_ptr<ReadBuffer> read_buf_,
     bool need_only_count_,
+    bool count_in_one_chunk_,
     FormatParserSharedResourcesPtr parser_shared_resources_,
     FormatFilterInfoPtr format_filter_info_,
     LazyFileRegistryPtr lazy_row_index_registry_,
@@ -2435,6 +2436,7 @@ StorageFileSource::StorageFileSource(
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , max_block_size(max_block_size_)
     , need_only_count(need_only_count_)
+    , count_in_one_chunk(count_in_one_chunk_)
     , lazy_row_index_registry(std::move(lazy_row_index_registry_))
 {
     /// The storage is locked for reading by `files_iterator`, which holds the shared lock the file
@@ -2599,7 +2601,9 @@ bool StorageFileSource::tryGetCountFromCache(const struct stat & file_stat)
     /// (it can cause memory problems even with default values in columns or when virtual columns are requested).
     /// Instead, we use special ConstChunkGenerator that will generate chunks
     /// with max_block_size rows until total number of rows is reached.
-    auto const_chunk_generator = std::make_shared<ConstChunkGenerator>(std::make_shared<const Block>(block_for_format), *num_rows_from_cache, max_block_size);
+    /// One chunk is fine when nothing reads the columns, see `readsOnlyRowCount`.
+    auto const_chunk_generator = std::make_shared<ConstChunkGenerator>(
+        std::make_shared<const Block>(block_for_format), *num_rows_from_cache, count_in_one_chunk ? *num_rows_from_cache : max_block_size);
     QueryPipelineBuilder builder;
     builder.init(Pipe(const_chunk_generator));
     builder.addSimpleTransform([&](const SharedHeader & header)
@@ -3996,6 +4000,8 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
             format_filter_info->column_mapper.get(),
             storage->format_settings ? &*storage->format_settings : nullptr);
 
+    const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
+
     /// Held until the sources are constructed, see `trySplitSingleFile`. The sources of the split file
     /// share `files_iterator`, which holds the lock for as long as any of them exists: neither this
     /// step nor the query plan necessarily outlives the construction of the pipeline (the old analyzer
@@ -4033,6 +4039,7 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
             files_iterator,
             std::move(read_buffer),
             need_only_count,
+            count_in_one_chunk,
             parser_shared_resources,
             format_filter_info,
             lazy_row_index_registry,
