@@ -120,9 +120,9 @@ void Aggregator::accountStagedBatch(
     chassert(replaced <= total && replaced_bytes.key_bytes <= staged.key_bytes);
     const size_t records = total - replaced;
     adaptive.total_staged_records += records;
-    adaptive.total_staged_bytes += staged.record_bytes;
-    chassert(adaptive.total_staged_bytes >= replaced_bytes.record_bytes);
-    adaptive.total_staged_bytes -= replaced_bytes.record_bytes;
+    adaptive.total_staged_record_bytes += staged.record_bytes;
+    chassert(adaptive.total_staged_record_bytes >= replaced_bytes.record_bytes);
+    adaptive.total_staged_record_bytes -= replaced_bytes.record_bytes;
 
     /// The routing hash of a staged record is the hash of its key in the producer's table (see
     /// `AdaptiveDistinctKeyCounter`).
@@ -426,17 +426,13 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// that owns the producer lives until the pipeline is destroyed, which one thread does for every transform.
     adaptive.misses = {};
 
-    size_t table_bytes = 0;
-    for (const auto & pool : local_variants.aggregates_pools)
-        table_bytes += pool->usedBytes();
-
     std::lock_guard lock(shared.producer_buffers_mutex);
     shared.estimated_merge_work += estimated_merge_work;
     ++shared.finished_producers;
     shared.table_cells += local_variants.sizeWithoutOverflowRow();
-    shared.table_bytes += table_bytes;
+    shared.table_arena_bytes += local_variants.usedArenaBytes();
     shared.staged_records += adaptive.total_staged_records;
-    shared.staged_bytes += adaptive.total_staged_bytes;
+    shared.staged_record_bytes += adaptive.total_staged_record_bytes;
     shared.top_k_floor = std::max(shared.top_k_floor, top_k_floor);
     if (null_key_rank)
         shared.top_k_null_key.addProducerRank(*null_key_rank);

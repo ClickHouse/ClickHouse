@@ -1355,21 +1355,20 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucket(
 }
 
 size_t Aggregator::adaptiveMergeBucketsPerClaim(
-    const AdaptiveAggregationSession & session, bool final, size_t merge_threads, bool collects_statistics) const
+    const AdaptiveAggregationSession & session, bool final, size_t max_merge_threads, bool collects_statistics) const
 {
-    if (!final || collects_statistics || session.top_k_threshold || session.top_k_pruning)
+    if (!final || collects_statistics || session.top_k_threshold)
         return 1;
-    /// Few threads merge more records each, into a table that grows with the claim. A claim converts to one chunk.
-    size_t claim_records
-        = std::min<size_t>(params.max_block_size, merge_threads > 4 ? adaptive_merge_unit_records : adaptive_merge_unit_records / 2);
-    /// A claim holds its keys and states until it converts them, in table order, to its chunk: the claims merging at once
-    /// hold that much memory, and the conversion and every reader of a result of states walk the claim's arena. A staged
-    /// record counts as a group there, with its bytes and the states of a row, and a source cell with its table's arena.
-    constexpr size_t claim_bytes = 512 << 10;
+    /// A claim converts to one chunk, so it takes at most `max_block_size` records.
+    size_t claim_records = std::min<size_t>(
+        params.max_block_size,
+        max_merge_threads > adaptive_merge_few_threads ? adaptive_merge_unit_records : adaptive_merge_unit_records / 2);
+    /// A staged record counts as a group, with its bytes and the states of a row, and a source cell with its table's arena.
     const size_t work = std::max<size_t>(1, session.staged_records + session.table_cells);
     const size_t work_bytes
-        = session.staged_bytes + session.staged_records * total_size_of_aggregate_states + session.table_bytes;
-    claim_records = std::min(claim_records, std::max<size_t>(1, claim_bytes / std::max<size_t>(1, work_bytes / work)));
+        = session.staged_record_bytes + session.staged_records * total_size_of_aggregate_states + session.table_arena_bytes;
+    const size_t bytes_per_group = std::max<size_t>(1, work_bytes / work);
+    claim_records = std::min(claim_records, std::max<size_t>(1, adaptive_merge_claim_bytes / bytes_per_group));
     return std::bit_floor(
         std::clamp<size_t>(ADAPTIVE_AGGREGATION_NUM_BUCKETS * claim_records / work, 1, ADAPTIVE_AGGREGATION_NUM_BUCKETS));
 }
