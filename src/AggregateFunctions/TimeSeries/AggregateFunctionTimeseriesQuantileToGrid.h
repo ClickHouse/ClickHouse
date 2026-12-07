@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <optional>
 #include <utility>
+#include <span>
 
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -37,7 +38,7 @@ struct AggregateFunctionTimeseriesQuantileToGridTraits
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
     /// The bucket stores raw samples: the timestamps are needed to collapse duplicate timestamps into one sample.
-    using Bucket = Samples;
+    using Bucket = std::span<const typename Samples::Sample>;
 
     /// The sorted values of the window, so every quantile is read from them without sorting.
     using Summary = AggregateFunctionTimeseriesSortedValues<ValueType>;
@@ -61,13 +62,11 @@ struct AggregateFunctionTimeseriesQuantileToGridTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(std::span<const typename Samples::Sample> samples, GridScaleTimestampType bucket_end_timestamp)
         {
             VectorWithMemoryTracking<ValueType> values;
-            samples.forEachSample([&values](TimestampType /*timestamp*/, ValueType value)
-            {
+            for (const auto & [_, value] : samples)
                 values.push_back(value);
-            });
 
             if (values.empty())
                 return;
@@ -104,7 +103,7 @@ struct AggregateFunctionTimeseriesQuantileToGridTraits
         }
     };
 
-    static constexpr UInt16 FORMAT_VERSION = 2;
+    static constexpr UInt16 FORMAT_VERSION = 3;
 };
 
 /// Aggregate function that computes the phi-quantile of time series values on a regular time grid.
