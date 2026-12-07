@@ -430,21 +430,21 @@ def verdict(args):
         return
     runs, samples = read_table(runs_path), read_table(samples_path)
     executables = Executables(*args.binary)
-    with open(os.path.join(args.confirm_dir, "code-placement.tsv"), "w", encoding="utf-8") as table, open(
-        os.path.join(args.confirm_dir, "code-placement-details.txt"), "w", encoding="utf-8"
-    ) as details:
+    details = []
+    # The verdicts first, each written as soon as it is known: the details are not worth losing a verdict for.
+    with open(os.path.join(args.confirm_dir, "code-placement.tsv"), "w", encoding="utf-8") as table:
         for (test, query_index), (left_seconds, right_seconds) in sorted(slowdowns.items()):
-            mine = lambda row, test=test, query_index=query_index: row["test"] == test and int(row["query_index"]) == query_index
-            query_runs = [row for row in runs if mine(row)]
-            query_samples = [row for row in samples if mine(row)]
+            query_runs = [row for row in runs if row["test"] == test and int(row["query_index"]) == query_index]
+            query_samples = [row for row in samples if row["test"] == test and int(row["query_index"]) == query_index]
             if not query_runs and not query_samples:
                 continue
             result, summary, lines = judge(executables, left_seconds, right_seconds, query_runs, query_samples)
             table.write(f"{test}\t{query_index}\t{result}\t{summary}\n")
             table.flush()
-            details.write(f"=== {test} #{query_index} ===\n" + "\n".join(demangle(args.clickhouse_local, lines)) + "\n\n")
-            details.flush()
+            details += [f"=== {test} #{query_index} ==="] + lines + [""]
             print(f"code_placement: {test} #{query_index}: {result}: {summary}")
+    with open(os.path.join(args.confirm_dir, "code-placement-details.txt"), "w", encoding="utf-8") as out:
+        out.write("\n".join(demangle(args.clickhouse_local, details)) + "\n")
 
 
 def main():
