@@ -240,6 +240,9 @@ private:
     /// a load, so it sees every row added before.
     std::atomic<bool> hash_join_has_rows_without_keys = false;
     Block hash_join_sample_block;
+    /// The doublings the first split took beyond one: as many splits at `max_num_buckets` are skipped instead of failing,
+    /// so a bucket whose keys do not separate reaches the limit after as many overflows as by doubling. Guarded by `hash_join_mutex`.
+    size_t num_skippable_splits = 0;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket that several streams load together, and
     /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.

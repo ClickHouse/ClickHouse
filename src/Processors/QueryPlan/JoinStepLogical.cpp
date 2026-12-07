@@ -2857,7 +2857,8 @@ void JoinStepLogical::buildPhysicalJoin(
                 /// A stored count can be of an older, larger right side (see `HashJoinEntry::shouldBeUpdated`), so a current
                 /// estimate or upper bound caps it.
                 UInt64 stored_rows = hint->source_rows;
-                if (build.estimated_rows && build.source == RowEstimateSource::PrimaryIndex)
+                if (build.estimated_rows
+                    && (build.source == RowEstimateSource::PrimaryIndex || build.source == RowEstimateSource::DataLakeMetadata))
                     stored_rows = std::min(stored_rows, *build.estimated_rows);
                 auto & rhs_rows_for_spilling = join_step->join_algorithm_params->rhs_rows_for_spilling;
                 rhs_rows_for_spilling = std::min(rhs_rows_for_spilling.value_or(stored_rows), stored_rows);

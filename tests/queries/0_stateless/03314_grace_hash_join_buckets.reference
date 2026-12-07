@@ -3,3 +3,9 @@ grace_hash, estimated from the table
 hash switched to grace_hash, counted by a run in memory
 300000
 1
+grace_hash, bucket over the threshold
+1
+grace_hash, keys that do not separate, at the bucket limit
+500000	124999750000
+500000	124999750000
+1

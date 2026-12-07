@@ -493,21 +493,23 @@ GraceHashJoin::Buckets GraceHashJoin::rehashBuckets(const HashJoin * full_bucket
 
     /// At the bytes per row of the full bucket, the right side fills `right_rows_estimate * bytes / rows` bytes, in buckets of
     /// half the threshold (see `hasMemoryOverflow`), rounded up to the power of two that doubling would reach. The first split
-    /// of one bucket goes there at once, but to no more buckets than it has keys, or than the half of the threshold it frees can
-    /// hold the write buffers of (two files a bucket); the next splits double as usual.
+    /// of one bucket goes there at once, but to no more buckets than it has keys, or than the write buffers of their two files
+    /// fit under the threshold next to the full bucket, which is freed only after they are created. The next splits double.
     if (current_size == 1 && full_bucket && right_rows_estimate && external_join_threshold)
     {
         const size_t rows = full_bucket->getRightTableRowCount();
         const size_t keys = full_bucket->getTotalRowCount();
+        const size_t bytes = full_bucket->getTotalByteCount();
         if (rows && keys >= 2)
         {
-            const double right_bytes = static_cast<double>(*right_rows_estimate) * static_cast<double>(full_bucket->getTotalByteCount())
-                / static_cast<double>(rows);
+            const double right_bytes = static_cast<double>(*right_rows_estimate) * static_cast<double>(bytes) / static_cast<double>(rows);
             const size_t max_size = std::bit_floor(max_num_buckets);
             const double num_buckets = std::min(right_bytes * 2 / static_cast<double>(external_join_threshold), static_cast<double>(max_size));
             const size_t needed = std::bit_ceil(static_cast<size_t>(std::ceil(num_buckets)));
-            const size_t buffered = external_join_threshold / 2 / (2 * table_join->temporaryFilesBufferSize());
+            const size_t room = external_join_threshold > bytes ? external_join_threshold - bytes : 0;
+            const size_t buffered = current_size + room / (2 * getTemporaryFileWriteBuffersSize(tmp_data->getSettings().buffer_size));
             to_size = std::max(to_size, std::min({needed, std::bit_floor(keys), std::bit_floor(buffered), max_size}));
+            num_skippable_splits = static_cast<size_t>(std::countr_zero(to_size) - 1);
         }
     }
 
@@ -1322,6 +1324,14 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
             size_t hash_join_total_bytes = hash_join->getTotalByteCount();
             if (!hasMemoryOverflow(hash_join_total_keys, hash_join_total_bytes))
                 return;
+        }
+
+        if (num_skippable_splits > 0 && getNumBuckets() * 2 > max_num_buckets)
+        {
+            --num_skippable_splits;
+            if (!block_added)
+                hash_join->addBlockToJoin(current_block, current_block.rows(), context.callerChecksLimits());
+            return;
         }
 
         if (block_added)
