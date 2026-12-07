@@ -1024,7 +1024,7 @@ and the coarse level.
 
 - Only databases with the `Atomic` engine are supported.
 - Not supported: `Replicated` databases, replicated tables (there is no `ReplicatedClusteredVectorMergeTree` engine), temporary tables, `CREATE OR REPLACE TABLE`, `REPLACE TABLE`, `CREATE TABLE ... AS SELECT`, `CREATE TABLE ... AS other_table` and `CREATE TABLE ... CLONE AS`.
-- The engine arguments cannot be changed with `ALTER TABLE`. The vector and cluster id columns cannot be dropped, renamed or changed to unsupported types, and the cluster id column keeps its expression `MATERIALIZED __ivfAssign(vec, 'table')`.
+- The engine arguments cannot be changed with `ALTER TABLE`. The vector and cluster id columns cannot be dropped, renamed or changed to unsupported types, and the cluster id column keeps its expression `MATERIALIZED __ivfAssign(vec, 'table')`. The vector column cannot have a default expression or a TTL, and `GROUP BY` TTL is not supported: they would change vectors without their cluster ids.
 - `ClusteredVectorMergeTree` has no merging mode of its own; it cannot be combined with `ReplacingMergeTree`, `SummingMergeTree` and the other engines of the family. `UNIQUE KEY` is not supported.
 - An IVF table can be renamed or exchanged with `EXCHANGE TABLES` within its database, for example to replace it by a re-indexed copy. It cannot be moved to another database, and its database cannot be renamed.
 - If the server stops during `CREATE TABLE`, the table is not created. After an abnormal termination, the internal objects of the table may remain.
