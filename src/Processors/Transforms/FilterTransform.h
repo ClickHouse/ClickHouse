@@ -67,6 +67,9 @@ private:
     /// (the data lake read filters: every transform above them preserves or updates it).
     bool update_row_numbers_info;
     bool always_false = false;
+    /// Set for a filter that applies a runtime filter of a join, with `join_runtime_bloom_filter_lazy`. Such a filter often
+    /// drops most rows, and the column filtered to count the rows that pass would reserve room for every input row.
+    bool count_rows_before_filtering = false;
     size_t filter_column_position = 0;
 
     std::shared_ptr<std::atomic<size_t>> rows_filtered;
