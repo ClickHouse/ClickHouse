@@ -29,8 +29,10 @@
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
+#include <Interpreters/TreeRewriter.h>
 #include <IO/WriteBufferFromVector.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -2707,7 +2709,12 @@ std::optional<String> getNormalizedIndexColumnName(const IndexDescription & inde
         return {};
 
     ASTPtr normalized = preprocessor.getIndexExpressionAST()->clone();
-    foldConstantSubexpressions(normalized, index.expression->getActionsDAG(), {});
+    /// `index.expression` is built by the Analyzer, which names a folded constant by its value, e.g. `toString(1_UInt8)`, while
+    /// `foldConstantSubexpressions` looks the nodes up by the names of the AST, as `ExpressionAnalyzer` gives them.
+    ASTPtr index_ast = index.expression_list_ast->clone();
+    const auto context = Context::getGlobalContextInstance();
+    auto syntax = TreeRewriter(context).analyze(index_ast, index.expression->getRequiredColumnsWithTypes());
+    foldConstantSubexpressions(normalized, ExpressionAnalyzer(index_ast, syntax, context).getActionsDAG(true), {});
     normalizeColumnExpression(normalized);
 
     String name = normalized->getColumnName();
