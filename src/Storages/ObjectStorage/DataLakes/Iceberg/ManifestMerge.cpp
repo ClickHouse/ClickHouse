@@ -252,7 +252,7 @@ void mergeManifests(Manifest & target, const ManifestsToMerge & manifests)
     {
         for (const auto & file : data_files)
             target.addEntry(makeExistingManifestEntry(*file, manifest));
-        LOG_DEBUG(log, "Merged manifest file {} with {} data files into {}", manifest.manifest_file_path.serialize(), data_files.size(), target.getPath().serialize());
+        LOG_DEBUG(log, "Merged manifest file {} with {} data files into {}", manifest.manifest_file_path, data_files.size(), target.getPath());
     }
 }
 
