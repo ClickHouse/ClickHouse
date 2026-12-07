@@ -11,12 +11,20 @@ SELECT * FROM sftp('sftp://127.0.0.1:99999/file.csv'); -- { serverError BAD_ARGU
 SELECT * FROM sftp('sftp://127.0.0.1:port/file.csv'); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM sftp('sftp://user@127.0.0.{1,2}/file.csv'); -- { serverError BAD_ARGUMENTS }
 
--- The files of a path with wildcards are found by the names in the listings of directories, where `.` and `..` are not:
--- after a wildcard they would silently match nothing. Before the first wildcard they are sent to the server as they are.
+-- The files of a path with wildcards are found by the names in the listings of directories, where `.`, `..` and an empty name
+-- are not: starting with the component of the first wildcard they would silently match nothing, also as one of the alternatives
+-- in braces. Before that component they are sent to the server as they are.
 SELECT * FROM sftp('sftp://user@127.0.0.1:1/directory/*/./file.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
-SELECT * FROM sftp('sftp://user@127.0.0.1:1/directory/{a,b}//../file.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM sftp('sftp://user@127.0.0.1:1/directory/{a,b}//../file*.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM url('sftp://user@127.0.0.1:1/directory/file?.csv/..', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
-SELECT * FROM sftp('sftp://user@127.0.0.1:1/directory/../.hidden/./*/..data/.file.csv', 'CSV', 'x UInt8', password = 'secret'); -- { serverError NETWORK_ERROR }
+SELECT * FROM sftp('sftp://user@127.0.0.1:1/directory/{.,subdirectory}/file*.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM sftp('sftp://user@127.0.0.1:1/directory/{subdirectory,..}/{a,b}.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM sftp('sftp://user@127.0.0.1:1/directory/*/{a,b/.}/file{1..3}.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM sftp('sftp://user@127.0.0.1:1/directory/*/{a/,b}/file.csv', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM sftp('sftp://user@127.0.0.1:1/directory/*/', 'CSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM sftp('sftp://user@127.0.0.1:1/directory/../.hidden/./*/..data/{.a,b.}{.,c}file.csv', 'CSV', 'x UInt8', password = 'secret'); -- { serverError NETWORK_ERROR }
+-- A path whose only wildcard is one group of alternatives is not compared with listings: every alternative is read as a path.
+SELECT * FROM sftp('sftp://user@127.0.0.1:1/directory/{.,subdirectory}/file.csv', 'CSV', 'x UInt8', password = 'secret'); -- { serverError NETWORK_ERROR }
 
 -- The arguments.
 SELECT * FROM sftp(); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

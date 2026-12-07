@@ -6,6 +6,7 @@
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
+#include <Common/parseGlobs.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/SFTP/SFTPObjectStorage.h>
@@ -84,31 +85,162 @@ String collapseRepeatedSeparators(std::string_view path)
     return result;
 }
 
-/// For the same reason `.` and `..` after a wildcard would match nothing, and the query would silently read nothing:
-/// the listing of a directory has neither. Before the first wildcard they are fine: this part of the path is sent
-/// to the server as it is.
-void checkNoDotsAfterWildcard(const String & url, std::string_view path)
+/// What the current component of a path can be: a set, with all the choices of the alternatives in braces
+/// before this point of the path in it.
+class PossibleComponents
+{
+public:
+    void add(char c)
+    {
+        if (c == '/')
+        {
+            finishComponent();
+            states = EMPTY;
+        }
+        else if (c == '.')
+        {
+            states = static_cast<UInt8>(
+                ((states & EMPTY) ? DOT : 0) | ((states & DOT) ? TWO_DOTS : 0) | ((states & (TWO_DOTS | NAME)) ? NAME : 0));
+        }
+        else
+        {
+            /// Also a wildcard: what it matches is a name from a listing.
+            states = NAME;
+        }
+    }
+
+    void add(std::string_view text)
+    {
+        for (const char c : text)
+            add(c);
+    }
+
+    void addName()
+    {
+        states = NAME;
+    }
+
+    void finishComponent()
+    {
+        not_listed |= states & (EMPTY | DOT | TWO_DOTS);
+    }
+
+    void unite(const PossibleComponents & other)
+    {
+        states |= other.states;
+        not_listed |= other.not_listed;
+    }
+
+    static PossibleComponents none()
+    {
+        PossibleComponents result;
+        result.states = 0;
+        return result;
+    }
+
+    /// A component that was found and that no listing of a directory has, if there was one.
+    [[nodiscard]] std::optional<std::string_view> getNotListed() const
+    {
+        if (not_listed & DOT)
+            return "a component '.'";
+        if (not_listed & TWO_DOTS)
+            return "a component '..'";
+        if (not_listed & EMPTY)
+            return "an empty component (a separator at the end of the path or of an alternative in braces, or an empty alternative)";
+        return {};
+    }
+
+private:
+    static constexpr UInt8 EMPTY = 1;
+    static constexpr UInt8 DOT = 2;
+    static constexpr UInt8 TWO_DOTS = 4;
+    /// Anything else: it can be the name of a file or of a directory.
+    static constexpr UInt8 NAME = 8;
+
+    UInt8 states = EMPTY;
+    UInt8 not_listed = 0;
+};
+
+/// The groups in braces that `makeRegexpPatternFromGlobs` takes for wildcards: a range of numbers `{N..M}`,
+/// and alternatives `{abc,def}`. Other braces are characters of a name for it.
+bool isRangeGlob(std::string_view group)
+{
+    const size_t dots = group.find("..");
+    return dots != std::string_view::npos && dots != 0 && dots + 2 != group.size()
+        && std::all_of(group.begin(), group.begin() + dots, isNumericASCII)
+        && std::all_of(group.begin() + dots + 2, group.end(), isNumericASCII);
+}
+
+bool isEnumGlob(std::string_view group)
+{
+    return group.size() >= 2 && group.front() != ',' && group.back() != ',';
+}
+
+/// For the same reason a component `.` or `..`, or an empty one, matches nothing where the path is compared with listings:
+/// no listing of a directory has them. It is so from the component with the first wildcard to the end of the path,
+/// and a component can also be one of these with only some choice of the alternatives in braces: `/dir/{.,sub}/*.csv`
+/// would silently read the files of `/dir/sub` and not the ones of `/dir`. Such a path is refused.
+///
+/// Before the component with the first wildcard they are fine: this part of the path is sent to the server as it is.
+/// And a path whose only wildcard is one group of alternatives is not compared with listings: every alternative
+/// is read as a path of its own (see `StorageObjectStorageSource::createFileIterator`).
+void checkWildcardsMatchListedNames(const String & url, std::string_view path)
 {
     const size_t first_wildcard = path.find_first_of("*?{");
-    if (first_wildcard == std::string_view::npos)
+    if (first_wildcard == std::string_view::npos || hasExactlyOneBracketsExpansion(String(path)))
         return;
 
-    size_t separator = path.find('/', first_wildcard);
-    while (separator != std::string_view::npos)
+    /// The path starts with a separator.
+    std::string_view compared = path.substr(path.rfind('/', first_wildcard) + 1);
+
+    PossibleComponents components;
+    for (size_t i = 0; i < compared.size();)
     {
-        const size_t next_separator = path.find('/', separator + 1);
-        const std::string_view component = path.substr(separator + 1, next_separator - separator - 1);
-        if (component == "." || component == "..")
+        if (compared[i] == '{')
         {
-            /// The URL may have the password in it.
-            String masked_url = url;
-            maskURIPassword(masked_url);
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The path of the SFTP URL '{}' has '{}' after a wildcard, where it cannot match anything: the files are found "
-                "by the names in the listings of directories. Remove it, or put it before the first wildcard",
-                masked_url, component);
+            const size_t end = compared.find_first_of("{}", i + 1);
+            if (end != std::string_view::npos && compared[end] == '}')
+            {
+                const std::string_view group = compared.substr(i + 1, end - i - 1);
+                if (isRangeGlob(group))
+                {
+                    components.addName();
+                    i = end + 1;
+                    continue;
+                }
+                if (isEnumGlob(group))
+                {
+                    PossibleComponents after_group = PossibleComponents::none();
+                    for (size_t alternative_begin = 0; alternative_begin <= group.size();)
+                    {
+                        const size_t comma = std::min(group.find(',', alternative_begin), group.size());
+                        PossibleComponents after_alternative = components;
+                        after_alternative.add(group.substr(alternative_begin, comma - alternative_begin));
+                        after_group.unite(after_alternative);
+                        alternative_begin = comma + 1;
+                    }
+                    components = after_group;
+                    i = end + 1;
+                    continue;
+                }
+            }
         }
-        separator = next_separator;
+
+        components.add(compared[i]);
+        ++i;
+    }
+    components.finishComponent();
+
+    if (const auto not_listed = components.getNotListed())
+    {
+        /// The URL may have the password in it.
+        String masked_url = url;
+        maskURIPassword(masked_url);
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The path of the SFTP URL '{}' has {} in the part that starts with its first wildcard. This part is compared "
+            "with the names in the listings of directories, so it would match nothing, and the files would be silently "
+            "left out. Put it before the component with the first wildcard, or remove it",
+            masked_url, *not_listed);
     }
 }
 
@@ -141,7 +273,7 @@ SFTPURL SFTPURL::parse(const String & url)
 
     SFTPURL result;
     result.path = collapseRepeatedSeparators(std::string_view(url).substr(path_begin));
-    checkNoDotsAfterWildcard(url, result.path);
+    checkWildcardsMatchListedNames(url, result.path);
 
     std::string_view authority = std::string_view(url).substr(SFTP_SCHEME.size(), path_begin - SFTP_SCHEME.size());
     std::string_view user_as_written;

@@ -280,6 +280,20 @@ def test_globs(sftp):
         == "4\n"
     )
 
+    # A path whose only wildcard is one group of alternatives is read as the paths of the alternatives,
+    # so the server resolves `.` in them. With one more wildcard the path is compared with the listings
+    # of directories, which have no `.`: it is refused, because it would silently leave the files of `.` out.
+    assert (
+        node.query(
+            f"SELECT sum(id), uniqExact(_path) FROM sftp('{sftp.endpoint}{sftp.data}/2026-02/{{.,nested}}/part-1.csv', {auth})"
+        )
+        == "70\t2\n"
+    )
+    error = node.query_and_get_error(
+        f"SELECT sum(id) FROM sftp('{sftp.endpoint}{sftp.data}/2026-02/{{.,nested}}/part-*.csv', {auth})"
+    )
+    assert "BAD_ARGUMENTS" in error
+
     assert (
         node.query(
             f"SELECT count() FROM sftp('{sftp.endpoint}{sftp.data}/nothing-*.csv', 'CSV', 'id UInt64', {auth})"
