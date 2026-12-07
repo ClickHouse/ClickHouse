@@ -62,10 +62,15 @@ enum class ConversionTarget : uint8_t
 /// when it goes between a point in time and a calendar date, a time of day or a text: `toDate` of a `DateTime` does,
 /// and `toDateTime` of a `DateTime64` or of a number of seconds does not. The first argument is the value,
 /// and the last one, if it is a string, is the time zone.
-FunctionStability getStabilityOfConversionFunction(const ColumnsWithTypeAndName & arguments, ConversionTarget target);
+/// `uses_cast_settings` is set for the functions that convert with the session settings of `CAST`, such as `toDateTime`
+/// and `toString`: then a conversion whose result for a valid value depends on these settings is `DependsOnConfiguration`.
+/// These are a text parsed into a point in time (`cast_string_to_date_time_mode`), the text of a `DateTime64`
+/// (`date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands`), and the text of a value
+/// that is written by its serialization with the session `FormatSettings`, such as an `Array` or a `Bool`.
+FunctionStability getStabilityOfConversionFunction(const ColumnsWithTypeAndName & arguments, ConversionTarget target, bool uses_cast_settings);
 
 /// The same for a conversion from one type to another, as `CAST` does it. The elements of arrays, tuples and maps
-/// are converted pairwise.
+/// are converted pairwise. The conversion uses the settings of `CAST`, see `getStabilityOfConversionFunction`.
 FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const DataTypePtr & to_type);
 
 }

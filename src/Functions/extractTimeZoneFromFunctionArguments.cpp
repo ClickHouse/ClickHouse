@@ -191,31 +191,54 @@ FunctionStability getStabilityOfTimeZonesInTypeTree(const IDataType & type)
     return res;
 }
 
-/// `target_time_zone` is the stability of the time zone that is specified for the conversion: by the argument of a function
-/// or by the type of the result. Without it, a point in time is converted in its own time zone, and anything else
-/// in the default one.
-FunctionStability getStabilityOfConversionImpl(
-    const DataTypePtr & from_type, ConversionTarget target, std::optional<FunctionStability> target_time_zone)
+/// Whether `toString` and `CAST` to `String` write a value of the type with the session `FormatSettings`: the types
+/// without a dedicated conversion, such as `Array`, `Tuple` or `Map`, and the types with a custom text representation,
+/// such as `Bool`, are written by their serialization, so `date_time_output_format`, `bool_true_representation`
+/// and similar settings change the text.
+bool isWrittenWithFormatSettings(const IDataType & type)
 {
-    const auto from = removeNullable(removeLowCardinality(from_type));
+    if (type.getCustomSerialization())
+        return true;
 
-    /// A value of a `Variant` is converted by the conversion for its alternative.
-    if (const auto * from_variant = typeid_cast<const DataTypeVariant *>(from.get()))
+    const WhichDataType which(type);
+    return !(which.isNumber() || which.isDateOrDate32() || which.isDateTime() || which.isDateTime64() || which.isTime()
+        || which.isTime64() || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6()
+        || which.isInterval());
+}
+
+/// The dependency of a conversion on the settings that `FunctionConvertSettings` takes from the session and that change
+/// the result for a valid value: `cast_string_to_date_time_mode` chooses the parser of a text into a point in time,
+/// `date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands` changes the text of a `DateTime64`,
+/// and the `FormatSettings` change the text of the types written by their serialization.
+/// Only `CAST` and the conversion functions such as `toDateTime` and `toString` use them: `parseDateTimeBestEffort`,
+/// `toDateTimeOrNull` and the like have a fixed parser.
+FunctionStability getSettingsDependencyOfConversion(const IDataType & from, ConversionTarget target)
+{
+    switch (target)
     {
-        FunctionStability res = FunctionStability::Stable;
-        for (const auto & alternative : from_variant->getVariants())
-            res = std::max(res, getStabilityOfConversionImpl(alternative, target, target_time_zone));
-        return res;
-    }
+        case ConversionTarget::DateTime:
+        case ConversionTarget::UnixTimestamp:
+            return isStringOrFixedString(from) ? FunctionStability::DependsOnConfiguration : FunctionStability::Stable;
 
-    /// A `Dynamic` can hold a value of any type: a point in time without a time zone or a text are the least stable cases.
-    if (isDynamic(from))
-        return std::max(
-            getStabilityOfConversionImpl(std::make_shared<DataTypeDateTime>(), target, target_time_zone),
-            getStabilityOfConversionImpl(std::make_shared<DataTypeString>(), target, target_time_zone));
+        case ConversionTarget::Text:
+            return isDateTime64(from) || isWrittenWithFormatSettings(from) ? FunctionStability::DependsOnConfiguration
+                                                                           : FunctionStability::Stable;
+
+        case ConversionTarget::Date:
+        case ConversionTarget::Time:
+        case ConversionTarget::Other:
+            return FunctionStability::Stable;
+    }
+}
+
+/// The part of `getStabilityOfConversionImpl` for a type that is not a `Variant` or a `Dynamic`, which depends on the time zone.
+FunctionStability getStabilityOfTimeZoneOfConversion(
+    const IDataType & from_type, ConversionTarget target, std::optional<FunctionStability> target_time_zone)
+{
+    const IDataType & from = from_type;
 
     const bool from_is_date_time = isDateTimeOrDateTime64(from);
-    const auto time_zone_for_date_time = [&] { return target_time_zone ? *target_time_zone : getStabilityOfTimeZoneOfType(*from); };
+    const auto time_zone_for_date_time = [&] { return target_time_zone ? *target_time_zone : getStabilityOfTimeZoneOfType(from); };
     const auto time_zone_for_others = target_time_zone.value_or(FunctionStability::DependsOnDefaultTimeZone);
 
     switch (target)
@@ -244,29 +267,66 @@ FunctionStability getStabilityOfConversionImpl(
         case ConversionTarget::Text:
             if (from_is_date_time)
                 return time_zone_for_date_time();
-            return getStabilityOfTimeZonesInTypeTree(*from);
+            return getStabilityOfTimeZonesInTypeTree(from);
 
         case ConversionTarget::Other:
             return FunctionStability::Stable;
     }
 }
 
+/// `target_time_zone` is the stability of the time zone that is specified for the conversion: by the argument of a function
+/// or by the type of the result. Without it, a point in time is converted in its own time zone, and anything else
+/// in the default one. `uses_cast_settings` tells if the conversion depends on the settings of `CAST`,
+/// see `getSettingsDependencyOfConversion`.
+FunctionStability getStabilityOfConversionImpl(
+    const DataTypePtr & from_type, ConversionTarget target, std::optional<FunctionStability> target_time_zone, bool uses_cast_settings)
+{
+    const auto from = removeNullable(removeLowCardinality(from_type));
+
+    /// A value of a `Variant` is converted by the conversion for its alternative.
+    if (const auto * from_variant = typeid_cast<const DataTypeVariant *>(from.get()))
+    {
+        FunctionStability res = FunctionStability::Stable;
+        for (const auto & alternative : from_variant->getVariants())
+            res = std::max(res, getStabilityOfConversionImpl(alternative, target, target_time_zone, uses_cast_settings));
+        return res;
+    }
+
+    /// A `Dynamic` can hold a value of any type: a point in time without a time zone, a text,
+    /// or a value that is written with the `FormatSettings` are the least stable cases.
+    if (isDynamic(from))
+        return std::max({
+            getStabilityOfConversionImpl(std::make_shared<DataTypeDateTime>(), target, target_time_zone, uses_cast_settings),
+            getStabilityOfConversionImpl(std::make_shared<DataTypeString>(), target, target_time_zone, uses_cast_settings),
+            getStabilityOfConversionImpl(
+                std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), target, target_time_zone, uses_cast_settings)});
+
+    const FunctionStability settings_dependency
+        = uses_cast_settings ? getSettingsDependencyOfConversion(*from, target) : FunctionStability::Stable;
+    return std::max(settings_dependency, getStabilityOfTimeZoneOfConversion(*from, target, target_time_zone));
 }
 
-FunctionStability getStabilityOfConversionFunction(const ColumnsWithTypeAndName & arguments, ConversionTarget target)
+}
+
+FunctionStability getStabilityOfConversionFunction(const ColumnsWithTypeAndName & arguments, ConversionTarget target, bool uses_cast_settings)
 {
     if (target == ConversionTarget::Other)
         return FunctionStability::Stable;
 
-    /// For any arguments: there is a type that is converted in the default time zone.
+    /// For any arguments: there is a type that is converted in the default time zone,
+    /// and with the settings of `CAST`, there is a text that is parsed or written with them.
     if (arguments.empty())
-        return FunctionStability::DependsOnDefaultTimeZone;
+    {
+        const bool depends_on_cast_settings = uses_cast_settings
+            && (target == ConversionTarget::DateTime || target == ConversionTarget::UnixTimestamp || target == ConversionTarget::Text);
+        return depends_on_cast_settings ? FunctionStability::DependsOnConfiguration : FunctionStability::DependsOnDefaultTimeZone;
+    }
 
     std::optional<FunctionStability> time_zone_argument;
     if (arguments.size() > 1 && isStringOrFixedString(removeNullable(removeLowCardinality(arguments.back().type))))
         time_zone_argument = getStabilityOfTimeZoneFromFunctionArguments(arguments, arguments.size() - 1, arguments.size());
 
-    return getStabilityOfConversionImpl(arguments.front().type, target, time_zone_argument);
+    return getStabilityOfConversionImpl(arguments.front().type, target, time_zone_argument, uses_cast_settings);
 }
 
 FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const DataTypePtr & to_type)
@@ -315,13 +375,17 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
     }
 
     if (isDateTimeOrDateTime64(to))
-        return getStabilityOfConversionImpl(from, ConversionTarget::DateTime, getStabilityOfTimeZoneOfType(*to));
+        return getStabilityOfConversionImpl(from, ConversionTarget::DateTime, getStabilityOfTimeZoneOfType(*to), /* uses_cast_settings */ true);
     if (isDateOrDate32(to))
-        return getStabilityOfConversionImpl(from, ConversionTarget::Date, {});
+        return getStabilityOfConversionImpl(from, ConversionTarget::Date, {}, /* uses_cast_settings */ true);
     if (isTime(to) || isTime64(to))
-        return getStabilityOfConversionImpl(from, ConversionTarget::Time, {});
+        return getStabilityOfConversionImpl(from, ConversionTarget::Time, {}, /* uses_cast_settings */ true);
     if (isStringOrFixedString(to))
-        return getStabilityOfConversionImpl(from, ConversionTarget::Text, {});
+        return getStabilityOfConversionImpl(from, ConversionTarget::Text, {}, /* uses_cast_settings */ true);
+
+    /// A text is parsed into an `Array`, a `Tuple`, a `Map`, a `Dynamic` or a `Bool` with the session `FormatSettings`.
+    if (isStringOrFixedString(from) && isWrittenWithFormatSettings(*to))
+        return FunctionStability::DependsOnConfiguration;
 
     /// A number, or a type whose structure differs from the source, such as a text that is parsed into an array:
     /// the points in time on both sides are written and read in their time zones. Between two points in time

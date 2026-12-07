@@ -4145,7 +4145,7 @@ public:
 
     [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
     {
-        return getStabilityOfConversionFunction(arguments, getConversionTarget<ToDataType, Name>());
+        return getStabilityOfConversionFunction(arguments, getConversionTarget<ToDataType, Name>(), /* uses_cast_settings */ true);
     }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
@@ -4759,7 +4759,8 @@ public:
 
     [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
     {
-        return getStabilityOfConversionFunction(arguments, getConversionTarget<ToDataType, Name>());
+        /// The parsing mode is a part of the function, and does not come from `cast_string_to_date_time_mode`.
+        return getStabilityOfConversionFunction(arguments, getConversionTarget<ToDataType, Name>(), /* uses_cast_settings */ false);
     }
 
     /// Documentation-only — same opt-in mechanism as `FunctionConvert`:
