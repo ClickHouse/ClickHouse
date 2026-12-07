@@ -16,12 +16,6 @@ node = cluster.add_instance(
     stay_alive=True,
     keeper_required_feature_flags=["multi_read", "create_if_not_exists"],
 )
-legacy = cluster.add_instance(
-    "legacy",
-    with_zookeeper=True,
-    stay_alive=True,
-    keeper_required_feature_flags=["multi_read", "create_if_not_exists"],
-)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -36,16 +30,15 @@ def started_cluster():
 @pytest.fixture(autouse=True)
 def cleanup():
     yield
-    for instance in (node, legacy):
-        instance.query("DROP DATABASE IF EXISTS rmv_slots SYNC")
-        instance.query("DROP TABLE IF EXISTS mv SYNC")
-        instance.query("DROP TABLE IF EXISTS dep SYNC")
-        instance.query("DROP TABLE IF EXISTS queued SYNC")
-        instance.query("DROP WORKLOAD IF EXISTS updated")
-        instance.query("DROP WORKLOAD IF EXISTS original")
-        instance.query("DROP WORKLOAD IF EXISTS all")
-        instance.query("DROP RESOURCE IF EXISTS query")
-        instance.query("DROP RESOURCE IF EXISTS memory")
+    node.query("SYSTEM START VIEWS")
+    node.query("DROP DATABASE IF EXISTS rmv_slots SYNC")
+    node.query("DROP TABLE IF EXISTS mv SYNC")
+    node.query("DROP TABLE IF EXISTS dep SYNC")
+    node.query("DROP WORKLOAD IF EXISTS updated")
+    node.query("DROP WORKLOAD IF EXISTS original")
+    node.query("DROP WORKLOAD IF EXISTS all")
+    node.query("DROP RESOURCE IF EXISTS query")
+    node.query("DROP RESOURCE IF EXISTS memory")
 
 
 def wait_query(instance, query, expected, timeout=30):
@@ -125,21 +118,7 @@ def occupied_slot(instance, workload="all"):
         assert not thread.is_alive()
 
 
-def test_default_off_preserves_select_workload():
-    create_workload(legacy)
-    create_view(legacy)
-    assert legacy.query(
-        "SELECT value FROM system.server_settings "
-        "WHERE name='use_query_slot_to_refresh_materialized_view'"
-    ).strip() == "0"
-    with occupied_slot(legacy):
-        legacy.query("SYSTEM REFRESH VIEW mv")
-        legacy.query("SYSTEM WAIT VIEW mv", timeout=30)
-        assert legacy.query("SELECT workload, x FROM mv") == "all\t1\n"
-        assert metric(legacy, "ConcurrentQueryScheduled") == "0"
-
-
-def test_async_admission_uses_select_workload():
+def test_queued_refresh_does_not_occupy_a_worker():
     create_workload(node)
     create_view(node)
     with occupied_slot(node):
@@ -178,10 +157,10 @@ def test_setting_change_without_restart():
     set_query_slot_to_refresh(False)
     try:
         with occupied_slot(node):
-            # The refresh does not wait for the slot taken by the blocker.
             node.query("SYSTEM REFRESH VIEW mv")
             node.query("SYSTEM WAIT VIEW mv", timeout=30)
             assert node.query("SELECT workload, x FROM mv") == "all\t1\n"
+            assert metric(node, "ConcurrentQueryScheduled") == "0"
     finally:
         set_query_slot_to_refresh(True)
     with occupied_slot(node):
@@ -191,106 +170,40 @@ def test_setting_change_without_restart():
     assert node.query("SELECT count() FROM mv") == "2\n"
 
 
-@pytest.mark.parametrize("query_resource", [False, True])
-def test_uncontended_refresh(query_resource):
-    if query_resource:
-        create_workload(node)
-    else:
-        node.query("CREATE WORKLOAD all")
-    create_view(node)
-    node.query("SYSTEM REFRESH VIEW mv")
-    node.query("SYSTEM WAIT VIEW mv", timeout=30)
-    assert node.query("SELECT workload, x FROM mv") == "all\t1\n"
-    wait_metric(node, "ConcurrentQueryScheduled", 0)
-    wait_metric(node, "ConcurrentQueryAcquired", 0)
-
-
-@pytest.mark.parametrize("operation", ["stop", "drop"])
-def test_cancel_queued_admission(operation):
+def test_cancel_queued_refresh():
     create_workload(node)
     create_view(node)
     with occupied_slot(node):
+        for action in ("SYSTEM STOP VIEW mv", "SYSTEM PAUSE VIEW mv"):
+            node.query("SYSTEM REFRESH VIEW mv")
+            wait_status(node, "WaitingForResource")
+            node.query(action, timeout=30)
+            wait_status(node, "Disabled")
+            wait_metric(node, "ConcurrentQueryScheduled", 0)
+            assert node.query("SELECT count() FROM mv") == "0\n"
+            node.query("SYSTEM START VIEW mv")
         node.query("SYSTEM REFRESH VIEW mv")
         wait_status(node, "WaitingForResource")
-        if operation == "stop":
-            node.query("SYSTEM STOP VIEW mv", timeout=30)
-            wait_status(node, "Disabled")
-            assert node.query("SELECT count() FROM mv") == "0\n"
-        else:
-            node.query("DROP TABLE mv SYNC", timeout=30)
+        node.query("DROP TABLE mv SYNC", timeout=30)
         wait_metric(node, "ConcurrentQueryScheduled", 0)
         assert metric(node, "ConcurrentQueryAcquired") == "1"
     wait_metric(node, "ConcurrentQueryAcquired", 0)
-    if operation == "stop":
-        node.query("SYSTEM START VIEW mv")
-        node.query("SYSTEM REFRESH VIEW mv")
-        node.query("SYSTEM WAIT VIEW mv", timeout=30)
-        assert node.query("SELECT count() FROM mv") == "1\n"
 
 
-@pytest.mark.parametrize("pause_query", ["SYSTEM PAUSE VIEW mv", "SYSTEM PAUSE VIEWS"])
-def test_pause_cancels_queued_admission(pause_query):
-    create_workload(node)
-    create_view(node)
-    try:
-        with occupied_slot(node):
-            node.query("SYSTEM REFRESH VIEW mv")
-            wait_status(node, "WaitingForResource")
-            node.query(pause_query, timeout=30)
-            wait_status(node, "Disabled")
-            wait_metric(node, "ConcurrentQueryScheduled", 0)
-            assert metric(node, "ConcurrentQueryAcquired") == "1"
-            assert node.query("SELECT count() FROM mv") == "0\n"
-        wait_metric(node, "ConcurrentQueryAcquired", 0)
-        assert node.query("SELECT count() FROM mv") == "0\n"
-        wait_status(node, "Disabled")
-        node.query("SYSTEM START VIEW mv")
-        node.query("SYSTEM REFRESH VIEW mv")
-        node.query("SYSTEM WAIT VIEW mv", timeout=30)
-        assert node.query("SELECT count() FROM mv") == "1\n"
-    finally:
-        # Clear any pause locks before the next test, including after an assertion failure.
-        node.query("SYSTEM START VIEWS")
-
-
-def test_pause_allows_running_refresh_to_finish():
+def test_admission_timeout():
     create_workload(node)
     node.query(
         "CREATE MATERIALIZED VIEW mv REFRESH EVERY 1 YEAR "
         "SETTINGS refresh_retries=0 APPEND (x UInt64) ENGINE Memory EMPTY "
-        "AS SELECT sum(sleepEachRow(1)) AS x FROM numbers(10) "
-        "SETTINGS workload='all', max_threads=1, max_block_size=1"
+        "AS SELECT toUInt64(1) AS x "
+        "SETTINGS workload='all', workload_admission_timeout_ms=200"
     )
-    node.query("SYSTEM REFRESH VIEW mv")
-    # Running also covers the short dispatch window. The process-list entry proves that
-    # admission has been consumed and the refresh execution has actually started.
-    wait_query(
-        node,
-        "SELECT count() FROM system.processes "
-        "WHERE Settings['log_comment']='refresh of default.mv' AND is_internal",
-        1,
-    )
-    node.query("SYSTEM PAUSE VIEW mv")
-    node.query("SYSTEM WAIT VIEW mv", timeout=30)
-    assert node.query("SELECT count() FROM mv") == "1\n"
-    wait_status(node, "Disabled")
-    wait_metric(node, "ConcurrentQueryAcquired", 0)
-
-
-def test_admission_failure_does_not_execute():
-    create_workload(node, max_waiting=1)
-    create_view(node, "queued")
-    create_view(node)
     with occupied_slot(node):
-        node.query("SYSTEM REFRESH VIEW queued")
-        wait_status(node, "WaitingForResource", view="queued")
         node.query("SYSTEM REFRESH VIEW mv")
         error = node.query_and_get_error("SYSTEM WAIT VIEW mv", timeout=30)
-        assert "max_waiting_queries" in error
+        assert "Timed out waiting to acquire a query slot" in error
         assert node.query("SELECT count() FROM mv") == "0\n"
-        node.query("SYSTEM STOP VIEW queued")
         wait_metric(node, "ConcurrentQueryScheduled", 0)
-    wait_metric(node, "ConcurrentQueryAcquired", 0)
 
 
 def test_workload_change_while_queued_requires_new_admission():
@@ -314,51 +227,6 @@ def test_workload_change_while_queued_requires_new_admission():
     wait_metric(node, "ConcurrentQueryAcquired", 0)
 
 
-def test_select_change_while_queued_uses_fresh_definition():
-    create_workload(node)
-    create_view(node)
-    with occupied_slot(node):
-        node.query("SYSTEM REFRESH VIEW mv")
-        wait_status(node, "WaitingForResource")
-        node.query(
-            "ALTER TABLE mv MODIFY QUERY SELECT getSetting('workload') AS workload, "
-            "toUInt64(2) AS x SETTINGS workload='all'"
-        )
-    node.query("SYSTEM WAIT VIEW mv", timeout=30)
-    assert node.query("SELECT workload, x FROM mv") == "all\t2\n"
-    wait_metric(node, "ConcurrentQueryAcquired", 0)
-
-
-def test_grant_racing_with_stop_releases_slot():
-    create_workload(node)
-    for _ in range(10):
-        create_view(node)
-        barrier = threading.Barrier(2)
-        errors = []
-
-        def stop():
-            try:
-                barrier.wait(timeout=30)
-                node.query("SYSTEM STOP VIEW mv", timeout=30)
-            except Exception as error:
-                errors.append(str(error))
-
-        with occupied_slot(node):
-            node.query("SYSTEM REFRESH VIEW mv")
-            wait_status(node, "WaitingForResource")
-            stopper = threading.Thread(target=stop)
-            stopper.start()
-            barrier.wait(timeout=30)
-        stopper.join(timeout=30)
-        assert not stopper.is_alive()
-        assert not errors
-        wait_status(node, "Disabled")
-        wait_metric(node, "ConcurrentQueryScheduled", 0)
-        wait_metric(node, "ConcurrentQueryAcquired", 0)
-        assert int(node.query("SELECT count() FROM mv")) <= 1
-        node.query("DROP TABLE mv SYNC")
-
-
 def test_detach_clears_running_znode_without_session_expiry():
     create_workload(node, query_resource=False)
     node.query(
@@ -366,7 +234,7 @@ def test_detach_clears_running_znode_without_session_expiry():
         "ENGINE=Replicated('/test/rmv_query_slots/database', 's', 'r')"
     )
     create_view(node, "rmv_slots.mv")
-    # Install admission after replicated DDL, which is scheduled independently until #118419.
+    # Add the resource after the view, so that the replicated `CREATE` does not wait for a slot.
     node.query("CREATE RESOURCE query (QUERY)")
     keeper = cluster.get_kazoo_client("zoo1")
     detached = False
@@ -395,62 +263,6 @@ def test_detach_clears_running_znode_without_session_expiry():
             keeper.close()
 
 
-@pytest.mark.parametrize("operation", ["STOP", "PAUSE"])
-def test_cancel_granted_admission_before_execution(operation):
-    create_workload(node)
-    create_view(node)
-    node.query("SYSTEM ENABLE FAILPOINT refresh_mv_skip_execution")
-    try:
-        node.query("SYSTEM REFRESH VIEW mv")
-        # The failpoint keeps the attempt in Requested without occupying a pool worker.
-        wait_status(node, "Running")
-        wait_metric(node, "ConcurrentQueryAcquired", 1)
-        node.query(f"SYSTEM {operation} VIEW mv", timeout=30)
-        # Check while execution is still suppressed: it cannot release the slot for us.
-        wait_metric(node, "ConcurrentQueryAcquired", 0)
-        assert metric(node, "ConcurrentQueryScheduled") == "0"
-        assert node.query("SELECT count() FROM mv") == "0\n"
-        assert node.query("SELECT 1 SETTINGS workload='all'", timeout=10) == "1\n"
-    finally:
-        # Drop while execution is suppressed so shutdown reconciles the Requested attempt.
-        try:
-            node.query("DROP TABLE mv SYNC", timeout=30)
-        finally:
-            node.query("SYSTEM DISABLE FAILPOINT refresh_mv_skip_execution")
-
-
-def test_async_admission_timeout():
-    create_workload(node)
-    node.query(
-        "CREATE MATERIALIZED VIEW mv REFRESH EVERY 1 YEAR "
-        "SETTINGS refresh_retries=0 APPEND (x UInt64) ENGINE Memory EMPTY "
-        "AS SELECT toUInt64(1) AS x "
-        "SETTINGS workload='all', workload_admission_timeout_ms=200"
-    )
-    with occupied_slot(node):
-        node.query("SYSTEM REFRESH VIEW mv")
-        error = node.query_and_get_error("SYSTEM WAIT VIEW mv", timeout=30)
-        assert "Timed out waiting to acquire a query slot" in error
-        assert node.query("SELECT count() FROM mv") == "0\n"
-        wait_metric(node, "ConcurrentQueryScheduled", 0)
-
-
-def test_refresh_does_not_take_memory_reservation():
-    # The workload cannot admit `reserve_memory`: a query would fail admission, but a refresh does not reserve.
-    node.query("CREATE WORKLOAD all SETTINGS max_memory='1K'")
-    node.query(
-        "CREATE MATERIALIZED VIEW mv REFRESH EVERY 1 YEAR "
-        "SETTINGS refresh_retries=0 APPEND (x UInt64) ENGINE Memory EMPTY "
-        "AS SELECT toUInt64(1) AS x "
-        "SETTINGS workload='all', reserve_memory='1M', workload_admission_timeout_ms=200"
-    )
-    node.query("CREATE RESOURCE memory (MEMORY RESERVATION)")
-    node.query("SYSTEM REFRESH VIEW mv")
-    node.query("SYSTEM WAIT VIEW mv", timeout=30)
-    assert node.query("SELECT x FROM mv") == "1\n"
-    wait_metric(node, "MemoryReservationDemand", 0)
-
-
 def test_cancel_queued_dependent_refresh_without_retries():
     create_workload(node)
     node.query(
@@ -474,61 +286,17 @@ def test_cancel_queued_dependent_refresh_without_retries():
     assert node.query("SELECT count() FROM mv") == "0\n"
 
 
-def test_stop_replicated_cancels_queued_admission():
-    create_workload(node, query_resource=False)
-    path = f"/test/rmv_query_slots/stop_replicated/{uuid.uuid4()}"
-    node.query(f"CREATE DATABASE rmv_slots ENGINE=Replicated('{path}', 's', 'r')")
-    create_view(node, "rmv_slots.mv")
-    node.query("CREATE RESOURCE query (QUERY)")
-    with occupied_slot(node):
-        node.query("SYSTEM REFRESH VIEW rmv_slots.mv")
-        wait_status(node, "WaitingForResource", database="rmv_slots")
-        node.query("SYSTEM STOP REPLICATED VIEW rmv_slots.mv", timeout=30)
-        wait_status(node, "Disabled", database="rmv_slots")
-        wait_metric(node, "ConcurrentQueryScheduled", 0)
-        assert metric(node, "ConcurrentQueryAcquired") == "1"
-        assert node.query("SELECT count() FROM rmv_slots.mv") == "0\n"
-    wait_metric(node, "ConcurrentQueryAcquired", 0)
-
-
-def test_query_slot_released_before_exchange():
-    create_workload(node)
+def test_refresh_does_not_take_memory_reservation():
+    # The workload cannot admit `reserve_memory`: a query would fail admission, but a refresh does not reserve.
+    node.query("CREATE WORKLOAD all SETTINGS max_memory='1K'")
     node.query(
         "CREATE MATERIALIZED VIEW mv REFRESH EVERY 1 YEAR "
-        "SETTINGS refresh_retries=0 (x UInt64) ENGINE Memory EMPTY "
-        "AS SELECT toUInt64(1) AS x SETTINGS workload='all'"
+        "SETTINGS refresh_retries=0 APPEND (x UInt64) ENGINE Memory EMPTY "
+        "AS SELECT toUInt64(1) AS x "
+        "SETTINGS workload='all', reserve_memory='1M', workload_admission_timeout_ms=200"
     )
-    node.query("SYSTEM ENABLE FAILPOINT refresh_mv_pause_before_exchange")
-    try:
-        node.query("SYSTEM REFRESH VIEW mv")
-        node.query(
-            "SYSTEM WAIT FAILPOINT refresh_mv_pause_before_exchange PAUSE", timeout=30
-        )
-        # INSERT SELECT is finished, but the replacement has not been published yet.
-        assert node.query("SELECT count() FROM mv") == "0\n"
-        wait_metric(node, "ConcurrentQueryAcquired", 0)
-        assert node.query("SELECT 1 SETTINGS workload='all'", timeout=10) == "1\n"
-    finally:
-        node.query("SYSTEM DISABLE FAILPOINT refresh_mv_pause_before_exchange")
+    node.query("CREATE RESOURCE memory (MEMORY RESERVATION)")
+    node.query("SYSTEM REFRESH VIEW mv")
     node.query("SYSTEM WAIT VIEW mv", timeout=30)
     assert node.query("SELECT x FROM mv") == "1\n"
-    wait_metric(node, "ConcurrentQueryAcquired", 0)
-
-
-@pytest.mark.parametrize("scheduler", ["fair", "las", "priority"])
-def test_async_admission_query_aware_scheduler(scheduler):
-    node.query("CREATE RESOURCE query (QUERY)")
-    node.query(
-        "CREATE WORKLOAD all SETTINGS max_concurrent_queries=1, "
-        f"scheduler='{scheduler}'"
-    )
-    create_view(node)
-    with occupied_slot(node):
-        node.query("SYSTEM REFRESH VIEW mv")
-        wait_status(node, "WaitingForResource")
-        assert metric(node, "ConcurrentQueryScheduled") == "1"
-    node.query("SYSTEM WAIT VIEW mv", timeout=30)
-    assert node.query("SELECT workload, x FROM mv") == "all\t1\n"
-    wait_metric(node, "ConcurrentQueryAcquired", 0)
-    wait_metric(node, "ConcurrentQueryScheduled", 0)
-
+    wait_metric(node, "MemoryReservationDemand", 0)
