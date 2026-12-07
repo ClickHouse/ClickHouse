@@ -112,14 +112,17 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
         };
     }
 
-    /// With a single input stream the set fill deduplicates just as well on its own; the pre-distinct
-    /// only pays off by deduplicating disjoint streams in parallel. The partition count can drop to one
-    /// after the flag was set (e.g. a later filter pushdown re-runs part selection), so check the final
-    /// stream count here. The external table is re-checked too: `GLOBAL IN` under the analyzer attaches
-    /// it only at pipeline build time (see `ReadFromRemote`), after the optimization passes checked it,
-    /// and pre-deduplication would change the table contents and what the
+    /// One thread fills the set, so the pre-distinct pays off by deduplicating the streams in parallel first.
+    /// `preliminary_distinct` is set for disjoint streams, where it removes every duplicate.
+    /// `creating_set_preliminary_distinct` applies it to any streams: the set fill removes the duplicates that
+    /// different streams share, and a subquery that returns many duplicates (a join on a non-unique key) is
+    /// otherwise limited by that thread. With a single input stream the set fill deduplicates just as well on
+    /// its own. The partition count can drop to one after the flag was set (e.g. a later filter pushdown re-runs
+    /// part selection), so check the final stream count here. The external table is re-checked too: `GLOBAL IN`
+    /// under the analyzer attaches it only at pipeline build time (see `ReadFromRemote`), after the optimization
+    /// passes checked it, and pre-deduplication would change the table contents and what the
     /// `max_{rows,bytes}_to_transfer` limits count.
-    if (preliminary_distinct && !usesExternalTable() && pipeline.getNumStreams() > 1)
+    if ((preliminary_distinct || build_settings.creating_set_preliminary_distinct) && !usesExternalTable() && pipeline.getNumStreams() > 1)
     {
         /// With `transform_null_in = 0` the set fill skips rows with a NULL in any key component, so
         /// the preliminary deduplication drops them too instead of hashing and counting them.

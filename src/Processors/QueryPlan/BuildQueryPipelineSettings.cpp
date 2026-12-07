@@ -11,6 +11,7 @@ namespace Setting
 {
     extern const SettingsBool query_plan_merge_filters;
     extern const SettingsBool allow_preliminary_distinct_abandoning;
+    extern const SettingsBool creating_set_preliminary_distinct;
     extern const SettingsBool optimize_uniq_exact_radix_partitioning;
     extern const SettingsUInt64 aggregation_memory_efficient_merge_threads;
     extern const SettingsUInt64 min_outstreams_per_resize_after_split;
@@ -35,6 +36,7 @@ BuildQueryPipelineSettings::BuildQueryPipelineSettings(ContextPtr from)
     max_streams_for_union_step_to_max_threads_ratio = static_cast<double>(from->getSettingsRef()[Setting::max_streams_for_union_step_to_max_threads_ratio]);
     max_block_size = settings[Setting::max_block_size];
     allow_preliminary_distinct_abandoning = settings[Setting::allow_preliminary_distinct_abandoning];
+    creating_set_preliminary_distinct = settings[Setting::creating_set_preliminary_distinct];
     optimize_uniq_exact_radix_partitioning = settings[Setting::optimize_uniq_exact_radix_partitioning];
 
     /// Setting query_plan_merge_filters is enabled by default.

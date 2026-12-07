@@ -33,6 +33,7 @@ struct BuildQueryPipelineSettings
 
     bool enable_multiple_filters_transforms_for_and_chain;
     bool allow_preliminary_distinct_abandoning;
+    bool creating_set_preliminary_distinct;
     bool optimize_uniq_exact_radix_partitioning;
 
     ExpressionActionsSettings actions_settings;
