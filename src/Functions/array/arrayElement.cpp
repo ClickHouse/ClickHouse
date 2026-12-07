@@ -1,4 +1,5 @@
 #include <base/arithmeticOverflow.h>
+#include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
@@ -63,6 +64,17 @@ extern const int ZERO_ARRAY_OR_TUPLE_INDEX;
 namespace
 {
 
+/// `byteSize` of aggregate states counts only the pointers, and several rows can share one state.
+bool hasAggregateStates(const IColumn & column)
+{
+    bool found = typeid_cast<const ColumnAggregateFunction *>(&column) != nullptr;
+    column.forEachSubcolumnRecursively([&](const IColumn & subcolumn)
+    {
+        found = found || typeid_cast<const ColumnAggregateFunction *>(&subcolumn) != nullptr;
+    });
+    return found;
+}
+
 enum class ArrayElementExceptionMode : uint8_t
 {
     Zero, /// Fill with zero or default if array index out of range or map key not found.
@@ -75,7 +87,7 @@ template <ArrayElementExceptionMode mode>
 class NullMapBuilder;
 }
 
-/// Array element types with a dedicated fast path. The dispatch ladders below try them in this
+/// Array element types with a dedicated fast path. `tryGetColumnOfNumbers` tries them in this
 /// order, so the most common types come first; the generic fallback handles everything else.
 using ElementTypesWithFastPath = TypeList<
     UInt8, UInt16, UInt32, UInt64,
@@ -94,6 +106,63 @@ template <typename... Ts, typename F>
 bool tryEachType(TypeList<Ts...>, F && try_one)
 {
     return (try_one.template operator()<Ts>() || ...);
+}
+
+/// The loops over arrays of numbers only copy the elements, so they depend on the size of an element and not
+/// on its type. They are compiled for the six sizes of `ElementTypesWithFastPath` and not for each of its 19 types,
+/// and the loops over arrays of arrays of numbers, which copy ranges of elements, take the size at run time.
+/// The columns of these types, `ColumnVector` and `ColumnDecimal`, are accessed through `ColumnFixedSizeHelper`,
+/// which does not need the type.
+
+/// If the column has one of `ElementTypesWithFastPath`, returns it and sets the size of its elements.
+const ColumnFixedSizeHelper * tryGetColumnOfNumbers(const IColumn & column, size_t & element_size)
+{
+    const ColumnFixedSizeHelper * res = nullptr;
+    tryEachType(
+        ElementTypesWithFastPath{},
+        [&]<typename T>()
+        {
+            const auto * typed_column = typeid_cast<const ColumnVectorOrDecimal<T> *>(&column);
+            if (!typed_column)
+                return false;
+
+            res = typed_column;
+            element_size = sizeof(T);
+            return true;
+        });
+    return res;
+}
+
+/// The column for the result must have the same type as the column of the elements, see `tryGetColumnOfNumbers`.
+ColumnFixedSizeHelper * tryGetResultColumnOfNumbers(IColumn & result, const ColumnFixedSizeHelper & elements)
+{
+    if (typeid(result) != typeid(elements))
+        return nullptr;
+    return static_cast<ColumnFixedSizeHelper *>(&result);
+}
+
+/// Calls `function<element_size>()` for the size of an element of one of `ElementTypesWithFastPath`.
+template <typename Function>
+void dispatchByElementSize(size_t element_size, Function && function)
+{
+    switch (element_size)
+    {
+        case 1: function.template operator()<1>(); return;
+        case 2: function.template operator()<2>(); return;
+        case 4: function.template operator()<4>(); return;
+        case 8: function.template operator()<8>(); return;
+        case 16: function.template operator()<16>(); return;
+        case 32: function.template operator()<32>(); return;
+        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of an element of an array of numbers: {}", element_size);
+    }
+}
+
+/// Resizes the column to `size` elements, without initialization of the new ones, and returns its data.
+char * resizeColumnOfNumbers(ColumnFixedSizeHelper & column, size_t element_size, size_t size)
+{
+    char * res = nullptr;
+    dispatchByElementSize(element_size, [&]<size_t N>() { res = column.resizeRawData<N>(size); });
+    return res;
 }
 
 
@@ -166,27 +235,25 @@ private:
     static bool gatherReplicated(
         const IColumn & index_column,
         const ColumnIndex & replication_indexes,
-        const ColumnArray::Offsets & offsets,
+        ColumnArray::OffsetsView offsets,
         const IColumn & data,
         IColumn & result,
         ArrayImpl::NullMapBuilder<mode> & builder);
 
-    template <typename DataType>
     static ColumnPtr executeNumberConst(
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
         const Field & index,
         ArrayImpl::NullMapBuilder<mode> & builder);
 
-    template <typename IndexType, typename DataType>
+    template <typename IndexType>
     static ColumnPtr executeNumber(
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
-        const PaddedPODArray<IndexType> & indices,
+        PaddedSpan<const IndexType> indices,
         ArrayImpl::NullMapBuilder<mode> & builder);
 
     /// Optimize arrayElement when first argument has type Array(T) or Array(Nullable(T)) in which T is number type
-    template <typename DataType>
     static ColumnPtr executeArrayNumberConst(
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
@@ -194,11 +261,11 @@ private:
         ArrayImpl::NullMapBuilder<mode> & builder);
 
     /// Optimize arrayElement when first argument has type Array(T) or Array(Nullable(T)) in which T is number type
-    template <typename IndexType, typename DataType>
+    template <typename IndexType>
     static ColumnPtr executeArrayNumber(
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
-        const PaddedPODArray<IndexType> & indices,
+        PaddedSpan<const IndexType> indices,
         ArrayImpl::NullMapBuilder<mode> & builder);
 
     static ColumnPtr
@@ -206,7 +273,7 @@ private:
 
     template <typename IndexType>
     static ColumnPtr executeString(
-        const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder);
+        const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder);
 
     /// Optimize arrayElement when first argument has type Array(String) or Array(Nullable(String))
     static ColumnPtr
@@ -215,7 +282,7 @@ private:
     /// Optimize arrayElement when first argument has type Array(String) or Array(Nullable(String))
     template <typename IndexType>
     static ColumnPtr executeArrayString(
-        const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder);
+        const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder);
 
     static ColumnPtr
     executeGenericConst(const ColumnsWithTypeAndName & arguments, const Field & index, ArrayImpl::NullMapBuilder<mode> & builder);
@@ -224,7 +291,7 @@ private:
 
     template <typename IndexType>
     static ColumnPtr executeGeneric(
-        const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder);
+        const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder);
 
     template <typename IndexType>
     static ColumnPtr executeConst(
@@ -361,7 +428,10 @@ private:
 namespace
 {
 
-template <typename T, ArrayElementExceptionMode mode>
+/// The elements are numbers of `element_size` bytes, and `result` has place for one element for every row.
+/// The functions are not inlined and `result` is `__restrict`: the stores of bytes into it are known not to change
+/// anything else that the loops read, the same as the stores of a value of the type of the element would be.
+template <size_t element_size, ArrayElementExceptionMode mode>
 struct ArrayElementNumImpl
 {
     /** Implementation for constant index.
@@ -369,15 +439,14 @@ struct ArrayElementNumImpl
       * If negative = true - index is from end of array, started from 0.
       */
     template <bool negative>
-    static void vectorConst(
-        const PaddedPODArray<T> & data,
-        const ColumnArray::Offsets & offsets,
+    static NO_INLINE void vectorConst(
+        const char * data,
+        ColumnArray::OffsetsView offsets,
         const ColumnArray::Offset index,
-        PaddedPODArray<T> & result,
+        char * __restrict result,
         ArrayImpl::NullMapBuilder<mode> & builder)
     {
         size_t size = offsets.size();
-        result.resize(size);
 
         ColumnArray::Offset current_offset = 0;
         for (size_t i = 0; i < size; ++i)
@@ -391,12 +460,12 @@ struct ArrayElementNumImpl
                     j = offsets[i] - index - 1;
                 else
                     j = current_offset + index;
-                result[i] = data[j];
+                memcpy(result + i * element_size, data + j * element_size, element_size);
                 builder.update(j);
             }
             else
             {
-                result[i] = T();
+                memset(result + i * element_size, 0, element_size);
                 builder.update();
             }
 
@@ -407,15 +476,14 @@ struct ArrayElementNumImpl
     /** Implementation for non-constant index.
       */
     template <typename TIndex>
-    static void vector(
-        const PaddedPODArray<T> & data,
-        const ColumnArray::Offsets & offsets,
-        const PaddedPODArray<TIndex> & indices,
-        PaddedPODArray<T> & result,
+    static NO_INLINE void vector(
+        const char * data,
+        ColumnArray::OffsetsView offsets,
+        PaddedSpan<const TIndex> indices,
+        char * __restrict result,
         ArrayImpl::NullMapBuilder<mode> & builder)
     {
         size_t size = offsets.size();
-        result.resize(size);
 
         ColumnArray::Offset current_offset = 0;
         for (size_t i = 0; i < size; ++i)
@@ -426,18 +494,18 @@ struct ArrayElementNumImpl
             if (index > 0 && static_cast<size_t>(index) <= array_size)
             {
                 size_t j = current_offset + index - 1;
-                result[i] = data[j];
+                memcpy(result + i * element_size, data + j * element_size, element_size);
                 builder.update(j);
             }
             else if (index < 0 && common::negateIgnoreOverflow(static_cast<size_t>(index)) <= array_size)
             {
                 size_t j = offsets[i] - common::negateIgnoreOverflow(static_cast<size_t>(index));
-                result[i] = data[j];
+                memcpy(result + i * element_size, data + j * element_size, element_size);
                 builder.update(j);
             }
             else
             {
-                result[i] = T();
+                memset(result + i * element_size, 0, element_size);
                 builder.update();
             }
 
@@ -447,7 +515,8 @@ struct ArrayElementNumImpl
 };
 
 
-template <typename T, ArrayElementExceptionMode mode>
+/// The elements of the nested arrays are numbers of `element_size` bytes.
+template <ArrayElementExceptionMode mode>
 struct ArrayElementArrayNumImpl
 {
     /** Implementation for constant index.
@@ -457,12 +526,13 @@ struct ArrayElementArrayNumImpl
       */
     template <bool negative, bool nullable_number>
     static void vectorConst(
-        const PaddedPODArray<T> & data,
-        const ColumnArray::Offsets & offsets,
-        const ColumnArray::Offsets & nested_offsets,
+        const char * data,
+        size_t element_size,
+        ColumnArray::OffsetsView offsets,
+        ColumnArray::OffsetsView nested_offsets,
         const NullMap * number_null_map,
         const ColumnArray::Offset index,
-        PaddedPODArray<T> & result_data,
+        ColumnFixedSizeHelper & result_column,
         ColumnArray::Offsets & result_offsets,
         NullMap * result_number_null_map,
         ArrayImpl::NullMapBuilder<mode> & builder)
@@ -483,7 +553,7 @@ struct ArrayElementArrayNumImpl
         }
 
         /// Allocate enough memory in advance
-        result_data.resize(result_data_size);
+        char * result_data = resizeColumnOfNumbers(result_column, element_size, result_data_size);
         result_offsets.resize(size);
         if constexpr (nullable_number)
             result_number_null_map->resize(result_data_size);
@@ -499,7 +569,7 @@ struct ArrayElementArrayNumImpl
 
                 ColumnArray::Offset nested_array_size = nested_offsets[j] - nested_offsets[static_cast<ssize_t>(j) - 1];
                 ColumnArray::Offset nested_array_pos = nested_offsets[static_cast<ssize_t>(j) - 1];
-                memcpy(&result_data[current_offset], &data[nested_array_pos], nested_array_size * sizeof(T));
+                memcpy(result_data + current_offset * element_size, data + nested_array_pos * element_size, nested_array_size * element_size);
                 if constexpr (nullable_number)
                     memcpy(&(*result_number_null_map)[current_offset], &(*number_null_map)[nested_array_pos], nested_array_size);
 
@@ -519,12 +589,13 @@ struct ArrayElementArrayNumImpl
       */
     template <typename TIndex, bool nullable_number>
     static void vector(
-        const PaddedPODArray<T> & data,
-        const ColumnArray::Offsets & offsets,
-        const ColumnArray::Offsets & nested_offsets,
+        const char * data,
+        size_t element_size,
+        ColumnArray::OffsetsView offsets,
+        ColumnArray::OffsetsView nested_offsets,
         const NullMap * number_null_map,
-        const PaddedPODArray<TIndex> & indices,
-        PaddedPODArray<T> & result_data,
+        PaddedSpan<const TIndex> indices,
+        ColumnFixedSizeHelper & result_column,
         ColumnArray::Offsets & result_offsets,
         NullMap * result_number_null_map,
         ArrayImpl::NullMapBuilder<mode> & builder)
@@ -552,7 +623,7 @@ struct ArrayElementArrayNumImpl
         }
 
         /// Allocate enough memory in advance
-        result_data.resize(result_data_size);
+        char * result_data = resizeColumnOfNumbers(result_column, element_size, result_data_size);
         result_offsets.resize(size);
         if constexpr (nullable_number)
             result_number_null_map->resize(result_data_size);
@@ -570,7 +641,7 @@ struct ArrayElementArrayNumImpl
 
                 ColumnArray::Offset nested_array_size = nested_offsets[j] - nested_offsets[static_cast<ssize_t>(j) - 1];
                 ColumnArray::Offset nested_array_pos = nested_offsets[static_cast<ssize_t>(j) - 1];
-                memcpy(&result_data[current_offset], &data[nested_array_pos], nested_array_size * sizeof(T));
+                memcpy(result_data + current_offset * element_size, data + nested_array_pos * element_size, nested_array_size * element_size);
                 if constexpr (nullable_number)
                     memcpy(&(*result_number_null_map)[current_offset], &(*number_null_map)[nested_array_pos], nested_array_size);
 
@@ -583,7 +654,7 @@ struct ArrayElementArrayNumImpl
 
                 ColumnArray::Offset nested_array_size = nested_offsets[j] - nested_offsets[static_cast<ssize_t>(j) - 1];
                 ColumnArray::Offset nested_array_pos = nested_offsets[static_cast<ssize_t>(j) - 1];
-                memcpy(&result_data[current_offset], &data[nested_array_pos], nested_array_size * sizeof(T));
+                memcpy(result_data + current_offset * element_size, data + nested_array_pos * element_size, nested_array_size * element_size);
                 if constexpr (nullable_number)
                     memcpy(&(*result_number_null_map)[current_offset], &(*number_null_map)[nested_array_pos], nested_array_size);
 
@@ -606,10 +677,10 @@ struct ArrayElementArrayStringImpl
     /// nullable_string is true when process input with type Array(Array(Nullable(String)))
     template <bool negative, bool nullable_string>
     static void vectorConst(
-        const ColumnString::Chars & data,
-        const ColumnArray::Offsets & offsets,
-        const ColumnArray::Offsets & nested_offsets,
-        const ColumnString::Offsets & string_offsets,
+        ColumnString::CharsView data,
+        ColumnArray::OffsetsView offsets,
+        ColumnArray::OffsetsView nested_offsets,
+        ColumnString::OffsetsView string_offsets,
         const NullMap * string_null_map,
         const ColumnArray::Offset index,
         ColumnString::Chars & result_data,
@@ -689,12 +760,12 @@ struct ArrayElementArrayStringImpl
       */
     template <typename TIndex, bool nullable_string>
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnArray::Offsets & offsets,
-        const ColumnArray::Offsets & nested_offsets,
-        const ColumnString::Offsets & string_offsets,
+        ColumnString::CharsView data,
+        ColumnArray::OffsetsView offsets,
+        ColumnArray::OffsetsView nested_offsets,
+        ColumnString::OffsetsView string_offsets,
         const NullMap * string_null_map,
-        const PaddedPODArray<TIndex> & indices,
+        PaddedSpan<const TIndex> indices,
         ColumnString::Chars & result_data,
         ColumnArray::Offsets & result_offsets,
         ColumnArray::Offsets & result_string_offsets,
@@ -791,9 +862,9 @@ struct ArrayElementStringImpl
 {
     template <bool negative>
     static void vectorConst(
-        const ColumnString::Chars & data,
-        const ColumnArray::Offsets & offsets,
-        const ColumnString::Offsets & string_offsets,
+        ColumnString::CharsView data,
+        ColumnArray::OffsetsView offsets,
+        ColumnString::OffsetsView string_offsets,
         const ColumnArray::Offset index,
         ColumnString::Chars & result_data,
         ColumnArray::Offsets & result_offsets,
@@ -853,10 +924,10 @@ struct ArrayElementStringImpl
       */
     template <typename TIndex>
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnArray::Offsets & offsets,
-        const ColumnString::Offsets & string_offsets,
-        const PaddedPODArray<TIndex> & indices,
+        ColumnString::CharsView data,
+        ColumnArray::OffsetsView offsets,
+        ColumnString::OffsetsView string_offsets,
+        PaddedSpan<const TIndex> indices,
         ColumnString::Chars & result_data,
         ColumnArray::Offsets & result_offsets,
         ArrayImpl::NullMapBuilder<mode> & builder)
@@ -922,7 +993,7 @@ struct ArrayElementGenericImpl
     template <bool negative>
     static void vectorConst(
         const IColumn & data,
-        const ColumnArray::Offsets & offsets,
+        ColumnArray::OffsetsView offsets,
         const ColumnArray::Offset index,
         IColumn & result,
         ArrayImpl::NullMapBuilder<mode> & builder)
@@ -956,8 +1027,8 @@ struct ArrayElementGenericImpl
     template <typename TIndex>
     static void vector(
         const IColumn & data,
-        const ColumnArray::Offsets & offsets,
-        const PaddedPODArray<TIndex> & indices,
+        ColumnArray::OffsetsView offsets,
+        PaddedSpan<const TIndex> indices,
         IColumn & result,
         ArrayImpl::NullMapBuilder<mode> & builder)
     {
@@ -996,7 +1067,6 @@ struct ArrayElementGenericImpl
 }
 
 template <ArrayElementExceptionMode mode>
-template <typename DataType>
 NO_SANITIZE_UNSIGNED_OVERFLOW
 ColumnPtr FunctionArrayElement<mode>::executeNumberConst(
     const ColumnsWithTypeAndName & arguments,
@@ -1004,25 +1074,30 @@ ColumnPtr FunctionArrayElement<mode>::executeNumberConst(
     const Field & index,
     ArrayImpl::NullMapBuilder<mode> & builder)
 {
-    using ColVecType = ColumnVectorOrDecimal<DataType>;
-
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
     if (!col_array)
         return nullptr;
 
-    const ColVecType * col_nested = checkAndGetColumn<ColVecType>(&col_array->getData());
+    size_t element_size = 0;
+    const ColumnFixedSizeHelper * col_nested = tryGetColumnOfNumbers(col_array->getData(), element_size);
     if (!col_nested)
         return nullptr;
 
     auto col_res = result_type->createColumn();
-    ColVecType * col_res_vec = typeid_cast<ColVecType *>(col_res.get());
-    if (!col_res_vec)
+    ColumnFixedSizeHelper * col_res_numbers = tryGetResultColumnOfNumbers(*col_res, *col_nested);
+    if (!col_res_numbers)
         return nullptr;
+
+    const auto & offsets = col_array->getOffsets();
 
     if (index.getType() == Field::Types::UInt64 || (index.getType() == Field::Types::Int64 && index.safeGet<Int64>() >= 0))
     {
-        ArrayElementNumImpl<DataType, mode>::template vectorConst<false>(
-            col_nested->getData(), col_array->getOffsets(), index.safeGet<UInt64>() - 1, col_res_vec->getData(), builder);
+        const UInt64 index_from_beginning = index.safeGet<UInt64>() - 1;
+        dispatchByElementSize(element_size, [&]<size_t N>()
+        {
+            ArrayElementNumImpl<N, mode>::template vectorConst<false>(
+                col_nested->getRawDataBegin<N>(), offsets, index_from_beginning, col_res_numbers->resizeRawData<N>(offsets.size()), builder);
+        });
     }
     else if (index.getType() == Field::Types::Int64)
     {
@@ -1034,12 +1109,12 @@ ColumnPtr FunctionArrayElement<mode>::executeNumberConst(
         /// Negative array indices work this way:
         /// arr[-1] is the element at offset 0 from the last
         /// arr[-2] is the element at offset 1 from the last and so on.
-        ArrayElementNumImpl<DataType, mode>::template vectorConst<true>(
-            col_nested->getData(),
-            col_array->getOffsets(),
-            -(static_cast<UInt64>(index.safeGet<Int64>()) + 1),
-            col_res_vec->getData(),
-            builder);
+        const UInt64 index_from_end = -(static_cast<UInt64>(index.safeGet<Int64>()) + 1);
+        dispatchByElementSize(element_size, [&]<size_t N>()
+        {
+            ArrayElementNumImpl<N, mode>::template vectorConst<true>(
+                col_nested->getRawDataBegin<N>(), offsets, index_from_end, col_res_numbers->resizeRawData<N>(offsets.size()), builder);
+        });
     }
     else
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Illegal type of array index");
@@ -1048,30 +1123,34 @@ ColumnPtr FunctionArrayElement<mode>::executeNumberConst(
 }
 
 template <ArrayElementExceptionMode mode>
-template <typename IndexType, typename DataType>
+template <typename IndexType>
 ColumnPtr FunctionArrayElement<mode>::executeNumber(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
-    const PaddedPODArray<IndexType> & indices,
+    PaddedSpan<const IndexType> indices,
     ArrayImpl::NullMapBuilder<mode> & builder)
 {
-    using ColVecType = ColumnVectorOrDecimal<DataType>;
-
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
     if (!col_array)
         return nullptr;
 
-    const ColVecType * col_nested = checkAndGetColumn<ColVecType>(&col_array->getData());
+    size_t element_size = 0;
+    const ColumnFixedSizeHelper * col_nested = tryGetColumnOfNumbers(col_array->getData(), element_size);
     if (!col_nested)
         return nullptr;
 
     auto col_res = result_type->createColumn();
-    ColVecType * col_res_vec = typeid_cast<ColVecType *>(col_res.get());
-    if (!col_res_vec)
+    ColumnFixedSizeHelper * col_res_numbers = tryGetResultColumnOfNumbers(*col_res, *col_nested);
+    if (!col_res_numbers)
         return nullptr;
 
-    ArrayElementNumImpl<DataType, mode>::template vector<IndexType>(
-        col_nested->getData(), col_array->getOffsets(), indices, col_res_vec->getData(), builder);
+    const auto & offsets = col_array->getOffsets();
+
+    dispatchByElementSize(element_size, [&]<size_t N>()
+    {
+        ArrayElementNumImpl<N, mode>::template vector<IndexType>(
+            col_nested->getRawDataBegin<N>(), offsets, indices, col_res_numbers->resizeRawData<N>(offsets.size()), builder);
+    });
 
     return col_res;
 }
@@ -1216,7 +1295,6 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayStringConst(
 }
 
 template <ArrayElementExceptionMode mode>
-template <typename DataType>
 NO_SANITIZE_UNSIGNED_OVERFLOW
 ColumnPtr FunctionArrayElement<mode>::executeArrayNumberConst(
     const ColumnsWithTypeAndName & arguments,
@@ -1224,8 +1302,6 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumberConst(
     const Field & index,
     ArrayImpl::NullMapBuilder<mode> & builder)
 {
-    using ColVecType = ColumnVectorOrDecimal<DataType>;
-
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
     if (!col_array)
         return nullptr;
@@ -1234,28 +1310,29 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumberConst(
     if (!col_nested_array)
         return nullptr;
 
-    const ColVecType * col_nested_elem = nullptr;
     const auto * col_nullable = checkAndGetColumn<ColumnNullable>(col_nested_array->getDataPtr().get());
-    if (!col_nullable)
-        col_nested_elem = checkAndGetColumn<ColVecType>(&col_nested_array->getData());
-    else
-        col_nested_elem = checkAndGetColumn<ColVecType>(col_nullable->getNestedColumnPtr().get());
 
+    size_t element_size = 0;
+    const ColumnFixedSizeHelper * col_nested_elem
+        = tryGetColumnOfNumbers(col_nullable ? col_nullable->getNestedColumn() : col_nested_array->getData(), element_size);
     if (!col_nested_elem)
         return nullptr;
 
-    auto res = result_type->createColumn();
+    MutableColumnPtr res = result_type->createColumn();
     ColumnArray * res_array = typeid_cast<ColumnArray *>(res.get());
     if (!res_array)
         return nullptr;
 
-    ColVecType * res_data = nullptr;
     ColumnNullable * res_nullable = typeid_cast<ColumnNullable *>(&res_array->getData());
-    if (!res_nullable)
-        res_data = typeid_cast<ColVecType *>(&res_array->getData());
-    else
-        res_data = typeid_cast<ColVecType *>(&res_nullable->getNestedColumn());
+    if (static_cast<bool>(res_nullable) != static_cast<bool>(col_nullable))
+        return nullptr;
 
+    ColumnFixedSizeHelper * res_data
+        = tryGetResultColumnOfNumbers(res_nullable ? res_nullable->getNestedColumn() : res_array->getData(), *col_nested_elem);
+    if (!res_data)
+        return nullptr;
+
+    const char * data = col_nested_elem->getRawData().data();
     const NullMap * null_map = col_nullable ? &col_nullable->getNullMapData() : nullptr;
     auto & res_offsets = res_array->getOffsets();
     NullMap * res_null_map = res_nullable ? &res_nullable->getNullMapData() : nullptr;
@@ -1263,24 +1340,26 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumberConst(
     if (index.getType() == Field::Types::UInt64 || (index.getType() == Field::Types::Int64 && index.safeGet<Int64>() >= 0))
     {
         if (col_nullable)
-            ArrayElementArrayNumImpl<DataType, mode>::template vectorConst<false, true>(
-                col_nested_elem->getData(),
+            ArrayElementArrayNumImpl<mode>::template vectorConst<false, true>(
+                data,
+                element_size,
                 col_array->getOffsets(),
                 col_nested_array->getOffsets(),
                 null_map,
                 index.safeGet<UInt64>() - 1,
-                res_data->getData(),
+                *res_data,
                 res_offsets,
                 res_null_map,
                 builder);
         else
-            ArrayElementArrayNumImpl<DataType, mode>::template vectorConst<false, false>(
-                col_nested_elem->getData(),
+            ArrayElementArrayNumImpl<mode>::template vectorConst<false, false>(
+                data,
+                element_size,
                 col_array->getOffsets(),
                 col_nested_array->getOffsets(),
                 null_map,
                 index.safeGet<UInt64>() - 1,
-                res_data->getData(),
+                *res_data,
                 res_offsets,
                 res_null_map,
                 builder);
@@ -1296,24 +1375,26 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumberConst(
         /// arr[-1] is the element at offset 0 from the last
         /// arr[-2] is the element at offset 1 from the last and so on.
         if (col_nullable)
-            ArrayElementArrayNumImpl<DataType, mode>::template vectorConst<true, true>(
-                col_nested_elem->getData(),
+            ArrayElementArrayNumImpl<mode>::template vectorConst<true, true>(
+                data,
+                element_size,
                 col_array->getOffsets(),
                 col_nested_array->getOffsets(),
                 null_map,
                 -(static_cast<UInt64>(index.safeGet<Int64>()) + 1),
-                res_data->getData(),
+                *res_data,
                 res_offsets,
                 res_null_map,
                 builder);
         else
-            ArrayElementArrayNumImpl<DataType, mode>::template vectorConst<true, false>(
-                col_nested_elem->getData(),
+            ArrayElementArrayNumImpl<mode>::template vectorConst<true, false>(
+                data,
+                element_size,
                 col_array->getOffsets(),
                 col_nested_array->getOffsets(),
                 null_map,
                 -(static_cast<UInt64>(index.safeGet<Int64>()) + 1),
-                res_data->getData(),
+                *res_data,
                 res_offsets,
                 res_null_map,
                 builder);
@@ -1325,15 +1406,13 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumberConst(
 }
 
 template <ArrayElementExceptionMode mode>
-template <typename IndexType, typename DataType>
+template <typename IndexType>
 ColumnPtr FunctionArrayElement<mode>::executeArrayNumber(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
-    const PaddedPODArray<IndexType> & indices,
+    PaddedSpan<const IndexType> indices,
     ArrayImpl::NullMapBuilder<mode> & builder)
 {
-    using ColVecType = ColumnVectorOrDecimal<DataType>;
-
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
     if (!col_array)
         return nullptr;
@@ -1342,13 +1421,11 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumber(
     if (!col_nested_array)
         return nullptr;
 
-    const ColVecType * col_nested_elem = nullptr;
     const auto * col_nullable = checkAndGetColumn<ColumnNullable>(col_nested_array->getDataPtr().get());
-    if (!col_nullable)
-        col_nested_elem = checkAndGetColumn<ColVecType>(&col_nested_array->getData());
-    else
-        col_nested_elem = checkAndGetColumn<ColVecType>(col_nullable->getNestedColumnPtr().get());
 
+    size_t element_size = 0;
+    const ColumnFixedSizeHelper * col_nested_elem
+        = tryGetColumnOfNumbers(col_nullable ? col_nullable->getNestedColumn() : col_nested_array->getData(), element_size);
     if (!col_nested_elem)
         return nullptr;
 
@@ -1357,36 +1434,41 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumber(
     if (!res_array)
         return nullptr;
 
-    ColVecType * res_data = nullptr;
     ColumnNullable * res_nullable = typeid_cast<ColumnNullable *>(&res_array->getData());
-    if (!res_nullable)
-        res_data = typeid_cast<ColVecType *>(&res_array->getData());
-    else
-        res_data = typeid_cast<ColVecType *>(&res_nullable->getNestedColumn());
+    if (static_cast<bool>(res_nullable) != static_cast<bool>(col_nullable))
+        return nullptr;
 
+    ColumnFixedSizeHelper * res_data
+        = tryGetResultColumnOfNumbers(res_nullable ? res_nullable->getNestedColumn() : res_array->getData(), *col_nested_elem);
+    if (!res_data)
+        return nullptr;
+
+    const char * data = col_nested_elem->getRawData().data();
     const NullMap * null_map = col_nullable ? &col_nullable->getNullMapData() : nullptr;
     auto & res_offsets = res_array->getOffsets();
     NullMap * res_null_map = res_nullable ? &res_nullable->getNullMapData() : nullptr;
 
     if (col_nullable)
-        ArrayElementArrayNumImpl<DataType, mode>::template vector<IndexType, true>(
-            col_nested_elem->getData(),
+        ArrayElementArrayNumImpl<mode>::template vector<IndexType, true>(
+            data,
+            element_size,
             col_array->getOffsets(),
             col_nested_array->getOffsets(),
             null_map,
             indices,
-            res_data->getData(),
+            *res_data,
             res_offsets,
             res_null_map,
             builder);
     else
-        ArrayElementArrayNumImpl<DataType, mode>::template vector<IndexType, false>(
-            col_nested_elem->getData(),
+        ArrayElementArrayNumImpl<mode>::template vector<IndexType, false>(
+            data,
+            element_size,
             col_array->getOffsets(),
             col_nested_array->getOffsets(),
             null_map,
             indices,
-            res_data->getData(),
+            *res_data,
             res_offsets,
             res_null_map,
             builder);
@@ -1396,7 +1478,7 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumber(
 template <ArrayElementExceptionMode mode>
 template <typename IndexType>
 ColumnPtr FunctionArrayElement<mode>::executeString(
-    const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder)
+    const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder)
 {
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
 
@@ -1425,7 +1507,7 @@ ColumnPtr FunctionArrayElement<mode>::executeString(
 template <ArrayElementExceptionMode mode>
 template <typename IndexType>
 ColumnPtr FunctionArrayElement<mode>::executeArrayString(
-    const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder)
+    const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder)
 {
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
     if (!col_array)
@@ -1527,7 +1609,7 @@ ColumnPtr FunctionArrayElement<mode>::removeNullableIfNeeded(const ColumnPtr & c
 template <ArrayElementExceptionMode mode>
 template <typename IndexType>
 ColumnPtr FunctionArrayElement<mode>::executeGeneric(
-    const ColumnsWithTypeAndName & arguments, const PaddedPODArray<IndexType> & indices, ArrayImpl::NullMapBuilder<mode> & builder)
+    const ColumnsWithTypeAndName & arguments, PaddedSpan<const IndexType> indices, ArrayImpl::NullMapBuilder<mode> & builder)
 {
     const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
 
@@ -1557,35 +1639,130 @@ ColumnPtr FunctionArrayElement<mode>::executeConst(
     if (!col_array)
         return nullptr;
 
-    auto res = result_type->createColumn();
-
     size_t rows = input_rows_count;
     const IColumn & array_elements = col_array->getData();
     size_t array_size = array_elements.size();
 
-    for (size_t i = 0; i < rows; ++i)
-    {
-        IndexType index = indices[i];
-        if (index > 0 && static_cast<size_t>(index) <= array_size)
-        {
-            size_t j = index - 1;
-            res->insertFrom(array_elements, j);
-            builder.update(j);
-        }
-        else if (index < 0 && common::negateIgnoreOverflow(static_cast<size_t>(index)) <= array_size)
-        {
-            size_t j = array_size + index;
-            res->insertFrom(array_elements, j);
-            builder.update(j);
-        }
-        else
-        {
-            res->insertDefault();
-            builder.update();
-        }
-    }
+    if (rows == 0)
+        return result_type->createColumn();
 
-    return res;
+    /// Appending a default to a copy of shared aggregate states copies the states, so insert the rows one by one.
+    /// The default after all elements needs a position, which an array of the maximum size of empty tuples has not.
+    const bool copy_all_elements = array_elements.byteSize() <= rows * sizeof(UInt64) && !hasAggregateStates(array_elements)
+        && array_size < std::numeric_limits<UInt64>::max();
+
+    /// Positions of the smallest type that holds `array_size`, which marks the defaults: less memory to write and read.
+    auto execute = [&]<typename Position>() -> ColumnPtr
+    {
+        auto positions_column = ColumnVector<Position>::create(rows);
+        auto & positions = positions_column->getData();
+        const auto default_marker = static_cast<Position>(array_size);
+        size_t num_defaults = 0;
+
+        for (size_t i = 0; i < rows; ++i)
+        {
+            IndexType index = indices[i];
+            if (index > 0 && static_cast<size_t>(index) <= array_size)
+            {
+                size_t j = index - 1;
+                positions[i] = static_cast<Position>(j);
+                builder.update(j);
+            }
+            else if (index < 0 && common::negateIgnoreOverflow(static_cast<size_t>(index)) <= array_size)
+            {
+                size_t j = array_size - common::negateIgnoreOverflow(static_cast<size_t>(index));
+                positions[i] = static_cast<Position>(j);
+                builder.update(j);
+            }
+            else
+            {
+                positions[i] = default_marker;
+                ++num_defaults;
+                builder.update();
+            }
+        }
+
+        if (num_defaults == 0)
+            return array_elements.index(*positions_column, rows);
+
+        if (num_defaults == rows)
+        {
+            auto res = result_type->createColumn();
+            res->insertManyDefaults(rows);
+            return res;
+        }
+
+        if (copy_all_elements)
+        {
+            auto source = result_type->createColumn();
+            source->insertRangeFrom(array_elements, 0, array_size);
+            source->insertDefault();
+            return source->index(*positions_column, rows);
+        }
+
+        /// A copy of the selected elements can be as large as the result, so insert the rows one by one.
+        auto res = result_type->createColumn();
+        auto insert_rows = [&](auto && insert_value, auto && insert_default)
+        {
+            for (const auto position : positions)
+            {
+                if (position >= array_size)
+                    insert_default();
+                else
+                    insert_value(position);
+            }
+        };
+
+        const auto * nested_arrays = typeid_cast<const ColumnArray *>(&array_elements);
+        auto * result_arrays = typeid_cast<ColumnArray *>(res.get());
+        if (nested_arrays && result_arrays)
+        {
+            const auto & source_values = nested_arrays->getData();
+            const IColumn * leaf = &source_values;
+            if (const auto * nullable = typeid_cast<const ColumnNullable *>(leaf))
+                leaf = &nullable->getNestedColumn();
+
+            /// Inspect the constant input once, rather than classifying every inserted row.
+            /// Composite and dictionary values keep their original range-insertion semantics.
+            if (leaf->isFixedAndContiguous() || typeid_cast<const ColumnString *>(leaf))
+            {
+                const auto & source_offsets = nested_arrays->getOffsets();
+                auto & result_values = result_arrays->getData();
+                auto & result_offsets = result_arrays->getOffsets();
+                /// Keep range insertion for the first nonempty copy and its initial allocation.
+                bool copied_data = false;
+                insert_rows(
+                    [&](size_t j)
+                    {
+                        const size_t offset = source_offsets[static_cast<ssize_t>(j) - 1];
+                        const size_t length = source_offsets[j] - offset;
+                        if (length == 1 && copied_data)
+                            result_values.insertFrom(source_values, offset);
+                        else if (length)
+                            result_values.insertRangeFrom(source_values, offset, length);
+                        result_offsets.push_back(result_offsets.back() + length);
+                        copied_data |= length != 0;
+                    },
+                    [&]
+                    {
+                        const auto offset = result_offsets.back();
+                        result_offsets.push_back(offset);
+                    });
+                return res;
+            }
+        }
+
+        insert_rows([&](size_t j) { res->insertFrom(array_elements, j); }, [&] { res->insertDefault(); });
+        return res;
+    };
+
+    if (array_size < std::numeric_limits<UInt8>::max())
+        return execute.template operator()<UInt8>();
+    if (array_size < std::numeric_limits<UInt16>::max())
+        return execute.template operator()<UInt16>();
+    if (array_size < std::numeric_limits<UInt32>::max())
+        return execute.template operator()<UInt32>();
+    return execute.template operator()<UInt64>();
 }
 
 template <ArrayElementExceptionMode mode>
@@ -1604,18 +1781,13 @@ ColumnPtr FunctionArrayElement<mode>::executeArgument(
     if (builder)
         builder.initSink(index_data.size());
 
-    ColumnPtr res;
-    tryEachType(
-        ElementTypesWithFastPath{},
-        [&]<typename T>() { return (res = executeNumber<IndexType, T>(arguments, result_type, index_data, builder)) != nullptr; });
+    ColumnPtr res = executeNumber<IndexType>(arguments, result_type, index_data, builder);
     if (!res)
         res = executeConst<IndexType>(arguments, result_type, index_data, builder, input_rows_count);
     if (!res)
         res = executeString<IndexType>(arguments, index_data, builder);
     if (!res)
-        tryEachType(
-            ElementTypesWithFastPath{},
-            [&]<typename T>() { return (res = executeArrayNumber<IndexType, T>(arguments, result_type, index_data, builder)) != nullptr; });
+        res = executeArrayNumber<IndexType>(arguments, result_type, index_data, builder);
     if (!res)
         res = executeArrayString<IndexType>(arguments, index_data, builder);
     if (!res)
@@ -2248,7 +2420,7 @@ ColumnPtr FunctionArrayElement<mode>::applyOuterNullMap(
     /// OR-ed in, which keeps the (type, column) pair consistent with `getReturnTypeImpl` and with reading
     /// the subcolumn directly.
     if (canExtractedSubcolumnsBeInsideNullableOrLowCardinalityNullable(element_type) || canContainNull(*element_type))
-        return NullableSubcolumnCreator(null_map_column).create(element_column);
+        return NullableSubcolumnCreator(null_map_column).create(element_column, element_type);
 
     /// A typed path that has no NULL representation at all (e.g. `Array`, `Map`) is default-filled for the
     /// outer-NULL rows, matching the stored subcolumn, instead of leaking the payload hidden under the mask.
@@ -3548,7 +3720,7 @@ NO_SANITIZE_UNSIGNED_OVERFLOW
 bool FunctionArrayElement<mode>::gatherReplicated(
     const IColumn & index_column,
     const ColumnIndex & replication_indexes,
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const IColumn & data,
     IColumn & result,
     ArrayImpl::NullMapBuilder<mode> & builder)
@@ -3627,15 +3799,11 @@ ColumnPtr FunctionArrayElement<mode>::perform(
             }
         }
 
-        tryEachType(
-            ElementTypesWithFastPath{},
-            [&]<typename T>() { return (res = executeNumberConst<T>(arguments, result_type, index, builder)) != nullptr; });
+        res = executeNumberConst(arguments, result_type, index, builder);
         if (!res)
             res = executeStringConst(arguments, index, builder);
         if (!res)
-            tryEachType(
-                ElementTypesWithFastPath{},
-                [&]<typename T>() { return (res = executeArrayNumberConst<T>(arguments, result_type, index, builder)) != nullptr; });
+            res = executeArrayNumberConst(arguments, result_type, index, builder);
         if (!res)
             res = executeArrayStringConst(arguments, index, builder);
         if (!res)

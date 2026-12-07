@@ -96,6 +96,11 @@ def test_refreshable_mv_skip_old_temp_tables_ddls(
                 f"CREATE MATERIALIZED VIEW {db_name}.mv REFRESH EVERY 1 HOUR {append_clause} (x DateTime) ENGINE ReplicatedMergeTree ORDER BY x AS SELECT now() AS x"
             )
 
+        # Let node1 finish the initial refresh before node2 joins. The replicas race to start a refresh after a
+        # random delay (`refresh_coordination_jitter_ms`), and if node2 won, the queries of its refresh would be
+        # waiting in the DDL queue of node2 while its DDL worker is paused below.
+        node1.query(f"SYSTEM WAIT VIEW {db_name}.mv")
+
         node2.query(
             f"CREATE DATABASE {db_name} ENGINE=Replicated('/test/{db_name}', "
             + r"'{shard}', '{replica}')"
