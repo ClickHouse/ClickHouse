@@ -84,8 +84,7 @@ AuthenticationData::Digest AuthenticationData::Util::encodeSHA1(std::string_view
 {
     Poco::SHA1Engine engine;
     engine.update(text.data(), text.size());
-    const auto & digest = engine.digest();
-    return Digest(digest.begin(), digest.end());
+    return engine.digest();
 }
 
 AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_view text [[maybe_unused]], int workfactor [[maybe_unused]])
@@ -134,10 +133,7 @@ bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password [[m
 
     auto [result, _] = bcrypt_cache.getOrSet(cache_key, [&] -> std::shared_ptr<bool>
         {
-            /// libbcrypt reads C strings: `password` can be a prefix of `password+code`, and a stored hash may have no terminator.
-            const String password_str(password);
-            const String hash_str(reinterpret_cast<const char *>(password_bcrypt.data()), password_bcrypt.size());
-            int ret = bcrypt_checkpw(password_str.c_str(), hash_str.c_str());
+            int ret = bcrypt_checkpw(password.data(), reinterpret_cast<const char *>(password_bcrypt.data()));  /// NOLINT(bugprone-suspicious-stringview-data-usage)
             /// Before 24.6 we didn't validate hashes on creation, so it could be that the stored hash is invalid
             /// and it could not be decoded by the library
             if (ret == -1)
@@ -156,7 +152,7 @@ bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password [[m
 
 bool operator ==(const AuthenticationData & lhs, const AuthenticationData & rhs)
 {
-    return (lhs.type == rhs.type) && (lhs.password_hash == rhs.password_hash) && (lhs.otp_secret == rhs.otp_secret)
+    return (lhs.type == rhs.type) && (lhs.password_hash == rhs.password_hash)
         && (lhs.ldap_server_name == rhs.ldap_server_name) && (lhs.kerberos_realm == rhs.kerberos_realm)
 #if USE_SSL
         && (lhs.ssl_certificate_subjects == rhs.ssl_certificate_subjects)
@@ -164,7 +160,6 @@ bool operator ==(const AuthenticationData & lhs, const AuthenticationData & rhs)
 #if USE_SSH
         && (lhs.ssh_keys == rhs.ssh_keys)
 #endif
-        && (lhs.salt == rhs.salt)
         && (lhs.http_auth_scheme == rhs.http_auth_scheme)
         && (lhs.http_auth_server_name == rhs.http_auth_server_name)
         && (lhs.valid_until == rhs.valid_until)
@@ -306,10 +301,7 @@ void AuthenticationData::setPasswordHashBinary(const Digest & hash, std::optiona
             /// However the library we use to encode it requires hash string to be 64 characters long,
             ///  so we also allow the hash of this length.
 
-            /// A 64-byte hash is the library's buffer: a 59- or 60-character hash followed by zero padding.
-            const bool is_zero_padded_buffer = hash.size() == 64
-                && std::all_of(hash.begin() + 60, hash.end(), [](uint8_t byte) { return byte == 0; });
-            if (validate && hash.size() != 59 && hash.size() != 60 && !is_zero_padded_buffer)
+            if (validate && hash.size() != 59 && hash.size() != 60 && hash.size() != 64)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                 "Password hash for the 'BCRYPT_PASSWORD' authentication type has length {} "
                                 "but must be 59 or 60 bytes.", hash.size());

@@ -396,9 +396,6 @@ struct LogEntryStorage
     /// True when latest_logs_cache has no size or entry-count threshold (retains the whole live log, never evicts).
     bool isUnlimitedCacheMode() const { return latest_logs_cache.hasUnlimitedSpace(); }
 
-    /// Sets both latest_logs_cache thresholds to 0. Must be called before any entry is added.
-    void ignoreLatestLogsCacheLimits();
-
     void addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, LogLocation log_location);
 
     void reserveLocations(size_t count);
@@ -420,19 +417,19 @@ private:
 
         void popOldestEntry();
 
-        [[nodiscard]] bool containsEntry(uint64_t index) const;
+        bool containsEntry(uint64_t index) const;
 
-        [[nodiscard]] LogEntryPtr getEntry(uint64_t index) const;
+        LogEntryPtr getEntry(uint64_t index) const;
 
         void cleanUpTo(uint64_t index);
         void cleanAfter(uint64_t index);
 
-        [[nodiscard]] bool empty() const;
-        [[nodiscard]] size_t numberOfEntries() const;
-        [[nodiscard]] bool hasSpaceAvailable(size_t entry_bytes) const;
+        bool empty() const;
+        size_t numberOfEntries() const;
+        bool hasSpaceAvailable(size_t entry_bytes) const;
         void clear();
 
-        [[nodiscard]] bool hasUnlimitedSpace() const;
+        bool hasUnlimitedSpace() const;
 
         /// Mapping log_id -> log_entry
         IndexToLogEntry cache;
@@ -441,8 +438,8 @@ private:
         size_t min_index_in_cache = 0;
         size_t max_index_in_cache = 0;
 
-        size_t size_threshold;
-        size_t count_threshold;
+        const size_t size_threshold;
+        const size_t count_threshold;
     };
 
     InMemoryCache latest_logs_cache;
