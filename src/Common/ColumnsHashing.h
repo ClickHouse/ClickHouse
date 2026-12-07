@@ -129,7 +129,7 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
     /// The inline count runs only through `StateNoCache`, so the cached state has it off at compile time.
     bool mapped_in_table_only = false;
 
-    ALWAYS_INLINE bool mappedInTableOnly() const { return !use_cache && mapped_in_table_only; }
+    [[nodiscard]] ALWAYS_INLINE bool mappedInTableOnly() const { return !use_cache && mapped_in_table_only; }
 
     /// Scratch of `forEachPositionCount`: per dictionary position, the row count (zero between calls) and the
     /// first row relative to the range, plus the positions a call counted.
@@ -249,7 +249,7 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         filled_visit_cache_indexes.clear();
     }
 
-    ALWAYS_INLINE size_t getIndexAt(size_t row) const
+    [[nodiscard]] ALWAYS_INLINE size_t getIndexAt(size_t row) const
     {
         switch (size_of_index_type)
         {
@@ -271,7 +271,7 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
     /// Like `getKeyHolder`, it does not handle the `NULL` sentinel at dictionary index 0: the caller must
     /// check `isNullAt` first. The adaptive aggregator, which uses it, rejects `LowCardinality` keys in
     /// `adaptiveAggregatorRejectionReason`.
-    std::string_view getKeyBytes(size_t row) const
+    [[nodiscard]] std::string_view getKeyBytes(size_t row) const
         requires requires (const Base & base) { base.getKeyBytes(row); }
     {
         return Base::getKeyBytes(getIndexAt(row));
@@ -339,6 +339,35 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         }
     }
 
+    /// Calls `f(row)` for the rows of [row_begin, row_end) whose position `emplaceKey` has not found since `resetCache`.
+    /// For the other rows `emplaceKey` returns the cached result, which is never inserted.
+    template <typename F>
+    ALWAYS_INLINE void forEachRowOfNewPosition(size_t row_begin, size_t row_end, F && f)
+    {
+        const auto for_each_row = [&]<typename Index>(const PaddedPODArray<Index> & indexes)
+        {
+            const Index * index_data = indexes.data();
+            const VisitValue * visited = visit_cache.data();
+            for (size_t row = row_begin; row < row_end; ++row)
+            {
+                if (visited[index_data[row]] != VisitValue::Found) [[unlikely]]
+                {
+                    f(row);
+                    visited = visit_cache.data();
+                }
+            }
+        };
+
+        switch (size_of_index_type)
+        {
+            case sizeof(UInt8): for_each_row(assert_cast<const ColumnUInt8 &>(*positions).getData()); return;
+            case sizeof(UInt16): for_each_row(assert_cast<const ColumnUInt16 &>(*positions).getData()); return;
+            case sizeof(UInt32): for_each_row(assert_cast<const ColumnUInt32 &>(*positions).getData()); return;
+            case sizeof(UInt64): for_each_row(assert_cast<const ColumnUInt64 &>(*positions).getData()); return;
+            default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type for low cardinality column.");
+        }
+    }
+
     ALWAYS_INLINE bool isNullAt(size_t i)
     {
         if (!is_nullable)
@@ -346,6 +375,10 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
 
         return getIndexAt(i) == 0;
     }
+
+    /// Whether a row of the block may have the NULL key, which `isNullAt` tells row by row: a nullable
+    /// dictionary may map any row to it. False means that no row has it.
+    [[nodiscard]] ALWAYS_INLINE bool mayHaveNullRows() const { return is_nullable; }
 
     template <typename Data>
     ALWAYS_INLINE FindResult findKey(Data & data, size_t row_, Arena & pool)
@@ -402,7 +435,7 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
     }
 
     /// Whether `forEachPositionCount` can count the rows [row_begin, row_end) in its 32-bit scratch.
-    bool canCountPositions(size_t row_begin, size_t row_end) const
+    [[nodiscard]] bool canCountPositions(size_t row_begin, size_t row_end) const
     {
         return size_of_index_type < sizeof(UInt64) && row_end - row_begin <= std::numeric_limits<UInt32>::max();
     }
@@ -832,7 +865,7 @@ struct HashMethodSerialized
 
         size_t l2_size = getL2CacheSize();
         // Calculate the average row size.
-        size_t avg_row_size = total_size / std::max(row_sizes.size(), 1UL);
+        size_t avg_row_size = total_size / std::max(row_sizes.size(), 1uz);
         // Use batch serialization only if total size fits in 4x L2 cache and average row size is small.
         return total_size <= 4 * l2_size && avg_row_size < 128;
     }

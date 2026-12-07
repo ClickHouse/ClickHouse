@@ -1,4 +1,5 @@
 #include <Interpreters/FileCache/FileSegment.h>
+#include <base/pathToString.h>
 
 #include <filesystem>
 #include <fcntl.h>
@@ -133,6 +134,7 @@ FileSegment::FileSegment(
     , segment_kind(settings.kind)
     , is_unbound(settings.unbounded)
     , background_download_enabled(background_download_enabled_)
+    , is_temporary(settings.temporary)
     , size_in_filename(size_in_filename_)
     , download_state(download_state_)
     , key_metadata(key_metadata_)
@@ -168,7 +170,7 @@ FileSegment::FileSegment(
             /// the recorded one and discards the broken entry (re-fetching from the source) rather than
             /// raising a server-bug-class error. Asserting the on-disk size here would both re-introduce
             /// the `stat` and turn that discardable inconsistency into an abort in debug/sanitizer builds.
-            chassert(size_in_filename || fs::file_size(getPath()) == size_);
+            chassert(size_in_filename || fs::file_size(pathFromString(getPath())) == size_);
             chassert(queue_iterator);
             chassert(key_metadata.lock());
             break;
@@ -522,8 +524,11 @@ void FileSegment::setRemoteFileReader(RemoteFileReaderPtr remote_file_reader_)
     download.remote_file_reader = remote_file_reader_;
 }
 
-void FileSegment::write(char * from, size_t size, size_t offset_in_file)
+void FileSegment::write(char * from, size_t size, size_t offset_in_file, bool keep_temporary)
 {
+    if (!keep_temporary)
+        is_temporary.store(false, std::memory_order_relaxed);
+
     /// Keeps the segment in DOWNLOADING state, for testing the concurrent download wait timeout.
     FailPointInjection::pauseFailPoint(FailPoints::file_segment_pause_before_write);
 
@@ -628,15 +633,15 @@ void FileSegment::write(char * from, size_t size, size_t offset_in_file)
         e.addMessage(fmt::format("{}, current cache state: {}", e.what(), getInfoForLogUnlocked(lk)));
         setDownloadFailedUnlocked(lk);
 
-        if (fs::exists(file_segment_path))
+        if (fs::exists(pathFromString(file_segment_path)))
         {
             if (downloaded_size == 0)
             {
-                fs::remove(file_segment_path);
+                fs::remove(pathFromString(file_segment_path));
             }
             else if (is_no_space_left_error)
             {
-                const auto file_size = fs::file_size(file_segment_path);
+                const auto file_size = fs::file_size(pathFromString(file_segment_path));
 
                 LOG_TRACE(getLog(), "Failed to write to file: no space left on device "
                           "(file size: {}, downloaded size: {}, reserved size: {})",
@@ -661,7 +666,7 @@ void FileSegment::write(char * from, size_t size, size_t offset_in_file)
         if (downloaded_size == 0)
         {
             std::error_code ec;
-            fs::remove(file_segment_path, ec);
+            fs::remove(pathFromString(file_segment_path), ec);
         }
 
         throw;
@@ -674,7 +679,7 @@ void FileSegment::write(char * from, size_t size, size_t offset_in_file)
         if (downloaded_size == 0)
         {
             std::error_code ec;
-            fs::remove(file_segment_path, ec);
+            fs::remove(pathFromString(file_segment_path), ec);
         }
 
         throw ErrnoException(e.code().value(),
@@ -904,7 +909,7 @@ void FileSegment::setDownloadedUnlocked(const FileSegmentGuard::Lock & lock)
     download_finished_time = timeInSeconds(std::chrono::system_clock::now());
 
     chassert(downloaded_size > 0);
-    chassert(fs::file_size(getPath()) == downloaded_size);
+    chassert(fs::file_size(pathFromString(getPath())) == downloaded_size);
 }
 
 void FileSegment::renameToIncludeSizeInNameUnlocked(const FileSegmentGuard::Lock &)
@@ -1037,7 +1042,7 @@ void FileSegment::completePartAndResetDownloader()
 void FileSegment::shrinkFileSegmentToDownloadedSize(const LockedKey & locked_key, const FileSegmentGuard::Lock & lock, bool force_shrink_to_downloaded_size)
 {
     chassert(downloaded_size);
-    chassert(fs::file_size(getPath()) > 0);
+    chassert(fs::file_size(pathFromString(getPath())) > 0);
 
     if (downloaded_size == range().size())
     {
@@ -1147,7 +1152,7 @@ void FileSegment::complete(
     if (!file_segment)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "File segment is nullptr");
 
-    if (file_segment->isCompleted())
+    if (file_segment->isCompleted() && !file_segment->is_temporary)
         return;
 
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FileSegmentCompleteMicroseconds);
@@ -1178,7 +1183,12 @@ void FileSegment::complete(
     auto segment_lock = lock();
 
     if (isCompleted(false))
+    {
+        /// A completed temporary segment also leaves the cache at its last release.
+        if (is_temporary && download_state == State::DOWNLOADED && locked_key->isLastOwnerOfFileSegment(offset()))
+            locked_key->removeFileSegment(offset(), segment_lock);
         return;
+    }
 
     const bool is_downloader = isDownloaderUnlocked(segment_lock);
     const bool is_last_holder = locked_key->isLastOwnerOfFileSegment(offset());
@@ -1205,7 +1215,7 @@ void FileSegment::complete(
         && sameLinks(download_data->reader_io_scheduling, holder_io_scheduling))
         setReaderIOSchedulingUnlocked(*download_data, {});
 
-    if (segment_kind == FileSegmentKind::Ephemeral && is_last_holder)
+    if ((segment_kind == FileSegmentKind::Ephemeral || is_temporary) && is_last_holder)
     {
         LOG_TEST(getLog(),"Removing temporary file segment: {}", getInfoForLogUnlocked(segment_lock));
         locked_key->removeFileSegment(offset(), segment_lock);
@@ -1217,7 +1227,7 @@ void FileSegment::complete(
         case State::DOWNLOADED:
         {
             chassert(current_downloaded_size == range().size());
-            chassert(current_downloaded_size == fs::file_size(getPath()));
+            chassert(current_downloaded_size == fs::file_size(pathFromString(getPath())));
             chassert(!download_data);
             break;
         }
@@ -1235,8 +1245,8 @@ void FileSegment::complete(
         case State::PARTIALLY_DOWNLOADED:
         {
             chassert(current_downloaded_size > 0);
-            chassert(fs::exists(getPath()));
-            chassert(fs::file_size(getPath()) > 0);
+            chassert(fs::exists(pathFromString(getPath())));
+            chassert(fs::file_size(pathFromString(getPath())) > 0);
 
             if (is_last_holder)
             {
@@ -1420,10 +1430,10 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
 
         if (downloaded_size == 0)
         {
-            if (download_state != State::DOWNLOADING && fs::exists(file_path))
+            if (download_state != State::DOWNLOADING && fs::exists(pathFromString(file_path)))
                 throw_logical("Expected file " + file_path + " not to exist");
         }
-        else if (!fs::exists(file_path))
+        else if (!fs::exists(pathFromString(file_path)))
         {
             throw_logical("Expected file " + file_path + " to exist");
         }
@@ -1438,7 +1448,7 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
         case State::EMPTY:
         {
             chassert(getDownloaderUnlocked(lock).empty());
-            chassert(!fs::exists(getPath()));
+            chassert(!fs::exists(pathFromString(getPath())));
             chassert(!queue_iterator);
             break;
         }
@@ -1459,7 +1469,7 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
             /// debug/sanitizer builds (`FileCache::assertCacheCorrectness` runs right after metadata load).
             if (!size_in_filename)
             {
-                auto file_size = fs::file_size(getPath());
+                auto file_size = fs::file_size(pathFromString(getPath()));
                 UNUSED(file_size);
 
                 chassert(file_size == range().size());
@@ -1476,7 +1486,7 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
             if (downloaded_size)
             {
                 chassert(queue_iterator);
-                chassert(fs::file_size(getPath()) > 0);
+                chassert(fs::file_size(pathFromString(getPath())) > 0);
             }
             break;
         }
@@ -1487,7 +1497,7 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
             chassert(reserved_size >= downloaded_size);
             chassert(downloaded_size > 0);
 
-            auto file_size = fs::file_size(getPath());
+            auto file_size = fs::file_size(pathFromString(getPath()));
             UNUSED(file_size);
 
             chassert(file_size > 0);
@@ -1607,6 +1617,8 @@ void FileSegment::detach(const FileSegmentGuard::Lock & lock, const LockedKey &)
 
 void FileSegment::increasePriority()
 {
+    is_temporary.store(false, std::memory_order_relaxed);
+
     if (!cache)
     {
         chassert(isDetached());
