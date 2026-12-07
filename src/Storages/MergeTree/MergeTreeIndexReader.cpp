@@ -143,20 +143,29 @@ void MergeTreeIndexReader::read(size_t mark, const IMergeTreeIndexCondition * co
     /// Not all skip indexes are created equal. Vector similarity indexes typically have a high index granularity (e.g. GRANULARITY
     /// 1000000), and as a result they tend to be very large (hundreds of megabytes). Besides IO, repeated de-serialization consumes lots of
     /// CPU cycles as the on-disk and the in-memory format differ. We therefore keep the deserialized vector similarity granules in a cache.
-    ///
     /// The same cannot be done for other skip indexes. Because their GRANULARITY is small (e.g. 1), the sheer number of skip index granules
     /// would create too much lock contention in the cache (this was learned the hard way).
+    ///
     /// Don't populate the cache for parts which are not Active (e.g. Outdated after a mutation).
     /// Such parts will be removed soon and caching them is wasteful.
     /// Also note that the cache key must use `getRelativePathOfActivePart` (not `getFullPath`) to match
     /// the key used during eviction in `IMergeTreeDataPart::removeFromVectorIndexCache`.
-    if (index->isVectorSimilarityIndex() && part->getState() == MergeTreeDataPartState::Active)
+    if (index->isVectorSimilarityIndex())
     {
-        VectorSimilarityIndexCacheKey key{part->getDataPartStorage().getDiskName() + ":" + part->getRelativePathOfActivePart(),
-                                          index->getFileName(),
-                                          mark};
-
-        granule = vector_similarity_index_cache->getOrSet(key, load_func);
+        if (part->getState() == MergeTreeDataPartState::Active)
+        {
+            VectorSimilarityIndexCacheKey key{part->getDataPartStorage().getDiskName() + ":" + part->getRelativePathOfActivePart(),
+                                              index->getFileName(),
+                                              mark};
+            granule = vector_similarity_index_cache->getOrSet(key, load_func);
+        }
+        else
+        {
+            /// The part is inactive but the caller reuses `granule` across marks. It may still point to the object owned by the cache
+            /// (when the part was still active). Load into a new granule instead of overwriting the cached one.
+            granule = nullptr;
+            load_func(granule);
+        }
     }
     else
     {
