@@ -17,10 +17,12 @@ QueryJoinSpillBudget::QueryJoinSpillBudget(size_t budget_bytes_, size_t own_thre
 {
 }
 
-QueryJoinSpillBudget::QueryJoinSpillBudget(std::shared_ptr<QueryJoinSpillBudget> join_budget_, size_t num_streams_, size_t total_streams_)
+QueryJoinSpillBudget::QueryJoinSpillBudget(
+    std::shared_ptr<QueryJoinSpillBudget> join_budget_, size_t num_streams_, size_t total_streams_, size_t min_share_bytes_)
     : join_budget(std::move(join_budget_))
     , num_streams(std::max<size_t>(1, num_streams_))
     , total_streams(std::max<size_t>(num_streams, total_streams_))
+    , min_share_bytes(min_share_bytes_)
     , budget_bytes(join_budget->budget_bytes)
     , own_threshold_bytes(join_budget->own_threshold_bytes)
 {
@@ -36,7 +38,7 @@ size_t QueryJoinSpillBudget::getShareWhenOverBudget()
     if (join_budget)
     {
         const size_t share = join_budget->getShareWhenOverBudget();
-        return share ? std::max<size_t>(1, share / total_streams * num_streams) : 0;
+        return share ? std::max<size_t>({1, share / total_streams * num_streams, std::min(share, min_share_bytes)}) : 0;
     }
 
     std::call_once(joined, [this]

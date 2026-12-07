@@ -160,7 +160,11 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
     const size_t least_share
         = std::min(max_bytes_before_external_join, min_shard_threshold_for_stream * std::max<size_t>(1, num_streams));
     shard_join->max_bytes_before_external_join = std::max<size_t>({1, share, least_share});
-    shard_join->spill_budget = spill_budget ? std::make_shared<QueryJoinSpillBudget>(spill_budget, num_streams, total_streams) : nullptr;
+    if (spill_budget)
+        shard_join->spill_budget = std::make_shared<QueryJoinSpillBudget>(
+            spill_budget, num_streams, total_streams, min_shard_threshold_for_stream * std::max<size_t>(1, num_streams));
+    else
+        shard_join->spill_budget = nullptr;
 
     if (keep_left_block_order)
         shard_join->keepLeftPipelineInOrder();

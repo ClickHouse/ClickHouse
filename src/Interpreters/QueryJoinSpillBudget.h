@@ -19,8 +19,10 @@ class QueryJoinSpillBudget
 public:
     QueryJoinSpillBudget(size_t budget_bytes_, size_t own_threshold_bytes_);
     /// The budget of a shard of the join of `join_budget_`, which `num_streams_` of its `total_streams_` streams build:
-    /// the join is counted once, and the shard may keep its part of the share of the join.
-    QueryJoinSpillBudget(std::shared_ptr<QueryJoinSpillBudget> join_budget_, size_t num_streams_, size_t total_streams_);
+    /// the join is counted once, and the shard may keep its part of the share of the join, but not less than
+    /// `min_share_bytes_` or the whole share if it is less.
+    QueryJoinSpillBudget(
+        std::shared_ptr<QueryJoinSpillBudget> join_budget_, size_t num_streams_, size_t total_streams_, size_t min_share_bytes_);
     ~QueryJoinSpillBudget();
 
     /// The bytes the join may keep now: 0 when the memory of its query is under the budget, or when an equal share
@@ -37,6 +39,7 @@ private:
     const std::shared_ptr<QueryJoinSpillBudget> join_budget;
     const size_t num_streams = 1;
     const size_t total_streams = 1;
+    const size_t min_share_bytes = 0;
 
     const size_t budget_bytes;
     const size_t own_threshold_bytes;
