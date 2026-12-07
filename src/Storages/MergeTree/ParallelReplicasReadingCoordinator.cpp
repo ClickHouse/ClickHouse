@@ -266,8 +266,9 @@ using PartRefs = std::deque<Parts::iterator>;
 class DefaultCoordinator : public ParallelReplicasReadingCoordinator::ImplInterface
 {
 public:
-    DefaultCoordinator(size_t replicas_count_, CoordinationMode mode_, const String & stream_id_ = {})
+    DefaultCoordinator(size_t replicas_count_, CoordinationMode mode_, bool stealer_is_another_replica_, const String & stream_id_ = {})
         : ParallelReplicasReadingCoordinator::ImplInterface(replicas_count_, mode_, stream_id_)
+        , stealer_is_another_replica(stealer_is_another_replica_)
         , log(getLogger(stream_id_.empty() ? "DefaultCoordinator" : fmt::format("DefaultCoordinator({})", stream_id_)))
         , distribution_by_hash_queue(replicas_count_)
     {
@@ -308,6 +309,7 @@ private:
     size_t total_marks{0};
     size_t assigned_marks{0};
 
+    const bool stealer_is_another_replica;
     LoggerPtr log;
 
     /// Workflow of a segment:
@@ -383,6 +385,10 @@ private:
         RangesInDataPartsDescription & description);
 
     size_t computeConsistentHash(const std::string & part_name, size_t segment_begin, ScanMode scan_mode) const;
+    /// The replica allowed to steal the segment from its owner: one of the other replicas, so that a slow owner
+    /// cannot keep its segments to itself. Equals the owner only when there is a single replica.
+    /// Without `stealer_is_another_replica` it is chosen independently of the owner.
+    size_t computeStealer(const std::string & part_name, size_t segment_begin) const;
 
     void tryToTakeFromDistributionQueue(
         size_t replica_num, size_t min_marks_per_request, size_t & current_marks_amount, RangesInDataPartsDescription & description);
@@ -690,7 +696,7 @@ void DefaultCoordinator::tryToStealFromQueue(
             {
                 chassert(owner >= 0);
                 const size_t segment_begin = roundDownToMultiple(range.begin, mark_segment_size);
-                can_take = computeConsistentHash(part_ranges.getPartOrProjectionName(), segment_begin, scan_mode) == replica_num;
+                can_take = computeStealer(part_ranges.getPartOrProjectionName(), segment_begin) == replica_num;
             }
             else
             {
@@ -834,10 +840,8 @@ void DefaultCoordinator::enqueueToStealerOrStealingQueue(const RangesInDataPartD
     auto && range = RangesInDataPartDescription{.info = description.info, .ranges = {segment},
                                                 .projection_name = description.projection_name,
                                                 .min_marks_per_task = description.min_marks_per_task};
-    const auto stealer_by_hash = computeConsistentHash(
-        description.getPartOrProjectionName(),
-        roundDownToMultiple(segment.begin, mark_segment_size),
-        ScanMode::TakeWhatsMineForStealing);
+    const auto stealer_by_hash
+        = computeStealer(description.getPartOrProjectionName(), roundDownToMultiple(segment.begin, mark_segment_size));
     if (possiblyCanReadPart(stealer_by_hash, description))
     {
         distribution_by_hash_queue[stealer_by_hash].insert(std::move(range));
@@ -858,6 +862,25 @@ size_t DefaultCoordinator::computeConsistentHash(const std::string & part_name, 
     hash.update(segment_begin);
     hash.update(scan_mode);
     return ConsistentHashing(hash.get64(), replicas_count);
+}
+
+size_t DefaultCoordinator::computeStealer(const std::string & part_name, size_t segment_begin) const
+{
+    if (!stealer_is_another_replica)
+        return computeConsistentHash(part_name, segment_begin, ScanMode::TakeWhatsMineForStealing);
+
+    const size_t owner = computeConsistentHash(part_name, segment_begin, ScanMode::TakeWhatsMineByHash);
+    if (replicas_count == 1)
+        return owner;
+
+    chassert(segment_begin % mark_segment_size == 0);
+    auto hash = SipHash();
+    hash.update(part_name);
+    hash.update(segment_begin);
+    hash.update(ScanMode::TakeWhatsMineForStealing);
+    /// Choose among the other `replicas_count - 1` replicas, skipping the owner.
+    const size_t stealer = ConsistentHashing(hash.get64(), replicas_count - 1);
+    return stealer >= owner ? stealer + 1 : stealer;
 }
 
 ParallelReadResponse DefaultCoordinator::handleRequest(ParallelReadRequest request)
@@ -1530,7 +1553,7 @@ ParallelReplicasReadingCoordinator::getOrCreateCoordinator(const String & stream
     switch (mode)
     {
         case CoordinationMode::Default:
-            coordinator = std::make_shared<DefaultCoordinator>(replicas_count, mode, key);
+            coordinator = std::make_shared<DefaultCoordinator>(replicas_count, mode, stealer_is_another_replica, key);
             break;
         case CoordinationMode::WithOrder:
             coordinator = std::make_shared<InOrderCoordinator>(replicas_count, mode, key);
@@ -1569,7 +1592,9 @@ void ParallelReplicasReadingCoordinator::setSnapshotReplicaNum(size_t replica_nu
     LOG_DEBUG(getLogger("ParallelReplicasReadingCoordinator"), "Replica {} is set as the snapshot replica", replica_num);
 }
 
-ParallelReplicasReadingCoordinator::ParallelReplicasReadingCoordinator(size_t replicas_count_) : replicas_count(replicas_count_)
+ParallelReplicasReadingCoordinator::ParallelReplicasReadingCoordinator(size_t replicas_count_, bool stealer_is_another_replica_)
+    : replicas_count(replicas_count_)
+    , stealer_is_another_replica(stealer_is_another_replica_)
 {
     LOG_DEBUG(getLogger("ParallelReplicasReadingCoordinator"), "Creating parallel replicas coordinator with replicas_count={}", replicas_count);
 }
