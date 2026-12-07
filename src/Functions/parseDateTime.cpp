@@ -594,6 +594,7 @@ namespace
         /// Decides how the date is built from the parsed fields, independent of the order of the specifiers.
         /// The most specific fields win: a month or day of month, then a day of year, then a week or day of week.
         /// Fields of the other forms are ignored. A week-year alone gives a week date only for Joda `xxxx`.
+        [[nodiscard]]
         DateMode dateMode() const
         {
             if (has_month || has_day_of_month)
@@ -606,6 +607,7 @@ namespace
         }
 
         /// The year used when the format has none: 2000 if any date field was parsed, otherwise 1970.
+        [[nodiscard]]
         Int32 defaultYear() const
         {
             const bool has_date_field = has_month || has_day_of_month || has_day_of_year || has_week || has_day_of_week;
@@ -613,6 +615,7 @@ namespace
         }
 
         /// The year of a calendar date or a day of the year: the parsed year, else the week-year, else the century.
+        [[nodiscard]]
         Int32 calendarYear() const
         {
             if (has_year)
@@ -625,6 +628,7 @@ namespace
         }
 
         /// The year of an ISO week date: the week-year, else the parsed year or century.
+        [[nodiscard]]
         Int32 isoWeekYear() const
         {
             if (has_week_year)
