@@ -174,7 +174,7 @@ public:
         auto & uniq_arguments_nodes = function_node->getArguments().getNodes();
 
         /// The arguments must be different columns of the subquery, and not correlated columns with the same names.
-        QueryTreeNodePtrWithHashSet unique_arguments;
+        QueryTreeNodePtrWithLocalHashSet unique_arguments;
         for (const auto & uniq_argument_node : uniq_arguments_nodes)
         {
             const auto * column_node = uniq_argument_node->as<ColumnNode>();

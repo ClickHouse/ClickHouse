@@ -139,7 +139,7 @@ bool ifConstantConditionFoldingMergesGroupingKeys(const QueryNode & query_node, 
     if (!query_node.isGroupByWithRollup() && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets())
         return false;
 
-    QueryTreeNodePtrWithHashMap<std::vector<size_t>> key_grouping_sets;
+    QueryTreeNodePtrWithLocalHashMap<std::vector<size_t>> key_grouping_sets;
     auto add_key = [&](const QueryTreeNodePtr & key, size_t grouping_set)
     {
         auto & grouping_sets = key_grouping_sets[cloneForComparison(key)];
@@ -161,7 +161,7 @@ bool ifConstantConditionFoldingMergesGroupingKeys(const QueryNode & query_node, 
         }
     }
 
-    QueryTreeNodePtrWithHashMap<const std::vector<size_t> *> folded_key_grouping_sets;
+    QueryTreeNodePtrWithLocalHashMap<const std::vector<size_t> *> folded_key_grouping_sets;
     for (const auto & [key, grouping_sets] : key_grouping_sets)
     {
         auto folded_key = key.node->clone();
