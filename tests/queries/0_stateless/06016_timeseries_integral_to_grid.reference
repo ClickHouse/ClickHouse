@@ -33,3 +33,30 @@ b	[75,37.5]
 [30]
 -- a long window
 [332.5,302.5,312.5,305,315,305,395,417.5,397.5,377.5,350,382.5,372.5,357.5,325,440,457.5,465,422.5,397.5,425,440,455,427.5,402.5,415]
+-- left point strategy
+[30,20]
+-- right point strategy
+[20,40]
+-- trapezoidal strategy
+[25,30]
+-- a strategy per grid point
+[30,40]
+-- invalid strategy
+[25,30]	[25,30]	[25,30]	[25,30]	[25,30]
+-- NaN with every strategy
+[20]	[40]	[30]
+-- long window, left point
+[330,290,320,295,295,265,475,490,470,430,420,445,445,420,395,410,420,455,420,385,405,430,435,415,400,405]
+-- long window, right point
+[335,315,305,315,335,345,315,345,325,325,280,320,300,295,255,470,495,475,425,410,445,450,475,440,405,425]
+-- long window, mixed strategies
+[332.5,290,305,305,295,345,395,490,325,377.5,420,320,372.5,420,255,440,420,475,422.5,385,445,440,435,440,402.5,405]
+-- samples as an array of pairs
+[20,40]	[30,40]
+-- merged states with strategies
+[30,20]
+[30,40]
+-- states stored in a table
+[30,40]
+-- strategies that differ
+-- invalid arguments

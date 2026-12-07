@@ -7,6 +7,7 @@
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesConstantArgument.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
 #include <AggregateFunctions/TimeSeries/KahanBabuskaNeumaierSum.h>
 
@@ -26,24 +27,42 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
 
     using ResultType = Float64;
 
+    static constexpr std::string_view name = "timeSeriesIntegralToGrid";
+
     static String getName()
     {
-        return "timeSeriesIntegralToGrid";
+        return String{name};
     }
 
-    /// The area of a part of the window and the number of samples in it. The compensation keeps the result from
-    /// depending on how the two-stacks queue groups the buckets.
+    /// Which height an interval between two samples gets.
+    enum class Strategy : UInt8
+    {
+        LeftPoint = 0,   /// The value of the left sample.
+        RightPoint = 1,  /// The value of the right sample.
+        Trapezoidal = 2, /// The average of the two values.
+    };
+
+    /// The areas of a part of the window, one per strategy, and the number of samples in it. All three areas are kept,
+    /// because a summary is calculated once and then read by several grid points, which can ask for different strategies.
+    /// The compensation keeps the result from depending on how the two-stacks queue groups the buckets.
     /// No `unmerge`: `Float64` subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
+    /// TODO: Measure the cost of three areas against one; if it shows, calculate only the strategies the grid asks for.
     struct Summary
     {
-        /// The sum of the areas of the intervals in this part of the window.
-        KahanBabuskaNeumaierSum area;
+        /// The sum of the areas of the intervals by left point strategy.
+        KahanBabuskaNeumaierSum left_point_area;
+        /// The sum of the areas of the intervals by right point strategy.
+        KahanBabuskaNeumaierSum right_point_area;
+        /// The sum of the areas of the intervals by trapezoidal strategy.
+        KahanBabuskaNeumaierSum trapezoidal_area;
         /// A bridge has no samples of its own, so it never makes an empty window give a result.
         UInt64 sample_count = 0;
 
         void merge(const Summary & added)
         {
-            area.add(added.area);
+            left_point_area.add(added.left_point_area);
+            right_point_area.add(added.right_point_area);
+            trapezoidal_area.add(added.trapezoidal_area);
             sample_count += added.sample_count;
         }
     };
@@ -114,7 +133,7 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
                 {
                     /// The interval that ends at the first sample of the bucket starts in the remembered bucket.
                     Summary & summary = bucket_summary.sample_count == 0 ? bridge : bucket_summary;
-                    summary.area.add(intervalArea(*previous_sample, sample));
+                    addIntervalArea(summary, *previous_sample, sample);
                 }
 
                 ++bucket_summary.sample_count;
@@ -141,7 +160,7 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
                 remembered_sample.reset();
         }
 
-        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
+        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/, Float64 strategy_value) const
         {
             const Summary & combined = sliding_sum.getCurrentSum();
 
@@ -149,17 +168,35 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
             if (combined.sample_count == 0)
                 return std::nullopt;
 
-            return static_cast<ResultType>(combined.area.get());
+            const Strategy strategy = toStrategy(strategy_value);
+            switch (strategy)
+            {
+                case Strategy::LeftPoint:
+                    return static_cast<ResultType>(combined.left_point_area.get());
+                case Strategy::RightPoint:
+                    return static_cast<ResultType>(combined.right_point_area.get());
+                case Strategy::Trapezoidal:
+                    return static_cast<ResultType>(combined.trapezoidal_area.get());
+            }
         }
 
     private:
-        /// The average of the two values times the seconds between the samples. As in Prometheus, NaN counts as 0
-        /// and the rounding error of the average is kept, so a small value next to a large one is not lost.
-        [[nodiscard]] KahanBabuskaNeumaierSum intervalArea(const Sample & left, const Sample & right) const
+        /// Adds the area of the interval between two samples to the summary, under each strategy: the height of the
+        /// interval times the seconds between the samples. As in Prometheus, NaN counts as 0 and the rounding error
+        /// of the average is kept, so a small value next to a large one is not lost.
+        void addIntervalArea(Summary & summary, const Sample & left, const Sample & right) const
         {
             const Float64 left_value = std::isnan(left.value) ? 0 : left.value;
             const Float64 right_value = std::isnan(right.value) ? 0 : right.value;
 
+            /// Subtracted as integers: a `Float64` cannot hold a nanosecond timestamp exactly.
+            const Float64 ticks = static_cast<Float64>(static_cast<Int128>(right.timestamp) - static_cast<Int128>(left.timestamp));
+            const Float64 seconds = ticks / static_cast<Float64>(column_ticks_per_second);
+
+            summary.left_point_area.add(left_value * seconds);
+            summary.right_point_area.add(right_value * seconds);
+
+            /// The average of this interval alone: the summary already holds the areas of other intervals.
             KahanBabuskaNeumaierSum average;
             average.add(left_value);
             average.add(right_value);
@@ -177,11 +214,18 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
                 average.compensation /= 2;
             }
 
-            /// Subtracted as integers: a `Float64` cannot hold a nanosecond timestamp exactly.
-            const Float64 ticks = static_cast<Float64>(static_cast<Int128>(right.timestamp) - static_cast<Int128>(left.timestamp));
-            const Float64 seconds = ticks / static_cast<Float64>(column_ticks_per_second);
+            summary.trapezoidal_area.add({average.sum * seconds, average.compensation * seconds});
+        }
 
-            return {average.sum * seconds, average.compensation * seconds};
+        /// Like in Prometheus, a value that is not 0, 1 or 2 is not an error: it means the trapezoidal strategy,
+        /// the default of PromQL.
+        static Strategy toStrategy(Float64 value)
+        {
+            if (value == 0)
+                return Strategy::LeftPoint;
+            if (value == 1)
+                return Strategy::RightPoint;
+            return Strategy::Trapezoidal;
         }
     };
 
@@ -209,9 +253,62 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesIntegralToGrid, Traits>;
     using Base::Base;
 
+    /// The strategy is one more argument after the samples, kept in the state.
+    static constexpr size_t num_extra_arguments = 1;
+    struct State : Base::State
+    {
+        /// Which height the intervals get at each grid point: 0, 1 or 2, see `Strategy`.
+        AggregateFunctionTimeseriesConstantArgument strategy;
+    };
+
+    /// The names used in the error messages for the strategy.
+    static constexpr AggregateFunctionTimeseriesConstantArgument::ArgumentName strategy_name{Traits::name, "strategy"};
+
     Aggregator createAggregator(size_t stack_size_for_two_stacks) const
     {
         return Aggregator{stack_size_for_two_stacks, Base::column_ticks_per_second};
+    }
+
+    void addExtraArguments(
+        size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** extra_columns,
+        const UInt8 * flags, bool flag_value_to_include) const
+    {
+        data(place)->strategy.captureOrCheck(strategy_name, Base::grid_size, row_begin, row_end, *extra_columns[0], flags, flag_value_to_include);
+    }
+
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        Base::mergeImpl(place, rhs, arena);
+        data(place)->strategy.merge(strategy_name, data(rhs)->strategy);
+    }
+
+    void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> version) const override
+    {
+        Base::serialize(place, buf, version);
+        data(place)->strategy.serialize(buf);
+    }
+
+    void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> version, Arena * arena) const override
+    {
+        Base::deserialize(place, buf, version, arena);
+        data(place)->strategy.deserialize(strategy_name, buf, Base::grid_size);
+    }
+
+    std::optional<Float64> getGridPointResult(const Aggregator & aggregator, ConstAggregateDataPtr place, size_t grid_index) const
+    {
+        const Float64 strategy_value = data(place)->strategy.at(grid_index);
+        return aggregator.getResult(Base::getGridPoint(grid_index), strategy_value);
+    }
+
+private:
+    static const State * data(ConstAggregateDataPtr __restrict place)
+    {
+        return reinterpret_cast<const State *>(place);
+    }
+
+    static State * data(AggregateDataPtr __restrict place)
+    {
+        return reinterpret_cast<State *>(place);
     }
 };
 
