@@ -15,6 +15,11 @@ from ci.jobs.scripts.workflow_hooks.new_tests_check import (
 )
 from ci.jobs.scripts.perf.test_discovery import changed_iceberg_tests, iceberg_code_changed
 from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
+from ci.jobs.scripts.workflow_hooks.review_threads import (
+    KV_CHANGE_DIFF_HASH,
+    KV_REVIEW_STATE,
+    REVIEW_STATE_GREEN,
+)
 from ci.jobs.scripts.workflow_hooks.store_data import PRODUCT_CODE_PATHS
 from ci.praktika.info import Info
 from ci.praktika.utils import Shell
@@ -942,6 +947,23 @@ def should_skip_job(job_name):
     ):
         _add_revert_note()
         return True, REVERT_PR_SKIP_REASON
+
+    # Skip the AI `Code Review` job when this exact change was already reviewed with
+    # no blocking findings. The `review_state.py` pre-hook cached the current change
+    # hash and the recorded [hash, verdict] in kv data (no API call here). A green
+    # verdict means there is nothing for the gate to hold; a blocked verdict is not
+    # skipped - the job re-runs, skips the model pass, and re-evaluates the live
+    # threads. See `ci/jobs/codex_review_job.py`.
+    if job_name == JobNames.CODE_REVIEW and _info_cache.pr_number > 0:
+        state = _info_cache.get_kv_data(KV_REVIEW_STATE)
+        current_hash = _info_cache.get_kv_data(KV_CHANGE_DIFF_HASH)
+        if (
+            state
+            and current_hash
+            and state[1] == REVIEW_STATE_GREEN
+            and state[0] == current_hash
+        ):
+            return True, "Skipped, this change was already reviewed with no blocking findings"
 
     changed_files = _info_cache.get_kv_data("changed_files")
     if not changed_files:

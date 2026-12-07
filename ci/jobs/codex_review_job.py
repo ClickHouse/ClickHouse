@@ -5,10 +5,13 @@ AI-based automated PR code review job, backed by the OpenAI Codex CLI
 Codex shells out to `gh` with `GH_CONFIG_DIR` unset (`GH_PREFIX`), so it runs as
 the app the job requires to be authenticated up front (`enable_gh_auth=True`).
 
-The agent writes a free-form Markdown summary to `REVIEW_FILE`. The job script
-then posts that summary via `python3 -m ci.praktika.gh post-or-update --tag review`
-so the top-level comment is always authored by the pre-authenticated app, not
-the agent's account. When the summary's Final Verdict is `✅ Approve`, the job also
+The agent writes a free-form Markdown summary to `REVIEW_FILE`. The job updates the
+review summary comment with it (by the id the `review_state.py` pre-hook cached),
+so the comment is always authored by the pre-authenticated app, not the agent's
+account. The job also records a review-state marker comment (the hash of the
+reviewed change and the gate verdict) that `filter_job` and this job read from kv to
+skip the whole job, or just the model pass, when the change was already reviewed.
+When the summary's Final Verdict is `✅ Approve`, the job also
 submits an `APPROVE` review on the reviewed commit, so the approval is recorded
 on GitHub (needed for compliance); any other verdict dismisses the app's earlier
 approvals of the PR. A review whose sessions the provider stopped as a cybersecurity risk does not
@@ -26,17 +29,26 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 import tempfile
 import time
 import traceback
 import urllib.parse
 
 from ci.jobs.scripts.workflow_hooks.review_threads import (
-    AI_REVIEW_BOT_LOGIN,
+    KV_CHANGE_DIFF_HASH,
+    KV_REVIEW_STATE,
+    KV_STATE_COMMENT_ID,
+    KV_SUMMARY_COMMENT_ID,
+    REVIEW_STATE_BLOCKED,
+    REVIEW_STATE_GREEN,
+    REVIEW_SUMMARY_MARKER,
+    change_diff_hash,
+    create_pr_comment,
     fetch_live_labels,
     get_unresolved_review_threads_count,
+    render_review_state_body,
     review_threads_gate_bypassed,
+    update_pr_comment,
 )
 from ci.praktika import Secret
 from ci.praktika._environment import _Environment
@@ -68,13 +80,6 @@ FALLBACK_MODEL = "gpt-5.4"
 CYBER_RISK_FLAG = "flagged for possible cybersecurity risk"
 MODEL_AT_CAPACITY = "Selected model is at capacity"
 REVIEW_HEADER = "#### AI Review"
-# Hidden marker appended to the review summary comment as the very last step of a
-# completed review (after the model pass and the approval reconciliation). Its
-# presence for the head SHA proves a *complete* review exists, so a rerun can skip
-# the model pass and only re-check the threads. Inline comments or a partially
-# posted summary are not proof: a review that crashed mid-way leaves those but no
-# marker, so it is reviewed again.
-REVIEWED_COMMIT_MARKER = "codex-reviewed-commit:"
 STATUS_PREFIX = "Status:"
 VERDICT_APPROVE = "✅ Approve"
 VERDICT_REQUEST_CHANGES = "⚠️ Request changes"
@@ -279,21 +284,33 @@ def _pre_review_prompt(info):
     )
 
 
-def _append_reviewed_commit_marker(sha):
-    """Append the hidden completion marker for `sha` to REVIEW_FILE, so the posted
-    summary comment records which commit this completed review covers."""
-    with open(REVIEW_FILE, "a", encoding="utf-8") as f:
-        f.write(f"\n\n<!-- {REVIEWED_COMMIT_MARKER} {sha} -->\n")
+def _upsert_comment(info, kv_id_key, body):
+    """Update the comment whose id the `review_state.py` pre-hook cached under
+    `kv_id_key`, in place; create it if the pre-hook did not (it failed, or is not
+    registered). Raises on failure, so the job fails loudly if it cannot post."""
+    comment_id = info.get_kv_data(kv_id_key)
+    if comment_id:
+        update_pr_comment(info, comment_id, body)
+    else:
+        create_pr_comment(info, body)
 
 
-def _post_review():
-    """Post REVIEW_FILE as a PR comment. Raises on failure, failing the job."""
-    subprocess.run(
-        [
-            sys.executable, "-m", "ci.praktika.gh",
-            "post-or-update", "--tag", "review", "--file", REVIEW_FILE,
-        ],
-        check=True,
+def _post_summary(info):
+    """Update the human-readable review summary comment with REVIEW_FILE, prefixed
+    with `REVIEW_SUMMARY_MARKER` so the pre-hook can find it. Raises on failure."""
+    with open(REVIEW_FILE, encoding="utf-8") as f:
+        body = f"{REVIEW_SUMMARY_MARKER}\n{f.read()}"
+    _upsert_comment(info, KV_SUMMARY_COMMENT_ID, body)
+
+
+def _post_review_state(info, diff_hash, verdict):
+    """Record the review-state marker for the current change - its hash and the gate
+    `verdict` (`REVIEW_STATE_GREEN` / `REVIEW_STATE_BLOCKED`) - which `filter_job` and
+    this job read from kv on the next run. Raises on failure."""
+    _upsert_comment(
+        info,
+        KV_STATE_COMMENT_ID,
+        render_review_state_body(diff_hash, verdict, outdated=False),
     )
 
 
@@ -584,37 +601,6 @@ def _run(prompt, flagged_sessions):
     # completion marker is written only once the whole review has finished.
 
 
-def _review_completed_for_commit(info):
-    """True if a *completed* AI review exists for the current head commit, proven
-    by the review summary comment carrying this SHA's completion marker. On such a
-    re-run (the reconciliation workflow re-running the pipeline, or a manual
-    re-run) the model pass is skipped and only the live blocking-thread verdict is
-    evaluated. Raises on API failure.
-
-    The marker is used rather than inline comments or submitted reviews: those are
-    posted *during* the review, so a review that crashed before finishing (before
-    the summary and approval) would leave them behind and make a rerun wrongly skip
-    the model. The marker is the summary comment's last write, after the model pass
-    and the approval reconciliation, so it is present only for a finished review.
-
-    Only a marker in a comment authored by the review app itself counts, so a
-    planted comment cannot skip the review and bypass the gate. The author is
-    matched exactly - a `Bot` whose login is the app's `<slug>[bot]` - not by
-    prefix: `startswith` would also accept an ordinary account such as
-    `clickhouse-gh-reviewer`. The `[bot]` login cannot belong to a user (GitHub
-    forbids the brackets), and `type == "Bot"` excludes user accounts entirely.
-    """
-    repo = _pr_repository(info)
-    marker = f"{REVIEWED_COMMIT_MARKER} {info.sha}"
-    out = GH.get_output_with_retries(
-        f"gh api repos/{repo}/issues/{info.pr_number}/comments --paginate "
-        f"--jq '.[] | select(.user.type == \"Bot\" and .user.login == \"{AI_REVIEW_BOT_LOGIN}[bot]\") | .body'",
-        verbose=True,
-        strict=True,
-    )
-    return marker in out
-
-
 def _review_threads_gate(info, bypass):
     """(blocked, description) of the review-threads gate from live GitHub state.
 
@@ -635,62 +621,14 @@ def _review_threads_gate(info, bypass):
     return True, f"{count} unresolved review thread(s)"
 
 
-def _is_empty_merge_commit(info):
-    """True if the head is a merge commit (>=2 parents) whose diff against its
-    first parent is empty - the base branch merged in with no net change (e.g.
-    the GitHub "Update branch" button). The reviewed code is then identical to
-    the previous head, so re-reviewing it would only repeat the previous review.
-
-    Resolved via the GitHub API, not local git: the CI checkout may be a shallow
-    clone lacking the merge commit's parents, and the commits endpoint reports
-    `.files` relative to the first parent. Returns False on any uncertainty, so
-    an API hiccup reviews the code rather than skipping the model pass."""
-    try:
-        out = GH.get_output_with_retries(
-            f"gh api repos/{_pr_repository(info)}/commits/{info.sha} "
-            "--jq '\"\\(.parents | length) \\(.files | length)\"'",
-            verbose=True,
-            strict=True,
-        ).split()
-    except Exception as e:  # noqa: BLE001 - uncertainty must not skip the review
-        print(f"WARNING: could not determine parents/files for commit {info.sha}: {e}")
-        return False
-    if len(out) != 2 or not all(s.isdigit() for s in out):
-        print(f"WARNING: could not determine parents/files for commit {info.sha}")
-        return False
-    num_parents, num_files = int(out[0]), int(out[1])
-    return num_parents >= 2 and num_files == 0
-
-
-def review(info, already_reviewed):
-    """Run the codex review for the current head commit, unless it was already
-    reviewed (a re-run) or is an empty merge commit, in which case the code is
-    unchanged and only the thread gate below applies."""
+def review(info, skip_model):
+    """Review the current change, unless `skip_model` - its change was already
+    reviewed (same `change_diff_hash`), so the model pass is skipped and only the
+    live thread gate below applies. The human-readable summary is posted only when
+    the model runs; the review-state marker is updated by the caller either way."""
     os.makedirs("./ci/tmp", exist_ok=True)
-    if already_reviewed:
-        print(
-            f"Commit {info.sha} was already reviewed - skipping the codex pass, "
-            "evaluating the review threads only"
-        )
-        return
-    if _is_empty_merge_commit(info):
-        print(
-            f"Commit {info.sha} is an empty merge commit - skipping the codex pass, "
-            "evaluating the review threads only"
-        )
-        # The code is identical to the already-reviewed first parent, so record the
-        # completion marker for this head too (a short note replaces the summary;
-        # the inline findings persist as their own comments). Without it this head
-        # would never count as reviewed, so a re-run could not bypass the gate the
-        # way a re-run of a normally reviewed commit does. Approval is left as the
-        # parent set it - there is no verdict file here to re-derive it from.
-        with open(REVIEW_FILE, "w", encoding="utf-8") as f:
-            f.write(
-                f"{REVIEW_HEADER}\n\nEmpty merge commit (identical to the previous head) - "
-                "not reviewed again; see the review of the previous commit.\n"
-            )
-        _append_reviewed_commit_marker(info.sha)
-        _post_review()
+    if skip_model:
+        print("This change was already reviewed - skipping the codex pass, evaluating the review threads only")
         return
     prompt = _pre_review_prompt(info)
     flagged_sessions = []
@@ -702,12 +640,7 @@ def review(info, already_reviewed):
             _update_approval(info, cyber_risk_flagged=True)
         raise
     _update_approval(info, bool(flagged_sessions))
-    # Post the summary last, carrying the completion marker for this commit: only
-    # now, after the model pass and the approval reconciliation have both finished,
-    # may a later rerun treat this commit as reviewed and skip the model. The job
-    # fails loudly if the post is broken.
-    _append_reviewed_commit_marker(info.sha)
-    _post_review()
+    _post_summary(info)
 
 
 if __name__ == "__main__":
@@ -726,14 +659,37 @@ if __name__ == "__main__":
         print("Not a PR, skipping")
     else:
         try:
-            # A commit already reviewed is a re-run: skip the model pass, and
-            # treat the re-run as an explicit decision to proceed so the gate goes
-            # green even if blocking threads remain (recorded in the description).
-            already_reviewed = _review_completed_for_commit(pr_info)
-            review(pr_info, already_reviewed)
-            blocked, description = _review_threads_gate(pr_info, bypass=already_reviewed)
+            # The `review_state.py` pre-hook cached these in kv so the job makes no
+            # extra API calls; fall back to computing the hash if it did not run.
+            diff_hash = pr_info.get_kv_data(KV_CHANGE_DIFF_HASH)
+            if diff_hash is None:
+                diff_hash = change_diff_hash(pr_info)
+            state = pr_info.get_kv_data(KV_REVIEW_STATE)  # [hash, verdict] or None
+            # The exact change was already reviewed if the recorded hash matches the
+            # current one: skip the model pass and only re-check the live threads.
+            reviewed_this_change = (
+                diff_hash is not None and bool(state) and state[0] == diff_hash
+            )
+            review(pr_info, skip_model=reviewed_this_change)
+            # A re-run of an already-reviewed change (a new attempt of the same run:
+            # the reconciliation workflow, or a manual re-run) is an explicit decision
+            # to proceed, so the gate goes green even if blocking threads remain. A
+            # fresh run of a new change (attempt 1) never bypasses, so an empty merge
+            # or any other push still gates on the threads.
+            is_rerun = str(pr_info.run_attempt or "1").isdigit() and int(pr_info.run_attempt) > 1
+            blocked, description = _review_threads_gate(
+                pr_info, bypass=reviewed_this_change and is_rerun
+            )
             print(f"Review threads gate: blocked [{blocked}] ({description})")
             info_str = description
+            # Record the state marker for this change so the next run can skip the
+            # model pass, and skip the whole job once the verdict is green.
+            if diff_hash is not None:
+                _post_review_state(
+                    pr_info,
+                    diff_hash,
+                    REVIEW_STATE_BLOCKED if blocked else REVIEW_STATE_GREEN,
+                )
             if blocked:
                 status = Result.Status.FAIL
         except Exception as e:
