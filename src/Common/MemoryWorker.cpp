@@ -546,12 +546,19 @@ MemoryWorker::MemoryWorker(
 #endif
 
 #if USE_JEMALLOC
-    static constexpr uint64_t jemalloc_memory_usage_tick_ms{100};
+    /// `stats.resident` also counts untouched pages of large allocations (for example zero-filled
+    /// columns), so it can be far above the process RSS.
+    if (!config.use_os_rss || !HAS_MEMORY_STATISTICS_OS)
+    {
+        static constexpr uint64_t jemalloc_memory_usage_tick_ms{100};
 
-    source = MemoryUsageSource::Jemalloc;
-    if (rss_update_period_ms == 0)
-        rss_update_period_ms = jemalloc_memory_usage_tick_ms;
-#elif HAS_MEMORY_STATISTICS_OS
+        source = MemoryUsageSource::Jemalloc;
+        if (rss_update_period_ms == 0)
+            rss_update_period_ms = jemalloc_memory_usage_tick_ms;
+        return;
+    }
+#endif
+#if HAS_MEMORY_STATISTICS_OS
     static constexpr uint64_t os_memory_usage_tick_ms{100};
 
     os_memory_statistics = std::make_unique<MemoryStatisticsOS>();
@@ -655,7 +662,8 @@ bool MemoryWorker::lookUpCgroupsV2MemoryFiles()
                 *dir, cgroups_v2_lookup->dir.value_or(""));
         else
             LOG_INFO(log, "No cgroup has memory.current anymore (was '{}'), reading the resident memory from {} instead",
-                cgroups_v2_lookup->dir.value_or(""), USE_JEMALLOC ? "jemalloc" : "the OS");
+                cgroups_v2_lookup->dir.value_or(""),
+                source == MemoryUsageSource::OS || (source == MemoryUsageSource::Cgroups && !USE_JEMALLOC) ? "the OS" : "jemalloc");
     }
     cgroups_v2_lookup->dir = std::move(dir);
     cgroups_v2_lookup->reopen = false;
