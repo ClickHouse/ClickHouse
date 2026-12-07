@@ -3599,14 +3599,20 @@ void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool backg
                 (*this)[MergeTreeSetting::leader_election_session_timeout].totalSeconds());
         }
 
-        if ((*this)[MergeTreeSetting::leader_election_session_timeout].totalSeconds() < (*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalSeconds() * 3)
+        /// Compared in milliseconds, as the table uses them: a setting in seconds can have a fraction, and whole seconds
+        /// would accept `1.9` and `3`. The leader considers its lease valid for two heartbeat intervals after a renewal
+        /// (`MergeTreeLeaderElection::isLeader`), and the other servers take the lease over once it was not renewed for
+        /// the session timeout, so with these values two servers would accept writes at the same time.
+        const Int64 heartbeat_interval_ms = (*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds();
+        const Int64 session_timeout_ms = (*this)[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds();
+        if (session_timeout_ms < heartbeat_interval_ms * 3)
         {
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "The value of `leader_election_session_timeout` ({} s) must be at least 3x"
                 " the value of `leader_election_heartbeat_interval` ({} s)",
-                (*this)[MergeTreeSetting::leader_election_session_timeout].totalSeconds(),
-                (*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalSeconds());
+                static_cast<double>(session_timeout_ms) / 1000.0,
+                static_cast<double>(heartbeat_interval_ms) / 1000.0);
         }
     }
 
