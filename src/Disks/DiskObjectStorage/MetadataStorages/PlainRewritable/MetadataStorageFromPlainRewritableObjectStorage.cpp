@@ -1725,7 +1725,7 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::addAffectedPath
 
 void MetadataStorageFromPlainRewritableObjectStorageTransaction::addLinkRemovalPath(const std::string & path)
 {
-    auto normalized_path = normalizePath(path).string();
+    auto normalized_path = pathToGenericString(normalizePath(path));
     if (normalized_path.empty())
         return;
 
@@ -1743,8 +1743,8 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::addLinkRemovalP
 
 void MetadataStorageFromPlainRewritableObjectStorageTransaction::addMovedPath(const std::string & path_from, const std::string & path_to)
 {
-    auto normalized_path_from = normalizePath(path_from).string();
-    auto normalized_path_to = normalizePath(path_to).string();
+    auto normalized_path_from = pathToGenericString(normalizePath(path_from));
+    auto normalized_path_to = pathToGenericString(normalizePath(path_to));
     if (!normalized_path_from.empty() && !normalized_path_to.empty())
         moved_paths.emplace_back(std::move(normalized_path_from), std::move(normalized_path_to));
 }
