@@ -1019,6 +1019,8 @@
         "ja/reference/formats/Values",
         "ja/reference/formats/Vertical",
         "ja/reference/formats/Vortex",
+        "ja/reference/formats/XLS",
+        "ja/reference/formats/XLSX",
         "ja/reference/formats/XML"
       ]
     },

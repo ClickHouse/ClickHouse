@@ -1019,6 +1019,8 @@
         "zh/reference/formats/Values",
         "zh/reference/formats/Vertical",
         "zh/reference/formats/Vortex",
+        "zh/reference/formats/XLS",
+        "zh/reference/formats/XLSX",
         "zh/reference/formats/XML"
       ]
     },

@@ -294,6 +294,34 @@ Valores posibles:
 * 0 — Deshabilitado.
 * 1 — Habilitado.
 
+## input_format_excel_header {#input_format_excel_header}
+
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "Nueva configuración para los formatos de entrada `XLSX` y `XLS`: indica si la primera fila es un encabezado."}]}]} />
+
+Indica si la primera fila del rango en las entradas `XLSX` y `XLS` es un encabezado con los nombres de columnas. Valores posibles: `1`, `0` o `auto` (la primera fila se considera encabezado si todas sus celdas no vacías son cadenas).
+
+## input_format_excel_range {#input_format_excel_range}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "Nueva configuración para los formatos de entrada `XLSX` y `XLS`: el rango de celdas que se va a leer."}]}]} />
+
+El rango de celdas que se va a leer de la entrada `XLSX` y `XLS`, por ejemplo, `B2:D10`. El rango puede ser abierto: `B2:D` (desde la fila 2 hasta el final de los datos), `A:C` (columnas completas), `3:10` (filas completas) o solo la celda superior izquierda, como `B2`. Si está vacío, se lee el rango utilizado de la hoja. Un rango que especifica la última columna incluye todas sus columnas, aunque las últimas estén vacías.
+
+## input_format_excel_sheet {#input_format_excel_sheet}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "Nueva configuración para los formatos de entrada `XLSX` y `XLS`: la hoja que se debe leer."}]}]} />
+
+La hoja que se debe leer de una entrada `XLSX` o `XLS`: su nombre o, si ninguna hoja se llama así, su índice basado en 1. Si se deja vacío, se lee la primera hoja de cálculo visible.
+
+## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para los formatos de entrada `XLSX` y `XLS`: omitir filas vacías."}]}]} />
+
+Omite las filas vacías dentro de los datos en la entrada `XLSX` y `XLS`. Si está deshabilitado, las filas vacías se leen como filas con todos los valores vacíos (`NULL` o valores predeterminados). Las filas vacías situadas antes y después de los datos se omiten, salvo que el rango se defina mediante `input_format_excel_range`; en ese caso, también se leen las filas vacías comprendidas entre su primera y su última fila.
+
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

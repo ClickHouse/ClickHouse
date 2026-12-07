@@ -132,7 +132,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "input_format_*",
-      count: 137,
+      count: 141,
       settings: [
         { name: "input_format_allow_errors_num", path: "/input-format#input_format_allow_errors_num", default: "0" },
         { name: "input_format_allow_errors_ratio", path: "/input-format#input_format_allow_errors_ratio", default: "0" },
@@ -181,6 +181,10 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
         { name: "input_format_custom_detect_header", path: "/input-format#input_format_custom_detect_header", default: "1" },
         { name: "input_format_custom_skip_trailing_empty_lines", path: "/input-format#input_format_custom_skip_trailing_empty_lines", default: "0" },
         { name: "input_format_defaults_for_omitted_fields", path: "/input-format#input_format_defaults_for_omitted_fields", default: "1" },
+        { name: "input_format_excel_header", path: "/input-format#input_format_excel_header", default: "auto" },
+        { name: "input_format_excel_range", path: "/input-format#input_format_excel_range", default: '""' },
+        { name: "input_format_excel_sheet", path: "/input-format#input_format_excel_sheet", default: '""' },
+        { name: "input_format_excel_skip_empty_rows", path: "/input-format#input_format_excel_skip_empty_rows", default: "1" },
         { name: "input_format_force_null_for_omitted_fields", path: "/input-format#input_format_force_null_for_omitted_fields", default: "0" },
         { name: "input_format_freeform_max_search_steps", path: "/input-format#input_format_freeform_max_search_steps", default: "4096" },
         { name: "input_format_geojson_unsupported_geometry_handling", path: "/input-format#input_format_geojson_unsupported_geometry_handling", default: "throw" },
@@ -304,7 +308,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "output_format_*",
-      count: 126,
+      count: 128,
       settings: [
         { name: "output_format_always_write_decimal_point_in_float_and_decimal", path: "/output-format#output_format_always_write_decimal_point_in_float_and_decimal", default: "0" },
         { name: "output_format_arrow_compression_method", path: "/output-format#output_format_arrow_compression_method", default: "lz4_frame" },
@@ -431,7 +435,9 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
         { name: "output_format_tsv_crlf_end_of_line", path: "/output-format#output_format_tsv_crlf_end_of_line", default: "0" },
         { name: "output_format_values_escape_quote_with_quote", path: "/output-format#output_format_values_escape_quote_with_quote", default: "0" },
         { name: "output_format_vortex_string_as_string", path: "/output-format#output_format_vortex_string_as_string", default: "1" },
-        { name: "output_format_write_statistics", path: "/output-format#output_format_write_statistics", default: "1" }
+        { name: "output_format_write_statistics", path: "/output-format#output_format_write_statistics", default: "1" },
+        { name: "output_format_xlsx_sheet_name", path: "/output-format#output_format_xlsx_sheet_name", default: "Sheet1" },
+        { name: "output_format_xlsx_write_header", path: "/output-format#output_format_xlsx_write_header", default: "1" }
       ],
       children: []
     },

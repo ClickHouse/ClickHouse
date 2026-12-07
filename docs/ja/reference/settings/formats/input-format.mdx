@@ -294,6 +294,34 @@ CustomSeparated フォーマットの末尾にある空行をスキップしま�
 * 0 — 無効。
 * 1 — 有効。
 
+## input_format_excel_header {#input_format_excel_header}
+
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 最初の行がヘッダーかどうかを指定します。"}]}]} />
+
+`XLSX` および `XLS` 入力において、範囲の最初の行がカラム名を含むヘッダーかどうかを指定します。設定可能な値: `1`、`0`、または `auto` (最初の行の空でないセルがすべて文字列であれば、その行をヘッダーとして扱います) 。
+
+## input_format_excel_range {#input_format_excel_range}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 読み取るセルの範囲。"}]}]} />
+
+`XLSX` および `XLS` 入力から読み取るセルの範囲を指定します (例: `B2:D10`)。範囲は端を省略して指定することもできます。たとえば `B2:D` (2 行目からデータの末尾まで)、`A:C` (カラム全体)、`3:10` (行全体)、または `B2` のように左上のセルのみを指定できます。空の場合は、シート内で使用されている範囲が読み取られます。終了カラムを指定した範囲には、末尾のカラムが空であっても、指定したすべてのカラムが含まれます。
+
+## input_format_excel_sheet {#input_format_excel_sheet}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 読み込むシート。"}]}]} />
+
+`XLSX` および `XLS` 入力から読み込むシートを指定します。シート名で指定するか、その名前のシートが存在しない場合は 1 始まりのインデックスで指定します。空の場合は、表示されている最初のワークシートが読み込まれます。
+
+## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "`XLSX` および `XLS` 入力形式向けの新しい設定: 空の行をスキップします。"}]}]} />
+
+`XLSX` および `XLS` 入力で、データ内の空の行をスキップします。無効の場合、空の行はすべての値が空 (`NULL` またはデフォルト値) の行として読み込まれます。データの前後にある空の行はスキップされます。ただし、`input_format_excel_range` で範囲が指定されている場合は、その範囲の最初の行から最後の行までにある空の行も読み込まれます。
+
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

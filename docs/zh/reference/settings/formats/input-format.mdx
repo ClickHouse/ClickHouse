@@ -294,6 +294,34 @@ ClickHouse 便可只读取所需的字节范围，从而减少内存使用。
 * 0 — 禁用。
 * 1 — 启用。
 
+## input_format_excel_header {#input_format_excel_header}
+
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "`XLSX` 和 `XLS` 输入格式的新增设置：指定第一行是否为请求头。"}]}]} />
+
+指定 `XLSX` 和 `XLS` 输入中数据范围的第一行是否为包含列名的请求头。可选值：`1`、`0` 或 `auto`——若第一行中所有非空单元格均为字符串，则将其视为请求头。
+
+## input_format_excel_range {#input_format_excel_range}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "为 `XLSX` 和 `XLS` 输入格式新增设置：要读取的单元格范围。"}]}]} />
+
+从 `XLSX` 和 `XLS` 输入中读取的单元格范围，例如 `B2:D10`。范围可以是开放式的：`B2:D` (从第 2 行读取到数据末尾) 、`A:C` (整列) 、`3:10` (整行) ，也可以只指定左上角单元格，例如 `B2`。如果为空，则读取工作表的已用区域。若范围指定了末列，则会包含其中的所有列，即使最后几列为空也是如此。
+
+## input_format_excel_sheet {#input_format_excel_sheet}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "为 `XLSX` 和 `XLS` 输入格式新增的设置：指定要读取的工作表。"}]}]} />
+
+指定从 `XLSX` 和 `XLS` 输入中读取的工作表：可以是工作表名称；若不存在该名称的工作表，则将其视为从 1 开始的索引。若为空，则读取第一个可见的工作表。
+
+## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "为 `XLSX` 和 `XLS` 输入格式新增设置：跳过空行。"}]}]} />
+
+跳过 `XLSX` 和 `XLS` 输入中位于数据内部的空行。如果禁用此设置，空行将被读取为所有值均为空 (`NULL` 或默认值) 的行。数据前后的空行始终会被跳过，除非通过 `input_format_excel_range` 指定了范围：此时，从该范围第一行到最后一行之间的空行也会被读取。
+
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

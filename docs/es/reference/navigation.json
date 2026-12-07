@@ -1019,6 +1019,8 @@
         "es/reference/formats/Values",
         "es/reference/formats/Vertical",
         "es/reference/formats/Vortex",
+        "es/reference/formats/XLS",
+        "es/reference/formats/XLSX",
         "es/reference/formats/XML"
       ]
     },

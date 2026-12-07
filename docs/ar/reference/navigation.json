@@ -1019,6 +1019,8 @@
         "ar/reference/formats/Values",
         "ar/reference/formats/Vertical",
         "ar/reference/formats/Vortex",
+        "ar/reference/formats/XLS",
+        "ar/reference/formats/XLSX",
         "ar/reference/formats/XML"
       ]
     },

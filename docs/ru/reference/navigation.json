@@ -1019,6 +1019,8 @@
         "ru/reference/formats/Values",
         "ru/reference/formats/Vertical",
         "ru/reference/formats/Vortex",
+        "ru/reference/formats/XLS",
+        "ru/reference/formats/XLSX",
         "ru/reference/formats/XML"
       ]
     },

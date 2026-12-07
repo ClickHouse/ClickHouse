@@ -294,6 +294,34 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 * 0 — معطّل.
 * 1 — مفعّل.
 
+## input_format_excel_header {#input_format_excel_header}
+
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "إعداد جديد لتنسيقَي الإدخال `XLSX` و`XLS`: يحدد ما إذا كان الصف الأول صف ترويسة."}]}]} />
+
+يحدد ما إذا كان الصف الأول من النطاق في بيانات الإدخال بتنسيق `XLSX` و`XLS` صفَّ ترويسة يتضمن أسماء الأعمدة. القيم الممكنة: `1` أو `0` أو `auto`، وفي الحالة الأخيرة يُعدّ الصف الأول صف ترويسة إذا كانت جميع خلاياه غير الفارغة سلاسل نصية.
+
+## input_format_excel_range {#input_format_excel_range}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "إعداد جديد لتنسيقات الإدخال `XLSX` و`XLS`: نطاق الخلايا المراد قراءتها."}]}]} />
+
+نطاق الخلايا المراد قراءتها من مُدخلات `XLSX` و`XLS`، مثل `B2:D10`. يمكن أن يكون النطاق مفتوح النهاية: `B2:D` (من الصف 2 حتى نهاية البيانات)، أو `A:C` (أعمدة كاملة)، أو `3:10` (صفوف كاملة)، أو الخلية العلوية اليسرى فقط مثل `B2`. إذا تُرك فارغًا، يُقرأ النطاق المستخدم في الورقة. والنطاق الذي يحدد العمود الأخير يشمل جميع أعمدته، حتى لو كانت الأعمدة الأخيرة فارغة.
+
+## input_format_excel_sheet {#input_format_excel_sheet}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "إعداد جديد لتنسيقات الإدخال `XLSX` و`XLS`: الورقة المراد القراءة منها."}]}]} />
+
+الورقة المراد القراءة منها عند إدخال بيانات بتنسيق `XLSX` أو `XLS`: تُحدَّد باسمها، أو بفهرسها الذي يبدأ من 1 إذا لم توجد ورقة بهذا الاسم. وإذا تُركت القيمة فارغة، فستُقرأ أول ورقة عمل مرئية.
+
+## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لتنسيقات الإدخال `XLSX` و`XLS`: تخطي الصفوف الفارغة."}]}]} />
+
+يتخطى الصفوف الفارغة الواقعة داخل البيانات في مدخلات `XLSX` و`XLS`. إذا كان هذا الإعداد معطّلًا، فتُقرأ الصفوف الفارغة على أنها صفوف جميع قيمها فارغة (`NULL` أو القيم الافتراضية). أما الصفوف الفارغة الواقعة قبل البيانات وبعدها فتُتخطى، ما لم يُحدَّد النطاق عبر `input_format_excel_range`؛ إذ تُقرأ حينئذٍ الصفوف الفارغة أيضًا بدءًا من الصف الأول في النطاق وحتى صفه الأخير.
+
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

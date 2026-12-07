@@ -294,6 +294,34 @@ Valeurs possibles :
 * 0 — Désactivé.
 * 1 — Activé.
 
+## input_format_excel_header {#input_format_excel_header}
+
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "Nouveau paramètre pour les formats d’entrée `XLSX` et `XLS` : indique si la première ligne est un en-tête."}]}]} />
+
+Indique si la première ligne de la plage dans les entrées `XLSX` et `XLS` est un en-tête contenant les noms de colonnes. Valeurs possibles : `1`, `0` ou `auto` (la première ligne est considérée comme un en-tête si toutes ses cellules non vides sont des chaînes de caractères).
+
+## input_format_excel_range {#input_format_excel_range}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "Nouveau paramètre pour les formats d’entrée `XLSX` et `XLS` : la plage de cellules à lire."}]}]} />
+
+La plage de cellules à lire dans une entrée `XLSX` ou `XLS`, par exemple `B2:D10`. La plage peut être ouverte : `B2:D` (de la ligne 2 jusqu’à la fin des données), `A:C` (colonnes entières), `3:10` (lignes entières) ou simplement la cellule supérieure gauche, comme `B2`. Si ce paramètre est vide, c’est la plage utilisée de la feuille qui est lue. Une plage dont la dernière colonne est spécifiée contient toutes ses colonnes, même si les dernières sont vides.
+
+## input_format_excel_sheet {#input_format_excel_sheet}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "Nouveau paramètre pour les formats d’entrée `XLSX` et `XLS` : la feuille à lire."}]}]} />
+
+Feuille à lire dans une entrée `XLSX` ou `XLS` : son nom, ou son index (indexé à partir de 1) si aucune feuille ne porte ce nom. Si la valeur est vide, la première feuille de calcul visible est lue.
+
+## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre pour les formats d’entrée `XLSX` et `XLS` : ignorer les lignes vides."}]}]} />
+
+Ignore les lignes vides situées à l’intérieur des données en entrée aux formats `XLSX` et `XLS`. Si ce paramètre est désactivé, les lignes vides sont lues comme des lignes dont toutes les valeurs sont vides (`NULL` ou valeurs par défaut). Les lignes vides situées avant et après les données sont ignorées, sauf si la plage est définie par `input_format_excel_range` : dans ce cas, les lignes vides comprises entre la première et la dernière ligne de cette plage sont également lues.
+
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

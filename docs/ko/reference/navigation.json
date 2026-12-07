@@ -1019,6 +1019,8 @@
         "ko/reference/formats/Values",
         "ko/reference/formats/Vertical",
         "ko/reference/formats/Vortex",
+        "ko/reference/formats/XLS",
+        "ko/reference/formats/XLSX",
         "ko/reference/formats/XML"
       ]
     },
