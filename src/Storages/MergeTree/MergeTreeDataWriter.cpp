@@ -903,9 +903,6 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     auto minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
     minmax_idx->update(block, minmax_columns);
 
-    if (!isPatchPartitionId(partition_id))
-        checkSignAndIsDeletedColumns(block, data.merging_params, *data_settings);
-
     const bool optimize_on_insert = !isPatchPartitionId(partition_id)
         && global_settings[Setting::optimize_on_insert]
         && data.merging_params.mode != MergeTreeData::MergingParams::Ordinary;
@@ -987,6 +984,9 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         RowOrderOptimizer::optimize(block, sort_description, perm);
         perm_ptr = &perm;
     }
+
+    if (!new_part_info.isPatch())
+        checkSignAndIsDeletedColumns(block, data.merging_params, *data_settings);
 
     if (optimize_on_insert)
     {
