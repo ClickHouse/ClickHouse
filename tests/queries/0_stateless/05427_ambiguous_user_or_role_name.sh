@@ -17,6 +17,7 @@ function cleanup()
     $CLICKHOUSE_CLIENT --query "
         DROP ROW POLICY IF EXISTS p_$name ON t;
         DROP QUOTA IF EXISTS q_$name;
+        DROP SETTINGS PROFILE IF EXISTS s_$name;
         DROP USER IF EXISTS $name, $other, $new, $granted;
         DROP ROLE IF EXISTS $name, $granted;"
 }
@@ -50,6 +51,8 @@ check_refused "GRANT privilege TO" "GRANT INSERT ON t TO $name"
 check_refused "REVOKE FROM" "REVOKE SELECT ON t FROM $name"
 check_refused "CREATE ROW POLICY TO" "CREATE ROW POLICY p_$name ON t USING x = 1 TO $name"
 check_refused "CREATE QUOTA TO ALL EXCEPT" "CREATE QUOTA q_$name TO ALL EXCEPT $name"
+check_refused "CREATE SETTINGS PROFILE TO" "CREATE SETTINGS PROFILE s_$name TO $name"
+check_refused "SHOW GRANTS FOR" "SHOW GRANTS FOR $name"
 check_refused "CREATE USER GRANTEES" "CREATE USER $new IDENTIFIED WITH no_password GRANTEES $name"
 check_refused "CREATE USER GRANTEES itself" "CREATE USER $granted IDENTIFIED WITH no_password GRANTEES $granted"
 
@@ -60,6 +63,7 @@ $CLICKHOUSE_CLIENT --query "
     SELECT count() FROM system.grants WHERE role_name = '$name';
     SELECT count() FROM system.row_policies WHERE short_name = 'p_$name';
     SELECT count() FROM system.quotas WHERE name = 'q_$name';
+    SELECT count() FROM system.settings_profiles WHERE name = 's_$name';
     SELECT count() FROM system.users WHERE name IN ('$new', '$granted');"
 
 echo "--- a role-only list is not ambiguous"
