@@ -662,15 +662,18 @@ InputFormatPtr FormatFactory::getInputImpl(
     if (format_settings.connection_handling)
         parallel_parsing = false;
 
-    if (parallel_parsing)
-    {
-        if (is_json)
-            parallel_parsing = JSONRowInputFormat::prepareParallelParsing(_buf, owned_buf, format_settings);
-        else if (const auto & checker = creators.non_trivial_prefix_and_suffix_checker)
-            parallel_parsing = !checker(owned_buf ? *owned_buf : _buf);
-    }
+    if (parallel_parsing && is_json)
+        parallel_parsing = JSONRowInputFormat::prepareParallelParsing(_buf, owned_buf, format_settings);
 
     auto & buf = owned_buf ? *owned_buf : _buf;
+
+    if (parallel_parsing && !is_json)
+    {
+        const auto & non_trivial_prefix_and_suffix_checker = creators.non_trivial_prefix_and_suffix_checker;
+        /// Disable parallel parsing for formats with a non-trivial `readPrefix` or `readSuffix`.
+        if (non_trivial_prefix_and_suffix_checker && non_trivial_prefix_and_suffix_checker(buf))
+            parallel_parsing = false;
+    }
 
     // Create the InputFormat in one of a few ways.
 
