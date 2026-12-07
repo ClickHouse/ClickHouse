@@ -69,7 +69,8 @@ void segmentBinaryPartition(UInt64 start, UInt64 finish, UInt8 current_bits, F &
     {
         return HilbertDetails::Segment{
             .begin = history + (chunk << next_bits),
-            .end = history + ((chunk + 1) << next_bits) - 1
+            /// Not `(chunk + 1) << next_bits`: it wraps to 0 for the last chunk of a 64-bit range.
+            .end = history + (chunk << next_bits) + ((UInt64{1} << next_bits) - 1)
         };
     };
 
