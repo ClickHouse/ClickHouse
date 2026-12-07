@@ -255,13 +255,20 @@ To check the health of a whole database rather than the integrity of individual 
 
 ## Projections Holding Lightweight-Deleted Rows {#projections-holding-lightweight-deleted-rows}
 
-Older versions could write projection parts which hold rows removed by a lightweight `DELETE`, for example by a lightweight `DELETE` with `lightweight_mutation_projection_mode = 'rebuild'`, or by `MATERIALIZE PROJECTION` of a Wide part with a lightweight delete mask. Queries which read such a projection part return the deleted rows. To find them, run `CHECK TABLE` with the setting `check_query_verify_projection_deleted_rows`:
+Queries which read a projection part holding rows removed by a lightweight `DELETE` return the deleted rows. Such projection parts were written in these cases:
+
+- a lightweight `DELETE` with `lightweight_mutation_projection_mode = 'rebuild'` rebuilt normal projections without `WHERE` from all rows of the part, in versions before 26.10, 26.9.33.15 and 26.8.41.17 ([#111791](https://github.com/ClickHouse/ClickHouse/issues/111791));
+- a mutation which rebuilt the projections of a Wide part with a lightweight delete mask (`ALTER UPDATE`, `MATERIALIZE PROJECTION`, `CLEAR COLUMN`) rebuilt them from all rows of the part, for every projection type, in versions before 26.11, 26.10.8.5, 26.9.33.15 and 26.8.41.17 ([#111809](https://github.com/ClickHouse/ClickHouse/pull/111809)).
+
+Release lines older than these have both issues. Upgrading does not repair such projection parts.
+
+To find them, run `CHECK TABLE` with the setting `check_query_verify_projection_deleted_rows`:
 
 ```sql
 CHECK TABLE t0 SETTINGS check_query_single_value_result = 0, check_query_verify_projection_deleted_rows = 1
 ```
 
-For every part with a lightweight delete mask, the query calculates each projection again from the part and compares it with the projection part. A projection part which holds lightweight-deleted rows fails the check and is marked broken, so queries read the parent part instead of it. The next mutation of the part, for example `ALTER TABLE t0 MATERIALIZE PROJECTION p`, or a merge rebuilds it. The broken mark is not persistent: run the mutation before the server restarts, or run the check again after the restart. An aggregate projection part which could not be verified is listed in the `message` column of a passed check; rebuild it with `ALTER TABLE ... CLEAR PROJECTION` and `ALTER TABLE ... MATERIALIZE PROJECTION`.
+For every part with a lightweight delete mask, the query calculates each projection again from the part and compares it with the projection part. A projection part which holds lightweight-deleted rows fails the check and is marked broken, so queries read the parent part instead of it. The next mutation of the part, for example `ALTER TABLE t0 MATERIALIZE PROJECTION p`, or a merge rebuilds it; until then, every `CHECK TABLE` with the setting reports it. The broken mark is not persistent: run the mutation before the server restarts, or run the check again after the restart. An aggregate projection part which could not be verified is listed in the `message` column of a passed check; rebuild it with `ALTER TABLE ... CLEAR PROJECTION` and `ALTER TABLE ... MATERIALIZE PROJECTION`.
 
 The check reads the columns required by the projections from every checked part with a lightweight delete mask.
 

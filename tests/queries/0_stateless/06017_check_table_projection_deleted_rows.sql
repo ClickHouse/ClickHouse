@@ -22,7 +22,8 @@ CREATE TABLE t_check_proj
     PROJECTION p_normal (SELECT k, v ORDER BY v),
     PROJECTION p_where (SELECT k, g, v WHERE g = 2 ORDER BY v),
     PROJECTION p_count (SELECT g, sum(v), count() GROUP BY g),
-    PROJECTION p_no_count (SELECT g, max(v), uniqExact(k) GROUP BY g)
+    PROJECTION p_no_count (SELECT g, max(v), uniqExact(k) GROUP BY g),
+    PROJECTION p_keyless (SELECT count(), sum(v))
 )
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild', index_granularity = 128,
@@ -81,6 +82,37 @@ CHECK TABLE t_check_proj SETTINGS check_query_verify_projection_deleted_rows = 1
 
 DROP TABLE t_check_proj;
 
+-- The messages of the check, for a table without the normal projection which the check that existed before reports with a stack trace.
+SELECT 'messages';
+
+DROP TABLE IF EXISTS t_check_proj_messages;
+
+CREATE TABLE t_check_proj_messages
+(
+    k UInt64,
+    g UInt32,
+    v UInt64,
+    PROJECTION p_where (SELECT k, g, v WHERE g = 2 ORDER BY v),
+    PROJECTION p_count (SELECT g, sum(v), count() GROUP BY g),
+    PROJECTION p_no_count (SELECT g, max(v), uniqExact(k) GROUP BY g),
+    PROJECTION p_keyless (SELECT count(), sum(v))
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild', index_granularity = 128;
+
+INSERT INTO t_check_proj_messages SELECT number, number % 4, number FROM numbers(1000);
+SYSTEM ENABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+DELETE FROM t_check_proj_messages WHERE k % 3 = 0;
+SYSTEM DISABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+
+CHECK TABLE t_check_proj_messages SETTINGS check_query_verify_projection_deleted_rows = 1;
+
+SELECT 'the part keeps failing the check until its projection parts are rebuilt';
+CHECK TABLE t_check_proj_messages SETTINGS check_query_verify_projection_deleted_rows = 1;
+
+DROP TABLE t_check_proj_messages;
+
+-- The names of the parts of a `ReplicatedMergeTree` table depend on the block numbers it allocates, so they are not shown.
 SELECT 'replicated';
 
 DROP TABLE IF EXISTS t_check_proj_replicated;
@@ -92,7 +124,7 @@ CREATE TABLE t_check_proj_replicated
     v UInt64,
     PROJECTION p_where (SELECT k, g, v WHERE g = 2 ORDER BY v),
     PROJECTION p_count (SELECT g, sum(v), count() GROUP BY g),
-    PROJECTION p_no_count (SELECT g, max(v), uniqExact(k) GROUP BY g)
+    PROJECTION p_keyless (SELECT count(), sum(v))
 )
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_check_proj_replicated', '1') ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild', index_granularity = 128;
@@ -102,14 +134,15 @@ SYSTEM ENABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
 DELETE FROM t_check_proj_replicated WHERE k % 3 = 0;
 SYSTEM DISABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
 
-CHECK TABLE t_check_proj_replicated SETTINGS check_query_verify_projection_deleted_rows = 1;
-SELECT parent_name, name, rows, is_broken FROM system.projection_parts
-WHERE database = currentDatabase() AND table = 't_check_proj_replicated' AND active ORDER BY parent_name, name;
+CHECK TABLE t_check_proj_replicated SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+SELECT name, rows, is_broken FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_check_proj_replicated' AND active ORDER BY name;
+CHECK TABLE t_check_proj_replicated SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
 
 SELECT 'materializing one projection rebuilds every broken projection part of the part';
 ALTER TABLE t_check_proj_replicated MATERIALIZE PROJECTION p_where;
-SELECT parent_name, name, rows, is_broken FROM system.projection_parts
-WHERE database = currentDatabase() AND table = 't_check_proj_replicated' AND active ORDER BY parent_name, name;
-CHECK TABLE t_check_proj_replicated SETTINGS check_query_verify_projection_deleted_rows = 1;
+SELECT name, rows, is_broken FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_check_proj_replicated' AND active ORDER BY name;
+CHECK TABLE t_check_proj_replicated SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
 
 DROP TABLE t_check_proj_replicated;

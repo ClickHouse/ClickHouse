@@ -5823,7 +5823,14 @@ Possible values:
     DECLARE(Bool, check_query_verify_projection_deleted_rows, false, R"(
 Makes the [CHECK TABLE](/reference/statements/check-table) query verify the projections of `MergeTree` parts with a lightweight delete mask against the rows of the part.
 
-Every projection of such a part is calculated again from the part, once from its existing rows and once from all of its rows, and compared with the projection part. A projection part which matches the calculation from all rows instead of the existing rows holds rows removed by a lightweight `DELETE` (older versions could write them, for example by a lightweight `DELETE` with `lightweight_mutation_projection_mode = 'rebuild'`, or by `MATERIALIZE PROJECTION` of a Wide part with a lightweight delete mask). The check fails for such a part and marks the projection part as broken, so queries read the parent part instead, and `ALTER TABLE ... MATERIALIZE PROJECTION` rebuilds it. The broken mark is not persistent: a restart of the server clears it.
+Projection parts which hold rows removed by a lightweight `DELETE` were written in these cases:
+
+- a lightweight `DELETE` with `lightweight_mutation_projection_mode = 'rebuild'` rebuilt normal projections without `WHERE` from all rows of the part, in versions before 26.10, 26.9.33.15 and 26.8.41.17 ([#111791](https://github.com/ClickHouse/ClickHouse/issues/111791));
+- a mutation which rebuilt the projections of a Wide part with a lightweight delete mask (`ALTER UPDATE`, `MATERIALIZE PROJECTION`, `CLEAR COLUMN`) rebuilt them from all rows of the part, for every projection type, in versions before 26.11, 26.10.8.5, 26.9.33.15 and 26.8.41.17 ([#111809](https://github.com/ClickHouse/ClickHouse/pull/111809)).
+
+Release lines older than these have both issues. Upgrading does not repair such projection parts.
+
+Every projection of a part with a lightweight delete mask is calculated again from the part, once from its existing rows and once from all of its rows, and compared with the projection part. A projection part which matches the calculation from all rows instead of the existing rows holds lightweight-deleted rows. The check fails for such a part and marks the projection part as broken, so queries read the parent part instead, and the next mutation of the part, for example `ALTER TABLE ... MATERIALIZE PROJECTION`, or a merge rebuilds it. Until then, every `CHECK TABLE` reports it. The broken mark is not persistent: a restart of the server clears it, and the check finds the projection part again.
 
 A normal projection part which matches neither calculation fails the check too. An aggregate projection part which matches neither calculation is reported in the message of a passed check, because aggregate states can legitimately differ (for example, floating-point sums added in a different order, or functions which sample their input). Such projections can be rebuilt with `ALTER TABLE ... CLEAR PROJECTION` and `ALTER TABLE ... MATERIALIZE PROJECTION`.
 

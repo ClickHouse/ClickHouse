@@ -25,7 +25,8 @@ struct ProjectionContentsCheckResult
   * read the parent part instead and `MATERIALIZE PROJECTION` rebuilds it. A normal projection part equal to
   * neither is reported as an error. An aggregate projection part equal to neither is reported as a note, because
   * its states can legitimately differ (for example, floating-point sums in a different order, or the functions
-  * which sample their input).
+  * which sample their input). A projection part which this check marked broken before is reported again, until a mutation
+  * or a merge rebuilds it.
   *
   * The check reads the columns which the projections require from the whole parent part, so it is opt-in,
   * see the setting `check_query_verify_projection_deleted_rows`.

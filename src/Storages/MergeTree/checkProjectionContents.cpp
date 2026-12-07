@@ -117,6 +117,14 @@ private:
         for (const auto & column_name : projection.metadata->getSortingKeyColumns())
             sort_description.emplace_back(column_name, 1, 1);
 
+        /// Without a key, the merging algorithm keeps every row as its own group, so the states are merged into one row here.
+        /// The writer of a projection part never meets this case, because it calculates one row from a block.
+        if (sort_description.empty())
+        {
+            merged = mergeIntoOneRow(block);
+            return;
+        }
+
         IColumn::Permutation permutation;
         stableGetPermutation(block, sort_description, permutation);
         IColumn::Permutation * permutation_ptr = &permutation;
@@ -125,6 +133,26 @@ private:
         merging_params.mode = MergeTreeData::MergingParams::Aggregating;
         merged = MergeTreeDataWriter::mergeBlock(
             std::move(block), projection.metadata, std::move(sort_description), permutation_ptr, merging_params);
+    }
+
+    static Block mergeIntoOneRow(const Block & block)
+    {
+        MutableColumns columns = block.cloneEmptyColumns();
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            const auto & source = *block.getByPosition(i).column;
+            if (auto * states = typeid_cast<ColumnAggregateFunction *>(columns[i].get()))
+            {
+                states->insertDefault();
+                for (size_t row = 0; row < source.size(); ++row)
+                    states->insertMergeFrom(source, row);
+            }
+            else
+            {
+                columns[i]->insertFrom(source, 0);
+            }
+        }
+        return block.cloneWithColumns(std::move(columns));
     }
 
     static constexpr size_t merge_threshold = 65536;
@@ -191,9 +219,18 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
     for (const auto & projection : metadata_snapshot->getProjections())
     {
         auto it = part->getProjectionParts().find(projection.name);
-        /// A broken projection part is not read by queries, and `checkDataPart` reports it already.
-        if (it == part->getProjectionParts().end() || it->second->is_broken)
+        if (it == part->getProjectionParts().end())
             continue;
+
+        if (it->second->is_broken)
+        {
+            /// A projection part which this check marked broken holds the lightweight-deleted rows until a mutation or a merge
+            /// rebuilds it, so it keeps failing the check. `checkDataPart` reports the ones it finds by their row count.
+            if (it->second->getBrokenExceptionCode() == ErrorCodes::BROKEN_PROJECTION
+                && part->getProjectionPartDeletedRowsReason(*it->second).empty())
+                appendLine(result.error, it->second->getBrokenReason());
+            continue;
+        }
 
         projections.push_back({&projection, it->second, ProjectionDigest(projection), ProjectionDigest(projection)});
         columns_to_read.insert(projection.required_columns.begin(), projection.required_columns.end());
