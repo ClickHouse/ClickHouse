@@ -856,48 +856,84 @@ private:
         if (check("none"))
             return;
 
-        if (!parameters.private_key.empty())
-        {
-            ssh_key private_key = nullptr;
-            const SecretCString key_content = toCString(parameters.private_key);
-            const SecretCString passphrase = toCString(parameters.private_key_passphrase);
-            if (ssh_pki_import_privkey_base64(
-                    key_content.data(), parameters.private_key_passphrase.empty() ? nullptr : passphrase.data(),
-                    nullptr, nullptr, &private_key) != SSH_OK || !private_key)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Cannot read the private key for SFTP server {}: it must be the content of a private key file "
-                    "in the OpenSSH or the PEM format, and if the key is encrypted, the passphrase must be correct",
-                    parameters.getDescription());
-            SCOPE_EXIT({ ssh_key_free(private_key); });
+        const bool has_private_key = !parameters.private_key.empty();
+        const bool has_password = !parameters.password.empty();
+        bool public_key_tried = false;
+        bool password_tried = false;
+        bool keyboard_interactive_tried = false;
 
-            result = ssh_userauth_publickey(session, nullptr, private_key);
-            if (check("publickey"))
-                return;
-        }
-        else if (parameters.use_local_identities && parameters.password.empty())
+        /// A server may require several methods one after another, in the order it wants
+        /// (`AuthenticationMethods publickey,password` of OpenSSH). Then it accepts a method partially
+        /// and tells the methods that can continue. So the methods are tried, each one once,
+        /// while the server names one that there are credentials for.
+        while (true)
         {
-            const SecretCString passphrase = toCString(parameters.private_key_passphrase);
-            result = ssh_userauth_publickey_auto(
-                session, nullptr, parameters.private_key_passphrase.empty() ? nullptr : passphrase.data());
-            if (check("publickey (the keys of ssh-agent and of the ~/.ssh directory)"))
-                return;
-        }
-
-        /// The password is also what comes after a key if the server requires both.
-        if (!parameters.password.empty())
-        {
-            const SecretCString password = toCString(parameters.password);
-
-            if (ssh_userauth_list(session, nullptr) & SSH_AUTH_METHOD_PASSWORD)
+            const int methods = ssh_userauth_list(session, nullptr);
+            auto can_continue = [&](int method)
             {
+                /// A server that has not told the methods is asked about every one.
+                return methods == 0 || (methods & method);
+            };
+
+            if (has_private_key && !public_key_tried && can_continue(SSH_AUTH_METHOD_PUBLICKEY))
+            {
+                public_key_tried = true;
+
+                ssh_key private_key = nullptr;
+                const SecretCString key_content = toCString(parameters.private_key);
+                const SecretCString passphrase = toCString(parameters.private_key_passphrase);
+                if (ssh_pki_import_privkey_base64(
+                        key_content.data(), parameters.private_key_passphrase.empty() ? nullptr : passphrase.data(),
+                        nullptr, nullptr, &private_key) != SSH_OK || !private_key)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot read the private key for SFTP server {}: it must be the content of a private key file "
+                        "in the OpenSSH or the PEM format, and if the key is encrypted, the passphrase must be correct",
+                        parameters.getDescription());
+                SCOPE_EXIT({ ssh_key_free(private_key); });
+
+                result = ssh_userauth_publickey(session, nullptr, private_key);
+                if (check("publickey"))
+                    return;
+                continue;
+            }
+
+            const bool can_try_password = has_password && !password_tried && can_continue(SSH_AUTH_METHOD_PASSWORD);
+            const bool can_try_keyboard_interactive
+                = has_password && !keyboard_interactive_tried && can_continue(SSH_AUTH_METHOD_INTERACTIVE);
+
+            /// The keys of the current user (`clickhouse-local`). If there is a password and the server takes it
+            /// at this point, the password goes first: every key that the server refuses is a failed attempt,
+            /// and a server closes the connection after a few of them.
+            if (parameters.use_local_identities && !has_private_key && !public_key_tried
+                && can_continue(SSH_AUTH_METHOD_PUBLICKEY) && !can_try_password && !can_try_keyboard_interactive)
+            {
+                public_key_tried = true;
+
+                const SecretCString passphrase = toCString(parameters.private_key_passphrase);
+                result = ssh_userauth_publickey_auto(
+                    session, nullptr, parameters.private_key_passphrase.empty() ? nullptr : passphrase.data());
+                if (check("publickey (the keys of ssh-agent and of the ~/.ssh directory)"))
+                    return;
+                continue;
+            }
+
+            if (can_try_password)
+            {
+                password_tried = true;
+
+                const SecretCString password = toCString(parameters.password);
                 result = ssh_userauth_password(session, nullptr, password.data());
                 if (check("password"))
                     return;
+                continue;
             }
 
             /// Servers that authenticate with PAM often ask for the password this way only.
-            if (ssh_userauth_list(session, nullptr) & SSH_AUTH_METHOD_INTERACTIVE)
+            if (can_try_keyboard_interactive)
             {
+                keyboard_interactive_tried = true;
+
+                const SecretCString password = toCString(parameters.password);
                 result = ssh_userauth_kbdint(session, nullptr, nullptr);
                 for (size_t round = 0; result == SSH_AUTH_INFO && round < 8; ++round)
                 {
@@ -911,7 +947,10 @@ private:
                 }
                 if (check("keyboard-interactive"))
                     return;
+                continue;
             }
+
+            break;
         }
 
         throw Exception(ErrorCodes::SFTP_ERROR,

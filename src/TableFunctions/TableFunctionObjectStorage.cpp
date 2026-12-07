@@ -1579,8 +1579,8 @@ A server usually has several host keys of different types and presents one of th
 ## Authentication {#authentication}
 
 - If `private_key` is specified, it is used for the `publickey` method.
-- If the password is specified, it is used for the `password` method, and then for the `keyboard-interactive` method, which is how the servers that authenticate with PAM ask for the password. A server that requires both a key and a password gets both.
-- In `clickhouse-local`, if neither is specified, the keys of `ssh-agent` and the key files of the `~/.ssh` directory are tried, and the default user name is the name of the current user, the same as with `ssh`.
+- If the password is specified, it is used for the `password` method, and then for the `keyboard-interactive` method, which is how the servers that authenticate with PAM ask for the password. A server that requires both a key and a password gets both, in the order it asks for them.
+- In `clickhouse-local`, if `private_key` is not specified, the keys of `ssh-agent` and the key files of the `~/.ssh` directory are tried, and the default user name is the name of the current user, the same as with `ssh`. If there is a password, these keys are tried only where the server does not take the password: when it requires a key before the password or after it, or when it has refused the password.
 
 A server never uses the keys of its own OS account for a query, and the user name is required there. The configuration files of `ssh` (`~/.ssh/config`, `/etc/ssh/ssh_config`) are not read.
 
