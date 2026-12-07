@@ -1,21 +1,29 @@
 #include <gtest/gtest.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
+#include <IO/WriteBufferFromString.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <base/scope_guard.h>
 #include <base/unit.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
+#include <Common/assert_cast.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
+
+#include <fmt/format.h>
 
 #include <array>
 #include <barrier>
@@ -36,6 +44,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+extern const int INCORRECT_DATA;
 extern const int LOGICAL_ERROR;
 extern const int MEMORY_LIMIT_EXCEEDED;
 }
@@ -202,7 +211,7 @@ TEST(RuntimeFilterLookup, PredictedBloomSaturationDropsKeySetAndPreservesMergedR
         makeRuntimeFilterConfig(),
         RuntimeFilter::Adaptive(
             type,
-            makeGeometry(1_KiB, 1, 3, 0.05),
+            makeGeometry(1_KiB, 1, 3, 0.005),
             /*distinct_keys_hint_=*/2'000'000,
             /*distinct_keys_hint_matches_filter_key_=*/true));
     destination.enableIndexAnalysis();
@@ -213,7 +222,7 @@ TEST(RuntimeFilterLookup, PredictedBloomSaturationDropsKeySetAndPreservesMergedR
         makeRuntimeFilterConfig(),
         RuntimeFilter::Adaptive(
             type,
-            makeGeometry(1_KiB, 1, 3, 0.05),
+            makeGeometry(1_KiB, 1, 3, 0.005),
             /*distinct_keys_hint_=*/2'000'000,
             /*distinct_keys_hint_matches_filter_key_=*/true));
     source.enableIndexAnalysis();
@@ -231,6 +240,24 @@ TEST(RuntimeFilterLookup, PredictedBloomSaturationDropsKeySetAndPreservesMergedR
     expectMask(destination.find(makeUInt64ColumnWithType({2, 4}, type)), {1, 1});
     EXPECT_EQ(destination.getStats().rows_checked.load(), 0);
     EXPECT_EQ(destination.getStats().rows_skipped.load(), 2);
+}
+
+TEST(RuntimeFilterLookup, SplitBlockIsNotPredictedSaturatedBelowTheEquivalentRatio)
+{
+    const auto type = makeUInt64Type();
+    RuntimeFilter filter(
+        /*filters_to_merge_=*/0,
+        makeRuntimeFilterConfig(),
+        RuntimeFilter::Adaptive(
+            type,
+            makeGeometry(1_KiB, 1, 3, 0.05),
+            /*distinct_keys_hint_=*/2'000'000,
+            /*distinct_keys_hint_matches_filter_key_=*/true));
+    filter.insert(makeUInt64Column({3, 5}));
+    filter.finishInsert();
+
+    EXPECT_EQ(filter.describe().kind, RuntimeFilterKind::BloomFilter);
+    expectMask(filter.find(makeUInt64ColumnWithType({3, 5}, type)), {1, 1});
 }
 
 template <typename T>
@@ -919,7 +946,7 @@ TEST(RuntimeFilterLookup, DescribeKeepsThePredictedBloomSaturationAcrossMerges)
             makeRuntimeFilterConfig(),
             RuntimeFilter::Adaptive(
                 type,
-                makeGeometry(1_KiB, 1, 3, 0.05),
+                makeGeometry(1_KiB, 1, 3, 0.005),
                 /*distinct_keys_hint_=*/2'000'000,
                 /*distinct_keys_hint_matches_filter_key_=*/true));
     };
@@ -1049,6 +1076,156 @@ TEST(RuntimeFilterLookup, ConcurrentAddsPublishTheUnion)
     ASSERT_TRUE(merged);
     EXPECT_TRUE(merged->isReady());
     expectMask(merged->find(makeUInt64ColumnWithType({0, 1, 2, 3, 4, 5, 6, 7, 100}, type)), {1, 1, 1, 1, 1, 1, 1, 1, 0});
+}
+
+namespace
+{
+
+/// `count` distinct keys of `type` made from the numbers starting at `from`; `UInt8` keys wrap around.
+ColumnPtr makeKeysOfType(const DataTypePtr & type, UInt64 from, size_t count)
+{
+    const WhichDataType which(removeLowCardinality(type));
+    auto column = type->createColumn();
+    for (UInt64 number = from; number < from + count; ++number)
+    {
+        if (which.isString())
+            column->insert(Field(fmt::format("key_{}", number)));
+        else if (which.isFixedString())
+            column->insert(Field(String{static_cast<char>(number), static_cast<char>(number >> 8), static_cast<char>(number >> 16)}));
+        else if (which.isUInt128())
+            column->insert(Field((UInt128(number) << 64) | UInt128(number)));
+        else
+            column->insert(Field(number));
+    }
+    return column;
+}
+
+}
+
+TEST(RuntimeFilterLookup, SplitBlockBloomFilterFindsEveryInsertedKey)
+{
+    /// The probe blocks are larger than the hash batch, so a key is found across a batch boundary too.
+    tryRegisterFunctions();
+    const DataTypes types{
+        std::make_shared<DataTypeUInt8>(),
+        std::make_shared<DataTypeUInt32>(),
+        std::make_shared<DataTypeUInt64>(),
+        std::make_shared<DataTypeUInt128>(),
+        std::make_shared<DataTypeString>(),
+        std::make_shared<DataTypeFixedString>(3),
+        std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
+    for (const auto & type : types)
+    {
+        ApproximateSetRuntimeFilter filter(64_KiB, 3);
+        for (UInt64 from = 0; from < 3000; from += 1000)
+            filter.insert(makeKeysOfType(type, from, 1000));
+        for (UInt64 from = 0; from < 3000; from += 1500)
+        {
+            std::optional<size_t> rows_passed;
+            const auto mask = filter.find(ColumnWithTypeAndName(makeKeysOfType(type, from, 1500), type, "k"), rows_passed);
+            EXPECT_EQ(rows_passed, 1500) << type->getName();
+            EXPECT_EQ(countBytesInFilter(assert_cast<const ColumnUInt8 &>(*mask).getData()), 1500) << type->getName();
+        }
+    }
+}
+
+TEST(RuntimeFilterLookup, SplitBlockBloomFilterFalsePositiveRate)
+{
+    /// 100000 keys: 200 KiB is 16 bits per key, a false positive rate of 0.13% in theory, and 52500 bytes is 4.2 bits per
+    /// key, 29% in theory.
+    const auto type = makeUInt64Type();
+    for (const bool spread : {false, true})
+    {
+        const auto key = [&](UInt64 number) { return spread ? intHash64(number) : number; };
+        auto build = ColumnUInt64::create();
+        for (UInt64 number = 0; number < 100'000; ++number)
+            build->insertValue(key(number));
+        auto probe = ColumnUInt64::create();
+        for (UInt64 number = 100'000; number < 1'100'000; ++number)
+            probe->insertValue(key(number));
+        const ColumnPtr build_column = std::move(build);
+        const ColumnWithTypeAndName probe_column(std::move(probe), type, "k");
+
+        for (const auto & [bytes, max_false_positive_rate] : {std::pair<UInt64, double>{200_KiB, 0.005}, std::pair<UInt64, double>{52'500, 0.4}})
+        {
+            ApproximateSetRuntimeFilter filter(bytes, 3);
+            filter.insert(build_column);
+            std::optional<size_t> rows_passed;
+            filter.find(probe_column, rows_passed);
+            ASSERT_TRUE(rows_passed);
+            EXPECT_LT(static_cast<double>(*rows_passed) / 1'000'000, max_false_positive_rate) << bytes << " bytes, spread " << spread;
+        }
+    }
+}
+
+#ifdef DEBUG_OR_SANITIZER_BUILD
+TEST(RuntimeFilterLookupDeathTest, SplitBlockBloomFilterMerge)
+#else
+TEST(RuntimeFilterLookup, SplitBlockBloomFilterMerge)
+#endif
+{
+    const auto type = makeUInt64Type();
+    ApproximateSetRuntimeFilter destination(64_KiB, 3);
+    destination.insert(makeKeysOfType(type, 0, 1000));
+    ApproximateSetRuntimeFilter source(64_KiB, 3);
+    source.insert(makeKeysOfType(type, 1000, 1000));
+    destination.mergeFrom(source);
+    std::optional<size_t> rows_passed;
+    destination.find(ColumnWithTypeAndName(makeKeysOfType(type, 0, 2000), type, "k"), rows_passed);
+    EXPECT_EQ(rows_passed, 2000);
+
+    ApproximateSetRuntimeFilter smaller(32_KiB, 3);
+    try
+    {
+        destination.mergeFrom(smaller);
+        FAIL() << "Expected INCORRECT_DATA when merging Bloom filters of different sizes";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
+    }
+
+    const ApproximateSetRuntimeFilter classic(64_KiB, 3, ApproximateSetRuntimeFilter::Layout::Classic);
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_DEATH(destination.mergeFrom(classic), "Cannot merge runtime Bloom filters of different layouts");
+#else
+    try
+    {
+        destination.mergeFrom(classic);
+        FAIL() << "Expected LOGICAL_ERROR when merging Bloom filters of different layouts";
+    }
+    catch (Exception & e)
+    {
+        e.markAsLogged();
+        EXPECT_EQ(e.code(), ErrorCodes::LOGICAL_ERROR);
+    }
+#endif
+}
+
+TEST(RuntimeFilterLookup, OnlyAFilterThatIsNotTransportedUsesTheSplitBlockLayout)
+{
+    /// The split block layout rounds the size down to whole 32-byte blocks, the classic one keeps it.
+    const auto type = makeUInt64Type();
+    const auto make = [&](bool transported)
+    {
+        AdaptiveSetRuntimeFilter filter(type, makeGeometry(1000, /*exact_values_limit=*/1, 3, 1.0), std::nullopt, false);
+        if (transported)
+            filter.boundExactSetByKeyBytes();
+        filter.insert(makeUInt64Column({1, 2, 3}));
+        return filter;
+    };
+
+    const auto local = make(/*transported=*/false).describe();
+    EXPECT_EQ(local.kind, RuntimeFilterKind::BloomFilter);
+    EXPECT_EQ(local.bytes, 992);
+
+    auto transported = make(/*transported=*/true);
+    const auto transported_description = transported.describe();
+    EXPECT_EQ(transported_description.kind, RuntimeFilterKind::BloomFilter);
+    EXPECT_EQ(transported_description.bytes, 1000);
+    WriteBufferFromOwnString out;
+    EXPECT_NO_THROW(transported.serialize(out));
 }
 
 }
