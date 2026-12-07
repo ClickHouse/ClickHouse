@@ -7,7 +7,9 @@
 #include <base/cgroupsv2.h>
 #include <base/find_symbols.h>
 #include <base/EnumReflection.h>
+#if !defined(OS_WINDOWS)
 #include <sys/resource.h>
+#endif
 #include <Common/AsynchronousMetrics.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
@@ -1439,7 +1441,7 @@ void AsynchronousMetrics::update(TimePoint update_time, bool force_update)
                 "(`jemalloc.mergetree_arena.count` arenas). Holds long-lived table state, for every engine "
                 "and not only MergeTree: the storage object and its metadata as built by `StorageFactory::get`, "
                 "and for MergeTree also per-part metadata (`SerializationInfoByName`, `MergeTreeDataPartChecksums` tree, the "
-                "`Poco::LRUCache<String, ColumnSize>` delegates inside each `IMergeTreeDataPart`, the "
+                "subcolumn sizes cache of each `IMergeTreeDataPart`, the "
                 "per-part `ColumnSize`/`IndexSize` maps, `MinMaxIndex`, `VersionMetadataOnDisk`, and the "
                 "`MergeTreeDataPart{Compact,Wide}` object itself), metadata shared across parts of a table "
                 "(`NamesAndTypesList`, `column_name_to_position`, the `serializations` map and "
