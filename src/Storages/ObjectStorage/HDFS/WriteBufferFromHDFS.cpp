@@ -52,22 +52,6 @@ struct WriteBufferFromHDFS::WriteBufferFromHDFSImpl
         }
     }
 
-    /// `hdfsWrite` and `hdfsFlush` may keep incomplete chunks and packets buffered in the client, and the data becomes
-    /// complete only when the file is closed. So the file is closed at finalize, with the error propagated,
-    /// and not at destruction, where the error would be lost and the data would not be complete yet for a reader.
-    void close()
-    {
-        if (fout == nullptr)
-            return;
-
-        /// Not through `wrapErr`: the handle is freed by `hdfsCloseFile` even if it fails, so it cannot be retried.
-        int result = hdfsCloseFile(fs.get(), fout);
-        fout = nullptr;
-        if (result != 0)
-            throw Exception(ErrorCodes::NETWORK_ERROR, "Fail to close HDFS file: {}, hdfs_uri: {}, {}",
-                hdfs_file_path, hdfs_uri, std::string(hdfsGetLastError()));
-    }
-
     void removeFileOnCancel() noexcept
     {
         /// The same as before with libhdfs3: the file is closed, so the namenode does not wait for the lease to expire.
