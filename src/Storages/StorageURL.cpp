@@ -1503,6 +1503,11 @@ void StorageURLSink::initBuffers()
 
     auto poco_uri = parseURI(uri);
 
+    /// Checked on every write, not only when the table is created: `remote_url_allow_hosts` may have changed
+    /// since then. The check of `check_name_resolution` in the HTTP connection pool does not replace it,
+    /// because it lets through the hosts that the server connects to on its own (e.g. the endpoint of a disk).
+    context->getRemoteHostFilter().checkURL(poco_uri);
+
     auto write_buffer = BuilderWriteBufferFromHTTP(poco_uri)
         .withConnectionGroup(HTTPConnectionGroupType::STORAGE)
         .withMethod(http_method)
