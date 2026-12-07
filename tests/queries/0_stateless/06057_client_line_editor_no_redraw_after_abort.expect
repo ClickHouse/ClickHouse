@@ -1,0 +1,85 @@
+#!/usr/bin/expect -f
+
+# A key that ends the editing of a line draws the line for the last time by itself, and nothing draws it after that:
+# `Ctrl-C` has already written `^C` and has moved the cursor below the line.
+# In the vim mode, the handler of `Ctrl-C` sets the text of the line once more after the line is aborted. That text
+# was drawn again, after `^C` and in the row of the next prompt, if more than a millisecond had passed since
+# the previous redraw (a redraw that comes sooner is skipped), so it was seen mostly on a busy machine.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+# Escape is followed by a pause much longer than the escape delay of the vim mode (10 ms), so that it is not read as Meta.
+proc escape {} {
+    send -- "\033"
+    sleep 0.1
+}
+
+# Aborts the line. What is written between `^C` and the next prompt has nothing of the text of the line.
+proc abort {word} {
+    send -- "\003"
+    expect -re {\^C\r+\n(.*?):\) }
+    if {[string first $word $expect_out(1,string)] != -1} {
+        puts "The aborted line with '$word' is drawn after ^C"
+        exit 1
+    }
+}
+
+set client "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --progress-table off --progress no --highlight 0 --history_file=$history_file --vim"
+
+exec bash -c "rm -f $history_file"
+spawn bash -c $client
+expect ":) "
+
+# In the insert mode.
+send -- "SELECT 'first'"
+expect "first"
+abort "first"
+
+# In the normal mode.
+send -- "SELECT 'second'"
+expect "second"
+escape
+send -- "0"
+abort "second"
+
+# In the insert mode again, after a command of the normal mode.
+send -- "SELECT 'third"
+expect "third"
+escape
+send -- "A'"
+expect "third'"
+abort "third"
+
+# A text of two lines, with the cursor in the first one. Enter inserts a new line in the vim mode.
+send -- "SELECT 'fourth'\r"
+expect "fourth"
+escape
+send -- "k"
+abort "fourth"
+
+# The next line is edited as usual. Ctrl-J submits the query.
+send -- "SELECT format('<{}>', 'entered')\n"
+expect "<entered>"
+expect ":) "
+send -- "\004"
+expect eof
+
+exec bash -c "rm -f $history_file"

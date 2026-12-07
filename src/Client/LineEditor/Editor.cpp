@@ -530,7 +530,10 @@ InputResult Editor::editLine()
         if (handler)
         {
             next = handler(*key);
-            if (modified_state)
+            /// An action that ends the editing draws the line for the last time by itself (see `commitLine`
+            /// and `abortLine`), and the cursor can be below the line after that. What a handler does to the text
+            /// after such an action, as the one of `Ctrl-C` of the vim mode does, is not drawn.
+            if (modified_state && next == ActionResult::Continue)
                 refreshLine();
         }
         else if (editing_mode == 0)
