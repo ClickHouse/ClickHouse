@@ -1862,6 +1862,14 @@ def test_bucket_root_base_location(started_cluster):
     metadata = result.json()["metadata"]
     assert metadata["location"] == f"s3://{BUCKET}/{TABLES_DIRECTORY}/{metadata['table-uuid']}"
 
+    # A metadata file under the bucket root is inside the warehouse, so it registers again.
+    metadata_location = result.json()["metadata-location"]
+    assert requests.post(f"{tables}/events/unregister").status_code == 200
+    register = catalog_url(f"/v1/my_warehouse/namespaces/{ns}/register", node_aux)
+    result = requests.post(register, json={"name": "events2", "metadata-location": metadata_location})
+    assert result.status_code == 200, result.text
+    assert result.json()["metadata-location"] == metadata_location
+
 
 def test_auxiliary_keeper(started_cluster):
     # node_aux stores its state in the aux Keeper, which is chrooted to /aux_root.
