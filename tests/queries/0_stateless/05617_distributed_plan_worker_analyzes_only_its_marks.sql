@@ -1,3 +1,7 @@
+-- Disable force_primary_key_reverse_order: checks the exact number of marks selected by an `IN` set, and a
+-- descending key keeps one more boundary mark.
+SET force_primary_key_reverse_order = 0;
+
 -- A bucketed distributed read is pinned to the marks the coordinator selected. A worker task does not
 -- repeat the coordinator's index analysis: summed over the tasks, the selected marks equal those of the
 -- same query on a single node, and no task analyzes the primary key. Only when the worker can prune more
