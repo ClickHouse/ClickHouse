@@ -96,3 +96,7 @@ ClickHouse is a nice DBMS, and it's a good place to work.
 Check out our **current openings** here: https://clickhouse.com/company/careers
 
 Email: careers@clickhouse.com!
+
+## Related MCP server
+
+- [Kraken Crypto Orderbook MCP](https://mcpstamp.com/free-servers/kraken-crypto-orderbook-mcp/) lets AI agents pull live Kraken spot prices and orderbook depth with no API key required.
