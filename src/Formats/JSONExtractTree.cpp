@@ -209,7 +209,7 @@ const ColumnType * getStoredValue(const typename JSONParser::Element & element, 
 /// The text of the date time `value` of a type with `type_time_zone`, read in `time_zone` as the parsers below read it.
 Int64 readDateTimeInTimeZone(time_t value, const TimezoneMixin & type_time_zone, const DateLUTImpl & time_zone)
 {
-    const auto & text_time_zone = type_time_zone.hasExplicitTimeZone() ? type_time_zone.getTimeZone() : DateLUT::instance();
+    const auto & text_time_zone = type_time_zone.hasExplicitTimeZone() ? type_time_zone.getTimeZone() : DateLUT::serverTimezoneInstance();
     auto components = text_time_zone.toDateTimeComponents(value);
     return time_zone.makeDateTime(
         static_cast<Int16>(components.date.year), components.date.month, components.date.day,
@@ -1114,20 +1114,24 @@ public:
     }
 };
 
-/// Inside `DateLUT::ServerTimezoneScope` a type without a time zone is in the server time zone, as its serialization there.
-TimezoneMixin getEffectiveTimeZone(const TimezoneMixin & type)
+/// The `JSON` input writes a stored date time without a time zone in its type in the server time zone. Any other string, such as a
+/// stored `String` or `Date`, has the same text as in the `String` input.
+template <typename JSONParser>
+bool isTextInServerTimeZone(const typename JSONParser::Element & element)
 {
-    if (type.hasExplicitTimeZone() || !DateLUT::ServerTimezoneScope::isActive())
-        return type;
-    return TimezoneMixin();
-}
-
-/// The zone of `session_timezone`, or null for settings built by hand. Inside `DateLUT::ServerTimezoneScope` it is the server time zone.
-const DateLUTImpl * getSessionTimeZone(const FormatSettings & format_settings)
-{
-    if (format_settings.session_time_zone && DateLUT::ServerTimezoneScope::isActive())
-        return &DateLUT::serverTimezoneInstance();
-    return format_settings.session_time_zone;
+    if constexpr (std::is_same_v<JSONParser, ObjectColumnJSONParser>)
+    {
+        const IColumn * column = nullptr;
+        size_t row = 0;
+        const IDataType * type = nullptr;
+        if (!element.getStoredValue(column, row, type))
+            return false;
+        if (const auto * datetime_type = typeid_cast<const DataTypeDateTime *>(type))
+            return !datetime_type->hasExplicitTimeZone();
+        if (const auto * datetime64_type = typeid_cast<const DataTypeDateTime64 *>(type))
+            return !datetime64_type->hasExplicitTimeZone();
+    }
+    return false;
 }
 
 /// A declared time zone belongs to the value, so it wins; without one the value is read in the
@@ -1136,11 +1140,20 @@ const DateLUTImpl * getSessionTimeZone(const FormatSettings & format_settings)
 const DateLUTImpl & getTimeZoneToParseIn(const TimezoneMixin & type_time_zone, const FormatSettings & format_settings)
 {
     /// Settings built by hand, as in internal casts, carry no zone; the type's own then stands.
-    const auto * session_time_zone = getSessionTimeZone(format_settings);
-    if (!type_time_zone.hasExplicitTimeZone() && session_time_zone)
-        return *session_time_zone;
+    if (!type_time_zone.hasExplicitTimeZone() && format_settings.session_time_zone)
+        return *format_settings.session_time_zone;
 
     return type_time_zone.getTimeZone();
+}
+
+/// The zone to read the string `element` in as a date time of `type_time_zone`.
+template <typename JSONParser>
+const DateLUTImpl & getTimeZoneToParseIn(
+    const TimezoneMixin & type_time_zone, const typename JSONParser::Element & element, const FormatSettings & format_settings)
+{
+    if (!type_time_zone.hasExplicitTimeZone() && isTextInServerTimeZone<JSONParser>(element))
+        return DateLUT::serverTimezoneInstance();
+    return getTimeZoneToParseIn(type_time_zone, format_settings);
 }
 
 template <typename JSONParser>
@@ -1148,7 +1161,7 @@ class DateTimeNode : public JSONExtractTreeNode<JSONParser>, public TimezoneMixi
 {
 public:
     explicit DateTimeNode(const DataTypeDateTime & datetime_type)
-        : TimezoneMixin(getEffectiveTimeZone(datetime_type)), utc_time_zone(DateLUT::instance("UTC"))
+        : TimezoneMixin(datetime_type), utc_time_zone(DateLUT::instance("UTC"))
     {
     }
 
@@ -1172,12 +1185,12 @@ public:
             if (rejectBigInteger<JSONParser>(element, "DateTime", error))
                 return false;
 
+            const auto & parse_time_zone = getTimeZoneToParseIn<JSONParser>(*this, element, format_settings);
             size_t row = 0;
             const IDataType * type = nullptr;
             if (const auto * stored = getStoredValue<ColumnDateTime, JSONParser>(element, TypeIndex::DateTime, row, &type))
             {
-                value = readDateTimeInTimeZone(
-                    stored->getData()[row], assert_cast<const DataTypeDateTime &>(*type), getTimeZoneToParseIn(*this, format_settings));
+                value = readDateTimeInTimeZone(stored->getData()[row], assert_cast<const DataTypeDateTime &>(*type), parse_time_zone);
                 /// The schema-inference parser rejects such a value even when saturating.
                 if ((!saturate || insert_settings.parse_date_time_strings_as_schema_inference) && (value < 0 || value > 0xFFFFFFFF))
                 {
@@ -1191,8 +1204,8 @@ public:
                 /// With schema-inference parsing accept a string only if it would be inferred as a date time on
                 /// its own; the strict parser rejects numeric and fractional strings and out-of-range values.
                 const bool parsed = insert_settings.parse_date_time_strings_as_schema_inference
-                    ? tryInferDateTimeFromString(data, value, format_settings, getTimeZoneToParseIn(*this, format_settings), utc_time_zone)
-                    : tryParse(value, data, format_settings);
+                    ? tryInferDateTimeFromString(data, value, format_settings, parse_time_zone, utc_time_zone)
+                    : tryParse(value, data, format_settings, parse_time_zone);
                 if (!parsed)
                 {
                     error = fmt::format("cannot parse DateTime value here: {}", data);
@@ -1271,12 +1284,11 @@ public:
         return true;
     }
 
-    bool tryParse(time_t & value, std::string_view data, const FormatSettings & format_settings) const
+    bool tryParse(time_t & value, std::string_view data, const FormatSettings & format_settings, const DateLUTImpl & parse_time_zone) const
     {
         const bool saturate_on_overflow = !format_settings.throwOnDateTimeOverflow();
         const auto overflow = saturate_on_overflow ? DateTimeOverflow::Saturate : DateTimeOverflow::Report;
         ReadBufferFromMemory buf(data);
-        const auto & parse_time_zone = getTimeZoneToParseIn(*this, format_settings);
         switch (format_settings.date_time_input_format)
         {
             case FormatSettings::DateTimeInputFormat::Basic:
@@ -1483,7 +1495,7 @@ class DateTime64Node : public JSONExtractTreeNode<JSONParser>, public TimezoneMi
 {
 public:
     explicit DateTime64Node(const DataTypeDateTime64 & datetime64_type)
-        : TimezoneMixin(getEffectiveTimeZone(datetime64_type)), utc_time_zone(DateLUT::instance("UTC")), scale(datetime64_type.getScale())
+        : TimezoneMixin(datetime64_type), utc_time_zone(DateLUT::instance("UTC")), scale(datetime64_type.getScale())
     {
     }
 
@@ -1506,6 +1518,7 @@ public:
             if (rejectBigInteger<JSONParser>(element, "DateTime64", error))
                 return false;
 
+            const auto & parse_time_zone = getTimeZoneToParseIn<JSONParser>(*this, element, format_settings);
             size_t row = 0;
             const IDataType * type = nullptr;
             if (const auto * stored = getStoredValue<ColumnDateTime64, JSONParser>(element, TypeIndex::DateTime64, row, &type);
@@ -1521,7 +1534,6 @@ public:
                     --whole;
                     fraction += multiplier;
                 }
-                const auto & parse_time_zone = getTimeZoneToParseIn(*this, format_settings);
                 whole = readDateTimeInTimeZone(whole, assert_cast<const DataTypeDateTime64 &>(*type), parse_time_zone);
                 if (!DecimalUtils::tryGetDateTimeFromComponents(whole, fraction, scale, value))
                 {
@@ -1535,8 +1547,8 @@ public:
                 /// Accept a string only if it would be inferred as a date time on its own; the strict parser
                 /// rejects numeric and fractional strings and out-of-range values.
                 const bool parsed = insert_settings.parse_date_time_strings_as_schema_inference
-                    ? tryInferDateTime64FromString(data, value, format_settings, getTimeZoneToParseIn(*this, format_settings), utc_time_zone, scale)
-                    : tryParse(value, data, format_settings);
+                    ? tryInferDateTime64FromString(data, value, format_settings, parse_time_zone, utc_time_zone, scale)
+                    : tryParse(value, data, format_settings, parse_time_zone);
                 if (!parsed)
                 {
                     error = fmt::format("cannot parse DateTime64 value here: {}", data);
@@ -1623,10 +1635,9 @@ public:
         return true;
     }
 
-    bool tryParse(DateTime64 & value, std::string_view data, const FormatSettings & format_settings) const
+    bool tryParse(DateTime64 & value, std::string_view data, const FormatSettings & format_settings, const DateLUTImpl & parse_time_zone) const
     {
         ReadBufferFromMemory buf(data);
-        const auto & parse_time_zone = getTimeZoneToParseIn(*this, format_settings);
         switch (format_settings.date_time_input_format)
         {
             case FormatSettings::DateTimeInputFormat::Basic:
@@ -2585,7 +2596,7 @@ public:
                     if (auto it = variant_info.variant_name_to_discriminator.find("DateTime"); it != variant_info.variant_name_to_discriminator.end())
                     {
                         time_t value = 0;
-                        if (tryInferDateTimeFromString(data, value, format_settings, timeZoneForSchemaInference(format_settings), utc_time_zone_for_schema_inference))
+                        if (tryInferDateTimeFromString(data, value, format_settings, timeZoneForSchemaInference(element, format_settings), utc_time_zone_for_schema_inference))
                         {
                             insertValueIntoDynamicVariant<ColumnDateTime, UInt32>(variant_info, variant_column, static_cast<UInt32>(value), "DateTime");
                             return true;
@@ -2595,7 +2606,7 @@ public:
                     if (auto it = variant_info.variant_name_to_discriminator.find("DateTime64(9)"); it != variant_info.variant_name_to_discriminator.end())
                     {
                         DateTime64 value;
-                        if (tryInferDateTime64FromString(data, value, format_settings, timeZoneForSchemaInference(format_settings), utc_time_zone_for_schema_inference))
+                        if (tryInferDateTime64FromString(data, value, format_settings, timeZoneForSchemaInference(element, format_settings), utc_time_zone_for_schema_inference))
                         {
                             insertValueIntoDynamicVariant<ColumnDateTime64, DateTime64>(variant_info, variant_column, value, "DateTime64(9)");
                             return true;
@@ -2742,7 +2753,7 @@ private:
             {
                 auto data = element.getString();
 
-                if (auto type = tryInferDateOrDateTimeFromString(data, format_settings, timeZoneForSchemaInference(format_settings)))
+                if (auto type = tryInferDateOrDateTimeFromString(data, format_settings, timeZoneForSchemaInference(element, format_settings)))
                     return type;
 
                 if (format_settings.json.try_infer_numbers_from_strings)
@@ -2811,10 +2822,11 @@ private:
     const DateLUTImpl & utc_time_zone_for_schema_inference = DateLUT::instance("UTC");
 
     /// Settings that carry no zone keep the one captured when the node was built.
-    const DateLUTImpl & timeZoneForSchemaInference(const FormatSettings & format_settings) const
+    const DateLUTImpl & timeZoneForSchemaInference(const typename JSONParser::Element & element, const FormatSettings & format_settings) const
     {
-        const auto * session_time_zone = getSessionTimeZone(format_settings);
-        return session_time_zone ? *session_time_zone : time_zone_for_schema_inference;
+        if (isTextInServerTimeZone<JSONParser>(element))
+            return DateLUT::serverTimezoneInstance();
+        return format_settings.session_time_zone ? *format_settings.session_time_zone : time_zone_for_schema_inference;
     }
 
     /// Avoid building JSONExtractTreeNode for the same data types on each row by using cache.
@@ -3372,7 +3384,7 @@ private:
                 if (format_settings.try_infer_dates && tryInferDateFromString(data, scalar.date))
                     scalar.kind = ScalarKind::Date;
                 else if (format_settings.try_infer_datetimes && tryInferDateTimeOrDateTime64FromString(
-                             data, format_settings, timeZoneForSchemaInference(format_settings), utc_time_zone_for_schema_inference,
+                             data, format_settings, timeZoneForSchemaInference(element, format_settings), utc_time_zone_for_schema_inference,
                              is_datetime64, scalar.datetime, scalar.datetime64))
                     scalar.kind = is_datetime64 ? ScalarKind::DateTime64 : ScalarKind::DateTime;
                 else
@@ -3509,10 +3521,11 @@ private:
     const DateLUTImpl & utc_time_zone_for_schema_inference = DateLUT::instance("UTC");
 
     /// Settings that carry no zone keep the one captured when the node was built.
-    const DateLUTImpl & timeZoneForSchemaInference(const FormatSettings & format_settings) const
+    const DateLUTImpl & timeZoneForSchemaInference(const typename JSONParser::Element & element, const FormatSettings & format_settings) const
     {
-        const auto * session_time_zone = getSessionTimeZone(format_settings);
-        return session_time_zone ? *session_time_zone : time_zone_for_schema_inference;
+        if (isTextInServerTimeZone<JSONParser>(element))
+            return DateLUT::serverTimezoneInstance();
+        return format_settings.session_time_zone ? *format_settings.session_time_zone : time_zone_for_schema_inference;
     }
 
     enum class JSONElementType
