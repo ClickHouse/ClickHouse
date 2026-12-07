@@ -12,6 +12,7 @@
 #include <Common/StackTrace.h>
 #include <Common/StringUtils.h>
 #include <Common/Hex.h>
+#include <base/pathToString.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Core/UUID.h>
@@ -126,7 +127,9 @@ namespace
     /// This prevents a corrupted or tampered backup from accessing files outside the intended directories during restore.
     void validateFileNameFromBackup(const String & file_name, const String & field_name, const String & backup_name_for_logging)
     {
-        fs::path path(file_name);
+        /// `pathFromString`, not the `fs::path` constructor: the name is UTF-8, which on Windows the
+        /// constructor would decode through the active code page.
+        fs::path path = pathFromString(file_name);
 
         /// Reject absolute or rooted paths.
         if (path.is_absolute() || path.has_root_name() || path.has_root_directory())
@@ -161,7 +164,11 @@ namespace
         /// The name is kept verbatim, and `listFiles` cuts a directory prefix off it by byte offset, so a
         /// name that is not already normalized yields a remainder that is rooted or escapes its directory.
         /// Compare the strings: two `fs::path` objects compare element-wise, so "a//b" equals "a/b".
-        if (normalized.string() != file_name)
+        /// `pathToGenericString`: a path inside a backup is always `/`-separated and UTF-8, while
+        /// `string` renders the preferred separator of the host and, on Windows, the active code page,
+        /// which would make every name with a directory or a non-ASCII character in it compare unequal
+        /// to itself.
+        if (pathToGenericString(normalized) != file_name)
             throw Exception(
                 ErrorCodes::INSECURE_PATH,
                 "Backup {}: <{}> {} is not a normalized path, which is not allowed",
@@ -509,14 +516,12 @@ UInt64 BackupImpl::getCompressedSize() const
 
 size_t BackupImpl::getNumReadFiles() const
 {
-    std::lock_guard lock{mutex};
-    return num_read_files;
+    return num_read_files.load(std::memory_order_relaxed);
 }
 
 UInt64 BackupImpl::getNumReadBytes() const
 {
-    std::lock_guard lock{mutex};
-    return num_read_bytes;
+    return num_read_bytes.load(std::memory_order_relaxed);
 }
 
 void BackupImpl::writeBackupMetadata()
@@ -1411,8 +1416,7 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
     // an empty buffer without consulting `file_infos`.
     if (size_and_checksum.first == 0)
     {
-        std::lock_guard lock{mutex};
-        ++num_read_files;
+        num_read_files.fetch_add(1, std::memory_order_relaxed);
         return std::make_unique<ReadBufferFromOutsideMemoryFile>(file_name, std::string_view{});
     }
 
@@ -1475,12 +1479,9 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
         base_read_buffer = base->readFile(info.file_name, std::pair{info.base_size, info.base_checksum});
     }
 
-    {
-        /// Update number of read files.
-        std::lock_guard lock{mutex};
-        ++num_read_files;
-        num_read_bytes += info.size;
-    }
+    /// Update number of read files.
+    num_read_files.fetch_add(1, std::memory_order_relaxed);
+    num_read_bytes.fetch_add(info.size, std::memory_order_relaxed);
 
     if (!info.base_size)
     {
@@ -1569,11 +1570,8 @@ size_t BackupImpl::copyObjectKeyEntryToDiskSynced(
     /// fdatasync the contents so a restored part survives power loss (see copyFileToDisk above).
     write_buffer->sync();
 
-    {
-        std::lock_guard lock{mutex};
-        ++num_read_files;
-        num_read_bytes += info.size;
-    }
+    num_read_files.fetch_add(1, std::memory_order_relaxed);
+    num_read_bytes.fetch_add(info.size, std::memory_order_relaxed);
     return info.size;
 }
 
@@ -1608,8 +1606,7 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
                 destination_disk->createFile(destination_path);
             }
         }
-        std::lock_guard lock{mutex};
-        ++num_read_files;
+        num_read_files.fetch_add(1, std::memory_order_relaxed);
         return 0;
     }
 
@@ -1663,9 +1660,8 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
     if (file_copied)
     {
         /// The file is already copied, but `num_read_files` is not updated yet.
-        std::lock_guard lock{mutex};
-        ++num_read_files;
-        num_read_bytes += info.size;
+        num_read_files.fetch_add(1, std::memory_order_relaxed);
+        num_read_bytes.fetch_add(info.size, std::memory_order_relaxed);
     }
     else
     {
@@ -1763,7 +1759,7 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
     bool from_immutable_file = entry->isFromImmutableFile();
     String src_file_desc = src_file_path.empty() ? "memory buffer" : ("file " + src_file_path);
 
-    if (info.data_file_name.empty())
+    if (!info.hasDataToWrite())
     {
         LOG_TRACE(log, "Writing backup for file {} from {}: skipped, {}", info.data_file_name, src_file_desc, !info.size ? "empty" : "base backup has it");
         return;
