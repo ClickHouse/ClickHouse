@@ -72,11 +72,14 @@ static void removeColumnsWithEmptyNames(NamesAndTypesList & names_and_types)
         names_and_types.end());
 }
 
-/// The schema readers of text formats use the schema inference hints while they infer the types, but the schema readers
-/// of formats that store the types in the data (like Parquet, ORC, Arrow and Avro) don't. Apply the hints to the resulting
-/// schema, so they work for all formats. For the formats whose schema readers already use the hints, this changes nothing.
+/// The schema readers of text formats apply `schema_inference_hints` while they infer the types, but the schema readers
+/// of formats that store the types in the data (like `Parquet`, `ORC`, `Arrow` and `Avro`) don't. Apply the hints to the
+/// resulting schema, so they work for all formats. For the formats whose schema readers already apply them, this changes nothing.
 /// The schema is put into the schema cache before the hints are applied, so the cache keeps the types from the data.
-static ColumnsDescription applySchemaInferenceHints(ColumnsDescription columns, const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
+static ColumnsDescription applySchemaInferenceHints(
+    ColumnsDescription columns,
+    const std::optional<FormatSettings> & format_settings,
+    const ContextPtr & context)
 {
     String hints_str;
     if (format_settings)
@@ -91,7 +94,8 @@ static ColumnsDescription applySchemaInferenceHints(ColumnsDescription columns, 
     String hints_parsing_error;
     if (!tryParseColumnsListFromString(hints_str, hints, context, hints_parsing_error))
     {
-        LOG_WARNING(getLogger("SchemaInference"), "Couldn't parse schema inference hints: {}. This setting will be ignored", hints_parsing_error);
+        LOG_WARNING(
+            getLogger("SchemaInference"), "Couldn't parse schema inference hints: {}. This setting will be ignored", hints_parsing_error);
         return columns;
     }
 
@@ -229,7 +233,8 @@ try
 
                         auto cached_names_and_types = iterator_data.cached_columns->getAll();
                         removeColumnsWithEmptyNames(cached_names_and_types);
-                        return {applySchemaInferenceHints(ColumnsDescription(cached_names_and_types), format_settings, context), *format_name};
+                        return {
+                            applySchemaInferenceHints(ColumnsDescription(cached_names_and_types), format_settings, context), *format_name};
                     }
 
                     schemas_for_union_mode.emplace_back(iterator_data.cached_columns->getAll(), read_buffer_iterator.getLastFilePath());
