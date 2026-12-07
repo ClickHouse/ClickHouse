@@ -39,27 +39,22 @@ echo '-- the stack is checked when the depth is unlimited --'
 { echo -n 'print x = '; repeat 'abs(' 20000; echo -n '1'; repeat ')' 20000; } | kql_error 'function calls' '&max_parser_depth=0'
 { repeat '(' 100000; echo -n 'print x = 1'; repeat ')' 100000; } | kql_error 'tabular parentheses' '&max_parser_depth=0'
 
-echo '-- nesting built by a chain of let bindings, deeper than the parser recurses --'
-# Each call of `f` wraps its argument in 300 pairs of parentheses, so `t300` nests 90000 levels deep.
-let_chain()
+echo '-- nesting built by tabular functions, deeper than the parser recurses --'
+# Each statement nests shallowly, because a TSan build allows only 5% of the stack to be used.
+# $1: the body of `f0`. Every next function calls the previous one twice, so `t` nests 16384 bodies.
+nested_calls()
 {
-    echo "let f = (T: (*)) { $(repeat '(' 300)T$(repeat ')' 300) };"
+    echo "let f0 = (T: (*)) { $1 };"
+    for i in {1..14}; do echo "let f${i} = (T: (*)) { f$((i - 1))(f$((i - 1))(T)) };"; done
     echo 'let t0 = print x = 1;'
-    for i in {1..300}; do echo "let t${i} = f(t$((i - 1)));"; done
+    echo 'let t = f14(t0);'
 }
-{ let_chain; echo 't300 | count'; } | kql_error 'translated' ''
-{ let_chain; echo 'print x = 1'; } | ${CLICKHOUSE_CURL} -sS "$url" --data-binary @-
-
-# Here each level is used twice by the next one, so the nested expressions have several owners.
-{
-    echo 'let g = (T: (*)) { T | join (T) on x };'
-    echo 'let t0 = print x = 1;'
-    opening=$(repeat 'g(' 200)
-    closing=$(repeat ')' 200)
-    for i in {1..100}; do echo "let t${i} = ${opening}t$((i - 1))${closing};"; done
-    echo 'print x = 1'
-} | ${CLICKHOUSE_CURL} -sS "$url" --data-binary @-
+nested="$(repeat '(' 20)T$(repeat ')' 20)"
+{ nested_calls "$nested"; echo 't | count'; } | kql_error 'translated' ''
+{ nested_calls "$nested"; echo 'print x = 1'; } | ${CLICKHOUSE_CURL} -sS "$url" --data-binary @-
+# Here `f0` uses its argument twice, so the nested expressions have several owners.
+{ nested_calls "$nested | join (T) on x"; echo 'print x = 1'; } | ${CLICKHOUSE_CURL} -sS "$url" --data-binary @-
 
 echo '-- moderate nesting still works --'
-{ echo -n 'print x = '; repeat '(' 100; echo -n '- - 1'; repeat ')' 100; } | ${CLICKHOUSE_CURL} -sS "$url" --data-binary @-
+{ echo -n 'print x = '; repeat '(' 20; echo -n '- - 1'; repeat ')' 20; } | ${CLICKHOUSE_CURL} -sS "$url" --data-binary @-
 echo 'print x = ((1))' | ${CLICKHOUSE_CURL} -sS "${url}&max_parser_depth=0" --data-binary @-

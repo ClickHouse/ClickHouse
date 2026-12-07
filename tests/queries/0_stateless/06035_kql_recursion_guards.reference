@@ -10,7 +10,7 @@ dynamic TOO_DEEP_RECURSION
 parentheses TOO_DEEP_RECURSION
 function calls TOO_DEEP_RECURSION
 tabular parentheses TOO_DEEP_RECURSION
--- nesting built by a chain of let bindings, deeper than the parser recurses --
+-- nesting built by tabular functions, deeper than the parser recurses --
 translated TOO_DEEP_RECURSION
 1
 1
