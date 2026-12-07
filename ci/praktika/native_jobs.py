@@ -926,7 +926,6 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
                     "report": body,
                     "param_1": "",
                     "summary": "",
-                    "review": "",
                     "coverage": "",
                 },
             )

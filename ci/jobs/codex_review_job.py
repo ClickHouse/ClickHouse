@@ -37,18 +37,14 @@ import urllib.parse
 from ci.jobs.scripts.workflow_hooks.review_threads import (
     KV_CHANGE_DIFF_HASH,
     KV_REVIEW_STATE,
-    KV_STATE_COMMENT_ID,
-    KV_SUMMARY_COMMENT_ID,
+    REVIEW_COMMENT_TAG,
     REVIEW_STATE_BLOCKED,
     REVIEW_STATE_GREEN,
-    REVIEW_SUMMARY_MARKER,
     change_diff_hash,
-    create_pr_comment,
     fetch_live_labels,
     get_unresolved_review_threads_count,
-    render_review_state_body,
+    review_state_marker,
     review_threads_gate_bypassed,
-    update_pr_comment,
 )
 from ci.praktika import Secret
 from ci.praktika._environment import _Environment
@@ -284,34 +280,18 @@ def _pre_review_prompt(info):
     )
 
 
-def _upsert_comment(info, kv_id_key, body):
-    """Update the comment whose id the `review_state.py` pre-hook cached under
-    `kv_id_key`, in place; create it if the pre-hook did not (it failed, or is not
-    registered). Raises on failure, so the job fails loudly if it cannot post."""
-    comment_id = info.get_kv_data(kv_id_key)
-    if comment_id:
-        update_pr_comment(info, comment_id, body)
-    else:
-        create_pr_comment(info, body)
+def _post_review_comment(diff_hash, verdict):
+    """Post (or update in place) the standalone review comment: the agent's summary
+    from REVIEW_FILE followed by the hidden review-state marker (the change hash and
+    the gate `verdict`), which `filter_job` and this job read on the next run.
 
-
-def _post_summary(info):
-    """Update the human-readable review summary comment with REVIEW_FILE, prefixed
-    with `REVIEW_SUMMARY_MARKER` so the pre-hook can find it. Raises on failure."""
+    The review is its own comment because `native_jobs.py` does not reserve the
+    `review` tag in its combined report comment, so `post_updateable_comment` creates
+    a separate one and the config run never resets it. Raises on failure."""
     with open(REVIEW_FILE, encoding="utf-8") as f:
-        body = f"{REVIEW_SUMMARY_MARKER}\n{f.read()}"
-    _upsert_comment(info, KV_SUMMARY_COMMENT_ID, body)
-
-
-def _post_review_state(info, diff_hash, verdict):
-    """Record the review-state marker for the current change - its hash and the gate
-    `verdict` (`REVIEW_STATE_GREEN` / `REVIEW_STATE_BLOCKED`) - which `filter_job` and
-    this job read from kv on the next run. Raises on failure."""
-    _upsert_comment(
-        info,
-        KV_STATE_COMMENT_ID,
-        render_review_state_body(diff_hash, verdict, outdated=False),
-    )
+        body = f"{f.read()}\n\n{review_state_marker(diff_hash, verdict)}\n"
+    if not GH.post_updateable_comment(comment_tags_and_bodies={REVIEW_COMMENT_TAG: body}):
+        raise RuntimeError("Failed to post the review comment")
 
 
 _APPROVED_REVIEWS_QUERY = """
@@ -624,8 +604,8 @@ def _review_threads_gate(info, bypass):
 def review(info, skip_model):
     """Review the current change, unless `skip_model` - its change was already
     reviewed (same `change_diff_hash`), so the model pass is skipped and only the
-    live thread gate below applies. The human-readable summary is posted only when
-    the model runs; the review-state marker is updated by the caller either way."""
+    live thread gate below applies. The review comment (summary + state marker) is
+    posted by the caller when the model ran; on a skip it keeps the previous one."""
     os.makedirs("./ci/tmp", exist_ok=True)
     if skip_model:
         print("This change was already reviewed - skipping the codex pass, evaluating the review threads only")
@@ -640,7 +620,6 @@ def review(info, skip_model):
             _update_approval(info, cyber_risk_flagged=True)
         raise
     _update_approval(info, bool(flagged_sessions))
-    _post_summary(info)
 
 
 if __name__ == "__main__":
@@ -682,13 +661,13 @@ if __name__ == "__main__":
             )
             print(f"Review threads gate: blocked [{blocked}] ({description})")
             info_str = description
-            # Record the state marker for this change so the next run can skip the
-            # model pass, and skip the whole job once the verdict is green.
-            if diff_hash is not None:
-                _post_review_state(
-                    pr_info,
-                    diff_hash,
-                    REVIEW_STATE_BLOCKED if blocked else REVIEW_STATE_GREEN,
+            # When the model ran, post the review comment with the summary and the
+            # state marker (the change hash and this verdict), which the next run
+            # reads to skip the model pass, or the whole job once the verdict is
+            # green. On a skip the previous comment and its marker are kept.
+            if not reviewed_this_change and diff_hash is not None:
+                _post_review_comment(
+                    diff_hash, REVIEW_STATE_BLOCKED if blocked else REVIEW_STATE_GREEN
                 )
             if blocked:
                 status = Result.Status.FAIL

@@ -12,19 +12,18 @@ turns red while blocking threads are unresolved, and the expensive jobs
 with them the merge). `.github/workflows/rerun_on_review_threads.yml` re-runs the
 pipeline once the threads are resolved.
 
-The job records what it reviewed in a review-state marker comment: the hash of
-the change (`change_diff_hash`) and the gate verdict. `filter_job.should_skip_job`
-reads it to skip the whole job when the exact change was already reviewed with no
-blocking findings; the job itself reads it to skip the expensive model pass when
-the change is unchanged and only re-evaluate the live threads. This module
+The job records what it reviewed in a hidden marker in its (standalone) review
+comment: the hash of the change (`change_diff_hash`) and the gate verdict. The
+`review_state.py` pre-hook caches these in kv data, so `filter_job.should_skip_job`
+skips the whole job when the exact change was already reviewed with no blocking
+findings, and the job skips the expensive model pass and only re-evaluates the live
+threads when the change is unchanged - neither making an extra API call. This module
 provides those primitives (thread counting, the diff hash and the marker read).
 """
 
 import hashlib
 import json
-import os
 import re
-import tempfile
 
 from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
 from ci.praktika.gh import GH
@@ -37,48 +36,30 @@ AI_REVIEW_BOT_LOGIN = "clickhouse-gh"
 # suffix, so the plain `AI_REVIEW_BOT_LOGIN` is used there.
 AI_REVIEW_BOT_REST_LOGIN = f"{AI_REVIEW_BOT_LOGIN}[bot]"
 
+# The `post_updateable_comment` tag of the standalone AI review summary comment.
+# `native_jobs.py` deliberately does not reserve this tag in its combined report
+# comment, so the review is its own comment and the config run never resets it.
+REVIEW_COMMENT_TAG = "review"
+
 # Verdicts recorded in the review-state marker (see `fetch_review_state`).
 REVIEW_STATE_GREEN = "green"
 REVIEW_STATE_BLOCKED = "blocked"
-# The machine-readable marker the review-state comment carries: the hash of the
-# change that was reviewed and the gate verdict for it. The config-time pre-hook
-# `review_state.py` reads it, and `filter_job.should_skip_job` and the `Code Review`
-# job read the parsed values from kv data to tell whether this exact change was
-# already reviewed.
+# The hidden marker the `Code Review` job embeds in its review comment: the hash of
+# the change it reviewed and the gate verdict. The `review_state.py` pre-hook reads
+# it, and `filter_job.should_skip_job` and the job read the parsed values from kv to
+# tell whether this exact change was already reviewed.
 REVIEW_STATE_MARKER_RE = re.compile(r"code-review-state:\s*hash=(\S+)\s+verdict=(\S+)")
-# Identifies the human-readable AI review summary comment.
-REVIEW_SUMMARY_MARKER = "<!-- ai-review-summary -->"
 
-# kv data keys written by the `review_state.py` pre-hook (config time) so that
-# `filter_job` and the `Code Review` job need no extra GitHub API calls: the hash
-# of the current change, the recorded [hash, verdict] (or None), and the ids of the
-# summary and state comments to update in place (None until first created).
+# kv data keys the `review_state.py` pre-hook writes (config time) so that
+# `filter_job` and the `Code Review` job need no extra GitHub API calls: the hash of
+# the current change, and the recorded [hash, verdict] (or None).
 KV_CHANGE_DIFF_HASH = "change_diff_hash"
 KV_REVIEW_STATE = "review_state"
-KV_SUMMARY_COMMENT_ID = "review_summary_comment_id"
-KV_STATE_COMMENT_ID = "review_state_comment_id"
 
 
 def review_state_marker(diff_hash, verdict):
-    return f"code-review-state: hash={diff_hash} verdict={verdict}"
+    return f"<!-- code-review-state: hash={diff_hash} verdict={verdict} -->"
 
-
-def render_review_state_body(diff_hash, verdict, outdated):
-    """The review-state comment body: a short human note and the hidden marker that
-    `fetch_review_comments` parses. `outdated` means the recorded review is for a
-    different change than the current one."""
-    if outdated:
-        note = "⚠️ Outdated - the change moved on; a fresh review will update this."
-    elif verdict == REVIEW_STATE_GREEN:
-        note = "no unresolved blocking findings for this change."
-    elif verdict == REVIEW_STATE_BLOCKED:
-        note = (
-            "this change has unresolved blocking findings; resolve them, re-run this "
-            "check to proceed, or add the `ignore-unresolved-threads` label."
-        )
-    else:
-        note = "pending for this change."
-    return f"AI review state: {note}\n\n<!-- {review_state_marker(diff_hash, verdict)} -->\n"
 
 # Only blocking threads hold the gate. A thread is informational when its first
 # comment starts with a non-blocking severity tag, such as the `[P2]` or `[Major]`
@@ -132,77 +113,24 @@ def change_diff_hash(info):
     return hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
 
 
-def fetch_review_comments(info):
-    """One listing of the PR's comments, returning what the pre-hook caches in kv:
-    `{summary_id, state_id, state_hash, state_verdict}`. Any absent piece is None.
-    Raises on API failure.
+def fetch_review_state(info):
+    """(diff_hash, verdict) from the review comment's state marker, or None if there
+    is none. Raises on API failure.
 
-    Only comments authored by the review app itself are read (an exact `Bot` whose
-    login is the app's `<slug>[bot]`), so a planted comment cannot forge a review
-    state and skip the review or flip the gate.
+    Only a marker in a comment authored by the review app itself is read (an exact
+    `Bot` whose login is the app's `<slug>[bot]`), so a planted comment cannot forge
+    a review state and skip the review or flip the gate.
     """
     out = GH.get_output_with_retries(
         f"gh api repos/{info.repo_name}/issues/{info.pr_number}/comments --paginate "
-        f'--jq \'.[] | select(.user.type == "Bot" and .user.login == "{AI_REVIEW_BOT_REST_LOGIN}") '
-        "| {id, body} | @json'",
+        f'--jq \'.[] | select(.user.type == "Bot" and .user.login == "{AI_REVIEW_BOT_REST_LOGIN}") | .body\'',
         verbose=True,
         strict=True,
     )
-    result = {
-        "summary_id": None,
-        "state_id": None,
-        "state_hash": None,
-        "state_verdict": None,
-    }
-    for line in out.splitlines():
-        if not line.strip():
-            continue
-        comment = json.loads(line)
-        body = comment.get("body") or ""
-        if REVIEW_SUMMARY_MARKER in body:
-            result["summary_id"] = comment["id"]
-        match = REVIEW_STATE_MARKER_RE.search(body)
-        if match:
-            result["state_id"] = comment["id"]
-            result["state_hash"], result["state_verdict"] = match.group(1), match.group(2)
-    return result
-
-
-def _comment_body_file(body):
-    with tempfile.NamedTemporaryFile(
-        "w", suffix=".md", delete=False, encoding="utf-8"
-    ) as f:
-        f.write(body)
-        return f.name
-
-
-def create_pr_comment(info, body):
-    """Create a PR comment and return its id. Raises on API failure."""
-    path = _comment_body_file(body)
-    try:
-        out = GH.get_output_with_retries(
-            f"gh api --method POST repos/{info.repo_name}/issues/{info.pr_number}/comments "
-            f"-F body=@{path} --jq .id",
-            verbose=True,
-            strict=True,
-        )
-    finally:
-        os.unlink(path)
-    return int(out.strip())
-
-
-def update_pr_comment(info, comment_id, body):
-    """Update the PR comment `comment_id` in place. Raises on API failure."""
-    path = _comment_body_file(body)
-    try:
-        GH.get_output_with_retries(
-            f"gh api --method PATCH repos/{info.repo_name}/issues/comments/{comment_id} "
-            f"-F body=@{path}",
-            verbose=True,
-            strict=True,
-        )
-    finally:
-        os.unlink(path)
+    match = REVIEW_STATE_MARKER_RE.search(out)
+    if not match:
+        return None
+    return match.group(1), match.group(2)
 
 
 def fetch_live_labels(info):
