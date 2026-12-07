@@ -31,9 +31,8 @@ PartProperties makeExpiredPart(const std::string & name)
             .has_any_non_finished_row_ttls = true,
             .has_any_non_finished_column_ttls = false,
             .part_min_ttl = now - 10,
-            .part_max_ttl = now - 10,
+            .drop_ttl = now - 10,
             .column_min_ttl = 0,
-            .rows_ttl_expired = true,
         },
         .recompression_ttl_info = PartProperties::RecompressTTLInfo{.will_change_codec = true, .next_recompress_ttl = now - 10},
     };
@@ -95,7 +94,7 @@ TEST(TTLMergeSelector, DropIsNeverPostponed)
     stats["1"].delete_ttl_applied_at = now;
     stats["2"].recompression_ttl_applied_at = now;
 
-    EXPECT_EQ(selectedPartitions(TTLPartDropMergeSelector(stats, now, /*max_parts_to_drop_at_once_=*/0, /*only_rows_ttl_expired_=*/true)), (Partitions{"1", "2"}));
+    EXPECT_EQ(selectedPartitions(TTLPartDropMergeSelector(stats, now, /*max_parts_to_drop_at_once_=*/0)), (Partitions{"1", "2"}));
 }
 
 TEST(TTLMergeSelector, TimeoutOverflowPostponesForever)

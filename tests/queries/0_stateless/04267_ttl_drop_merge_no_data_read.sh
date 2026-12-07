@@ -207,9 +207,8 @@ ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_ttl_drop_idx;"
 
 # -------------------------------------------------------------------
 # Case 4: WHERE-clause TTL does NOT short-circuit
-# TTLPartDropMergeSelector assigns TTLDrop based on part_max_ttl even with
-# a WHERE clause. Our short-circuit detects the WHERE clause and falls
-# through to the normal pipeline, so data IS read.
+# A WHERE-clause TTL keeps the rows it does not match, so the part is not
+# dropped: a TTL delete merge reads the data.
 # -------------------------------------------------------------------
 echo "-- Case 4: WHERE-clause TTL is not short-circuited"
 
@@ -353,10 +352,8 @@ ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_ttl_col;"
 
 # -------------------------------------------------------------------
 # Case 7: Rows TTL + GROUP BY TTL — not short-circuited
-# hasOnlyRowsTTL is false when GROUP BY TTL is present, so data IS read.
-# After the first merge, surviving rows still have expired TTL, so
-# TTLPartDropMergeSelector may re-select the single merged part for
-# another TTLDrop merge. Filter by length(merged_from) > 1 to only
+# A GROUP BY TTL writes the aggregated rows back, so the part is not dropped:
+# a TTL delete merge reads the data. Filter by length(merged_from) > 1 to only
 # look at the merge that actually combined two source parts.
 # -------------------------------------------------------------------
 echo "-- Case 7: Rows TTL + GROUP BY TTL is not short-circuited"
@@ -372,7 +369,6 @@ ${CLICKHOUSE_CLIENT} -q "
     ORDER BY id
     TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value)
     SETTINGS
-        ttl_only_drop_parts = 1,
         merge_with_ttl_timeout = 0,
         min_bytes_for_wide_part = 1;
 

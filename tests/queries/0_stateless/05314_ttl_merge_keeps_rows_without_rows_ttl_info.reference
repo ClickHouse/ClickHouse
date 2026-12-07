@@ -1,15 +1,15 @@
 A	200	1
-A	['TTLDropMerge']
-M	200	1
+A	['RegularMerge']
+M	200	2
 M	['TTLDropMerge']
 B	200	1
-B	['TTLDropMerge']
+B	['RegularMerge']
 R	200	1
-R	['TTLDropMerge']
+R	['RegularMerge']
 W	200	1
-W	['TTLDropMerge']
+W	['TTLDeleteMerge']
 G	200	1
-G	['TTLDropMerge']
+G	['TTLDeleteMerge']
 U-h	100	1
 U-h	Horizontal
 U-v	100	1

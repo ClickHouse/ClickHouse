@@ -117,39 +117,6 @@ def ttl_merge_entry(table):
     ).strip()
 
 
-def wait_for_entry_postponed_on_size(table, timeout=60):
-    """Wait for a merge entry of `table` to be refused by the source-parts-size gate."""
-    deadline = time.monotonic() + timeout
-    entry = ""
-    while time.monotonic() < deadline:
-        entry = ttl_merge_entry(table)
-        if "source parts size" in entry:
-            return entry
-        time.sleep(1)
-    raise AssertionError(
-        f"no merge entry of {table} was postponed on source parts size within {timeout}s; "
-        f"last queue state:\n{entry}"
-    )
-
-
-def wait_for_queued_drop(table, timeout=90):
-    """Wait for a whole-part drop of `table` to be queued without having been tried."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        queued = query_int(
-            "SELECT count() FROM system.replication_queue "
-            f"WHERE database = currentDatabase() AND table = '{table}' "
-            "AND type = 'MERGE_PARTS' AND merge_type = 'TTLDrop' AND num_postponed = 0"
-        )
-        if queued > 0:
-            return
-        time.sleep(1)
-    raise AssertionError(
-        f"no whole-part drop of {table} was queued within {timeout}s; last queue state:\n"
-        + ttl_merge_entry(table)
-    )
-
-
 def part_bytes(table):
     return query_int(
         "SELECT sum(bytes_on_disk) FROM system.parts WHERE active "
@@ -268,17 +235,13 @@ def test_fully_expired_drop_is_not_postponed_by_source_size(started_cluster):
     node.query("DROP TABLE t_a SYNC")
 
 
-def test_row_retaining_drop_is_still_postponed_by_source_size(started_cluster):
-    """A whole-part drop that keeps rows must keep the gate and reserve room for its rows.
+def test_group_by_ttl_is_not_a_drop(started_cluster):
+    """A GROUP BY TTL that has expired for a whole part is applied by a TTL delete merge.
 
-    A GROUP BY TTL expires a part as a whole, so the merge is selected and tagged the same
-    way as the case above, but it aggregates the rows instead of deleting them and writes
-    them back. The drop is queued while the data still fits, and the disk is filled before
-    it runs: the replica must postpone it on source parts size, and once there is room
-    again it must reserve at least what the part holds.
+    The rollup writes the rows back, so it is not a whole-part drop: it must be selected as
+    a TTL delete merge and reserve at least what the part holds.
     """
     node.query("DROP TABLE IF EXISTS t_b SYNC")
-    node.query("DROP TABLE IF EXISTS filler SYNC")
     node.query(
         """
         CREATE TABLE t_b (id UInt64, v UInt64, s String, event_time DateTime)
@@ -286,7 +249,6 @@ def test_row_retaining_drop_is_still_postponed_by_source_size(started_cluster):
         ORDER BY id
         TTL event_time + INTERVAL 1 DAY GROUP BY id SET v = max(v)
         SETTINGS storage_policy = 'only_b',
-                 ttl_only_drop_parts = 1,
                  merge_with_ttl_timeout = 0,
                  max_replicated_merges_with_ttl_in_queue = 1,
                  min_bytes_for_wide_part = 1
@@ -297,58 +259,42 @@ def test_row_retaining_drop_is_still_postponed_by_source_size(started_cluster):
         "INSERT INTO t_b SELECT number, number, randomString(1024), now() - INTERVAL 10 DAY "
         f"FROM numbers({ROWS_PER_INSERT})"
     )
-    rows_before = query_int("SELECT count() FROM t_b")
     bytes_before = part_bytes("t_b")
 
-    # Stops only the execution of queue entries, so the drop is still assigned and queued.
-    node.query("SYSTEM STOP REPLICATION QUEUES t_b")
-    node.query("SYSTEM START TTL MERGES t_b")
-    wait_for_queued_drop("t_b")
-
-    insert_filler("only_b")
-    assert_gate_would_fire("t_b", "all")
-
-    node.query("SYSTEM START REPLICATION QUEUES t_b")
-    entry = wait_for_entry_postponed_on_size("t_b")
-    assert "TTLDrop" in entry, (
-        "the postponed entry is not the whole-part drop this case is about, so it does not "
-        f"discriminate the exempted class:\n{entry}"
-    )
-    assert query_int("SELECT count() FROM t_b") == rows_before, (
-        "rows were removed although the merge was supposed to stay postponed:\n" + entry
-    )
-
     since = node.query("SELECT now64(6)").strip()
-    node.query("DROP TABLE filler SYNC")
-    wait_for_part_log(
-        "t_b",
-        "event_type = 'MergeParts' AND merge_reason = 'TTLDropMerge' AND error = 0",
+    node.query("SYSTEM START TTL MERGES t_b")
+    wait_for_part_log("t_b", "event_type = 'MergeParts' AND error = 0")
+    merges = part_log_rows("t_b", "event_type = 'MergeParts'")
+    assert "TTLDeleteMerge" in merges and "TTLDropMerge" not in merges, (
+        f"the rollup of t_b was not a TTL delete merge:\n{merges}"
     )
     reserved = max_reserved_bytes_since("gate_b", since)
     assert reserved >= bytes_before, (
-        f"the drop of t_b reserved {reserved:.0f} bytes on disk gate_b, less than the "
+        f"the rollup of t_b reserved {reserved:.0f} bytes on disk gate_b, less than the "
         f"{bytes_before} bytes of rows it writes back"
     )
+    assert query_int("SELECT count() FROM t_b") == ROWS_PER_INSERT
 
     node.query("DROP TABLE t_b SYNC")
 
 
 @pytest.mark.parametrize(
-    "ttl",
+    "ttl, ttl_only_drop_parts",
     [
-        "event_time + INTERVAL 1 DAY GROUP BY id SET v = max(v)",
-        "delete_at DELETE, event_time + INTERVAL 1 DAY GROUP BY id SET v = max(v)",
+        ("event_time + INTERVAL 1 DAY GROUP BY id SET v = max(v)", 1),
+        ("delete_at DELETE, event_time + INTERVAL 1 DAY GROUP BY id SET v = max(v)", 1),
+        ("event_time + INTERVAL 1 DAY GROUP BY id SET v = max(v)", 0),
     ],
-    ids=["group_by", "delete_without_value"],
+    ids=["group_by", "delete_without_value", "group_by_rollup"],
 )
-def test_row_retaining_drop_waits_for_free_space(started_cluster, ttl):
-    """A whole-part drop that keeps rows must not start while the disk cannot hold them.
+def test_group_by_ttl_does_not_drop_on_full_disk(started_cluster, ttl, ttl_only_drop_parts):
+    """A GROUP BY TTL does not drop a part, however full the disk is.
 
-    Same GROUP BY TTL as above on a non-replicated table, also next to a DELETE TTL that has
-    no value for any row. With less free space than the expired part holds, the merge must
-    not be attempted: neither started, nor selected and then refused for lack of space, and
-    a dry run of it is refused. Once there is room, the rollup runs, reserves at least what
-    the part holds and keeps every row, since all ids are distinct.
+    Same GROUP BY TTL as above on a non-replicated table, also next to a DELETE TTL that has no
+    value for any row. With less free space than the expired part holds, no merge must be
+    attempted: neither started, nor selected and then refused for lack of space, and a dry run
+    of it is refused. Without `ttl_only_drop_parts`, the rollup runs as a TTL delete merge once
+    there is room, and reserves at least what the part holds.
     """
     node.query("DROP TABLE IF EXISTS t_c SYNC")
     node.query("DROP TABLE IF EXISTS filler SYNC")
@@ -359,7 +305,7 @@ def test_row_retaining_drop_waits_for_free_space(started_cluster, ttl):
         ORDER BY id
         TTL {ttl}
         SETTINGS storage_policy = 'only_c',
-                 ttl_only_drop_parts = 1,
+                 ttl_only_drop_parts = {ttl_only_drop_parts},
                  merge_with_ttl_timeout = 0,
                  min_bytes_for_wide_part = 1
         """
@@ -400,16 +346,17 @@ def test_row_retaining_drop_waits_for_free_space(started_cluster, ttl):
 
     since = node.query("SELECT now64(6)").strip()
     node.query("DROP TABLE filler SYNC")
-    wait_for_part_log(
-        "t_c",
-        "event_type = 'MergeParts' AND merge_reason = 'TTLDropMerge' AND error = 0",
-    )
-    reserved = max_reserved_bytes_since("gate_c", since)
-    assert reserved >= bytes_before, (
-        f"the drop of t_c reserved {reserved:.0f} bytes on disk gate_c, less than the "
-        f"{bytes_before} bytes of rows it writes back"
-    )
-    assert query_int("SELECT count() FROM t_c") == ROWS_PER_INSERT
+    if not ttl_only_drop_parts:
+        wait_for_part_log(
+            "t_c",
+            "event_type = 'MergeParts' AND merge_reason = 'TTLDeleteMerge' AND error = 0",
+        )
+        reserved = max_reserved_bytes_since("gate_c", since)
+        assert reserved >= bytes_before, (
+            f"the rollup of t_c reserved {reserved:.0f} bytes on disk gate_c, less than the "
+            f"{bytes_before} bytes of rows it writes back"
+        )
+        assert query_int("SELECT count() FROM t_c") == ROWS_PER_INSERT
 
     node.query("DROP TABLE t_c SYNC")
 
@@ -498,16 +445,13 @@ def test_dry_run_after_remove_ttl_counts_expired_part(started_cluster):
     node.query("DROP TABLE t_e SYNC")
 
 
-def test_orphan_ttl_drop_is_still_postponed_by_source_size(started_cluster):
-    """A drop tagged by TTL info of a TTL the table no longer has must keep the gate.
+def test_removed_ttl_info_does_not_drop_part(started_cluster):
+    """The expired info of a TTL the table no longer has does not make a part a drop.
 
-    The part carries the expired info of a removed column TTL and no rows TTL info, so the
-    merge is tagged as a whole-part drop, but the table's only TTL, a rows TTL, has not
-    expired for any row. The merge writes the rows back and needs room for them. The drop is
-    queued while the data still fits, and the disk is filled before it runs.
+    The part carries the expired info of a removed column TTL and no rows TTL info, and the
+    table's only TTL, a rows TTL, has not expired for any row, so no merge is due.
     """
     node.query("DROP TABLE IF EXISTS t_orphan SYNC")
-    node.query("DROP TABLE IF EXISTS filler SYNC")
     node.query(
         """
         CREATE TABLE t_orphan (id UInt64, s String TTL event_time + INTERVAL 1 DAY, event_time DateTime)
@@ -530,26 +474,16 @@ def test_orphan_ttl_drop_is_still_postponed_by_source_size(started_cluster):
         "ALTER TABLE t_orphan MODIFY TTL event_time + INTERVAL 50 YEAR "
         "SETTINGS materialize_ttl_after_modify = 0"
     )
-    rows_before = query_int("SELECT count() FROM t_orphan")
 
-    node.query("SYSTEM STOP REPLICATION QUEUES t_orphan")
     node.query("SYSTEM START TTL MERGES t_orphan")
-    wait_for_queued_drop("t_orphan")
+    # Many merge selection rounds: a drop by the stale info is assigned within a second.
+    time.sleep(10)
+    merges = part_log_rows("t_orphan", "event_type IN ('MergePartsStart', 'MergeParts')")
+    assert not merges, f"a merge of t_orphan ran although no TTL is due:\n{merges}"
+    entry = ttl_merge_entry("t_orphan")
+    assert not entry, f"a merge of t_orphan was queued although no TTL is due:\n{entry}"
+    assert query_int("SELECT count() FROM t_orphan") == ROWS_PER_INSERT
 
-    insert_filler("only_orphan")
-    assert_gate_would_fire("t_orphan", "all")
-
-    node.query("SYSTEM START REPLICATION QUEUES t_orphan")
-    entry = wait_for_entry_postponed_on_size("t_orphan")
-    assert "TTLDrop" in entry, (
-        "the postponed entry is not the whole-part drop this case is about, so it does not "
-        f"discriminate the exempted class:\n{entry}"
-    )
-    assert query_int("SELECT count() FROM t_orphan") == rows_before, (
-        "rows were removed although the merge was supposed to stay postponed:\n" + entry
-    )
-
-    node.query("DROP TABLE filler SYNC")
     node.query("DROP TABLE t_orphan SYNC")
 
 
