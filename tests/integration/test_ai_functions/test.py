@@ -74,7 +74,7 @@ def get_profile_events(query_id, query_type="QueryFinish"):
             ProfileEvents['AIAPICalls'] AS api_calls,
             ProfileEvents['AIInputTokens'] AS input_tokens,
             ProfileEvents['AIOutputTokens'] AS output_tokens,
-            ProfileEvents['AISearchUnits'] AS search_units,
+            ProfileEvents['AIRerankUnits'] AS rerank_units,
             ProfileEvents['AIRowsProcessed'] AS rows_processed,
             ProfileEvents['AIRowsSkipped'] AS rows_skipped,
             ProfileEvents['AICacheReadTokens'] AS cache_read_tokens,
@@ -2669,7 +2669,7 @@ def test_relevance_const_query_single_request(started_cluster):
     # Cohere bills `search_units` and reports no tokens, so nothing is fed to the token quota tracker.
     assert int(events["input_tokens"]) == 0
     assert int(events["output_tokens"]) == 0
-    assert int(events["search_units"]) == 1
+    assert int(events["rerank_units"]) == 1
 
 
 def test_relevance_retries_on_truncated_body(started_cluster):
@@ -2715,7 +2715,7 @@ def test_relevance_batching(started_cluster):
     # 5 rows / batch of 2 -> ceil(5/2) = 3 HTTP calls.
     assert int(events["api_calls"]) == 3
     assert int(events["rows_processed"]) == 5
-    assert int(events["search_units"]) == 3  # mock bills 1 unit per call
+    assert int(events["rerank_units"]) == 3  # mock bills 1 unit per call
 
 
 def test_relevance_groups_rows_by_query(started_cluster):
@@ -2939,7 +2939,7 @@ def test_relevance_malformed_response_records_tokens(started_cluster):
     assert int(events["api_calls"]) == 1
     assert int(events["input_tokens"]) == 1 + 8
     assert int(events["output_tokens"]) == 2
-    assert int(events["search_units"]) == 1
+    assert int(events["rerank_units"]) == 1
 
 
 def test_relevance_null_and_empty_operands(started_cluster):

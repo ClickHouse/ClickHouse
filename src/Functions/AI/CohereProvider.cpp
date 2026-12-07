@@ -97,7 +97,7 @@ void CohereProvider::rerank(const AIRerankRequest & ai_rerank_request, const Con
             {
                 response.input_tokens = billed_units->optValue<UInt64>("input_tokens", 0);
                 response.output_tokens = billed_units->optValue<UInt64>("output_tokens", 0);
-                response.search_units = billed_units->optValue<UInt64>("search_units", 0);
+                response.rerank_units = billed_units->optValue<UInt64>("search_units", 0);
             }
         }
     }

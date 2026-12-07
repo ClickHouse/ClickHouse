@@ -26,7 +26,7 @@ namespace ProfileEvents
     extern const Event AIOutputTokens;
     extern const Event AICacheReadTokens;
     extern const Event AICacheWriteTokens;
-    extern const Event AISearchUnits;
+    extern const Event AIRerankUnits;
     extern const Event AIRequestMicroseconds;
     extern const Event AIRetryBackoffMicroseconds;
     extern const Event AIAPICalls;
@@ -244,7 +244,7 @@ std::future<std::optional<Response>> submit(
                     ProfileEvents::increment(ProfileEvents::AICacheWriteTokens, response.cache_write_tokens);
                 }
                 else if constexpr (std::is_same_v<Response, AIRerankResponse>)
-                    ProfileEvents::increment(ProfileEvents::AISearchUnits, response.search_units);
+                    ProfileEvents::increment(ProfileEvents::AIRerankUnits, response.rerank_units);
             });
 
             ProfileEventTimeIncrement<Microseconds> request_time(ProfileEvents::AIRequestMicroseconds);

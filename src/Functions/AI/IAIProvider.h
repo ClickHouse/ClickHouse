@@ -186,9 +186,10 @@ struct AIRerankResponse
     /// Used for quota tracking; `0` when omitted, as with `input_tokens`.
     UInt64 output_tokens = 0;
 
-    /// Billed search units, as reported by the provider (`meta.billed_units.search_units`).
-    /// Reported in the `AISearchUnits` profile event; not used for quota tracking.
-    UInt64 search_units = 0;
+    /// Rerank units billed by the provider, in the provider's own billing unit (for Cohere, the search
+    /// units in `meta.billed_units.search_units`). `0` for a provider that bills reranking by tokens.
+    /// Reported in the `AIRerankUnits` profile event; not used for quota tracking.
+    UInt64 rerank_units = 0;
 };
 
 /** Abstract interface for AI provider HTTP clients.
@@ -228,7 +229,7 @@ public:
     [[nodiscard]] virtual bool supportsRerank() const { return false; }
 
     /// Send a reranking request. Only valid when `supportsRerank` is true. Replaces the contents of
-    /// `response`, filling the billed `input_tokens`, `output_tokens` and `search_units` before the payload is
+    /// `response`, filling the billed `input_tokens`, `output_tokens` and `rerank_units` before the payload is
     /// validated, so a billed request that fails validation still has its usage recorded.
     virtual void rerank(const AIRerankRequest & ai_rerank_request, const ConnectionTimeouts & timeouts, AIRerankResponse & response);
 };

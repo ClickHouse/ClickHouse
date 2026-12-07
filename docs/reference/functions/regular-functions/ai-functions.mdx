@@ -258,7 +258,7 @@ AI function activity is tracked through ClickHouse [ProfileEvents](/reference/sy
 | `AIAPICalls` | Number of HTTP requests made to the AI provider. |
 | `AIInputTokens` | Total input tokens consumed, including cache reads and writes. |
 | `AIOutputTokens` | Total output tokens consumed. |
-| `AISearchUnits` | Total search units billed for reranking (`aiRelevance`). Not counted towards the token quotas. |
+| `AIRerankUnits` | Total rerank units billed by the provider for reranking (`aiRelevance`), in the provider's own billing unit. See [Rerank units](#rerank-units). |
 | `AICacheReadTokens` | Input tokens read from the provider's prompt cache. |
 | `AICacheWriteTokens` | Input tokens written to the provider's prompt cache. |
 | `AIRequestMicroseconds` | Total time spent in AI provider calls (request serialization, HTTP round trip, response parsing), including failed attempts, excluding retry backoff. |
@@ -289,7 +289,7 @@ SELECT
     ProfileEvents['AIRowsSkipped'] AS rows_skipped,
     ProfileEvents['AIInputTokens'] AS input_tokens,
     ProfileEvents['AIOutputTokens'] AS output_tokens,
-    ProfileEvents['AISearchUnits'] AS search_units,
+    ProfileEvents['AIRerankUnits'] AS rerank_units,
     ProfileEvents['AICacheReadTokens'] AS cache_read_tokens,
     ProfileEvents['AICacheWriteTokens'] AS cache_write_tokens
 FROM system.query_log
@@ -300,6 +300,12 @@ ORDER BY event_time DESC;
 
 `log_queries` and `log_profile_events` are enabled by default to record these events in `system.query_log`.
 Server-wide totals are also available in `system.events`.
+
+### Rerank units {#rerank-units}
+
+Reranking providers usually bill per request rather than per token, so `AIRerankUnits` reports the number of billing units the provider charged for reranking, copied from its response. ClickHouse does not compute or convert this number, and it is in the provider's own unit. For Cohere it is the number of search units (`meta.billed_units.search_units`): Cohere bills one search unit for one query with up to 100 documents, and splits documents longer than 500 tokens (including the query) into chunks that each count as a document. See the provider's pricing page for the exact definition.
+
+A provider that bills reranking by tokens and reports them (`meta.billed_units.input_tokens` for Cohere-compatible endpoints) adds them to `AIInputTokens` instead, where they count towards [`ai_function_max_input_tokens_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query). Rerank units do not count towards any quota. To bound the reranking cost of a query, use [`ai_function_max_api_calls_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query): each request sends at most `ai_function_rerank_max_batch_size` documents.
 
 {/*
 The inner content of the tags below are replaced at doc framework build time with

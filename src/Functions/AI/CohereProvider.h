@@ -19,7 +19,7 @@ namespace DB
   *    "id": "...",
   *    "meta": {"api_version": {"version": "2"}, "billed_units": {"search_units": 1}}}
   *
-  * Cohere bills reranking in `search_units`, which are reported in the `AISearchUnits` profile event
+  * Cohere bills reranking in `search_units`, which are reported in the `AIRerankUnits` profile event
   * (they are not used for quota tracking). `meta.billed_units` may also carry `input_tokens` and
   * `output_tokens` (as Cohere's other APIs do), which are fed to the token quota tracker. This lets a
   * Cohere-compatible endpoint that bills by tokens be used with the token limits.
