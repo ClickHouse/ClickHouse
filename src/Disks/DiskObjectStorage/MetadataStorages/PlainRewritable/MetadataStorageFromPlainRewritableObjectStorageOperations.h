@@ -198,6 +198,8 @@ private:
     StoredObjects & removed_objects;
 
     std::optional<DirectoryRemoteInfo> previous_directory_info;
+    /// What `execute` has put into `prefix.path` instead: `undo` takes back only this.
+    std::optional<DirectoryRemoteInfo> written_directory_info;
     bool prefix_path_written = false;
     std::optional<StoredObject> replaced_blob;
 
@@ -244,6 +246,8 @@ private:
     /// Otherwise the file is removed from the explicit file list of the directory (switching the directory to that form
     /// if needed), and the blob is removed after the commit if this was its last link.
     std::optional<DirectoryRemoteInfo> previous_directory_info;
+    /// What `execute` has put into `prefix.path` instead: `undo` takes back only this.
+    std::optional<DirectoryRemoteInfo> written_directory_info;
     bool prefix_path_written = false;
     std::optional<StoredObject> blob_to_remove;
 
@@ -284,6 +288,8 @@ private:
     /// Set right before the copy; see `source_copy_attempted` of the move operation.
     bool copy_attempted = false;
     std::optional<DirectoryRemoteInfo> previous_directory_info;
+    /// What `execute` has put into `prefix.path` instead: `undo` takes back only this.
+    std::optional<DirectoryRemoteInfo> written_directory_info;
     bool prefix_path_written = false;
     bool superseded = false;
 
@@ -320,6 +326,8 @@ private:
     const std::shared_ptr<PlainRewritableMetrics> metrics;
 
     std::optional<DirectoryRemoteInfo> previous_directory_info;
+    /// What `execute` has put into `prefix.path` instead: `undo` takes back only this.
+    std::optional<DirectoryRemoteInfo> written_directory_info;
     bool prefix_path_written = false;
 
 public:
@@ -363,6 +371,9 @@ private:
     bool metadata_only_move{false};
     std::optional<DirectoryRemoteInfo> previous_directory_info_from;
     std::optional<DirectoryRemoteInfo> previous_directory_info_to;
+    /// What `execute` has put into the `prefix.path` objects instead: `undo` takes back only this.
+    std::optional<DirectoryRemoteInfo> written_directory_info_from;
+    std::optional<DirectoryRemoteInfo> written_directory_info_to;
     bool prefix_path_written_from{false};
     bool prefix_path_written_to{false};
     std::optional<StoredObject> replaced_blob;

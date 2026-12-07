@@ -164,19 +164,72 @@ std::string getLogicalDirectoryPath(const NormalizedPath & directory)
     return pathToGenericString(directory) + "/";
 }
 
-/// Rewrites the `prefix.path` object of a directory with the given contents.
+/// Whether a `prefix.path` object has a directory as this server has it: under the same name and, in the explicit
+/// form, with the same files in the same blobs. In the implicit form the object has only the name: the files of the
+/// directory are the blobs that are stored under its prefix.
+bool hasDirectoryAsKnown(const PrefixPathContents & stored, const std::string & logical_path, const DirectoryRemoteInfo & known)
+{
+    if (normalizePath(stored.logical_path) != normalizePath(logical_path)
+        || stored.has_explicit_file_list != known.has_explicit_file_list)
+        return false;
+
+    if (!known.has_explicit_file_list)
+        return true;
+
+    if (stored.files.size() != known.files.size())
+        return false;
+
+    for (const auto & file : stored.files)
+    {
+        const auto it = known.files.find(file.name);
+        if (it == known.files.end()
+            || it->second.bytes_size != file.bytes_size
+            || getBlobKey(known, file.name, it->second) != file.blob_key)
+            return false;
+    }
+
+    return true;
+}
+
+std::string describeFileList(bool has_explicit_file_list, size_t files)
+{
+    return has_explicit_file_list ? fmt::format("{} files listed explicitly", files) : "no list of files";
+}
+
+/// Rewrites the `prefix.path` object of a directory with the given contents (`info`).
 ///
 /// Under a path that this server shares with other servers, the object is replaced only if it is the one that this
-/// server has read, with the directory under the name that this server knows, as for a rename of the directory (see
-/// `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setConditionalOnStoredState`). The object has the
-/// name of the directory next to the list of its files, so a request that reaches the object storage after another
-/// server has started to write there would otherwise give the directory the name that it had for this server: a data
-/// part that the other server has attached would be a directory of an unfinished `ATTACH` again.
+/// server has read, and only if it has the directory as this server has it (`replaced_info`): under the same name and
+/// with the same list of files, as for a rename of the directory (see
+/// `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setConditionalOnStoredState`).
+///
+/// The name: the object has the name of the directory next to the list of its files, so a request that reaches the
+/// object storage after another server has started to write there would otherwise give the directory the name that
+/// it had for this server (a data part that the other server has attached would be a directory of an unfinished
+/// `ATTACH` again).
+///
+/// The list: such a late request of a server that was the writer before is accepted if this server has not changed the
+/// object yet. If this server then wrote the list that it has in memory over the result, the files that the request has
+/// added would be gone, and the ones that it has removed would be listed again, without their blobs. So a server that
+/// finds another state than it knows changes nothing, gives its writing up (`UndoFence::onStoredStateDiffers`) and
+/// reads the object storage again.
+///
+/// A directory in the implicit form has no list to compare. The first write of a list records the files as this server
+/// has them: the blobs that it has listed when it took the path over, and what it has written itself. A blob that
+/// another server has put under the prefix after that listing is then not a file of the directory, as if the request
+/// had arrived after this write (and it is what has to be: nothing that is acknowledged is written this way to a
+/// directory that keeps its name). A blob that another server has removed is missing in either form.
+///
+/// `may_be_written_already` is for a write that takes an earlier one back, when it is not known whether that one has
+/// reached the object storage: the object has either what the earlier write has put there (`replaced_info`), or the
+/// directory as it has to be (`info`), and then nothing is written.
 void writeDirectoryMetadata(
     IObjectStorage & object_storage,
     const PlainRewritableLayout & layout,
     const NormalizedPath & directory,
-    const DirectoryRemoteInfo & info)
+    const DirectoryRemoteInfo & info,
+    const DirectoryRemoteInfo & replaced_info,
+    bool may_be_written_already = false)
 {
     auto metadata_object_key = layout.constructDirectoryObjectKey(info.remote_path);
     LOG_TRACE(
@@ -193,18 +246,23 @@ void writeDirectoryMetadata(
         const auto logical_path = getLogicalDirectoryPath(directory);
         const auto stored = readDirectoryMetadataWithETag(object_storage, metadata_object_key);
 
-        if (normalizePath(stored.contents.logical_path) != normalizePath(logical_path))
+        if (may_be_written_already && hasDirectoryAsKnown(stored.contents, logical_path, info))
+            return;
+
+        if (!hasDirectoryAsKnown(stored.contents, logical_path, replaced_info))
         {
             /// Repeating the write would find the same: this server has to read the object storage again.
             undo_fence->onStoredStateDiffers();
 
             throw Exception(
                 ErrorCodes::ABORTED,
-                "Not going to rewrite the list of files of the directory '{}': the object '{}' has it as '{}', "
-                "so another server has changed it under a path that this server shares with other servers",
+                "Not going to rewrite the list of files of the directory '{}' ({}): the object '{}' has it as '{}' ({}), "
+                "or with other files, so another server has changed it under a path that this server shares with other servers",
                 logical_path,
+                describeFileList(replaced_info.has_explicit_file_list, replaced_info.files.size()),
                 metadata_object_key,
-                stored.contents.logical_path);
+                stored.contents.logical_path,
+                describeFileList(stored.contents.has_explicit_file_list, stored.contents.files.size()));
         }
 
         write_settings.object_storage_write_if_match = stored.etag;
@@ -452,11 +510,12 @@ std::unique_ptr<WriteBufferFromFileBase> MetadataStorageFromPlainObjectStorageMo
     {
         chassert(expected_logical_path.value().ends_with('/'));
 
-        /// The write below replaces the object only if it is the one that is checked here.
+        /// The write below replaces the object only if it is the one that is checked here. The object must have the
+        /// directory as this server has it, with its list of files: the rename writes the list that this server has in
+        /// memory next to the new name (see `writeDirectoryMetadata`).
         const auto stored = readDirectoryMetadataWithETag(*object_storage, metadata_object_key);
         const auto & parsed = stored.contents;
-        if (normalizePath(parsed.logical_path) != normalizePath(expected_logical_path.value())
-            || parsed.has_explicit_file_list != remote_info.has_explicit_file_list)
+        if (!hasDirectoryAsKnown(parsed, expected_logical_path.value(), remote_info))
         {
             /// Repeating the rename would find the same: this server has to read the object storage again.
             if (undo_fence)
@@ -464,13 +523,13 @@ std::unique_ptr<WriteBufferFromFileBase> MetadataStorageFromPlainObjectStorageMo
 
             throw Exception(
                 ErrorCodes::ABORTED,
-                "Not going to rename the directory '{}' (explicit file list: {}): the object '{}' has it as '{}' "
-                "(explicit file list: {}), so another server has changed it under a path that this server shares with other servers",
+                "Not going to rename the directory '{}' ({}): the object '{}' has it as '{}' ({}), or with other files, "
+                "so another server has changed it under a path that this server shares with other servers",
                 expected_logical_path.value(),
-                remote_info.has_explicit_file_list,
+                describeFileList(remote_info.has_explicit_file_list, remote_info.files.size()),
                 metadata_object_key,
                 parsed.logical_path,
-                parsed.has_explicit_file_list);
+                describeFileList(parsed.has_explicit_file_list, parsed.files.size()));
         }
 
         write_settings.object_storage_write_if_match = stored.etag;
@@ -744,9 +803,10 @@ void MetadataStorageFromPlainObjectStorageWriteFileOperation::execute()
 
     previous_directory_info = directory_info;
     fs_tree->markDirectoryExplicit(pathToGenericString(directory));
+    written_directory_info = getDirectoryInfoOrThrow(*fs_tree, directory);
 
     prefix_path_written = true;
-    writeDirectoryMetadata(*object_storage, *layout, directory, getDirectoryInfoOrThrow(*fs_tree, directory));
+    writeDirectoryMetadata(*object_storage, *layout, directory, written_directory_info.value(), /*replaced_info=*/ previous_directory_info.value());
 }
 
 void MetadataStorageFromPlainObjectStorageWriteFileOperation::undo()
@@ -757,7 +817,9 @@ void MetadataStorageFromPlainObjectStorageWriteFileOperation::undo()
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageWriteFileOperation"), "Reversing the metadata rewrite for the directory of '{}'", path);
     undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageWriteFileOperation"), fmt::format("restore the metadata of the directory of '{}'", path), [&]
     {
-        writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path)).parent_path(), previous_directory_info.value());
+        writeDirectoryMetadata(
+            *object_storage, *layout, normalizePath(pathToGenericString(path)).parent_path(), previous_directory_info.value(),
+            /*replaced_info=*/ written_directory_info.value(), /*may_be_written_already=*/ true);
     });
 }
 
@@ -822,9 +884,10 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::execute()
         fs_tree->removeFile(pathToGenericString(path));
         blob_to_remove = removeLinkAndGetBlobToRemove(*fs_tree, *layout, blob_key);
         fs_tree->markDirectoryExplicit(pathToGenericString(directory));
+        written_directory_info = getDirectoryInfoOrThrow(*fs_tree, directory);
 
         prefix_path_written = true;
-        writeDirectoryMetadata(*object_storage, *layout, directory, getDirectoryInfoOrThrow(*fs_tree, directory));
+        writeDirectoryMetadata(*object_storage, *layout, directory, written_directory_info.value(), /*replaced_info=*/ previous_directory_info.value());
         return;
     }
 
@@ -852,7 +915,9 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::undo()
         LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation"), "Reversing the metadata rewrite for the directory of '{}'", path);
         undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation"), fmt::format("restore the metadata of the directory of '{}'", path), [&]
         {
-            writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path)).parent_path(), previous_directory_info.value());
+            writeDirectoryMetadata(
+                *object_storage, *layout, normalizePath(pathToGenericString(path)).parent_path(), previous_directory_info.value(),
+                /*replaced_info=*/ written_directory_info.value(), /*may_be_written_already=*/ true);
         });
         return;
     }
@@ -990,8 +1055,9 @@ void MetadataStorageFromPlainObjectStorageCopyFileOperation::execute()
 
     previous_directory_info = directory_info_to;
     fs_tree->markDirectoryExplicit(pathToGenericString(directory_to));
+    written_directory_info = getDirectoryInfoOrThrow(*fs_tree, directory_to);
     prefix_path_written = true;
-    writeDirectoryMetadata(*object_storage, *layout, directory_to, getDirectoryInfoOrThrow(*fs_tree, directory_to));
+    writeDirectoryMetadata(*object_storage, *layout, directory_to, written_directory_info.value(), /*replaced_info=*/ previous_directory_info.value());
 }
 
 void MetadataStorageFromPlainObjectStorageCopyFileOperation::undo()
@@ -1001,7 +1067,9 @@ void MetadataStorageFromPlainObjectStorageCopyFileOperation::undo()
         LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageCopyFileOperation"), "Reversing the metadata rewrite for the directory of '{}'", path_to);
         undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageCopyFileOperation"), fmt::format("restore the metadata of the directory of '{}'", path_to), [&]
         {
-            writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path_to)).parent_path(), previous_directory_info.value());
+            writeDirectoryMetadata(
+                *object_storage, *layout, normalizePath(pathToGenericString(path_to)).parent_path(), previous_directory_info.value(),
+                /*replaced_info=*/ written_directory_info.value(), /*may_be_written_already=*/ true);
         });
     }
 
@@ -1059,9 +1127,10 @@ void MetadataStorageFromPlainObjectStorageHardLinkOperation::execute()
     fs_tree->recordFile(pathToGenericString(path_to), FileRemoteInfo{.bytes_size = file_info_from.bytes_size, .last_modified = file_info_from.last_modified, .blob_key = blob_key});
     fs_tree->addBlobLink(blob_key);
     fs_tree->markDirectoryExplicit(pathToGenericString(directory_to));
+    written_directory_info = getDirectoryInfoOrThrow(*fs_tree, directory_to);
 
     prefix_path_written = true;
-    writeDirectoryMetadata(*object_storage, *layout, directory_to, getDirectoryInfoOrThrow(*fs_tree, directory_to));
+    writeDirectoryMetadata(*object_storage, *layout, directory_to, written_directory_info.value(), /*replaced_info=*/ previous_directory_info.value());
 }
 
 void MetadataStorageFromPlainObjectStorageHardLinkOperation::undo()
@@ -1072,7 +1141,9 @@ void MetadataStorageFromPlainObjectStorageHardLinkOperation::undo()
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageHardLinkOperation"), "Reversing the hard link '{}' to '{}'", path_to, path_from);
     undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageHardLinkOperation"), fmt::format("restore the metadata of the directory of '{}'", path_to), [&]
     {
-        writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path_to)).parent_path(), previous_directory_info.value());
+        writeDirectoryMetadata(
+            *object_storage, *layout, normalizePath(pathToGenericString(path_to)).parent_path(), previous_directory_info.value(),
+            /*replaced_info=*/ written_directory_info.value(), /*may_be_written_already=*/ true);
     });
 }
 
@@ -1152,13 +1223,15 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::execute()
         fs_tree->markDirectoryExplicit(pathToGenericString(directory_to));
         fs_tree->markDirectoryExplicit(pathToGenericString(directory_from));
 
+        written_directory_info_to = getDirectoryInfoOrThrow(*fs_tree, directory_to);
         prefix_path_written_to = true;
-        writeDirectoryMetadata(*object_storage, *layout, directory_to, getDirectoryInfoOrThrow(*fs_tree, directory_to));
+        writeDirectoryMetadata(*object_storage, *layout, directory_to, written_directory_info_to.value(), /*replaced_info=*/ previous_directory_info_to.value());
 
         if (directory_from != directory_to)
         {
+            written_directory_info_from = getDirectoryInfoOrThrow(*fs_tree, directory_from);
             prefix_path_written_from = true;
-            writeDirectoryMetadata(*object_storage, *layout, directory_from, getDirectoryInfoOrThrow(*fs_tree, directory_from));
+            writeDirectoryMetadata(*object_storage, *layout, directory_from, written_directory_info_from.value(), /*replaced_info=*/ previous_directory_info_from.value());
         }
 
         return;
@@ -1249,7 +1322,9 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::undo()
         {
             undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageMoveFileOperation"), fmt::format("restore the metadata of the directory of '{}'", path_to), [&]
             {
-                writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path_to)).parent_path(), previous_directory_info_to.value());
+                writeDirectoryMetadata(
+                    *object_storage, *layout, normalizePath(pathToGenericString(path_to)).parent_path(), previous_directory_info_to.value(),
+                    /*replaced_info=*/ written_directory_info_to.value(), /*may_be_written_already=*/ true);
             });
         }
 
@@ -1257,7 +1332,9 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::undo()
         {
             undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageMoveFileOperation"), fmt::format("restore the metadata of the directory of '{}'", path_from), [&]
             {
-                writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path_from)).parent_path(), previous_directory_info_from.value());
+                writeDirectoryMetadata(
+                    *object_storage, *layout, normalizePath(pathToGenericString(path_from)).parent_path(), previous_directory_info_from.value(),
+                    /*replaced_info=*/ written_directory_info_from.value(), /*may_be_written_already=*/ true);
             });
         }
 

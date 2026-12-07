@@ -5121,6 +5121,108 @@ TEST_F(MetadataPlainRewritableDiskTest, FileListRewriteUnderPathSharedWithOtherS
     EXPECT_FALSE(metadata->existsFile("table/attaching_3/f"));
 }
 
+/// Another server can change the `prefix.path` object of a directory and keep the name of the directory there: a late
+/// request of a server that was the writer before, which changes the list of files, is accepted if the object is still
+/// the one that the server has read. The server that is the writer now has the directory with another list of files
+/// than the object. It must not write its list over it, neither with its own change of the list nor with a rename of
+/// the directory, which writes the list next to the new name: the files that the other server has added would be gone,
+/// and the ones that it has removed would be listed without their blobs. So it changes nothing, and it is told that it
+/// does not know what is stored under the path.
+TEST_F(MetadataPlainRewritableDiskTest, FileListChangedByAnotherServerUnderPathSharedWithOtherServers)
+{
+    thread_local_rng.seed(42);
+
+    const std::string test = "FileListChangedByAnotherServerUnderPathSharedWithOtherServers";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+
+    auto writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("table/source");
+        tx->createDirectoryRecursive("table/detached_1");
+        tx->createDirectoryRecursive("table/detached_2");
+        size_t size = writeObject(object_storage, tx->generateObjectKeyForPath("table/source/f").serialize(), "f");
+        tx->createMetadataFile("table/source/f", {StoredObject("f", "f", size)});
+        size = writeObject(object_storage, tx->generateObjectKeyForPath("table/source/g").serialize(), "g");
+        tx->createMetadataFile("table/source/g", {StoredObject("g", "g", size)});
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    /// Returns the code of the exception of the commit (zero if there was none) and whether the transaction was left
+    /// as it is.
+    auto commit = [&](const std::function<void(IMetadataTransaction &)> & change)
+    {
+        auto tx = metadata->createTransaction();
+        change(*tx);
+        int code = 0;
+        try
+        {
+            tx->commit(DB::NoCommitOptions{});
+        }
+        catch (const Exception & e)
+        {
+            code = e.code();
+        }
+        return std::pair(code, tx->hasAbandonedRollback());
+    };
+
+    auto link = [&](const std::string & from, const std::string & to)
+    {
+        return commit([&](IMetadataTransaction & tx) { tx.createHardLink(from, to); });
+    };
+
+    auto rename = [&](const std::string & from, const std::string & to)
+    {
+        return commit([&](IMetadataTransaction & tx) { tx.moveDirectory(from, to); });
+    };
+
+    /// Each directory gets a list of one file, and a change of a list that nobody else has changed is written.
+    EXPECT_EQ(link("table/source/f", "table/detached_1/f"), std::pair(0, false));
+    EXPECT_EQ(link("table/source/f", "table/detached_2/f"), std::pair(0, false));
+    EXPECT_EQ(link("table/source/g", "table/detached_2/g"), std::pair(0, false));
+    EXPECT_FALSE(writer->abandoned_epoch);
+
+    /// What the object has after the other server has added one more file to the list.
+    auto with_one_more_file = [&](const std::string & object)
+    {
+        const auto stored = readObject(object_storage, object);
+        const auto parsed = parsePrefixPath(stored);
+        EXPECT_FALSE(parsed.files.empty());
+        return fmt::format(
+            "{}\nfiles: {}\n{}late\t{}\t{}\n",
+            parsed.logical_path,
+            parsed.files.size() + 1,
+            stored.substr(stored.find('\n', stored.find('\n') + 1) + 1),
+            parsed.files.front().blob_key,
+            parsed.files.front().bytes_size);
+    };
+
+    /// A change of the list.
+    const auto object_1 = createMetadataObjectPath(metadata, "table/detached_1");
+    const auto changed_1 = with_one_more_file(object_1);
+    EXPECT_EQ(parsePrefixPath(changed_1).files.size(), 2u);
+    writeObject(object_storage, object_1, changed_1);
+    EXPECT_EQ(link("table/source/g", "table/detached_1/g"), std::pair(static_cast<int>(ErrorCodes::ABORTED), true));
+    EXPECT_EQ(readObject(object_storage, object_1), changed_1);
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+
+    /// A rename.
+    writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+    const auto object_2 = createMetadataObjectPath(metadata, "table/detached_2");
+    const auto changed_2 = with_one_more_file(object_2);
+    EXPECT_EQ(parsePrefixPath(changed_2).files.size(), 3u);
+    writeObject(object_storage, object_2, changed_2);
+    EXPECT_EQ(rename("table/detached_2", "table/part_2"), std::pair(static_cast<int>(ErrorCodes::ABORTED), true));
+    EXPECT_EQ(readObject(object_storage, object_2), changed_2);
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+    EXPECT_TRUE(metadata->existsDirectory("table/detached_2"));
+    EXPECT_FALSE(metadata->existsDirectory("table/part_2"));
+}
+
 /// A server that deletes what an unfinished removal has left keeps the blobs that are linked from the files that it has
 /// listed. When another server writes to the storage, that listing is not a state of the storage at one moment: it may
 /// lack a directory with a link (created after the directories were listed) while its source is already removed. So a
