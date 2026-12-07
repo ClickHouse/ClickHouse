@@ -7,6 +7,7 @@
 #include <Core/Types.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -15,7 +16,9 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsTimeWindow.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Common/IntervalKind.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -135,12 +138,30 @@ class FunctionTimeWindow final : public IFunction
 public:
     static constexpr auto name = TimeWindowImpl<type>::name;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionTimeWindow>(); }
-    String getName() const override { return name; }
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3}; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+
+    explicit FunctionTimeWindow(bool is_monotonic_ = false) : is_monotonic(is_monotonic_) {}
+
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    /// At the zero time, a hop window longer than its hop would start before the epoch.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return type != HOP && type != HOP_START && type != HOP_END; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3}; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+
+    /// The bounds of a hopping window are non-decreasing in the time if the start of the hop interval is:
+    /// the end is the start of the hop interval plus the hop, and the start is the end minus the window.
+    /// The `hop` tuple is then non-decreasing in lexicographic order. Whether the start of the hop interval is
+    /// non-decreasing depends on the interval and the time zone, see `isHopMonotonic`.
+    [[nodiscard]] bool hasInformationAboutMonotonicity() const override { return is_monotonic; }
+
+    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType &, const Field &, const Field &) const override
+    {
+        if (!is_monotonic)
+            return {};
+        return {.is_monotonic = true, .is_always_monotonic = true};
+    }
 
     /// No declarative signature yet. These variants (`tumble`, `tumbleStart`,
     /// `tumbleEnd`, `hop`, `hopStart`, `hopEnd`) return either a `DateTime`
@@ -149,22 +170,140 @@ public:
     /// `... -> DateTime | Tuple(...)` cannot be parsed — it raises `SYNTAX_ERROR` on the
     /// types-only path. Keep it empty until return-type unions are supported; the
     /// `getReturnTypeImpl(ColumnsWithTypeAndName)` override resolves the exact shape.
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "";
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override;
+
+private:
+    const bool is_monotonic;
+};
+
+/// Whether `toStartOfHourInterval(t, hours)` is non-decreasing in `t` over the range of `DateTime`.
+/// Multi-hour intervals are counted from the local midnight in the hour numbers after an offset change,
+/// so on a day when the clocks go back the start of the interval can move backwards: in `Pacific/Chatham`
+/// the clocks go from 03:45 back to 02:45, and with three-hour intervals the start moves from 03:00 to 00:00.
+/// Walks all the days of `DateTime`, so it is called once per function, not per row.
+bool isStartOfHourIntervalMonotonic(const DateLUTImpl & time_zone, UInt64 hours)
+{
+    /// One-hour intervals are rounded on a fixed grid or from the local midnight, without a jump.
+    if (hours <= 1)
+        return true;
+
+    /// The time of an offset change and its amount are multiples of 15 minutes from the local midnight.
+    static constexpr Int64 step = 900;
+    static constexpr Int64 max_time = std::numeric_limits<UInt32>::max();
+
+    /// On a day without an offset change the time since the local midnight is rounded down, and the result always
+    /// lies between the midnight and the time, so the days are ordered and only the days with a change are checked.
+    Int64 day_begin = time_zone.fromDayNum(ExtendedDayNum(0));
+    for (Int32 day = 0; day_begin <= max_time; ++day)
+    {
+        const Int64 day_end = time_zone.fromDayNum(ExtendedDayNum(day + 1));
+        if (day_end - day_begin != 86400)
+        {
+            Int64 prev = 0;
+            for (Int64 time = std::max<Int64>(day_begin, 0); time < day_end && time <= max_time; time += step)
+            {
+                const Int64 start = time_zone.toStartOfHourInterval(static_cast<UInt32>(time), hours);
+                if (start < prev)
+                    return false;
+                prev = start;
+            }
+        }
+        day_begin = day_end;
+    }
+
+    return true;
+}
+
+/// Whether the bounds of the hopping window are non-decreasing functions of the time, for the given arguments.
+bool isHopMonotonic(const ColumnsWithTypeAndName & arguments)
+{
+    /// `hopStart(window)` and `hopEnd(window)` only extract an element of a window tuple.
+    if (arguments.size() < 3)
+        return false;
+
+    /// The arguments may still be wrapped into `LowCardinality` and `Nullable` here. The wrappers are removed in the
+    /// same order as for the execution: `LowCardinality` is the outer one, as in `LowCardinality(Nullable(DateTime))`.
+    /// Otherwise the time zone of the time column would not be found, and the server time zone would be checked.
+    ColumnsWithTypeAndName arguments_without_low_cardinality = arguments;
+    for (auto & argument : arguments_without_low_cardinality)
+    {
+        argument.type = recursiveRemoveLowCardinality(argument.type);
+        argument.column = recursiveRemoveLowCardinality(argument.column);
+
+        /// The result is `NULL` for a constant `NULL` argument, for example a time zone, and the nested value of the
+        /// `NULL` is not a valid argument: the time zone would be an empty string, and its lookup would throw.
+        if (argument.column && isColumnConst(*argument.column) && argument.column->onlyNull())
+            return false;
+    }
+    const auto nested_arguments = createBlockWithNestedColumns(arguments_without_low_cardinality);
+
+    const auto * hop_interval_type = checkAndGetDataType<DataTypeInterval>(nested_arguments[1].type.get());
+    if (!hop_interval_type)
+        return false;
+
+    /// The calendar intervals round the number of the local day, which is non-decreasing in the time.
+    /// One-hour and shorter intervals are rounded on a fixed grid or from the local midnight, without a jump.
+    if (hop_interval_type->getKind() != IntervalKind::Kind::Hour)
+        return true;
+
+    /// Multi-hour intervals are counted from the local midnight in the hour numbers after an offset change,
+    /// so the start of the interval can move backwards when the clocks go back.
+    const auto * hop_interval_column = checkAndGetColumnConst<ColumnInt64>(nested_arguments[1].column.get());
+    if (!hop_interval_column)
+        return false;
+
+    const Int64 hop_num_units = hop_interval_column->getValue<Int64>();
+    if (hop_num_units <= 0)
+        return false;
+
+    const DateLUTImpl & time_zone = extractTimeZoneFromFunctionArguments(nested_arguments, 3, 0);
+    return isStartOfHourIntervalMonotonic(time_zone, static_cast<UInt64>(hop_num_units));
+}
+
+/// Builds the hopping window functions with the information about monotonicity,
+/// which depends on the hop interval and the time zone.
+template <TimeWindowFunctionName type>
+class HopOverloadResolver final : public IFunctionOverloadResolver
+{
+public:
+    static constexpr auto name = TimeWindowImpl<type>::name;
+    static FunctionOverloadResolverPtr create(ContextPtr) { return std::make_unique<HopOverloadResolver>(); }
+
+    String getName() const override { return name; }
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3}; }
+
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return TimeWindowImpl<type>::getReturnType(arguments, name);
+    }
+
+    FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
+    {
+        auto function = std::make_shared<FunctionTimeWindow<type>>(isHopMonotonic(arguments));
+
+        DataTypes data_types(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+            data_types[i] = arguments[i].type;
+
+        return std::make_unique<FunctionToFunctionBaseAdaptor>(function, data_types, return_type);
+    }
 };
 
 using FunctionTumble = FunctionTimeWindow<TUMBLE>;
 using FunctionTumbleStart = FunctionTimeWindow<TUMBLE_START>;
 using FunctionTumbleEnd = FunctionTimeWindow<TUMBLE_END>;
-using FunctionHop = FunctionTimeWindow<HOP>;
-using FunctionHopStart = FunctionTimeWindow<HOP_START>;
-using FunctionHopEnd = FunctionTimeWindow<HOP_END>;
+using FunctionHop = HopOverloadResolver<HOP>;
+using FunctionHopStart = HopOverloadResolver<HOP_START>;
+using FunctionHopEnd = HopOverloadResolver<HOP_END>;
 
 
 template <>
@@ -396,6 +535,43 @@ struct TimeWindowImpl<HOP>
         }
     }
 
+    /// Adds `delta` units of `kind` to a window bound without wrapping around and throws if the result does not fit into `ToType`.
+    /// Together with the monotonic start of the hop interval, this makes the window bounds monotonic functions of the time.
+    template <typename ToType, IntervalKind::Kind kind>
+    static ToType addUnitsChecked(Int64 value, Int64 delta, const DateLUTImpl & time_zone)
+    {
+        Int64 result = 0;
+        bool overflow = false;
+        if constexpr (kind == IntervalKind::Kind::Month)
+            result = time_zone.addMonths(ExtendedDayNum(static_cast<Int32>(value)), delta);
+        else if constexpr (kind == IntervalKind::Kind::Quarter)
+        {
+            /// `addQuarters` multiplies by 3 with wraparound, so count the months here and check the multiplication.
+            Int64 months = 0;
+            overflow = common::mulOverflow(delta, static_cast<Int64>(3), months);
+            if (!overflow)
+                result = time_zone.addMonths(ExtendedDayNum(static_cast<Int32>(value)), months);
+        }
+        else if constexpr (kind == IntervalKind::Kind::Year)
+            result = time_zone.addYears(ExtendedDayNum(static_cast<Int32>(value)), delta);
+        else
+        {
+            /// Weeks are counted in days, as the bounds are `Date`, and the other units in seconds.
+            constexpr Int64 unit = kind == IntervalKind::Kind::Week ? 7
+                : kind == IntervalKind::Kind::Day ? 86400
+                : kind == IntervalKind::Kind::Hour ? 3600
+                : kind == IntervalKind::Kind::Minute ? 60
+                : 1;
+            Int64 shift = 0;
+            overflow = common::mulOverflow(delta, unit, shift) || common::addOverflow(value, shift, result);
+        }
+
+        /// The calendar arithmetic saturates at the ends of the calendar, far outside of the range of `Date`.
+        if (overflow || result < 0 || result > static_cast<Int64>(std::numeric_limits<ToType>::max()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Time overflow in function {}", name);
+        return static_cast<ToType>(result);
+    }
+
     template <typename ToType, IntervalKind::Kind kind>
     static ColumnPtr
     executeHop(const ColumnDateTime & time_column, UInt64 hop_num_units, UInt64 window_num_units, const DateLUTImpl & time_zone, size_t input_rows_count)
@@ -410,29 +586,11 @@ struct TimeWindowImpl<HOP>
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            ToType wstart = ToStartOfTransform<kind>::execute(time_data[i], hop_num_units, time_zone);
-            ToType wend = static_cast<ToType>(AddTime<kind>::execute(wstart, hop_num_units, time_zone));
-            wstart = static_cast<ToType>(AddTime<kind>::execute(wend, -window_num_units, time_zone));
-            ToType wend_latest;
-
-            /// Subtracting a whole positive window must make the time strictly smaller: equality
-            /// means the span of the window wrapped around to a multiple of 2^32 seconds, which
-            /// would dodge the greater-than check.
-            if (wstart >= wend)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Time overflow in function {}", name);
-
-            do
-            {
-                wend_latest = wend;
-                wend = static_cast<ToType>(AddTime<kind>::execute(wend, -hop_num_units, time_zone));
-
-                /// Subtracting a positive hop must make the time strictly smaller, otherwise it wrapped around or saturated.
-                if (wend >= wend_latest)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Time overflow in function {}", name);
-            } while (wend > time_data[i]);
-
-            end_data[i] = wend_latest;
-            start_data[i] = static_cast<ToType>(AddTime<kind>::execute(wend_latest, -window_num_units, time_zone));
+            /// The first window containing the time ends one hop after the start of its hop interval.
+            const Int64 hop_start = ToStartOfTransform<kind>::execute(time_data[i], hop_num_units, time_zone);
+            const ToType wend = addUnitsChecked<ToType, kind>(hop_start, hop_num_units, time_zone);
+            end_data[i] = wend;
+            start_data[i] = addUnitsChecked<ToType, kind>(wend, -static_cast<Int64>(window_num_units), time_zone);
         }
         MutableColumns result;
         result.emplace_back(std::move(start));

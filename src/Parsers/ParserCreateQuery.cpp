@@ -236,8 +236,8 @@ bool ParserStatisticsDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expected &
 
 bool ParserStatisticsDeclarationWithoutTypes::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-
-    ParserList columns_p(std::make_unique<ParserIdentifier>(), std::make_unique<ParserToken>(TokenType::Comma), false);
+    /// Used by `DROP`, `CLEAR` and `MATERIALIZE STATISTICS`, where column names may be query parameters.
+    ParserList columns_p(std::make_unique<ParserIdentifier>(/* allow_query_parameter_ = */ true), std::make_unique<ParserToken>(TokenType::Comma), false);
 
     ASTPtr columns;
 
@@ -1894,6 +1894,7 @@ bool ParserCreateDictionaryQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
     ASTPtr name;
     ASTPtr attributes;
     ASTPtr dictionary;
+    ASTPtr sql_security;
     String cluster_str;
 
     bool attach = false;
@@ -1945,6 +1946,9 @@ bool ParserCreateDictionaryQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
 
         if (!dictionary_p.parse(pos, dictionary, expected))
             return false;
+
+        /// [DEFINER = user] [SQL SECURITY DEFINER | NONE]: who reads the source when it is this server and has no credentials.
+        ParserSQLSecurity().parse(pos, sql_security, expected);
     }
 
     auto comment = parseComment(pos, expected);
@@ -1973,6 +1977,9 @@ bool ParserCreateDictionaryQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
     query->set(query->dictionary_attributes_list, attributes);
     query->set(query->dictionary, dictionary);
     query->cluster = cluster_str;
+
+    if (sql_security)
+        query->set(query->sql_security, sql_security);
 
     if (comment)
         query->set(query->comment, comment);
@@ -2012,6 +2019,8 @@ CREATE FUNCTION ...
 CREATE NAMED COLLECTION ...
 CREATE USER | ROLE | ROW POLICY | MASKING POLICY | QUOTA | SETTINGS PROFILE ...
 CREATE TOKEN ...
+CREATE INDEX ...
+CREATE WORKLOAD | RESOURCE ...
 )",
         .related = {"ATTACH", "DROP", "CREATE TABLE", "CREATE DATABASE", "CREATE VIEW", "CREATE DICTIONARY"},
     };
@@ -2441,6 +2450,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 
 `boolean_expr_1` could by any boolean expression. If constraints are defined for the table, each of them will be checked for every row in `INSERT` query. If any constraint is not satisfied — server will raise an exception with constraint name and checking expression.
 
+Subqueries and table names are not allowed in a `CHECK` constraint expression, with two exceptions on the right-hand side of an `IN` operator: a direct subquery, e.g. `CONSTRAINT c CHECK x IN (SELECT ...)`, and the name of a `Set` table, e.g. `CONSTRAINT c CHECK x IN set_table`, whose set is already built. The name of a table of any other engine on that side, such as `CONSTRAINT c CHECK x IN other_table`, is not allowed. Any bare identifier on that side is a table name, even when a column of the table has the same name: the constraint is stored with the identifier qualified by the current database, so `CONSTRAINT c CHECK x IN arr` is a table-backed set and is rejected as well (unless a `Set` table with that name exists). Use `CONSTRAINT c CHECK has(arr, x)` to test membership in an array column. Any other subquery (including a scalar subquery such as `x = (SELECT 1)`, a subquery nested deeper inside the `IN` operand, or a subquery hidden inside the body of a SQL user-defined function) is rejected with a `BAD_ARGUMENTS` exception at `CREATE TABLE`, full-definition `ATTACH TABLE t (...) ENGINE = ...` and `ALTER TABLE ... ADD|MODIFY CONSTRAINT` time. Tables whose metadata already contains such a constraint keep loading, but the same exception is raised when the constraint is compiled on `INSERT`.
+
 Adding large amount of constraints can negatively affect performance of big `INSERT` queries.
 
 Existing constraints across all tables can be inspected via the [`system.constraints`](/reference/system-tables/constraints) table.
@@ -2499,7 +2510,7 @@ Defines storage time for values. Can be specified only for MergeTree-family tabl
 <a id="aes-256-gcm-siv"></a>
 <a id="adaptive-codec-selection"></a>
 
-By default, ClickHouse applies `lz4` compression in the self-managed version, and `zstd` in ClickHouse Cloud. You can also define the compression method for each individual column in the `CREATE TABLE` query:
+By default, ClickHouse compresses data with `ZSTD(3)`. Parts of `MergeTree` tables that are smaller than 100 MiB when written are compressed with the faster `LZ4`, and merges recompress them with `ZSTD(3)` once they grow larger (see the [compression](/reference/settings/server-settings/settings/other#compression) server setting). You can also define the compression method for each individual column in the `CREATE TABLE` query:
 
 ```sql
 CREATE TABLE codec_example
@@ -2837,11 +2848,7 @@ SELECT * FROM base.t1;
     documentation["CODEC"] =
     {
         .description = R"DOCS_MD(
-import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
-import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
-import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
-
-By default, ClickHouse applies `lz4` compression in the self-managed version, and `zstd` in ClickHouse Cloud.
+By default, ClickHouse compresses data with `ZSTD(3)`. Parts of `MergeTree` tables that are smaller than 100 MiB when written are compressed with the faster `LZ4`, and merges recompress them with `ZSTD(3)` once they grow larger (see the [compression](/reference/settings/server-settings/settings/other#compression) server setting).
 
 For `MergeTree`-engine family you can change the default compression method in the [compression](/reference/settings/server-settings/settings/other#compression) section of a server configuration.
 
@@ -2881,7 +2888,7 @@ You can't decompress ClickHouse database files with external utilities like `lz4
 Compression is supported for the following table engines:
 
 - [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family. Supports column compression codecs and selecting the default compression method by [compression](/reference/settings/server-settings/settings/other#compression) settings.
-- [Log](/reference/engines/table-engines/log-family/index) family. Uses the `lz4` compression method by default and supports column compression codecs.
+- [Log](/reference/engines/table-engines/log-family/index) family. Uses `ZSTD(3)` by default and supports column compression codecs.
 - [Set](/reference/engines/table-engines/special/set). Only supported the default compression.
 - [Join](/reference/engines/table-engines/special/join). Only supported the default compression.
 
@@ -2895,7 +2902,7 @@ ClickHouse supports general purpose codecs and specialized codecs.
 
 ### LZ4 {#lz4}
 
-`LZ4` — Lossless [data compression algorithm](https://github.com/lz4/lz4) used by default. Applies LZ4 fast compression.
+`LZ4` — Lossless [data compression algorithm](https://github.com/lz4/lz4). Applies LZ4 fast compression. It is used by default for small `MergeTree` parts.
 
 ### LZ4HC {#lz4hc}
 
@@ -2909,14 +2916,59 @@ High compression levels are useful for asymmetric scenarios, like compress once,
 
 ### ZXC {#zxc}
 
-<ExperimentalBadge/>
+<BetaBadge/>
 
 `ZXC[(level)]` — asymmetric [`zxc` compression algorithm](https://github.com/hellobertrand/zxc) with configurable `level`. Possible levels: \[1, 7\]. Default level: 3.
 
-`ZXC` trades slow compression for very fast decompression, at a compression ratio between `LZ4` and `ZSTD`. It is a good fit for the compress-once, decompress-many pattern, and decompresses fastest on modern ARM cores. Higher levels mean better compression and slower compression, while decompression stays fast.
+`ZXC` is a codec of the same kind as `LZ4`, made for the compress-once, decompress-many pattern: it spends more CPU time on compression and decompresses faster than `LZ4`. Higher levels mean better compression and slower compression, while decompression stays fast. For a comparison with `LZ4` and `ZSTD` and for the choice of a level, see [Choosing between LZ4, ZXC and ZSTD](#choosing-between-lz4-zxc-and-zstd).
 
 <Note>
-This codec is experimental and requires `SET enable_zxc_codec = 1` to use.
+This codec is in beta and requires `SET enable_zxc_codec = 1` to use.
+</Note>
+
+### MinLZ {#minlz}
+
+<ExperimentalBadge/>
+
+`MinLZ[(level)]` — [MinLZ compression algorithm](https://github.com/minio/minlz) with configurable `level`. Possible levels: -1, 1, 2, 4, 5, 6 and 7. Default level: 1.
+
+`MinLZ` has levels of two kinds. Levels -1, 1 and 2 are of the same kind as `LZ4`, byte-aligned LZ without entropy coding, made for fast compression: level -1 is the fastest one, and level 2 makes the smallest data of the three. Levels 4 to 7 add entropy coding: the matches and the literals are written to separate streams with Huffman codes, in a layout that is made for decoding with vector instructions. Their data is 27 to 38% smaller than the data of levels -1, 1 and 2, and it is decompressed about as fast as the data of levels 1 and 2 with NEON and with AVX2, and 1.4 to 1.65 times faster with AVX-512. Levels 4, 5 and 6 search for matches as levels -1, 1 and 2 do, and level 7 searches much longer. Where a block without entropy coding is smaller (long runs of equal values, and data of a few kilobytes or less), levels 4 to 7 write such a block. ClickHouse has its own implementation of the block formats of MinLZ, so the compressed data is blocks that the MinLZ libraries read. Level 3 of those libraries is not available: it compresses tens of times slower than level 4 and makes larger data.
+
+Levels 4 to 7 have kernels with NEON, with AVX2 and with AVX-512. On x86-64, the kernels with AVX-512 are chosen when the server runs, on a CPU that has the instructions of Intel Ice Lake (VBMI, VBMI2, BITALG and GFNI among them; for example, Intel Xeon since Ice Lake and AMD EPYC since Zen 4), and other CPUs run the kernels with AVX2. The compressed data does not depend on the CPU.
+
+The geometric mean over samples of the five tables of the [detailed comparison](#detailed-comparison-on-five-tables) below, with the speed in MB of uncompressed data per second on one CPU core, on two machines of AWS: Graviton4 (aarch64) and Intel Xeon Platinum 8488C (x86-64):
+
+| Codec | Compression ratio | Compression speed, Graviton4 | Decompression speed, Graviton4 | Compression speed, Xeon | Decompression speed, Xeon |
+|---|---:|---:|---:|---:|---:|
+| `LZ4` | 3.10 | 1112 | 3945 | 1214 | 4161 |
+| `LZ4HC` | 4.16 | 43.4 | 4283 | 40.7 | 4710 |
+| `ZXC(1)` | 2.51 | 1332 | 12006 | 1330 | 10325 |
+| `ZXC(3)` | 3.21 | 403 | 9498 | 376 | 8312 |
+| `ZXC(7)` | 5.28 | 11.6 | 5664 | 12.1 | 6106 |
+| `ZSTD(1)` | 5.16 | 650 | 2037 | 719 | 2206 |
+| `ZSTD(3)` | 5.44 | 544 | 2268 | 590 | 2580 |
+| `ZSTD(9)` | 5.74 | 93.6 | 2419 | 116 | 2742 |
+| `MinLZ(-1)` | 2.79 | 1999 | 6072 | 2023 | 5475 |
+| `MinLZ(1)` | 3.48 | 1204 | 4612 | 1260 | 4412 |
+| `MinLZ(2)` | 3.92 | 666 | 4369 | 682 | 4236 |
+| `MinLZ(4)` | 4.48 | 963 | 4886 | 1332 | 7008 |
+| `MinLZ(5)` | 5.01 | 737 | 4544 | 936 | 6411 |
+| `MinLZ(6)` | 5.39 | 441 | 4385 | 507 | 6135 |
+| `MinLZ(7)` | 5.79 | 86.3 | 4506 | 106 | 6156 |
+
+- `MinLZ(1)`, the default, makes the data 11% smaller than `LZ4` and is somewhat faster in both directions: it compresses 1.08 times faster on Graviton4 and 1.04 times faster on the Xeon, and it is decompressed 1.17 times faster on Graviton4 and 1.06 times faster on the Xeon. It depends on the table: the data is from 24% smaller to 2% larger, the compression speed is 0.9 to 1.2 of the speed of `LZ4`, and the decompression speed is 0.75 to 0.8 of it on text, 0.8 to 1.0 of it on JSON, the same on a table of web analytics, and 1.3 to 2.0 of it on columns of numbers with many repeated values.
+- `MinLZ(-1)` is the fastest to compress: 1.7 to 1.8 times faster than `LZ4` (1.25 to 2.3 times, depending on the table), with 11% larger data. It is decompressed 1.5 times faster than `LZ4` on Graviton4 and 1.3 times faster on the Xeon.
+- `MinLZ(2)` makes the data 21% smaller than `LZ4`, at 0.6 of its compression speed and with about the same decompression speed (1.11 of it on Graviton4, 1.02 on the Xeon). `ZSTD(1)` compresses as fast as `MinLZ(2)` and makes the data 24% smaller still, so `MinLZ(2)` is a choice only for its decompression, which is 1.9 to 2.15 times faster than the decompression of `ZSTD(1)`.
+- At the same compression ratio (`MinLZ(-1)`, `MinLZ(1)` and `MinLZ(2)` against `ZXC(2)`, `ZXC(4)` and `ZXC(5)`), `MinLZ` compresses 2.4 to 4.5 times faster than `ZXC`, and `ZXC` decompresses 1.6 to 2.1 times faster than `MinLZ`. `ZXC` suits data that is written once and read many times, and `MinLZ` suits data whose compression speed matters as much as the decompression speed.
+- `MinLZ(4)` makes the data 31% smaller than `LZ4`. On Graviton4 it compresses at 0.87 of the speed of `LZ4` and is decompressed 1.24 times faster (0.96 to 1.66 times, depending on the table). On the Xeon it compresses 1.1 times faster than `LZ4` and is decompressed 1.7 times faster (1.4 to 2.25 times, depending on the table). On average over the tables it is better than `MinLZ(2)` in everything: the data is 13% smaller, the compression is 1.45 times faster on Graviton4 and 1.95 times faster on the Xeon, and the decompression is 1.12 and 1.65 times faster.
+- `MinLZ(5)`, `MinLZ(6)` and `MinLZ(7)` are close to `ZSTD(1)`, `ZSTD(3)` and `ZSTD(9)` in the compression ratio and the compression speed, and they are decompressed much faster: 1.9 to 2.2 times on average on Graviton4 and 2.25 to 2.9 times on the Xeon, and at least 1.5 times on every table. `MinLZ(5)` makes the data 3% larger than `ZSTD(1)` and compresses 1.13 times faster on Graviton4 and 1.3 times faster on the Xeon. `MinLZ(6)` makes the data 1% larger than `ZSTD(3)` at 0.81 of its compression speed on Graviton4 and 0.86 of it on the Xeon. `MinLZ(7)` makes the data 1% smaller than `ZSTD(9)` at 0.92 of its compression speed; it also makes the data 28% smaller than `LZ4HC` and compresses 2 to 2.6 times faster.
+- `ZXC(7)`, whose compression ratio is between the ratios of `MinLZ(5)` and `MinLZ(6)`, compresses 38 to 78 times slower than they do. On Graviton4 it is decompressed 1.25 to 1.3 times faster than they are. On the Xeon they are decompressed as fast as `ZXC(7)`: `MinLZ(5)` 1.05 times faster, and `MinLZ(6)` at the same speed.
+- The numbers of levels 4 to 7 on the Xeon are with the kernels with AVX-512. With the kernels with AVX2, on the same CPU, levels 4, 5, 6 and 7 compress at 1080, 826, 477 and 101 MB/s and are decompressed at 5002, 4637, 4458 and 4571 MB/s: 1.05 to 1.23 times slower to compress and 1.35 to 1.4 times slower to decompress, which is still 1.07 to 1.2 times faster to decompress than `LZ4`. AMD CPUs are not measured.
+
+The codec keeps no memory between blocks. The tables of the compressor are allocated for the time of one block: 32 KiB, 128 KiB and 576 KiB for levels -1, 1 and 2, and less for a block of 64 KiB or smaller. Levels 4, 5 and 6 have the tables of levels -1, 1 and 2, and level 7 has tables of 10 MiB. Levels 4 to 7 also keep the streams of a block in memory for the time of the block: when compressing, 1.1 MB for a block of 64 KiB and 2.1 MB for a block of 1 MiB (3.3 MB at level 7), and when decompressing, at most the size of the block and 0.4 MB.
+
+<Note>
+This codec is experimental and requires `SET enable_minlz_codec = 1` to use.
 </Note>
 
 ### GDeflate {#gdeflate}
@@ -2939,13 +2991,111 @@ This codec is experimental and requires `SET enable_gdeflate_codec = 1` to use.
 
 <CloudNotSupportedBadge/>
 
+### Choosing between LZ4, ZXC and ZSTD {#choosing-between-lz4-zxc-and-zstd}
+
+- `LZ4` compresses and decompresses fast, with a moderate compression ratio. It is used by default for small `MergeTree` parts.
+- `ZSTD` (`ZSTD(3)` is the default codec) is a good combination of compression ratio and speed when the size of the data matters. With `ZSTD(1)`, the data is 33% to 47% smaller than with `LZ4`, while the `hits` table below is compressed 1.5 to 1.7 times slower and decompressed about two times slower.
+- `ZXC` with the default level 3 has a compression ratio close to `LZ4`: the data is 1% to 22% smaller. It is compressed about three times slower than with `LZ4` and decompressed 1.3 to 2.4 times faster, which suits data that is written once and read many times.
+
+These numbers are from the measurements below. They depend on the data, so try a codec on your own tables before switching to it.
+
+#### Detailed comparison on five tables {#detailed-comparison-on-five-tables}
+
+The compression ratio of five tables, where every column is compressed with the same codec:
+
+| Codec | `hits` | Amazon reviews | OnTime | NOAA | Bluesky |
+|---|---:|---:|---:|---:|---:|
+| `LZ4` | 4.12 | 1.71 | 2.20 | 6.65 | 2.07 |
+| `LZ4HC` | 5.70 | 2.41 | 3.49 | 7.91 | 2.29 |
+| `ZXC(1)` | 3.42 | 1.20 | 2.05 | 5.96 | 1.83 |
+| `ZXC(2)` | 3.70 | 1.51 | 2.20 | 6.11 | 1.98 |
+| `ZXC(3)` | 4.45 | 1.85 | 2.81 | 6.85 | 2.09 |
+| `ZXC(4)` | 4.66 | 2.04 | 2.93 | 6.94 | 2.15 |
+| `ZXC(5)` | 5.02 | 2.16 | 3.22 | 7.63 | 2.20 |
+| `ZXC(6)` | 5.78 | 2.63 | 3.62 | 7.98 | 3.10 |
+| `ZXC(7)` | 6.31 | 2.85 | 4.22 | 11.13 | 3.26 |
+| `ZSTD(1)` | 6.16 | 2.63 | 4.14 | 11.10 | 3.31 |
+| `ZSTD(3)` | 6.68 | 2.93 | 4.27 | 11.23 | 3.34 |
+
+The tables are `hits` of [ClickBench](https://github.com/ClickHouse/ClickBench) (web analytics, 100 million rows, 105 columns), [Amazon reviews](/get-started/sample-datasets/amazon-reviews) of 2015 (42 million rows, mostly text), [OnTime](/get-started/sample-datasets/ontime) of 2013–2022 (56 million rows, 109 columns, mostly numbers and `LowCardinality` strings), [NOAA](/get-started/sample-datasets/noaa) (1.07 billion rows of weather measurements) and 10 million Bluesky events of [JSONBench](https://github.com/ClickHouse/JSONBench) in a `JSON` column.
+
+Compression speed on the `hits` table, in MB of uncompressed data per second on one CPU core:
+
+| Codec | Intel Xeon 6975P-C | AMD EPYC 9R45 | AWS Graviton4 | AWS Graviton3 |
+|---|---:|---:|---:|---:|
+| `LZ4` | 1180 | 1425 | 1127 | 961 |
+| `LZ4HC` | 40.1 | 50.3 | 42.6 | 33.3 |
+| `ZXC(1)` | 979 | 1233 | 988 | 825 |
+| `ZXC(2)` | 838 | 1050 | 846 | 707 |
+| `ZXC(3)` | 417 | 515 | 443 | 353 |
+| `ZXC(4)` | 328 | 408 | 350 | 277 |
+| `ZXC(5)` | 179 | 217 | 183 | 145 |
+| `ZXC(6)` | 14.6 | 18.4 | 13.7 | 10.6 |
+| `ZXC(7)` | 9.1 | 11.6 | 8.5 | 6.6 |
+| `ZSTD(1)` | 737 | 924 | 677 | 577 |
+| `ZSTD(3)` | 711 | 865 | 659 | 526 |
+
+Decompression speed on the `hits` table, in the same units:
+
+| Codec | Intel Xeon 6975P-C | AMD EPYC 9R45 | AWS Graviton4 | AWS Graviton3 |
+|---|---:|---:|---:|---:|
+| `LZ4` | 4217 | 5249 | 4035 | 3416 |
+| `LZ4HC` | 5377 | 6642 | 5041 | 4333 |
+| `ZXC(1)` | 6219 | 7726 | 7008 | 5710 |
+| `ZXC(2)` | 6285 | 7780 | 6966 | 5683 |
+| `ZXC(3)` | 6096 | 7447 | 6696 | 5606 |
+| `ZXC(4)` | 5895 | 7130 | 6481 | 5420 |
+| `ZXC(5)` | 6050 | 7337 | 6625 | 5542 |
+| `ZXC(6)` | 5540 | 6596 | 5755 | 4776 |
+| `ZXC(7)` | 4859 | 5734 | 4844 | 3991 |
+| `ZSTD(1)` | 2006 | 2502 | 2010 | 1742 |
+| `ZSTD(3)` | 2579 | 3188 | 2447 | 2081 |
+
+On the other four tables, `ZXC(3)` decompresses 1.3 to 2.1 times faster than `LZ4` on x86-64 and 1.5 to 2.4 times faster on ARM.
+
+<Accordion title="The effect on a table as a whole">
+
+The effect on the `hits` table as a whole, relative to the same table with `LZ4`, as the range over the four machines. `INSERT` is `INSERT ... SELECT` of the whole table in 16 threads, merges are the merges of the parts it wrote (not measured for every level), the scan reads all the columns in one thread, and the time of the ClickBench queries is the sum over the 43 queries with a warm page cache:
+
+| Codec | Size | `INSERT`, CPU time | Merges, CPU time | Scan, CPU time | ClickBench queries, time |
+|---|---:|---:|---:|---:|---:|
+| `LZ4HC` | 0.72 | 8.1–10.1 | 11–15 | 0.84–0.87 | 0.95–0.98 |
+| `ZXC(1)` | 1.20 | 1.07–1.17 | 1.02–1.11 | 0.81–0.88 | 0.97–1.00 |
+| `ZXC(2)` | 1.11 | 1.09–1.13 | — | 0.82–0.87 | 0.95–1.00 |
+| `ZXC(3)` | 0.93 | 1.48–1.58 | 1.59–1.92 | 0.82–0.89 | 0.95–0.99 |
+| `ZXC(4)` | 0.88 | 1.67–1.83 | — | 0.83–0.89 | 0.95–1.00 |
+| `ZXC(5)` | 0.82 | 2.4–2.8 | 3.1–4.0 | 0.81–0.86 | 0.94–0.98 |
+| `ZXC(6)` | 0.71 | 21–31 | — | 0.87–0.91 | 0.96–0.99 |
+| `ZXC(7)` | 0.65 | 32–49 | — | 0.94–0.99 | 0.99–1.02 |
+| `ZSTD(1)` | 0.67 | 1.15–1.21 | 1.36–1.44 | 1.52–1.70 | 1.07–1.13 |
+| `ZSTD(3)` | 0.62 | 1.22–1.27 | 1.34–1.42 | 1.32–1.40 | 1.07–1.13 |
+
+</Accordion>
+
+<Accordion title="The levels of ZXC and other details">
+
+The levels of `ZXC` form three groups:
+
+- Level 1 compresses at 0.7 to 2.4 of the speed of `LZ4`, and level 2 at 0.6 to 0.9 of it, but the data is larger than with `LZ4`: by 7% to 42% with level 1 and by up to 13% with level 2. They are useful only for the decompression speed.
+- Levels 3, 4 and 5 compress better than `LZ4`, typically at a third, a quarter and a seventh of its speed. With `LZ4HC`, the data is 4% to 12% smaller than with level 5, but it is compressed 1.5 to 7 times slower.
+- Levels 6 and 7 add entropy coding. Level 6 compresses better than `LZ4HC`, and level 7 about as well as `ZSTD(1)`, while both decompress 2 to 4 times faster than `ZSTD(1)`. Their compression is the slowest among these codecs: 6 to 50 MB/s per CPU core, which is slower than `LZ4HC` and 20 to 90 times slower than `ZSTD(1)`.
+
+Take into account:
+
+- Decompression is only a part of the work of a query. A query that reads all the columns of `hits` in one thread uses 11% to 18% less CPU time with `ZXC(3)` than with `LZ4`, and the 43 queries of ClickBench take 1% to 5% less time. When all the CPU cores read all the columns at once, the difference shrinks: between 9% less and 3% more CPU time than with `LZ4`.
+- `ZXC` has a fixed cost per compressed block: about 35 bytes, one to three microseconds on compression and about half a microsecond on decompression. It is negligible for the blocks of 64 KiB to 1 MiB that `MergeTree` writes for large parts. For blocks below 16 KiB, `ZXC` has no advantage over `LZ4`, and blocks below 1 KiB are compressed worse and several times slower than with `LZ4`. Such blocks appear in small parts and in the sparse subcolumns of `JSON`.
+- The Bluesky table is the worst case among the five: more than half of it are identifiers and content hashes, and `ZXC(3)` compresses it five to seven times slower than `LZ4`, to the same size. On the hashes, which are a third of the table and are written in base32, `ZXC(3)` is six to nine times slower than `LZ4`.
+- The numbers were obtained with ClickHouse 26.12 and `zxc` 1.0.1 on AWS `m8i`, `m8a`, `m8g` and `r7g` instances, on the blocks of data as `MergeTree` compresses them. They depend on the data, so try the codec on your own tables before switching to it.
+
+</Accordion>
+
 ## Specialized Codecs {#specialized-codecs}
 
 These codecs are designed to make compression more effective by exploiting specific features of the data. Some of these codecs do not compress data themselves, they instead preprocess the data such that a second compression stage using a general-purpose codec can achieve a higher data compression rate.
 
 ### Delta {#delta}
 
-`Delta(delta_bytes)` — Compression approach in which raw values are replaced by the difference of two neighboring values, except for the first value that stays unchanged. `delta_bytes` is the maximum size of raw values, the default value is `sizeof(type)`. Specifying `delta_bytes` as an argument is deprecated and support will be removed in a future release. Delta is a data preparation codec, i.e. it cannot be used stand-alone.
+`Delta(delta_bytes)` — Compression approach in which raw values are replaced by the difference of two neighboring values, except for the first value that stays unchanged. `delta_bytes` is the maximum size of raw values, the default value is `sizeof(type)`. Specifying `delta_bytes` as an argument is deprecated and support will be removed in a future release. Applicable to any fixed-size data type of 1, 2, 4, 8, 16 or 32 bytes. This includes the wide types such as `UInt128`, `Int256` and `Decimal256`, and also `UUID`, `IPv6` and `FixedString` of such a size. Delta is a data preparation codec, i.e. it cannot be used stand-alone.
 
 ### DoubleDelta {#doubledelta}
 
@@ -2989,6 +3139,18 @@ The payload of each compression block is a standalone [`.pco`](https://github.co
 This codec is in beta and requires `SET enable_pco_codec = 1` to use. Because it needs the column type, it can only be specified per column; it cannot be used in the untyped compression settings (`marks_compression_codec`, `primary_key_compression_codec`, `default_compression_codec`) or in `TTL ... RECOMPRESS`, except as an alternative of [`FirstApplicable`](#firstapplicable), e.g. `FirstApplicable(PCO, ZSTD(3))`.
 </Note>
 
+### Wallaby {#wallaby}
+
+<ExperimentalBadge/>
+
+`Wallaby` — Lossless compression for `Float32` and `Float64` columns that combines the integerization of floating-point values with entropy coding. For every chunk of up to 16384 values, the codec turns the values into integers in the cheapest of several ways: as numerators of a common denominator (decimals such as `12.34`, but also other grids, such as averages of decimals over 60 samples), as multiples of a constant (decimals produced by a multiplication, such as `x * 0.01`, which are not correctly rounded decimals), or as their bit patterns with the common trailing zeros removed. The integers are then predicted from the previous ones (differences of order up to 7, so smooth and monotonic series cost little), and the residuals are coded with an entropy coder (tANS) whose alphabet is fitted to the chunk: frequent exact values get dictionary symbols, the others fall into logarithmic or fixed-width bins, and runs of repeated values are single symbols. Values that do not fit the chosen representation (`NaN`, infinities, a minority of other precision) are stored separately, so the codec is lossless for every bit pattern. Constant chunks collapse to a single value, and incompressible data is stored as is with one byte of overhead per block.
+
+Compared with `ALP`, which bit-packs the integers, `Wallaby` is slower but compresses better, most notably on data with a skewed or clustered distribution, repeated values, or a smooth trend. Compared with `PCO`, it finds the integer representation more reliably on blocks of a few thousand values and describes its entropy model more compactly.
+
+<Note>
+This codec is experimental and requires `SET enable_wallaby_codec = 1` to use.
+</Note>
+
 ### FPC {#fpc}
 
 `FPC(level, float_size)` - Repeatedly predicts the next floating point value in the sequence using the better of two predictors, then XORs the actual with the predicted value, and leading-zero compresses the result. Similar to Gorilla, this is efficient when storing a series of floating point values that change slowly. For 64-bit values (double), FPC is faster than Gorilla, for 32-bit values your mileage may vary. Possible `level` values: 1-28, the default value is 12.  Possible `float_size` values: 4, 8, the default value is `sizeof(type)` if type is Float. In all other cases, it's 4. For a detailed description of the algorithm see [High Throughput Compression of Double-Precision Floating-Point Data](https://userweb.cs.txstate.edu/~burtscher/papers/dcc07a.pdf).
@@ -3008,6 +3170,16 @@ This codec is experimental and requires `SET enable_sz3_codec = 1` to use.
 
 `T64` — Compression approach that crops unused high bits of values in integer data types (including `Enum`, `Date` and `DateTime`). At each step of its algorithm, codec takes a block of 64 values, puts them into 64x64 bit matrix, transposes it, crops the unused bits of values and returns the rest as a sequence. Unused bits are the bits, that do not differ between maximum and minimum values in the whole data part for which the compression is used.
 
+The codec accepts an optional variant argument:
+
+- `T64` or `T64('byte')` (default) — The bit matrix is transposed by bytes, and only the last, partially used byte of the values is transposed by bits.
+- `T64('bit')` — The bit matrix is transposed by bits in full. It is slower, and usually compresses better when followed by `ZSTD`, but worse when followed by `LZ4`.
+- `T64('byte_mask')` and `T64('bit_mask')` — The same two ways to transpose, but the codec crops every bit that is the same in all values of the compressed block, wherever in the value it is, and not only the high bits. For signed types, such bits are found separately for the negative and for the non-negative values. This saves space when low or middle bits of the values are constant, for example when the values are multiples of a power of two. These variants never store more bits per value than `T64('byte')` and `T64('bit')` do, and they store the same number of bits when only the high bits are constant.
+
+<Note>
+The `byte_mask` and `bit_mask` variants are experimental and require `SET enable_t64_codec_mask_variants = 1` to use.
+</Note>
+
 `DoubleDelta` and `Gorilla` codecs are used in Gorilla TSDB as the components of its compressing algorithm. Gorilla approach is effective in scenarios when there is a sequence of slowly changing values with their timestamps. Timestamps are effectively compressed by the `DoubleDelta` codec, and values are effectively compressed by the `Gorilla` codec. For example, to get an effectively stored table, you can create it in the following configuration:
 
 ```sql
@@ -3023,11 +3195,12 @@ ENGINE = MergeTree()
 
 <ExperimentalBadge/>
 
-`Quantized(method, dimensions[, ...])` — A specialized codec to support approximate vector search on columns of type `Array(Float32)`, `Array(Float64)` or `Array(BFloat16)`.
+`Quantized(method, dimensions[, ...])` — A specialized codec to support approximate vector search on columns of type `Array(Float32)`, `Array(Float64)`, `Array(BFloat16)`, `Array(Int8)` or `Array(UInt8)`.
 It stores the original, full-precision vectors, as well as a compact *quantized code* per vector alongside.
 On `MergeTree`-family tables, vector search queries with setting [`vector_search_use_quantized_codes`](/reference/settings/session-settings/vector-search#vector_search_use_quantized_codes) will scan the quantized codes to build a shortlist and subsequently rescore the results against the full-precision vectors.
 This two-stage search reads fewer bytes than a normal full-precision scan at the cost of lower recall.
 `dimensions` is the vector length; supported `method` values are `rabitq`, `turboquant`, `int8`, `prefix` and `product`, each a different size / accuracy / distance-function trade-off.
+For `Array(Int8)` and `Array(UInt8)` columns, the `int8` method and the `prefix` method with format `int8` are not supported.
 
 The codec can only be set in `CREATE TABLE`, it cannot be added, removed, or changed through `ALTER TABLE`, including with `ADD COLUMN ... CODEC(Quantized(...))`.
 It cannot be chained with any other codec (not even an encryption codec such as `AES_128_GCM_SIV`).
@@ -3162,7 +3335,7 @@ INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number
 OPTIMIZE TABLE adaptive FINAL;
 ```
 
-You can observe how it works with the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function. Here `time` grows steadily, so `T64`, which stores only the bits that vary within a block, followed by the default `LZ4` squeezing the regular pattern those bits form, beat the default alone on every block. `user_id` holds hashes that no codec can shrink, so its blocks were stored raw:
+You can observe how it works with the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function. Here `time` grows steadily, so `T64`, which stores only the bits that vary within a block, followed by `LZ4` (the default for a part this small) squeezing the regular pattern those bits form, beat the default alone on every block. `user_id` holds hashes that no codec can shrink, so its blocks were stored raw:
 
 ```sql
 SELECT column, codec_block_counts FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
@@ -3190,8 +3363,6 @@ column_name type CODEC(codec1[(arguments)][, codec2[(arguments)], ...])
     documentation["CREATE VIEW"] =
     {
         .description = R"DOCS_MD(
-import { DeprecatedBadge } from "/snippets/components/DeprecatedBadge/DeprecatedBadge.jsx";
-
 Creates a new view. Views can be [normal](#normal-view), [materialized](#materialized-view), and [refreshable materialized](#refreshable-materialized-view).
 
 ## Normal View {#normal-view}
@@ -3585,7 +3756,7 @@ SYSTEM REFRESH VIEW current_batch_v;
 
 Longer chains work as well.
 
-This only works well when refresh coordination is enabled, i.e. the views are in Replicated or Shared database. Without coordination, server restart breaks the cycle, requiring a manual `SYSTEM REFRESH VIEW` after each restart rather than once after creating the views.
+This only works well when refresh coordination is enabled, i.e. the views are in Replicated or Shared database. Without coordination the cycle survives a server restart too, but only once every view in it has persisted the state of a completed refresh: a restart that finds none leaves every view waiting for the others, so the manual `SYSTEM REFRESH VIEW` above is needed again. Views in an `Ordinary`, `Memory` or `Lazy` database, and views whose target keeps its data only in memory, is a `TimeSeries` table, or is a `Distributed` table with a local shard, never persist it, so for them it is needed after every restart rather than once after creating the views.
 
 ### Refresh Settings {#refresh-settings}
 
@@ -3594,6 +3765,7 @@ Available refresh settings:
 * `refresh_retry_initial_backoff_ms` - Delay before the first retry, if `refresh_retries` is not zero. Each subsequent retry doubles the delay, up to `refresh_retry_max_backoff_ms`. Default: 100 ms.
 * `refresh_retry_max_backoff_ms` - Limit on the exponential growth of delay between refresh attempts. Default: 60000 ms (1 minute).
 * `all_replicas` - In a [Replicated database](/reference/engines/database-engines/replicated) with `APPEND`, controls whether all replicas refresh independently or only one replica refreshes at each scheduled time. Cannot be changed after the view is created. Default: `false`.
+* `refresh_coordination_jitter_ms` - If refreshes are coordinated across replicas, each replica waits a random delay of up to this long before starting a due refresh, so that refreshes are spread across replicas even without `RANDOMIZE FOR`. The delay is not reflected in `next_refresh_time`. 0 disables the delay. Default: 1000 ms.
 
 ### Changing Refresh Parameters {#changing-refresh-parameters}
 
@@ -3772,9 +3944,6 @@ AS SELECT ...
     documentation["CREATE DICTIONARY"] =
     {
         .description = R"DOCS_MD(
-import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
-import { CloudSupportedBadge } from "/snippets/components/CloudSupportedBadge/CloudSupportedBadge.jsx";
-
 A dictionary is a mapping (`key -> attributes`) that is convenient for various types of reference lists.
 ClickHouse supports special functions for working with dictionaries that can be used in queries. It is easier and more efficient to use dictionaries with functions than a `JOIN` with reference tables.
 
@@ -3808,6 +3977,7 @@ SOURCE(SOURCE_NAME([param1 value1 ... paramN valueN]))
 LAYOUT(LAYOUT_NAME([param_name param_value]))
 LIFETIME({MIN min_val MAX max_val | max_val})
 SETTINGS(setting_name = setting_value, setting_name = setting_value, ...)
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | NONE }]
 COMMENT 'Comment'
 ```
 
@@ -3820,6 +3990,7 @@ COMMENT 'Comment'
 | [`LIFETIME`](/reference/statements/create/dictionary/lifetime) | Sets the refresh interval for the dictionary. |
 | [`ON CLUSTER`](/reference/statements/distributed-ddl) | Creates the dictionary on a cluster. Optional. |
 | `SETTINGS` | Additional dictionary settings. Optional. |
+| `DEFINER`, `SQL SECURITY` | Sets the user whose privileges are used to read the source, for a [ClickHouse source](/reference/statements/create/dictionary/sources/clickhouse#sql-security) on the same server without `user` and `password`. Optional. |
 | `COMMENT` | Adds a text comment to the dictionary. Optional. |
 
 ## Creating a dictionary with a configuration file {#creating-a-dictionary-with-a-configuration-file}
@@ -3884,7 +4055,7 @@ COMMENT 'Comment'
 Creates a new named collection.
 
 <Note>
-DDL-created named collections can be enabled on select ClickHouse Cloud services. Contact Support to confirm availability.
+DDL-created named collections are in private preview in ClickHouse Cloud. Contact Support to enable them for your service.
 </Note>
 
 **Syntax**

@@ -7,8 +7,6 @@ doc_type: 'guide'
 keywords: ['kafka', 'table engine', 'streaming', 'real-time', 'message queue']
 ---
 
-import { Image } from "/snippets/components/Image.jsx";
-
 The Kafka table engine can be used to [**read** data from](#kafka-to-clickhouse) and [**write** data to](#clickhouse-to-kafka) Apache Kafka and other Kafka API-compatible brokers (e.g., Redpanda, Amazon MSK).
 
 ### Kafka to ClickHouse {#kafka-to-clickhouse}
@@ -27,7 +25,15 @@ The Kafka table engine allows ClickHouse to read from a Kafka topic directly. Wh
 
 To persist this data from a read of the table engine, we need a means of capturing the data and inserting it into another table. Trigger-based materialized views natively provide this functionality. A materialized view initiates a read on the table engine, receiving batches of documents. The TO clause determines the destination of the data - typically a table of the [Merge Tree family](/reference/engines/table-engines/mergetree-family/index). This process is visualized below:
 
-<Image img="/images/integrations/data-ingestion/kafka/kafka_01.webp" size="lg" alt="Kafka table engine architecture diagram" style={{width: '80%'}} />
+<div className="ch-image-lg">
+
+<Frame>
+
+![Kafka table engine architecture diagram](/images/integrations/data-ingestion/kafka/kafka_01.webp)
+
+</Frame>
+
+</div>
 
 #### Steps {#steps}
 
@@ -309,7 +315,7 @@ Errors such as authentication issues aren't reported in responses to Kafka engin
 Kafka is often used as a "dumping ground" for data. This leads to topics containing mixed message formats and inconsistent field names. Avoid this and utilize Kafka features such Kafka Streams or ksqlDB to ensure messages are well-formed and consistent before insertion into Kafka. If these options aren't possible, ClickHouse has some features that can help.
 
 * Treat the message field as strings. Functions can be used in the materialized view statement to perform cleansing and casting if required. This shouldn't represent a production solution but might assist in one-off ingestion.
-* If you're consuming JSON from a topic, using the JSONEachRow format, use the setting [`input_format_skip_unknown_fields`](/reference/settings/formats/input-format#input_format_skip_unknown_fields). When writing data, by default, ClickHouse throws an exception if input data contains columns that don't exist in the target table. However, if this option is enabled, these excess columns will be ignored. Again this isn't a production-level solution and might confuse others.
+* If you're consuming JSON from a topic, using the JSONEachRow format, the setting [`input_format_skip_unknown_fields`](/reference/settings/formats/input-format#input_format_skip_unknown_fields) controls what happens to fields that don't exist in the target table. This setting is enabled by default, and the Kafka table engine enables it unless you set it explicitly in the `SETTINGS` of the Kafka table, so these excess fields are ignored. If the setting is disabled, ClickHouse throws an exception instead. Again, relying on this isn't a production-level solution and might confuse others.
 * Consider the setting `kafka_skip_broken_messages`. This requires the user to specify the level of tolerance per block for malformed messages - considered in the context of kafka_max_block_size. If this tolerance is exceeded (measured in absolute messages) the usual exception behaviour will revert, and other messages will be skipped.
 
 ##### Delivery Semantics and challenges with duplicates {#delivery-semantics-and-challenges-with-duplicates}
@@ -336,7 +342,15 @@ Although a rarer use case, ClickHouse data can also be persisted in Kafka. For e
 
 Our initial objective is best illustrated:
 
-<Image img="/images/integrations/data-ingestion/kafka/kafka_02.webp" size="lg" alt="Kafka table engine with inserts diagram" />
+<div className="ch-image-lg">
+
+<Frame>
+
+![Kafka table engine with inserts diagram](/images/integrations/data-ingestion/kafka/kafka_02.webp)
+
+</Frame>
+
+</div>
 
 We assume you have the tables and views created under steps for [Kafka to ClickHouse](#kafka-to-clickhouse) and that the topic has been fully consumed.
 
@@ -380,7 +394,15 @@ You should see 100 additional rows:
 
 We can utilize materialized views to push messages to a Kafka engine (and a topic) when documents are inserted into a table. When rows are inserted into the GitHub table, a materialized view is triggered, which causes the rows to be inserted back into a Kafka engine and into a new topic. Again this is best illustrated:
 
-<Image img="/images/integrations/data-ingestion/kafka/kafka_03.webp" size="lg" alt="Kafka table engine with materialized views diagram"/>
+<div className="ch-image-lg">
+
+<Frame>
+
+![Kafka table engine with materialized views diagram](/images/integrations/data-ingestion/kafka/kafka_03.webp)
+
+</Frame>
+
+</div>
 
 Create a new Kafka topic `github_out` or equivalent. Ensure a Kafka table engine `github_out_queue` points to this topic.
 
@@ -471,7 +493,15 @@ Through Kafka consumer groups, multiple ClickHouse instances can potentially rea
 
 Multiple ClickHouse instances can all be configured to read from a topic using the same consumer group id - specified during the Kafka table engine creation. Therefore, each instance will read from one or more partitions, inserting segments to their local target table. The target tables can, in turn, be configured to use a ReplicatedMergeTree to handle duplication of the data. This approach allows Kafka reads to be scaled with the ClickHouse cluster, provided there are sufficient Kafka partitions.
 
-<Image img="/images/integrations/data-ingestion/kafka/kafka_04.webp" size="lg" alt="Kafka table engine with ClickHouse clusters diagram"/>
+<div className="ch-image-lg">
+
+<Frame>
+
+![Kafka table engine with ClickHouse clusters diagram](/images/integrations/data-ingestion/kafka/kafka_04.webp)
+
+</Frame>
+
+</div>
 
 #### Tuning performance {#tuning-performance}
 

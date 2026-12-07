@@ -39,12 +39,17 @@ ColumnNullable::ColumnNullable(MutableColumnPtr && nested_column_, MutableColumn
     : nested_column(std::move(nested_column_)), null_map(std::move(null_map_))
 {
     /// ColumnNullable cannot have constant nested column. But constant argument could be passed. Materialize it.
-    nested_column = getNestedColumn().convertToFullColumnIfConst();
+    /// Use the const `ColumnPtr` accessors (`getNestedColumnPtr`, `getNullMapColumnPtr`) so we go through
+    /// `immutable_ptr::operator->`/`operator*` rather than the `WrappedPtr`'s mutable accessors. The latter
+    /// call `assumeMutableRef`, which now `chassert(use_count() == 1)`. When this constructor is reached via
+    /// `ColumnNullable::create(const ColumnPtr &, const ColumnPtr &)`, the caller still holds an immutable
+    /// reference to the underlying column, so `use_count()` is at least 2 and the assertion would fire.
+    nested_column = getNestedColumnPtr()->convertToFullColumnIfConst();
 
-    if (!getNestedColumn().canBeInsideNullable())
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "{} cannot be inside Nullable column", getNestedColumn().getName());
+    if (!getNestedColumnPtr()->canBeInsideNullable())
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "{} cannot be inside Nullable column", getNestedColumnPtr()->getName());
 
-    if (isColumnConst(*null_map))
+    if (isColumnConst(*getNullMapColumnPtr()))
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "ColumnNullable cannot have constant null map");
 }
 
@@ -299,7 +304,8 @@ void ColumnNullable::doInsertFrom(const IColumn & src, size_t n)
 {
     const ColumnNullable & src_concrete = assert_cast<const ColumnNullable &>(src);
     getNestedColumn().insertFrom(src_concrete.getNestedColumn(), n);
-    getNullMapData().push_back(src_concrete.getNullMapData()[n]);
+    const UInt8 is_null = src_concrete.getNullMapData()[n];
+    getNullMapData().push_back(is_null);
 }
 
 
@@ -332,6 +338,27 @@ void ColumnNullable::insertManyFromNotNullable(const IColumn & src, size_t posit
         insertFromNotNullable(src, position);
 }
 
+void ColumnNullable::insertManyDefaults(size_t length)
+{
+    if (length == 0)
+        return;
+
+    /// Reserved first, so that filling the null map cannot throw.
+    reserve(size() + length);
+    auto & null_map_data = getNullMapData();
+    try
+    {
+        getNestedColumn().insertManyDefaults(length);
+    }
+    catch (...)
+    {
+        /// Keep the null map in sync with the rows the nested column appended before throwing.
+        null_map_data.resize_fill(getNestedColumn().size(), 1);
+        throw;
+    }
+    null_map_data.resize_fill(null_map_data.size() + length, 1);
+}
+
 void ColumnNullable::popBack(size_t n)
 {
     getNestedColumn().popBack(n);
@@ -355,27 +382,27 @@ void ColumnNullable::rollback(const ColumnCheckpoint & checkpoint)
     nested_column->rollback(*assert_cast<const ColumnCheckpointWithNested &>(checkpoint).nested);
 }
 
-ColumnPtr ColumnNullable::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnNullable::filter(FilterView filt, ssize_t result_size_hint) const
 {
     ColumnPtr filtered_data = getNestedColumn().filter(filt, result_size_hint);
     ColumnPtr filtered_null_map = getNullMapColumn().filter(filt, result_size_hint);
     return ColumnNullable::create(filtered_data, filtered_null_map);
 }
 
-void ColumnNullable::filter(const Filter & filt)
+void ColumnNullable::filter(FilterView filt)
 {
     getNestedColumn().filter(filt);
     getNullMapColumn().filter(filt);
 }
 
-void ColumnNullable::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnNullable::expand(IColumn::FilterView mask, bool inverted)
 {
     nested_column->expand(mask, inverted);
     /// Use 1 as default value so column will contain NULLs on rows where filter has 0.
     expandDataByMask<UInt8>(getNullMapData(), mask, inverted, 1);
 }
 
-ColumnPtr ColumnNullable::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnNullable::permute(PermutationView perm, size_t limit) const
 {
     ColumnPtr permuted_data = getNestedColumn().permute(perm, limit);
     ColumnPtr permuted_null_map = getNullMapColumn().permute(perm, limit);
@@ -573,8 +600,8 @@ void ColumnNullable::getPermutationImpl(IColumn::PermutationSortDirection direct
     {
         /// Shift all NULL values to the beginning.
 
-        ssize_t read_idx = res.size() - 1;
-        ssize_t write_idx = res.size() - 1;
+        ssize_t read_idx = static_cast<ssize_t>(res.size()) - 1;
+        ssize_t write_idx = static_cast<ssize_t>(res.size()) - 1;
 
         while (read_idx >= 0 && !isNullAt(res[read_idx]))
         {
@@ -674,8 +701,8 @@ void ColumnNullable::updatePermutationImpl(IColumn::PermutationSortDirection dir
             if (limit && first > limit)
                 break;
 
-            ssize_t read_idx = last - 1;
-            ssize_t write_idx = last - 1;
+            ssize_t read_idx = static_cast<ssize_t>(last) - 1;
+            ssize_t write_idx = static_cast<ssize_t>(last) - 1;
             ssize_t begin_idx = static_cast<ssize_t>(first) - 1;
 
             while (read_idx > begin_idx && !isNullAt(res[read_idx]))
@@ -756,7 +783,7 @@ void ColumnNullable::updatePermutationWithCollation(const Collator & collator, I
 }
 
 
-size_t ColumnNullable::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnNullable::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -806,9 +833,12 @@ void ColumnNullable::prepareForSquashing(const VectorWithMemoryTracking<ColumnPt
     nested_source_columns.reserve(source_columns.size());
     for (const auto & source_column : source_columns)
     {
-        const auto & source_nullable_column = assert_cast<const ColumnNullable &>(*source_column);
-        new_size += source_nullable_column.size();
-        nested_source_columns.push_back(source_nullable_column.getNestedColumnPtr());
+        const auto * source_nullable_column = typeid_cast<const ColumnNullable *>(source_column.get());
+        if (!source_nullable_column)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for squashing of {} is not Nullable, but {}", getName(), source_column->getName());
+
+        new_size += source_nullable_column->size();
+        nested_source_columns.push_back(source_nullable_column->getNestedColumnPtr());
     }
 
     nested_column->prepareForSquashing(nested_source_columns, factor);
@@ -817,8 +847,12 @@ void ColumnNullable::prepareForSquashing(const VectorWithMemoryTracking<ColumnPt
 
 void ColumnNullable::shrinkToFit()
 {
-    getNestedColumn().shrinkToFit();
-    getNullMapColumn().shrinkToFit();
+    /// `shrinkToFit` is best-effort. Skip subcolumns that are still shared
+    /// to avoid violating the `assumeMutableRef` deep ownership check.
+    if (std::as_const(nested_column)->use_count() == 1)
+        getNestedColumn().shrinkToFit();
+    if (std::as_const(null_map)->use_count() == 1)
+        getNullMapColumn().shrinkToFit();
 }
 
 void ColumnNullable::ensureOwnership()
@@ -870,7 +904,7 @@ namespace
 /// The following function implements a slightly more general version
 /// of getExtremes() than the implementation from Not-Null IColumns.
 /// It takes into account the possible presence of nullable values.
-void getExtremesWithNulls(const IColumn & nested_column, const NullMap & null_array, Field & min, Field & max, size_t start, size_t end, bool null_last = false)
+void getExtremesWithNulls(const IColumn & nested_column, NullMapView null_array, Field & min, Field & max, size_t start, size_t end, bool null_last = false)
 {
     size_t number_of_nulls = 0;
     size_t n = end - start;
@@ -920,7 +954,7 @@ void ColumnNullable::getExtremesNullLast(Field & min, Field & max, size_t start,
 }
 
 
-ColumnPtr ColumnNullable::replicate(const Offsets & offsets) const
+ColumnPtr ColumnNullable::replicate(OffsetsView offsets) const
 {
     ColumnPtr replicated_data = getNestedColumn().replicate(offsets);
     ColumnPtr replicated_null_map = getNullMapColumn().replicate(offsets);
@@ -929,7 +963,7 @@ ColumnPtr ColumnNullable::replicate(const Offsets & offsets) const
 
 
 template <bool negative>
-void ColumnNullable::applyNullMapImpl(const NullMap & map, size_t offset)
+void ColumnNullable::applyNullMapImpl(NullMapView map, size_t offset)
 {
     NullMap & arr = getNullMapData();
 
@@ -945,7 +979,7 @@ void ColumnNullable::applyNullMapImpl(const NullMap & map, size_t offset)
         arr[offset + i] |= negative ^ !!map[i];
 }
 
-void ColumnNullable::applyNullMap(const NullMap & map)
+void ColumnNullable::applyNullMap(NullMapView map)
 {
     applyNullMapImpl<false>(map);
 }
@@ -955,7 +989,7 @@ void ColumnNullable::applyNullMap(const ColumnUInt8 & map)
     applyNullMapImpl<false>(map.getData());
 }
 
-void ColumnNullable::applyNegatedNullMap(const NullMap & map, size_t offset)
+void ColumnNullable::applyNegatedNullMap(NullMapView map, size_t offset)
 {
     applyNullMapImpl<true>(map, offset);
 }
@@ -981,7 +1015,7 @@ void ColumnNullable::checkConsistency() const
             getNestedColumn().size());
 }
 
-ColumnPtr ColumnNullable::createWithOffsets(const IColumn::Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+ColumnPtr ColumnNullable::createWithOffsets(IColumn::OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     if (empty())
         return cloneEmpty();
@@ -1044,19 +1078,29 @@ void ColumnNullable::chooseDynamicStructureForMerge(const VectorWithMemoryTracki
     VectorWithMemoryTracking<ColumnPtr> nested_source_columns;
     nested_source_columns.reserve(source_columns.size());
     for (const auto & source_column : source_columns)
-        nested_source_columns.push_back(assert_cast<const ColumnNullable &>(*source_column).getNestedColumnPtr());
+    {
+        const auto * source_nullable = typeid_cast<const ColumnNullable *>(source_column.get());
+        if (!source_nullable)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for merge of {} is not Nullable, but {}", getName(), source_column->getName());
+
+        nested_source_columns.push_back(source_nullable->getNestedColumnPtr());
+    }
     nested_column->chooseDynamicStructureForMerge(nested_source_columns, max_dynamic_subcolumns);
 }
 
 void ColumnNullable::takeExactDynamicStructureFrom(const IColumn & source)
 {
-    nested_column->takeExactDynamicStructureFrom(assert_cast<const ColumnNullable &>(source).getNestedColumn());
+    const auto * source_nullable = typeid_cast<const ColumnNullable *>(&source);
+    if (!source_nullable)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot take dynamic structure for {} from {}: it is not Nullable", getName(), source.getName());
+
+    nested_column->takeExactDynamicStructureFrom(source_nullable->getNestedColumn());
 }
 
 bool ColumnNullable::dynamicStructureEquals(const IColumn & rhs) const
 {
-    const auto & rhs_nested_column = assert_cast<const ColumnNullable &>(rhs).getNestedColumn();
-    return nested_column->dynamicStructureEquals(rhs_nested_column);
+    const auto * rhs_nullable = typeid_cast<const ColumnNullable *>(&rhs);
+    return rhs_nullable && nested_column->dynamicStructureEquals(rhs_nullable->getNestedColumn());
 }
 
 void ColumnNullable::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
@@ -1064,13 +1108,19 @@ void ColumnNullable::takeOrCalculateStatisticsFrom(const VectorWithMemoryTrackin
     VectorWithMemoryTracking<ColumnPtr> nested_source_columns;
     nested_source_columns.reserve(source_columns.size());
     for (const auto & source_column : source_columns)
-        nested_source_columns.push_back(assert_cast<const ColumnNullable &>(*source_column).getNestedColumnPtr());
+    {
+        const auto * source_nullable = typeid_cast<const ColumnNullable *>(source_column.get());
+        if (!source_nullable)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for statistics of {} is not Nullable, but {}", getName(), source_column->getName());
+
+        nested_source_columns.push_back(source_nullable->getNestedColumnPtr());
+    }
     nested_column->takeOrCalculateStatisticsFrom(nested_source_columns);
 }
 
-void ColumnNullable::fillFromRowStorePtrs(const DataTypePtr & type, const RowStorePointers & row_store_ptrs, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> *)
+void ColumnNullable::gatherFromRows(const RowPointers & rows, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> *)
 {
-    getNestedColumn().fillFromRowStorePtrs(removeNullable(type), row_store_ptrs, field_offset, field_size, begin, count, &getNullMapData());
+    getNestedColumn().gatherFromRows(rows, field_offset, field_size, begin, count, &getNullMapData());
 }
 
 void ColumnNullable::gatherRangeIntoRows(char * rows, size_t row_length, size_t field_offset, size_t start, size_t count, char *& overflow_cursor, const UInt8 *) const
