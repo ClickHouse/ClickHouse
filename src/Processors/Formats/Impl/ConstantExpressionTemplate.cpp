@@ -40,6 +40,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_named_columns_in_function_tuple;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -415,6 +416,42 @@ private:
 };
 
 
+/// With `enable_named_columns_in_function_tuple`, an alias of an argument of `tuple` names the element of the tuple, and `CAST`
+/// to the type of the column matches the elements of a named tuple by name. But the elements are inserted by position, whatever
+/// the aliases are, as when a row is calculated without a template. An argument inside `identity` gives no name to the element,
+/// while its alias stays visible to the rest of the expression.
+static void wrapAliasedArgumentsOfTupleIntoIdentity(ASTPtr & ast, const ContextPtr & context)
+{
+    auto * function = ast->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return;
+
+    auto & arguments = function->arguments->children;
+
+    /// An argument that must be a constant stays as it is, because `identity` is not calculated at the analysis.
+    ColumnNumbers always_constant_arguments;
+    if (auto resolver = FunctionFactory::instance().tryGet(function->name, context))
+        always_constant_arguments = resolver->getArgumentsThatAreAlwaysConstant();
+
+    bool is_lambda = isASTLambdaFunction(*function);
+    bool is_in = functionIsInOrGlobalInOperator(function->name);
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        /// The parameters of a lambda are not expressions, and the set of `IN` is a constant, in which the names mean nothing.
+        if ((is_lambda && i == 0) || (is_in && i == 1))
+            continue;
+        if (std::find(always_constant_arguments.begin(), always_constant_arguments.end(), i) != always_constant_arguments.end())
+            continue;
+        wrapAliasedArgumentsOfTupleIntoIdentity(arguments[i], context);
+    }
+
+    if (function->name == "tuple")
+        for (auto & argument : arguments)
+            if (!argument->tryGetAlias().empty())
+                argument = makeASTFunction("identity", std::move(argument));
+}
+
+
 /// Expression template is a sequence of tokens and data types of literals.
 /// E.g. template of "position('some string', 'other string') != 0" is
 /// ["position", "(", DataTypeString, ",", DataTypeString, ")", "!=", DataTypeUInt64]
@@ -461,16 +498,14 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
         ++prev_end;
     }
 
-    addNodesToCastResult(result_type, expression, null_as_default);
+    if (context->getSettingsRef()[Setting::enable_named_columns_in_function_tuple])
+        wrapAliasedArgumentsOfTupleIntoIdentity(expression, context);
 
-    /// The elements of a tuple are inserted by position, as when a row is calculated without a template.
-    /// So `tuple` does not give a named tuple by the aliases of its arguments.
-    auto analysis_context = Context::createCopy(context);
-    analysis_context->setSetting("enable_named_columns_in_function_tuple", false);
+    addNodesToCastResult(result_type, expression, null_as_default);
 
     /// The result column has the name of the expression as it is passed to the analysis.
     result_column_name = expression->getColumnName();
-    actions_on_literals = analyzeExpressionToActions(expression, literals.getNamesAndTypesList(), analysis_context);
+    actions_on_literals = analyzeExpressionToActions(expression, literals.getNamesAndTypesList(), context);
     if (actions_on_literals->hasArrayJoin())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Array joins are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
