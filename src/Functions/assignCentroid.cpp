@@ -324,7 +324,7 @@ struct CentroidMatrix
     /// Validate a block in ClickHouse's array layout. For three rows [[1,2], [3,4,5], [6]]:
     ///     vec_data = [1, 2, 3, 4, 5, 6]   every row's floats, concatenated
     ///     offsets  = [2, 5, 6]            where each row ends, exclusive
-    static void checkInput(const Float32 * vec_data, const ColumnArray::Offsets & offsets, size_t num_rows, size_t dim)
+    static void checkInput(const Float32 * vec_data, ColumnArray::OffsetsView offsets, size_t num_rows, size_t dim)
     {
         for (size_t row = 0; row < num_rows; ++row) /// checked up front: the scoring loop assumes dense rows
         {
@@ -369,7 +369,7 @@ struct CentroidMatrix
     }
 
     /// Assign every vector in a block to its nearest centroid id, writing into `result_ids` (already sized).
-    void assignBlock(const Float32 * vec_data, const ColumnArray::Offsets & offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
+    void assignBlock(const Float32 * vec_data, ColumnArray::OffsetsView offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
     {
         /// Both builders reject an empty or zero-dimension centroid set, so reaching here with either at
         /// zero is a bug, not bad input.
@@ -397,7 +397,7 @@ struct HierarchicalCentroids
     CentroidMatrix coarse;                               /// scored by position (= index into clusters); ids are the coarse cids, used only in errors
     VectorWithMemoryTracking<CentroidMatrix> clusters;   /// the leaves of each coarse centroid, ids are leaf cids
 
-    void assignBlock(const Float32 * vec_data, const ColumnArray::Offsets & offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
+    void assignBlock(const Float32 * vec_data, ColumnArray::OffsetsView offsets, size_t num_rows, PaddedPODArray<UInt32> & result_ids) const
     {
         CentroidMatrix::checkInput(vec_data, offsets, num_rows, dim);
 

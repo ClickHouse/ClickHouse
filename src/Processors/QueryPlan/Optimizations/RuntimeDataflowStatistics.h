@@ -11,6 +11,7 @@
 #include <Processors/ISimpleTransform.h>
 #include <Common/CacheBase.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
 #include <cstddef>
@@ -166,9 +167,11 @@ struct RuntimeDataflowStatisticsBlock
 
     /// `undecided_query_key`, when not zero, is the key `RuntimeDataflowStatisticsCache::setUndecided` records under when a
     /// step cannot collect, or when the collection measures nothing.
-    RuntimeDataflowStatisticsBlock(size_t cache_key_, size_t total_rows_to_read_, UInt64 undecided_query_key_ = 0)
+    RuntimeDataflowStatisticsBlock(
+        size_t cache_key_, size_t total_rows_to_read_, size_t max_counted_ranges_, UInt64 undecided_query_key_ = 0)
         : cache_key(cache_key_)
         , total_rows_to_read(total_rows_to_read_)
+        , max_counted_ranges(max_counted_ranges_)
         , undecided_query_key(undecided_query_key_)
     {
         if (cache_key == 0)
@@ -182,9 +185,23 @@ struct RuntimeDataflowStatisticsBlock
 
     const size_t cache_key = 0;
     const size_t total_rows_to_read = 0;
+    /// See `ReadRangesRegistry`. 0 is no limit.
+    const size_t max_counted_ranges = 0;
     const UInt64 undecided_query_key = 0;
 
     std::atomic_bool unsupported_case{false};
+
+    /// The ranges the registries keep, by the memory they take, see `ReadRangesRegistry`.
+    std::atomic_size_t read_ranges{0};
+
+    /// The registries of the reads, whose ranges are all counted and freed past `max_counted_ranges`.
+    void addReadRangesRegistry(ReadRangesRegistry * registry);
+    void removeReadRangesRegistry(ReadRangesRegistry * registry);
+    /// Whether the ranges would be past the limit after growing by `growth`.
+    [[nodiscard]] bool readRangesOverLimit(size_t growth) const;
+    /// Past the limit, counts the bytes of the ranges of every registry and frees them: also those of a registry whose
+    /// reads are done, which would not register again.
+    void countAndFreeReadRanges(size_t growth);
 
     /// The compressed bytes the readers loaded, see `ReadRangesRegistry`.
     std::atomic_size_t input_bytes_read{0};
@@ -200,6 +217,15 @@ struct RuntimeDataflowStatisticsBlock
     std::atomic_size_t aggregation_sampled_groups{0};
     /// Some of the groups were not counted, so their number is not known.
     std::atomic_bool aggregation_output_rows_unknown{false};
+
+private:
+    /// A sweep is freeing the ranges meanwhile, so the readers go on appending up to twice the limit rather than wait
+    /// for it.
+    std::atomic_bool sweeping_read_ranges{false};
+
+    /// Locked before the mutexes of a registry.
+    std::mutex read_ranges_registries_mutex;
+    VectorWithMemoryTracking<ReadRangesRegistry *> read_ranges_registries TSA_GUARDED_BY(read_ranges_registries_mutex);
 };
 
 class RuntimeDataflowStatisticsCacheUpdater

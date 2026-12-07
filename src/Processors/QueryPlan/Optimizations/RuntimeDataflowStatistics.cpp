@@ -28,6 +28,7 @@ extern const Event AutoParallelReplicasNoStatistics;
 extern const Event RuntimeDataflowStatisticsInputBytes;
 extern const Event RuntimeDataflowStatisticsOutputBytes;
 extern const Event RuntimeDataflowStatisticsOutputNanoseconds;
+extern const Event RuntimeDataflowStatisticsCountedRangesLimitReached;
 }
 
 namespace DB
@@ -76,6 +77,39 @@ void RuntimeDataflowStatisticsCache::update(size_t key, RuntimeDataflowStatistic
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsInputBytes, stats.input_bytes);
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsOutputBytes, stats.output_bytes);
     stats_cache->set(key, std::make_shared<RuntimeDataflowStatistics>(stats));
+}
+
+void RuntimeDataflowStatisticsBlock::addReadRangesRegistry(ReadRangesRegistry * registry)
+{
+    std::lock_guard lock(read_ranges_registries_mutex);
+    read_ranges_registries.push_back(registry);
+}
+
+void RuntimeDataflowStatisticsBlock::removeReadRangesRegistry(ReadRangesRegistry * registry)
+{
+    std::lock_guard lock(read_ranges_registries_mutex);
+    std::erase(read_ranges_registries, registry);
+}
+
+bool RuntimeDataflowStatisticsBlock::readRangesOverLimit(size_t growth) const
+{
+    const size_t grown = read_ranges.load(std::memory_order_relaxed) + growth;
+    return max_counted_ranges && grown > max_counted_ranges
+        && (!sweeping_read_ranges.load(std::memory_order_relaxed) || grown - max_counted_ranges > max_counted_ranges);
+}
+
+void RuntimeDataflowStatisticsBlock::countAndFreeReadRanges(size_t growth)
+{
+    std::lock_guard lock(read_ranges_registries_mutex);
+    /// Another thread past the limit has freed the ranges meanwhile.
+    if (!readRangesOverLimit(growth))
+        return;
+
+    ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRangesLimitReached);
+    sweeping_read_ranges.store(true, std::memory_order_relaxed);
+    for (auto * registry : read_ranges_registries)
+        registry->countAndFree();
+    sweeping_read_ranges.store(false, std::memory_order_relaxed);
 }
 
 RuntimeDataflowStatisticsBlock::~RuntimeDataflowStatisticsBlock()
@@ -158,7 +192,7 @@ static std::pair<size_t, size_t> estimateCompressedColumnSize(const ColumnWithTy
     NullWriteBuffer null_buf;
     CompressedWriteBuffer compressed_buf(null_buf, codec);
     // To avoid spending too much time on serialization, we limit the number of rows to serialize.
-    const auto limit = std::max<size_t>(std::min(8192ul, column_to_write->size()), column_to_write->size() / 10);
+    const auto limit = std::max<size_t>(std::min(8192uz, column_to_write->size()), column_to_write->size() / 10);
     NativeWriter::writeData(*serialization, column_to_write, compressed_buf, nullptr, 0, limit, DBMS_TCP_PROTOCOL_VERSION);
     compressed_buf.finalize();
     // Return pair of (sample size, compressed size), note that both sizes are based on limited number of rows.
