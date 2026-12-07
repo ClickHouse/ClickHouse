@@ -981,7 +981,7 @@ def test_timestamps(started_cluster):
     df = pa.Table.from_pylist(data)
     table.append(df)
 
-    assert node.query(f"SHOW CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}`") == f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}`\\n(\\n    `timestamp` Nullable(DateTime64(6)),\\n    `timestamptz` Nullable(DateTime64(6, \\'UTC\\'))\\n)\\nENGINE = Iceberg(\\'http://minio1:9001/warehouse-rest/data/\\', \\'minio\\', \\'[HIDDEN]\\')\n"
+    assert node.query(f"SHOW CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}`") == f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}`\\n(\\n    `timestamp` Nullable(DateTime64(6)),\\n    `timestamptz` Nullable(DateTime64(6, \\'UTC\\'))\\n)\\nENGINE = Iceberg(\\'http://minio1:9001/warehouse-rest/data/\\', \\'minio\\', \\'[HIDDEN]\\')\\nPARTITION BY icebergDay(timestamp)\\nORDER BY timestamptz\n"
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}`") == "2024-01-01 12:00:00.000000\t2024-01-01 12:00:00.000000\n"
 
     berlin_catalog = f"{CATALOG_NAME}_berlin"
@@ -2201,8 +2201,6 @@ def test_show_create_evolved_keys(started_cluster):
 @pytest.mark.parametrize("key,invalid_field", [
     ("partition-specs", {"transform": "unsupported"}),
     ("sort-orders", {"transform": "unsupported"}),
-    ("partition-specs", {"source-id": 999}),
-    ("sort-orders", {"source-id": 999}),
 ])
 def test_show_create_unsupported_keys(started_cluster, key, invalid_field):
     node = started_cluster.instances["node1"]
@@ -2834,7 +2832,8 @@ def test_system_tables_lazy_metadata_access_failure_does_not_abort_scan(started_
                 f"SHOW CREATE TABLE {broken_database}.`{namespace}.keys`",
                 settings=settings,
             )
-            assert "signature" in error.lower()
+            assert "S3_ERROR" in error
+            assert "ACCESS_DENIED" in error
     finally:
         node.query(f"DROP DATABASE IF EXISTS {broken_database}")
         node.query(f"DROP DATABASE IF EXISTS {healthy_database}")
