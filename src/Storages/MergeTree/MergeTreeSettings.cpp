@@ -18,6 +18,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/NamePrompter.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
+#include <Common/logger_useful.h>
 
 #include <cmath>
 #include <boost/program_options.hpp>
@@ -3505,37 +3506,57 @@ void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool backg
         (void)CompressionCodecFactory::instance().get(codec);
 }
 
-void MergeTreeColumnSettings::validateName(const String & name)
+namespace
 {
-    static const std::set<String> allowed_column_level_settings =
-    {
-        "min_compress_block_size",
-        "max_compress_block_size"
-    };
 
-    if (!allowed_column_level_settings.contains(name))
-        throw Exception(
-            ErrorCodes::UNKNOWN_SETTING,
-            "Setting {} is unknown or not supported at column level, supported settings: {}",
-            name,
-            fmt::join(allowed_column_level_settings, ", "));
+const std::set<String> & columnLevelSettings()
+{
+    static const std::set<String> settings = {"min_compress_block_size", "max_compress_block_size"};
+    return settings;
+}
+
+[[noreturn]] void throwUnknownColumnLevelSetting(const String & name, std::string_view hint)
+{
+    throw Exception(
+        ErrorCodes::UNKNOWN_SETTING,
+        "Setting {} is unknown or not supported at column level, supported settings: {}{}",
+        name,
+        fmt::join(columnLevelSettings(), ", "),
+        hint);
+}
+
+}
+
+void MergeTreeColumnSettings::validateName(const String & name, bool throw_on_unknown)
+{
+    if (columnLevelSettings().contains(name))
+        return;
+
+    if (throw_on_unknown)
+        throwUnknownColumnLevelSetting(name, ". Set `throw_on_unknown_storage_setting = 0` to ignore it");
+
+    LOG_WARNING(
+        getLogger("MergeTreeColumnSettings"),
+        "Ignoring column setting {}, because `throw_on_unknown_storage_setting` is disabled",
+        name);
 }
 
 void MergeTreeColumnSettings::validate(const SettingsChanges & changes)
 {
     for (const auto & change : changes)
     {
-        validateName(change.name);
+        if (!columnLevelSettings().contains(change.name))
+            throwUnknownColumnLevelSetting(change.name, "");
         MergeTreeSettingsImpl::checkCanSet(change.name, change.value);
     }
 }
 
-void MergeTreeColumnSettings::validateNames(const ASTSetQuery & settings)
+void MergeTreeColumnSettings::validateNames(const ASTSetQuery & settings, bool throw_on_unknown)
 {
     for (const auto & name : settings.default_settings)
-        validateName(name);
+        validateName(name, throw_on_unknown);
     for (const auto & parameter : settings.query_parameters)
-        validateName(QUERY_PARAMETER_NAME_PREFIX + parameter.first);
+        validateName(QUERY_PARAMETER_NAME_PREFIX + parameter.first, throw_on_unknown);
 }
 
 MergeTreeSettings::MergeTreeSettings() : impl(std::make_unique<MergeTreeSettingsImpl>())

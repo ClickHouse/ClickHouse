@@ -176,6 +176,7 @@ namespace Setting
     extern const SettingsBool restore_replace_external_table_functions_to_null;
     extern const SettingsBool restore_replace_external_dictionary_source_to_null;
     extern const SettingsBool stop_refreshable_materialized_views_on_startup;
+    extern const SettingsBool throw_on_unknown_storage_setting;
     extern const SettingsBool use_legacy_to_time;
 }
 
@@ -1621,13 +1622,14 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// An internal create builds a hidden inner table from a definition its parent screened, and runs in `CREATE` mode even on `RESTORE`.
     if (!internal && !isReplayedTableDefinition(mode, create, getContext()))
     {
-        auto validate_column_settings_names = [](const ASTColumns * columns)
+        const bool throw_on_unknown = getContext()->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
+        auto validate_column_settings_names = [throw_on_unknown](const ASTColumns * columns)
         {
             if (!columns || !columns->columns)
                 return;
             for (const auto & ast : columns->columns->children)
                 if (auto settings = ast->as<ASTColumnDeclaration &>().getSettings())
-                    MergeTreeColumnSettings::validateNames(settings->as<ASTSetQuery &>());
+                    MergeTreeColumnSettings::validateNames(settings->as<ASTSetQuery &>(), throw_on_unknown);
         };
         validate_column_settings_names(create.columns_list);
         if (create.targets)

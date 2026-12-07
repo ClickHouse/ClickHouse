@@ -161,7 +161,8 @@ namespace MergeTreeColumnSettings
     void validate(const SettingsChanges & changes);
     /// A `SETTINGS` clause records `name = DEFAULT` in `default_settings` and `param_name = ...` in
     /// `query_parameters`, so neither name ever reaches `changes`, the only payload `validate` sees.
-    void validateNames(const ASTSetQuery & settings);
-    void validateName(const String & name);
+    /// Without `throw_on_unknown`, a name that is not a column-level setting is ignored with a warning.
+    void validateNames(const ASTSetQuery & settings, bool throw_on_unknown);
+    void validateName(const String & name, bool throw_on_unknown);
 }
 }

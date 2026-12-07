@@ -73,6 +73,7 @@ namespace Setting
     extern const SettingsBool flatten_nested;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace ErrorCodes
@@ -175,9 +176,13 @@ void parseModifyColumnSettings(const ASTSetQuery & set_query, AlterCommand & com
 }
 
 /// A server re-executing a definition another server already judged must not refuse it: it would retry its queue entry forever.
-bool isReplayOfJudgedDefinition(const ContextPtr & context)
+void validateColumnSettingsNames(const auto & names, const ContextPtr & context)
 {
-    return isSecondaryDDLReplay(context) || context->isRecoveryFromStoredMetadata();
+    if (isSecondaryDDLReplay(context) || context->isRecoveryFromStoredMetadata())
+        return;
+    const bool throw_on_unknown = context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
+    for (const auto & name : names)
+        MergeTreeColumnSettings::validateName(name, throw_on_unknown);
 }
 
 /// Rebuilds the implicit minmax indices from the `SETTINGS` clause. A setting dropped from it falls
@@ -863,9 +868,7 @@ void AlterCommand::apply(
             column.settings = settings_changes;
         }
 
-        if (!isReplayOfJudgedDefinition(context))
-            for (const auto & name : settings_names_to_check)
-                MergeTreeColumnSettings::validateName(name);
+        validateColumnSettingsNames(settings_names_to_check, context);
 
         /// The declared statistics are transferred like in CREATE (the types are validated against the
         /// column data type by the storage in `checkAlterIsPossible`).
@@ -925,6 +928,11 @@ void AlterCommand::apply(
 
         if (skip_absent_column_or_fail("modify", target_column))
             return;
+        if (to_remove == RemoveProperty::NO_PROPERTY)
+        {
+            validateColumnSettingsNames(settings_resets, context);
+            validateColumnSettingsNames(settings_names_to_check, context);
+        }
         metadata.columns.modify(target_column, after_column, first, [&](ColumnDescription & column)
         {
             /// The result is validated by `validateColumnCodecs` after all commands are applied.
@@ -999,14 +1007,6 @@ void AlterCommand::apply(
                             column.settings.setSetting(change.name, change.value);
                     else
                         column.settings = settings_changes;
-                }
-
-                if (!isReplayOfJudgedDefinition(context))
-                {
-                    for (const auto & name : settings_resets)
-                        MergeTreeColumnSettings::validateName(name);
-                    for (const auto & name : settings_names_to_check)
-                        MergeTreeColumnSettings::validateName(name);
                 }
 
                 if (!settings_resets.empty())
@@ -2336,9 +2336,8 @@ void validateSubcolumnCodecCommand(
     const AlterCommand & command, const NameAndTypePair & subcolumn, const ColumnsDescription & columns, const StoragePtr & table, const ContextPtr & context)
 {
     const bool only_codec = !command.data_type && !command.default_expression && !command.comment && !command.ttl
-        && command.settings_changes.empty() && command.settings_resets.empty()
-        && (command.settings_names_to_check.empty() || isReplayOfJudgedDefinition(context))
-        && !command.column_statistics_decl && !command.add_enum_values && command.after_column.empty() && !command.first
+        && command.settings_changes.empty() && command.settings_resets.empty() && !command.column_statistics_decl
+        && !command.add_enum_values && command.after_column.empty() && !command.first
         && (command.to_remove == AlterCommand::RemoveProperty::NO_PROPERTY || command.to_remove == AlterCommand::RemoveProperty::CODEC)
         && (command.codec || command.to_remove == AlterCommand::RemoveProperty::CODEC);
     if (!only_codec)
