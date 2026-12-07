@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Access/UsersConfigAccessStorage.h>
 #include <Access/UsersConfigParser.h>
 #include <Access/AccessControl.h>
@@ -15,6 +16,11 @@
 
 namespace DB
 {
+namespace ErrorCodes
+{
+    extern const int ACCESS_ENTITY_ALREADY_EXISTS;
+}
+
 UsersConfigAccessStorage::UsersConfigAccessStorage(const String & storage_name_, AccessControl & access_control_, bool allow_backup_)
     : IAccessStorage(storage_name_)
     , access_control(access_control_)
@@ -82,7 +88,64 @@ void UsersConfigAccessStorage::parseFromConfig(const Poco::Util::AbstractConfigu
         for (const auto & entity : parser.parseRoles(config, role_ids_from_users_config))
             all_entities.emplace_back(UsersConfigParser::generateID(*entity), entity);
 
+        checkNoDottedNameCollisionsWithOtherStorages(all_entities);
+
         memory_storage.setAll(all_entities);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage(fmt::format("while loading {}", path.empty() ? "configuration" : ("configuration file " + quoteString(path))));
+        throw;
+    }
+}
+
+void UsersConfigAccessStorage::checkNoDottedNameCollisionsWithOtherStorages(
+    const std::vector<std::pair<UUID, AccessEntityPtr>> & entities) const
+{
+    auto storages = access_control.getStorages();
+    for (const auto & [id, entity] : entities)
+    {
+        auto type = entity->getType();
+        if (type != AccessEntityType::ROLE && type != AccessEntityType::QUOTA && type != AccessEntityType::SETTINGS_PROFILE)
+            continue;
+
+        const String & name = entity->getName();
+        if (!name.contains('.'))
+            continue;
+
+        for (const auto & storage : storages)
+        {
+            if (storage.get() == this)
+                continue;
+
+            if (storage->find(type, name))
+                throw Exception(
+                    ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS,
+                    "{} from {} has the same name as {} in {}. "
+                    "Rename one of them: they cannot be distinguished by name",
+                    entity->formatTypeWithName(),
+                    getStorageName(),
+                    AccessEntityTypeInfo::get(type).formatEntityNameWithType(name),
+                    storage->getStorageName());
+        }
+    }
+}
+
+void UsersConfigAccessStorage::checkNoDottedNameCollisionsWithOtherStorages() const
+{
+    std::vector<std::pair<UUID, AccessEntityPtr>> entities;
+    for (auto type : {AccessEntityType::ROLE, AccessEntityType::QUOTA, AccessEntityType::SETTINGS_PROFILE})
+    {
+        for (const auto & id : memory_storage.findAll(type))
+        {
+            if (auto entity = memory_storage.tryRead(id))
+                entities.emplace_back(id, entity);
+        }
+    }
+
+    try
+    {
+        checkNoDottedNameCollisionsWithOtherStorages(entities);
     }
     catch (Exception & e)
     {
@@ -98,7 +161,7 @@ void UsersConfigAccessStorage::load(
     const zkutil::GetZooKeeper & get_zookeeper_function)
 {
     std::lock_guard lock{load_mutex};
-    path = std::filesystem::path{users_config_path}.lexically_normal();
+    path = pathToGenericString(pathFromString(users_config_path).lexically_normal());
     config_reloader.reset();
     auto zk_node_cache = std::make_unique<zkutil::ZooKeeperNodeCache>(get_zookeeper_function);
     config_reloader = std::make_unique<ConfigReloader>(
@@ -138,7 +201,21 @@ void UsersConfigAccessStorage::reload(ReloadMode /* reload_mode */)
 
 std::optional<UUID> UsersConfigAccessStorage::findImpl(AccessEntityType type, const String & name) const
 {
-    return memory_storage.find(type, name);
+    if (auto id = memory_storage.find(type, name))
+        return id;
+
+    /// Roles, quotas, and settings profiles from `users.xml` used to be stored under their old names
+    /// (e.g. `my\.role`, see `UsersConfigParser::getLegacyName`), and now they are stored under the names themselves
+    /// (`my.role`). The old name can still come from many places: server settings (`default_profile`, `system_profile`, etc.),
+    /// queued `ON CLUSTER` tasks, role names sent by a server of an older version in a distributed query,
+    /// `SET profile = ...`, and so on. To keep these references working, resolve the old name to the entity.
+    if (type == AccessEntityType::ROLE || type == AccessEntityType::QUOTA || type == AccessEntityType::SETTINGS_PROFILE)
+    {
+        if (auto actual_name = UsersConfigParser::tryGetNameFromLegacyName(name))
+            return memory_storage.find(type, *actual_name);
+    }
+
+    return {};
 }
 
 
