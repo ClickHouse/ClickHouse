@@ -36,6 +36,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -1004,6 +1005,29 @@ static QueryTreeNodePtr makeTupleHasNoNullElementsPredicate(const QueryTreeNodeP
     return result;
 }
 
+/// The number of dimensions of an `Array` or a `FixedArray`, which are both collections of elements on the right of IN,
+/// counting the nested `Array` and `FixedArray` alike. Zero for other types.
+static size_t getArrayOrFixedArrayDepth(const DataTypePtr & type)
+{
+    size_t depth = 0;
+    const IDataType * current = type.get();
+    while (true)
+    {
+        if (const auto * array_type = typeid_cast<const DataTypeArray *>(current))
+            current = array_type->getNestedType().get();
+        else if (const auto * fixed_array_type = typeid_cast<const DataTypeFixedArray *>(current))
+            current = fixed_array_type->getNestedType().get();
+        else
+            return depth;
+        ++depth;
+    }
+}
+
+static bool isArrayOrFixedArray(const DataTypePtr & type)
+{
+    return isArray(type) || isFixedArray(type);
+}
+
 /// A subquery on the right of IN whose single result column is an Array exactly one dimension
 /// deeper than the left argument is the set of the elements of those arrays, exactly like an
 /// array literal or an array-returning function on the right of IN (e.g.
@@ -1029,17 +1053,10 @@ static void flattenArraySubqueryOnRightOfIn(
         ? subquery_query_node->getProjectionColumns()
         : in_second_argument->as<UnionNode>()->computeProjectionColumns();
 
-    const auto * rhs_array_type = subquery_projection_columns.size() == 1
-        ? typeid_cast<const DataTypeArray *>(subquery_projection_columns.front().type.get())
-        : nullptr;
-    if (!rhs_array_type)
+    if (subquery_projection_columns.size() != 1 || !isArrayOrFixedArray(subquery_projection_columns.front().type))
         return;
 
-    const auto & lhs_type = in_first_argument->getResultType();
-    const auto * lhs_array_type = typeid_cast<const DataTypeArray *>(lhs_type.get());
-    const size_t lhs_depth = lhs_array_type ? lhs_array_type->getNumberOfDimensions() : 0;
-
-    if (rhs_array_type->getNumberOfDimensions() != lhs_depth + 1)
+    if (getArrayOrFixedArrayDepth(subquery_projection_columns.front().type) != getArrayOrFixedArrayDepth(in_first_argument->getResultType()) + 1)
         return;
 
     /// Wrap the subquery in `SELECT arrayJoin(<column>) FROM (<subquery>)`.
@@ -1085,15 +1102,10 @@ static void flattenArrayTableExpressionOnRightOfIn(
         return;
 
     const auto & column = columns.front();
-    const auto * rhs_array_type = typeid_cast<const DataTypeArray *>(column.type.get());
-    if (!rhs_array_type)
+    if (!isArrayOrFixedArray(column.type))
         return;
 
-    const auto & lhs_type = in_first_argument->getResultType();
-    const auto * lhs_array_type = typeid_cast<const DataTypeArray *>(lhs_type.get());
-    const size_t lhs_depth = lhs_array_type ? lhs_array_type->getNumberOfDimensions() : 0;
-
-    if (rhs_array_type->getNumberOfDimensions() != lhs_depth + 1)
+    if (getArrayOrFixedArrayDepth(column.type) != getArrayOrFixedArrayDepth(in_first_argument->getResultType()) + 1)
         return;
 
     /// Wrap the table as a `SELECT column FROM table` subquery, then flatten it like an array subquery.
@@ -2970,14 +2982,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     /// Array(T)`), the column is a single set element and must be handled as `x = col` below.
                     /// Without this, the column would be wrapped in tuple() and treated as a single set element,
                     /// giving a wrong (always-false) result for stringifiable elements or an error otherwise.
-                    const auto * rhs_array_type = typeid_cast<const DataTypeArray *>(in_second_argument_column->getColumnType().get());
-                    if (rhs_array_type)
+                    /// The same for a `FixedArray` column.
+                    const auto & rhs_column_type = in_second_argument_column->getColumnType();
+                    if (isArrayOrFixedArray(rhs_column_type))
                     {
-                        const auto & lhs_type = in_first_argument->getResultType();
-                        const auto * lhs_array_type = typeid_cast<const DataTypeArray *>(lhs_type.get());
-                        const size_t lhs_depth = lhs_array_type ? lhs_array_type->getNumberOfDimensions() : 0;
-
-                        if (rhs_array_type->getNumberOfDimensions() == lhs_depth + 1)
+                        if (getArrayOrFixedArrayDepth(rhs_column_type) == getArrayOrFixedArrayDepth(in_first_argument->getResultType()) + 1)
                             return buildHasExpression(
                                 node,
                                 in_second_argument,
@@ -3037,12 +3046,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
                 /// the type of the second argument
                 bool is_array_type = (candidate_name == "array") ||
-                    (non_const_set_candidate->isResolved() && isArray(non_const_set_candidate->getResultType()));
+                    (non_const_set_candidate->isResolved() && isArrayOrFixedArray(non_const_set_candidate->getResultType()));
                 bool is_tuple_function = (candidate_name == "tuple");
                 bool is_tuple_type = is_tuple_function ||
                     (non_const_set_candidate->isResolved() && isTuple(removeNullable(non_const_set_candidate->getResultType())));
                 bool is_not_array_or_tuple_type = non_const_set_candidate->isResolved() &&
-                    !isArray(non_const_set_candidate->getResultType()) &&
+                    !isArrayOrFixedArray(non_const_set_candidate->getResultType()) &&
                     !isTuple(non_const_set_candidate->getResultType());
                 if (!is_tuple_function
                     && is_tuple_type

@@ -5,6 +5,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnFixedArray.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
@@ -872,6 +873,18 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
 
         if (rhs_which_type.isArray())
             return build_from_array(rhs_type);
+
+        /// 1 in [1, 2]::FixedArray(2, UInt8): the same set as of the `Array` of the same elements.
+        if (rhs_which_type.isFixedArray())
+        {
+            const auto & rhs_fixed_array_type = assert_cast<const DataTypeFixedArray &>(*rhs_type);
+            ColumnPtr rhs_full_column = rhs_column->convertToFullColumnIfConst();
+            return getSetElementsForConstantValue(
+                lhs_expression_type,
+                assert_cast<const ColumnFixedArray &>(*rhs_full_column).convertToArray(),
+                std::make_shared<DataTypeArray>(rhs_fixed_array_type.getNestedType()),
+                params);
+        }
 
         if (rhs_which_type.isTuple())
             return build_from_tuple(rhs_type);
