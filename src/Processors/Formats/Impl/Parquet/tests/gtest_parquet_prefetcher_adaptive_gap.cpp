@@ -113,7 +113,7 @@ struct Fixture
     }
 
     /// Learns a gap of 1 ms x 256 MiB/s = 268,435 bytes.
-    void feedQuarterMiBGap() { feed(ext->remote_read_cost_model, 4, MiB, 0.001, 256.0 * MiB); }
+    void feedQuarterMiBGap() const { feed(ext->remote_read_cost_model, 4, MiB, 0.001, 256.0 * MiB); }
 
     void init() { prefetcher.init(&buf, options, resources, /*is_cancelled=*/ nullptr, &ext->remote_read_cost_model); }
 
