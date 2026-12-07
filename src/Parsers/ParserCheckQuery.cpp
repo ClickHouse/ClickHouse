@@ -124,6 +124,7 @@ CHECK TABLE table_name [PARTITION partition_expression | PART part_name] [FORMAT
 - `FORMAT format`: (Optional) Allows you to specify the output format of the result.
 - `SETTINGS`: (Optional) Allows additional settings.
   - (Optional): [check_query_single_value_result](/reference/settings/session-settings/check#check_query_single_value_result): This setting controls if the output is detailed (`0`) or summarized (`1`).
+  - (Optional): [check_query_verify_projection_deleted_rows](/reference/settings/session-settings/check#check_query_verify_projection_deleted_rows): Verifies the projections of the parts with a lightweight delete mask against the rows of the part, see [Projections Holding Lightweight-Deleted Rows](#projections-holding-lightweight-deleted-rows).
   - Other settings can be applied as well. If you don't require a deterministic order for the results, you can set max_threads to a value greater than one to speed up the query.
 
 The query response depends on the value of the `check_query_single_value_result` setting.
@@ -251,6 +252,18 @@ SETTINGS check_query_single_value_result = 0
 ```
 
 To check the health of a whole database rather than the integrity of individual tables, use the [`CHECK DATABASE`](/reference/statements/check-database) query. It is primarily intended for databases with the [`DataLakeCatalog`](/reference/engines/database-engines/datalake) engine, where it verifies that the external catalog is reachable.
+
+## Projections Holding Lightweight-Deleted Rows {#projections-holding-lightweight-deleted-rows}
+
+Older versions could write projection parts which hold rows removed by a lightweight `DELETE`, for example by a lightweight `DELETE` with `lightweight_mutation_projection_mode = 'rebuild'`, or by `MATERIALIZE PROJECTION` of a Wide part with a lightweight delete mask. Queries which read such a projection part return the deleted rows. To find them, run `CHECK TABLE` with the setting `check_query_verify_projection_deleted_rows`:
+
+```sql
+CHECK TABLE t0 SETTINGS check_query_single_value_result = 0, check_query_verify_projection_deleted_rows = 1
+```
+
+For every part with a lightweight delete mask, the query calculates each projection again from the part and compares it with the projection part. A projection part which holds lightweight-deleted rows fails the check and is marked broken, so queries read the parent part instead of it. The next mutation of the part, for example `ALTER TABLE t0 MATERIALIZE PROJECTION p`, or a merge rebuilds it. The broken mark is not persistent: run the mutation before the server restarts, or run the check again after the restart. An aggregate projection part which could not be verified is listed in the `message` column of a passed check; rebuild it with `ALTER TABLE ... CLEAR PROJECTION` and `ALTER TABLE ... MATERIALIZE PROJECTION`.
+
+The check reads the columns required by the projections from every checked part with a lightweight delete mask.
 
 ## If the Data Is Corrupted {#if-the-data-is-corrupted}
 

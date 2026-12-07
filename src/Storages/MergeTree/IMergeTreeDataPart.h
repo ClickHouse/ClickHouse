@@ -686,6 +686,8 @@ public:
     }
 
     void setBrokenReason(const String & message, int code) const;
+    /// The code passed to `setBrokenReason`, 0 if the part is not broken.
+    int getBrokenExceptionCode() const;
 
     /// Return set of metadata file names without checksums. For example,
     /// columns.txt or checksums.txt itself.

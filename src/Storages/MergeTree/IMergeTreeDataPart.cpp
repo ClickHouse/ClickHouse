@@ -4255,6 +4255,12 @@ void IMergeTreeDataPart::setBrokenReason(const String & message, int code) const
     exception_code = code;
 }
 
+int IMergeTreeDataPart::getBrokenExceptionCode() const
+{
+    std::lock_guard lock(broken_reason_mutex);
+    return exception_code;
+}
+
 ColumnPtr IMergeTreeDataPart::getColumnSample(const NameAndTypePair & column) const
 {
     const size_t total_mark = getMarksCount();

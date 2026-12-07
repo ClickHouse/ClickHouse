@@ -1,0 +1,304 @@
+#include <Storages/MergeTree/checkProjectionContents.h>
+
+#include <Columns/ColumnAggregateFunction.h>
+#include <Common/SipHash.h>
+#include <Core/Block.h>
+#include <Interpreters/sortBlock.h>
+#include <Processors/Executors/PullingPipelineExecutor.h>
+#include <QueryPipeline/Pipe.h>
+#include <QueryPipeline/QueryPipeline.h>
+#include <Storages/MergeTree/AlterConversions.h>
+#include <Storages/MergeTree/MergeTreeDataWriter.h>
+#include <Storages/MergeTree/MergeTreeSequentialSource.h>
+#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+#include <Storages/MergeTree/checkDataPart.h>
+#include <Storages/ProjectionsDescription.h>
+#include <Storages/StorageSnapshot.h>
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int BROKEN_PROJECTION;
+}
+
+namespace
+{
+
+/// An order-independent digest of a multiset of rows.
+struct RowsDigest
+{
+    size_t rows = 0;
+    UInt128 sum = 0;
+
+    bool operator==(const RowsDigest & other) const { return rows == other.rows && sum == other.sum; }
+};
+
+/// The digest of the rows of one projection, calculated from blocks of the projection part or of its calculation.
+/// The blocks of an aggregate projection can hold several rows for one key, so they are merged by the key, as the
+/// writer of a projection part merges them, and the states are finalized before the rows are hashed.
+class ProjectionDigest
+{
+public:
+    explicit ProjectionDigest(const ProjectionDescription & projection_)
+        : projection(projection_)
+    {
+        for (const auto & column : projection.sample_block)
+            column_names.push_back(column.name);
+    }
+
+    void add(Block block)
+    {
+        if (block.rows() == 0)
+            return;
+
+        if (projection.type != ProjectionDescription::Type::Aggregate)
+        {
+            addRows(block);
+            return;
+        }
+
+        pending_rows += block.rows();
+        pending.push_back(std::move(block));
+        /// Merge the pending blocks once they outgrow the merged groups, so the memory stays proportional to the groups.
+        if (pending_rows >= std::max<size_t>(merge_threshold, merged.rows()))
+            mergePending();
+    }
+
+    RowsDigest finish()
+    {
+        if (projection.type == ProjectionDescription::Type::Aggregate)
+        {
+            mergePending();
+            if (merged.rows() != 0)
+            {
+                for (auto & column : merged)
+                    if (typeid_cast<const ColumnAggregateFunction *>(column.column.get()))
+                        column.column = ColumnAggregateFunction::convertToValues(IColumn::mutate(std::move(column.column)));
+                addRows(merged);
+            }
+        }
+        return digest;
+    }
+
+private:
+    void addRows(const Block & block)
+    {
+        std::vector<ColumnPtr> columns;
+        columns.reserve(column_names.size());
+        for (const auto & name : column_names)
+            columns.push_back(block.getByName(name).column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
+
+        for (size_t row = 0; row < block.rows(); ++row)
+        {
+            SipHash hash;
+            for (const auto & column : columns)
+                column->updateHashWithValue(row, hash);
+            digest.sum += hash.get128();
+        }
+        digest.rows += block.rows();
+    }
+
+    void mergePending()
+    {
+        if (pending.empty())
+            return;
+
+        if (merged.rows() != 0)
+            pending.push_back(std::move(merged));
+
+        Block block = concatenateBlocks(pending);
+        pending.clear();
+        pending_rows = 0;
+
+        SortDescription sort_description;
+        for (const auto & column_name : projection.metadata->getSortingKeyColumns())
+            sort_description.emplace_back(column_name, 1, 1);
+
+        IColumn::Permutation permutation;
+        stableGetPermutation(block, sort_description, permutation);
+        IColumn::Permutation * permutation_ptr = &permutation;
+
+        MergeTreeData::MergingParams merging_params;
+        merging_params.mode = MergeTreeData::MergingParams::Aggregating;
+        merged = MergeTreeDataWriter::mergeBlock(
+            std::move(block), projection.metadata, std::move(sort_description), permutation_ptr, merging_params);
+    }
+
+    static constexpr size_t merge_threshold = 65536;
+
+    const ProjectionDescription & projection;
+    Names column_names;
+    RowsDigest digest;
+
+    Blocks pending;
+    size_t pending_rows = 0;
+    Block merged;
+};
+
+QueryPipeline readPart(
+    const MergeTreeData & storage, const StorageMetadataPtr & metadata, const MergeTreeData::DataPartPtr & part, Names columns)
+{
+    return QueryPipeline(createMergeTreeSequentialSource(
+        MergeTreeSequentialSourceType::Merge,
+        storage,
+        std::make_shared<StorageSnapshot>(storage, metadata),
+        RangesInDataPart(part),
+        std::make_shared<AlterConversions>(),
+        /*merged_part_offsets=*/ nullptr,
+        std::move(columns),
+        /*mark_ranges=*/ std::nullopt,
+        /*filtered_rows_count=*/ nullptr,
+        /*apply_deleted_mask=*/ false,
+        /*read_with_direct_io=*/ false,
+        /*allow_remote_fs_prefetch=*/ false));
+}
+
+void appendLine(String & text, const String & line)
+{
+    if (line.empty())
+        return;
+    if (!text.empty())
+        text += '\n';
+    text += line;
+}
+
+}
+
+ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataPartPtr & part, const ContextPtr & context)
+{
+    ProjectionContentsCheckResult result;
+
+    /// A projection part can hold lightweight-deleted rows only if its parent part has them.
+    if (!part->hasLightweightDelete())
+        return result;
+
+    const auto & storage = part->storage;
+    const auto metadata_snapshot = storage.getInMemoryMetadataPtr(context, false);
+
+    struct ProjectionToCheck
+    {
+        const ProjectionDescription * description;
+        MergeTreeData::DataPartPtr projection_part;
+        ProjectionDigest with_existing_rows;
+        ProjectionDigest with_all_rows;
+    };
+
+    std::vector<ProjectionToCheck> projections;
+    NameSet columns_to_read{RowExistsColumn::name};
+    for (const auto & projection : metadata_snapshot->getProjections())
+    {
+        auto it = part->getProjectionParts().find(projection.name);
+        /// A broken projection part is not read by queries, and `checkDataPart` reports it already.
+        if (it == part->getProjectionParts().end() || it->second->is_broken)
+            continue;
+
+        projections.push_back({&projection, it->second, ProjectionDigest(projection), ProjectionDigest(projection)});
+        columns_to_read.insert(projection.required_columns.begin(), projection.required_columns.end());
+    }
+
+    if (projections.empty())
+        return result;
+
+    /// Calculate every projection from the rows of the parent part, with and without its lightweight delete mask.
+    {
+        auto pipeline = readPart(storage, metadata_snapshot, part, Names(columns_to_read.begin(), columns_to_read.end()));
+        PullingPipelineExecutor executor(pipeline);
+        Block block;
+        UInt64 starting_offset = 0;
+        while (executor.pull(block))
+        {
+            if (block.rows() == 0)
+                continue;
+
+            Block block_with_all_rows = block;
+            block_with_all_rows.erase(RowExistsColumn::name);
+
+            for (auto & projection : projections)
+            {
+                projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, context));
+                projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, context));
+            }
+            starting_offset += block.rows();
+        }
+    }
+
+    for (auto & projection : projections)
+    {
+        const auto & description = *projection.description;
+
+        ProjectionDigest stored(description);
+        {
+            auto pipeline = readPart(storage, description.metadata, projection.projection_part, description.sample_block.getNames());
+            PullingPipelineExecutor executor(pipeline);
+            Block block;
+            while (executor.pull(block))
+                stored.add(std::move(block));
+        }
+
+        const RowsDigest stored_digest = stored.finish();
+        const RowsDigest with_existing_rows = projection.with_existing_rows.finish();
+        const RowsDigest with_all_rows = projection.with_all_rows.finish();
+
+        if (stored_digest == with_existing_rows)
+            continue;
+
+        if (stored_digest == with_all_rows)
+        {
+            String reason = fmt::format(
+                "Projection {} of part {} holds lightweight-deleted rows: it matches the projection calculated from all {} rows "
+                "of the part instead of its existing rows",
+                description.name, part->name, part->rows_count);
+            projection.projection_part->setBrokenReason(reason, ErrorCodes::BROKEN_PROJECTION);
+            appendLine(result.error, reason);
+        }
+        else if (description.type == ProjectionDescription::Type::Normal)
+        {
+            appendLine(result.error, fmt::format(
+                "Projection {} of part {} does not match the projection calculated from the part: it has {} rows, "
+                "the calculation has {} rows",
+                description.name, part->name, stored_digest.rows, with_existing_rows.rows));
+        }
+        else
+        {
+            appendLine(result.note, fmt::format(
+                "Projection {} of part {} could not be verified: its aggregate states match neither the calculation from the "
+                "existing rows of the part nor the one from all its rows",
+                description.name, part->name));
+        }
+    }
+
+    return result;
+}
+
+CheckResult addProjectionContentsCheck(const MergeTreeData::DataPartPtr & part, const ContextPtr & context, CheckResult result)
+{
+    ProjectionContentsCheckResult projections;
+    try
+    {
+        projections = checkProjectionContents(part, context);
+    }
+    catch (...)
+    {
+        if (isRetryableException(std::current_exception()))
+            throw;
+        projections.error = getCurrentExceptionMessage(false);
+    }
+
+    if (!projections.error.empty())
+    {
+        if (result.success)
+            result.failure_message.clear();
+        result.success = false;
+        appendLine(result.failure_message, projections.error);
+    }
+    else if (result.success)
+    {
+        appendLine(result.failure_message, projections.note);
+    }
+    return result;
+}
+
+}
