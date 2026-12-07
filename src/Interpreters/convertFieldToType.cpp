@@ -1374,7 +1374,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 return true;
             };
 
-            bool transposed;
+            bool transposed = false;
             if (dst_element_size == 8)
                 transposed = transpose_bits.template operator()<uint8_t, Int8>();
             else if (dst_element_size == 16)
