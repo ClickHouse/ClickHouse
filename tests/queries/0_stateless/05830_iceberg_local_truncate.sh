@@ -25,12 +25,17 @@ trap cleanup EXIT
 SETTINGS="allow_insert_into_iceberg = 1"
 STALENESS="iceberg_metadata_staleness_ms = 600000"
 
-${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TABLE} (id Int64) ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet')"
-${CLICKHOUSE_CLIENT} --query "INSERT INTO ${TABLE} SETTINGS ${SETTINGS} VALUES (1), (2), (3)"
+# The second column has a name shaped like a credential in a URI.
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TABLE} (id Int64, \`c?token=original\` Int64) ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet')"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO ${TABLE} SETTINGS ${SETTINGS} VALUES (1, 10), (2, 20), (3, 30)"
 # The large staleness window caches the latest metadata version before the truncate.
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE} SETTINGS ${STALENESS}"
 
 ${CLICKHOUSE_CLIENT} --query "TRUNCATE TABLE ${TABLE} SETTINGS ${SETTINGS}"
+
+# The metadata file written by the truncate keeps the column names as is.
+echo "columns after truncate"
+${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache 0 --query "DESCRIBE TABLE icebergLocal('${TABLE_PATH}')" | cut -f1
 
 # The truncate drops the cached version, so the read sees the empty snapshot inside the same window.
 echo "after truncate"
@@ -60,5 +65,5 @@ for SNAPSHOT in $(${CLICKHOUSE_CLIENT} --query "SELECT snapshot_id FROM system.i
 done | sort -n
 
 echo "after insert"
-${CLICKHOUSE_CLIENT} --query "INSERT INTO ${TABLE} SETTINGS ${SETTINGS} VALUES (4)"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO ${TABLE} SETTINGS ${SETTINGS} VALUES (4, 40)"
 ${CLICKHOUSE_CLIENT} --query "SELECT id FROM ${TABLE} ORDER BY id"

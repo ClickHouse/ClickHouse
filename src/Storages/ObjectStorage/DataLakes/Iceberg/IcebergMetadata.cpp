@@ -194,7 +194,7 @@ namespace
 {
 String dumpMetadataObjectToString(const Poco::JSON::Object::Ptr & metadata_object)
 {
-    return maskCredentialsInJSONStrings(stringifyJSON(metadata_object));
+    return stringifyJSON(metadata_object);
 }
 
 void checkNoUInt64(const ColumnsDescription & columns)
@@ -786,7 +786,7 @@ IcebergMetadata::getState(const ContextPtr & local_context, const String & metad
 
     insertRowToLogTable(
         local_context,
-        [&] { return dumpMetadataObjectToString(metadata_object); },
+        [&] { return maskCredentialsInJSONStrings(dumpMetadataObjectToString(metadata_object)); },
         DB::IcebergMetadataLogLevel::Metadata,
         persistent_components.path_resolver.getTableRoot(),
         Iceberg::IcebergPathFromMetadata::deserialize(metadata_path),
