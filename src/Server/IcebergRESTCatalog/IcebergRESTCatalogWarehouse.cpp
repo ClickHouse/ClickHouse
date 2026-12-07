@@ -59,6 +59,24 @@ struct WarehouseStorage
     IcebergRESTCatalog::CredentialVendorPtr credential_vendor;
 };
 
+bool hasReservedComponent(const String & location)
+{
+    for (const auto part : std::views::split(IcebergRESTCatalogS3Location::parse(location).key, '/'))
+        if (std::string_view(part.begin(), part.end()) == RESERVED_TABLES_DIRECTORY)
+            return true;
+    return false;
+}
+
+/// True if `location` is the directory that catalog assigns to the table with `uuid`.
+bool isCatalogTableLocation(const String & location, const String & uuid)
+{
+    const auto suffix = fmt::format("/{}/{}", RESERVED_TABLES_DIRECTORY, uuid);
+    if (uuid.empty() || !location.ends_with(suffix))
+        return false;
+    /// A reserved component in parent would put this directory inside the directory of another table.
+    return !hasReservedComponent(location.substr(0, location.size() - suffix.size()));
+}
+
 #if USE_AWS_S3
 /// STS client for credential vending. It signs requests as server, with keys from `<s3>` server config or with environment credentials.
 /// Vendor uses it to assume warehouse role.
@@ -156,6 +174,11 @@ IcebergRESTCatalogWarehouse::IcebergRESTCatalogWarehouse(
 {
     /// The warehouse has one S3 client, bound to one bucket. Every location must be in that bucket.
     validateLocation(S3Location::parse(base_location));
+
+    /// A path with `RESERVED_TABLES_DIRECTORY` belongs to catalog, so base location cannot have it.
+    if (hasReservedComponent(base_location))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Location {} contains reserved path component '{}'", base_location, RESERVED_TABLES_DIRECTORY);
 }
 
 void IcebergRESTCatalogWarehouse::validateLocation(const String & location) const
@@ -195,6 +218,31 @@ void IcebergRESTCatalogWarehouse::validateLocation(const S3Location & location) 
                 location.bucket,
                 location.key);
     }
+}
+
+String IcebergRESTCatalogWarehouse::assignTableLocation(const std::map<String, String> & namespace_properties, const String & uuid) const
+{
+    const auto it = namespace_properties.find("location");
+    const auto & parent = it != namespace_properties.end() ? it->second : base_location;
+    return fmt::format("{}/{}/{}", stripTrailingSlashes(parent), RESERVED_TABLES_DIRECTORY, uuid);
+}
+
+void IcebergRESTCatalogWarehouse::validateNamespaceLocation(const String & location) const
+{
+    validateLocation(location);
+
+    if (hasReservedComponent(location))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Location {} contains reserved path component '{}'", location, RESERVED_TABLES_DIRECTORY);
+}
+
+void IcebergRESTCatalogWarehouse::validateTableLocation(const String & location, const String & uuid) const
+{
+    /// Only catalog makes a path of this form, and uuid ties it to this table.
+    if (isCatalogTableLocation(location, uuid))
+        validateLocation(location);
+    else
+        validateNamespaceLocation(location);
 }
 
 String IcebergRESTCatalogWarehouse::objectKey(const String & location) const
@@ -242,14 +290,12 @@ IcebergRESTCatalogWarehouse::CreateTableOutcome IcebergRESTCatalogWarehouse::cre
     const IcebergTablePointer & pointer,
     const String & table_root) const
 {
-    validateLocation(table_root);
     return store->createTable(ns, namespace_uuid, table, pointer, table_root);
 }
 
 std::optional<IcebergRESTCatalogWarehouse::CreateTableOutcome> IcebergRESTCatalogWarehouse::checkForLocationConflict(
     const IcebergNamespaceName & ns, const String & table, const String & table_root) const
 {
-    validateLocation(table_root);
     return store->checkForLocationConflict(ns, table, table_root);
 }
 

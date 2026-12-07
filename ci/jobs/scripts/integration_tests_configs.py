@@ -26,7 +26,7 @@ LLVM_COVERAGE_SKIP_PREFIXES = [
     "test_named_collections_encrypted2/",
     "test_multiple_disks/",
     # The YTsaurus backend container was OOM-killed under the memory pressure of a coverage
-    # shard (master, 2026-02-17). The module skips itself on ARM, so the `arm_binary` runs of a
+    # shard (master, 2026-02-17). The module skips itself on ARM, so the `arm_release` runs of a
     # pull request skip it too, and without coverage rows the targeted amd jobs could never
     # select it: the per-test coverage job keeps it, see `PER_TEST_COVERAGE_KEEP_PREFIXES`.
     "test_ytsaurus/",
@@ -56,7 +56,7 @@ PER_TEST_COVERAGE_SKIP_PREFIXES = [
 # runs anyway. That job records the coverage per test module, and the targeted integration
 # jobs of a pull request select the modules covering the changed lines from these records. A
 # module that skips itself on ARM has no other run in a pull request (`Integration tests
-# (arm_binary, N/4)` skips it, the LLVM coverage family is opt-in), so without the records a
+# (arm_release, N/4)` skips it, the LLVM coverage family is opt-in), so without the records a
 # change to its code is tested only after the merge, by the `excluded_from_llvm` job of master.
 PER_TEST_COVERAGE_KEEP_PREFIXES = [
     "test_ytsaurus/",
