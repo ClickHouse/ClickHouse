@@ -20,6 +20,8 @@
 
 mod exporter;
 pub use exporter::FFI_VortexColumn;
+mod shared_session;
+use shared_session::{shared_session, CurrentRuntimeGuard};
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -51,7 +53,6 @@ use vortex::expr::{
 use vortex::extension::datetime::{Date, TimeUnit, Timestamp, TimestampOptions};
 use vortex::file::{OpenOptionsSessionExt, VortexFile, WriteOptionsSessionExt};
 use vortex::io::runtime::{AbortHandle, AbortHandleRef, Executor, Handle, Task};
-use vortex::io::session::RuntimeSessionExt;
 use vortex::io::{CoalesceConfig, IoBuf, VortexReadAt, VortexWrite};
 use vortex::layout::layouts::row_idx::row_idx;
 use vortex::scalar::Scalar;
@@ -59,7 +60,6 @@ use vortex::scalar_fn::builtin::operators::CompareOperator;
 use vortex::scan::selection::Selection;
 use vortex::scan::strict_sorted_buffer::StrictSortedBuffer;
 use vortex::session::VortexSession;
-use vortex::VortexSessionDefault;
 
 /// Reads `length` bytes at `offset` into `out`. Returns zero on success. Called from the threads
 /// that run the IO queue, concurrently when `io_concurrency` is greater than 1.
@@ -121,8 +121,9 @@ impl HostRuntime {
         })
     }
 
-    /// The handle Vortex spawns through. Deliberately a weak reference: the runtime is kept alive
-    /// by the reader or writer that owns it.
+    /// The handle that the tasks of this crate are spawned through, while Vortex spawns through the
+    /// shared session. Deliberately a weak reference: the runtime is kept alive by the reader or
+    /// writer that owns it.
     fn handle(self: &Arc<Self>) -> Handle {
         let executor: Arc<dyn Executor> = self.clone();
         Handle::new(Arc::downgrade(&executor))
@@ -173,6 +174,7 @@ impl HostRuntime {
     }
 
     fn run(&self, queue: FFI_VortexTaskQueue, max_tasks: usize) -> usize {
+        let _current = CurrentRuntimeGuard::enter(self);
         let mut count = 0;
         while count < max_tasks {
             match self.queues[queue as usize].pop() {
@@ -193,6 +195,7 @@ impl HostRuntime {
     /// Runs this runtime on the calling thread until `future` completes. This is what lets the
     /// calls that are synchronous from outside work whether or not the caller drives the queues.
     fn block_on<F: Future>(self: &Arc<Self>, future: F) -> F::Output {
+        let _current = CurrentRuntimeGuard::enter(self);
         let parker = parking::Parker::new();
         let unparker = parker.unparker();
         let id = self.next_parked_id.fetch_add(1, Ordering::Relaxed);
@@ -562,10 +565,6 @@ impl VortexReadAt for CallbackReader {
     }
 }
 
-fn make_session(runtime: &Arc<HostRuntime>) -> VortexSession {
-    VortexSession::default().with_handle(runtime.handle())
-}
-
 /// Zero-initialize for one read at a time and no merging.
 #[repr(C)]
 pub struct FFI_VortexReaderOptions {
@@ -606,7 +605,7 @@ pub unsafe extern "C" fn vortex_ffi_reader_open(
                     ));
                 }
             }
-            let session = make_session(&runtime);
+            let session = shared_session();
             let source = CallbackReader {
                 context: context as usize,
                 read,
@@ -994,6 +993,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
     unsafe {
         ffi_wrap(error, std::ptr::null_mut(), || {
             let reader = &*reader;
+            let _current = CurrentRuntimeGuard::enter(&reader.runtime);
             // One scan per reader: everything that bounds the reads - the concurrency the read
             // callback was promised above all - is set up per scan, so a second one would double it.
             let scan_slot = ScanSlotGuard::take(&reader.scan_slot)?;
@@ -1704,7 +1704,8 @@ pub unsafe extern "C" fn vortex_ffi_writer_create(
             let ffi_schema = std::ptr::read(schema);
             let arrow_schema = Schema::try_from(&ffi_schema).map_err(|e| e.to_string())?;
             let runtime = HostRuntime::new(0, None);
-            let session = make_session(&runtime);
+            let _current = CurrentRuntimeGuard::enter(&runtime);
+            let session = shared_session();
             let dtype = session
                 .arrow()
                 .from_arrow_schema(&arrow_schema)
@@ -1814,6 +1815,7 @@ mod tests {
     use std::ptr;
     use std::sync::atomic::AtomicBool;
     use std::sync::Condvar;
+    use vortex::VortexSessionDefault;
 
     unsafe extern "C" fn write_to_vec(context: *mut c_void, data: *const u8, length: u64) -> i32 {
         let out = unsafe { &mut *(context as *mut Vec<u8>) };
