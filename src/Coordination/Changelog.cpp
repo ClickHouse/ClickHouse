@@ -4270,11 +4270,15 @@ void Changelog::writeThread()
         {
             std::lock_guard writer_lock(writer_mutex);
             current_writer->flush();
+            batch_append_ok = !first_unwritten_index || *first_unwritten_index > flush.index;
         }
 
         {
             std::lock_guard lock{durable_idx_mutex};
-            last_durable_idx = flush.index;
+            if (batch_append_ok)
+                last_durable_idx = flush.index;
+            else
+                *flush.failed = true;
         }
 
         pending_appends = 0;
@@ -4356,7 +4360,18 @@ void Changelog::writeThread()
                 std::lock_guard writer_lock(writer_mutex);
                 chassert(current_writer);
 
+                /// Writing an entry after an unwritten one would leave a gap in the changelog file.
+                if (first_unwritten_index && append_log->index > *first_unwritten_index)
+                {
+                    batch_append_ok = false;
+                    continue;
+                }
+
                 batch_append_ok = current_writer->appendRecord(buildRecord(append_log->index, append_log->log_entry));
+                if (batch_append_ok)
+                    first_unwritten_index.reset();
+                else
+                    first_unwritten_index = append_log->index;
                 ++pending_appends;
             }
             else
@@ -4522,6 +4537,10 @@ void Changelog::compact(uint64_t up_to_log_index)
     }
 
     entry_storage.cleanUpTo(up_to_log_index + 1);
+
+    /// Entries up to up_to_log_index are covered by the snapshot.
+    if (first_unwritten_index)
+        first_unwritten_index = std::max(*first_unwritten_index, up_to_log_index + 1);
 
     if (need_rotate)
         current_writer->rotate(up_to_log_index + 1);

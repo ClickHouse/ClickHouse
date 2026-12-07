@@ -750,6 +750,8 @@ private:
     mutable std::mutex writer_mutex;
     /// Current writer for changelog file
     std::unique_ptr<ChangelogWriter> current_writer;
+    /// First entry the write thread failed to write: nothing at or after it is on disk until it is rewritten or compacted away.
+    std::optional<uint64_t> first_unwritten_index TSA_GUARDED_BY(writer_mutex);
 
     LogEntryStorage entry_storage;
 
