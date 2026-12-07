@@ -38,7 +38,7 @@ rows
 
 for modifiers in "DEDUPLICATE" "FINAL DEDUPLICATE BY id, v" "FINAL CLEANUP"; do
     ${CH} --query "OPTIMIZE TABLE ${TABLE} ${modifiers} SETTINGS allow_experimental_iceberg_compaction = 1" 2>&1 \
-        | grep -oE "(DEDUPLICATE|CLEANUP) cannot be specified when optimizing table of type IcebergLocal" | head -n 1
+        | grep -E "Code: 48\." | grep -oE "(DEDUPLICATE|CLEANUP) cannot be specified when optimizing table of type IcebergLocal" | head -n 1
 done
 
 echo "--- refused statements leave the files"
@@ -49,3 +49,6 @@ echo "--- OPTIMIZE FINAL still runs"
 ${CH} --query "OPTIMIZE TABLE ${TABLE} FINAL SETTINGS allow_experimental_iceberg_compaction = 1"
 [[ "$(files)" == "${before}" ]] && echo "files unchanged" || echo "files rewritten"
 rows
+
+echo "--- OPTIMIZE PARTITION is still accepted"
+${CH} --query "OPTIMIZE TABLE ${TABLE} PARTITION tuple() FINAL SETTINGS allow_experimental_iceberg_compaction = 1" && echo "accepted"
