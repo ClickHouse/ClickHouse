@@ -1802,6 +1802,27 @@ void NO_INLINE Aggregator::executeImplBatchNoAggregates(
         distinct_key_counter, method.data, state, *aggregates_pool};
 
     static constexpr bool prefetch_cells = prefetch && HasPrefetchMemberFunc<decltype(method.data), KeyHolder>;
+
+    if constexpr (Method::low_cardinality_optimization && !top_k && !prefetch_cells)
+    {
+        if (!all_keys_are_const)
+        {
+            state.forEachRowOfNewPosition(row_begin, row_end, [&](size_t i)
+            {
+                auto emplace_result = state.emplaceKey(method.data, i, *aggregates_pool);
+                if constexpr (State::has_mapped)
+                {
+                    if (emplace_result.isInserted())
+                        emplace_result.setMapped(place);
+                }
+
+                if (distinct_key_feed.counter && emplace_result.isInserted()) [[unlikely]]
+                    distinct_key_feed.addRow(i);
+            });
+            return;
+        }
+    }
+
     ColumnsHashing::LookAheadKeysFor<prefetch_cells, KeyHolder> look_ahead_keys(key_start);
 
     for (size_t i = key_start; i < key_end; ++i)
@@ -1867,6 +1888,111 @@ void NO_INLINE Aggregator::executeImplBatch(
 
     executeImplBatchNoAggregates<prefetch, top_k>(
         method, state, key_columns, aggregates_pool, row_begin, row_end, all_keys_are_const, distinct_key_counter);
+}
+
+namespace
+{
+
+/// `runEndsInWindow` marks the run ends of a window in a `UInt64`, one bit per row, so a window has 64 rows.
+constexpr size_t key_runs_window_rows = 64;
+
+/// A window of at most `max_runs_to_count` runs is counted run by run: finding the runs and one lookup per
+/// run cost less than a lookup per row. Near that limit both cost about the same, and measurements showed
+/// that switching between them costs more, so a window of more than `max_runs_to_continue` runs ends the run
+/// path for the rest of the range.
+constexpr size_t max_runs_to_count = 48;
+constexpr size_t max_runs_to_continue = 40;
+
+/// Sets bit `i` when the keys of rows `i` and `i + 1` of a window differ, and always the bit of its last row.
+/// The caller guarantees that `keys` holds 65 keys: the window's rows and the row after it. A `bool` vector's
+/// lanes are its bits in lane order only on little-endian targets, as in `bytes64MaskToBits64Mask`.
+template <typename Key>
+ALWAYS_INLINE UInt64 runEndsInWindow(const Key * keys)
+{
+    static constexpr size_t lanes = 32 / sizeof(Key);
+    using Keys = Key __attribute__((ext_vector_type(lanes)));
+    using Lanes = bool __attribute__((ext_vector_type(lanes)));
+    static_assert(sizeof(Lanes) == 1 && std::endian::native == std::endian::little);
+
+    UInt64 run_ends = 0;
+    for (size_t i = 0; i < key_runs_window_rows; i += lanes)
+    {
+        Keys current;
+        Keys next;
+        memcpy(&current, keys + i, sizeof(current));
+        memcpy(&next, keys + i + 1, sizeof(next));
+        const Lanes differs = __builtin_convertvector(current ^ next, Lanes);
+        run_ends |= static_cast<UInt64>(std::bit_cast<UInt8>(differs) & ((1U << lanes) - 1)) << i;
+    }
+    return run_ends | (1ULL << (key_runs_window_rows - 1));
+}
+
+/// Whether `countRowsByRunsOfEqualKeys` counts correctly for `Method` with `State`:
+/// - It compares the bits of the keys in the array of `getKeyData`, which must be the keys of the rows as the
+///   table compares them. That holds for one number key of 4 or 8 bytes, but not for a `Nullable` key, whose
+///   rows hold any value under a NULL, nor for a `LowCardinality` key, whose `getKeyData` is its dictionary.
+/// - It adds the rows of a run to the count that `emplaceKey` returns, which must be the cell's. The state
+///   with the consecutive-keys cache returns a copy of the mapped value, and a lone `count` never runs with
+///   it (see `executeImpl`).
+/// - `runEndsInWindow` needs a little-endian target.
+template <typename Method, typename State>
+concept CountableByRunsOfEqualKeys = std::endian::native == std::endian::little && !Method::one_key_nullable_optimization
+    && !Method::low_cardinality_optimization && std::same_as<State, typename Method::StateNoCache>
+    && requires(const State & state)
+    {
+        requires std::same_as<std::remove_cvref_t<decltype(*state.getKeyData())>, UInt32>
+            || std::same_as<std::remove_cvref_t<decltype(*state.getKeyData())>, UInt64>;
+    };
+
+/// Counts the rows from `row_begin` window by window, with one `emplaceKey` per run of equal keys in a
+/// window, and returns the first row that it did not count, which the caller counts row by row. It stops
+/// before a window of more than `max_runs_to_count` runs, after a window of more than `max_runs_to_continue`
+/// runs, and before the last window of the range, whose last row has no row after it. Sorted or clustered
+/// data often repeats the key of the previous row: in `hits`, ordered by
+/// `(CounterID, EventDate, UserID, EventTime)`, the next hit of a user mostly has the same `RegionID`. Not
+/// inlined, so that the caller's per-row loop keeps its machine code.
+template <typename Method, typename State>
+requires CountableByRunsOfEqualKeys<Method, State>
+NO_INLINE size_t countRowsByRunsOfEqualKeys(
+    Method & method,
+    State & state,
+    Arena & pool,
+    const DistinctKeyCounterFeed<typename Method::Data, State> & distinct_key_feed,
+    size_t row_begin,
+    size_t row_end)
+{
+    const auto * keys = state.getKeyData();
+    size_t row = row_begin;
+    for (; row + key_runs_window_rows < row_end; row += key_runs_window_rows)
+    {
+        UInt64 run_ends = runEndsInWindow(keys + row);
+        const size_t runs = static_cast<size_t>(std::popcount(run_ends));
+        if (runs > max_runs_to_count)
+            break;
+
+        size_t run_begin = 0;
+        do
+        {
+            const size_t run_end = static_cast<size_t>(std::countr_zero(run_ends)) + 1;
+            run_ends &= run_ends - 1;
+            auto emplace_result = state.emplaceKey(method.data, row + run_begin, pool);
+            if (emplace_result.isInserted())
+            {
+                getInlineCountState(emplace_result.getMapped()) = run_end - run_begin;
+                if (distinct_key_feed.counter) [[unlikely]]
+                    distinct_key_feed.addRow(row + run_begin);
+            }
+            else
+                getInlineCountState(emplace_result.getMapped()) += run_end - run_begin;
+            run_begin = run_end;
+        } while (run_ends);
+
+        if (runs > max_runs_to_continue)
+            return row + key_runs_window_rows;
+    }
+    return row;
+}
+
 }
 
 /// `count()` alone keeps the count in the hash table cell, so the batch creates no aggregate states.
@@ -1942,6 +2068,15 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
     }
     else
     {
+        /// The run path skips the steps of the top-K heap for each row. It runs only for a single-level table
+        /// that is not prefetched, as such a table fits in the cache: the aggregation prefetches a table once
+        /// it outgrows the L2 cache, unless prefetching is disabled.
+        static constexpr bool count_by_runs
+            = !prefetch && !top_k && !requires { Method::Data::NUM_BUCKETS; } && CountableByRunsOfEqualKeys<Method, State>;
+
+        if constexpr (count_by_runs)
+            row_begin = countRowsByRunsOfEqualKeys(method, state, *aggregates_pool, distinct_key_feed, row_begin, row_end);
+
         top_k_rows.startBatch(key_columns, row_begin, row_end);
 
         static constexpr bool prefetch_cells = prefetch && HasPrefetchMemberFunc<decltype(method.data), KeyHolder>;
