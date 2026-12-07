@@ -71,9 +71,34 @@ echo "--- missing dictionary"
 ${CLICKHOUSE_CLIENT} --query "SELECT dictHas('no_such_dictionary', number), dictIsIn('no_such_dictionary', number, number), dictHas('', number) FROM numbers(0)"
 as_user "SELECT dictHas('no_such_dictionary', number) FROM numbers(0)"
 
+# The error names the current database, as it does for a dictionary that exists there.
+${CLICKHOUSE_CLIENT} --user "${username}" --query "SELECT dictHas('no_such_dictionary', number) FROM numbers(0)" 2>&1 \
+    | grep -o -F "dictGet ON ${CLICKHOUSE_DATABASE}.no_such_dictionary" | head -1 | sed "s/${CLICKHOUSE_DATABASE}/current_database/"
+
 # A name without a database that names no dictionary in the current database is resolved later in the default database of the server.
 echo "--- missing dictionary, name without a database"
 ${CLICKHOUSE_CLIENT} --query "GRANT dictGet ON ${CLICKHOUSE_DATABASE}.* TO ${username}"
 as_user "CREATE TABLE c2 (id UInt64, v String DEFAULT dictGetString('no_such_dictionary', 'value', id)) ENGINE = MergeTree ORDER BY id"
 
-${CLICKHOUSE_CLIENT} --query "DROP USER ${username}"
+# A shard resolves such a name in its default database, so the grant for the dictionary there allows the query.
+echo "--- dictionary in the default database of the server"
+dictionary_in_default="d_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+query_over_shard="SELECT dictHas('${dictionary_in_default}', toUInt64(dummy + 1)) FROM remote('127.0.0.2', system.one) SETTINGS prefer_localhost_replica = 0"
+${CLICKHOUSE_CLIENT} -m --query "
+    DROP DICTIONARY IF EXISTS default.${dictionary_in_default};
+    CREATE DICTIONARY default.${dictionary_in_default} (id UInt64, value String)
+    PRIMARY KEY id
+    SOURCE(CLICKHOUSE(TABLE 'src' DB '${CLICKHOUSE_DATABASE}'))
+    LAYOUT(FLAT())
+    LIFETIME(0);
+    GRANT REMOTE ON *.* TO ${username};
+    GRANT SELECT ON system.one TO ${username};
+"
+as_user "${query_over_shard}" | tail -n 1
+${CLICKHOUSE_CLIENT} --query "GRANT dictGet ON default.${dictionary_in_default} TO ${username}"
+as_user "${query_over_shard}" | tail -n 1
+
+${CLICKHOUSE_CLIENT} -m --query "
+    DROP DICTIONARY default.${dictionary_in_default};
+    DROP USER ${username};
+"

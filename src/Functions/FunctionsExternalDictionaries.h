@@ -27,6 +27,7 @@
 #include <Functions/FunctionFactory.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
@@ -196,7 +197,16 @@ public:
         /// or by the server itself for a stored expression. Both resolve it in the default database of the server.
         const auto qualified_name = QualifiedTableName::tryParseFromString(name);
         if (!analysis_needs_dictionary && dictionary.key.empty() && qualified_name && qualified_name->database.empty())
-            dictionary = loader.resolveDictionary(name, context->getGlobalContext()->getCurrentDatabase(), context);
+        {
+            const auto in_default_database = loader.resolveDictionary(name, context->getGlobalContext()->getCurrentDatabase(), context);
+
+            /// Without the right for either name the error names the current database, as it does for a dictionary that exists there.
+            const auto & id = in_default_database.id;
+            if (!context->getAccess()->isGranted(AccessType::dictGet, IDictionary::getDatabaseOrNoDatabaseTag(id), id.getTableName()))
+                context->checkAccess(AccessType::dictGet, IDictionary::getDatabaseOrNoDatabaseTag(dictionary.id), dictionary.id.getTableName());
+
+            dictionary = in_default_database;
+        }
 
         context->checkAccess(AccessType::dictGet, IDictionary::getDatabaseOrNoDatabaseTag(dictionary.id), dictionary.id.getTableName());
     }

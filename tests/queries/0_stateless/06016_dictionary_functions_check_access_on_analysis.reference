@@ -40,6 +40,10 @@ SELECT * FROM c
 --- missing dictionary
 SELECT dictHas('no_such_dictionary', number) FROM numbers(0)
 ACCESS_DENIED
+dictGet ON current_database.no_such_dictionary
 --- missing dictionary, name without a database
 CREATE TABLE c2 (id UInt64, v String DEFAULT dictGetString('no_such_dictionary', 'value', id)) ENGINE = MergeTree ORDER BY id
 ACCESS_DENIED
+--- dictionary in the default database of the server
+ACCESS_DENIED
+1
