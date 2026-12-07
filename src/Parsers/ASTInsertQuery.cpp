@@ -202,6 +202,23 @@ void ASTInsertQuery::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`InsertQuery` 'database' requires a 'table' during AST JSON deserialization");
 
+    /// A `database_name` without a `table_name` names no destination, but would stay in `table_id`
+    /// next to another destination form, where it is hashed but neither formatted nor executed.
+    if (table_id.empty() && !table_id.database_name.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`InsertQuery` 'database_name' requires a 'table_name' during AST JSON deserialization");
+
+    /// The parser never produces the `table_id` form, only the `database`/`table` identifiers. Convert it into them,
+    /// so that the insert has the same AST and the same tree hash as when written in SQL: otherwise a rewrite rule
+    /// stored from SQL would not match it, and a client could bypass a rule by sending the insert as `clickhouse_json`.
+    if (!table_id.empty())
+    {
+        if (!table_id.database_name.empty())
+            database = make_intrusive<ASTIdentifier>(table_id.database_name);
+        table = make_intrusive<ASTIdentifier>(table_id.table_name);
+        table_id = StorageID::createEmpty();
+    }
+
     /// Attach the children in the parser's order (`ParserInsertQuery`, mirrored by `clone`), not in
     /// the order the members are read above: `getTreeHash` folds the children in order, so a
     /// different order would make the tree hash of a `clickhouse_json` insert differ from that of
