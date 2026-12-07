@@ -296,6 +296,9 @@ private:
 
     /// Joining the group; the consuming thread, `coordinator_mutex` is held.
     void driveJoin(const Net::Deadline & deadline);
+    /// The connection for the next request of a join: the one of the join, or another one when the
+    /// session of that one is about to expire.
+    BrokerConnection & joinConnection();
     void sendJoinGroup();
     void onJoinGroupResponse(const Protocol::JoinGroupResponse & response);
     void onSyncGroupResponse(const Protocol::SyncGroupResponse & response);

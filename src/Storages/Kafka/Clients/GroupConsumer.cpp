@@ -321,10 +321,16 @@ void GroupConsumer::driveJoin(const Deadline & deadline)
     }
 }
 
-void GroupConsumer::sendJoinGroup()
+BrokerConnection & GroupConsumer::joinConnection()
 {
-    if (config.group_id.empty())
-        throw Exception(ErrorKind::Config, "Cannot subscribe to topics: the name of the consumer group is empty");
+    /// The connection of a join is kept from `JoinGroup` to `SyncGroup`, and the coordinator answers the
+    /// first of them when all members have joined, which can take as long as the rebalance timeout. A broker
+    /// closes a connection when a request arrives after the SASL session of the connection has expired
+    /// (KIP-368). The pool replaces such a connection when it is taken or given back, and a join does
+    /// neither in between. So the session is looked at before every request of a join: nothing is in flight
+    /// on the connection then, and the coordinator knows a member by its id, not by its connection.
+    if (join_connection && (*join_connection)->isAuthSessionExpiring())
+        join_connection.reset();
 
     /// The coordinator is found with a request (`FindCoordinator`), and the request has the time of
     /// a request and not the time of a connection setup: a broker that answers the lookup after the time of
@@ -332,6 +338,15 @@ void GroupConsumer::sendJoinGroup()
     /// of each connection of the step has the time of a setup, as it had.
     if (!join_connection)
         join_connection.emplace(cluster.acquireCoordinatorWithConfiguredTimeouts(config.group_id));
+    return **join_connection;
+}
+
+void GroupConsumer::sendJoinGroup()
+{
+    if (config.group_id.empty())
+        throw Exception(ErrorKind::Config, "Cannot subscribe to topics: the name of the consumer group is empty");
+
+    auto & connection = joinConnection();
 
     Protocol::JoinGroupRequest request;
     request.group_id = config.group_id;
@@ -345,7 +360,7 @@ void GroupConsumer::sendJoinGroup()
     for (const auto & strategy : config.assignment_strategies)
         request.protocols.push_back({strategy, metadata});
 
-    join_pending = (*join_connection)->sendRequest(request, requestDeadline());
+    join_pending = connection.sendRequest(request, requestDeadline());
     join_sent_at = Clock::now();
     state = State::Joining;
     LOG_DEBUG(log, "Group '{}': joining{}", config.group_id, member_id.empty() ? String{} : " as " + member_id);
@@ -378,7 +393,7 @@ void GroupConsumer::onJoinGroupResponse(const Protocol::JoinGroupResponse & resp
     if (is_leader && !response.skip_assignment)
         request.assignments = assignAsLeader(response);
 
-    join_pending = (*join_connection)->sendRequest(request, requestDeadline());
+    join_pending = joinConnection().sendRequest(request, requestDeadline());
     join_sent_at = Clock::now();
     state = State::Syncing;
     LOG_DEBUG(
@@ -1165,8 +1180,12 @@ void GroupConsumer::sendFetches(Clock::time_point now, const Deadline & deadline
         /// A fetcher keeps its connection from one poll to another. What is at the old address answers that it
         /// is not the leader, the leader is looked up again, and it is the same id: the fetches would go to
         /// the old address forever. Nothing is in flight on the connection of a fetcher that has a draft.
-        if (const auto fetcher = fetchers.find(node_id);
-            fetcher != fetchers.end() && fetcher->second.lease && !fetcher->second.lease->isTo(draft.address))
+        ///
+        /// The same for a connection whose SASL session is about to expire (KIP-368): the broker closes it
+        /// when a request arrives after that. The pool replaces such a connection when it is taken or given
+        /// back, and a fetcher does neither while it reads.
+        if (const auto fetcher = fetchers.find(node_id); fetcher != fetchers.end() && fetcher->second.lease
+            && (!fetcher->second.lease->isTo(draft.address) || (*fetcher->second.lease)->isAuthSessionExpiring()))
             dropFetcher(fetcher->second);
     }
 

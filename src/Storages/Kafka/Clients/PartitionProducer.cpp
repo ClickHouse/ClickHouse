@@ -420,6 +420,22 @@ struct PartitionProducer::Impl
 
         if (!unsent.empty() && in_flight.size() < options.max_in_flight)
         {
+            /// A broker closes a connection when a request arrives after the SASL session of the connection
+            /// has expired (KIP-368). The pool of the cluster replaces such a connection when it is taken
+            /// or given back, and the producer does neither: it keeps its connection from one batch to
+            /// another, for as long as an `INSERT` goes on, which can be longer than a session. So it looks
+            /// at the session before every batch. The acknowledgements that are on the way are read first
+            /// (the broker answers what has arrived in time), and the batch goes to another connection:
+            /// one of the pool whose session lasts, or a new one, which is authenticated from the start.
+            /// That connection is used at once, whatever its session is: a session that is shorter than
+            /// a step of the producer must not keep it connecting forever.
+            if (connection().isAuthSessionExpiring())
+            {
+                if (!in_flight.empty())
+                    return receiveOne(deadline);
+                lease.reset();
+                connect();
+            }
             sendNext();
             return true;
         }

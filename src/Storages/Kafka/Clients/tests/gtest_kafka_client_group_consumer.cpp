@@ -18,6 +18,7 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/OffsetCommit.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/OffsetFetch.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/SASL.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 
@@ -82,6 +83,15 @@ BrokerVersions modernBrokers()
         {APIKey::LeaveGroup, 5},
         {APIKey::SyncGroup, 5},
     };
+    return versions;
+}
+
+/// The same brokers with SASL.
+BrokerVersions modernBrokersWithSASL()
+{
+    auto versions = modernBrokers();
+    versions.max_versions[APIKey::SASLHandshake] = 1;
+    versions.max_versions[APIKey::SASLAuthenticate] = 2;
     return versions;
 }
 
@@ -205,6 +215,8 @@ public:
         Int16 version = 0;
         /// The host of the connection it came through.
         String host;
+        /// The number of that connection, in the order of opening.
+        size_t connection = 0;
     };
 
     /// Topic -> the leader of every partition.
@@ -226,6 +238,9 @@ public:
     std::map<TopicPartition, Int64> log_end_offsets;
     /// The versions of the `APIVersions` requests of all connections, in the order of arrival.
     std::vector<Int16> handshakes;
+    /// The lifetime of a SASL session that the brokers tell to a client that has authenticated (KIP-368).
+    /// Zero: they tell none.
+    Int64 session_lifetime_ms = 0;
 
     explicit FakeBrokers(BrokerVersions versions_)
         : versions(std::move(versions_))
@@ -240,6 +255,8 @@ public:
         registerAPI<OffsetCommitRequest>();
         registerAPI<ListOffsetsRequest>();
         registerAPI<FetchRequest>();
+        registerAPI<SASLHandshakeRequest>();
+        registerAPI<SASLAuthenticateRequest>();
 
         /// What needs no script: the lookups, the offsets, and a group coordinator that is
         /// happy with everything. `JoinGroup`, `SyncGroup` and `Fetch` are answered only
@@ -251,6 +268,19 @@ public:
         always<ListOffsetsRequest>([this](const ListOffsetsRequest & request) { return listOffsets(request); });
         always<HeartbeatRequest>([](const HeartbeatRequest &) { return HeartbeatResponse{}; });
         always<LeaveGroupRequest>([](const LeaveGroupRequest &) { return LeaveGroupResponse{}; });
+        /// The brokers take every mechanism and every credential.
+        always<SASLHandshakeRequest>([](const SASLHandshakeRequest & request)
+        {
+            SASLHandshakeResponse response;
+            response.mechanisms = {request.mechanism};
+            return response;
+        });
+        always<SASLAuthenticateRequest>([this](const SASLAuthenticateRequest &)
+        {
+            SASLAuthenticateResponse response;
+            response.session_lifetime_ms = session_lifetime_ms;
+            return response;
+        });
     }
 
     /// The connections are numbered in the order of opening.
@@ -404,6 +434,7 @@ public:
             EXPECT_TRUE(r.empty()) << "trailing bytes in a request of the API " << seen.api_key;
             item.version = seen.version;
             item.host = seen.host;
+            item.connection = seen.connection;
             res.push_back(std::move(item));
         }
         return res;
@@ -418,8 +449,18 @@ public:
         return res;
     }
 
-    /// The number of requests of all APIs, the handshakes aside.
+    /// The number of requests of all APIs, the `APIVersions` requests aside. The requests of SASL count.
     [[nodiscard]] size_t requestCount() const { return requests.size(); }
+
+    /// The numbers of the connections that the requests of all APIs came through, in the order of arrival
+    /// and without the first `skip` of them.
+    [[nodiscard]] std::vector<size_t> connectionsOfRequests(size_t skip) const
+    {
+        std::vector<size_t> res;
+        for (size_t i = skip; i < requests.size(); ++i)
+            res.push_back(requests[i].connection);
+        return res;
+    }
 
 private:
     struct Seen
@@ -737,6 +778,14 @@ ClientConfig clientConfig()
 {
     ClientConfig config;
     config.bootstrap_brokers = {"bootstrap:9092"};
+    return config;
+}
+
+ClientConfig clientConfigWithSASL()
+{
+    auto config = clientConfig();
+    config.security_protocol = SecurityProtocol::SASLPlaintext;
+    config.sasl = SASLPlainConfig{.username = "user", .password = "secret", .authorization_id = ""};
     return config;
 }
 
@@ -2614,6 +2663,103 @@ TEST(KafkaClientGroupConsumer, AnExceptionThatIsNotOfTheClientInTheMiddleOfAResp
     EXPECT_EQ(rig.poll(), (Strings{"t[0]@0=a"}));
     EXPECT_TRUE(rig.errors.empty());
     EXPECT_EQ(rig.brokers.count<FetchRequest>(), 2);
+}
+
+namespace
+{
+
+/// The brokers tell the shortest lifetime of a SASL session, and the pause is longer: after it, the session
+/// of every connection that was open before is over, however fast or slow the machine is.
+constexpr Int64 shortest_session_lifetime_ms = 1;
+
+void letTheSessionsExpire()
+{
+    std::this_thread::sleep_for(5ms);
+}
+
+/// What the brokers have seen up to a moment: the connections and the requests.
+struct Moment
+{
+    size_t connections = 0;
+    size_t requests = 0;
+
+    explicit Moment(const FakeBrokers & brokers)
+        : connections(brokers.connectionCount())
+        , requests(brokers.requestCount())
+    {
+    }
+};
+
+/// Every request after the moment came through a connection that was opened after it.
+void expectNoRequestThroughAConnectionOfBefore(const FakeBrokers & brokers, const Moment & moment)
+{
+    for (const size_t connection : brokers.connectionsOfRequests(moment.requests))
+        EXPECT_GE(connection, moment.connections);
+}
+
+}
+
+/// A broker closes a connection when a request arrives after the SASL session of the connection has expired
+/// (KIP-368). The pool of the cluster does not give out such a connection, and a consumer keeps the
+/// connections that it fetches through from one poll to another, without asking the pool: it reads for
+/// longer than a session lasts. A fetch does not go to a connection whose session is over, it goes to another
+/// one, whose session lasts. Otherwise the broker would close the connection, and the poll would fail once
+/// in every lifetime of a session.
+TEST(KafkaClientGroupConsumer, AFetchDoesNotGoToAConnectionWhoseSessionHasExpired)
+{
+    Rig rig(consumerConfig(), modernBrokersWithSASL(), clientConfigWithSASL());
+    rig.brokers.session_lifetime_ms = shortest_session_lifetime_ms;
+
+    rig.expectJoin(1, {{"t", {0}}});
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
+    EXPECT_EQ(rig.poll(), Strings{"t[0]@0=a"});
+
+    letTheSessionsExpire();
+    const Moment before(rig.brokers);
+    const size_t fetches_before = rig.brokers.count<FetchRequest>();
+
+    /// A fetch that was sent before the pause is answered through its connection: the broker answers what
+    /// has arrived in time. Whether there is one depends on the consumer, so there are two rounds: the
+    /// second one is answered to a fetch that was sent after the pause for sure.
+    rig.brokers.replyFetch({fetched("t", 0, 1, {"b"})});
+    EXPECT_EQ(rig.poll(), Strings{"t[0]@1=b"});
+    rig.brokers.replyFetch({fetched("t", 0, 2, {"c"})});
+    EXPECT_EQ(rig.poll(), Strings{"t[0]@2=c"});
+
+    EXPECT_GT(rig.brokers.count<FetchRequest>(), fetches_before);
+    expectNoRequestThroughAConnectionOfBefore(rig.brokers, before);
+    EXPECT_TRUE(rig.errors.empty());
+}
+
+/// The same for the connection of a join. The coordinator answers the request to join when all the members
+/// have joined, which takes as long as a rebalance, and the request for the assignment comes after that:
+/// it goes to another connection when the session of the first one is over. The coordinator knows a member
+/// by its id, not by its connection.
+TEST(KafkaClientGroupConsumer, ARequestOfAJoinDoesNotGoToAConnectionWhoseSessionHasExpired)
+{
+    Rig rig(consumerConfig(), modernBrokersWithSASL(), clientConfigWithSASL());
+    rig.brokers.session_lifetime_ms = shortest_session_lifetime_ms;
+
+    /// The other members have not joined yet: the coordinator does not answer.
+    EXPECT_TRUE(rig.poll().empty());
+    ASSERT_EQ(rig.brokers.count<JoinGroupRequest>(), 1u);
+    const size_t connection_of_the_join = rig.brokers.sent<JoinGroupRequest>().at(0).connection;
+
+    letTheSessionsExpire();
+    const Moment before(rig.brokers);
+
+    /// The answer comes through the connection of the request: the broker answers what has arrived in time.
+    rig.expectJoin(1, {{"t", {0}}});
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
+    EXPECT_EQ(rig.poll(), Strings{"t[0]@0=a"});
+
+    ASSERT_EQ(rig.brokers.count<JoinGroupRequest>(), 1u);
+    ASSERT_EQ(rig.brokers.count<SyncGroupRequest>(), 1u);
+    EXPECT_NE(rig.brokers.sent<SyncGroupRequest>().at(0).connection, connection_of_the_join);
+    expectNoRequestThroughAConnectionOfBefore(rig.brokers, before);
+    EXPECT_EQ(rig.events, Strings{"assigned t[0]"});
+    EXPECT_TRUE(rig.errors.empty());
+    EXPECT_EQ(rig.failed_rebalances, 0u);
 }
 
 TEST(KafkaClientGroupConsumer, ASyncThatTheCoordinatorDoesNotAnswerIsGivenUpAndTheJoinIsRepeated)

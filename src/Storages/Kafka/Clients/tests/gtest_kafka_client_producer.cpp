@@ -7,6 +7,7 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/SASL.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 
@@ -83,15 +84,43 @@ String produceAckFrame(Int32 correlation_id, Int64 base_offset, Int16 error = 0)
     return frameResponse(correlation_id, true, [&](Writer & w) { response.encode(w, 9); });
 }
 
+/// What a broker with SASL answers to a new connection, and then `after`. The handshake takes the
+/// correlation ids 1 to 3, so the first request after it has 4. The session of the connection lasts
+/// `session_lifetime_ms` (KIP-368); zero: the broker tells no lifetime.
+std::vector<String> connectionWithSASL(Int64 session_lifetime_ms, std::vector<String> after)
+{
+    APIVersionsResponse versions;
+    versions.api_keys = {
+        {toWire(APIKey::APIVersions), 0, 4},
+        {toWire(APIKey::Metadata), 0, 13},
+        {toWire(APIKey::Produce), 3, 12},
+        {toWire(APIKey::SASLHandshake), 0, 1},
+        {toWire(APIKey::SASLAuthenticate), 0, 1},
+    };
+    SASLHandshakeResponse handshake;
+    handshake.mechanisms = {"PLAIN"};
+    SASLAuthenticateResponse authenticate;
+    authenticate.session_lifetime_ms = session_lifetime_ms;
+
+    std::vector<String> frames = {
+        frameResponse(1, false, [&](Writer & w) { versions.encode(w, 3); }),
+        frameResponse(2, false, [&](Writer & w) { handshake.encode(w, 1); }),
+        frameResponse(3, false, [&](Writer & w) { authenticate.encode(w, 1); }),
+    };
+    for (auto & frame : after)
+        frames.push_back(std::move(frame));
+    return frames;
+}
+
 struct Rig
 {
     std::shared_ptr<std::deque<std::shared_ptr<ScriptedTransport>>> pending;
     std::vector<std::shared_ptr<ScriptedTransport>> transports;
     Cluster cluster;
 
-    explicit Rig(std::vector<std::vector<String>> scripts, bool leader_readable = true)
+    explicit Rig(std::vector<std::vector<String>> scripts, bool leader_readable = true, ClientConfig config = makeConfig())
         : pending(std::make_shared<std::deque<std::shared_ptr<ScriptedTransport>>>())
-        , cluster(makeConfig(), [this] { return next(); })
+        , cluster(std::move(config), [this] { return next(); })
     {
         for (size_t i = 0; i < scripts.size(); ++i)
         {
@@ -109,6 +138,14 @@ struct Rig
     {
         ClientConfig config;
         config.bootstrap_brokers = {"bootstrap:9092"};
+        return config;
+    }
+
+    static ClientConfig makeConfigWithSASL()
+    {
+        auto config = makeConfig();
+        config.security_protocol = SecurityProtocol::SASLPlaintext;
+        config.sasl = SASLPlainConfig{.username = "user", .password = "secret", .authorization_id = ""};
         return config;
     }
 
@@ -169,6 +206,109 @@ TEST(KafkaClientProducer, ProducerPipelinesSendsWithoutWaitingForAcks)
     EXPECT_EQ(acks[2].base_offset, 20);
     EXPECT_EQ(acks[2].record_count, 10);
     EXPECT_EQ(producer.inFlight(), 0);
+}
+
+/// A broker closes a connection when a request arrives after the SASL session of the connection has expired
+/// (KIP-368). The pool of the cluster does not give out such a connection, and a producer keeps its
+/// connection from one batch to another, without asking the pool: an `INSERT` lasts longer than a session.
+/// A batch does not go to a connection whose session is over, it goes to another one, whose session lasts.
+/// Otherwise the broker would close the connection, and the batch would be an attempt that failed: the
+/// `INSERT` fails when the attempts are over.
+TEST(KafkaClientProducer, ABatchDoesNotGoToAConnectionWhoseSessionHasExpired)
+{
+    /// The shortest lifetime, and a pause between the batches that is longer: the session of the connection
+    /// of a batch is over when the next batch comes, however fast or slow the machine is.
+    constexpr Int64 session_lifetime_ms = 1;
+    constexpr auto pause = std::chrono::milliseconds{5};
+    constexpr size_t batches = 3;
+
+    /// Every connection to the leader acknowledges whatever number of the batches it gets: the first batch
+    /// of a connection has the correlation id 4. There is one connection more than the batches: on a slow
+    /// machine the session of the first connection can be over before the first batch.
+    const auto leader = [&]
+    {
+        return connectionWithSASL(session_lifetime_ms, {produceAckFrame(4, 0), produceAckFrame(5, 0), produceAckFrame(6, 0)});
+    };
+    Rig rig(
+        {connectionWithSASL(0, {metadataFrame(4)}), leader(), leader(), leader(), leader()},
+        /*leader_readable=*/true,
+        Rig::makeConfigWithSASL());
+
+    PartitionProducer producer(rig.cluster, {"t", 0}, {});
+    for (size_t i = 0; i < batches; ++i)
+    {
+        producer.send(makeRecords(1), short_timeout);
+        producer.flush(short_timeout);
+        EXPECT_EQ(producer.inFlight(), 0);
+        std::this_thread::sleep_for(pause);
+    }
+
+    size_t sent_batches = 0;
+    for (size_t connection = 1; connection < rig.transports.size(); ++connection)
+    {
+        size_t batches_of_connection = 0;
+        for (const auto & frame : rig.transports[connection]->writtenFrames())
+        {
+            Reader r(frame);
+            batches_of_connection += r.readInt16() == toWire(APIKey::Produce);
+        }
+        EXPECT_LE(batches_of_connection, 1u) << "the connection " << connection;
+        sent_batches += batches_of_connection;
+    }
+    EXPECT_EQ(sent_batches, batches);
+}
+
+/// The same when the acknowledgement of a batch is on the way through the connection whose session is
+/// over: the broker answers what has arrived in time, so the acknowledgement is read first, and only then
+/// the connection is given up. The batch that waits for it is not sent again.
+TEST(KafkaClientProducer, AnAcknowledgementIsReadBeforeAConnectionWhoseSessionHasExpiredIsGivenUp)
+{
+    constexpr Int64 session_lifetime_ms = 1;
+    constexpr auto pause = std::chrono::milliseconds{5};
+
+    /// The connections to the leader do not tell that they have something to read, so a batch is sent
+    /// without reading the acknowledgement of the one before it. One connection more than the batches, as
+    /// in the test above.
+    const auto leader = [&](Int64 base_offset)
+    {
+        return connectionWithSASL(session_lifetime_ms, {produceAckFrame(4, base_offset), produceAckFrame(5, base_offset + 1)});
+    };
+    Rig rig(
+        {connectionWithSASL(0, {metadataFrame(4)}), leader(100), leader(200), leader(300)},
+        /*leader_readable=*/false,
+        Rig::makeConfigWithSASL());
+
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.max_in_flight = 5});
+    producer.send(makeRecords(1), short_timeout);
+    EXPECT_EQ(producer.inFlight(), 1);
+    std::this_thread::sleep_for(pause);
+
+    /// The first batch is acknowledged, and the second one is on the way through another connection.
+    producer.send(makeRecords(1), short_timeout);
+    EXPECT_EQ(producer.inFlight(), 1);
+    const auto first = producer.poll();
+    ASSERT_EQ(first.size(), 1);
+    const auto second = producer.flush(short_timeout);
+    ASSERT_EQ(second.size(), 1);
+    /// Each of them is the first batch of its connection, and the connections are not the same.
+    EXPECT_EQ(first[0].base_offset % 100, 0);
+    EXPECT_EQ(second[0].base_offset % 100, 0);
+    EXPECT_GT(second[0].base_offset, first[0].base_offset);
+
+    size_t sent_batches = 0;
+    for (size_t connection = 1; connection < rig.transports.size(); ++connection)
+    {
+        size_t batches_of_connection = 0;
+        for (const auto & frame : rig.transports[connection]->writtenFrames())
+        {
+            Reader r(frame);
+            batches_of_connection += r.readInt16() == toWire(APIKey::Produce);
+        }
+        EXPECT_LE(batches_of_connection, 1u) << "the connection " << connection;
+        sent_batches += batches_of_connection;
+    }
+    /// No batch was sent twice.
+    EXPECT_EQ(sent_batches, 2u);
 }
 
 TEST(KafkaClientProducer, FullWindowBlocksAndADataLessWaitIsAResumableTimeout)
