@@ -9,3 +9,6 @@ CREATE TABLE default.t_mt_unknown_setting\n(\n    `x` UInt8\n)\nENGINE = MergeTr
 1
 --- a query parameter is a VALUE, not a name, and still substitutes ---
 CREATE TABLE default.t_mt_unknown_setting\n(\n    `x` UInt8\n)\nENGINE = MergeTree\nORDER BY x\nSETTINGS index_granularity = 4096
+--- throw_on_unknown_storage_setting = 0 ignores such a name, also through compatibility ---
+1
+1

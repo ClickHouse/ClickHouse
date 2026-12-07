@@ -89,5 +89,26 @@ SET param_g = 4096;
 CREATE TABLE t_mt_unknown_setting (x UInt8) ENGINE = MergeTree ORDER BY x
 SETTINGS index_granularity = {g:UInt64};
 SHOW CREATE TABLE t_mt_unknown_setting;
+DROP TABLE t_mt_unknown_setting;
+
+SELECT '--- throw_on_unknown_storage_setting = 0 ignores such a name, also through compatibility ---';
+
+SET throw_on_unknown_storage_setting = 0;
+CREATE TABLE t_mt_unknown_setting (x UInt8) ENGINE = MergeTree ORDER BY x
+SETTINGS index_granularity = 4096, not_a_setting_at_all = DEFAULT, param_not_a_setting = 1;
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 't_mt_unknown_setting';
+DROP TABLE t_mt_unknown_setting;
+
+-- The family refused a name with a value before this check existed, and the setting does not change that.
+CREATE TABLE t_mt_unknown_setting (x UInt8) ENGINE = MergeTree ORDER BY x
+SETTINGS not_a_setting_at_all = 1; -- { serverError UNKNOWN_SETTING }
+SET throw_on_unknown_storage_setting = DEFAULT;
+
+SET compatibility = '26.9';
+CREATE TABLE t_mt_unknown_setting (x UInt8) ENGINE = MergeTree ORDER BY x
+SETTINGS index_granularity = 4096, not_a_setting_at_all = DEFAULT, param_not_a_setting = 1;
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 't_mt_unknown_setting';
+DROP TABLE t_mt_unknown_setting;
+SET compatibility = DEFAULT;
 
 DROP TABLE IF EXISTS t_mt_unknown_setting;

@@ -205,8 +205,9 @@ private:
 void checkAllTypesAreAllowedInTable(const NamesAndTypesList & names_and_types);
 
 /// Rejects a `SETTINGS` name that is neither a setting of this engine nor a query setting, and every `param_name`
-/// entry, which no engine reads. Judges only a fresh definition.
-void checkStorageSettingNames(const StorageFactory::Arguments & args);
+/// entry, which no engine reads. Judges only a fresh definition. With `engine_rejects_unknown_changes`, the engine
+/// rejects an unknown `name = value` itself, so `throw_on_unknown_storage_setting` does not apply to that form.
+void checkStorageSettingNames(const StorageFactory::Arguments & args, bool engine_rejects_unknown_changes = false);
 
 /// Whether the definition is replayed (attach, DDL replay, Keeper recovery, Shared Catalog replay)
 /// rather than written by the user now. Refusing a replayed definition would block loading or retry forever.
