@@ -119,10 +119,10 @@ TEST(JoinStepLogicalDecisions, RoundTripsAtCurrentVersion)
     EXPECT_EQ(undecided_bytes, serializeStep(*restored_undecided, current_version));
 }
 
-TEST(JoinStepLogicalDecisions, SmallProbeDecisionRoundTripsAtCurrentVersion)
+TEST(JoinStepLogicalDecisions, RuntimeFilterDecisionRoundTripsAtCurrentVersion)
 {
     auto declined = makeStep();
-    declined->setRuntimeFilterDeclinedForSmallProbe();
+    declined->setRuntimeFilterDeclined();
     auto undecided = makeStep();
 
     const String declined_bytes = serializeStep(*declined, current_version);
@@ -131,11 +131,11 @@ TEST(JoinStepLogicalDecisions, SmallProbeDecisionRoundTripsAtCurrentVersion)
     EXPECT_NE(declined_bytes, undecided_bytes);
 
     auto restored_declined = deserializeStep(declined_bytes, current_version);
-    EXPECT_TRUE(restored_declined->isRuntimeFilterDeclinedForSmallProbe());
+    EXPECT_TRUE(restored_declined->isRuntimeFilterDeclined());
     EXPECT_EQ(declined_bytes, serializeStep(*restored_declined, current_version));
 
     auto restored_undecided = deserializeStep(undecided_bytes, current_version);
-    EXPECT_FALSE(restored_undecided->isRuntimeFilterDeclinedForSmallProbe());
+    EXPECT_FALSE(restored_undecided->isRuntimeFilterDeclined());
     EXPECT_EQ(undecided_bytes, serializeStep(*restored_undecided, current_version));
 }
 
@@ -151,11 +151,11 @@ TEST(JoinStepLogicalDecisions, DecisionsAreIndependentlyObservable)
             if (order_decided)
                 step->setOptimized();
             if (probe_declined)
-                step->setRuntimeFilterDeclinedForSmallProbe();
+                step->setRuntimeFilterDeclined();
 
             auto restored = deserializeStep(serializeStep(*step, current_version), current_version);
             EXPECT_EQ(restored->isOptimized(), order_decided);
-            EXPECT_EQ(restored->isRuntimeFilterDeclinedForSmallProbe(), probe_declined);
+            EXPECT_EQ(restored->isRuntimeFilterDeclined(), probe_declined);
         }
     }
 }
@@ -166,13 +166,13 @@ TEST(JoinStepLogicalDecisions, CloneCarriesTheDecisions)
 {
     auto step = makeStep();
     step->setOptimized();
-    step->setRuntimeFilterDeclinedForSmallProbe();
+    step->setRuntimeFilterDeclined();
 
     auto cloned = step->clone();
     auto * cloned_join = typeid_cast<JoinStepLogical *>(cloned.get());
     ASSERT_TRUE(cloned_join);
     EXPECT_TRUE(cloned_join->isOptimized());
-    EXPECT_TRUE(cloned_join->isRuntimeFilterDeclinedForSmallProbe());
+    EXPECT_TRUE(cloned_join->isRuntimeFilterDeclined());
 
     EXPECT_EQ(serializeStep(*cloned_join, current_version), serializeStep(*step, current_version));
 }
@@ -181,14 +181,14 @@ TEST(JoinStepLogicalDecisions, PreVersionCarriesNothing)
 {
     auto decided = makeStep();
     decided->setOptimized();
-    decided->setRuntimeFilterDeclinedForSmallProbe();
+    decided->setRuntimeFilterDeclined();
 
     /// A receiver at the older version reads no byte of it, so a sender must write none.
     EXPECT_EQ(serializeStep(*decided, pre_decision_version), serializeStep(*makeStep(), pre_decision_version));
 
     auto restored = deserializeStep(serializeStep(*decided, pre_decision_version), pre_decision_version);
     EXPECT_FALSE(restored->isOptimized());
-    EXPECT_FALSE(restored->isRuntimeFilterDeclinedForSmallProbe());
+    EXPECT_FALSE(restored->isRuntimeFilterDeclined());
 }
 
 /// A step that came over the wire has no row estimate, so it has to pass on the small right side bit it received. Without it, the

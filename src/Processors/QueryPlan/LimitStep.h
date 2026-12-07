@@ -46,6 +46,9 @@ public:
     [[nodiscard]] bool withTies() const { return with_ties; }
     [[nodiscard]] bool alwaysReadTillEnd() const { return always_read_till_end; }
 
+    /// No row of the input is taken when `limit + offset == 0`, unless it reads till end (for totals or `exact_rows_before_limit`).
+    [[nodiscard]] bool takesNoRows() const { return getLimitWithOffset() == 0 && !always_read_till_end; }
+
     void markAsShardLimit() { is_shard_limit = true; }
 
     void serialize(Serialization & ctx) const override;
