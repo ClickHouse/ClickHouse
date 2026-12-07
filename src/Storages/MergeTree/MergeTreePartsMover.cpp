@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <set>
 #include <Disks/IVolume.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
@@ -271,7 +272,7 @@ MergeTreePartsMover::TemporaryClonedPart MergeTreePartsMover::clonePart(
     if (disk->supportZeroCopyReplication() && (*settings)[MergeTreeSetting::allow_remote_fs_zero_copy_replication])
     {
         /// Try zero-copy replication and fallback to default copy if it's not possible
-        String path_to_clone = fs::path(data->getRelativeDataPath()) / MergeTreeData::MOVING_DIR_NAME / "";
+        String path_to_clone = pathToGenericString(fs::path(data->getRelativeDataPath()) / MergeTreeData::MOVING_DIR_NAME / "");
         String relative_path = part->getDataPartStorage().getPartDirectory();
         if (disk->existsFile(path_to_clone + relative_path))
         {
@@ -287,14 +288,14 @@ MergeTreePartsMover::TemporaryClonedPart MergeTreePartsMover::clonePart(
             /// The prelude mutates the shared `moving/` namespace before the per-chunk hook of the
             /// fallback copy is reached, so apply the same fence right before each mutation.
             cancellation_hook();
-            disk->removeRecursive(fs::path(path_to_clone) / relative_path / "");
+            disk->removeRecursive(pathToGenericString(fs::path(path_to_clone) / relative_path / ""));
         }
 
         cancellation_hook();
         disk->createDirectories(path_to_clone);
 
         /// TODO: Make it possible to fetch only zero-copy part without fallback to fetching a full-copy one
-        auto zero_copy_part = data->tryToFetchIfShared(*part, disk, fs::path(path_to_clone) / part->name);
+        auto zero_copy_part = data->tryToFetchIfShared(*part, disk, pathToGenericString(fs::path(path_to_clone) / part->name));
 
         if (zero_copy_part)
         {

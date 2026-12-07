@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Poco/Logger.h>
 #include <optional>
 
@@ -26,8 +27,6 @@
 #include <azure/core/credentials/credentials.hpp>
 #endif
 #include <Poco/Net/NetException.h>
-
-namespace fs = std::filesystem;
 
 namespace CurrentMetrics
 {
@@ -253,7 +252,7 @@ static IMergeTreeDataPart::Checksums checkDataPart(
             if (const auto * disk_storage = dynamic_cast<const DataPartStorageOnDiskBase *>(&storage))
             {
                 auto disk = disk_storage->getDisk();
-                auto path = fs::path(storage.getRelativePath()) / name;
+                const String path = pathToString(pathFromString(storage.getRelativePath()) / pathFromString(name));
                 if (disk->existsFile(path))
                 {
                     size_t size = disk->getFileSize(path);

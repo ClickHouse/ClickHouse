@@ -1,10 +1,13 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/PlainRewritableLayout.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
+#include <base/pathToString.h>
 
 #include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
+#include <Common/ObjectStorageKey.h>
 #include <Common/SipHash.h>
 #include <Common/getRandomASCIIString.h>
+
 #include <base/find_symbols.h>
 
 #include <fmt/format.h>
@@ -27,37 +30,40 @@ PlainRewritableLayout::PlainRewritableLayout(std::string object_storage_common_k
 
 std::string PlainRewritableLayout::constructMetadataDirectoryKey() const
 {
-    return object_storage_common_key_prefix / METADATA_DIRECTORY_TOKEN;
+    return appendObjectStorageKeySegment(object_storage_common_key_prefix, METADATA_DIRECTORY_TOKEN);
 }
 
 std::string PlainRewritableLayout::constructSnapshotObjectKey() const
 {
-    return object_storage_common_key_prefix / METADATA_DIRECTORY_TOKEN / SNAPSHOT_FILE_NAME;
+    return appendObjectStorageKeySegment(
+        appendObjectStorageKeySegment(object_storage_common_key_prefix, METADATA_DIRECTORY_TOKEN), SNAPSHOT_FILE_NAME);
 }
 
 std::string PlainRewritableLayout::constructRootFilesDirectoryKey() const
 {
-    return object_storage_common_key_prefix / ROOT_DIRECTORY_TOKEN;
+    return appendObjectStorageKeySegment(object_storage_common_key_prefix, ROOT_DIRECTORY_TOKEN);
 }
 
 std::string PlainRewritableLayout::constructFilesDirectoryKey(const std::string & directory_remote_path) const
 {
-    return object_storage_common_key_prefix / directory_remote_path;
+    return appendObjectStorageKeySegment(object_storage_common_key_prefix, directory_remote_path);
 }
 
 std::string PlainRewritableLayout::constructFileObjectKey(const std::string & directory_remote_path, const std::string & file_name) const
 {
-    return object_storage_common_key_prefix / directory_remote_path / file_name;
+    return appendObjectStorageKeySegment(appendObjectStorageKeySegment(object_storage_common_key_prefix, directory_remote_path), file_name);
 }
 
 std::string PlainRewritableLayout::constructBlobObjectKey(const std::string & blob_key) const
 {
-    return object_storage_common_key_prefix / blob_key;
+    return appendObjectStorageKeySegment(object_storage_common_key_prefix, blob_key);
 }
 
 std::string PlainRewritableLayout::constructDirectoryObjectKey(const std::string & directory_remote_path) const
 {
-    return object_storage_common_key_prefix / METADATA_DIRECTORY_TOKEN / directory_remote_path / PREFIX_PATH_FILE_NAME;
+    return appendObjectStorageKeySegment(
+        appendObjectStorageKeySegment(appendObjectStorageKeySegment(object_storage_common_key_prefix, METADATA_DIRECTORY_TOKEN), directory_remote_path),
+        PREFIX_PATH_FILE_NAME);
 }
 
 std::string PlainRewritableLayout::generateRemovedName()
@@ -88,7 +94,8 @@ std::optional<std::string> PlainRewritableLayout::getRemovedNameOfLocalPath(cons
     if (normalized_path.empty())
         return std::nullopt;
 
-    auto name = normalized_path.begin()->string();
+    /// Not `string()`: on Windows that converts through the active code page and throws for a name outside it.
+    auto name = pathToGenericString(*normalized_path.begin());
     if (!isRemovedName(name))
         return std::nullopt;
 
@@ -103,7 +110,8 @@ std::string PlainRewritableLayout::restoreLocalPathOfPendingRemoval(const std::s
         relative_path /= *it;
 
     /// The same shape as the paths `MoveDirectoryOperation` writes: `path_from / subdir / ""`.
-    return (std::filesystem::path(original_local_path) / relative_path / "").string();
+    /// Read back as generic UTF-8: the result is a logical `/`-separated path, not a path of the local filesystem.
+    return pathToGenericString(pathFromString(original_local_path) / relative_path / "");
 }
 
 std::string PlainRewritableLayout::makeCommittedTombstoneContent(const std::string & removed_name)
@@ -173,7 +181,7 @@ PlainRewritableLayout::TombstoneMarker PlainRewritableLayout::parseTombstoneMark
 
 std::string PlainRewritableLayout::constructTombstoneDirectoryKey() const
 {
-    return object_storage_common_key_prefix / METADATA_DIRECTORY_TOKEN / TOMBSTONE_DIRECTORY_TOKEN;
+    return appendObjectStorageKeySegment(appendObjectStorageKeySegment(object_storage_common_key_prefix, METADATA_DIRECTORY_TOKEN), TOMBSTONE_DIRECTORY_TOKEN);
 }
 
 std::string PlainRewritableLayout::makeTombstoneOwner(std::string_view path_shared_with_other_servers)
@@ -197,9 +205,9 @@ bool PlainRewritableLayout::isTombstoneOwner(std::string_view name)
 std::string PlainRewritableLayout::constructTombstoneMarkerKey(const std::string & removed_name, const std::string & owner) const
 {
     if (owner.empty())
-        return object_storage_common_key_prefix / METADATA_DIRECTORY_TOKEN / TOMBSTONE_DIRECTORY_TOKEN / removed_name;
+        return appendObjectStorageKeySegment(constructTombstoneDirectoryKey(), removed_name);
 
-    return object_storage_common_key_prefix / METADATA_DIRECTORY_TOKEN / TOMBSTONE_DIRECTORY_TOKEN / owner / removed_name;
+    return appendObjectStorageKeySegment(appendObjectStorageKeySegment(constructTombstoneDirectoryKey(), owner), removed_name);
 }
 
 std::optional<PlainRewritableLayout::TombstoneMarkerKey> PlainRewritableLayout::parseTombstoneMarkerKey(const std::string & key) const
