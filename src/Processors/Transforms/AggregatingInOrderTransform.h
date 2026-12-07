@@ -52,6 +52,7 @@ public:
     ~AggregatingInOrderTransform() override;
 
     String getName() const override { return "AggregatingInOrderTransform"; }
+    const AggregatingTransformParams & getParams() const { return *params; }
 
     Status prepare() override;
 

@@ -21,6 +21,8 @@ public:
     ~MergingAggregatedTransform() override;
 
     String getName() const override { return "MergingAggregatedTransform"; }
+    /// The parameters of every grouping set, or of the only one.
+    VectorWithMemoryTracking<const AggregatingTransformParams *> getGroupingSetsParams() const;
 
     static Block appendGroupingIfNeeded(const Block & in_header, Block out_header);
 

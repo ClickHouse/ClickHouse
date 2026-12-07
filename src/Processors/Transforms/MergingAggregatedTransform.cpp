@@ -117,6 +117,15 @@ MergingAggregatedTransform::MergingAggregatedTransform(
     }
 }
 
+VectorWithMemoryTracking<const AggregatingTransformParams *> MergingAggregatedTransform::getGroupingSetsParams() const
+{
+    VectorWithMemoryTracking<const AggregatingTransformParams *> result;
+    result.reserve(grouping_sets.size());
+    for (const auto & grouping_set : grouping_sets)
+        result.push_back(grouping_set.params.get());
+    return result;
+}
+
 void MergingAggregatedTransform::addChunk(Columns columns, size_t num_rows, Int32 bucket_num, bool is_overflows)
 {
     if (grouping_sets.size() == 1)
@@ -261,6 +270,7 @@ Chunk MergingAggregatedTransform::generate()
 
             /// TODO: this operation can be made async. Add async for IAccumulatingTransform.
             params->aggregator.mergeBlocks(std::move(bucket_to_chunks), data_variants, is_cancelled);
+            params->aggregator.recordFinishedTable(data_variants);
             const size_t max_rows_per_block = Aggregator::singleLevelChunkRowsForFanOut(data_variants.sizeWithoutOverflowRow(), output_streams);
             auto merged_chunks = params->aggregator.convertToChunks(data_variants, params->final, max_rows_per_block);
 

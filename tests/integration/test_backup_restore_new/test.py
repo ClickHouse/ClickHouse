@@ -2278,6 +2278,7 @@ def test_backup_all(exclude_system_log_tables):
             "session_log",
             "transactions_info_log",
             "processors_profile_log",
+            "aggregation_log",
             "asynchronous_insert_log",
             "backup_log",
             "error_log",

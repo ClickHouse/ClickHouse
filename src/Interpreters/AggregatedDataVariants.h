@@ -626,6 +626,7 @@ struct AggregatedDataVariants : private boost::noncopyable
     std::atomic<UInt64> merged_buckets_input_keys{0};
     std::atomic<UInt64> merged_buckets_result_keys{0};
     const char * getMethodName() const;
+    static const char * getMethodName(Type type);
     bool isTwoLevel() const;
     bool isConvertibleToTwoLevel() const;
     static bool isConvertibleToTwoLevel(Type type);

@@ -173,6 +173,7 @@ class AggregatedZooKeeperLog;
 class IcebergMetadataLog;
 class DeltaMetadataLog;
 class PredicateStatisticsLog;
+class AggregationLog;
 class SessionLog;
 class BackupsWorker;
 class TransactionsInfoLog;
@@ -811,6 +812,8 @@ protected:
 
     QueryMetadataCacheWeakPtr query_metadata_cache;
     QueryPlanLogCapturePtr query_plan_log_capture;
+    /// The query writes the rows of its aggregations to `system.aggregation_log`.
+    bool aggregation_log_enabled = false;
 
     NameToNameMap query_parameters;   /// Dictionary with query parameters for prepared statements.
                                                      /// (key=name, value)
@@ -991,6 +994,11 @@ public:
     /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for.
     void enablePlanLogCapture(const CollectedStatistics & collected);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
+
+    /// Makes the query write a row to `system.aggregation_log` for every aggregation it executed. Call on the query context.
+    void enableAggregationLog() { aggregation_log_enabled = true; }
+    /// Whether the query this context belongs to writes `system.aggregation_log` rows.
+    bool isAggregationLogEnabled() const;
 
     /// With `fallback_policy_name`, the temporary data that the cache has no space for is written to the volume of that policy.
     void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name = {});
@@ -2050,6 +2058,7 @@ public:
     std::shared_ptr<IcebergMetadataLog> getIcebergMetadataLog() const;
     std::shared_ptr<DeltaMetadataLog> getDeltaMetadataLog() const;
     std::shared_ptr<PredicateStatisticsLog> getPredicateStatisticsLog() const;
+    std::shared_ptr<AggregationLog> getAggregationLog() const;
 
     SystemLogs getSystemLogs() const;
 

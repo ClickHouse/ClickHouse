@@ -166,6 +166,7 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/SystemLog.h>
+#include <Interpreters/AggregationLog.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
@@ -8872,6 +8873,16 @@ std::shared_ptr<PredicateStatisticsLog> Context::getPredicateStatisticsLog() con
     return shared->system_logs->predicate_statistics_log;
 }
 
+std::shared_ptr<AggregationLog> Context::getAggregationLog() const
+{
+    SharedLockGuard lock(shared->mutex);
+
+    if (!shared->system_logs)
+        return {};
+
+    return shared->system_logs->aggregation_log;
+}
+
 SystemLogs Context::getSystemLogs() const
 {
     SharedLockGuard lock(shared->mutex);
@@ -10939,6 +10950,13 @@ QueryPlanLogCapturePtr Context::getPlanLogCapture() const
     if (!hasQueryContext())
         return nullptr;
     return getQueryContext()->query_plan_log_capture;
+}
+
+bool Context::isAggregationLogEnabled() const
+{
+    if (!hasQueryContext())
+        return false;
+    return getQueryContext()->aggregation_log_enabled;
 }
 
 ServerSettings Context::getServerSettingsCopy() const

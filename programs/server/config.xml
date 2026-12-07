@@ -1624,6 +1624,21 @@
         <!-- <ttl>event_date + INTERVAL 30 DAY DELETE</ttl> -->
     </processors_profile_log>
 
+    <!-- Aggregation log. One row per executed GROUP BY aggregation of a query, with the aggregation method,
+         the two-level conversion, the threads, the memory and the spill of the aggregation.
+         Written for queries with setting log_aggregations = 1 (the default). -->
+    <aggregation_log>
+        <!-- <database>system</database> -->
+        <!-- <table>aggregation_log</table> -->
+        <!-- <partition_by>toYYYYMM(event_date)</partition_by> -->
+        <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
+        <!-- <max_size_rows>1048576</max_size_rows> -->
+        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
+        <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
+        <!-- <flush_on_crash>false</flush_on_crash> -->
+        <!-- <ttl>event_date + INTERVAL 30 DAY DELETE</ttl> -->
+    </aggregation_log>
+
     <!-- Log of asynchronous inserts. It allows to check status
          of insert query in fire-and-forget mode.
     -->

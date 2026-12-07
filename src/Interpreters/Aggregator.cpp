@@ -3174,7 +3174,10 @@ bool Aggregator::executeOnBlock(Columns columns,
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.
       */
     if (result.isConvertibleToTwoLevel() && worth_convert_to_two_level)
+    {
         result.convertToTwoLevel();
+        log_counters.two_level_conversions.fetch_add(1, std::memory_order_relaxed);
+    }
 
     /// Checking the constraints.
     if (!checkLimits(result_size, no_more_keys))
@@ -3276,6 +3279,8 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
     }
 
     auto stat = out_stream.finishWriting();
+    log_counters.spilled_parts.fetch_add(1, std::memory_order_relaxed);
+    log_counters.spilled_keys.fetch_add(rows, std::memory_order_relaxed);
 
     double elapsed_seconds = watch.elapsedSeconds();
     double compressed_size = static_cast<double>(stat.compressed_size);
@@ -3514,6 +3519,26 @@ std::optional<UInt64> Aggregator::getPeakMemoryUsage() const
     if (!memory_tracker)
         return std::nullopt;
     return std::max<Int64>(memory_tracker->getPeak(), 0);
+}
+
+void Aggregator::recordFinishedTable(const AggregatedDataVariants & variants) const
+{
+    log_counters.tables.fetch_add(1, std::memory_order_relaxed);
+    if (variants.empty())
+        return;
+
+    const UInt64 keys = variants.sizeWithoutOverflowRow();
+    log_counters.keys_before_merge.fetch_add(keys, std::memory_order_relaxed);
+    UInt64 max_keys = log_counters.max_table_keys.load(std::memory_order_relaxed);
+    while (keys > max_keys && !log_counters.max_table_keys.compare_exchange_weak(max_keys, keys, std::memory_order_relaxed))
+    {
+    }
+    log_counters.table_bytes.fetch_add(variants.memoryUsage(), std::memory_order_relaxed);
+    if (variants.isTwoLevel())
+        log_counters.two_level_tables.fetch_add(1, std::memory_order_relaxed);
+
+    auto no_method = AggregatedDataVariants::Type::EMPTY;
+    log_counters.method.compare_exchange_strong(no_method, variants.type, std::memory_order_relaxed);
 }
 
 /// Ends a conversion's use of its table: frees the buffer in order to release memory early, or keeps it, emptied,
@@ -7114,7 +7139,10 @@ bool Aggregator::mergeOnBlock(Columns columns, size_t rows, bool is_overflows, A
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.
       */
     if (result.isConvertibleToTwoLevel() && worth_convert_to_two_level)
+    {
         result.convertToTwoLevel();
+        log_counters.two_level_conversions.fetch_add(1, std::memory_order_relaxed);
+    }
 
     /// Checking the constraints.
     if (!checkLimits(result_size, no_more_keys))

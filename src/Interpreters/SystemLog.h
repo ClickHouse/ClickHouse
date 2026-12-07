@@ -47,6 +47,7 @@
     M(IcebergMetadataLog,    iceberg_metadata_log, DB::SYSTEM_LOG_DOCUMENTATION_ICEBERG_METADATA_LOG) \
     M(DeltaMetadataLog,    delta_lake_metadata_log, DB::SYSTEM_LOG_DOCUMENTATION_DELTA_LAKE_METADATA_LOG) \
     M(PredicateStatisticsLog, predicate_statistics_log, DB::SYSTEM_LOG_DOCUMENTATION_PREDICATE_STATISTICS_LOG) \
+    M(AggregationLog,         aggregation_log,      DB::SYSTEM_LOG_DOCUMENTATION_AGGREGATION_LOG) \
 
 #define LIST_OF_CLOUD_SYSTEM_LOGS(M) \
     M(DistributedCacheLog, distributed_cache_log, "Contains the history of all interactions with distributed cache.") \
@@ -1653,6 +1654,77 @@ LIMIT 10;
 .see_also
 - [`predicate_statistics_sample_rate`](/reference/settings/session-settings/other#predicate_statistics_sample_rate)
 - [system.query_log](/reference/system-tables/query_log)
+)DOCS_MD";
+
+inline constexpr char SYSTEM_LOG_DOCUMENTATION_AGGREGATION_LOG[] = R"DOCS_MD(
+.description
+Contains one row for every aggregation a query executed: a `GROUP BY`, an aggregation without keys, or the merge of the partially aggregated results of other servers. A row tells which aggregation method and which form of the hash tables the aggregation used, how many threads aggregated, how many keys the threads built before their tables were merged, how much memory the aggregation took and whether it was written to disk. Use it to see which aggregation methods the queries of a server use, and whether the automatic choices, such as the conversion to two-level hash tables by `group_by_two_level_threshold` and `group_by_two_level_threshold_bytes`, suit them, without running the queries again.
+
+A row is written for a query when [`log_aggregations`](/reference/settings/session-settings/log#log_aggregations) is enabled (the default), and only where its row of `system.query_log` is written, so [`log_queries`](/reference/settings/session-settings/log#log_queries), `log_queries_min_type` and `log_queries_min_query_duration_ms` apply to it as well. Each server of a distributed query writes the rows of the aggregations it executed itself: a shard writes the partial aggregation, with `is_final = 0` and `is_initial_query = 0`, and the initiator the merge of the results, with `step = 'MergingAggregated'`. Use `initial_query_id` to put them together.
+
+You can change settings of the log in the `aggregation_log` section of the server configuration. It is safe to truncate or drop this table at any time.
+
+## What is collected and what it costs {#overhead}
+
+The statistics come from counters that are updated once per hash table when its thread finishes aggregating, once per conversion of a hash table to two-level and once per part written to disk, never per row or per block, and from the counters of rows that the pipeline keeps anyway. The counters are read when the query finishes.
+
+The times are the times the pipeline executor measures for the processors of the aggregation step, so they are filled only when [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) is enabled (the default). They are summed over the threads, so they can be larger than the duration of the query.
+
+An aggregation that ran in a pipeline which finished before the query, such as the one of a scalar subquery, is not logged.
+
+## Key names {#key-names}
+
+Key names are the names of the aggregation's input columns. In a key computed by an expression, every string literal is replaced with `?`, and `query_masking_rules` are applied.
+
+.examples
+```sql
+SELECT number % 100000 AS k, count()
+FROM numbers_mt(10000000)
+GROUP BY k
+FORMAT Null;
+
+SYSTEM FLUSH LOGS aggregation_log;
+
+SELECT
+    method,
+    two_level_hash_tables,
+    two_level_conversions,
+    threads,
+    input_rows,
+    keys_before_merge,
+    output_rows,
+    formatReadableSize(peak_memory_usage) AS peak_memory,
+    spilled_parts,
+    aggregation_time_us,
+    merge_time_us
+FROM system.aggregation_log
+WHERE event_date = today()
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT Vertical;
+```
+
+Which methods the queries of the last day used, and how often their tables became two-level or were written to disk:
+
+```sql
+SELECT
+    method,
+    count() AS aggregations,
+    countIf(two_level) AS two_level,
+    countIf(spilled) AS spilled,
+    quantile(0.9)(output_rows) AS p90_keys,
+    formatReadableSize(quantile(0.9)(peak_memory_usage)) AS p90_memory
+FROM system.aggregation_log
+WHERE event_date >= yesterday() AND is_final
+GROUP BY method
+ORDER BY aggregations DESC;
+```
+
+.see_also
+- [`log_aggregations`](/reference/settings/session-settings/log#log_aggregations)
+- [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze)
+- [system.query_log](/reference/system-tables/query_log)
+- [system.processors_profile_log](/reference/system-tables/processors_profile_log)
 )DOCS_MD";
 
 namespace ErrorCodes

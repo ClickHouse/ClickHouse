@@ -1,0 +1,127 @@
+-- `system.aggregation_log` has one row per executed aggregation with its method, threads, keys, memory and spill.
+
+SET enable_analyzer = 1;
+SET log_queries = 1;
+SET log_aggregations = 1;
+SET log_processors_profiles = 1;
+-- With parallel replicas every replica logs the aggregation of the part it read. The test checks the rows of one server.
+SET enable_parallel_replicas = 0;
+-- The settings that the tests randomize and that change how the aggregation runs.
+SET max_threads = 4;
+SET max_block_size = 1000;
+SET group_by_two_level_threshold = 100000;
+SET group_by_two_level_threshold_bytes = 50000000;
+SET max_bytes_before_external_group_by = 0;
+SET max_bytes_ratio_before_external_group_by = 0;
+SET optimize_aggregation_in_order = 0;
+SET enable_adaptive_aggregator = 0;
+SET distributed_aggregation_memory_efficient = 0;
+SET enable_memory_bound_merging_of_aggregation_results = 0;
+SET compile_aggregate_expressions = 0;
+
+DROP TABLE IF EXISTS aggregation_log_data;
+
+CREATE TABLE aggregation_log_data (k UInt64, s String) ENGINE = MergeTree ORDER BY k
+AS SELECT number, toString(number % 1000) FROM numbers(100000);
+
+SELECT k % 1000 AS key, sum(k) FROM aggregation_log_data GROUP BY key FORMAT Null
+SETTINGS log_comment = '06057_key64';
+
+SELECT count(), sum(k) FROM aggregation_log_data FORMAT Null
+SETTINGS log_comment = '06057_without_key';
+
+SELECT s, count() FROM aggregation_log_data GROUP BY s FORMAT Null
+SETTINGS log_comment = '06057_key_string';
+
+SELECT toUInt32(k % 10) AS a, toUInt32(k % 7) AS b, max(s) FROM aggregation_log_data GROUP BY a, b FORMAT Null
+SETTINGS log_comment = '06057_keys64';
+
+-- One thread, so exactly one table crosses the threshold of 100 keys.
+SELECT k % 1000 AS key, sum(k) FROM aggregation_log_data GROUP BY key FORMAT Null
+SETTINGS max_threads = 1, group_by_two_level_threshold = 100, log_comment = '06057_two_level';
+
+SELECT k % 1000 AS key, sum(k) FROM aggregation_log_data GROUP BY key FORMAT Null
+SETTINGS max_threads = 1, max_bytes_before_external_group_by = 1, group_by_two_level_threshold = 1, log_comment = '06057_external';
+
+SELECT k, sum(k) FROM aggregation_log_data GROUP BY k FORMAT Null
+SETTINGS optimize_aggregation_in_order = 1, log_comment = '06057_in_order';
+
+SELECT k % 10 AS a, s, count() FROM aggregation_log_data GROUP BY GROUPING SETS ((a), (s)) FORMAT Null
+SETTINGS log_comment = '06057_grouping_sets';
+
+SELECT concat(s, 'secret_literal') AS key, count() FROM aggregation_log_data GROUP BY key FORMAT Null
+SETTINGS log_comment = '06057_masked_keys';
+
+-- Every shard aggregates its part and the initiator merges the partial results.
+SELECT k % 1000 AS key, sum(k) FROM remote('127.0.0.{1,2}', currentDatabase(), aggregation_log_data) GROUP BY key FORMAT Null
+SETTINGS prefer_localhost_replica = 0, log_comment = '06057_distributed';
+
+SELECT k % 1000 AS key, sum(k) FROM aggregation_log_data GROUP BY key FORMAT Null
+SETTINGS max_rows_to_group_by = 10, group_by_overflow_mode = 'throw', log_comment = '06057_exception'; -- { serverError TOO_MANY_ROWS }
+
+SELECT k % 1000 AS key, sum(k) FROM aggregation_log_data GROUP BY key FORMAT Null
+SETTINGS log_aggregations = 0, log_comment = '06057_disabled';
+
+SYSTEM FLUSH LOGS query_log, aggregation_log;
+
+-- The rows of the queries with the given `log_comment`, the rows of their secondary queries included.
+CREATE TEMPORARY TABLE aggregation_log_rows AS
+SELECT q.log_comment AS comment, q.type AS query_type, a.*
+FROM system.aggregation_log AS a
+INNER JOIN
+(
+    SELECT query_id, log_comment, type
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type != 'QueryStart' AND is_initial_query
+        AND log_comment LIKE '06057\_%'
+) AS q ON a.initial_query_id = q.query_id
+WHERE a.event_date >= yesterday();
+
+SELECT '-- key64';
+SELECT
+    step, is_initial_query, is_final, in_order, only_merge, aggregators, keys, key_types, aggregate_functions,
+    method, hash_tables = threads, threads BETWEEN 1 AND 4, two_level_hash_tables, two_level_conversions, adaptive,
+    input_rows, keys_before_merge BETWEEN 1000 AND 4000, max_hash_table_keys, output_rows,
+    peak_memory_usage > 0, hash_tables_bytes > 0, aggregate_state_bytes_per_key,
+    spilled_parts, spilled_bytes, aggregation_time_us IS NOT NULL, merge_time_us IS NOT NULL, exception_code
+FROM aggregation_log_rows WHERE comment = '06057_key64';
+
+SELECT '-- without key';
+SELECT keys, aggregate_functions, method, input_rows, keys_before_merge = hash_tables, output_rows
+FROM aggregation_log_rows WHERE comment = '06057_without_key';
+
+SELECT '-- key_string';
+SELECT key_types, method, output_rows FROM aggregation_log_rows WHERE comment = '06057_key_string';
+
+SELECT '-- keys64';
+SELECT key_types, method, output_rows FROM aggregation_log_rows WHERE comment = '06057_keys64';
+
+SELECT '-- two level';
+SELECT method, hash_tables, two_level_hash_tables, two_level_conversions, group_by_two_level_threshold, two_level, keys_before_merge, output_rows
+FROM aggregation_log_rows WHERE comment = '06057_two_level';
+
+SELECT '-- external';
+SELECT method, spilled, spilled_parts > 0, spilled_keys >= 1000, spilled_bytes > 0, max_bytes_before_external_group_by, output_rows
+FROM aggregation_log_rows WHERE comment = '06057_external';
+
+SELECT '-- in order';
+SELECT in_order, method, hash_tables, keys_before_merge, input_rows, output_rows FROM aggregation_log_rows WHERE comment = '06057_in_order';
+
+SELECT '-- grouping sets';
+SELECT aggregators, method != '', hash_tables >= 2, input_rows, output_rows FROM aggregation_log_rows WHERE comment = '06057_grouping_sets';
+
+SELECT '-- masked keys';
+SELECT keys, arrayExists(x -> position(x, 'secret_literal') > 0, keys), output_rows FROM aggregation_log_rows WHERE comment = '06057_masked_keys';
+
+SELECT '-- distributed';
+SELECT step, is_initial_query, is_final, only_merge, method != '', input_rows, output_rows
+FROM aggregation_log_rows WHERE comment = '06057_distributed'
+ORDER BY is_initial_query, step;
+
+SELECT '-- exception';
+SELECT query_type, exception_code, method FROM aggregation_log_rows WHERE comment = '06057_exception';
+
+SELECT '-- disabled';
+SELECT count() FROM aggregation_log_rows WHERE comment = '06057_disabled';
+
+DROP TABLE aggregation_log_data;

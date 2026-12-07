@@ -797,6 +797,40 @@ public:
     /// arrive pre-allocated (merge-only aggregation) and cannot be tracked.
     std::optional<UInt64> getPeakMemoryUsage() const;
 
+    /// The counters of the aggregation for `system.aggregation_log`. They are updated once per table when its thread
+    /// finishes aggregating, once per conversion of a table to two-level and once per part written to disk, never per
+    /// row or per block, so they are always kept.
+    struct LogCounters
+    {
+        /// The tables whose threads finished aggregating (see `recordFinishedTable`).
+        std::atomic<UInt64> tables{0};
+        /// The keys of these tables when their threads finished, before they were merged, and the most of one table.
+        std::atomic<UInt64> keys_before_merge{0};
+        std::atomic<UInt64> max_table_keys{0};
+        /// The memory of these tables when their threads finished.
+        std::atomic<UInt64> table_bytes{0};
+        /// The tables that were two-level when their threads finished, before the conversions for the merge or the spill.
+        std::atomic<UInt64> two_level_tables{0};
+        /// The tables that `group_by_two_level_threshold` or `group_by_two_level_threshold_bytes` converted while aggregating.
+        std::atomic<UInt64> two_level_conversions{0};
+        /// The parts of the tables written to temporary files, and their keys.
+        std::atomic<UInt64> spilled_parts{0};
+        std::atomic<UInt64> spilled_keys{0};
+        /// Some producer of the adaptive aggregation froze its table (see `AdaptiveAggregationSession::engaged`).
+        std::atomic<bool> adaptive_engaged{false};
+        /// The method of the first finished table that has one, `AggregatedDataVariants::Type::EMPTY` before it.
+        std::atomic<AggregatedDataVariants::Type> method{AggregatedDataVariants::Type::EMPTY};
+    };
+
+    const LogCounters & getLogCounters() const { return log_counters; }
+
+    /// Records a table whose thread finished aggregating into it, in `LogCounters`. Called once per table.
+    void recordFinishedTable(const AggregatedDataVariants & variants) const;
+    void recordAdaptiveEngaged() const { log_counters.adaptive_engaged.store(true, std::memory_order_relaxed); }
+
+    /// The size of the aggregate states of one key, without what the states allocate outside of it.
+    size_t getAggregateStatesSize() const { return total_size_of_aggregate_states; }
+
     ListWithMemoryTracking<TemporaryBlockStreamHolder> detachTemporaryData();
 
     /// Part of automatic parallel replicas implementation.
@@ -890,6 +924,8 @@ private:
 
     Sizes offsets_of_aggregate_states;    /// The offset to the n-th aggregate function in a row of aggregate functions.
     size_t total_size_of_aggregate_states = 0;    /// The total size of the row from the aggregate functions.
+
+    mutable LogCounters log_counters;
 
     // add info to track alignment requirement
     // If there are states whose alignment are v1, ..vn, align_aggregate_states will be max(v1, ... vn)

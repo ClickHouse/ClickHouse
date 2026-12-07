@@ -255,6 +255,11 @@ size_t AggregatedDataVariants::sizeWithoutOverflowRow() const
 
 const char * AggregatedDataVariants::getMethodName() const
 {
+    return getMethodName(type);
+}
+
+const char * AggregatedDataVariants::getMethodName(Type type)
+{
     switch (type)
     {
         case Type::EMPTY:
