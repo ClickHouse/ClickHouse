@@ -120,8 +120,6 @@ public:
             {"start_date", &isDateOrDate32OrDateTimeOrDateTime64, nullptr, "Date, Date32, DateTime or DateTime64"},
             {"end_date", &isDateOrDate32OrDateTimeOrDateTime64, nullptr, "Date, Date32, DateTime or DateTime64"}
         };
-        /// The arrays must be constants, but it is not checked here: a constant from a subquery has no column yet.
-        /// It is checked before `executeImpl`, see `getArgumentsThatAreAlwaysConstant`.
         FunctionArgumentDescriptors optional_args{
             {"holidays", &isArrayOfDatesOrEmptyArray, nullptr, "const Array(Date) or const Array(Date32)"},
             {"weekend", &isArrayOfIntegersOrEmptyArray, nullptr, "const Array of integers"}
@@ -185,7 +183,7 @@ public:
     }
 
 private:
-    /// The argument is a constant array, see `getArgumentsThatAreAlwaysConstant`.
+    /// getReturnTypeImpl checked that the argument is a constant array.
     static VectorWithMemoryTracking<Int64> getConstantArray(const ColumnWithTypeAndName & argument)
     {
         Array array = assert_cast<const ColumnConst &>(*argument.column).getValue<Array>();
@@ -225,7 +223,7 @@ workdaysBetween(start_date, end_date[, holidays[, weekend]])
         {"start_date", "The first day of the range.", {"Date", "Date32", "DateTime", "DateTime64"}},
         {"end_date", "The day after the last day of the range.", {"Date", "Date32", "DateTime", "DateTime64"}},
         {"holidays", "Optional. Dates which are not workdays. Must be a constant. Dates can be in any order, can repeat and can fall on weekends.", {"Array(Date)", "Array(Date32)"}},
-        {"weekend", "Optional. Days of the week which are not workdays, numbered from 1 (Monday) to 7 (Sunday) as in `toDayOfWeek`. Must be a constant. Default: `[6, 7]`.", {"Array((U)Int*)"}}
+        {"weekend", "Optional. Days of the week which are not workdays, numbered from 1 (Monday) to 7 (Sunday) as in `toDayOfWeek`. Must be a constant. Default: `[6, 7]`.", {"Array(UInt8)"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the number of workdays from `start_date` up to but not including `end_date`.", {"Int64"}};
     FunctionDocumentation::Examples examples =
