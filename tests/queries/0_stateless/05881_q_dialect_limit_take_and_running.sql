@@ -53,7 +53,7 @@ last mins til 200000;
 last 1000 msum til 200000;
 last 1000 mmax til 200000;
 SET max_memory_usage = 0;
-/ The sums take a null for zero, the maximum and the minimum skip the nulls.
+/ The sums take a null for zero, the maximum and the minimum skip the nulls, and the initial nulls are their identities.
 sums 0N 1 0N 2;
 maxs 0N 1 0N 3 2;
 mins 0N 3 0N 1 2;

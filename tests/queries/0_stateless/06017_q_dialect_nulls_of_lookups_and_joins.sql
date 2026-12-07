@@ -11,7 +11,7 @@ SET dialect = 'q';
 ([] k:1 1 2 3; x:10 20 30 40) ij ([k:1 3] y:50 60);
 ijf[([] k:1 1; x:10 20); ([k:enlist 1] y:enlist 30)];
 
-/ An index out of the bounds of a list, a negative one included, and a key not in a dictionary give a null.
+/ An index out of the bounds of a list, a negative one included, and a key not in a dictionary give a null (an empty symbol for symbols).
 a:10 20 30; a[-2];
 a:10 20 30; a[3];
 a:10 20 30; a[1];

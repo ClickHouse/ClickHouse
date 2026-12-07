@@ -170,7 +170,16 @@ digits it is a timestamp.
 - A scan without a seed of an empty list is an empty list. An over without a seed of an empty list is the empty list
   in q, which does not have the type of the result here, so it is an exception.
 - The null of a symbol is the empty symbol, an empty `String`: `ljf`, `ijf`, and `ujf` do not replace a value with it,
-  and `null`, `^`, and `fills` take it for a null.
+  and `null`, `^`, and `fills` take it for a null. It is also what an index out of the bounds of a list of symbols,
+  a key not in a dictionary, `first` of nothing, the shifts (`prev`, `next`, `xprev`), and a row of a join without
+  a match give for a symbol.
+- `min` and `max` of nothing but nulls are the infinities of q, `0w` and `-0w`, and so are `mins` and `maxs` of the
+  nulls at the start: `maxs 0N 5` is `-0W 5`. For the integer columns of a table, whose type of ClickHouse can be
+  unsigned, they stay nulls.
+- A conditional `$[c;a;b]` evaluates only the branch that it selects when its condition is a constant. Otherwise it is
+  compiled into `multiIf`, which computes every branch, so an assignment in a branch is not supported then.
+- Each-left (`\:`) and each-right (`/:`) of two columns take the other column as a whole: `x +\: y` is the column
+  `y` added to every item of `x`.
 - A null is the minimum of its window in `mmin`, so `2 mmin 1 0N 3` is `1 0N 0N`; `mmax` skips the nulls, like `max`.
 - `exec` of a value that does not depend on the rows returns that value, also for a table without rows:
   `exec 1 from t` is `1`, and `exec 10 20 from t` is `10 20`.
