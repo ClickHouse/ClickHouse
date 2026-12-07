@@ -112,10 +112,9 @@ DataTypePtr DataTypeNullable::doCloneWithChildren(const DataTypes & new_children
 /// The data of the nested values, which a subcolumn of the nullable is resolved against.
 static IDataType::SubstreamData getNullableElementsData(const IDataType::SubstreamData & data)
 {
-    auto nested_type = assert_cast<const DataTypeNullable &>(*data.type).nested_data_type;
     const auto & nullable_serialization = removeNamedSerializationAndCast<SerializationNullable>(data.serialization);
-    ISerialization::SubstreamData nested_data(nullable_serialization.getNested());
-    nested_data.type = nested_type;
+    IDataType::SubstreamData nested_data(nullable_serialization.getNested());
+    nested_data.type = assert_cast<const DataTypeNullable &>(*data.type).getNestedType();
     nested_data.column = data.column ? assert_cast<const ColumnNullable &>(*data.column).getNestedColumnPtr() : nullptr;
     return nested_data;
 }
