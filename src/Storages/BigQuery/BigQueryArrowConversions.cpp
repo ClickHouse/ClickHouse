@@ -116,7 +116,7 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
             }
             if (!nullable)
                 return result;
-            return ColumnNullable::create(std::move(result), nullable->getNullMapColumnPtr());
+            return ColumnNullable::create(std::move(result), nullable->tryGetNullMapColumnPtr());
         }
         case BigQueryField::Type::Record:
         {
