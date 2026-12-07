@@ -109,7 +109,7 @@ private:
 /// A copy of an empty optional has an uninitialized pointer inside. The compiler may split the copy into
 /// scalars and compute the address for an overlap check of a vectorized loop before it tests whether
 /// the optional has a value, and MemorySanitizer of LLVM 23.1 reports the conversion (`ptrtoaddr`),
-/// although nothing depends on its result.
+/// although nothing depends on its result: https://github.com/ClickHouse/ClickHouse/issues/138230
 using InvisibleRowsMask = NullMap;
 
 /// Checks or saturates day numbers for a date target. The input and output may be the same buffer.
