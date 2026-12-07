@@ -497,7 +497,7 @@ private:
 
 
 template <typename Value, bool return_float, bool interpolated>
-using FuncQuantileExactWeighted = AggregateFunctionQuantile<
+using FuncQuantileExactWeighted = AggregateFunctionQuantileCreator<
     Value,
     QuantileExactWeighted<Value, interpolated>,
     std::conditional_t<interpolated, NameQuantileExactWeightedInterpolated, NameQuantileExactWeighted>,
@@ -506,7 +506,7 @@ using FuncQuantileExactWeighted = AggregateFunctionQuantile<
     false,
     false>;
 template <typename Value, bool return_float, bool interpolated>
-using FuncQuantilesExactWeighted = AggregateFunctionQuantile<
+using FuncQuantilesExactWeighted = AggregateFunctionQuantileCreator<
     Value,
     QuantileExactWeighted<Value, interpolated>,
     std::conditional_t<interpolated, NameQuantilesExactWeightedInterpolated, NameQuantilesExactWeighted>,
@@ -527,22 +527,22 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
 
 #define DISPATCH(TYPE) \
     if (which.idx == TypeIndex::TYPE) \
-        return std::make_shared<Function<TYPE, interpolated, interpolated>>(argument_types, params);
+        return Function<TYPE, interpolated, interpolated>::create(argument_types, params);
     FOR_BASIC_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
-    if (which.idx == TypeIndex::Date) return std::make_shared<Function<DataTypeDate::FieldType, false, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::DateTime) return std::make_shared<Function<DataTypeDateTime::FieldType, false, interpolated>>(argument_types, params);
+    if (which.idx == TypeIndex::Date) return Function<DataTypeDate::FieldType, false, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::DateTime) return Function<DataTypeDateTime::FieldType, false, interpolated>::create(argument_types, params);
 
-    if (which.idx == TypeIndex::Decimal32) return std::make_shared<Function<Decimal32, false, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::Decimal64) return std::make_shared<Function<Decimal64, false, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::Decimal128) return std::make_shared<Function<Decimal128, false, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::Decimal256) return std::make_shared<Function<Decimal256, false, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::DateTime64) return std::make_shared<Function<DateTime64, false, interpolated>>(argument_types, params);
+    if (which.idx == TypeIndex::Decimal32) return Function<Decimal32, false, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal64) return Function<Decimal64, false, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal128) return Function<Decimal128, false, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal256) return Function<Decimal256, false, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::DateTime64) return Function<DateTime64, false, interpolated>::create(argument_types, params);
 
-    if (which.idx == TypeIndex::Int128) return std::make_shared<Function<Int128, interpolated, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::UInt128) return std::make_shared<Function<UInt128, interpolated, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::Int256) return std::make_shared<Function<Int256, interpolated, interpolated>>(argument_types, params);
-    if (which.idx == TypeIndex::UInt256) return std::make_shared<Function<UInt256, interpolated, interpolated>>(argument_types, params);
+    if (which.idx == TypeIndex::Int128) return Function<Int128, interpolated, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt128) return Function<UInt128, interpolated, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::Int256) return Function<Int256, interpolated, interpolated>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt256) return Function<UInt256, interpolated, interpolated>::create(argument_types, params);
 
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}",
                     argument_type->getName(), name);

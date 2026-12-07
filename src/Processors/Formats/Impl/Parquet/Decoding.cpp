@@ -408,7 +408,7 @@ struct BitPackedRLEDecoder : public PageDecoder
         {
             const size_t byte_width = (bit_width + 7) / 8;
             chassert(byte_width <= sizeof(T));
-            const T value_mask = T((1ul << bit_width) - 1);
+            const T value_mask = T((UInt64{1} << bit_width) - 1);
 
             run_length = len >> 1;
             requireRemainingBytes(byte_width);
@@ -453,7 +453,7 @@ struct BitPackedRLEDecoder : public PageDecoder
         [[maybe_unused]] size_t zeros_acc = 0;
         [[maybe_unused]] size_t filter_pos = 0;
 
-        const T value_mask = T((1ul << bit_width) - 1);
+        const T value_mask = T((UInt64{1} << bit_width) - 1);
 
         /// (Some stats from hits.parquet, in case it helps with optimization:
         ///  bit-packed runs: 64879089, total 2548822304 values (~39 values/run),
@@ -920,7 +920,7 @@ struct PlainStringDecoder : public PageDecoder
 };
 
 template <typename T>
-static T identity(T x) { return x; }
+constexpr auto identity = [](T x) { return x; };
 
 struct DeltaBinaryPackedDecoder : public PageDecoder
 {
@@ -1363,18 +1363,21 @@ struct DeltaByteArrayDecoder : public PageDecoder
         , fixed_size_converter(fixed_size_converter_)
         , value_filter(value_filter_)
     {
-        for (auto * lengths : {&prefixes, &suffixes})
-        {
-            DeltaBinaryPackedDecoder decoder(std::span(data, end - data), nullptr, max_values);
-            lengths->resize(decoder.total_values_remaining);
-            decoder.decodeImpl<UInt64>(
-                decoder.total_values_remaining, reinterpret_cast<char *>(lengths->data()),
-                identity<UInt64>);
-            data = decoder.data;
-        }
+        /// Not a loop over `{&prefixes, &suffixes}`: with `-fstrict-vtable-pointers`, clang deletes the second iteration
+        /// of such a loop, see https://github.com/llvm/llvm-project/issues/247718
+        decodeLengths(prefixes, max_values);
+        decodeLengths(suffixes, max_values);
 
         if (prefixes.size() != suffixes.size())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Value count mismatch in DELTA_BYTE_ARRAY headers");
+    }
+
+    void decodeLengths(PaddedPODArray<UInt64> & lengths, size_t max_values)
+    {
+        DeltaBinaryPackedDecoder decoder(std::span(data, end - data), nullptr, max_values);
+        lengths.resize(decoder.total_values_remaining);
+        decoder.decodeImpl<UInt64>(decoder.total_values_remaining, reinterpret_cast<char *>(lengths.data()), identity<UInt64>);
+        data = decoder.data;
     }
 
     void skip(size_t num_values) override
@@ -1829,8 +1832,8 @@ double Dictionary::getAverageValueSize() const
     switch (mode)
     {
         case Mode::FixedSize: return static_cast<double>(value_size);
-        case Mode::StringPlain: return std::max(0., double(data.size()) / static_cast<double>(std::max(offsets.size(), 1ul)) - 4);
-        case Mode::Column: return double(col->byteSize()) / static_cast<double>(std::max(col->size(), 1ul));
+        case Mode::StringPlain: return std::max(0., double(data.size()) / static_cast<double>(std::max(offsets.size(), 1uz)) - 4);
+        case Mode::Column: return double(col->byteSize()) / static_cast<double>(std::max(col->size(), 1uz));
         case Mode::Uninitialized: break;
     }
     chassert(false);
@@ -2340,7 +2343,7 @@ std::optional<Field> IntConverter::convertField(std::span<const char> data, bool
 
     /// Sign-extend.
     if (input_signed && input_size < 8 && (val >> (input_size * 8 - 1)) != 0)
-        val |= common::negateIgnoreOverflow(1ul << (input_size * 8));
+        val |= common::negateIgnoreOverflow(UInt64{1} << (input_size * 8));
 
     /// A day outside the requested date type's window is saturated or rejected by the read: the former bounds
     /// nothing, the latter makes the chunk unreadable. Before the sign check, as a negative day is outside `Date` too.
