@@ -230,6 +230,10 @@ Avoid reordering rows when reading from Parquet files. Not recommended as row or
     DECLARE(Bool, input_format_parquet_filter_push_down, true, R"(
 When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and min/max statistics in the Parquet metadata.
 )", 0) \
+    DECLARE(Bool, input_format_parquet_skip_prewhere_for_matching_row_groups, true, R"(
+When reading Parquet files, do not evaluate PREWHERE in the row groups where the min/max statistics in the Parquet metadata show that all rows pass it, and do not read the columns that only PREWHERE uses there. Not used when a row policy applies to the query. Requires `input_format_parquet_filter_push_down`.
+)", 0, \
+        {"26.12", true, true, "New setting."}) \
     DECLARE(Bool, input_format_parquet_bloom_filter_push_down, true, R"(
 When reading Parquet files, skip whole row groups based on the WHERE expressions and bloom filter in the Parquet metadata.
 )", 0, \
@@ -803,7 +807,9 @@ Read data types in binary format instead of type names in Native input format
 )", 0, \
         {"24.7", false, false, "Added new setting to allow to read type names in binary format in Native output format"}) \
     DECLARE(UInt64, output_format_compression_level, 3, R"(
-Default compression level if query output is compressed. The setting is applied when `SELECT` query has `INTO OUTFILE` or when writing to table functions `file`, `url`, `hdfs`, `s3`, or `azureBlobStorage`. It is also applied to the compressed response to an HTTP request with a method other than `gzip` and `deflate`, for which [http_zlib_compression_level](/reference/settings/session-settings/http#http_zlib_compression_level) is used.
+Default compression level if query output is compressed. The setting is applied when `SELECT` query has `INTO OUTFILE` or when writing to table functions `file`, `url`, `hdfs`, `s3`, or `azureBlobStorage`. In the HTTP interface, it is applied when the response body is compressed by the [compression](/reference/settings/session-settings/other#compression) setting or by a file extension in the URL path.
+
+The setting is not applied to the HTTP compression of the response (the `Content-Encoding` chosen by the `Accept-Encoding` request header, see [enable_http_compression](/reference/settings/session-settings/enable#enable_http_compression)): its level for `gzip` and `deflate` is set by [http_zlib_compression_level](/reference/settings/session-settings/http#http_zlib_compression_level).
 
 Possible values: from `1` to `22`
 )", 0, \
@@ -1557,6 +1563,7 @@ When `format_schema_source` is set to 'query', the following conditions apply:
 - In addition to local cache files, Protobuf messages are also cached in memory. Even after clearing the local cache files, the in-memory cache must be cleared using `SYSTEM DROP FORMAT SCHEMA CACHE [FOR Protobuf]` to fully refresh the schema.
 - Run the query `SYSTEM DROP FORMAT SCHEMA CACHE` to clear the cache for both cache files and Protobuf messages schemas at once.
 - The query is executed on behalf of the user running it, so it is subject to that user's access rights, and its cached result is reused only for the same user. It cannot be executed where there is no user: in a background task, such as a streaming engine consumer, or when `INSERT` data is parsed on the client side. Use `format_schema_source` set to `file` or `string` there.
+- A `Kafka` table can name the user its background consumer runs the query as, with [`DEFINER = user SQL SECURITY DEFINER`](/reference/engines/table-engines/integrations/kafka#sql-security).
 )", 0, \
         {"25.6", "file", "file", "New setting"}) \
     DECLARE(String, format_schema, "", R"(

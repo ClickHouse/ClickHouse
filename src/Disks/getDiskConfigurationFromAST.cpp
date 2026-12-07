@@ -161,12 +161,10 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
 
     /// `from_env`/`from_zk` substitute the value from a server-side source (an environment variable or a
     /// ZooKeeper node), so for credential/auth/type fields the literal placeholder must not be treated as a
-    /// user-supplied value. A `${key}` property reference is indirect as well: `Poco::Util::AbstractConfiguration`
-    /// expands it whenever the value is read, so `google_adc_client_secret = '${name}'` next to
-    /// `name = 'from_env SECRET'` reads a server-side value through a literal-looking field.
+    /// user-supplied value.
     auto is_indirect_value = [](std::string_view v)
     {
-        return v.starts_with("from_env") || v.starts_with("from_zk") || v.contains("${");
+        return v.starts_with("from_env") || v.starts_with("from_zk");
     };
     /// The keys that the disks read as lists (all their occurrences): the headers of S3 disks and the keys of encrypted disks.
     /// None of them is used by the checks below.
@@ -265,9 +263,6 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
         }
         else if (key == "type" || key == "object_storage_type")
         {
-            /// A `${key}` property reference counts as indirect too (see `is_indirect_value`): with
-            /// `type = '${name}', name = 'gcs'` the backend is whatever the referenced key holds, so it cannot be
-            /// classified here and must go through the resolved checks.
             const bool type_indirect = indirect;
             const bool is_s3_value = (value_str == "s3" || value_str.starts_with("s3_"));
             is_s3_disk |= is_s3_value;
@@ -400,7 +395,7 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
             ErrorCodes::ACCESS_DENIED,
             "A dynamic GCS disk created from user SQL may not supply a credential field (`service_account_key`, "
             "`access_token`, or `google_adc_*`, including the `google_adc_token_uri` the refresh token is sent "
-            "to) indirectly via `from_env`/`from_zk` or a property reference to another key: the value resolves "
+            "to) indirectly via `from_env`/`from_zk`: the value resolves "
             "on the server, so the disk would authenticate with server-managed auth material, or present its "
             "credential to a server-chosen endpoint (this also applies when the backend type is supplied "
             "indirectly). Provide the value as a literal, or configure the disk in the server configuration instead.");
@@ -910,8 +905,8 @@ void validateResolvedGCSDiskCredentials(
                 "server-managed disk in the server configuration instead.");
 
         /// Without an `include`, the resolved credentials are the literal ones the pre-resolution checks saw,
-        /// unless those checks could not tell that the backend is GCS: its type is supplied by `from_env`,
-        /// `from_zk` or a `${key}` property reference that only resolves here.
+        /// unless those checks could not tell that the backend is GCS: its type is supplied by `from_env` or
+        /// `from_zk`, which only resolves here.
         if (!info.has_include && !info.has_indirect_backend_type)
             continue;
 

@@ -203,6 +203,12 @@ elseif (SANITIZE STREQUAL "address" OR SANITIZE STREQUAL "address,undefined")
     list(APPEND RUSTFLAGS "-Zsanitizer=address")
 endif()
 
+# The standard library is rebuilt with these flags too (see above): the prebuilt one lacks the BTI property, which
+# would disable BTI for the whole executable.
+if (USE_BTI)
+    list(APPEND RUSTFLAGS "-Zbranch-protection=bti,pac-ret")
+endif()
+
 if (ENABLE_FUZZING)
     # Match CMakeLists.txt:1017 (`-fsanitize=fuzzer-no-link -fno-sanitize-coverage=pc-table`):
     # C++ targets omit `pc-table` to stay within the 2 GiB small code model, and libFuzzer
@@ -598,6 +604,9 @@ function(clickhouse_config_crate_env target_name)
     # without the `.git` of the submodule, or nothing without Git. With `GIT_DIR` set to something that is not a
     # repository, Git commands in build scripts fail, and the version is the version of the crate.
     corrosion_set_env_vars(${target_name} "GIT_DIR=/dev/null")
+    # The build script of `pco` warns on x86-64 when BMI1, BMI2 and AVX2 are not enabled at compile time. Our fork of the
+    # crate (`contrib/pcodec`) selects the code for these instruction sets at runtime, so the warning does not apply.
+    corrosion_set_env_vars(${target_name} "PCO_DISMISS_BUILD_WARNINGS=1")
     # The build script of `delta_kernel_ffi` runs `cargo metadata` (cbindgen), which finds the vendored sources only through this.
     corrosion_set_env_vars(${target_name} "CARGO_HOME=${CMAKE_BINARY_DIR}/contrib/corrosion-cmake/")
     # Empty, so that `openssl-sys` does not bundle a copy of OpenSSL into the archive:
