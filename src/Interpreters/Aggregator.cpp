@@ -3393,7 +3393,7 @@ static void finishConvertedTable(Table & data, bool keep_table_buffer)
 }
 
 template <typename Method>
-Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
+Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
     AggregatedDataVariants & data_variants,
     Method & method,
     Arena * arena,
@@ -3402,13 +3402,11 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
     UntruncatedAggregationKeys * untruncated_keys,
     size_t * merged_group_count,
     bool keep_table_buffer,
-    std::optional<UInt64> top_k_threshold) const
+    std::optional<UInt64> top_k_threshold,
+    size_t max_rows_per_chunk) const
 {
     if (merged_group_count)
         *merged_group_count = method.data.impls[bucket].size();
-
-    // Used in ConvertingAggregatedToChunksSource -> ConvertingAggregatedToChunksTransform (expects single chunk for each bucket_id).
-    constexpr bool return_single_block = true;
 
     /// The adaptive merge holds the drained and merged states of the unit being converted in the
     /// arena of the bucket's slot, outside `aggregates_pools` (see `adaptive_merge_bucket_arenas`);
@@ -3423,8 +3421,13 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
         pools_for_output = &pools_with_bucket_arena;
     }
 
+    AggregatedChunks chunks;
     if (final && params.bucket_top_k && !method.data.impls[bucket].empty())
-        return convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
+    {
+        chunks.push_back(
+            convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold));
+        return chunks;
+    }
 
     /// The dataflow statistics (`untruncated_keys`) describe the conversion of every group, so the bucket converts as usual.
     if constexpr (MapAggregationMethod<Method>)
@@ -3435,7 +3438,10 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
             && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && groups > result_top_k
             && (result_top_k <= Params::result_bucket_top_k_any_bucket_limit
                 || groups >= Params::result_bucket_top_k_min_groups_per_row * result_top_k))
-            return convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer);
+        {
+            chunks.push_back(convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer));
+            return chunks;
+        }
     }
 
     const bool allow_having_prefilter = final && params.having_prefilter_op != Params::HavingPrefilterOp::Disabled;
@@ -3447,14 +3453,33 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
         *pools_for_output,
         final,
         method.data.impls[bucket].size(),
-        return_single_block,
-        /*max_rows_per_block=*/0,
+        /*return_single_block=*/max_rows_per_chunk == 0,
+        max_rows_per_chunk,
         allow_having_prefilter,
         allow_having_prefilter ? untruncated_keys : nullptr,
         keep_table_buffer);
-    Chunk chunk = std::move(result[0]);
+    for (auto & chunk : result)
+        chunks.push_back(AggregatedChunk{std::move(chunk), bucket});
+    return chunks;
+}
 
-    return AggregatedChunk{std::move(chunk), bucket};
+template <typename Method>
+Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
+    AggregatedDataVariants & data_variants,
+    Method & method,
+    Arena * arena,
+    bool final,
+    Int32 bucket,
+    UntruncatedAggregationKeys * untruncated_keys,
+    size_t * merged_group_count,
+    bool keep_table_buffer,
+    std::optional<UInt64> top_k_threshold) const
+{
+    auto chunks = convertOneBucketToChunks(
+        data_variants, method, arena, final, bucket, untruncated_keys, merged_group_count, keep_table_buffer, top_k_threshold,
+        /*max_rows_per_chunk=*/0);
+    chassert(chunks.size() == 1);
+    return std::move(chunks.front());
 }
 
 /// `bucket_top_k` ranks groups by an aggregate, which a set method cannot have. The call site tests it at run
@@ -4040,6 +4065,31 @@ void Aggregator::mergeSingleLevelDataImplFixedMap(
         mergeDeferredLargeStates(deferred, arena, is_cancelled, /*destroy_sources=*/ true);
 }
 
+Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
+    AggregatedDataVariants & variants,
+    Arena * arena,
+    bool final,
+    Int32 bucket,
+    UntruncatedAggregationKeys * untruncated_keys,
+    bool keep_table_buffer,
+    std::optional<UInt64> top_k_threshold,
+    size_t max_rows_per_chunk) const
+{
+    const auto method = variants.type;
+
+    if (false) {} // NOLINT
+#define M(NAME) \
+    else if (method == AggregatedDataVariants::Type::NAME) \
+        return convertOneBucketToChunks( \
+            variants, *variants.NAME, arena, final, bucket, untruncated_keys, /*merged_group_count=*/nullptr, keep_table_buffer, \
+            top_k_threshold, max_rows_per_chunk); \
+
+    APPLY_FOR_VARIANTS_TWO_LEVEL(M)
+#undef M
+
+    throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
+}
+
 Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
     AggregatedDataVariants & variants,
     Arena * arena,
@@ -4049,20 +4099,10 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
     bool keep_table_buffer,
     std::optional<UInt64> top_k_threshold) const
 {
-    const auto method = variants.type;
-    AggregatedChunk agg_chunk;
-
-    if (false) {} // NOLINT
-#define M(NAME) \
-    else if (method == AggregatedDataVariants::Type::NAME) \
-        agg_chunk = convertOneBucketToChunk( \
-            variants, *variants.NAME, arena, final, bucket, untruncated_keys, /*merged_group_count=*/nullptr, keep_table_buffer, \
-            top_k_threshold); \
-
-    APPLY_FOR_VARIANTS_TWO_LEVEL(M)
-#undef M
-
-    return agg_chunk;
+    auto chunks = convertOneBucketToChunks(
+        variants, arena, final, bucket, untruncated_keys, keep_table_buffer, top_k_threshold, /*max_rows_per_chunk=*/0);
+    chassert(chunks.size() == 1);
+    return std::move(chunks.front());
 }
 
 ListWithMemoryTracking<TemporaryBlockStreamHolder> Aggregator::detachTemporaryData()

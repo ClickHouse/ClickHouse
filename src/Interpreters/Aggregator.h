@@ -1810,6 +1810,8 @@ private:
     Chunks
     convertToBlockImplNotFinal(Method & method, Table & data, Arenas & aggregates_pools, size_t rows, bool return_single_block, size_t max_rows_per_block) const;
 
+    /// Converts the table of bucket `bucket` into one chunk, or into chunks of at most `max_rows_per_chunk`
+    /// rows when that is not 0. The Top-K conversions make one chunk, which holds few rows.
     /// `untruncated_keys`, when non-null and the bucket goes through a conversion that materializes
     /// only some of its groups (the Top-K one or the HAVING pre-filter), receives the byte size all
     /// of the bucket's keys would occupy materialized: the runtime
@@ -1826,6 +1828,21 @@ private:
     /// groups ahead of it in the output of the aggregation's other conversions, so it cannot reach the top,
     /// and the conversion drops it. The worst rank of the order trivially qualifies: no cell is ranked worse.
     template <typename Method>
+    AggregatedChunks convertOneBucketToChunks(
+        AggregatedDataVariants & data_variants,
+        Method & method,
+        Arena * arena,
+        bool final,
+        Int32 bucket,
+        UntruncatedAggregationKeys * untruncated_keys,
+        size_t * merged_group_count,
+        bool keep_table_buffer,
+        std::optional<UInt64> top_k_threshold,
+        size_t max_rows_per_chunk) const;
+
+    /// The conversion above into one chunk, which the merges that output a chunk per bucket expect, such as
+    /// `ConvertingAggregatedToChunksSource` feeding `ConvertingAggregatedToChunksTransform`.
+    template <typename Method>
     AggregatedChunk convertOneBucketToChunk(
         AggregatedDataVariants & data_variants,
         Method & method,
@@ -1837,7 +1854,16 @@ private:
         bool keep_table_buffer = false,
         std::optional<UInt64> top_k_threshold = std::nullopt) const;
 
-    /// The dispatch over the two-level variants of the conversion above, with its parameters.
+    /// The dispatch over the two-level variants of the conversions above, with their parameters.
+    AggregatedChunks convertOneBucketToChunks(
+        AggregatedDataVariants & variants,
+        Arena * arena,
+        bool final,
+        Int32 bucket,
+        UntruncatedAggregationKeys * untruncated_keys,
+        bool keep_table_buffer,
+        std::optional<UInt64> top_k_threshold,
+        size_t max_rows_per_chunk) const;
     AggregatedChunk convertOneBucketToChunk(
         AggregatedDataVariants & variants,
         Arena * arena,
