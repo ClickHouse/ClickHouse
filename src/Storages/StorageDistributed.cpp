@@ -86,6 +86,7 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -414,6 +415,12 @@ std::string makeFormattedListOfShards(const ClusterPtr & cluster)
 
 ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, ContextPtr context, const NamesAndTypesList & columns, bool project)
 {
+    /// Sharding key expressions go through the legacy `TreeRewriter` + `ExpressionAnalyzer`
+    /// path because `buildShardingKeyExpression` is invoked from `StorageDistributed`'s
+    /// constructor (table initialization).  The Analyzer helper `analyzeExpressionToActions`
+    /// eagerly executes subquery sets via `buildSetInplace`, which would run subqueries
+    /// during table init / DDL analysis instead of staying lazy — breaking startup if the
+    /// subquery source is unavailable.
     ASTPtr query = sharding_key;
     auto syntax_result = TreeRewriter(context).analyze(query, columns);
     return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
@@ -2065,7 +2072,9 @@ void StorageDistributed::initializeDirectoryQueuesForDisk(const DiskPtr & disk)
 
         if (std::filesystem::is_empty(dir_path))
         {
-            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)", dir_path.string());
+            /// An unrecognized name may hold a password, see `renameUnrecognizedDirectoryQueue`.
+            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)",
+                isDirectoryQueueName(dir_name) ? dir_path.string() : "an empty unrecognized subdirectory of " + dir_path.parent_path().string());
             /// Will be created by DistributedSink on demand.
             std::filesystem::remove(dir_path);
         }
@@ -2394,7 +2403,7 @@ size_t StorageDistributed::getRandomShardIndex(const Cluster::ShardsInfo & shard
         res = std::uniform_int_distribution<size_t>(0, total_weight - 1)(rng);
     }
 
-    for (auto i = 0ul, s = shards.size(); i < s; ++i)
+    for (size_t i = 0, s = shards.size(); i < s; ++i)
     {
         if (shards[i].weight > res)
             return i;
