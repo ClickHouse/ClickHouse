@@ -1,5 +1,9 @@
 Charts for https://github.com/ClickHouse/ClickHouse/pull/137004 (the experimental `MISA77` compression codec):
-compression speed and decompression speed against the compression ratio for `LZ4`, `ZXC`, `ZSTD` and `MISA77`.
+compression speed and decompression speed against the compression ratio.
+
+- `misa77_light2_*.png`: `LZ4`, `ZXC`, `MinLZ`, `ZSTD` and `MISA77` with the format of ClickHouse for levels 1 to 5;
+  the hollow points are the same levels with the light format of the library.
+- `misa77_*_speed_vs_ratio.png`: the first measurement, with the light format of the library.
 
 Geometric mean over samples of five datasets (hits, Amazon reviews, OnTime, NOAA, Bluesky), AWS Graviton4, one core.
 The numbers are in the description of the pull request, which shows these images.
