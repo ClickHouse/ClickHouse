@@ -508,6 +508,7 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     {"RemoteSecure", "REMOTE TABLE"},
     {"S3", "REMOTE TABLE"},
     {"S3Queue", "REMOTE TABLE"},
+    {"SFTP", "REMOTE TABLE"},
     {"URL", "REMOTE TABLE"},
     {"YTsaurus", "REMOTE TABLE"},
 
