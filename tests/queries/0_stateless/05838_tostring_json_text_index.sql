@@ -520,7 +520,7 @@ SET session_timezone = '';
 
 DROP TABLE test_tostring_json_text_index_regexp_ngrams;
 
-SELECT 'a path read as JSON with a subpath keeps the index for plain predicates and for casts to an array of strings; a text conversion of it cannot prune';
+SELECT 'a path read as JSON with a subpath keeps the index for plain predicates; a cast or a text conversion of it cannot prune';
 DROP TABLE IF EXISTS test_tostring_json_text_index_json_read;
 CREATE TABLE test_tostring_json_text_index_json_read
 (
@@ -544,7 +544,7 @@ SELECT groupArray(line) FROM (
 SELECT 'results: cast to an array of strings';
 SELECT groupArray(id) FROM test_tostring_json_text_index_json_read WHERE CAST(data.labels[].name, 'Array(String)') = ['bug', 'enhancement'];
 SELECT groupArray(id) FROM test_tostring_json_text_index_json_read WHERE CAST(data.labels[].name, 'Array(String)') = ['bug', 'enhancement'] SETTINGS use_skip_indexes = 0;
-SELECT 'index condition: cast to an array of strings (index used)';
+SELECT 'index condition: cast to an array of strings (no pruning)';
 SELECT groupArray(line) FROM (
     SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_json_read WHERE CAST(data.labels[].name, 'Array(String)') = ['bug', 'enhancement'])
 ) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
@@ -692,3 +692,27 @@ SELECT groupArray(line) FROM (
 ) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
 
 DROP TABLE test_tostring_json_text_index_rendering;
+SELECT 'a cast to an array of strings renders the elements as strings, which the stored text does not have';
+DROP TABLE IF EXISTS test_tostring_json_text_index_array_cast;
+CREATE TABLE test_tostring_json_text_index_array_cast
+(
+    id UInt32,
+    data JSON(a Array(Int64)),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_array_cast (id, data) VALUES (1, '{"a": [1, 2]}');
+
+SELECT 'results: cast to an array of strings';
+SELECT groupArray(id) FROM test_tostring_json_text_index_array_cast WHERE CAST(data.a, 'Array(String)') = ['1', '2'];
+SELECT groupArray(id) FROM test_tostring_json_text_index_array_cast WHERE CAST(data.a, 'Array(String)') = ['1', '2'] SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: cast to an array of strings (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_array_cast WHERE CAST(data.a, 'Array(String)') = ['1', '2'])
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_array_cast;
+

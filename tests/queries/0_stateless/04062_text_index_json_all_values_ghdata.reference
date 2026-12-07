@@ -79,21 +79,12 @@ Granules: 7/50
 -- Array: has() on nested array of labels in pull requests
 SELECT count() FROM ghdata WHERE has(data.payload.pull_request.labels[].name::Array(String), 'bug')
 3
-Condition: (mode: All; tokens: ["bug"])
-Parts: 1/1
-Granules: 42/50
 -- Array: has() on nested array of labels in issues
 SELECT count() FROM ghdata WHERE has(data.payload.issue.labels[].name::Array(String), 'bug')
 14
-Condition: (mode: All; tokens: ["bug"])
-Parts: 1/1
-Granules: 42/50
 -- Array: has() with a less common label
 SELECT count() FROM ghdata WHERE has(data.payload.pull_request.labels[].name::Array(String), 'enhancement')
 2
-Condition: (mode: All; tokens: ["enhancement"])
-Parts: 1/1
-Granules: 25/50
 -- Array: equality on array subcolumn
 SELECT count() FROM ghdata WHERE data.payload.pull_request.labels[].name = ['dependencies', 'submodules']
 5

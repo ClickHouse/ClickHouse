@@ -157,7 +157,7 @@ index condition: regexp with a digit on an undeclared path (no pruning)
 ['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
 index condition: regexp without a digit on an undeclared path (index used)
 ['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: [" do", "azy", "dog", "laz", "y d", "zy "])','Parts: 1/1','Granules: 1/2']
-a path read as JSON with a subpath keeps the index for plain predicates and for casts to an array of strings; a text conversion of it cannot prune
+a path read as JSON with a subpath keeps the index for plain predicates; a cast or a text conversion of it cannot prune
 results: plain predicate over the elements
 [1]
 [1]
@@ -166,8 +166,8 @@ index condition: plain predicate over the elements (index used)
 results: cast to an array of strings
 [1]
 [1]
-index condition: cast to an array of strings (index used)
-['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 3/3','Name: vals','Condition: (mode: All; tokens: ["bug", "enhancement"])','Parts: 1/1','Granules: 1/3']
+index condition: cast to an array of strings (no pruning)
+['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
 results: cast to another type
 [1]
 [1]
@@ -243,3 +243,9 @@ output_format_values_escape_quote_with_quote = 1
 [1]
 [1]
 ['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+a cast to an array of strings renders the elements as strings, which the stored text does not have
+results: cast to an array of strings
+[1]
+[1]
+index condition: cast to an array of strings (no pruning)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']

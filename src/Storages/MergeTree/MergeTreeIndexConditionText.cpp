@@ -1298,20 +1298,6 @@ static const ActionsDAG::Node * stringConversionOfJSONPath(const RPNBuilderTreeN
     return dag_node && WhichDataType(*removeLowCardinalityAndNullable(dag_node->result_type)).isString() ? dag_node : nullptr;
 }
 
-/// Whether the cast is to `String` or to an array of `String`: it compares the text.
-static bool castComparesText(const RPNBuilderTreeNode & node)
-{
-    if (!isCastOrToString(node))
-        return false;
-    const auto * dag_node = node.getDAGNode();
-    if (!dag_node)
-        return false;
-    auto type = removeLowCardinalityAndNullable(dag_node->result_type);
-    while (const auto * array = checkAndGetDataType<DataTypeArray>(type.get()))
-        type = removeLowCardinalityAndNullable(array->getNestedType());
-    return WhichDataType(*type).isString();
-}
-
 /// Whether the type is `FixedString` or a `Variant` with a `FixedString` alternative.
 static bool hasFixedString(const DataTypePtr & type)
 {
@@ -1484,9 +1470,9 @@ static bool conversionOfJSONPathIsSafeToPrune(
     }
 
     /// A cast to another type compares the value, not its text; it may be wrapped.
-    if (isCastOrToString(argument) && !castComparesText(argument))
+    if (isCastOrToString(argument) && !stringConversionOfJSONPath(argument))
         return false;
-    if (isCastOrToString(node) && !castComparesText(node))
+    if (isCastOrToString(node) && !stringConversionOfJSONPath(node))
         return false;
     if (!isStringConversionOfJSONPath(argument, node))
         return true;
