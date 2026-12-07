@@ -78,7 +78,7 @@ const std::vector<KeyCase> & keyCases()
         {"Map(String, UInt64)", {"{}", "{'a': 1}"}},
         {"Variant(UInt64, String)", {"NULL", "1", "'a'"}},
         {"Dynamic", {"NULL", "1", "'a'"}},
-        {"JSON", {"'{}'", "'{\"a\": 1}'", "'{\"b\": \"x\"}'"}},
+        {"JSON", {"'{}'", R"('{"a": 1}')", R"('{"b": "x"}')"}},
     };
     return cases;
 }
