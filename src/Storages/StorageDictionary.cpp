@@ -14,8 +14,7 @@
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
-#include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/ReadFromDictionaryStep.h>
+#include <QueryPipeline/Pipe.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -23,8 +22,6 @@
 #include <Dictionaries/SystemDictionaryUUIDs.h>
 #endif
 #include <Storages/AlterCommands.h>
-#include <Storages/SelectQueryInfo.h>
-#include <Storages/StorageSnapshot.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Core/ServerSettings.h>
@@ -209,21 +206,17 @@ void StorageDictionary::checkTableCanBeDetached() const
     checkTableCanBeDropped(getContext());
 }
 
-void StorageDictionary::readImpl(
-    QueryPlan & query_plan,
+Pipe StorageDictionary::read(
     const Names & column_names,
-    const StorageSnapshotPtr & storage_snapshot,
-    SelectQueryInfo & query_info,
+    const StorageSnapshotPtr & /*storage_snapshot*/,
+    SelectQueryInfo & /*query_info*/,
     ContextPtr local_context,
     QueryProcessingStage::Enum /*processed_stage*/,
     const size_t max_block_size,
-    const size_t num_streams)
+    const size_t threads)
 {
     auto dictionary = getDictionary(local_context);
-    auto header = std::make_shared<const Block>(dictionary->getReadHeader(storage_snapshot->getSampleBlockForColumns(column_names)));
-
-    query_plan.addStep(std::make_unique<ReadFromDictionaryStep>(
-        std::move(header), shared_from_this(), std::move(dictionary), column_names, max_block_size, num_streams, query_info.storage_limits, local_context));
+    return dictionary->read(column_names, max_block_size, threads);
 }
 
 void StorageDictionary::checkDictionaryAccess(const StorageID & dictionary_id, const ContextPtr & local_context)
@@ -413,8 +406,7 @@ void registerStorageDictionary(StorageFactory & factory)
 
             bool lazy_load = external_dictionaries_loader.getObjectLazyLoadOverride(*abstract_dictionary_configuration, "dictionary")
                 .value_or(local_context->getServerSettings()[ServerSetting::dictionaries_lazy_load].value);
-            /// Not on `RESTORE`: the source data is restored after the dictionary.
-            if (isFreshDefinition(args.mode) && args.mode != LoadingStrictnessLevel::RESTORE && !lazy_load)
+            if (args.mode <= LoadingStrictnessLevel::CREATE && !lazy_load)
             {
                 /// load() is called here to force loading the dictionary, wait until the loading is finished,
                 /// and throw an exception if the loading is failed.
@@ -433,8 +425,7 @@ void registerStorageDictionary(StorageFactory & factory)
         args.engine_args[0] = evaluateConstantExpressionOrIdentifierAsLiteral(args.engine_args[0], local_context);
         String dictionary_name = checkAndGetLiteralArgument<String>(args.engine_args[0], "dictionary_name");
 
-        /// Not on `RESTORE`: loading the dictionary to compare its structure would read a source that is not restored yet.
-        if (isFreshDefinition(args.mode) && args.mode != LoadingStrictnessLevel::RESTORE)
+        if (args.mode <= LoadingStrictnessLevel::CREATE)
         {
             /// The user creating the table must be allowed to read the dictionary. Check it before loading the dictionary,
             /// because loading contacts the dictionary source. The name is resolved with the query context,
