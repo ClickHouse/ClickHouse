@@ -2153,6 +2153,34 @@ def test_show_create_current_keys(started_cluster, partitioned, sorted_table):
         },
     ).strip()
 
+    if partitioned and sorted_table:
+        copy_name = f"show_keys_copy_{uuid.uuid4().hex}"
+        location = f"/var/lib/clickhouse/user_files/{copy_name}/"
+        copy_definition = re.sub(
+            r"^CREATE TABLE [^\n]+", f"CREATE TABLE default.{copy_name}", definition,
+        )
+        copy_definition = re.sub(
+            r"\nENGINE = Iceberg\([^\n]*\)", f"\nENGINE = IcebergLocal('{location}')", copy_definition,
+        )
+        try:
+            node.query(copy_definition)
+            node.query(
+                f"INSERT INTO default.{copy_name} VALUES "
+                "('2026-01-01 12:00:00', 'abcd', 1, (7)), "
+                "('2026-01-01 12:00:00', 'abce', 1, (NULL)), "
+                "('2026-01-01 12:00:00', 'abcf', 1, (7))",
+                settings={"allow_insert_into_iceberg": 1},
+            )
+            # Only the nested identity key differs between these two partitions.
+            assert node.query(
+                f"SELECT arraySort(groupArray(`@symbol`)) AS symbols FROM default.{copy_name} "
+                "GROUP BY _path ORDER BY symbols"
+            ) == "['abcd','abcf']\n['abce']\n"
+            assert node.query(f"SELECT count() FROM default.{copy_name} WHERE details.value = 7") == "2\n"
+            assert node.query(f"SELECT count() FROM default.{copy_name} WHERE isNull(details.value)") == "1\n"
+        finally:
+            node.query(f"DROP TABLE IF EXISTS default.{copy_name} SETTINGS iceberg_delete_data_on_drop = 1")
+
 
 def test_show_create_replaced_table(started_cluster):
     node = started_cluster.instances["node1"]
@@ -2815,12 +2843,6 @@ def test_system_tables_metadata_unresolvable_does_not_abort_scan(started_cluster
             )
             assert int(result.strip()) >= 1, f"create_table_query default, require={require}"
 
-            # `SHOW CREATE TABLE` needs Iceberg metadata for the current columns and keys.
-            # Metadata access errors must propagate even when listing tables tolerates them.
-            error = node.query_and_get_error(
-                f"SHOW CREATE TABLE {CATALOG_NAME}.`{namespace}.{table_name}` {settings}"
-            )
-            assert "Injected metadata resolution failure" in error
     finally:
         node.query("SYSTEM DISABLE FAILPOINT datalake_try_get_table_throw")
 

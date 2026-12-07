@@ -1,6 +1,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ChunkPartitioner.h>
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Functions/FunctionFactory.h>
@@ -13,6 +14,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/isValidUTF8.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -57,18 +59,11 @@ ChunkPartitioner::ChunkPartitioner(
     : sample_block(sample_block_)
     , max_partitions_count(context->getSettingsRef()[Setting::iceberg_insert_max_partitions])
 {
-    std::unordered_map<Int32, String> id_to_column;
-    std::unordered_map<Int32, String> id_to_iceberg_type;
-    {
-        for (size_t i = 0; i < schema_fields->size(); ++i)
-        {
-            auto field = schema_fields->getObject(static_cast<UInt32>(i));
-            auto field_id = field->getValue<Int32>(Iceberg::f_id);
-            id_to_column[field_id] = field->getValue<String>(Iceberg::f_name);
-            if (const auto & field_type = field->get(Iceberg::f_type); field_type.isString())
-                id_to_iceberg_type[field_id] = field_type.extract<String>();
-        }
-    }
+    UnorderedMapWithMemoryTracking<Int64, String> id_to_column;
+    for (const auto & [name, id] : Iceberg::IcebergSchemaProcessor::traverseSchema(schema_fields))
+        id_to_column.emplace(id, name);
+    const auto id_to_iceberg_type = Iceberg::IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema_fields);
+    const ColumnsDescription columns(sample_block_->getNamesAndTypesList());
     for (size_t i = 0; i != partition_specification->size(); ++i)
     {
         auto partition_specification_field = partition_specification->getObject(static_cast<UInt32>(i));
@@ -79,7 +74,10 @@ ChunkPartitioner::ChunkPartitioner(
         FunctionOverloadResolverPtr transform;
 
         auto source_id = partition_specification_field->getValue<Int32>(Iceberg::f_source_id);
-        auto column_name = id_to_column[source_id];
+        auto column = id_to_column.find(source_id);
+        if (column == id_to_column.end())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown partition source field id {}", source_id);
+        const auto & column_name = column->second;
 
         auto & factory = FunctionFactory::instance();
 
@@ -92,7 +90,8 @@ ChunkPartitioner::ChunkPartitioner(
         ColumnsWithTypeAndName columns_for_function;
         if (transform_and_argument->argument)
             columns_for_function.push_back(ColumnWithTypeAndName(nullptr, std::make_shared<DataTypeUInt64>(), ""));
-        columns_for_function.push_back(sample_block_->getByName(column_name));
+        auto source_column = columns.getColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+        columns_for_function.emplace_back(nullptr, source_column.type, column_name);
 
         String source_iceberg_type;
         if (auto it = id_to_iceberg_type.find(source_id); it != id_to_iceberg_type.end())
@@ -124,13 +123,7 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
     if (!chunk.hasRows())
         return {};
 
-    std::unordered_map<String, ColumnWithTypeAndName> name_to_column;
-    for (size_t i = 0; i < sample_block->columns(); ++i)
-    {
-        auto column_ptr = chunk.getColumns()[i];
-        auto column_name = sample_block->getNames()[i];
-        name_to_column[column_name] = ColumnWithTypeAndName(column_ptr, sample_block->getDataTypes()[i], column_name);
-    }
+    const auto source_block = sample_block->cloneWithColumns(chunk.getColumns());
 
     ColumnRawPtrs raw_columns;
     Columns functions_columns;
@@ -154,7 +147,10 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
             auto const_column = ColumnConst::create(std::move(column_value), chunk.getNumRows());
             arguments.push_back(ColumnWithTypeAndName(const_column->clone(), type, "#"));
         }
-        arguments.push_back(name_to_column[columns_to_apply[transform_ind]]);
+        const auto & source_name = columns_to_apply[transform_ind];
+        arguments.push_back(source_block.has(source_name)
+            ? source_block.getByName(source_name)
+            : source_block.getSubcolumnByName(source_name));
         const auto & transform_result_type = transform_result_data_types[transform_ind];
         const auto & partition_field_type = result_data_types[transform_ind];
         auto result
