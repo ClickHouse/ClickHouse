@@ -651,12 +651,27 @@ std::optional<std::pair<char, String>> ParserCompoundIdentifier::splitSpecialDel
 }
 
 
+struct FailedDataTypeReadings
+{
+    std::unordered_set<const char *> positions;
+};
+
 std::optional<String> parseDataTypeAsText(IParser::Pos & pos, Expected & expected)
 {
+    /// A reading of a type depends only on where it starts, and the `::` operator repeats the failed one of
+    /// `ParserCastOperator`. Types hold casts in the parameters of aggregate functions, so a repeated failure would nest.
+    if (expected.failed_data_type_readings && expected.failed_data_type_readings->positions.contains(pos->begin))
+        return {};
+
     ASTPtr type_ast;
     IParser::Pos type_begin = pos;
     if (!ParserDataType().parse(pos, type_ast, expected))
+    {
+        if (!expected.failed_data_type_readings)
+            expected.failed_data_type_readings = std::make_shared<FailedDataTypeReadings>();
+        expected.failed_data_type_readings->positions.insert(type_begin->begin);
         return {};
+    }
 
     String text = astText(*type_ast, textBetween(type_begin, pos));
 

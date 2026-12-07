@@ -454,6 +454,7 @@ ASTPtr tryParseQuery(
         diagnostics->expected.failed_keyword_readings.reset();
         diagnostics->expected.failed_subquery_readings.reset();
         diagnostics->expected.failed_literal_readings.reset();
+        diagnostics->expected.failed_data_type_readings.reset();
         diagnostics->error_token = Token{};
     }
 
