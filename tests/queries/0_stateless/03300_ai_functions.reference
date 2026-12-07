@@ -183,16 +183,11 @@ aiRelevance
 -- aiRelevance: wrong type for document argument (Array of String)
 -- aiRelevance: non-constant parameter map
 -- aiRelevance: wrong type for parameter argument (not a map)
--- aiRelevance: missing credentials (no default, no map)
 -- aiRelevance: named collection missing provider
 -- aiRelevance: named collection missing model (and none in map)
 -- aiRelevance: model supplied via the parameter map resolves
 0
 -- aiRelevance: nonexistent named collection
--- aiRelevance: model resolved from the named collection
-0
--- aiRelevance: model in the parameter map overrides the named collection
-0
 -- aiRelevance: unknown provider name
 -- aiRelevance: unknown provider name on empty input
 -- aiRelevance: rejects openai provider (no reranking endpoint)
@@ -206,8 +201,8 @@ aiRelevance
 Nullable(Float32)
 -- aiRelevance: return type with Nullable(String) operands
 Nullable(Float32)
--- aiRelevance: return type with LowCardinality(String) document is not LowCardinality
-Nullable(Float32)
+-- aiRelevance: return type with LowCardinality(String) document is LowCardinality
+LowCardinality(Nullable(Float32))
 -- aiRelevance: NULL / empty operands → NULL
 \N	a	\N
 q	\N	\N

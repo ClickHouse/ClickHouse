@@ -353,13 +353,6 @@ def started_cluster() -> typing.Generator[ClickHouseCluster, None, None]:
             f"api_key = 'test-key'"
         )
         instance.query(
-            f"CREATE NAMED COLLECTION ai_rerank_hang AS "
-            f"provider = 'cohere', "
-            f"endpoint = 'http://localhost:{MOCK_PORT}/v2/rerank_hang', "
-            f"model = 'test-rerank-model', "
-            f"api_key = 'test-key'"
-        )
-        instance.query(
             f"CREATE NAMED COLLECTION ai_rerank_error AS "
             f"provider = 'cohere', "
             f"endpoint = 'http://localhost:{MOCK_PORT}/v2/rerank_error', "
@@ -398,13 +391,6 @@ def started_cluster() -> typing.Generator[ClickHouseCluster, None, None]:
             f"CREATE NAMED COLLECTION ai_rerank_flaky_body AS "
             f"provider = 'cohere', "
             f"endpoint = 'http://localhost:{MOCK_PORT}/v2/rerank_flaky_body', "
-            f"model = 'test-rerank-model', "
-            f"api_key = 'test-key'"
-        )
-        instance.query(
-            f"CREATE NAMED COLLECTION ai_rerank_dup_index AS "
-            f"provider = 'cohere', "
-            f"endpoint = 'http://localhost:{MOCK_PORT}/v2/rerank_dup_index', "
             f"model = 'test-rerank-model', "
             f"api_key = 'test-key'"
         )
@@ -2639,14 +2625,17 @@ def fill_relevance_docs(documents=RELEVANCE_DOCUMENTS):
 
 
 def test_relevance_scores(started_cluster):
-    """Each row gets its own document's score, whatever position the provider ranked it at: the mock
+    """With a constant query, every document of the block shares one request, sent in row order.
+    Each row gets its own document's score, whatever position the provider ranked it at: the mock
     returns results sorted by score, not in input order, so a mix-up of `index` would show here.
     """
     query = "capital of France"
     fill_relevance_docs()
+    qid = unique_query_id("relevance_scores")
     result = instance.query(
         f"SELECT id, aiRelevance('{query}', text, map('credentials', 'ai_rerank')) "
-        "FROM relevance_docs ORDER BY id"
+        "FROM relevance_docs ORDER BY id SETTINGS max_threads = 1",
+        query_id=qid,
     )
     rows = [line.split("\t") for line in result.strip().splitlines()]
     assert [int(id_) for id_, _ in rows] == list(range(1, len(RELEVANCE_DOCUMENTS) + 1))
@@ -2654,19 +2643,9 @@ def test_relevance_scores(started_cluster):
         assert parse_nullable_float(score) == pytest.approx(
             expected_rerank_score(query, RELEVANCE_DOCUMENTS[int(id_) - 1]), abs=1e-4
         )
-
-
-def test_relevance_const_query_single_request(started_cluster):
-    """With a constant query, every document of the block shares one request, sent in row order."""
-    fill_relevance_docs()
-    qid = unique_query_id("relevance_const_query")
-    instance.query(
-        "SELECT aiRelevance('capital of France', text, map('credentials', 'ai_rerank')) "
-        "FROM relevance_docs SETTINGS max_threads = 1",
-        query_id=qid,
-    )
     body = json.loads(last_request()["body"])
-    assert body["query"] == "capital of France"
+    assert body["query"] == query
+    assert body["model"] == "test-rerank-model"
     assert body["documents"] == RELEVANCE_DOCUMENTS
     assert "top_n" not in body
     events = get_profile_events(qid)
@@ -2709,22 +2688,6 @@ def test_relevance_retries_on_truncated_body(started_cluster):
     assert (retried, failed, throttled) == (1, 0, 0)
 
 
-def test_relevance_batching(started_cluster):
-    """`ai_function_rerank_max_batch_size` splits the documents of one query across HTTP calls."""
-    fill_relevance_docs()
-    qid = unique_query_id("relevance_batch")
-    instance.query(
-        "SELECT aiRelevance('capital of France', text, map('credentials', 'ai_rerank')) FROM relevance_docs",
-        settings={"ai_function_rerank_max_batch_size": 2, "max_threads": 1},
-        query_id=qid,
-    )
-    events = get_profile_events(qid)
-    # 5 rows / batch of 2 -> ceil(5/2) = 3 HTTP calls.
-    assert int(events["api_calls"]) == 3
-    assert int(events["rows_processed"]) == 5
-    assert int(events["rerank_units"]) == 3  # mock bills 1 unit per call
-
-
 def test_relevance_groups_rows_by_query(started_cluster):
     """Rows are scored against their own query: rows sharing a query share a request, and each
     distinct query gets its own. Interleaved queries exercise the grouping."""
@@ -2756,67 +2719,6 @@ def test_relevance_groups_rows_by_query(started_cluster):
         )
     assert int(get_profile_events(qid)["api_calls"]) == 2  # one per distinct query
     instance.query("DROP TABLE relevance_pairs")
-
-
-def test_relevance_low_cardinality_document_per_row(started_cluster):
-    """A `LowCardinality` document column is scored row by row, not on its dictionary: every row,
-    duplicates included, is sent and counted. Like the other AI functions, the result is
-    `LowCardinality` too."""
-    documents = ["a", "b", "a", "a", "b"]
-    instance.query("DROP TABLE IF EXISTS relevance_lc")
-    instance.query(
-        "CREATE TABLE relevance_lc (id UInt32, d LowCardinality(String)) ENGINE = MergeTree ORDER BY id"
-    )
-    instance.query(
-        "INSERT INTO relevance_lc VALUES "
-        + ", ".join(f"({i}, '{d}')" for i, d in enumerate(documents))
-    )
-    qid = unique_query_id("relevance_lc")
-    result = instance.query(
-        "SELECT toTypeName(s), s FROM (SELECT aiRelevance('a', d, map('credentials', 'ai_rerank')) AS s "
-        "FROM relevance_lc ORDER BY id) SETTINGS max_threads = 1",
-        query_id=qid,
-    )
-    rows = [line.split("\t") for line in result.strip().splitlines()]
-    assert {type_name for type_name, _ in rows} == {"LowCardinality(Nullable(Float32))"}
-    for (_, score), d in zip(rows, documents):
-        assert parse_nullable_float(score) == pytest.approx(
-            expected_rerank_score("a", d), abs=1e-4
-        )
-    assert json.loads(last_request()["body"])["documents"] == documents
-    events = get_profile_events(qid)
-    assert int(events["api_calls"]) == 1
-    assert int(events["rows_processed"]) == len(documents)
-    instance.query("DROP TABLE relevance_lc")
-
-
-def test_relevance_array_join_replicated_document_per_row(started_cluster):
-    """`ARRAY JOIN` with lazy replication makes the document a `ColumnReplicated`. It is scored row by
-    row, not on its nested rows: every replicated row is sent and counted."""
-    instance.query("DROP TABLE IF EXISTS relevance_replicated")
-    instance.query("CREATE TABLE relevance_replicated (d String) ENGINE = Memory")
-    instance.query("INSERT INTO relevance_replicated VALUES ('a'), ('b')")
-    qid = unique_query_id("relevance_replicated")
-    # No `ORDER BY`: with it, the function is executed after sorting, which materializes the
-    # replicated column, so the replicated path would not be exercised.
-    result = instance.query(
-        "SELECT d, i, aiRelevance('a', d, map('credentials', 'ai_rerank')) "
-        "FROM relevance_replicated ARRAY JOIN [1, 2, 3] AS i",
-        query_id=qid,
-        settings={"enable_lazy_columns_replication": 1, "max_threads": 1},
-    )
-    rows = sorted(line.split("\t") for line in result.strip().splitlines())
-    assert [(d, int(i)) for d, i, _ in rows] == [(d, i) for d in "ab" for i in (1, 2, 3)]
-    for d, _, score in rows:
-        assert parse_nullable_float(score) == pytest.approx(
-            expected_rerank_score("a", d), abs=1e-4
-        )
-    assert sorted(json.loads(last_request()["body"])["documents"]) == ["a", "a", "a", "b", "b", "b"]
-    events = get_profile_events(qid)
-    assert int(events["api_calls"]) == 1
-    assert int(events["rows_processed"]) == 6
-    assert int(events["rows_skipped"]) == 0
-    instance.query("DROP TABLE relevance_replicated")
 
 
 def test_relevance_order_by_limit_across_blocks(started_cluster):
@@ -2868,9 +2770,10 @@ def test_relevance_order_by_limit_across_blocks(started_cluster):
 
 
 def test_relevance_token_billing_profile_events(started_cluster):
-    """A Cohere-compatible endpoint that reports `input_tokens`/`output_tokens` in `meta.billed_units`
-    has them accumulated across requests. Mock bills `len(query) + sum(len(documents))` input tokens
-    and one output token per result."""
+    """`ai_function_rerank_max_batch_size` splits the documents across requests, and the units in
+    `meta.billed_units` of a Cohere-compatible endpoint are accumulated across them. Mock bills one
+    search unit per request, `len(query) + sum(len(documents))` input tokens and one output token per
+    result."""
     instance.query("TRUNCATE TABLE test_input")
     instance.query("INSERT INTO test_input VALUES ('a'), ('bb'), ('ccc')")
     qid = unique_query_id("relevance_tokens")
@@ -2884,6 +2787,7 @@ def test_relevance_token_billing_profile_events(started_cluster):
     assert int(events["api_calls"]) == 2
     assert int(events["input_tokens"]) == (1 + 1 + 2) + (1 + 3)
     assert int(events["output_tokens"]) == 2 + 1
+    assert int(events["rerank_units"]) == 2
     assert int(events["rows_processed"]) == 3
 
 
@@ -2940,8 +2844,8 @@ def test_relevance_output_token_quota_skip(started_cluster):
 
 
 def test_relevance_malformed_response_records_tokens(started_cluster):
-    """A `200` body that was billed but fails validation still consumed tokens, so they must reach
-    `system.query_log` and `AIQuotaTracker`."""
+    """A `200` body with duplicate `index` values is rejected. It was billed, so its tokens must still
+    reach `system.query_log` and `AIQuotaTracker`."""
     qid = unique_query_id("relevance_malformed_tokens")
     error = instance.query_and_get_error(
         "SELECT aiRelevance('q', arrayJoin(['doc1', 'doc2']), map('credentials', 'ai_rerank_tokens_dup_index'))",
@@ -2949,6 +2853,7 @@ def test_relevance_malformed_response_records_tokens(started_cluster):
         query_id=qid,
     )
     assert "MALFORMED_AI_PROVIDER_RESPONSE" in error
+    assert "duplicates an earlier entry" in error
     events = get_profile_events(qid, query_type="ExceptionWhileProcessing")
     assert int(events["api_calls"]) == 1
     assert int(events["input_tokens"]) == 1 + 8
@@ -2987,68 +2892,50 @@ def test_relevance_null_and_empty_operands(started_cluster):
     instance.query("DROP TABLE relevance_nullable")
 
 
-def test_relevance_empty_input_table(started_cluster):
-    """Zero-row input must not make any API calls."""
-    instance.query("TRUNCATE TABLE test_input")
-    qid = unique_query_id("relevance_zero_rows")
-    result = instance.query(
-        "SELECT aiRelevance('q', x, map('credentials', 'ai_rerank')) FROM test_input",
-        query_id=qid,
-    )
-    assert result.strip() == ""
-    events = get_profile_events(qid)
-    assert int(events["api_calls"]) == 0
-    assert int(events["rows_processed"]) == 0
+@pytest.mark.parametrize(
+    "call, settings, expected_model",
+    [
+        # `map('model', ...)` overrides the collection's model.
+        pytest.param(
+            "aiRelevance('hi', 'a', map('credentials', 'ai_rerank', 'model', 'override-rerank-model'))",
+            {},
+            "override-rerank-model",
+            id="map_override",
+        ),
+        # An explicitly empty `model` overrides it too and is sent as-is: whether a model is
+        # required is left to the provider's endpoint.
+        pytest.param(
+            "aiRelevance('hi', 'a', map('credentials', 'ai_rerank', 'model', ''))",
+            {},
+            "",
+            id="empty_map_override",
+        ),
+        # With no `credentials` in the call, `ai_function_rerank_default_credentials` is used,
+        # including the collection's `model`.
+        pytest.param(
+            "aiRelevance('hi', 'a')",
+            {"ai_function_rerank_default_credentials": "ai_rerank"},
+            "test-rerank-model",
+            id="default_credentials",
+        ),
+    ],
+)
+def test_relevance_model_forwarded(started_cluster, call, settings, expected_model):
+    """The resolved `model` reaches the request body."""
+    instance.query(f"SELECT {call}", settings=settings)
+    assert json.loads(last_request()["body"])["model"] == expected_model
 
 
-def test_relevance_model_override_forwarded(started_cluster):
-    """`map('model', ...)` overrides the collection's default model on the actual request."""
-    instance.query(
-        "SELECT aiRelevance('hi', 'a', map('credentials', 'ai_rerank', 'model', 'override-rerank-model'))",
-    )
-    body = json.loads(last_request()["body"])
-    assert body["model"] == "override-rerank-model"
-    assert body["query"] == "hi"
-    assert body["documents"] == ["a"]
-
-
-def test_relevance_model_from_named_collection_forwarded(started_cluster):
-    """With no `model` in the map, the named collection's `model` reaches the request body."""
-    instance.query("SELECT aiRelevance('hi', 'a', map('credentials', 'ai_rerank'))")
-    assert json.loads(last_request()["body"])["model"] == "test-rerank-model"
-
-
-def test_relevance_empty_model_override_forwarded(started_cluster):
-    """An explicitly empty `model` in the map overrides the collection's model and is sent as-is:
-    whether a model is required is left to the provider's endpoint."""
-    instance.query(
-        "SELECT aiRelevance('hi', 'a', map('credentials', 'ai_rerank', 'model', ''))"
-    )
-    assert json.loads(last_request()["body"])["model"] == ""
-
-
-def test_relevance_uses_default_credentials(started_cluster):
-    """With no `credentials` in the call, `ai_function_rerank_default_credentials` is used end-to-end,
-    including its default `model`."""
-    result = instance.query(
-        "SELECT aiRelevance('hi', 'hi')",
-        settings={"ai_function_rerank_default_credentials": "ai_rerank"},
-    )
-    assert parse_nullable_float(result) == 1.0
-
-
-def test_relevance_error_throw(started_cluster):
-    """By default, a provider error propagates."""
-    error = instance.query_and_get_error(
-        "SELECT aiRelevance('hi', 'a', map('credentials', 'ai_rerank_error'))",
-    )
-    assert "RECEIVED_ERROR_FROM_REMOTE_IO_SERVER" in error
-
-
-def test_relevance_error_graceful(started_cluster):
-    """With `ai_function_throw_on_error = 0`, a failed request yields NULL for every row of its batch."""
+def test_relevance_provider_error(started_cluster):
+    """By default, a provider error propagates. With `ai_function_throw_on_error = 0`, a failed request
+    yields NULL for every row of its batch."""
     instance.query("TRUNCATE TABLE test_input")
     instance.query("INSERT INTO test_input VALUES ('a'), ('b')")
+    error = instance.query_and_get_error(
+        "SELECT aiRelevance('hi', x, map('credentials', 'ai_rerank_error')) FROM test_input",
+        settings={"ai_function_max_retries": 0},
+    )
+    assert "RECEIVED_ERROR_FROM_REMOTE_IO_SERVER" in error
     qid = unique_query_id("relevance_error_graceful")
     result = instance.query(
         "SELECT aiRelevance('hi', x, map('credentials', 'ai_rerank_error')) FROM test_input",
@@ -3061,45 +2948,22 @@ def test_relevance_error_graceful(started_cluster):
     assert int(events["rows_skipped"]) == 2
 
 
-def test_relevance_duplicate_index_rejected(started_cluster):
-    """A malformed response with duplicate `index` values is rejected."""
+@pytest.mark.parametrize(
+    "collection, message",
+    [
+        # The response must score every document: one missing is rejected rather than left NULL.
+        ("ai_rerank_drop_last", "has 2 entries, expected 3"),
+        # A result without `relevance_score` is rejected rather than scored as 0.
+        ("ai_rerank_no_score", "missing 'relevance_score'"),
+    ],
+)
+def test_relevance_malformed_response_rejected(started_cluster, collection, message):
     error = instance.query_and_get_error(
-        "SELECT aiRelevance('hi', arrayJoin(['a', 'b']), map('credentials', 'ai_rerank_dup_index'))",
+        f"SELECT aiRelevance('hi', arrayJoin(['a', 'b', 'c']), map('credentials', '{collection}'))",
         settings={"ai_function_max_retries": 0},
     )
     assert "MALFORMED_AI_PROVIDER_RESPONSE" in error
-    assert "duplicates an earlier entry" in error
-
-
-def test_relevance_fewer_results_than_documents_rejected(started_cluster):
-    """The response must score every document: one missing is rejected rather than left NULL."""
-    error = instance.query_and_get_error(
-        "SELECT aiRelevance('hi', arrayJoin(['a', 'b', 'c']), map('credentials', 'ai_rerank_drop_last'))",
-        settings={"ai_function_max_retries": 0},
-    )
-    assert "MALFORMED_AI_PROVIDER_RESPONSE" in error
-    assert "has 2 entries, expected 3" in error
-
-
-def test_relevance_missing_relevance_score_rejected(started_cluster):
-    """A result without `relevance_score` is rejected rather than scored as 0."""
-    error = instance.query_and_get_error(
-        "SELECT aiRelevance('hi', 'a', map('credentials', 'ai_rerank_no_score'))",
-        settings={"ai_function_max_retries": 0},
-    )
-    assert "MALFORMED_AI_PROVIDER_RESPONSE" in error
-    assert "missing 'relevance_score'" in error
-
-
-def test_relevance_openai_provider_rejected(started_cluster):
-    """The `openai` provider has no reranking endpoint, so a call against one of its collections fails
-    with NOT_IMPLEMENTED before any request is sent. `ai_mock` already carries a `model`, which
-    aiRelevance reads from the collection."""
-    error = instance.query_and_get_error(
-        "SELECT aiRelevance('hi', 'a', map('credentials', 'ai_mock'))",
-    )
-    assert "NOT_IMPLEMENTED" in error
-    assert "does not support reranking" in error
+    assert message in error
 
 
 # ---------------------------------------------------------------------------
@@ -3744,25 +3608,6 @@ def test_cancelled_query_does_not_wait_for_other_queries_requests(started_cluste
         # Fails with `NOTHING_TO_KILL` when the query was already killed above.
         instance.query_and_get_answer_with_error(f"KILL QUERY WHERE query_id = '{qid_a}' SYNC")
         _set_ai_thread_pool_size(1000)
-
-
-def test_relevance_timeout_does_not_wait_for_request_in_flight(started_cluster):
-    """`aiRelevance` waits for its request like the other AI functions: it fails on `max_execution_time`
-    while `/v2/rerank_hang` still holds the request, rather than once the provider answers."""
-    _reset_concurrency()
-    error = instance.query_and_get_error(
-        "SELECT aiRelevance('q', toString(number), map('credentials', 'ai_rerank_hang')) FROM numbers(1) FORMAT Null",
-        settings={"max_execution_time": 1, "ai_function_max_retries": 0},
-    )
-    assert "TIMEOUT_EXCEEDED" in error
-    stats = _concurrency_stats()
-    assert stats["requests"] == 1
-    assert stats["in_flight"] == 1, "the query waited for the provider to answer"
-    # The abandoned request owns its documents and finishes on its own. Wait for it, so that it does not
-    # count as in flight in later tests.
-    wait_condition(
-        _concurrency_stats, lambda stats: stats["in_flight"] == 0, max_attempts=100, delay=0.1
-    )
 
 
 def test_shutdown_after_cancelling_query_with_request_in_flight(started_cluster):

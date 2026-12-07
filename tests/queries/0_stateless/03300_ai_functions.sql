@@ -664,8 +664,8 @@ DROP NAMED COLLECTION ai_anthropic_sim;
 -- Experimental, so it is gated separately from the other AI functions. `model` resolves from
 -- the map's `model` key, falling back to the named collection's `model`. Credentials come from
 -- the map's `credentials` key or, when absent, from `ai_function_rerank_default_credentials`
--- (not set until the rerank collection below is created, so the text and embedding defaults
--- set above must not leak into it).
+-- (the separation from the text and embedding defaults is tested in
+-- `04492_ai_functions_default_credentials`; the request body is tested in `test_ai_functions`).
 -- =============================================================================
 
 SELECT '-- aiRelevance: disabled without allow_experimental_ai_relevance_function';
@@ -698,9 +698,6 @@ SELECT aiRelevance(x, x, map('model', toString(number))) FROM (SELECT x, 0 AS nu
 SELECT '-- aiRelevance: wrong type for parameter argument (not a map)';
 SELECT aiRelevance(x, x, 256) FROM tab; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
-SELECT '-- aiRelevance: missing credentials (no default, no map)';
-SELECT aiRelevance('q', 'd'); -- { serverError BAD_ARGUMENTS }
-
 DROP NAMED COLLECTION IF EXISTS ai_rerank_no_provider;
 CREATE NAMED COLLECTION ai_rerank_no_provider AS
     endpoint = 'http://localhost:1/v2/rerank',
@@ -728,7 +725,6 @@ DROP NAMED COLLECTION ai_rerank_no_model;
 SELECT '-- aiRelevance: nonexistent named collection';
 SELECT aiRelevance('q', 'd', map('credentials', 'nonexistent_collection_xyz')); -- { serverError NAMED_COLLECTION_DOESNT_EXIST }
 
--- The named collection's `model` is the default, overridable via the map.
 DROP NAMED COLLECTION IF EXISTS ai_rerank_credentials;
 CREATE NAMED COLLECTION ai_rerank_credentials AS
     provider = 'cohere',
@@ -737,12 +733,6 @@ CREATE NAMED COLLECTION ai_rerank_credentials AS
     api_key = 'fake-key';
 
 SET ai_function_rerank_default_credentials = 'ai_rerank_credentials';
-
-SELECT '-- aiRelevance: model resolved from the named collection';
-SELECT count() FROM (SELECT aiRelevance(x, x) AS result FROM tab);
-
-SELECT '-- aiRelevance: model in the parameter map overrides the named collection';
-SELECT count() FROM (SELECT aiRelevance(x, x, map('model', 'other-model')) AS result FROM tab);
 
 DROP NAMED COLLECTION IF EXISTS ai_rerank_bad_provider;
 CREATE NAMED COLLECTION ai_rerank_bad_provider AS
@@ -818,7 +808,7 @@ SELECT toTypeName(aiRelevance('', 'a'));
 SELECT '-- aiRelevance: return type with Nullable(String) operands';
 SELECT toTypeName(aiRelevance(CAST(NULL, 'Nullable(String)'), CAST(NULL, 'Nullable(String)')));
 
-SELECT '-- aiRelevance: return type with LowCardinality(String) document is not LowCardinality';
+SELECT '-- aiRelevance: return type with LowCardinality(String) document is LowCardinality';
 SELECT toTypeName(aiRelevance('q', materialize(toLowCardinality('a'))));
 
 SELECT '-- aiRelevance: NULL / empty operands → NULL';

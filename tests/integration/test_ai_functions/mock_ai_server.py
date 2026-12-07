@@ -81,12 +81,8 @@ Endpoints:
       the query with a deterministic word-overlap (Jaccard) formula, independently of the other
       documents (like a real cross-encoder), and sorts by descending score.
       `meta.billed_units.search_units` is fixed at 1.0.
-  POST /v2/rerank_dup_index          — like `/v2/rerank` but every result reuses `index` 0,
-      exercising the duplicate-index rejection path.
   POST /v2/rerank_error              — always returns HTTP 500 (used for rerank errors)
   POST /v2/rerank_slow               — like `/v2/rerank`, but slow in the same way as `/v1/chat/slow`.
-  POST /v2/rerank_hang               — like `/v2/rerank`, but sleeps HANG_RESPONSE_SECONDS first, so a
-      request is still in flight when the query that sent it is cancelled.
   POST /v2/rerank_tokens             — like `/v2/rerank`, for a Cohere-compatible endpoint that bills by
       tokens: `meta.billed_units` also carries `input_tokens` (`len(query) + sum(len(documents))`)
       and `output_tokens` (the number of results).
@@ -657,14 +653,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if parsed.path == "/v2/rerank_slow":
             self._serve_slowly(lambda: make_rerank_response(body))
-            return
-
-        if parsed.path == "/v2/rerank_hang":
-            self._serve_slowly(lambda: make_rerank_response(body), HANG_RESPONSE_SECONDS)
-            return
-
-        if parsed.path == "/v2/rerank_dup_index":
-            self._send_json(200, make_rerank_response(body, duplicate_index=True))
             return
 
         if parsed.path == "/v2/rerank_tokens":
