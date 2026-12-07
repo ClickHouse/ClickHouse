@@ -287,8 +287,8 @@ static Block rightColumnsToAddWithSeveralDisjuncts(const TableJoin & table_join,
     return columns_to_add;
 }
 
-/// A float key also matches a left key that differs from it in the sign of zero (`replaceNegativeZeros`),
-/// so it cannot be restored from the left key and is read from the matched right row instead.
+/// A float key also matches a left key with the other sign of zero, so it is read from the right row. The other keys move
+/// with it to keep the key order that `MergeJoin` emits, which `JoinSwitcher` and `SpillingHashJoin` can switch to.
 static void moveKeysThatCannotBeRestoredFromLeft(
     const TableJoin & table_join,
     const Block & right_table_keys,
@@ -298,23 +298,24 @@ static void moveKeysThatCannotBeRestoredFromLeft(
 {
     const auto & key_names_right = table_join.getOnlyClause().key_names_right;
     const bool is_asof = table_join.strictness() == JoinStrictness::Asof;
+    const auto is_asof_key = [&](const String & name) { return is_asof && name == key_names_right.back(); };
+
+    if (!std::ranges::any_of(
+            required_right_keys, [&](const auto & key) { return !is_asof_key(key.name) && hasTypeThatCanContainFloat(key.type); }))
+        return;
 
     Block restorable_keys;
     std::vector<String> restorable_keys_sources;
     for (size_t i = 0; i < required_right_keys.columns(); ++i)
     {
         const auto & key = required_right_keys.getByPosition(i);
-        const bool is_asof_key = is_asof && key.name == key_names_right.back();
-        if (!is_asof_key && hasTypeThatCanContainFloat(key.type))
-        {
-            if (!columns_to_add.has(key.name))
-                columns_to_add.insert(right_table_keys.getByName(key.name));
-        }
-        else
+        if (is_asof_key(key.name))
         {
             restorable_keys.insert(key);
             restorable_keys_sources.push_back(required_right_keys_sources[i]);
         }
+        else if (!columns_to_add.has(key.name))
+            columns_to_add.insert(right_table_keys.getByName(key.name));
     }
 
     required_right_keys = std::move(restorable_keys);
