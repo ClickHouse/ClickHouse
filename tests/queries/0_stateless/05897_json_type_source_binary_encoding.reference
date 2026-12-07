@@ -1,0 +1,12 @@
+aggregate states
+{"a":1,"b":"x"}	{ "b" : "x", "a" : 1 }
+{"a":1}	{ "a" : 1 }
+{"a":1}	{ "a" : 1 }
+RowBinary
+{"a":1,"b":"x"}	{ "b" : "x", "a" : 1 }
+{"a":1,"b":"x"}	{ "b" : "x", "a" : 1 }
+shared variant of Dynamic
+{"a":1}	{ "a" : 1 }	true
+Field
+{"a":1}	{"a":1}
+{"a":1}

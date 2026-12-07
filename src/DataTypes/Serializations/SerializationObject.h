@@ -183,6 +183,9 @@ protected:
 private:
     void checkPathIsNotTyped(const String & path, bool native_format) const;
 
+    /// An empty column of this type without the source, for converting a value between a `Field` and the JSON text.
+    MutableColumnPtr createColumnWithoutSource() const;
+
     /// Inside data parts the shared typed paths are serialized by typed_shared_data_serialization, outside like any typed path.
     const std::vector<String> & getTypedPathsToSerialize(bool use_typed_shared_data) const
     {

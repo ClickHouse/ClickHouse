@@ -1160,6 +1160,10 @@ Note: Nested objects are flattened into dot-separated paths (e.g., `user.name` i
 
 With the setting `output_format_binary_write_json_as_string=1`, JSON columns are serialized as a single JSON text string instead of the structured binary format. There is a corresponding setting for writing to JSON columns, `input_format_binary_read_json_as_string`. The choice of setting here comes down to whether you want to parse the JSON in the client or the server.
 
+**JSON with the source**
+
+A `JSON` type declared with `with_source=1` is always written and read as its stored JSON text, a single string as in the JSON as String mode, regardless of these settings.
+
 ### Geo types {#geo-types}
 
 Geo is a category of data types that represent geographical data. It includes:

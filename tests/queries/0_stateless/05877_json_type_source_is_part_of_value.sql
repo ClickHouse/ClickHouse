@@ -51,11 +51,3 @@ SELECT firstNonDefault(materialize('{ }'::JSON(with_source=1)), '{"a":1}'::JSON(
 SELECT firstNonDefault(materialize('{}'::JSON(with_source=1)), '{"a":1}'::JSON(with_source=1)).__source;
 SELECT firstNonDefault(materialize('{ "e" : "x" }'::JSON(with_source=1, e Enum8('x' = 1, 'y' = 2))), '{"e":"y"}'::JSON(with_source=1, e Enum8('x' = 1, 'y' = 2))).__source;
 SELECT tupleElement(tupleElement(firstNonDefault(materialize(tuple('{ }'::JSON(with_source=1))), tuple('{"a":1}'::JSON(with_source=1))), 1), '__source');
-
-SELECT 'the text created for binary input is parsed back to the same value';
-SELECT j.f, j.__source, CAST(j AS JSON(with_source=1, f Float64, max_dynamic_paths=1)).f
-FROM format(RowBinary, 'j JSON(with_source=1, f Float64)', unhex('010166000000000000f87f'))
-SETTINGS input_format_binary_read_json_as_string = 0;
-SELECT j.__source, dynamicType(CAST(j AS JSON(with_source=1, max_dynamic_paths=1)).a)
-FROM format(RowBinary, 'j JSON(with_source=1)', formatRow('RowBinary', '{"a" : 42}'::JSON))
-SETTINGS input_format_binary_read_json_as_string = 0, output_format_json_quote_64bit_integers = 1;

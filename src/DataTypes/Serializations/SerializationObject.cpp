@@ -1315,8 +1315,33 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
     column_object.repairDuplicatesInDynamicPathsAndSharedData(shared_data_previous_size);
 }
 
+MutableColumnPtr SerializationObject::createColumnWithoutSource() const
+{
+    UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_path_columns;
+    typed_path_columns.reserve(typed_paths_types.size());
+    for (const auto & [path, type] : typed_paths_types)
+        typed_path_columns[path] = type->createColumn();
+
+    return ColumnObject::create(
+        std::move(typed_path_columns),
+        DataTypeObject::DEFAULT_MAX_DYNAMIC_PATHS,
+        assert_cast<const DataTypeDynamic &>(*dynamic_type).getMaxDynamicTypes());
+}
+
 void SerializationObject::serializeBinary(const Field & field, WriteBuffer & ostr, const DB::FormatSettings & settings) const
 {
+    /// A value with the source is encoded as its JSON text, see `serializeBinary` of a column. A `Field` has no source,
+    /// so the text is created from the object, as `ColumnObject` does for an inserted `Field`.
+    if (source_serialization)
+    {
+        auto column = createColumnWithoutSource();
+        column->insert(field);
+        WriteBufferFromOwnString buf;
+        serializeText(*column, 0, buf, getJSONRoundTripFormatSettings(settings));
+        writeStringBinary(buf.str(), ostr);
+        return;
+    }
+
     const auto & object = field.safeGet<Object>();
     /// Serialize number of paths and then pairs (path, value).
     writeVarUInt(object.size(), ostr);
@@ -1332,6 +1357,13 @@ void SerializationObject::serializeBinary(const Field & field, WriteBuffer & ost
 
 void SerializationObject::serializeBinary(const IColumn & col, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
+    /// The object of a value with the source is what parsing the source gives, so the source is the whole value.
+    if (source_serialization)
+    {
+        writeStringBinary(assert_cast<const ColumnObject &>(col).getSourceColumn().getDataAt(row_num), ostr);
+        return;
+    }
+
     if (settings.binary.write_json_as_string)
     {
         /// Serialize row as JSON string.
@@ -1381,17 +1413,10 @@ void SerializationObject::serializeBinary(const IColumn & col, size_t row_num, W
 
 void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings & settings) const
 {
-    if (settings.binary.read_json_as_string)
+    /// A value with the source is encoded as its JSON text, see `serializeBinary`.
+    if (source_serialization || settings.binary.read_json_as_string)
     {
-        UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_path_columns;
-        typed_path_columns.reserve(typed_paths_types.size());
-        for (const auto & [path, type] : typed_paths_types)
-            typed_path_columns[path] = type->createColumn();
-
-        auto column = ColumnObject::create(
-            std::move(typed_path_columns),
-            DataTypeObject::DEFAULT_MAX_DYNAMIC_PATHS,
-            assert_cast<const DataTypeDynamic &>(*dynamic_type).getMaxDynamicTypes());
+        auto column = createColumnWithoutSource();
         deserializeBinary(*column, istr, settings);
         field = (*column)[0];
         return;
@@ -1413,7 +1438,6 @@ void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, co
     {
         String path;
         readStringBinaryGrowing(path, istr);
-        checkPathIsNotReserved(path);
         /// Typed paths are never skipped.
         if (auto it = typed_paths_serializations.find(path); it != typed_paths_serializations.end())
         {
@@ -1513,7 +1537,8 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
 {
     updateMaxDynamicPathsLimitIfNeeded(col, settings);
 
-    if (settings.binary.read_json_as_string)
+    /// A value with the source is encoded as its source, see `serializeBinary`.
+    if (source_serialization || settings.binary.read_json_as_string)
     {
         String data;
         readStringBinaryGrowing(data, istr);
@@ -1546,7 +1571,6 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
         {
             String path;
             readStringBinaryGrowing(path, istr);
-            checkPathIsNotReserved(path);
             /// Typed paths are never skipped.
             if (typed_paths_serializations.contains(path)
                 || !paths_to_skip->shouldSkip(path, settings.json.type_json_use_partial_match_to_skip_paths_by_regexp, /*check_parents=*/ true))
@@ -1646,17 +1670,6 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
         {
             if (column->size() == prev_size)
                 column->insertDefault();
-        }
-
-        /// The binary representation has no JSON text, so create it from the object, after every path got
-        /// the value for this row. The text is parsed back by conversions, so it must be lossless.
-        if (column_object.hasSource())
-        {
-            FormatSettings format_settings_without_source = getJSONRoundTripFormatSettings(settings);
-            format_settings_without_source.json.json_type_use_source = false;
-            WriteBufferFromOwnString buf;
-            serializeText(column_object, prev_size, buf, format_settings_without_source);
-            column_object.insertSource(buf.str(), settings.json_max_string_column_growth_step);
         }
     }
     catch (...)

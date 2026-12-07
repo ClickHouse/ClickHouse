@@ -4,12 +4,12 @@ Native (JSON as string)
 {"a":42,"b":"Hello"}	{"a":42,"b":"Hello"}
 Native (flattened)
 {"a":42,"b":"Hello"}	{"b" : "Hello",  "a" : 42}
-RowBinary (structured input, source is created from the object)
-{"a":42,"b":"Hello"}	{"a":42,"b":"Hello"}
-RowBinary (JSON as string on both sides, original text is preserved)
+RowBinary (the value is the source)
 {"a":42,"b":"Hello"}	{"b" : "Hello",  "a" : 42}
-RowBinary (typed paths that are not in the data)
-{"arr":[],"b":1,"s":""}	{"arr":[],"b":1,"s":""}
+RowBinary (the JSON as string settings do not change it)
+{"a":42,"b":"Hello"}	{"b" : "Hello",  "a" : 42}
+RowBinary (JSON text of a type without the source, typed paths that are not in the data)
+{"arr":[],"b":1,"s":""}	{"b":1}
 A reserved path in Native input is rejected
 1
 A reserved key in RowBinary input is rejected

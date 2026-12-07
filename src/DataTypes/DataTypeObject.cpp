@@ -1650,8 +1650,6 @@ the object instead of the input, and then it has the canonical formatting of the
 (no extra spaces, keys sorted, values formatted according to their inferred types). It happens when the
 original text is not available:
 
-- values inserted in a binary format without the JSON text, for example `RowBinary` without the setting
-  [input_format_binary_read_json_as_string](/reference/settings/formats/input-format#input_format_binary_read_json_as_string),
 - values of nested `JSON(with_source=1)` type hints (for example `JSON(with_source=1, a JSON(with_source=1))`):
   only the top level column receives the original text, `json.a.__source` is constructed from the
   sub-object,
@@ -1707,6 +1705,14 @@ The object is always what parsing the stored text under the type gives, so conve
 to another `JSON` type (for example with `CAST` or `ALTER TABLE ... MODIFY COLUMN`) parses the stored text again
 under the new type. For example, a path skipped by a `SKIP` clause of the old type appears in the result if the
 new type doesn't skip it.
+
+For the same reason, the binary encoding of a value with the source is its stored text, written as a `String`.
+It's used by the `RowBinary` formats, aggregate function states (for example of `any` and `argMax`) and the
+shared variant of `Dynamic`, so a value keeps its text there. The settings
+[output_format_binary_write_json_as_string](/reference/settings/formats/output-format#output_format_binary_write_json_as_string)
+and [input_format_binary_read_json_as_string](/reference/settings/formats/input-format#input_format_binary_read_json_as_string)
+don't apply to such types. To read `RowBinary` data written by a `JSON` type without the source into a type with
+the source, write it with `output_format_binary_write_json_as_string = 1`.
 
 <Note>
 Adding or removing the `with_source` parameter with `ALTER TABLE ... MODIFY COLUMN` always rewrites the

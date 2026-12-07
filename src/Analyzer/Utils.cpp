@@ -1663,13 +1663,11 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             /// gives.
             FormatSettings format_settings = getJSONRoundTripFormatSettings({});
             format_settings.json.json_type_use_source = true;
-            /// A Unix timestamp is the same instant in any time zone, while the type of a dynamic value is inferred from
-            /// its text, so only date and time values of typed paths are written as timestamps.
-            format_settings.json.adjust_json_path_settings = [](FormatSettings & settings, bool typed)
-            {
-                settings.date_time_output_format = typed ? FormatSettings::DateTimeOutputFormat::UnixTimestamp
-                                                         : FormatSettings::DateTimeOutputFormat::Simple;
-            };
+            /// A Unix timestamp is read back by the declared type as the same instant, while local time text is ambiguous
+            /// across a DST overlap. In `Variant` and `Dynamic` (also dynamic paths) the type is chosen by the token and a
+            /// number would be read as a number, so there date and time values are written as text.
+            format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::UnixTimestamp;
+            format_settings.json.date_time_output_format_in_variant_and_dynamic = FormatSettings::DateTimeOutputFormat::Simple;
             WriteBufferFromOwnString buf;
             data_type->getDefaultSerialization()->serializeTextJSON(*column, row, buf, format_settings);
             return Field(buf.str());

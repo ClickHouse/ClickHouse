@@ -36,6 +36,3 @@ a default has the JSON text of the default
 {"a":1}
 { "e" : "x" }
 { }
-the text created for binary input is parsed back to the same value
-nan	{"f":"nan"}	nan
-{"a":42}	Int64
