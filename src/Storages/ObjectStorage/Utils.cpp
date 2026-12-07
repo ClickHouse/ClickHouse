@@ -18,6 +18,8 @@
 #include <Common/FullyQualifiedObjectPath.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Poco/UUIDGenerator.h>
@@ -278,6 +280,10 @@ std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & funct
 
         auto key_literal = evaluateConstantExpressionOrIdentifierAsLiteral(children[0], context);
         auto value_literal = evaluateConstantExpressionOrIdentifierAsLiteral(children[1], context);
+
+        /// The definition of a table keeps the value an expression had when the table was created.
+        if (!children[1]->as<ASTLiteral>() && !children[1]->as<ASTIdentifier>())
+            children[1] = value_literal;
 
         auto arg_name_value = key_literal->as<ASTLiteral>()->value;
         if (arg_name_value.getType() != Field::Types::Which::String)
