@@ -14,6 +14,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DB="${CLICKHOUSE_DATABASE}"
 USER_NAME="u_05564_${DB}"
 OTHER_DB="${DB}_05564_e"
+REPLICATED_DB="${DB}_05564_l"
 BACKUP="Disk('backups', '05564_${CLICKHOUSE_TEST_UNIQUE_NAME}')"
 
 function s3_disk()
@@ -35,6 +36,7 @@ function cleanup()
 {
     $CLICKHOUSE_CLIENT -m -q "
         DROP DATABASE IF EXISTS ${OTHER_DB} SYNC;
+        DROP DATABASE IF EXISTS ${REPLICATED_DB} SYNC;
         DROP USER IF EXISTS ${USER_NAME};"
 }
 trap cleanup EXIT
@@ -50,6 +52,12 @@ TABLE="(id UInt64) ENGINE = MergeTree ORDER BY id"
 echo "A: s3 disk"
 as_user "CREATE TABLE t_05564_a ${TABLE} SETTINGS disk = $(s3_disk a)"
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE t_05564_a"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.disks WHERE name = '05564_a_${DB}'"
+
+echo "K: refused before the endpoint is contacted"
+as_user "CREATE TABLE t_05564_k ${TABLE} SETTINGS disk = disk(name = '05564_k_${DB}', type = object_storage,
+    object_storage_type = s3, endpoint = 'http://localhost:11111/05564-missing-bucket/${DB}/', access_key_id = clickhouse,
+    secret_access_key = clickhouse)"
 
 echo "B: s3 disk inside a cache disk"
 as_user "CREATE TABLE t_05564_b ${TABLE} SETTINGS disk = disk(name = '05564_b_cache_${DB}', type = cache,
@@ -84,6 +92,14 @@ as_user "CREATE TABLE t_05564_j ${TABLE} SETTINGS disk = disk(name = '05564_j_${
     max_size = '100Ki', max_file_segment_size = '32Ki', boundary_alignment = '32Ki', path = '05564_j_${DB}', disk = s3_disk)"
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE t_05564_j"
 
+echo "L: Replicated database"
+$CLICKHOUSE_CLIENT -m -q "
+    CREATE DATABASE ${REPLICATED_DB} ENGINE = Replicated('/test/05564/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/${REPLICATED_DB}', 's1', 'r1');
+    GRANT CREATE TABLE ON ${REPLICATED_DB}.* TO ${USER_NAME};
+    GRANT TABLE ENGINE ON ReplicatedMergeTree TO ${USER_NAME};"
+as_user "CREATE TABLE ${REPLICATED_DB}.t_05564_l ${TABLE} SETTINGS disk = $(s3_disk l)" --distributed_ddl_output_mode=none
+$CLICKHOUSE_CLIENT -q "EXISTS TABLE ${REPLICATED_DB}.t_05564_l"
+
 echo "R: RESTORE"
 $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE t_05564_r ${TABLE} SETTINGS disk = $(s3_disk r);
@@ -94,9 +110,20 @@ as_user "${RESTORE}" --restore_replace_external_engines_to_null=0
 as_user "${RESTORE}" --restore_replace_external_engines_to_null=1
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE t_05564_r2"
 
+echo "S: RESTORE ON CLUSTER"
+as_user "RESTORE TABLE ${DB}.t_05564_r AS ${DB}.t_05564_s ON CLUSTER test_shard_localhost FROM ${BACKUP} FORMAT Null" \
+    --distributed_ddl_output_mode=none
+$CLICKHOUSE_CLIENT -q "EXISTS TABLE t_05564_s"
+
 echo "G: with the S3 grant"
 $CLICKHOUSE_CLIENT -q "GRANT READ, WRITE ON S3 TO ${USER_NAME}"
 $CLICKHOUSE_CLIENT --user "${USER_NAME}" -m -q "
     CREATE TABLE t_05564_a ${TABLE} SETTINGS disk = $(s3_disk a);
     INSERT INTO t_05564_a SELECT number FROM numbers(10);
     SELECT count() FROM t_05564_a;"
+
+echo "T: a short ATTACH uses the disk of its stored definition"
+$CLICKHOUSE_CLIENT -q "REVOKE READ, WRITE ON S3 FROM ${USER_NAME}"
+$CLICKHOUSE_CLIENT --user "${USER_NAME}" -q "DETACH TABLE t_05564_a"
+as_user "ATTACH TABLE t_05564_a"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM t_05564_a"

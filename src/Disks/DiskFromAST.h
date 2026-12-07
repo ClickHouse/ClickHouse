@@ -1,6 +1,7 @@
 #pragma once
 #include <memory>
 #include <string>
+#include <Disks/DiskType.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 
@@ -22,7 +23,11 @@ namespace DiskFromAST
     /// `remote_url_allow_hosts` does not allow. For a table definition selecting a disk or a policy by name.
     void ensureDiskIsAllowed(const DiskPtr & disk, ContextPtr context, bool check_remote_hosts);
     void ensureStoragePolicyIsAllowed(const std::string & storage_policy_name, ContextPtr context, bool check_remote_hosts);
+    /// The grant on the source each backend of a custom disk stores data in. A disk from the server config needs none.
     void checkDiskSourceAccess(const DiskPtr & disk, ContextPtr context);
+    void checkObjectStorageSourceAccess(ObjectStorageType type, const ContextPtr & context);
+    /// Whether a `disk` setting in the subtree defines a disk, not names one.
+    bool definesDisk(const ASTPtr & ast);
     /// `stored_definition`: the definition was read from the metadata the server stored for the table (short `ATTACH`),
     /// so its credentials markers are kept as they are: they keep the identity of the disk, and are not honored unless `attach`.
     std::string createCustomDisk(

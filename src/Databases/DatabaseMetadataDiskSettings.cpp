@@ -57,7 +57,7 @@ void DatabaseMetadataDiskSettingsImpl::loadFromQuery(
     }
     auto disk = context->getDisk(value->safeGet<String>());
     chassert(disk);
-    if (!is_loading_from_existing_metadata)
+    if (!is_loading_from_existing_metadata && !stored_definition)
         DiskFromAST::checkDiskSourceAccess(disk, context);
 
     applyChanges(changes);

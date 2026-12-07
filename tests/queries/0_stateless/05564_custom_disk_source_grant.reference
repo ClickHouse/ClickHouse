@@ -1,6 +1,9 @@
 A: s3 disk
 READ, WRITE ON S3
 0
+0
+K: refused before the endpoint is contacted
+READ, WRITE ON S3
 B: s3 disk inside a cache disk
 READ, WRITE ON S3
 0
@@ -21,9 +24,18 @@ BAD_ARGUMENTS
 J: cache over a configured disk
 READ, WRITE ON S3
 0
+L: Replicated database
+READ, WRITE ON S3
+0
 R: RESTORE
 READ, WRITE ON S3
 READ, WRITE ON S3
 0
+S: RESTORE ON CLUSTER
+READ, WRITE ON *
+0
 G: with the S3 grant
+10
+T: a short ATTACH uses the disk of its stored definition
+allowed
 10

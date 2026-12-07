@@ -13,6 +13,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/FieldFromAST.h>
 #include <Parsers/isDiskFunction.h>
 #include <Interpreters/Context.h>
@@ -608,13 +609,40 @@ std::optional<AccessTypeObjects::Source> getSourceOfObjectStorage(ObjectStorageT
 
 }
 
+void DiskFromAST::checkObjectStorageSourceAccess(ObjectStorageType type, const ContextPtr & context)
+{
+    if (const auto source = getSourceOfObjectStorage(type))
+        context->checkAccess(AccessType::READ | AccessType::WRITE, AccessTypeObjects::toStringSource(*source));
+}
+
 void DiskFromAST::checkDiskSourceAccess(const DiskPtr & disk, ContextPtr context)
 {
     if (!disk->isCustomDisk())
         return;
 
-    if (const auto source = getSourceOfObjectStorage(disk->getDataSourceDescription().object_storage_type))
-        context->checkAccess(AccessType::READ | AccessType::WRITE, AccessTypeObjects::toStringSource(*source));
+    /// `encrypted` and `read_only` wrap a disk; a `cache` layer holds the object storages of the disk it wraps.
+    DiskPtr inner = disk;
+    while (!dynamic_cast<const DiskObjectStorage *>(inner.get()) && inner->getDelegateDiskIfExists())
+        inner = inner->getDelegateDiskIfExists();
+
+    if (const auto * object_disk = dynamic_cast<const DiskObjectStorage *>(inner.get()))
+        for (const auto & [_, storage] : object_disk->getObjectStorages())
+            checkObjectStorageSourceAccess(storage->getType(), context);
+}
+
+bool DiskFromAST::definesDisk(const ASTPtr & ast)
+{
+    checkStackSize();
+    if (!ast)
+        return false;
+
+    if (const auto * set_query = ast->as<ASTSetQuery>())
+    {
+        if (std::ranges::any_of(set_query->changes, [](const SettingChange & change)
+            { return change.name == "disk" && change.value.getType() != Field::Types::String; }))
+            return true;
+    }
+    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return definesDisk(child); });
 }
 
 }
