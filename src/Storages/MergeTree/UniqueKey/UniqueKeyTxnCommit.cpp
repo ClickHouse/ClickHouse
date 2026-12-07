@@ -295,7 +295,7 @@ ProbeTargetPartPtr UniqueKeyTxnCommit::InsertCommit::makeSSTProbeTarget(const Me
     return std::make_shared<SSTProbeTargetPart>(
         target,
         delete_bitmap_store.readLatestBitmap(target->info),
-        target->getOrOpenSSTReader(incomingBlock().rows(), context->getSettingsRef()));
+        target->getOrOpenSSTReader());
 #else
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
         "UNIQUE KEY duplicate probing requires RocksDB support (USE_ROCKSDB=1)");
