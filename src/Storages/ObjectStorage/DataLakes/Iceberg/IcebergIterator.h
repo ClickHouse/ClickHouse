@@ -70,6 +70,7 @@ private:
         const Iceberg::DeletionVectorObject & deletion_vector,
         const Iceberg::IcebergPathFromMetadata & puffin_file,
         const Iceberg::IcebergPathFromMetadata & data_file);
+    std::optional<String> storageIdentity(const Iceberg::IcebergPathFromMetadata & path) const;
 
     LoggerPtr logger;
     ObjectStoragePtr object_storage;

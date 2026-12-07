@@ -91,7 +91,9 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
     , context(std::move(context_))
     , external_storages(external_storages_)
 {
-    data_file_identity = path_resolver.tryStorageIdentity(iceberg_object_info->info.data_object_file_path_key);
+    data_file_identity = tryResolveStorageIdentity(
+        path_resolver.getTableLocation(), iceberg_object_info->info.data_object_file_path_key, object_storage, external_storages, context,
+        path_resolver);
 
     /// Create filter on the data object to get interested rows
     auto iceberg_data_path = iceberg_object_info->info.data_object_file_path_key.serialize();
@@ -285,8 +287,9 @@ bool IcebergPositionDeletesReader::namesDataFileInAnotherSpelling(std::string_vi
     if (file_to_delete != last_checked_file)
     {
         last_checked_file = file_to_delete;
-        last_checked_file_matches
-            = path_resolver.tryStorageIdentity(IcebergPathFromMetadata::deserialize(last_checked_file)) == data_file_identity;
+        last_checked_file_matches = tryResolveStorageIdentity(
+            path_resolver.getTableLocation(), IcebergPathFromMetadata::deserialize(last_checked_file), object_storage,
+            external_storages, context, path_resolver) == data_file_identity;
     }
     return last_checked_file_matches;
 }

@@ -6,6 +6,7 @@
 #include <Common/maskSensitiveQueryParameters.h>
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -104,6 +105,10 @@ enum class PositionDeleteScope
     ThisFile, /// Attach without row-group pruning by the raw data file path: it may be spelled differently in the rows.
 };
 
+/// The storage object that a path names, the same for paths that name one object, as `tryResolveStorageIdentity` computes it;
+/// std::nullopt if the path cannot be resolved.
+using StorageIdentityFunction = std::function<std::optional<String>(const IcebergPathFromMetadata &)>;
+
 /// The parts of a path that `IcebergPathResolver::matchPositionDeleteBounds` compares, computed once per path.
 struct PositionDeleteMatchKey
 {
@@ -145,17 +150,15 @@ public:
     /// Convert a metadata path to an actual storage path for I/O operations.
     /// Throws `BAD_ARGUMENTS` for a path that names no file of the configured storage.
     [[nodiscard]] String resolve(const IcebergPathFromMetadata & metadata_path) const;
-
-    /// A key for the storage object that `resolve(metadata_path)` addresses, the same for paths the storage treats alike.
-    [[nodiscard]] String storageIdentity(const IcebergPathFromMetadata & metadata_path) const;
-    /// `std::nullopt` instead of the exception of `resolve`.
-    [[nodiscard]] std::optional<String> tryStorageIdentity(const IcebergPathFromMetadata & metadata_path) const;
+    /// `std::nullopt` instead of the `BAD_ARGUMENTS` exception of `resolve`.
+    [[nodiscard]] std::optional<String> tryResolve(const IcebergPathFromMetadata & metadata_path) const;
 
     /// The text in front of the first component of `path` (scheme and authority, or `/`) if no component is empty, `.` or `..`.
     /// Another spelling of the same file continues it with a byte other than `/` only if it has such a component.
     static std::optional<std::string_view> canonicalPrefix(std::string_view path);
 
-    [[nodiscard]] PositionDeleteMatchKey positionDeleteMatchKey(const IcebergPathFromMetadata & path) const;
+    /// `identity` is the storage identity of `path`, see `StorageIdentityFunction`.
+    [[nodiscard]] static PositionDeleteMatchKey positionDeleteMatchKey(const IcebergPathFromMetadata & path, std::optional<String> identity);
 
     /// Which rows of a position delete file with these manifest bounds of `file_path` can name `data_file_path`.
     /// The keys are `positionDeleteMatchKey` of the paths, default-constructed for an absent bound.
@@ -208,7 +211,6 @@ public:
 private:
     [[nodiscard]] bool isInForeignNamespace(const String & raw_path) const;
     [[nodiscard]] ParsedPath parse(std::string_view path) const;
-    [[nodiscard]] std::optional<String> resolveImpl(const String & raw_path) const;
     [[noreturn]] void throwUnresolvable(const IcebergPathFromMetadata & metadata_path) const;
 
     String table_location;

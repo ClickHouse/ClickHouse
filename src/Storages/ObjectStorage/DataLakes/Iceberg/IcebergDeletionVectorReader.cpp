@@ -92,7 +92,7 @@ void checkIcebergDeletionVectorBlob(
     Int64 content_size_in_bytes,
     const IcebergPathFromMetadata & data_file,
     const IcebergPathFromMetadata & puffin_file,
-    const IcebergPathResolver & path_resolver)
+    const StorageIdentityFunction & storage_identity)
 {
     auto it = descriptors.blobs.find({content_offset, content_size_in_bytes});
     if (it == descriptors.blobs.end() || it->second.type != PUFFIN_DELETION_VECTOR_BLOB_TYPE)
@@ -112,9 +112,8 @@ void checkIcebergDeletionVectorBlob(
     /// The footer may spell the path of the data file differently, like `file:/x` for `file:///x`, as the manifest entry
     /// of the vector may in its `referenced_data_file`: paths that resolve to one file of the storage name the same
     /// data file, see `IcebergPathResolver::matchPositionDeleteBounds`.
-    const auto data_file_identity = path_resolver.tryStorageIdentity(data_file);
-    if (data_file_identity
-        && path_resolver.tryStorageIdentity(IcebergPathFromMetadata::deserialize(referenced_data_file)) == data_file_identity)
+    const auto data_file_identity = storage_identity(data_file);
+    if (data_file_identity && storage_identity(IcebergPathFromMetadata::deserialize(referenced_data_file)) == data_file_identity)
         return;
 
     throw Exception(

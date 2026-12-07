@@ -298,8 +298,8 @@ void IcebergIterator::ensureDeletesReady()
             LOG_DEBUG(logger, "Taken {} position deletes file and {} equality deletes files in iceberg iterator", position_deletes_files.size(), equality_deletes_files.size());
             std::sort(equality_deletes_files.begin(), equality_deletes_files.end());
             std::sort(position_deletes_files.begin(), position_deletes_files.end());
-            const auto & path_resolver = persistent_components.path_resolver;
-            position_deletes_by_data_file = Iceberg::groupPositionDeletesByDataFile(position_deletes_files, path_resolver);
+            auto storage_identity = [this](const Iceberg::IcebergPathFromMetadata & path) { return storageIdentity(path); };
+            position_deletes_by_data_file = Iceberg::groupPositionDeletesByDataFile(position_deletes_files, storage_identity);
             const auto & other_position_deletes = position_deletes_by_data_file.other;
             std::vector<std::pair<Iceberg::PositionDeleteMatchKey, Iceberg::PositionDeleteMatchKey>> bound_keys;
             bound_keys.reserve(other_position_deletes.size());
@@ -307,8 +307,10 @@ void IcebergIterator::ensureDeletesReady()
             {
                 const auto & lower = position_delete->parsed_entry->lower_reference_data_file_path;
                 const auto & upper = position_delete->parsed_entry->upper_reference_data_file_path;
-                auto lower_key = lower ? path_resolver.positionDeleteMatchKey(*lower) : Iceberg::PositionDeleteMatchKey{};
-                auto upper_key = upper == lower ? lower_key : (upper ? path_resolver.positionDeleteMatchKey(*upper) : Iceberg::PositionDeleteMatchKey{});
+                auto match_key = [&](const Iceberg::IcebergPathFromMetadata & path)
+                { return Iceberg::IcebergPathResolver::positionDeleteMatchKey(path, storageIdentity(path)); };
+                auto lower_key = lower ? match_key(*lower) : Iceberg::PositionDeleteMatchKey{};
+                auto upper_key = upper == lower ? lower_key : (upper ? match_key(*upper) : Iceberg::PositionDeleteMatchKey{});
                 bound_keys.emplace_back(std::move(lower_key), std::move(upper_key));
             }
             position_delete_bound_keys = std::move(bound_keys);
@@ -447,6 +449,13 @@ void IcebergIterator::checkDeletionVectorBlob(
         deletion_vector.content_size_in_bytes,
         data_file,
         puffin_file,
+        [this](const Iceberg::IcebergPathFromMetadata & path) { return storageIdentity(path); });
+}
+
+std::optional<String> IcebergIterator::storageIdentity(const Iceberg::IcebergPathFromMetadata & path) const
+{
+    return tryResolveStorageIdentity(
+        persistent_components.table_location, path, object_storage, *external_storages, local_context,
         persistent_components.path_resolver);
 }
 
@@ -593,7 +602,8 @@ ObjectInfoPtr IcebergIterator::next(size_t)
         if (suitable_position_deletes != 0)
         {
             const auto & path_resolver = persistent_components.path_resolver;
-            const auto data_file_key = path_resolver.positionDeleteMatchKey(data_file_path);
+            const auto data_file_key = Iceberg::IcebergPathResolver::positionDeleteMatchKey(
+                data_file_path, Iceberg::IcebergPathFromMetadata::makeStorageIdentity(storage_to_use, resolved_key).serialize());
             /// Both bounds name this data file, possibly spelled otherwise, so no bounds check is needed.
             const auto & single_data_file = position_deletes_by_data_file.single_data_file;
             if (auto it = data_file_key.identity ? single_data_file.find(*data_file_key.identity) : single_data_file.end();

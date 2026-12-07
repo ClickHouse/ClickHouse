@@ -602,3 +602,42 @@ def test_position_delete_does_not_match_external_file_with_same_key(started_clus
         f"SELECT id FROM icebergS3({args}) ORDER BY id",
         settings={"use_roaring_bitmap_iceberg_positional_deletes": use_roaring_bitmap, "use_iceberg_metadata_files_cache": 0})
     assert result == "1\n3\n4\n5\n6\n"
+
+
+def test_position_delete_does_not_match_external_file_whose_key_contains_table_path(started_cluster_iceberg_with_spark):
+    instance = started_cluster_iceberg_with_spark.instances["node1"]
+    spark = started_cluster_iceberg_with_spark.spark_session
+    base_bucket = started_cluster_iceberg_with_spark.minio_bucket
+
+    TABLE_NAME = f"test_external_table_path_delete_{get_uuid_str()}"
+    spark.sql(
+        f"CREATE TABLE {TABLE_NAME} (id INT, value STRING) USING iceberg "
+        f"TBLPROPERTIES ('format-version'='2', 'write.delete.mode'='merge-on-read')")
+    spark.sql(f"INSERT INTO {TABLE_NAME} VALUES (1, 'alpha'), (2, 'beta'), (3, 'gamma')")
+    spark.sql(f"INSERT INTO {TABLE_NAME} VALUES (4, 'delta'), (5, 'epsilon'), (6, 'zeta')")
+    spark.sql(f"DELETE FROM {TABLE_NAME} WHERE id = 2")
+    default_upload_directory(started_cluster_iceberg_with_spark, "s3", f"/iceberg_data/default/{TABLE_NAME}/", f"/iceberg_data/default/{TABLE_NAME}/")
+
+    temp_dir, host_path, base_path = _download_table_for_relocation(started_cluster_iceberg_with_spark, TABLE_NAME)
+    args = get_query_args("s3", started_cluster_iceberg_with_spark, base_path)
+    path_of = lambda id: instance.query(
+        f"SELECT _path FROM icebergS3({args}) WHERE id = {id}", settings={"use_iceberg_metadata_files_cache": 0}).strip()
+    deleted_file_path, moved_file_path = path_of(1), path_of(4)
+    assert deleted_file_path.startswith("/") and moved_file_path.startswith("/"), (deleted_file_path, moved_file_path)
+
+    # The second data file moves outside the table directory, in the same bucket, to a key that is the key of the first
+    # one with a prefix. The delete file of the first one keeps its bounds, which name only the first one.
+    external_key = f"external/{deleted_file_path.lstrip('/')}"
+    started_cluster_iceberg_with_spark.default_s3_uploader.upload_file(
+        os.path.join(host_path, "data", os.path.basename(moved_file_path)), external_key)
+    for mf in find_files(os.path.join(host_path, "metadata"), ".avro"):
+        if os.path.basename(mf).startswith("snap-") or _manifest_lists_delete_files(mf):
+            continue
+        modify_avro_file(mf, ["data_file", "file_path"],
+                         lambda p: f"s3a://{base_bucket}/{external_key}" if p == moved_file_path else p)
+        started_cluster_iceberg_with_spark.default_s3_uploader.upload_file(mf, f"{base_path}/{os.path.relpath(mf, host_path)}")
+
+    shutil.rmtree(temp_dir)
+
+    result = instance.query(f"SELECT id FROM icebergS3({args}) ORDER BY id", settings={"use_iceberg_metadata_files_cache": 0})
+    assert result == "1\n3\n4\n5\n6\n"

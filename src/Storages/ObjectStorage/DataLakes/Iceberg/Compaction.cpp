@@ -88,7 +88,7 @@ struct DataFilePlan
     DataFileStatistics statistics;
     UInt64 new_records_count = 0;
     UInt64 new_bytes_count = 0;
-    Iceberg::PositionDeleteMatchKey match_key; /// positionDeleteMatchKey of the data file path
+    Iceberg::PositionDeleteMatchKey match_key; /// positionDeleteMatchKey of the data file path, set once the file is resolved
 };
 
 struct ManifestFilePlan
@@ -346,7 +346,7 @@ static Plan getPlan(
                         .partition_specification = data_file->common_partition_specification,
                         .patched_path = plan.generator.generateDataFileName(),
                         .statistics = DataFileStatistics(current_schema),
-                        .match_key = persistent_table_components.path_resolver.positionDeleteMatchKey(data_file->parsed_entry->file_path_key)});
+                        .match_key = {}});
                     plan.path_to_data_file[data_file_path] = data_file_ptr;
                     plan.partitions[partition_index].push_back(data_file_ptr);
                 }
@@ -384,7 +384,10 @@ static Plan getPlan(
             context,
             persistent_table_components.path_resolver);
 
-        storage_identities.emplace(data_file_path, IcebergPathFromMetadata::makeStorageIdentity(resolved_storage, resolved_key).serialize());
+        const auto & identity
+            = storage_identities.emplace(data_file_path, IcebergPathFromMetadata::makeStorageIdentity(resolved_storage, resolved_key).serialize())
+                  .first->second;
+        data_file->match_key = Iceberg::IcebergPathResolver::positionDeleteMatchKey(data_file_path, identity);
         if (isObjectInTableDirectory(
                 resolved_storage, resolved_key, object_storage, persistent_table_components.table_path))
             plan.replaced_files.insert(resolved_key);
@@ -445,8 +448,16 @@ static Plan getPlan(
         /// so a data file outside them has no deleted rows recorded in this delete file.
         const auto & lower = delete_file->parsed_entry->lower_reference_data_file_path;
         const auto & upper = delete_file->parsed_entry->upper_reference_data_file_path;
-        const auto lower_key = lower ? persistent_table_components.path_resolver.positionDeleteMatchKey(*lower) : Iceberg::PositionDeleteMatchKey{};
-        const auto upper_key = upper ? persistent_table_components.path_resolver.positionDeleteMatchKey(*upper) : Iceberg::PositionDeleteMatchKey{};
+        auto match_key = [&](const Iceberg::IcebergPathFromMetadata & path)
+        {
+            return Iceberg::IcebergPathResolver::positionDeleteMatchKey(
+                path,
+                tryResolveStorageIdentity(
+                    persistent_table_components.table_location, path, object_storage, external_storages, context,
+                    persistent_table_components.path_resolver));
+        };
+        const auto lower_key = lower ? match_key(*lower) : Iceberg::PositionDeleteMatchKey{};
+        const auto upper_key = upper ? match_key(*upper) : Iceberg::PositionDeleteMatchKey{};
         const auto & delete_file_specification = *delete_file->common_partition_specification;
 
         for (auto & data_file : plan.partitions[partition_index])

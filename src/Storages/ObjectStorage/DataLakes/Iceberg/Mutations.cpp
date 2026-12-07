@@ -806,7 +806,14 @@ static DeletionVectorPlan planDeletionVectors(
     }
     std::sort(position_deletes.begin(), position_deletes.end());
     const auto & path_resolver = persistent_table_components.path_resolver;
-    const auto position_deletes_by_data_file = groupPositionDeletesByDataFile(position_deletes, path_resolver);
+    auto storage_identity = [&](const IcebergPathFromMetadata & path)
+    {
+        return tryResolveStorageIdentity(
+            persistent_table_components.table_location, path, object_storage, external_storages, context, path_resolver);
+    };
+    auto match_key = [&](const IcebergPathFromMetadata & path)
+    { return IcebergPathResolver::positionDeleteMatchKey(path, storage_identity(path)); };
+    const auto position_deletes_by_data_file = groupPositionDeletesByDataFile(position_deletes, storage_identity);
     /// The keys of the bounds of `position_deletes_by_data_file.other`, in its order.
     std::vector<std::pair<PositionDeleteMatchKey, PositionDeleteMatchKey>> bound_keys;
     bound_keys.reserve(position_deletes_by_data_file.other.size());
@@ -815,8 +822,8 @@ static DeletionVectorPlan planDeletionVectors(
         const auto & lower = position_delete->parsed_entry->lower_reference_data_file_path;
         const auto & upper = position_delete->parsed_entry->upper_reference_data_file_path;
         bound_keys.emplace_back(
-            lower ? path_resolver.positionDeleteMatchKey(*lower) : PositionDeleteMatchKey{},
-            upper ? path_resolver.positionDeleteMatchKey(*upper) : PositionDeleteMatchKey{});
+            lower ? match_key(*lower) : PositionDeleteMatchKey{},
+            upper ? match_key(*upper) : PositionDeleteMatchKey{});
     }
 
     std::unordered_set<size_t> manifests_to_rewrite;
@@ -828,7 +835,7 @@ static DeletionVectorPlan planDeletionVectors(
         auto & matched_file = matched_file_it->second;
         const auto & data_file_path = matched_file.entry->parsed_entry->file_path_key;
 
-        const auto data_file_key = path_resolver.positionDeleteMatchKey(data_file_path);
+        const auto data_file_key = match_key(data_file_path);
 
         auto object_info = std::make_shared<IcebergDataObjectInfo>(
             matched_file.entry, data_file_path.serialize(), current_schema_id,
@@ -842,7 +849,7 @@ static DeletionVectorPlan planDeletionVectors(
                 /// The `referenced_data_file` of a deletion vector may spell the data file path differently.
                 const auto & referenced = delete_entry.referenced_data_file_path;
                 if (referenced != data_file_path
-                    && !(referenced && data_file_key.identity && path_resolver.tryStorageIdentity(*referenced) == data_file_key.identity))
+                    && !(referenced && data_file_key.identity && storage_identity(*referenced) == data_file_key.identity))
                     return;
                 object_info->addDeletionVector(position_delete, delete_path);
                 plan.replaced_deletion_vectors.push_back(position_delete);

@@ -222,7 +222,7 @@ std::span<const ProcessedManifestFileEntryPtr> defineDeletesSpan(
     LoggerPtr logger);
 
 /// Position delete files whose `file_path` lower and upper bounds are the same resolvable data file path, by its
-/// `IcebergPathResolver::storageIdentity`, and the other ones, each in the order of the input.
+/// `storage_identity`, and the other ones, each in the order of the input.
 struct PositionDeletesByDataFile
 {
     std::unordered_map<String, std::vector<ProcessedManifestFileEntryPtr>> single_data_file;
@@ -230,7 +230,7 @@ struct PositionDeletesByDataFile
 };
 
 PositionDeletesByDataFile groupPositionDeletesByDataFile(
-    const std::vector<ProcessedManifestFileEntryPtr> & position_deletes, const IcebergPathResolver & path_resolver);
+    const std::vector<ProcessedManifestFileEntryPtr> & position_deletes, const StorageIdentityFunction & storage_identity);
 
 }
 

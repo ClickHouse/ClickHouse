@@ -289,8 +289,9 @@ IcebergPathResolver::ParsedPath IcebergPathResolver::parse(std::string_view path
     return parsePath(path, blob_storage.isFilesystem());
 }
 
-std::optional<String> IcebergPathResolver::resolveImpl(const String & raw_path) const
+std::optional<String> IcebergPathResolver::tryResolve(const IcebergPathFromMetadata & metadata_path) const
 {
+    const auto & raw_path = metadata_path.serialize();
     if (relative_location_not_under_root && !raw_path.starts_with('/') && !hasIcebergURIScheme(raw_path))
         return raw_path;
 
@@ -372,32 +373,8 @@ void IcebergPathResolver::throwUnresolvable(const IcebergPathFromMetadata & meta
 
 String IcebergPathResolver::resolve(const IcebergPathFromMetadata & metadata_path) const
 {
-    if (auto resolved = resolveImpl(metadata_path.serialize()))
+    if (auto resolved = tryResolve(metadata_path))
         return std::move(*resolved);
-    throwUnresolvable(metadata_path);
-}
-
-std::optional<String> IcebergPathResolver::tryStorageIdentity(const IcebergPathFromMetadata & metadata_path) const
-{
-    auto path = resolveImpl(metadata_path.serialize());
-    if (!path)
-        return std::nullopt;
-    /// A filesystem names `a/./b`, `a//b` and `a/b/` as `a/b`; an object key is a byte string.
-    if (blob_storage.isFilesystem())
-        return String(trimTrailingSlashes(std::filesystem::path(*path).lexically_normal().string()));
-    /// As in `S3ObjectStorage::splitBucketAndKey`, a fully qualified path names its bucket whatever its scheme.
-    if (blob_storage.type_name == "s3")
-    {
-        if (auto qualified = trySplitFullyQualifiedObjectPath(*path))
-            return fmt::format("{}/{}", qualified->object_namespace, qualified->key);
-    }
-    return fmt::format("{}/{}", blob_storage.namespace_name, *path);
-}
-
-String IcebergPathResolver::storageIdentity(const IcebergPathFromMetadata & metadata_path) const
-{
-    if (auto identity = tryStorageIdentity(metadata_path))
-        return std::move(*identity);
     throwUnresolvable(metadata_path);
 }
 
@@ -413,9 +390,9 @@ std::optional<std::string_view> IcebergPathResolver::canonicalPrefix(std::string
     return path.substr(0, parsed.path_begin);
 }
 
-PositionDeleteMatchKey IcebergPathResolver::positionDeleteMatchKey(const IcebergPathFromMetadata & path) const
+PositionDeleteMatchKey IcebergPathResolver::positionDeleteMatchKey(const IcebergPathFromMetadata & path, std::optional<String> identity)
 {
-    PositionDeleteMatchKey key{.identity = tryStorageIdentity(path), .canonical_prefix = std::nullopt};
+    PositionDeleteMatchKey key{.identity = std::move(identity), .canonical_prefix = std::nullopt};
     if (auto prefix = canonicalPrefix(path.serialize()))
         key.canonical_prefix = String(*prefix);
     return key;

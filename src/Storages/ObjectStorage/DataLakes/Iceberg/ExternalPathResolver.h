@@ -30,7 +30,11 @@ struct SchemeAuthorityKey
 
 #if USE_AVRO
 
-namespace Iceberg { class IcebergPathResolver; }
+namespace Iceberg
+{
+class IcebergPathResolver;
+class IcebergPathFromMetadata;
+}
 
 struct ExternalStorageCache
 {
@@ -84,6 +88,17 @@ std::pair<ObjectStoragePtr, std::string> resolveObjectStorageForPath(
     const Iceberg::IcebergPathResolver & path_resolver,
     std::optional<bool> * in_table_directory = nullptr,
     VerifiedLocalDirectories * verified_directories = nullptr);
+
+/// The object that `resolveObjectStorageForPath` opens for `path`, named by `IcebergPathFromMetadata::makeStorageIdentity`, so that
+/// paths spelling one object differently have equal identities. Grants and restrictions of the session are not checked, as nothing
+/// is read. std::nullopt if a read would refuse to resolve the path.
+std::optional<std::string> tryResolveStorageIdentity(
+    const std::string & table_location,
+    const Iceberg::IcebergPathFromMetadata & path,
+    const ObjectStoragePtr & base_storage,
+    ExternalStorageCache & external_storages,
+    const ContextPtr & context,
+    const Iceberg::IcebergPathResolver & path_resolver);
 
 /// Resolves the storage of a new file at `path` as a scan resolves it, but checks the `WRITE` grant instead of `READ`.
 std::pair<ObjectStoragePtr, std::string> resolveObjectStorageForWrite(

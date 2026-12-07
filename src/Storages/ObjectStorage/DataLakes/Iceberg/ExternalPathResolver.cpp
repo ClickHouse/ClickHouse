@@ -459,6 +459,8 @@ struct PathAccessCheck
 };
 }
 
+/// With `for_storage_identity`, the storage and key are resolved as for a read, but nothing is read, so neither grants nor
+/// restrictions of the session are checked; std::nullopt for a path that a read refuses to resolve.
 static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObjectStorageForPathImpl(
     const std::string & table_location,
     const std::string & path,
@@ -469,7 +471,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
     PathAccessCheck * access_check,
     const Iceberg::IcebergPathResolver * path_resolver,
     std::optional<bool> * in_table_directory = nullptr,
-    VerifiedLocalDirectories * verified_directories = nullptr)
+    VerifiedLocalDirectories * verified_directories = nullptr,
+    bool for_storage_identity = false)
 {
     if (path.empty())
         return std::nullopt;
@@ -477,7 +480,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
     auto check_local_path_inside_user_files = [&](const std::string & local_path)
     {
         /// `clickhouse-local` intentionally leaves `user_files_path` unrestricted.
-        if (context->getApplicationType() != Context::ApplicationType::SERVER)
+        if (context->getApplicationType() != Context::ApplicationType::SERVER || for_storage_identity)
             return;
 
         const auto target_path = std::filesystem::path(local_path).lexically_normal();
@@ -506,6 +509,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
     /// A background operation has no user whose grants could allow the path. Returns whether the grant is to be checked.
     auto check_not_background = [&]
     {
+        if (for_storage_identity)
+            return false;
         if (!context->isBackgroundContext())
             return true;
         if (access_check)
@@ -544,6 +549,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
     /// The base storage resolves a scheme-less path, which may name a key outside the table directory.
     auto check_base_storage_access = [&](const std::string & key)
     {
+        if (for_storage_identity)
+            return;
         const bool is_in_table_directory = isObjectInTableDirectory(
             base_storage, key, base_storage, path_resolver->getTableRoot(), verified_directories);
         if (in_table_directory)
@@ -596,6 +603,13 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
     /// The path resolver resolves a path spelled under `location` literally, or a scheme-less path, in the base storage.
     auto resolve_in_base_storage = [&]() -> std::optional<std::pair<DB::ObjectStoragePtr, std::string>>
     {
+        if (for_storage_identity)
+        {
+            auto key = path_resolver->tryResolve(Iceberg::IcebergPathFromMetadata::deserialize(path));
+            if (!key)
+                return std::nullopt;
+            return std::make_pair(base_storage, std::move(*key));
+        }
         if (path_resolver)
             check_base_storage_access(path_resolver->resolve(Iceberg::IcebergPathFromMetadata::deserialize(path)));
         return std::nullopt;
@@ -692,6 +706,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
 
         if (!remote_authority.empty() && !access_check)
         {
+            if (for_storage_identity)
+                return std::nullopt;
             check_access();
             throw DB::Exception(
                 DB::ErrorCodes::BAD_ARGUMENTS,
@@ -713,6 +729,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
 
     auto check_remote_host = [&](const std::string & url)
     {
+        if (for_storage_identity)
+            return;
         context->getGlobalContext()->getRemoteHostFilter().checkURL(Poco::URI(url));
     };
 
@@ -733,6 +751,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         /// Storages are shared per bucket and read the latest object version, so a pinned version cannot be honored.
         if (!s3_uri.version_id.empty() && !access_check)
         {
+            if (for_storage_identity)
+                return std::nullopt;
             check_access();
             throw DB::Exception(
                 DB::ErrorCodes::NOT_IMPLEMENTED,
@@ -859,8 +879,9 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         check_access();
         if (access_check != nullptr)
             return std::nullopt;
-        S3::URI(endpoint_to_use, /*allow_archive_path_syntax*/ false, /*keep_presigned_query_parameters*/ true, endpoint_uri_style)
-            .checkRemoteHostFilter(context->getGlobalContext()->getRemoteHostFilter());
+        if (!for_storage_identity)
+            S3::URI(endpoint_to_use, /*allow_archive_path_syntax*/ false, /*keep_presigned_query_parameters*/ true, endpoint_uri_style)
+                .checkRemoteHostFilter(context->getGlobalContext()->getRemoteHostFilter());
 
         /// Include session restrictions in the cache identity to prevent reuse of a privileged client.
         const bool restricts_server_credentials = context->shouldRestrictUserQueryS3Credentials();
@@ -1042,7 +1063,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
     const std::string type_for_factory = factoryTypeForScheme(target_scheme_normalized);
     if (type_for_factory.empty())
     {
-        if (access_check)
+        if (access_check || for_storage_identity)
             return std::nullopt;
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Unsupported storage scheme '{}' in path '{}'", target_scheme_normalized, path);
     }
@@ -1086,12 +1107,16 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             const std::string base_account = azureAccountFromServiceUrl(conn_params.getConnectionURL());
 
             if (!target_account.empty() && !base_account.empty() && target_account != base_account)
+            {
+                if (for_storage_identity)
+                    return std::nullopt;
                 throw DB::Exception(
                     DB::ErrorCodes::BAD_ARGUMENTS,
                     "Iceberg metadata references Azure storage account '{}', which differs from the table's "
                     "base account '{}'. Reading across Azure accounts is not supported; configure access to "
                     "account '{}'.",
                     account_name, base_account, account_name);
+            }
 
             /// An authority with a host names the endpoint as well, e.g. of another cloud, which the cloned client would not reach.
             const auto at_pos = target_decomposed.authority.find('@');
@@ -1102,11 +1127,15 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
                     = Poco::toLower(Poco::URI(azureServiceUrlFromAbfsAuthority(target_decomposed.authority)).getAuthority());
                 const auto base_endpoint = Poco::toLower(Poco::URI(conn_params.getConnectionURL()).getAuthority());
                 if (target_endpoint != base_endpoint)
+                {
+                    if (for_storage_identity)
+                        return std::nullopt;
                     throw DB::Exception(
                         DB::ErrorCodes::BAD_ARGUMENTS,
                         "Iceberg metadata references Azure endpoint '{}', which differs from the table's base endpoint '{}'. "
                         "Reading across Azure endpoints is not supported.",
                         target_endpoint, base_endpoint);
+                }
             }
 
             check_remote_host(conn_params.getConnectionURL());
@@ -1153,7 +1182,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
                 supersedes_prefix);
 
             /// The cached clone may have been built for a session that allows the server's own identity.
-            checkSessionMayUseServerIdentity(*storage_and_key.first, context);
+            if (!for_storage_identity)
+                checkSessionMayUseServerIdentity(*storage_and_key.first, context);
             return storage_and_key;
         }
     }
@@ -1171,13 +1201,17 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
     {
         azure_service_url = azureServiceUrlFromAbfsAuthority(target_decomposed.authority);
         if (azure_service_url.empty())
+        {
+            if (for_storage_identity)
+                return std::nullopt;
             throw DB::Exception(
                 DB::ErrorCodes::BAD_ARGUMENTS, "Azure path '{}' does not specify a storage account", maskCredentialsInURI(path));
+        }
     }
 
     /// The client built below has no credentials, so it would use the server's own identity. Checked before the cache
     /// lookup, because a cached client may have been built for a session that allows it.
-    if (target_scheme_normalized == "abfs" && context->shouldRestrictUserQueryS3Credentials())
+    if (target_scheme_normalized == "abfs" && context->shouldRestrictUserQueryS3Credentials() && !for_storage_identity)
         throw DB::Exception(
             DB::ErrorCodes::ACCESS_DENIED,
             "Iceberg metadata references Azure path '{}' outside the table's storage, which can only be read with the server's own "
@@ -1315,6 +1349,22 @@ std::pair<DB::ObjectStoragePtr, std::string> resolveObjectStorageForPath(
             verified_directories))
         return *resolved;
     return {base_storage, path_resolver.resolve(Iceberg::IcebergPathFromMetadata::deserialize(path))};
+}
+
+std::optional<std::string> tryResolveStorageIdentity(
+    const std::string & table_location,
+    const Iceberg::IcebergPathFromMetadata & path,
+    const DB::ObjectStoragePtr & base_storage,
+    ExternalStorageCache & external_storages,
+    const DB::ContextPtr & context,
+    const Iceberg::IcebergPathResolver & path_resolver)
+{
+    auto resolved = tryResolveObjectStorageForPathImpl(
+        table_location, path.serialize(), base_storage, external_storages, context, DB::AccessType::READ, /*access_check*/ nullptr,
+        &path_resolver, /*in_table_directory*/ nullptr, /*verified_directories*/ nullptr, /*for_storage_identity*/ true);
+    if (!resolved)
+        return std::nullopt;
+    return Iceberg::IcebergPathFromMetadata::makeStorageIdentity(resolved->first, resolved->second).serialize();
 }
 
 std::pair<DB::ObjectStoragePtr, std::string> resolveObjectStorageForWrite(

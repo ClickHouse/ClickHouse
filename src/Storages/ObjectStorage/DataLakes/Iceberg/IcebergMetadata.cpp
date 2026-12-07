@@ -1885,11 +1885,11 @@ namespace
 std::optional<UInt64> countDeletedRows(
     const std::vector<ProcessedManifestFileEntryPtr> & data_files,
     const std::vector<ProcessedManifestFileEntryPtr> & position_deletes,
-    const IcebergPathResolver & path_resolver,
+    const StorageIdentityFunction & storage_identity,
     const std::function<void(const String &)> & check_path_readable,
     LoggerPtr log)
 {
-    auto grouped = groupPositionDeletesByDataFile(position_deletes, path_resolver);
+    auto grouped = groupPositionDeletesByDataFile(position_deletes, storage_identity);
     if (!grouped.other.empty())
         LOG_DEBUG(
             log, "The row estimate does not subtract {} position delete files not scoped to one resolvable data file", grouped.other.size());
@@ -1904,7 +1904,7 @@ std::optional<UInt64> countDeletedRows(
 
     for (const auto & data_file : data_files)
     {
-        const auto data_file_identity = path_resolver.tryStorageIdentity(data_file->parsed_entry->file_path_key);
+        const auto data_file_identity = storage_identity(data_file->parsed_entry->file_path_key);
         if (!data_file_identity)
             continue;
         const auto it = grouped.single_data_file.find(*data_file_identity);
@@ -2172,7 +2172,12 @@ IcebergMetadata::estimateRead(
         }
     }
 
-    const auto deleted_rows = countDeletedRows(remaining_data_files, position_deletes, persistent_components.path_resolver, check_path_readable, log);
+    auto storage_identity = [&](const IcebergPathFromMetadata & path)
+    {
+        return tryResolveStorageIdentity(
+            persistent_components.table_location, path, object_storage, *external_storages, context, persistent_components.path_resolver);
+    };
+    const auto deleted_rows = countDeletedRows(remaining_data_files, position_deletes, storage_identity, check_path_readable, log);
     if (!deleted_rows)
         return estimate;
     column_statistics.subtractDeletedRows(*deleted_rows);

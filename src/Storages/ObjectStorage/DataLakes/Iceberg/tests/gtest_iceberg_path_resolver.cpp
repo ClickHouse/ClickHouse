@@ -290,52 +290,6 @@ TEST(IcebergPathResolver, EmptyComponents)
     check({"hdfs", "hdfs://nn/x/t", "/x/t", hdfsStorage(), "hdfs://nn/x/t/data//a", "/x/t/data//a"});
 }
 
-TEST(IcebergPathResolver, TryStorageIdentity)
-{
-    IcebergPathResolver s3("s3://bucket/x/t", "x/t", s3Storage(/* allow_foreign_namespaces */ true));
-    ASSERT_TRUE(s3.tryStorageIdentity(metadataPath("s3://other/k")).has_value());
-    EXPECT_EQ(s3.tryStorageIdentity(metadataPath("s3://other/k")), s3.tryStorageIdentity(metadataPath("s3a://other/k")));
-    EXPECT_NE(s3.tryStorageIdentity(metadataPath("s3://other/k")), s3.tryStorageIdentity(metadataPath("s3://bucket/k")));
-    EXPECT_NE(s3.tryStorageIdentity(metadataPath("s3://bucket/x//t/data/a")), s3.tryStorageIdentity(metadataPath("s3://bucket/x/t/data/a")));
-
-    IcebergPathResolver local("/t", "t", localStorage());
-    ASSERT_TRUE(local.tryStorageIdentity(metadataPath("t//data/a")).has_value());
-    EXPECT_EQ(local.tryStorageIdentity(metadataPath("t//data/a")), local.tryStorageIdentity(metadataPath("t/data/a")));
-
-    IcebergPathResolver hdfs("hdfs://nn/x/t", "/x/t", hdfsStorage());
-    ASSERT_TRUE(hdfs.tryStorageIdentity(metadataPath("hdfs://nn/x/t/data//a")).has_value());
-    EXPECT_EQ(hdfs.tryStorageIdentity(metadataPath("hdfs://nn/x/t/data//a")), hdfs.tryStorageIdentity(metadataPath("hdfs://nn/x/t/data/a")));
-
-    EXPECT_EQ(IcebergPathResolver("s3://bucket/x/t", "x/t", s3Storage()).tryStorageIdentity(metadataPath("s3://other/y")), std::nullopt);
-}
-
-TEST(IcebergPathResolver, SameStorageIdentity)
-{
-    auto identity = [](const IcebergPathResolver & resolver, const String & path) { return resolver.tryStorageIdentity(metadataPath(path)); };
-    auto same = [&](const IcebergPathResolver & resolver, const String & lhs, const String & rhs)
-    {
-        const auto expected = identity(resolver, lhs);
-        ASSERT_TRUE(expected.has_value()) << lhs;
-        EXPECT_EQ(expected, identity(resolver, rhs)) << rhs;
-    };
-
-    IcebergPathResolver impala("/test-warehouse/t", "w/t", localStorage());
-    same(impala, "/test-warehouse/t/data/a.parquet", "hdfs://localhost:20500/test-warehouse/t/data/a.parquet");
-    EXPECT_NE(identity(impala, "/test-warehouse/t/data/a.parquet"), identity(impala, "/test-warehouse/t/data/b.parquet"));
-
-    IcebergPathResolver local("/tbl", "tbl", localStorage());
-    same(local, "/tbl/data/x", "file:///tbl/data/x");
-    same(local, "/tbl/data/x", "tbl/data/x");
-    same(local, "/tbl/data/x", "/tbl/./data//x");
-
-    IcebergPathResolver foreign("s3://bucket/x/t", "x/t", s3Storage(/* allow_foreign_namespaces */ true));
-    EXPECT_NE(identity(foreign, "s3://other/shared/x"), identity(foreign, "s3://bucket/shared/x"));
-    same(foreign, "s3a://bucket/x/t/data/a", "s3://bucket/x/t/data/a");
-
-    IcebergPathResolver s3("s3://bucket/x/t", "x/t", s3Storage());
-    EXPECT_EQ(s3.tryStorageIdentity(metadataPath("s3://other/y")), std::nullopt);
-}
-
 TEST(IcebergPathResolver, MatchPositionDeleteBounds)
 {
     IcebergPathResolver resolver("/x", "x", localStorage());
@@ -347,13 +301,16 @@ TEST(IcebergPathResolver, MatchPositionDeleteBounds)
                 return std::nullopt;
             return metadataPath(*bound);
         };
+        /// The keys in the only storage of the table identify its objects.
+        auto match_key = [&](const IcebergPathFromMetadata & path)
+        { return IcebergPathResolver::positionDeleteMatchKey(path, resolver.tryResolve(path)); };
         auto to_key = [&](const std::optional<IcebergPathFromMetadata> & path)
-        { return path ? resolver.positionDeleteMatchKey(*path) : PositionDeleteMatchKey{}; };
+        { return path ? match_key(*path) : PositionDeleteMatchKey{}; };
         const auto lower_path = to_path(lower);
         const auto upper_path = to_path(upper);
         const auto data_path = metadataPath(data);
         return resolver.matchPositionDeleteBounds(
-            lower_path, to_key(lower_path), upper_path, to_key(upper_path), data_path, resolver.positionDeleteMatchKey(data_path));
+            lower_path, to_key(lower_path), upper_path, to_key(upper_path), data_path, match_key(data_path));
     };
 
     EXPECT_EQ(scope("/x/data/m", "/x/data/m", "/x/data/m"), PositionDeleteScope::ThisFile);
@@ -400,33 +357,12 @@ TEST(IcebergPathResolver, CanonicalPrefix)
     EXPECT_EQ(IcebergPathResolver::canonicalPrefix("/t/data/"), std::nullopt);
 }
 
-TEST(IcebergPathResolver, StorageIdentity)
-{
-    auto identity = [](const IcebergPathResolver & resolver, const String & path)
-    { return resolver.storageIdentity(Iceberg::IcebergPathFromMetadata::deserialize(path)); };
-
-    IcebergPathResolver s3("s3://bucket/tbl", "tbl", {.type_name = "s3", .namespace_name = "bucket", .allow_foreign_namespaces = true, .reject_foreign_namespaces = false});
-    EXPECT_EQ(identity(s3, "s3://bucket/tbl/data/x.parquet"), "bucket/tbl/data/x.parquet");
-    EXPECT_EQ(identity(s3, "s3a://bucket/tbl/data/x.parquet"), "bucket/tbl/data/x.parquet");
-    EXPECT_EQ(identity(s3, "s3://other/tbl/x.parquet"), "other/tbl/x.parquet");
-    EXPECT_EQ(identity(s3, "s3a://other/tbl/x.parquet"), "other/tbl/x.parquet");
-
-    IcebergPathResolver azure("abfss://c@a.dfs.core.windows.net", "", {.type_name = "azure", .namespace_name = "c", .allow_foreign_namespaces = false, .reject_foreign_namespaces = false});
-    EXPECT_EQ(identity(azure, "abfss://c@a.dfs.core.windows.net/foo://bar/x"), "c/foo://bar/x");
-
-    IcebergPathResolver local("/w/t", "/w/t", {.type_name = "local", .namespace_name = "", .allow_foreign_namespaces = false, .reject_foreign_namespaces = false});
-    for (const auto * path : {"/w/t/metadata/s.avro", "file:///w/t/metadata/s.avro", "/w/t/metadata//s.avro", "/w/t/./metadata/s.avro"})
-        EXPECT_EQ(identity(local, path), "/w/t/metadata/s.avro") << path;
-
-    IcebergPathResolver hdfs("hdfs://h:9000/w/t", "/w/t", {.type_name = "hdfs", .namespace_name = "h:9000", .allow_foreign_namespaces = false, .reject_foreign_namespaces = false});
-    for (const auto * path : {"hdfs://h:9000/w/t/data/x.parquet", "hdfs://h:9000/w/t/data//x.parquet", "hdfs://h:9000/w/t/./data/x.parquet"})
-        EXPECT_EQ(identity(hdfs, path), "/w/t/data/x.parquet") << path;
-}
-
 #if USE_AVRO
 TEST(IcebergPathResolver, GroupPositionDeletesByDataFile)
 {
     IcebergPathResolver resolver("file:///a/t", "a/t", localStorage());
+    /// The keys in the only storage of the table identify its objects.
+    auto storage_identity = [&](const IcebergPathFromMetadata & path) { return resolver.tryResolve(path); };
     auto delete_file = [](const String & lower, const String & upper)
     {
         auto parsed = std::make_shared<const Iceberg::ParsedManifestFileEntry>(
@@ -444,9 +380,9 @@ TEST(IcebergPathResolver, GroupPositionDeletesByDataFile)
          delete_file("file:///a/t/data/m", "file:///a/t/data/m"),
          delete_file("file:///a/t/data/a", "file:///a/t/data/z"),
          delete_file("s3://bucket/x/m", "s3://bucket/x/m")},
-        resolver);
+        storage_identity);
     ASSERT_EQ(grouped.single_data_file.size(), 1);
-    EXPECT_EQ(grouped.single_data_file.begin()->first, resolver.storageIdentity(metadataPath("file:///a/t/data/m")));
+    EXPECT_EQ(grouped.single_data_file.begin()->first, storage_identity(metadataPath("file:///a/t/data/m")));
     EXPECT_EQ(grouped.single_data_file.begin()->second.size(), 2);
     /// A range, and a path in another storage.
     EXPECT_EQ(grouped.other.size(), 2);
