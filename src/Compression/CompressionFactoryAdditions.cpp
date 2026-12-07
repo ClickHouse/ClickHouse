@@ -61,34 +61,41 @@ bool isCodecCombinator(const String & name)
     return equalsCaseInsensitive(name, FIRST_APPLICABLE_CODEC_NAME) || equalsCaseInsensitive(name, "Multiple");
 }
 
-/// Calls `check` with the family name of every codec in the list of codecs `codecs`, including the alternatives of
-/// `FirstApplicable` and the codecs of `Multiple`.
+/// Calls `check` with the family name and the arguments (nullptr if none) of every codec in the list of codecs
+/// `codecs`, including the alternatives of `FirstApplicable` and the codecs of `Multiple`.
 template <typename Check>
-void forEachCodecFamilyNameInList(const ASTs & codecs, Check && check)
+void forEachCodecInList(const ASTs & codecs, Check && check)
 {
     for (const auto & inner_codec_ast : codecs)
     {
         if (const auto * identifier = inner_codec_ast->as<ASTIdentifier>())
-            check(identifier->name());
+            check(identifier->name(), ASTPtr{});
         else if (const auto * inner_func = inner_codec_ast->as<ASTFunction>())
         {
             if (isCodecCombinator(inner_func->name) && inner_func->arguments)
-                forEachCodecFamilyNameInList(inner_func->arguments->children, check);
+                forEachCodecInList(inner_func->arguments->children, check);
             else
-                check(inner_func->name);
+                check(inner_func->name, inner_func->arguments);
         }
     }
+}
+
+/// Calls `check` with the family name and the arguments (nullptr if none) of every codec of the chain in `ast`.
+template <typename Check>
+void forEachCodecInChain(const ASTPtr & ast, Check && check)
+{
+    const auto * func = ast->as<ASTFunction>();
+    if (!func || !func->arguments)
+        return;
+
+    forEachCodecInList(func->arguments->children, check);
 }
 
 /// Calls `check` with the family name of every codec of the chain in `ast`.
 template <typename Check>
 void forEachCodecFamilyNameInChain(const ASTPtr & ast, Check && check)
 {
-    const auto * func = ast->as<ASTFunction>();
-    if (!func || !func->arguments)
-        return;
-
-    forEachCodecFamilyNameInList(func->arguments->children, check);
+    forEachCodecInChain(ast, [&](const String & family_name, const ASTPtr &) { check(family_name); });
 }
 
 }
@@ -108,11 +115,20 @@ void CompressionCodecFactory::checkCodecChainIsNotDeclarative(const ASTPtr & ast
     });
 }
 
-void CompressionCodecFactory::checkCodecChainIsEnabled(const ASTPtr & ast, const CodecValidationSettings & validation_settings)
+void CompressionCodecFactory::checkCodecChainIsEnabled(const ASTPtr & ast, const CodecValidationSettings & validation_settings) const
 {
-    forEachCodecFamilyNameInChain(ast, [&](const String & family_name)
+    if (!validation_settings.settings)
+        return;
+
+    forEachCodecInChain(ast, [&](const String & family_name, const ASTPtr & arguments)
     {
-        checkCodecIsEnabled(family_name, validation_settings.settings);
+        /// `Default` is an alias of the codec from the server configuration, not a codec family with a setting.
+        if (equalsCaseInsensitive(family_name, DEFAULT_CODEC_NAME))
+            return;
+
+        /// The arguments decide if the codec is a variant with a setting of its own, e.g. `T64('bit_mask')`, so the
+        /// codec is created, without a data type: the settings that gate a codec do not depend on it.
+        checkCodecIsEnabled(family_name, *getImpl(family_name, arguments, nullptr), validation_settings.settings);
     });
 }
 

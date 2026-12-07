@@ -177,3 +177,17 @@ DETACH TABLE estimate_wallaby_projection_key;
 ATTACH TABLE estimate_wallaby_projection_key;
 ALTER TABLE estimate_wallaby_projection_key ADD COLUMN y UInt8;
 DROP TABLE estimate_wallaby_projection_key;
+
+-- A variant of a codec that has an enable setting of its own, such as the mask variants of `T64`, is checked by the
+-- arguments of the codec, also in a chain and as an alternative of `FirstApplicable`.
+SET enable_t64_codec_mask_variants = 0;
+SELECT estimateCompressionRatio('T64(\'bit_mask\')')(number) FROM numbers(1000); -- { serverError BAD_ARGUMENTS }
+SELECT estimateCompressionRatio('T64(\'byte_mask\'), ZSTD')(number) FROM numbers(1000); -- { serverError BAD_ARGUMENTS }
+SELECT estimateCompressionRatio('FirstApplicable(T64(\'bit_mask\'), ZSTD)')(number) FROM numbers(1000); -- { serverError BAD_ARGUMENTS }
+SELECT estimateCompressionRatio('T64(\'bit_mask\')')(number) FROM numbers(0); -- { serverError BAD_ARGUMENTS }
+SELECT estimateCompressionRatio('T64')(number) > 1, estimateCompressionRatio('T64(\'bit\')')(number) > 1 FROM numbers(1000);
+SELECT estimateCompressionRatio('T64(\'bit_mask\')')(number) > 1, estimateCompressionRatio('T64(\'byte_mask\'), ZSTD')(number) > 1 FROM numbers(1000) SETTINGS enable_t64_codec_mask_variants = 1;
+SELECT estimateCompressionRatio('FirstApplicable(T64(\'bit_mask\'), ZSTD)')(number) > 1 FROM numbers(1000) SETTINGS enable_t64_codec_mask_variants = 1;
+
+-- `Default` is not a codec family with a setting, it stays usable.
+SELECT estimateCompressionRatio('Default')(number) > 1, estimateCompressionRatio('Delta, Default')(number) > 1 FROM numbers(1000);

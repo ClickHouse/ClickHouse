@@ -116,7 +116,7 @@ public:
     void checkAllowedBySettings(const Settings & settings) const override
     {
         if (codec.has_value())
-            CompressionCodecFactory::checkCodecChainIsEnabled(parseCodec(codec.value()), CodecValidationSettings(settings));
+            CompressionCodecFactory::instance().checkCodecChainIsEnabled(parseCodec(codec.value()), CodecValidationSettings(settings));
     }
 
     [[maybe_unused]] explicit AggregateFunctionEstimateCompressionRatio(
