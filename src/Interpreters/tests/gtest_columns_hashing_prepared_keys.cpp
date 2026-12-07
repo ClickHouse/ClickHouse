@@ -905,6 +905,22 @@ TEST(ColumnsHashingPreparedKeys, KeysArePackedInChunksWhenRowsAreSkipped)
         {"Nullable(UInt32), UInt64, UInt64", {4, 8, 8}, /*nullable=*/ true, num_long_rows});
 }
 
+/// No chunk holds a row past the end of the rows the state is built for, and a row there is packed on its own.
+TEST(ColumnsHashingPreparedKeys, ChunksEndAtTheEndOfTheAskedRows)
+{
+    const FixedWidthKeyColumns keys("UInt64, UInt64, UInt64", {8, 8, 8}, /*nullable=*/ false, num_long_rows);
+    constexpr size_t end = 1000;
+    Arena arena;
+    WholeBlockState256 state(keys.columns, keys.sizes, nullptr, {.end = end});
+    for (size_t row = 0; row < end; ++row)
+    {
+        ASSERT_EQ(state.getKeyHolder(row, arena), keys.expected<UInt256>(row)) << "row " << row;
+        ASSERT_LE(state.prepared_keys_begin + state.prepared_keys.size(), end) << "row " << row;
+    }
+    ASSERT_EQ(state.getKeyHolder(end, arena), keys.expected<UInt256>(end));
+    ASSERT_LE(state.prepared_keys_begin + state.prepared_keys.size(), end);
+}
+
 /// A caller that asks about few rows gets them packed one by one.
 TEST(ColumnsHashingPreparedKeys, KeysAreNotPackedInChunksForFewAskedRows)
 {

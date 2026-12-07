@@ -167,6 +167,11 @@ SELECT 'join hash OR with 99% NULL keys a, b, c99', count(), sum(cityHash64(toSt
 INNER JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r
 ON (l.a = r.a AND l.b = r.b AND l.c99 = r.c) OR (l.a = r.a AND l.b = r.b AND l.c50 = r.c)
 SETTINGS join_algorithm = 'hash';
+-- The second disjunct searches the rows that the first did not match, by row lists: 1% of the rows.
+SELECT 'left any join hash OR over row lists a, b, c', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
+LEFT ANY JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE a % 100 != 0) AS r
+ON (l.a = r.a AND l.b = r.b AND l.c = r.c) OR (l.a + 1 = r.a AND l.b + 7 = r.b AND l.c + 13 = r.c)
+SETTINGS join_algorithm = 'hash';
 SELECT 'left join hash with an ON filter on the probe a, b, c', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 LEFT JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r ON l.a = r.a AND l.b = r.b AND l.c = r.c AND l.a % 100 = 0
 SETTINGS join_algorithm = 'hash';
