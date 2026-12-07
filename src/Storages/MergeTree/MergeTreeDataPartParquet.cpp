@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/MergeTree/MergeTreeDataPartParquet.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
@@ -342,7 +343,7 @@ void MergeTreeDataPartParquet::doCheckConsistency(bool require_part_metadata) co
                     ErrorCodes::BAD_SIZE_OF_FILE_IN_DATA_PART,
                     "Part {} is broken: {} is empty",
                     getDataPartStorage().getRelativePath(),
-                    std::string(fs::path(getDataPartStorage().getFullPath()) / file_path));
+                    pathToGenericString(fs::path(getDataPartStorage().getFullPath()) / file_path));
         }
 
         if (getDataPartStorage().existsFile(mrk_file_name) && !getDataPartStorage().existsFile(DATA_FILE_NAME_WITH_EXTENSION))
@@ -362,7 +363,7 @@ void MergeTreeDataPartParquet::doCheckConsistency(bool require_part_metadata) co
                     ErrorCodes::BAD_SIZE_OF_FILE_IN_DATA_PART,
                     "Part {} is broken: {} is empty.",
                     getDataPartStorage().getRelativePath(),
-                    std::string(fs::path(getDataPartStorage().getFullPath()) / mrk_file_name));
+                    pathToGenericString(fs::path(getDataPartStorage().getFullPath()) / mrk_file_name));
 
             /// The size of compressed marks does not follow from the number of marks, so check their
             /// decompressed size instead.
@@ -374,7 +375,7 @@ void MergeTreeDataPartParquet::doCheckConsistency(bool require_part_metadata) co
                     ErrorCodes::BAD_SIZE_OF_FILE_IN_DATA_PART,
                     "Part {} is broken: bad size of marks in file '{}': {}, must be: {}",
                     getDataPartStorage().getRelativePath(),
-                    std::string(fs::path(getDataPartStorage().getFullPath()) / mrk_file_name),
+                    pathToGenericString(fs::path(getDataPartStorage().getFullPath()) / mrk_file_name),
                     marks_payload_size, expected_payload_size);
 
             /// Each mark points to a range of the data file, which must be inside the file.
