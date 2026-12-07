@@ -43,8 +43,8 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         ::sort(x.begin(), x.end());
         ::sort(y.begin(), y.end());
 
-        Float64 max_s = std::numeric_limits<Float64>::min();
-        Float64 min_s = std::numeric_limits<Float64>::max();
+        Float64 max_s = 0;
+        Float64 min_s = 0;
         Float64 now_s = 0;
         UInt64 pos_x = 0;
         UInt64 pos_y = 0;
@@ -59,7 +59,8 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         // reference: https://en.wikipedia.org/wiki/Kolmogorov%E2%80%93Smirnov_test
         while (pos_x < x.size() && pos_y < y.size())
         {
-            if (likely(fabs(x[pos_x] - y[pos_y]) >= tol))
+            /// Compare with == first: equal infinities differ by NaN.
+            if (likely(x[pos_x] != y[pos_y] && fabs(x[pos_x] - y[pos_y]) >= tol))
             {
                 if (x[pos_x] < y[pos_y])
                 {
@@ -75,12 +76,12 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
             else
             {
                 pos_tmp = pos_x + 1;
-                while (pos_tmp < x.size() && unlikely(fabs(x[pos_tmp] - x[pos_x]) <= tol))
+                while (pos_tmp < x.size() && unlikely(x[pos_tmp] == x[pos_x] || fabs(x[pos_tmp] - x[pos_x]) <= tol))
                     pos_tmp++;
                 now_s += n1_d * static_cast<Float64>(pos_tmp - pos_x);
                 pos_x = pos_tmp;
                 pos_tmp = pos_y + 1;
-                while (pos_tmp < y.size() && unlikely(fabs(y[pos_tmp] - y[pos_y]) <= tol))
+                while (pos_tmp < y.size() && unlikely(y[pos_tmp] == y[pos_y] || fabs(y[pos_tmp] - y[pos_y]) <= tol))
                     pos_tmp++;
                 now_s -= n2_d * static_cast<Float64>(pos_tmp - pos_y);
                 pos_y = pos_tmp;
@@ -99,6 +100,10 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
             d = -min_s;
         else if (alternative == Alternative::Greater)
             d = max_s;
+
+        /// The asymptotic series is undefined at 0, and P(D >= 0) = 1.
+        if (d == 0)
+            return {0, 1};
 
         UInt64 g = std::gcd(n1, n2);
         UInt64 nx_g = n1 / g;
