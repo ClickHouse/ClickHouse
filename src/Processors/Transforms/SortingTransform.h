@@ -50,14 +50,12 @@ public:
     [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
 
     /// The bytes the first `rows` rows of the merge would occupy (`IColumn::byteSizeAt` of their columns), found
-    /// without copying them, and stops once more than `max_bytes` were found. `row_bytes`, one per chunk, keeps
-    /// the bytes of the chunk's rows from the first one as far as they were found, and is extended.
+    /// without copying them, stopping once past `max_bytes`; fixed-size rows are not visited. Nothing is kept per row.
     static size_t byteSizeOfMergedRows(
         const Block & header,
         const Chunks & chunks,
         const SortDescription & description,
         size_t rows,
-        VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> & row_bytes,
         size_t max_bytes);
 
 private:

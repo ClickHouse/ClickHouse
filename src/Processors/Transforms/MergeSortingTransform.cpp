@@ -411,7 +411,6 @@ void MergeSortingTransform::forgetLoweredResult()
 {
     lowered_result_known = false;
     lowered_result_understated = false;
-    lowered_row_bytes.clear();
     lowered_bytes_since_lookup = 0;
 }
 
@@ -422,39 +421,10 @@ bool MergeSortingTransform::loweredThresholdRemergeDue(size_t bytes_for_remerge)
         return false;
 
     /// The rows the re-merge would keep may be the widest ones; found without copying, they decide whether it is
-    /// made. Only as many of them are measured as it takes to see that the merge cannot lower the memory by the
-    /// ratio, and the rest when it might. They are looked up again once per quarter of the threshold, or 1 MiB,
-    /// of chunks; until then the bytes of the chunks since the lookup are added to what was found, which can only
-    /// overstate them.
+    /// made. They are looked up at most once per quarter of the threshold, or 1 MiB, of chunks; until then the
+    /// bytes of the chunks since the lookup are added to what was found, which can only overstate them.
     const double ratio = remerge_lowered_memory_bytes_ratio;
     const double input = static_cast<double>(sum_bytes_in_blocks);
-    const size_t lookup_again_after = std::max<size_t>(remergeThreshold() / 4, 1024 * 1024);
-    const double never_understated = static_cast<double>(std::numeric_limits<size_t>::max()) / 2.0;
-    if (!lowered_result_known || lowered_bytes_since_lookup >= lookup_again_after)
-    {
-        lowered_row_bytes.resize(chunks.size());
-        const size_t rows = static_cast<size_t>(std::min<UInt64>(limit, sum_rows_in_blocks));
-        /// Enough of the rows to judge by the ratio; the rest are measured only when the merge may pay off.
-        const size_t enough_bytes = static_cast<size_t>(
-            ratio > 0.0 ? std::min(input / ratio, never_understated) : never_understated);
-        lowered_result_bytes = MergeSorter::byteSizeOfMergedRows(
-            header_without_constants, chunks, description, rows, lowered_row_bytes, enough_bytes);
-        lowered_result_understated = lowered_result_bytes > enough_bytes;
-        lowered_result_known = true;
-        lowered_bytes_since_lookup = 0;
-    }
-
-    /// Not all the rows were measured: they already hold too much for the merge to pay off, and the bytes of the
-    /// chunks arrived since say nothing about the rest. They are measured at the next lookup.
-    if (lowered_result_understated)
-        return false;
-    const double result = static_cast<double>(lowered_result_bytes + lowered_bytes_since_lookup);
-
-    /// It must lower the memory by the ratio, as the full-threshold re-merge is judged; a NaN or huge ratio never
-    /// passes, a non-positive one always does.
-    const bool pays_off = ratio <= 0.0 || result * ratio <= input;
-    if (!pays_off)
-        return false;
 
     /// The merge holds up to 3x its result: its columns grow as they are filled, to up to twice their bytes, and a
     /// reallocation holds the old and the new buffer at once. Without the lowering the sort then holds at least
@@ -463,7 +433,41 @@ bool MergeSortingTransform::loweredThresholdRemergeDue(size_t bytes_for_remerge)
             && max_bytes_in_block_before_external_sort < max_bytes_before_remerge
         ? static_cast<double>(max_bytes_in_block_before_external_sort) + spillBlockBytes()
         : static_cast<double>(max_bytes_before_remerge);
-    return input + 3.0 * result <= held_next;
+
+    const size_t lookup_again_after = std::max<size_t>(remergeThreshold() / 4, 1024 * 1024);
+    if (!lowered_result_known || lowered_bytes_since_lookup >= lookup_again_after)
+    {
+        /// The result must lower the memory by the ratio, as the full-threshold re-merge is judged, and fit the
+        /// room left without the lowering, counted three times. Only as many rows are measured as such a result
+        /// could hold: a lookup that ends in "no" costs in proportion to what the merge could have saved. Any
+        /// result pays off by a non-positive ratio; for a NaN one nothing is measured, and it never passes.
+        const double never_understated = static_cast<double>(std::numeric_limits<size_t>::max()) / 2.0;
+        const double by_ratio = ratio > 0.0 ? input / ratio : (ratio <= 0.0 ? never_understated : 0.0);
+        const double max_result = std::min(by_ratio, (held_next - input) / 3.0);
+        if (!(max_result > 0.0))
+            return false;
+
+        lowered_result_bytes = MergeSorter::byteSizeOfMergedRows(
+            header_without_constants,
+            chunks,
+            description,
+            static_cast<size_t>(std::min<UInt64>(limit, sum_rows_in_blocks)),
+            static_cast<size_t>(std::min(max_result, never_understated)));
+        lowered_result_understated = static_cast<double>(lowered_result_bytes) > max_result;
+        lowered_result_known = true;
+        lowered_bytes_since_lookup = 0;
+    }
+
+    /// Not all the rows were measured: they already hold too much for the merge to pay off or to fit. They are
+    /// measured at the next lookup.
+    if (lowered_result_understated)
+        return false;
+    const double result = static_cast<double>(lowered_result_bytes + lowered_bytes_since_lookup);
+
+    /// It must lower the memory by the ratio, as the full-threshold re-merge is judged; a NaN or huge ratio never
+    /// passes, a non-positive one always does.
+    const bool pays_off = ratio <= 0.0 || result * ratio <= input;
+    return pays_off && input + 3.0 * result <= held_next;
 }
 
 double MergeSortingTransform::spillBlockBytes() const

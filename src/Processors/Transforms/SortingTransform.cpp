@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn.h>
@@ -198,6 +199,20 @@ namespace
         }
         return column.byteSizeAt(row);
     }
+
+    /// The bytes of a row of the column when every row takes the same, or 0: numbers, `FixedString` and `Decimal`,
+    /// also under `Nullable`.
+    size_t bytesOfRowIfFixed(const IColumn & column)
+    {
+        if (column.isFixedAndContiguous())
+            return column.sizeOfValueIfFixed();
+
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column);
+            nullable && nullable->getNestedColumn().isFixedAndContiguous())
+            return sizeof(UInt8) + nullable->getNestedColumn().sizeOfValueIfFixed();
+
+        return 0;
+    }
 }
 
 size_t MergeSorter::byteSizeOfMergedRows(
@@ -205,9 +220,28 @@ size_t MergeSorter::byteSizeOfMergedRows(
     const Chunks & chunks,
     const SortDescription & description,
     size_t rows,
-    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> & row_bytes,
     size_t max_bytes)
 {
+    size_t total_rows = 0;
+    for (const auto & chunk : chunks)
+        total_rows += chunk.getNumRows();
+
+    /// With every column of the same row size, the bytes do not depend on which rows are kept.
+    size_t row_bytes = 0;
+    bool fixed_size_rows = !chunks.empty();
+    for (const auto & column : chunks.front().getColumns())
+    {
+        const size_t bytes = bytesOfRowIfFixed(*column);
+        if (!bytes)
+        {
+            fixed_size_rows = false;
+            break;
+        }
+        row_bytes += bytes;
+    }
+    if (fixed_size_rows)
+        return std::min(rows, total_rows) * row_bytes;
+
     /// Over copies of the chunks, as the merge converts their columns; the columns are shared.
     Chunks inputs;
     inputs.reserve(chunks.size());
@@ -225,21 +259,12 @@ size_t MergeSorter::byteSizeOfMergedRows(
             {
                 auto [current_ptr, batch_size] = queue.current();
                 const auto & current = *current_ptr;
+                /// In steps, so that the lookup can stop as soon as its question is answered.
                 const size_t batch_rows = std::min({batch_size, left, size_t(64)});
                 const size_t first_row = current->getRow();
-                /// The bytes of the chunk's rows from the first one, as far as found: each row is measured once.
-                /// Measured in steps, so that the lookup can stop as soon as the ratio is out of reach. The rows
-                /// measured before are found by their number.
-                auto & prefix = row_bytes[(*current_ptr).impl->order];
-                size_t sum = prefix.empty() ? 0 : prefix.back();
-                prefix.reserve(first_row + batch_rows);
-                for (size_t row = prefix.size(); row < first_row + batch_rows; ++row)
-                {
+                for (size_t row = first_row; row < first_row + batch_rows; ++row)
                     for (const auto * column : current->all_columns)
-                        sum += bytesOfRow(*column, row);
-                    prefix.push_back(sum);
-                }
-                bytes += prefix[first_row + batch_rows - 1] - (first_row ? prefix[first_row - 1] : 0);
+                        bytes += bytesOfRow(*column, row);
                 if (bytes > max_bytes)
                     return bytes;
                 left -= batch_rows;

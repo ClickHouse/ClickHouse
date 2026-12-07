@@ -78,15 +78,13 @@ private:
     /// The rows of the same window: a spill merges them in blocks of at most `max_merged_block_size` rows.
     size_t full_threshold_kept_rows = 0;
     size_t full_threshold_new_rows = 0;
-    /// The rows a re-merge at the lowered threshold would keep: the bytes of those measured so far, found without
-    /// copying, and per chunk the bytes of its rows from the first one as far as found. Not all of them are
-    /// measured while the merge cannot pay off anyway: until then they are a lower bound, and the merge is
-    /// not made.
+    /// The bytes of the rows a re-merge at the lowered threshold would keep, as far as they were measured at the
+    /// last lookup, without copying: all of them, or a lower bound while no result that pays off and fits could
+    /// hold them. Nothing is kept per row.
     size_t lowered_result_bytes = 0;
-    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> lowered_row_bytes;
     bool lowered_result_understated = false;
     bool lowered_result_known = false;
-    /// The bytes of the chunks arrived since the last lookup; until the next one they are added to the rows found,
+    /// The bytes of the chunks arrived since the last lookup; until the next one they are added to the bytes found,
     /// which can only overstate them.
     size_t lowered_bytes_since_lookup = 0;
     double remerge_lowered_memory_bytes_ratio;
