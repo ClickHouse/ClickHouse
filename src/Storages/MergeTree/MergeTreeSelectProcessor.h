@@ -224,6 +224,9 @@ private:
     /// applies; then PREWHERE results are not cached.
     std::optional<std::pair<UInt64, String>> prewhere_condition_for_query_condition_cache;
 
+    /// The key above is the WHERE key of a runtime-filtered PREWHERE: record only the granules its query conjuncts empty.
+    bool prewhere_query_condition_cache_records_dropped_marks = false;
+
     /// Current task to read from.
     MergeTreeReadTaskPtr task;
     /// A result of getHeader(). A chunk which this header is returned from read().

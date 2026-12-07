@@ -42,6 +42,11 @@ public:
         /// caller that checks `inAIMode` and dispatches the line to the AI agent may enable it -
         /// `keeper-client` and `clickhouse-disks` would run `? rm /path` as the command `rm /path`.
         bool enable_ai_chat = false;
+        /// Suggest `login` as a hint on the empty line of the AI-chat mode, the first time the
+        /// mode is entered with the `?` key. Set by a caller whose AI agent has no provider chosen
+        /// for it yet, so that the command which chooses one is the first thing the user sees.
+        /// Needs `enable_hints`.
+        bool suggest_ai_login = false;
         bool vim = false;
         Patterns extenders;
         Patterns delimiters;
@@ -56,6 +61,12 @@ public:
 
     explicit ReplxxLineReader(Options && options);
     ~ReplxxLineReader() override;
+
+    /// Whether this reader can render to `out_fd`. The Windows backend of replxx renders through
+    /// the console screen buffer of the output handle and does not check that it is one, so with
+    /// the output redirected to a file or a pipe it would work with garbage geometry. Every user of
+    /// this reader has to fall back to the basic `LineReader` when this is false.
+    static bool canRenderTo(int out_fd);
 
     void enableBracketedPaste() override;
     void disableBracketedPaste() override;
@@ -142,6 +153,12 @@ private:
     /// chosen, only Tab triggers the (old-style) completion list; Right/Enter do nothing special.
     bool hintChosen();
 
+    /// Whether the `login` hint of the AI-chat mode is to be shown for the current input (see
+    /// `ai_login_hint_active`). An input that is not the beginning of the command ends the hint.
+    bool updateAILoginHint();
+    /// If the `login` hint is shown, replace the input with the command and return true.
+    bool acceptAILoginHint();
+
     replxx::Replxx rx;
     Highlighter highlighter;
 
@@ -177,6 +194,13 @@ private:
     /// normal prompt so it can be restored when leaving the mode.
     bool ai_mode = false;
     std::string sql_prompt;
+
+    /// The `login` hint of the AI-chat mode (see `Options::suggest_ai_login`). It is pending until
+    /// the mode is entered with the `?` key for the first time, and then active on that line of
+    /// the mode only, while the line is empty or the beginning of the command: a hint that came
+    /// back on every empty line would be noise for a user who has seen it.
+    bool ai_login_hint_pending = false;
+    bool ai_login_hint_active = false;
 
     /// As-you-type hint state (input-thread only). `hints_visible` is whether a hint with
     /// something to complete is currently shown. `hint_count` is how many hints are shown and
