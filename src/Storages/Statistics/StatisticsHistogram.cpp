@@ -242,39 +242,98 @@ void HistogramFrequentValues::purge(Spill & spill)
     if (counters.size() <= capacity)
         return;
 
-    /// Allocate everything before the counters are modified.
-    reserveSpill(spill, counters.size());
     purge_items.reserve(counters.size());
-    purge_counts.reserve(counters.size());
     purge_items.clear();
-    purge_counts.clear();
     for (const auto & cell : counters)
-    {
         purge_items.push_back({cell.getKey(), cell.getMapped().count, cell.getMapped().purged_rows});
-        purge_counts.push_back(cell.getMapped().count);
-    }
+    /// In value order, so that the spill does not depend on the order of `counters`.
+    ::sort(purge_items.begin(), purge_items.end(), [](const Item & lhs, const Item & rhs) { return lhs.value < rhs.value; });
+    purgeSortedItems(spill);
+}
 
-    /// The count of the (capacity + 1)-th most common value is an order statistic of the counters, and the spill is in value
-    /// order, so neither depends on the order of `counters`. The capacity + 1 largest counters are at least that count, and
-    /// each of them loses it, so each purge removes at least `subtracted * (capacity + 1)`. The counters at or below it are
-    /// deleted, and at most `capacity` counters are above it.
+void HistogramFrequentValues::purgeSortedItems(Spill & spill)
+{
+    chassert(purge_items.size() > capacity);
+
+    /// Allocate everything before the counters are modified. At most `capacity` counters survive.
+    reserveSpill(spill, purge_items.size());
+    purge_counts.reserve(purge_items.size());
+    counters.reserve(capacity);
+    sorted_items.reserve(capacity);
+    purge_counts.clear();
+    for (const auto & item : purge_items)
+        purge_counts.push_back(item.count);
+
+    /// The count of the (capacity + 1)-th most common value is an order statistic of the counters, so it does not depend on
+    /// their order. The capacity + 1 largest counters are at least that count, and each of them loses it, so each purge
+    /// removes at least `subtracted * (capacity + 1)`. The counters at or below it are deleted, and at most `capacity`
+    /// counters are above it.
     const size_t position = purge_counts.size() - capacity - 1;
     ::nth_element(purge_counts.begin(), purge_counts.begin() + position, purge_counts.end());
     const UInt64 subtracted = purge_counts[position];
-    ::sort(purge_items.begin(), purge_items.end(), [](const Item & lhs, const Item & rhs) { return lhs.value < rhs.value; });
 
-    /// Rebuilding a cleared table with fewer elements does not allocate. A surviving counter loses the subtracted count,
-    /// which it adds to its purged rows. A deleted counter forgets its purged rows, which stay in the spilled weight.
+    /// Rebuilding a cleared table with at most the reserved elements does not allocate. A surviving counter loses the
+    /// subtracted count, which it adds to its purged rows. A deleted counter forgets its purged rows, which stay in the
+    /// spilled weight. The surviving counters are in value order, so they are also the sorted items.
     counters.clear();
+    sorted_items.clear();
     for (const auto & item : purge_items)
     {
         const UInt64 removed = std::min(item.count, subtracted);
         spill.emplace_back(item.value, removed);
         retained_weight -= removed;
         if (item.count > subtracted)
-            counters[item.value] = Counter{.count = item.count - subtracted, .purged_rows = item.purged_rows + subtracted};
+        {
+            const Item survivor{.value = item.value, .count = item.count - subtracted, .purged_rows = item.purged_rows + subtracted};
+            counters[survivor.value] = Counter{.count = survivor.count, .purged_rows = survivor.purged_rows};
+            sorted_items.push_back(survivor);
+        }
     }
     maximum_error += subtracted;
+}
+
+void HistogramFrequentValues::mergeSortedItems(const HistogramFrequentValues & other, Spill & spill)
+{
+    chassert(&other != this && hasSortedItems() && other.hasSortedItems());
+
+    /// The counters of both summaries in value order, with the counters of equal values added.
+    purge_items.reserve(sorted_items.size() + other.sorted_items.size());
+    purge_items.clear();
+    auto left = sorted_items.begin();
+    auto right = other.sorted_items.begin();
+    while (left != sorted_items.end() || right != other.sorted_items.end())
+    {
+        if (right == other.sorted_items.end() || (left != sorted_items.end() && left->value < right->value))
+        {
+            purge_items.push_back(*left++);
+        }
+        else if (left == sorted_items.end() || right->value < left->value)
+        {
+            purge_items.push_back(*right++);
+        }
+        else
+        {
+            purge_items.push_back(
+                {.value = left->value, .count = left->count + right->count, .purged_rows = left->purged_rows + right->purged_rows});
+            ++left;
+            ++right;
+        }
+    }
+
+    retained_weight += other.retained_weight;
+    if (purge_items.size() > capacity)
+    {
+        purgeSortedItems(spill);
+        return;
+    }
+
+    /// Allocate everything before the counters are modified.
+    counters.reserve(purge_items.size());
+    sorted_items.reserve(purge_items.size());
+    counters.clear();
+    for (const auto & item : purge_items)
+        counters[item.value] = Counter{.count = item.count, .purged_rows = item.purged_rows};
+    sorted_items.assign(purge_items.begin(), purge_items.end());
 }
 
 void HistogramFrequentValues::merge(const HistogramFrequentValues & other, Spill & spill)
@@ -293,6 +352,14 @@ void HistogramFrequentValues::merge(const HistogramFrequentValues & other, Spill
     const UInt64 other_maximum_error = other.maximum_error;
 
     /// All counters are added before the purge, so the order in which they are added cannot be observed.
+    if (&other != this && hasSortedItems() && other.hasSortedItems())
+    {
+        /// Summaries read from a payload or purged are sorted: they are merged without the hash table and without sorting.
+        mergeSortedItems(other, spill);
+        total_weight = merged_total_weight;
+        maximum_error += other_maximum_error;
+        return;
+    }
     if (&other == this)
     {
         /// Copy first, which makes merging a summary into itself safe.

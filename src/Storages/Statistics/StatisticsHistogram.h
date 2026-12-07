@@ -127,13 +127,18 @@ private:
     void add(Float64 value, UInt64 weight, UInt64 purged_rows);
     /// Purges to at most `capacity` counters, if there are more.
     void purge(Spill & spill);
+    /// Purges `purge_items`, more than `capacity` counters in value order with distinct values, and replaces the counters and
+    /// the sorted items with the ones that survive.
+    void purgeSortedItems(Spill & spill);
+    /// `merge` of another summary when both have sorted items: merges the sorted items in one pass and purges them.
+    void mergeSortedItems(const HistogramFrequentValues & other, Spill & spill);
     /// True if `sorted_items` holds the counters.
     [[nodiscard]] bool hasSortedItems() const { return sorted_items.size() == counters.size(); }
 
     UInt64 requested_values;
     UInt64 capacity;
     Counters counters;
-    /// The counters in value order as `deserialize` read them, so that a summary read from a payload is merged and
+    /// The counters in value order as `deserialize` read them or a purge left them, so that such a summary is merged and
     /// serialized without sorting. Cleared when the counters change, so it holds either all counters or none.
     Items sorted_items;
     UInt64 total_weight = 0;
