@@ -1,7 +1,9 @@
 Constant reference vector: rewritten
 cid in 2-element set
-Filter on the cluster id column: not rewritten, and the rows of the farthest cluster are found
+Filter on the cluster id column: rewritten like any other filter, the farthest cluster is not probed
+cid in 2-element set
 0
+With ivf_nprobe = 0, the rows of the farthest cluster are found
 5
 Non-constant reference vector: not rewritten
 0

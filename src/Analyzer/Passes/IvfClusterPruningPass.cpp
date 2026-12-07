@@ -53,24 +53,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// True if the subtree of node references a column of the table expression (with column_name, only that column).
-bool referencesTable(const QueryTreeNodePtr & node, const ITableExpressionNode * table_expression, const String * column_name = nullptr)
-{
-    if (const auto * column_node = node->as<ColumnNode>())
-    {
-        if (column_node->getColumnSourceOrNull().get() == table_expression && (!column_name || column_node->getColumnName() == *column_name))
-            return true;
-    }
-
-    for (const auto & child : node->getChildren())
-    {
-        if (child && referencesTable(child, table_expression, column_name))
-            return true;
-    }
-
-    return false;
-}
-
 /// True if the subtree of node reads a column of any table expression, including one of an outer query (a correlated reference).
 /// Constants (including folded expressions, whose source expression is kept as a child) read nothing, and only columns whose source is
 /// a table expression are read from a table (the arguments of a lambda, for example, are not). Uncorrelated subqueries are self-contained and are not looked into.
@@ -292,11 +274,9 @@ public:
         if (readsColumns(query_vector) || !isDeterministic(query_vector) || callsQueryLocalFunction(query_vector))
             return;
 
-        /// A filter on the cluster id column already chooses the clusters; intersecting it with the nearest clusters could
-        /// remove the rows it asks for.
-        if ((query_node->hasWhere() && referencesTable(query_node->getWhere(), data_table_expression.get(), &cid_column_name))
-            || (query_node->hasPrewhere() && referencesTable(query_node->getPrewhere(), data_table_expression.get(), &cid_column_name)))
-            return;
+        /// Filters of the query (in WHERE or PREWHERE, from row policies or additional_table_filters, also on the cluster id
+        /// column) apply to the rows of the probed clusters, like for any other query: a search of chosen clusters uses
+        /// ivf_nprobe = 0.
 
         /// Resolve the data table's cid column (for the outer IN predicate).
         const auto data_columns = data_metadata->getColumns().getAllPhysical();

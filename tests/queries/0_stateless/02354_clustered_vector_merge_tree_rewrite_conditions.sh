@@ -26,9 +26,11 @@ FAR_CID=$($CLICKHOUSE_CLIENT -q "SELECT cid FROM tab GROUP BY cid ORDER BY L2Dis
 echo "Constant reference vector: rewritten"
 $CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 $QUERY SETTINGS ivf_nprobe = 2" | grep -o "cid in [0-9]*-element set"
 
-echo "Filter on the cluster id column: not rewritten, and the rows of the farthest cluster are found"
-$CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 SELECT id FROM tab WHERE cid = $FAR_CID ORDER BY L2Distance(vec, [1., 2., 3., 4.]) LIMIT 5 SETTINGS ivf_nprobe = 2" | grep -c "element set" || true
+echo "Filter on the cluster id column: rewritten like any other filter, the farthest cluster is not probed"
+$CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 SELECT id FROM tab WHERE cid = $FAR_CID ORDER BY L2Distance(vec, [1., 2., 3., 4.]) LIMIT 5 SETTINGS ivf_nprobe = 2" | grep -o "cid in [0-9]*-element set"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM (SELECT id FROM tab WHERE cid = $FAR_CID ORDER BY L2Distance(vec, [1., 2., 3., 4.]) LIMIT 5) SETTINGS ivf_nprobe = 2"
+echo "With ivf_nprobe = 0, the rows of the farthest cluster are found"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM (SELECT id FROM tab WHERE cid = $FAR_CID ORDER BY L2Distance(vec, [1., 2., 3., 4.]) LIMIT 5) SETTINGS ivf_nprobe = 0"
 
 echo "Non-constant reference vector: not rewritten"
 $CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, arrayMap(x -> toFloat32(randCanonical()), range(4))) LIMIT 5 SETTINGS ivf_nprobe = 2" | grep -c "element set" || true

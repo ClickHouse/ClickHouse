@@ -997,6 +997,7 @@ SETTINGS ivf_nprobe = 64;
 ```
 
 Internally, the query is rewritten to `WHERE cid IN (SELECT cid FROM <centroids> ORDER BY cosineDistance(vec, q) LIMIT 64)`, so only the 64 clusters nearest to the reference vector are read.
+Other filters of the query, also filters on `cid` and those of row policies, apply to the rows of these clusters: a filter which selects rows of other clusters can return fewer rows than `LIMIT`. To search chosen clusters, filter on `cid` with `ivf_nprobe = 0`.
 
 | Setting | Default | Description |
 |---|---|---|
