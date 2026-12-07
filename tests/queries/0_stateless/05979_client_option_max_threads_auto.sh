@@ -15,3 +15,19 @@ $CLICKHOUSE_CLIENT --group_by_overflow_mode=throw -q "SELECT 'group_by_overflow_
 # A fixed number equal to the automatic one is still a fixed number.
 threads=$($CLICKHOUSE_CLIENT -q "SELECT extract(value, '[0-9]+') FROM system.settings WHERE name = 'max_threads'")
 $CLICKHOUSE_CLIENT "--max_threads=$threads" -q "SELECT 'max_threads=N', value = '$threads', changed FROM system.settings WHERE name = 'max_threads'"
+
+# The same over HTTP in a session that has set `max_threads` already: an equal number of threads in the other mode
+# is still a change, in both directions.
+SESSION_URL="${CLICKHOUSE_URL}&session_id=${CLICKHOUSE_DATABASE}_05979"
+${CLICKHOUSE_CURL} -sS "${SESSION_URL}" --data-binary "SET max_threads = 0"
+${CLICKHOUSE_CURL} -sS "${SESSION_URL}&max_threads=$threads" --data-binary "SELECT 'session auto, then N', value = '$threads' FROM system.settings WHERE name = 'max_threads'"
+${CLICKHOUSE_CURL} -sS "${SESSION_URL}" --data-binary "SET max_threads = $threads"
+${CLICKHOUSE_CURL} -sS "${SESSION_URL}&max_threads=auto" --data-binary "SELECT 'session N, then auto', startsWith(value, 'auto(') FROM system.settings WHERE name = 'max_threads'"
+
+# A view with `SQL SECURITY DEFINER` runs with the settings of the query, `auto` included.
+$CLICKHOUSE_CLIENT -q "
+    CREATE VIEW v_05979 SQL SECURITY DEFINER AS SELECT startsWith(value, 'auto(') AS auto FROM system.settings WHERE name = 'max_threads';
+    SELECT 'definer view', auto FROM v_05979 SETTINGS max_threads = 'auto';
+    SELECT 'definer view, N', auto FROM v_05979 SETTINGS max_threads = $threads;
+    DROP VIEW v_05979;
+"

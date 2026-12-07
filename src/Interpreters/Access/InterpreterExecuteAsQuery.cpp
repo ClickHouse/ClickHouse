@@ -71,7 +71,7 @@ namespace
         new_context->setCurrentUserName(target_user_name);
         new_context->setInitialUserName(target_user_name);
 
-        auto changed_settings = context->getSettingsRef().changes();
+        auto changed_settings = context->getSettingsRef().changesPreservingAutoValues();
         new_context->clampToSettingsConstraints(changed_settings, SettingSource::QUERY);
         new_context->applySettingsChanges(changed_settings);
 
@@ -82,7 +82,7 @@ namespace
     void impersonateSessionContext(ContextMutablePtr context, const String & target_user_name)
     {
         auto database = context->getCurrentDatabase();
-        auto changed_settings = context->getSettingsRef().changes();
+        auto changed_settings = context->getSettingsRef().changesPreservingAutoValues();
 
         /// `setUser` resets the auth-method limits (`GRANTS` clause, per-method `VALID UNTIL`), but they
         /// belong to the session's credential, not to the principal — capture and re-apply them so an

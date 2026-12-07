@@ -217,7 +217,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     if (context->hasClusterFunctionReadTaskCallback())
         new_context->setClusterFunctionReadTaskCallback(context->getClusterFunctionReadTaskCallback());
 
-    auto changed_settings = context->getSettingsRef().changes();
+    auto changed_settings = context->getSettingsRef().changesPreservingAutoValues();
     /// Invoker filters must not be injected into a DEFINER/NONE body.
     changed_settings.removeSetting("additional_table_filters");
     /// Only the definer decides how much a view shows about the rows it hides.

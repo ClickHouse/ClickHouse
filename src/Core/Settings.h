@@ -195,6 +195,11 @@ struct Settings
     [[nodiscard]] String toString(bool show_secrets) const;
 
     [[nodiscard]] SettingsChanges changes() const;
+    /// The same, but a `MaxThreads` setting is given as its text, such as `auto(8)`, instead of its number of threads,
+    /// which does not tell an automatic value from a fixed one. For changes that are applied to other settings again.
+    [[nodiscard]] SettingsChanges changesPreservingAutoValues() const;
+    /// The value of a built-in setting as text, e.g. `auto(8)` for an automatic `max_threads`.
+    [[nodiscard]] String getValueString(std::string_view name) const;
     void applyChanges(const SettingsChanges & changes);
 
     /// Reject `SET name` with no value unless `name` is a Bool setting - `SET name` stands for

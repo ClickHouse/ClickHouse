@@ -628,6 +628,27 @@ Field castValueOfSetting(const String & name, const Field & value)
         return SettingsT::castValueUtil(name, value);
 }
 
+static bool isMaxThreadsSetting(const Settings & current_settings, std::string_view name)
+{
+    return Settings::hasBuiltin(name) && current_settings.getTypeName(name) == "MaxThreads";
+}
+
+/// Whether `change` gives a `MaxThreads` setting the text it has now: `auto(8)` and `8` differ. A value that the setting
+/// cannot take compares as the same here, and the cast of `getNewValueToCheck` throws or drops it as for any setting.
+static bool sameMaxThreadsText(const Settings & current_settings, const SettingChange & change)
+{
+    String new_text;
+    try
+    {
+        new_text = Settings::valueToStringUtil(change.name, change.value);
+    }
+    catch (const Exception &)
+    {
+        return true;
+    }
+    return new_text == current_settings.getValueString(change.name);
+}
+
 /// Casts `change.value` to the setting's declared type and returns the result. Returns Null if we should skip the setting: either because
 /// the value is unchanged (when `ignore_unchanged_settings` is false) or because the cast failed (when `throw_on_failure` is false).
 template <typename SettingsT>
@@ -635,6 +656,15 @@ Field getNewValueToCheck(const SettingsT & current_settings, const SettingChange
 {
     Field current_value;
     bool has_current_value = getCurrentValueOfSetting(current_settings, change.name, current_value);
+
+    /// A `MaxThreads` setting gives its number of threads as its value, which is the same for `auto` and for that number
+    /// written explicitly. A change between the two keeps the number but not the setting, so compare the text as well.
+    if constexpr (std::is_same_v<SettingsT, Settings>)
+    {
+        if (!ignore_unchanged_settings && has_current_value && isMaxThreadsSetting(current_settings, change.name)
+            && !sameMaxThreadsText(current_settings, change))
+            has_current_value = false;
+    }
 
     if (!ignore_unchanged_settings && has_current_value && change.value == current_value)
         return {};

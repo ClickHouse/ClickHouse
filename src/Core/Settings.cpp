@@ -93,6 +93,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
+    extern const int UNKNOWN_SETTING;
 }
 
 /** List of settings: type, name, default value, description, flags
@@ -13292,6 +13293,24 @@ String Settings::toString(bool show_secrets) const
 SettingsChanges Settings::changes() const
 {
     return impl->changes();
+}
+
+SettingsChanges Settings::changesPreservingAutoValues() const
+{
+    SettingsChanges res = impl->changes();
+    for (auto & change : res)
+        if (hasBuiltin(change.name) && getTypeName(change.name) == "MaxThreads")
+            change.value = Field(getValueString(change.name));
+    return res;
+}
+
+String Settings::getValueString(std::string_view name) const
+{
+    const auto & accessor = SettingsImpl::Traits::Accessor::instance();
+    const size_t index = accessor.find(SettingsTraits::resolveName(name));
+    if (index == static_cast<size_t>(-1))
+        throw Exception(ErrorCodes::UNKNOWN_SETTING, "There is no built-in setting named `{}`", name);
+    return accessor.getValueString(*impl, index);
 }
 
 void Settings::applyChanges(const SettingsChanges & changes)
