@@ -1,8 +1,6 @@
-#include <Common/Socket.h>
 #include <Client/MultiplexedConnections.h>
 
 #include <Client/scaleInteractiveDelayByFanout.h>
-#include <Client/SecondaryQuerySettings.h>
 #include <Core/Protocol.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
@@ -11,12 +9,15 @@
 #include <IO/Operators.h>
 #include <Interpreters/ClientInfo.h>
 #include <base/getThreadId.h>
-#include <Common/Hex.h>
+#include <base/hex.h>
 
 namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsDialect dialect;
+    extern const SettingsBool enable_packed_string_keys_in_aggregation;
     extern const SettingsUInt64 group_by_two_level_threshold;
     extern const SettingsUInt64 group_by_two_level_threshold_bytes;
     extern const SettingsUInt64 interactive_delay;
@@ -107,7 +108,7 @@ void MultiplexedConnections::sendQueryPlan(const QueryPlan & query_plan)
     std::lock_guard lock(cancel_mutex);
 
     if (!sent_query)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot send query plan: query not yet sent.");
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot send scalars data: query not yet sent.");
 
     for (ReplicaState & state : replica_states)
     {
@@ -166,10 +167,9 @@ void MultiplexedConnections::sendQuery(
 
     Settings modified_settings = settings;
 
-    /// Demote the `compatibility`-derived values and force ClickHouse SQL. Runs before the overrides
-    /// below, so all of them are marked changed afterwards and are serialized.
-    prepareSecondaryQuerySettings(modified_settings);
-    markAggregationMethodSettingsChanged(modified_settings);
+    /// Queries in foreign languages are transformed to ClickHouse-SQL. Ensure the setting before sending.
+    modified_settings[Setting::dialect] = Dialect::clickhouse;
+    modified_settings[Setting::dialect].changed = false;
 
     modified_settings[Setting::interactive_delay] = scaleInteractiveDelayByFanout(
         modified_settings[Setting::interactive_delay],
@@ -180,9 +180,7 @@ void MultiplexedConnections::sendQuery(
         if (!replica.connection)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "MultiplexedConnections: Internal error");
 
-        replica.server_revision = replica.connection->getServerRevision(timeouts);
-
-        if (replica.server_revision < DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD)
+        if (replica.connection->getServerRevision(timeouts) < DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD)
         {
             /// Disable two-level aggregation due to version incompatibility.
             modified_settings[Setting::group_by_two_level_threshold] = 0;
@@ -196,18 +194,18 @@ void MultiplexedConnections::sendQuery(
         client_info.number_of_current_replica = replica_info->number_of_current_replica;
     }
 
-    /// The analyzer is the only query analysis this server has, but a replica in a rolling upgrade
-    /// can be older than 26.9 and have it switched off by its own profile. The setting is never
-    /// `changed` here anymore, so force it into the changed set to be sent: the initiator decides how
-    /// a query is analyzed on every server that takes part in it, and the two analyses do not speak
-    /// the same inter-server protocol.
-    modified_settings.set("allow_experimental_analyzer", true);
+    /// FIXME: Remove once we will make `allow_experimental_analyzer` obsolete setting.
+    /// Make the analyzer being set, so it will be effectively applied on the remote server.
+    /// In other words, the initiator always controls whether the analyzer enabled or not for
+    /// all servers involved in the distributed query processing.
+    modified_settings.set("allow_experimental_analyzer", static_cast<bool>(modified_settings[Setting::allow_experimental_analyzer]));
 
-    /// The quotas over profile events charge the initiating user with what the remote servers report
-    /// in their `ProfileEvents` packets, so the reports must not depend on `send_profile_events` of the
-    /// query or of the user's profile on the remote server. Force it into the changed set, so it is
-    /// always sent. The initiator does not pass the reports on to its client unless the client asked.
-    modified_settings.set("send_profile_events", true);
+    /// Two-level aggregation bucket numbers for a single String key depend on this value, so all
+    /// servers of a distributed query must agree on it even when it comes only from server/profile
+    /// defaults. Force it into the changed set, so it is always sent to the remote servers.
+    modified_settings.set(
+        "enable_packed_string_keys_in_aggregation",
+        static_cast<bool>(modified_settings[Setting::enable_packed_string_keys_in_aggregation]));
 
     const bool enable_offset_parallel_processing = context->canUseOffsetParallelReplicas();
 
@@ -439,8 +437,6 @@ Packet MultiplexedConnections::receivePacketUnlocked(AsyncCallback async_callbac
         throw;
     }
 
-    server_revision_of_last_packet = state.server_revision;
-
     switch (packet.type)
     {
         case Protocol::Server::TimezoneUpdate:
@@ -544,11 +540,11 @@ MultiplexedConnections::ReplicaState & MultiplexedConnections::getReplicaForRead
         size_t replica_state_number = 0;
         for (const auto & replica_state : replica_states)
         {
-            fd_to_replica_state_idx.emplace(Socket(replica_state.connection->socket->impl()->sockfd()).toDescriptor(), replica_state_number);
+            fd_to_replica_state_idx.emplace(replica_state.connection->socket->impl()->sockfd(), replica_state_number);
             ++replica_state_number;
         }
     }
-    return replica_states[fd_to_replica_state_idx.at(Socket(socket.impl()->sockfd()).toDescriptor())];
+    return replica_states[fd_to_replica_state_idx.at(socket.impl()->sockfd())];
 }
 
 void MultiplexedConnections::invalidateReplica(ReplicaState & state)
