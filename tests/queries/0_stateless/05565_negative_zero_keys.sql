@@ -37,6 +37,40 @@ SELECT count() FROM (SELECT -0. AS x) AS a JOIN (SELECT 0. AS x) AS b USING (x) 
 SELECT count() FROM (SELECT -0. AS x) AS a JOIN (SELECT 0. AS x) AS b USING (x) SETTINGS join_algorithm = 'full_sorting_merge';
 SELECT count() FROM (SELECT toNullable(-0.) AS x, 1 AS y) AS a JOIN (SELECT 0. AS x, 1 AS y) AS b USING (x, y) SETTINGS join_algorithm = 'hash';
 
+SELECT 'JOIN keeps the stored keys';
+DROP TABLE IF EXISTS t_nzk_l;
+DROP TABLE IF EXISTS t_nzk_r;
+CREATE TABLE t_nzk_l (id UInt8, k Float64) ENGINE = Memory;
+CREATE TABLE t_nzk_r (id UInt8, k Float64) ENGINE = Memory;
+INSERT INTO t_nzk_l VALUES (1, -0.), (2, 0.);
+INSERT INTO t_nzk_r VALUES (10, 0.), (20, -0.);
+-- A matched key keeps the sign of zero it was stored with, on both sides.
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM t_nzk_l AS l JOIN t_nzk_r AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM t_nzk_l AS l JOIN t_nzk_r AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 1;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM t_nzk_l AS l JOIN t_nzk_r AS r ON l.k = r.k SETTINGS join_algorithm = 'parallel_hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM t_nzk_l AS l JOIN t_nzk_r AS r ON l.k = r.k SETTINGS join_algorithm = 'parallel_hash', query_plan_join_swap_table = 1;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM t_nzk_l AS l JOIN t_nzk_r AS r ON l.k = r.k SETTINGS join_algorithm = 'grace_hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM t_nzk_l AS l JOIN t_nzk_r AS r ON l.k = r.k SETTINGS join_algorithm = 'grace_hash', query_plan_join_swap_table = 1;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM (SELECT * FROM t_nzk_l UNION ALL SELECT 3, 1.) AS l LEFT JOIN (SELECT * FROM t_nzk_r UNION ALL SELECT 30, 2.) AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM (SELECT * FROM t_nzk_l UNION ALL SELECT 3, 1.) AS l RIGHT JOIN (SELECT * FROM t_nzk_r UNION ALL SELECT 30, 2.) AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM (SELECT * FROM t_nzk_l UNION ALL SELECT 3, 1.) AS l FULL JOIN (SELECT * FROM t_nzk_r UNION ALL SELECT 30, 2.) AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM (SELECT * FROM t_nzk_l UNION ALL SELECT 3, 1.) AS l FULL JOIN (SELECT * FROM t_nzk_r UNION ALL SELECT 30, 2.) AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0, join_use_nulls = 1;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM (SELECT id, toNullable(k) AS k FROM t_nzk_l) AS l JOIN (SELECT id, toNullable(k) AS k FROM t_nzk_r) AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM (SELECT id, toFloat32(k) AS k FROM t_nzk_l) AS l JOIN (SELECT id, toFloat32(k) AS k FROM t_nzk_r) AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM (SELECT id, [k] AS k FROM t_nzk_l) AS l JOIN (SELECT id, [k] AS k FROM t_nzk_r) AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM (SELECT id, tuple(k) AS k FROM t_nzk_l) AS l JOIN (SELECT id, tuple(k) AS k FROM t_nzk_r) AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM t_nzk_l AS l JOIN t_nzk_r AS r ON l.k = r.k AND l.id % 1 = r.id % 1 SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+-- A single right row (and a single left row for ANY), so that ASOF, ANY and SEMI cannot pick a different one.
+SELECT arraySort(groupArray((l.id, toString(l.k), r.id, toString(r.k)))) FROM t_nzk_l AS l ASOF JOIN (SELECT id, k FROM t_nzk_r WHERE id = 10) AS r ON l.k = r.k AND l.id <= r.id SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, r.id, toString(k)))) FROM t_nzk_l AS l RIGHT JOIN t_nzk_r AS r USING (k) SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), toString(r.k)))) FROM (SELECT id, k FROM t_nzk_l WHERE id = 1) AS l ANY INNER JOIN (SELECT id, k FROM t_nzk_r WHERE id = 10) AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+SELECT arraySort(groupArray((l.id, toString(l.k), toString(r.k)))) FROM t_nzk_l AS l LEFT SEMI JOIN (SELECT id, k FROM t_nzk_r WHERE id = 10) AS r ON l.k = r.k SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 0;
+-- The decorrelated plan of a correlated subquery joins its result back to the outer rows.
+SELECT id, toString(k), exists(SELECT 1 FROM t_nzk_r WHERE t_nzk_r.id > t_nzk_l.k) FROM t_nzk_l ORDER BY id SETTINGS allow_correlated_subqueries = 1, query_plan_join_swap_table = 0;
+SELECT id, toString(k), (SELECT max(id) FROM t_nzk_r WHERE t_nzk_r.id > t_nzk_l.k) FROM t_nzk_l ORDER BY id SETTINGS allow_correlated_subqueries = 1, query_plan_join_swap_table = 0;
+DROP TABLE t_nzk_l;
+DROP TABLE t_nzk_r;
+
 -- The query found by SQLancer: the projection and the filter have to agree.
 SELECT 'SQLancer';
 DROP TABLE IF EXISTS t_negative_zero_keys;
