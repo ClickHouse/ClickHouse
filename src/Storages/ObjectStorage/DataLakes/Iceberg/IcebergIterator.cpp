@@ -36,6 +36,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDeletionVectorReader.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
@@ -201,8 +202,12 @@ IcebergIterator::IcebergIterator(
     /// Every manifest entry is logged when the trace is requested, so the manifests cannot be skipped then.
     const bool per_entry_trace_requested
         = getIcebergMetadataLogLevel(local_context) >= DB::IcebergMetadataLogLevel::ManifestFileEntry;
+    /// A manifest is skipped before it is opened, so before it is known whether its data files are read with the legacy
+    /// schema and must not be skipped by partition values (see `ProcessedManifestFileEntry::matched_by_unconfirmed_names`).
+    const bool may_match_by_unconfirmed_names = data_snapshot && data_snapshot->legacy_schema_scope
+        && !data_snapshot->legacy_schema_scope->namesAreConfirmedByMapping();
     const bool manifest_list_pruning_enabled = manifest_filter_dag && data_snapshot && table_state_snapshot
-        && data_snapshot->partition_specs && !per_entry_trace_requested
+        && data_snapshot->partition_specs && !per_entry_trace_requested && !may_match_by_unconfirmed_names
         && local_context->getSettingsRef()[Setting::use_iceberg_partition_pruning]
         && local_context->getSettingsRef()[Setting::use_iceberg_manifest_list_partition_pruning];
 
@@ -399,7 +404,50 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         manifest_list_entry.partition_spec_id,
         local_context,
         manifest_filter_dag,
-        table_state_snapshot->schema_id);
+        table_state_snapshot->schema_id,
+        data_snapshot ? data_snapshot->legacy_schema_scope : nullptr);
+}
+
+struct IcebergIterator::PuffinFooterOnce
+{
+    std::once_flag read;
+    std::shared_ptr<const Iceberg::PuffinBlobDescriptors> descriptors;
+};
+
+void IcebergIterator::checkDeletionVectorBlob(
+    const Iceberg::DeletionVectorObject & deletion_vector,
+    const Iceberg::IcebergPathFromMetadata & puffin_file,
+    const Iceberg::IcebergPathFromMetadata & data_file)
+{
+    /// A Puffin file starts with its magic, so a vector at offset 0 is a bare blob without a footer.
+    if (deletion_vector.content_offset == 0)
+        return;
+
+    std::shared_ptr<PuffinFooterOnce> footer;
+    {
+        std::lock_guard lock(puffin_footers_mutex);
+        auto & slot = puffin_footers[deletion_vector.file_path];
+        if (!slot)
+            slot = std::make_shared<PuffinFooterOnce>();
+        footer = slot;
+    }
+    std::call_once(
+        footer->read,
+        [&]
+        {
+            auto [puffin_storage, puffin_key] = resolveObjectStorageForPath(
+                persistent_components.table_location, deletion_vector.file_path, object_storage, *external_storages, local_context,
+                persistent_components.path_resolver);
+            footer->descriptors = Iceberg::readPuffinBlobDescriptors(puffin_key, puffin_storage, local_context, logger);
+        });
+
+    Iceberg::checkIcebergDeletionVectorBlob(
+        *footer->descriptors,
+        deletion_vector.content_offset,
+        deletion_vector.content_size_in_bytes,
+        data_file,
+        puffin_file,
+        persistent_components.path_resolver);
 }
 
 Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
@@ -533,7 +581,11 @@ ObjectInfoPtr IcebergIterator::next(size_t)
                 upper.has_value() ? maskCredentialsInURI(upper->serialize()) : "[no upper bound]");
             const auto delete_path = position_delete->parsed_entry->file_path_key.serialize();
             if (position_delete->parsed_entry->isDeletionVector())
+            {
                 object_info->addDeletionVector(position_delete, delete_path);
+                checkDeletionVectorBlob(
+                    *object_info->info.deletion_vector, position_delete->parsed_entry->file_path_key, data_file_path);
+            }
             else
                 object_info->addPositionDeleteFile(position_delete, delete_path, scope == Iceberg::PositionDeleteScope::ThisFile);
             ++applied_position_deletes;

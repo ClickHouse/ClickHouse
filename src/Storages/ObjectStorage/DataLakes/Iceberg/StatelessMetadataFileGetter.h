@@ -42,6 +42,19 @@ Iceberg::ManifestFileCacheableInfo getManifestFile(
 /// Creates a fully initialized ManifestFileIterator from a cache key.
 /// All entries are drained so that aggregate methods (e.g. getRowsCountInAllFilesExcludingDeleted)
 /// can be called on the returned iterator.
+/// `legacy_schema_scope` is the one of the metadata.json that the manifest is read for (`IcebergDataSnapshot` has it).
+/// Without it, the scope is that of the metadata.json that the schema processor has registered last: for the operations
+/// that work on the latest metadata.
+Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
+    ObjectStoragePtr object_storage,
+    const PersistentTableComponents & persistent_table_components,
+    ContextPtr local_context,
+    LoggerPtr log,
+    const ManifestFileCacheKey & cache_key,
+    Int32 table_snapshot_schema_id,
+    ExternalStorageCache & external_storages,
+    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope);
+
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
     ObjectStoragePtr object_storage,
     const PersistentTableComponents & persistent_table_components,
@@ -50,6 +63,14 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     const ManifestFileCacheKey & cache_key,
     Int32 table_snapshot_schema_id,
     ExternalStorageCache & external_storages);
+
+Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
+    const ManifestFileCacheableInfo & manifest_file,
+    const PersistentTableComponents & persistent_table_components,
+    ContextPtr local_context,
+    const ManifestFileCacheKey & cache_key,
+    Int32 table_snapshot_schema_id,
+    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope);
 
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
     const ManifestFileCacheableInfo & manifest_file,

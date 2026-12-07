@@ -20,6 +20,7 @@
 #include <vector>
 #include <base/defines.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDataObjectInfo.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
@@ -65,6 +66,10 @@ private:
     Iceberg::ProcessedManifestFileEntryPtr nextDataFileEntry();
     Iceberg::ManifestIteratorPtr createManifestIterator(
         const ManifestFileCacheKey & manifest_list_entry, const Iceberg::ManifestFileCacheableInfo & manifest_file) const;
+    void checkDeletionVectorBlob(
+        const Iceberg::DeletionVectorObject & deletion_vector,
+        const Iceberg::IcebergPathFromMetadata & puffin_file,
+        const Iceberg::IcebergPathFromMetadata & data_file);
 
     LoggerPtr logger;
     ObjectStoragePtr object_storage;
@@ -104,6 +109,11 @@ private:
     std::exception_ptr data_files_exception TSA_GUARDED_BY(data_files_mutex);
 
     std::unique_ptr<Iceberg::RuntimeFilterFilePruning> runtime_filter_pruning;
+
+    struct PuffinFooterOnce;
+    std::mutex puffin_footers_mutex;
+    /// Footers of the Puffin files of the attached deletion vectors, read once per query.
+    UnorderedMapWithMemoryTracking<String, std::shared_ptr<PuffinFooterOnce>> puffin_footers TSA_GUARDED_BY(puffin_footers_mutex);
 };
 }
 

@@ -1,3 +1,5 @@
+#include <base/pathToString.h>
+#include <filesystem>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 
 #include <Databases/DataLake/ICatalog.h>

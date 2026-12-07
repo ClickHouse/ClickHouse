@@ -16,8 +16,9 @@
 #include <Formats/ReadSchemaUtils.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromFileBase.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ExpressionAnalyzer.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -112,6 +113,12 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
             makeASTFunction("greaterOrEquals", file_path_column(), make_intrusive<ASTLiteral>(Field(pruned_end))));
     }
 
+    /// Delete files usually share the same schema, so the filter is analyzed once per distinct header
+    /// instead of once per file: a table with many delete files would otherwise spend noticeable time
+    /// in the analysis of this trivial expression.
+    std::optional<NamesAndTypesList> filter_header;
+    std::shared_ptr<const ActionsDAG> filter_actions_dag;
+
     for (const auto & position_deletes_object : iceberg_object_info->info.position_deletes_objects)
     {
         if (position_deletes_object.reference_data_file_path.has_value()
@@ -167,10 +174,14 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
         std::shared_ptr<const ActionsDAG> actions_dag_ptr;
         if (where_ast && !position_deletes_object.reference_data_file_path.has_value())
         {
-            auto syntax_result = TreeRewriter(context).analyze(where_ast, initial_header.getNamesAndTypesList());
-            ExpressionAnalyzer analyzer(where_ast, syntax_result, context);
-            if (std::optional<ActionsDAG> actions = analyzer.getActionsDAG(true))
-                actions_dag_ptr = std::make_shared<const ActionsDAG>(std::move(*actions));
+            auto header_names_and_types = initial_header.getNamesAndTypesList();
+            if (!filter_header || *filter_header != header_names_and_types)
+            {
+                std::optional<ActionsDAG> actions = analyzeExpressionToActionsDAG(where_ast, header_names_and_types, context, true);
+                filter_actions_dag = actions ? std::make_shared<const ActionsDAG>(std::move(*actions)) : nullptr;
+                filter_header = std::move(header_names_and_types);
+            }
+            actions_dag_ptr = filter_actions_dag;
         }
 
         auto delete_format_filter_info = std::make_shared<FormatFilterInfo>(actions_dag_ptr, context, nullptr, nullptr, nullptr);
