@@ -261,13 +261,13 @@ def test_freeze_recovery_skips_broken_disk(started_cluster):
             delay=1,
         )
 
-        # A FREEZE WITH NAME takes its directory name from the given name, so it
-        # must leave the counter completely alone: it neither runs the all-disks
-        # scan (a disk it cannot inspect must not fail a query that does not need
-        # the scan) nor repairs the counter (repairing it without a scan would let
-        # the next unnamed FREEZE see a healthy counter, skip recovery and reuse an
-        # existing shadow/<N>). The skip line is emitted by the scan, so its
-        # absence pins that the scan did not run here.
+        # A non-numeric FREEZE WITH NAME on an empty counter has no id to reserve, so
+        # it must leave the counter alone: it neither runs the all-disks scan (a disk
+        # it cannot inspect must not fail a query that does not need the scan) nor
+        # repairs the counter (repairing it without a scan would let the next unnamed
+        # FREEZE see a healthy counter, skip recovery and reuse an existing
+        # shadow/<N>). The skip line is emitted by the scan, so its absence pins that
+        # the scan did not run here.
         node.rotate_logs()
         node.query("ALTER TABLE t_warm FREEZE WITH NAME 'named_105719'")
         assert not node.contains_in_log("is broken and was skipped while recovering")
