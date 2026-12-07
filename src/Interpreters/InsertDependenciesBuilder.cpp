@@ -1426,13 +1426,26 @@ bool InsertDependenciesBuilder::distributedWriteIsInsensitiveToFanOut(const Stor
 
     /// A remote server may forward the write further (e.g. into a `Buffer` that flushes in its own context),
     /// so every write must stay on this server.
+    /// With `insert_shard_id` only that shard is written (see `DistributedSink::writeSync`), so only it matters.
     const auto cluster = distributed->getCluster();
     const auto & shards_info = cluster->getShardsInfo();
     if (shards_info.empty())
         return false;
-    for (const auto & shard_info : shards_info)
-        if (!shard_info.isLocal() || shard_info.hasRemoteConnections())
+    auto shard_writes_only_locally = [](const Cluster::ShardInfo & shard_info)
+    {
+        return shard_info.isLocal() && !shard_info.hasRemoteConnections();
+    };
+    if (const UInt64 shard_id = context->getSettingsRef()[Setting::insert_shard_id])
+    {
+        if (shard_id > shards_info.size() || !shard_writes_only_locally(shards_info[shard_id - 1]))
             return false;
+    }
+    else
+    {
+        for (const auto & shard_info : shards_info)
+            if (!shard_writes_only_locally(shard_info))
+                return false;
+    }
 
     /// Null when `prefer_localhost_replica` is disabled: then the local shards are written through connections.
     auto target = tryGetDistributedLocalTarget(*distributed, context);
