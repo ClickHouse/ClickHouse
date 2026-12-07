@@ -800,7 +800,7 @@ bool MergeTreeIndexConditionBloomFilter::extractAtomFromTree(const RPNBuilderTre
     if (node.isFunction() && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
     {
         out = RPNElement();
-        return traverseTreeEquals("equals", node, std::make_shared<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr);
+        return traverseTreeEquals("equals", node, std::make_shared<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr, /*reversed=*/ false);
     }
 
     return false;
