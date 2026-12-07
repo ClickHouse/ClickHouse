@@ -227,7 +227,9 @@ public:
                 std::lock_guard lock(counters->uri_override_mutex);
                 counters->uri_override_requests.push_back(request.getMethod() + " " + path);
             }
-            if (path == "/v1/branch_prefix/namespaces/namespace/tables/commit_table" && request_body.contains("remove-snapshots"))
+            if (path == "/v1/branch_prefix/namespaces/existing" && request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET)
+                writeJSON(response, R"({"namespace":["existing"],"properties":{}})");
+            else if (path == "/v1/branch_prefix/namespaces/namespace/tables/commit_table" && request_body.contains("remove-snapshots"))
                 writeJSON(response, R"({"metadata":{"table-uuid":"33333333-4444-5555-6666-777777777777","location":"s3://bucket/commit_table"}})");
             else
                 writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, R"({"error":{"message":"Not found","type":"NotFoundException","code":404}})");
@@ -1030,8 +1032,9 @@ TEST(RestCatalog, CommitAssertsMainSnapshotOrItsAbsence)
     EXPECT_EQ(counters.commit_bodies.size(), 3u);
 }
 
-/// Nessie keeps only the current snapshot, so no integration test can send a snapshot removal on a branch URL.
-TEST(RestCatalog, RemoveSnapshotsFollowsTheUriOverride)
+/// The integration test cannot tell where these requests go: Nessie keeps only the current snapshot, so it never gets a
+/// snapshot removal, and the existence check of a new namespace gets a 404 from both URLs.
+TEST(RestCatalog, WritesFollowTheUriOverride)
 {
     RequestCounters counters;
     RestCatalogTestServer server(CatalogShape::UriOverride, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
@@ -1050,6 +1053,9 @@ TEST(RestCatalog, RemoveSnapshotsFollowsTheUriOverride)
         context,
         DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
+    /// `existing` is served only under the root URL: a check sent under `/branch` gets a 404 and the creation that follows fails.
+    static_cast<const ICatalog &>(catalog).createNamespaceIfNotExists("existing");
+
     auto base_metadata = Poco::JSON::Parser()
                              .parse(R"({"table-uuid":"33333333-4444-5555-6666-777777777777","current-snapshot-id":2})")
                              .extract<Poco::JSON::Object::Ptr>();
@@ -1058,7 +1064,10 @@ TEST(RestCatalog, RemoveSnapshotsFollowsTheUriOverride)
     EXPECT_EQ(committed->getValue<std::string>("location"), "s3://bucket/commit_table");
 
     std::lock_guard lock(counters.uri_override_mutex);
-    EXPECT_EQ(counters.uri_override_requests, std::vector<std::string>{"POST /v1/branch_prefix/namespaces/namespace/tables/commit_table"});
+    EXPECT_EQ(
+        counters.uri_override_requests,
+        (std::vector<std::string>{
+            "GET /v1/branch_prefix/namespaces/existing", "POST /v1/branch_prefix/namespaces/namespace/tables/commit_table"}));
 }
 
 /// The schemas of a table returned by the catalog are checked like those of a metadata file.
