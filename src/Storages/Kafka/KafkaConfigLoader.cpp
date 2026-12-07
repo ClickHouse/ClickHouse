@@ -10,6 +10,8 @@
 #include <Storages/System/StorageSystemStackTrace.h>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
+#include <Interpreters/Context.h>
+#include <Poco/URI.h>
 #include <Common/HiddenSecret.h>
 #include <Common/StringUtils.h>
 #include <Common/Exception.h>
@@ -18,11 +20,16 @@
 #include <Common/ThreadStatus.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/QueryProfiler.h>
+#include <Common/RemoteHostFilter.h>
 #include <Common/config_version.h>
+#include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 #include <IO/S3/getAvailabilityZone.h>
 #include <chrdkafka_conf_sensitive.h>
+#include <algorithm>
+#include <charconv>
 #include <csignal>
+#include <limits>
 #include <unordered_set>
 
 namespace CurrentMetrics
@@ -219,10 +226,312 @@ template struct KafkaInterceptors<StorageKafka2>;
 namespace
 {
 
-void setKafkaConfigValue(cppkafka::Configuration & kafka_config, const String & key, const String & value)
+/// librdkafka reads the name as a C string, so it must not contain a null character.
+void checkKafkaPropertyName(const String & key)
 {
-    /// "log_level" has valid underscore, the remaining librdkafka setting use dot.separated.format which isn't acceptable for XML.
-    /// See https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md
+    if (key.contains('\0'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka property name {} contains a null character", backQuote(key));
+}
+
+String normalizeKafkaPropertyName(const String & key)
+{
+    return (key == "log_level") ? key : boost::replace_all_copy(key, "_", ".");
+}
+
+String toKafkaPropertyName(const String & key)
+{
+    checkKafkaPropertyName(key);
+    const String name = normalizeKafkaPropertyName(key);
+    /// `test.mock.num.brokers` starts a mock cluster that uses memory addresses as member IDs.
+    if (name.starts_with("test."))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka property {} is not allowed", name);
+    return name;
+}
+
+/// Rejects the values of the allowed properties that librdkafka accepts but that are not safe to use from SQL.
+void checkSQLKafkaPropertyValue(const String & name, const String & value)
+{
+    if (name == "sasl.oauthbearer.token.endpoint.url")
+    {
+        /// An empty value resets the property.
+        if (value.empty())
+            return;
+
+        /// The server sends the token request to this URL, so the host is checked in the same way as the brokers.
+        /// librdkafka reads the value as a C string: with a null character it uses another URL than the checked one.
+        Poco::URI uri;
+        try
+        {
+            if (!value.contains('\0'))
+                uri = Poco::URI(value);
+        }
+        catch (const Poco::SyntaxException &) // NOLINT(bugprone-empty-catch)
+        {
+            /// `uri` stays empty, and the check of the scheme rejects it.
+        }
+
+        /// The value is not printed: a URL can carry credentials.
+        if (uri.getScheme() != "http" && uri.getScheme() != "https")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka property `{}` must be an HTTP or HTTPS URL", name);
+
+        Context::getGlobalContextInstance()->getRemoteHostFilter().checkURL(uri);
+        return;
+    }
+
+    /// librdkafka accepts larger values of these timeouts, but it converts them from milliseconds to microseconds
+    /// in a 32-bit `int`, which overflows. With `transactional.id`, `transaction.timeout.ms` is also the value of
+    /// `socket.timeout.ms`, which is converted in this way.
+    static constexpr std::string_view timeouts_converted_in_int[] = {
+        "topic.metadata.propagation.max.ms",
+        "transaction.timeout.ms",
+    };
+    if (std::ranges::find(timeouts_converted_in_int, std::string_view(name)) == std::ranges::end(timeouts_converted_in_int))
+        return;
+
+    /// The format is stricter than the one of librdkafka (which reads a prefix of the value with `strtol`),
+    /// so the number that librdkafka reads is never greater than the number checked here.
+    static constexpr UInt64 max_value = std::numeric_limits<int>::max() / 1000;
+    UInt64 parsed = 0;
+    const char * end = value.data() + value.size();
+    const auto [pos, error] = std::from_chars(value.data(), end, parsed);
+    if (error != std::errc() || pos != end || parsed > max_value)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Kafka property `{}` must be an integer between 0 and {}, got `{}`", name, max_value, value);
+}
+
+/// Only properties reviewed for use without access to server-local resources may be set from SQL.
+/// Match the exact name passed to librdkafka, including any `topic.` prefix.
+///
+/// The list has every property of `rd_kafka_properties` in `rdkafka_conf.c` that librdkafka accepts by its name,
+/// with the `topic.` spelling of the topic properties. A harmless property is not left out, even if it is
+/// deprecated or has no effect in ClickHouse: a named collection that sets it must continue to work.
+/// The Java properties `ssl.truststore.location` and `sasl.jaas.config` are in the list too: librdkafka rejects
+/// them when it creates the client, and it explains what to use instead.
+/// The exceptions are:
+/// - the paths of files, libraries and commands: `ssl.key.location`, `ssl.certificate.location`, `ssl.ca.location`,
+///   `ssl.crl.location`, `ssl.keystore.location`, `https.ca.location`, `ssl.engine.location`, `ssl.providers`,
+///   `plugin.library.paths`, `sasl.kerberos.keytab`, `sasl.kerberos.kinit.cmd`, `sasl.oauthbearer.assertion.file`,
+///   `sasl.oauthbearer.assertion.private.key.file`, `sasl.oauthbearer.assertion.jwt.template.file`,
+///   `offset.store.path`, and `offset.store.method`, which selects the offset store in a local file
+///   (`ssl.engine.id` is in the list: librdkafka uses it only together with `ssl.engine.location`);
+/// - `sasl.oauthbearer.metadata.authentication.type`, which sends the token of the cloud instance of the server
+///   to a broker chosen in SQL;
+/// - `internal.termination.signal`, which installs a signal handler for the whole process, and `log.queue`,
+///   which keeps the log messages in a queue that ClickHouse does not read;
+/// - the `test.*` properties.
+/// When librdkafka is updated, review its new properties and add the ones that are not of these kinds.
+void checkSQLKafkaProperty(const String & name, const String & value)
+{
+    static constexpr std::string_view allowed_properties[] = {
+        "acks",
+        "allow.auto.create.topics",
+        "api.version.fallback.ms",
+        "api.version.request",
+        "api.version.request.timeout.ms",
+        "auto.commit.enable",
+        "auto.commit.interval.ms",
+        "auto.offset.reset",
+        "batch.num.messages",
+        "batch.size",
+        "bootstrap.servers",
+        "broker.address.family",
+        "broker.address.ttl",
+        "broker.version.fallback",
+        "builtin.features",
+        "check.crcs",
+        "client.dns.lookup",
+        "client.id",
+        "client.rack",
+        "client.software.name",
+        "client.software.version",
+        "compression.codec",
+        "compression.level",
+        "compression.type",
+        "connections.max.idle.ms",
+        "consume.callback.max.messages",
+        "coordinator.query.interval.ms",
+        "debug",
+        "delivery.report.only.error",
+        "delivery.timeout.ms",
+        "enable.auto.commit",
+        "enable.auto.offset.store",
+        "enable.gapless.guarantee",
+        "enable.idempotence",
+        "enable.metrics.push",
+        "enable.partition.eof",
+        "enable.random.seed",
+        "enable.sasl.oauthbearer.unsecure.jwt",
+        "enable.sparse.connections",
+        "enable.ssl.certificate.verification",
+        "fetch.error.backoff.ms",
+        "fetch.max.bytes",
+        "fetch.message.max.bytes",
+        "fetch.min.bytes",
+        "fetch.queue.backoff.ms",
+        "fetch.wait.max.ms",
+        "group.id",
+        "group.instance.id",
+        "group.protocol",
+        "group.protocol.type",
+        "group.remote.assignor",
+        "heartbeat.interval.ms",
+        "https.ca.pem",
+        "isolation.level",
+        "linger.ms",
+        "log.connection.close",
+        "log.thread.name",
+        "log_level",
+        "max.in.flight",
+        "max.in.flight.requests.per.connection",
+        "max.partition.fetch.bytes",
+        "max.poll.interval.ms",
+        "max.poll.records",
+        "message.copy.max.bytes",
+        "message.max.bytes",
+        "message.send.max.retries",
+        "message.timeout.ms",
+        "metadata.broker.list",
+        "metadata.max.age.ms",
+        "metadata.recovery.rebootstrap.trigger.ms",
+        "metadata.recovery.strategy",
+        "metadata.request.timeout.ms",
+        "offset.store.sync.interval.ms",
+        "partition.assignment.strategy",
+        "partitioner",
+        "produce.offset.report",
+        "queue.buffering.backpressure.threshold",
+        "queue.buffering.max.kbytes",
+        "queue.buffering.max.messages",
+        "queue.buffering.max.ms",
+        "queued.max.messages.kbytes",
+        "queued.min.messages",
+        "queuing.strategy",
+        "receive.message.max.bytes",
+        "reconnect.backoff.jitter.ms",
+        "reconnect.backoff.max.ms",
+        "reconnect.backoff.ms",
+        "request.required.acks",
+        "request.timeout.ms",
+        "retries",
+        "retry.backoff.max.ms",
+        "retry.backoff.ms",
+        "sasl.jaas.config",
+        "sasl.kerberos.min.time.before.relogin",
+        "sasl.kerberos.principal",
+        "sasl.kerberos.service.name",
+        "sasl.mechanism",
+        "sasl.mechanisms",
+        "sasl.oauthbearer.assertion.algorithm",
+        "sasl.oauthbearer.assertion.claim.aud",
+        "sasl.oauthbearer.assertion.claim.exp.seconds",
+        "sasl.oauthbearer.assertion.claim.iss",
+        "sasl.oauthbearer.assertion.claim.jti.include",
+        "sasl.oauthbearer.assertion.claim.nbf.seconds",
+        "sasl.oauthbearer.assertion.claim.sub",
+        "sasl.oauthbearer.assertion.private.key.passphrase",
+        "sasl.oauthbearer.assertion.private.key.pem",
+        "sasl.oauthbearer.client.credentials.client.id",
+        "sasl.oauthbearer.client.credentials.client.secret",
+        "sasl.oauthbearer.client.id",
+        "sasl.oauthbearer.client.secret",
+        "sasl.oauthbearer.config",
+        "sasl.oauthbearer.extensions",
+        "sasl.oauthbearer.grant.type",
+        "sasl.oauthbearer.method",
+        "sasl.oauthbearer.scope",
+        "sasl.oauthbearer.sub.claim.name",
+        "sasl.oauthbearer.token.endpoint.url",
+        "sasl.password",
+        "sasl.username",
+        "security.protocol",
+        "session.timeout.ms",
+        "share.acknowledgement.mode",
+        "socket.blocking.max.ms",
+        "socket.connection.setup.timeout.ms",
+        "socket.keepalive.enable",
+        "socket.max.fails",
+        "socket.nagle.disable",
+        "socket.receive.buffer.bytes",
+        "socket.send.buffer.bytes",
+        "socket.timeout.ms",
+        "ssl.ca.certificate.stores",
+        "ssl.ca.pem",
+        "ssl.certificate.pem",
+        "ssl.cipher.suites",
+        "ssl.curves.list",
+        "ssl.endpoint.identification.algorithm",
+        "ssl.engine.id",
+        "ssl.key.password",
+        "ssl.key.pem",
+        "ssl.keystore.password",
+        "ssl.sigalgs.list",
+        "ssl.truststore.location",
+        "statistics.interval.ms",
+        "sticky.partitioning.linger.ms",
+        "topic.acks",
+        "topic.auto.commit.enable",
+        "topic.auto.commit.interval.ms",
+        "topic.auto.offset.reset",
+        "topic.blacklist",
+        "topic.compression.codec",
+        "topic.compression.level",
+        "topic.compression.type",
+        "topic.consume.callback.max.messages",
+        "topic.delivery.timeout.ms",
+        "topic.enable.auto.commit",
+        "topic.message.timeout.ms",
+        "topic.metadata.propagation.max.ms",
+        "topic.metadata.refresh.fast.cnt",
+        "topic.metadata.refresh.fast.interval.ms",
+        "topic.metadata.refresh.interval.ms",
+        "topic.metadata.refresh.sparse",
+        "topic.offset.store.sync.interval.ms",
+        "topic.partitioner",
+        "topic.produce.offset.report",
+        "topic.queuing.strategy",
+        "topic.request.required.acks",
+        "topic.request.timeout.ms",
+        "transaction.timeout.ms",
+        "transactional.id",
+    };
+    static_assert(std::ranges::is_sorted(allowed_properties));
+    if (std::ranges::binary_search(allowed_properties, std::string_view(name)))
+    {
+        checkSQLKafkaPropertyValue(name, value);
+        return;
+    }
+
+    /// `probe` is not a path: librdkafka searches a fixed list of the standard locations of CA certificates.
+    if (value == "probe" && (name == "ssl.ca.location" || name == "https.ca.location"))
+        return;
+
+    static constexpr std::pair<std::string_view, std::string_view> pem_alternatives[] = {
+        {"ssl.key.location", "ssl.key.pem"},
+        {"ssl.certificate.location", "ssl.certificate.pem"},
+        {"ssl.ca.location", "ssl.ca.pem"},
+        {"https.ca.location", "https.ca.pem"},
+        {"sasl.oauthbearer.assertion.private.key.file", "sasl.oauthbearer.assertion.private.key.pem"},
+    };
+    for (const auto & [path_property, pem_property] : pem_alternatives)
+        if (name == path_property)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Kafka property `{}` can only be specified in a named collection defined in the server configuration file. "
+                "Pass the contents of the file in the property `{}` instead",
+                name,
+                pem_property);
+
+    throw Exception(
+        ErrorCodes::BAD_ARGUMENTS,
+        "Kafka property `{}` can only be specified in a named collection defined in the server configuration file",
+        name);
+}
+
+void setKafkaConfigValue(cppkafka::Configuration & kafka_config, const String & key, const String & value, bool from_sql_collection)
+{
+    const String name = toKafkaPropertyName(key);
+    if (from_sql_collection)
+        checkSQLKafkaProperty(name, value);
 
     /// ClickHouse-specific keys that live under <kafka> in server config but are not librdkafka properties.
     /// Exclude them here so they are not forwarded to cppkafka.
@@ -231,11 +540,7 @@ void setKafkaConfigValue(cppkafka::Configuration & kafka_config, const String & 
     if (clickhouse_only_kafka_config_keys.contains(key))
         return;
 
-    const String setting_name_in_kafka_config = (key == "log_level") ? key : boost::replace_all_copy(key, "_", ".");
-    /// librdkafka testing properties, e.g. `test.mock.num.brokers` starts a mock cluster that uses memory addresses as member ids.
-    if (setting_name_in_kafka_config.starts_with("test."))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka property {} is not allowed", setting_name_in_kafka_config);
-    kafka_config.set(setting_name_in_kafka_config, value);
+    kafka_config.set(name, value);
 }
 
 void loadConfigProperty(
@@ -247,17 +552,47 @@ void loadConfigProperty(
     const String property_path = config_prefix + "." + tag;
     const String property_value = config.getString(property_path);
 
-    setKafkaConfigValue(kafka_config, tag, property_value);
+    setKafkaConfigValue(kafka_config, tag, property_value, /*from_sql_collection=*/false);
 }
 
-void loadNamedCollectionConfig(cppkafka::Configuration & kafka_config, const String & collection_name, const String & config_prefix)
+bool isNamedTopicSection(std::string_view tag)
 {
-    const auto & collection = NamedCollectionFactory::instance().get(collection_name);
-    for (const auto & key : collection->getKeys(-1, config_prefix))
+    return tag == KafkaConfigLoader::CONFIG_KAFKA_TOPIC_TAG || tag.starts_with("kafka_topic[");
+}
+
+/// Return the key within its configuration section. Dots in the property itself are significant.
+std::string_view namedCollectionPropertyKey(std::string_view key)
+{
+    static constexpr std::string_view prefix = "kafka.";
+    if (!key.starts_with(prefix))
+        return {}; /// The collection has no properties below `kafka`.
+    key.remove_prefix(prefix.size());
+    if (key.starts_with("consumer.") || key.starts_with("producer."))
+        key.remove_prefix(key.find('.') + 1);
+
+    /// Both `kafka_<topic>` and `kafka_topic` (possibly indexed) are topic sections.
+    if (const auto dot = key.find('.'); dot != std::string_view::npos && key.starts_with("kafka_"))
     {
-        // Cut prefix with '.' before actual config tag.
-        const auto param_name = key.substr(config_prefix.size() + 1);
-        setKafkaConfigValue(kafka_config, param_name, collection->get<String>(key));
+        const auto section = key.substr(0, dot);
+        key.remove_prefix(dot + 1);
+        if (isNamedTopicSection(section) && key == KafkaConfigLoader::CONFIG_NAME_TAG)
+            return {}; /// Topic selector, not a librdkafka property.
+    }
+    return key;
+}
+
+void loadNamedCollectionConfig(cppkafka::Configuration & kafka_config, const NamedCollection & collection, const String & config_prefix)
+{
+    for (const auto & key : collection.getKeys(-1, config_prefix))
+    {
+        const auto property_key = namedCollectionPropertyKey(key);
+        if (property_key.empty() || key.size() != config_prefix.size() + 1 + property_key.size())
+            continue; /// Subsections are loaded separately.
+        const String param_name(property_key);
+        const auto value = collection.get<String>(key);
+        /// The check when the table is created or loaded is not sufficient: the collection is read again here,
+        /// and `ALTER NAMED COLLECTION` can add a property while the table exists.
+        setKafkaConfigValue(kafka_config, param_name, value, collection.getSourceId() != NamedCollection::SourceId::CONFIG);
     }
 }
 
@@ -269,7 +604,12 @@ void loadLegacyTopicConfig(
 {
     if (!collection_name.empty())
     {
-        loadNamedCollectionConfig(kafka_config, collection_name, config_prefix);
+        const auto collection = NamedCollectionFactory::instance().get(collection_name);
+        /// For a topic called `topic`, the legacy section is also called `kafka_topic`.
+        /// If it has a `name`, the topic selector must be matched by `loadFromConfig`.
+        if (config_prefix == "kafka.kafka_topic" && collection->has(config_prefix + ".name"))
+            return;
+        loadNamedCollectionConfig(kafka_config, *collection, config_prefix);
         return;
     }
 
@@ -282,43 +622,15 @@ void loadLegacyTopicConfig(
     }
 }
 
-/// Read server configuration into cppkafa configuration, used by new per-topic configuration
-void loadTopicConfig(
-    cppkafka::Configuration & kafka_config,
-    const Poco::Util::AbstractConfiguration & config,
-    const String & collection_name,
-    const String & config_prefix,
-    const String & topic)
+/// Read a matching per-topic section of the server configuration.
+void loadTopicConfig(cppkafka::Configuration & kafka_config, const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
 {
-    if (!collection_name.empty())
+    Poco::Util::AbstractConfiguration::Keys tags;
+    config.keys(config_prefix, tags);
+    for (const auto & tag : tags)
     {
-        const auto topic_prefix = fmt::format("{}.{}", config_prefix, KafkaConfigLoader::CONFIG_KAFKA_TOPIC_TAG);
-        const auto & collection = NamedCollectionFactory::instance().get(collection_name);
-        for (const auto & key : collection->getKeys(1, config_prefix))
-        {
-            /// Only consider key <kafka_topic>. Multiple occurrences given as "kafka_topic", "kafka_topic[1]", etc.
-            if (!key.starts_with(topic_prefix))
-                continue;
-
-            const String kafka_topic_path = config_prefix + "." + key;
-            const String kafka_topic_name_path = kafka_topic_path + "." + KafkaConfigLoader::CONFIG_NAME_TAG;
-            if (topic == collection->get<String>(kafka_topic_name_path))
-                /// Found it! Now read the per-topic configuration into cppkafka.
-                loadNamedCollectionConfig(kafka_config, collection_name, kafka_topic_path);
-        }
-    }
-    else
-    {
-        /// Read all tags one level below <kafka>
-        Poco::Util::AbstractConfiguration::Keys tags;
-        config.keys(config_prefix, tags);
-
-        for (const auto & tag : tags)
-        {
-            if (tag == KafkaConfigLoader::CONFIG_NAME_TAG)
-                continue; // ignore <name>, it is used to match topic configurations
+        if (tag != KafkaConfigLoader::CONFIG_NAME_TAG)
             loadConfigProperty(kafka_config, config, config_prefix, tag);
-        }
     }
 }
 
@@ -328,7 +640,16 @@ void loadFromConfig(
 {
     if (!params.collection_name.empty())
     {
-        loadNamedCollectionConfig(kafka_config, params.collection_name, config_prefix);
+        const auto collection = NamedCollectionFactory::instance().get(params.collection_name);
+        loadNamedCollectionConfig(kafka_config, *collection, config_prefix);
+        for (const auto & key : collection->getKeys(0, config_prefix))
+        {
+            if (key.size() <= config_prefix.size() || !isNamedTopicSection(std::string_view(key).substr(config_prefix.size() + 1)))
+                continue;
+            const String name_key = key + "." + KafkaConfigLoader::CONFIG_NAME_TAG;
+            if (collection->has(name_key) && std::ranges::contains(params.topics, collection->get<String>(name_key)))
+                loadNamedCollectionConfig(kafka_config, *collection, key);
+        }
         return;
     }
 
@@ -369,7 +690,7 @@ void loadFromConfig(
 
                 if (topic_name != topic)
                     continue;
-                loadTopicConfig(kafka_config, params.config, params.collection_name, kafka_topic_path, topic);
+                loadTopicConfig(kafka_config, params.config, kafka_topic_path);
             }
             continue;
         }
@@ -604,7 +925,10 @@ bool isSensitiveProperty(std::string_view name)
             res.emplace(*prop_name);
         return res;
     }();
-    return sensitive_properties.contains(name) || name.contains("password") || name.contains("secret");
+    /// The endpoint URL can contain credentials in its userinfo or query string.
+    /// `sasl.jaas.config` can contain credentials even though librdkafka rejects the property.
+    return sensitive_properties.contains(name) || name.contains("password") || name.contains("secret")
+        || name == "sasl.jaas.config" || name == "sasl.oauthbearer.token.endpoint.url";
 }
 
 /// Log all properties of a Kafka client configuration, replacing the values of sensitive
@@ -693,5 +1017,30 @@ template cppkafka::Configuration
 KafkaConfigLoader::getProducerConfiguration<StorageKafka>(StorageKafka & storage, const ProducerConfigParams & params);
 template cppkafka::Configuration
 KafkaConfigLoader::getProducerConfiguration<StorageKafka2>(StorageKafka2 & storage, const ProducerConfigParams & params);
+
+void KafkaConfigLoader::checkNamedCollection(const NamedCollection & collection)
+{
+    if (collection.getSourceId() == NamedCollection::SourceId::CONFIG)
+        return;
+
+    for (const auto & key : collection.getKeys(-1, CONFIG_KAFKA_TAG))
+    {
+        checkKafkaPropertyName(key);
+        const auto property_key = namedCollectionPropertyKey(key);
+        if (!property_key.empty())
+            checkSQLKafkaProperty(toKafkaPropertyName(String(property_key)), collection.get<String>(key));
+    }
+}
+
+bool KafkaConfigLoader::isSensitiveNamedCollectionKey(std::string_view key)
+{
+    /// `XMLConfiguration` interprets indices, escapes and empty path components. The spelling in the AST
+    /// can therefore differ from the key read by the client. Hide the value without interpreting the path here.
+    if (key.find_first_of("[\\") != std::string_view::npos || key.starts_with('.') || key.ends_with('.') || key.contains(".."))
+        return true;
+
+    const auto property = namedCollectionPropertyKey(key);
+    return !property.empty() && isSensitiveProperty(normalizeKafkaPropertyName(String(property)));
+}
 
 }

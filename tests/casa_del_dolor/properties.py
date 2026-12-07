@@ -452,7 +452,7 @@ possible_properties = {
     "max_prefixes_deserialization_thread_pool_free_size": threshold_generator(
         0.2, 0.2, 0, 1000
     ),
-    "max_prefixes_deserialization_thread_pool_size": threads_lambda,
+    "max_prefixes_deserialization_thread_pool_size": no_zero_threads_lambda,
     # 0 disables ReaderExecutor connection reuse
     "max_remote_read_connections": threshold_generator(0.2, 0.2, 0, 1000),
     "max_remote_read_network_bandwidth_for_server": threshold_generator(
@@ -715,7 +715,6 @@ possible_properties = {
     "use_separate_cache_arena": true_false_lambda,
     "use_shared_merge_tree_log_pipeline": true_false_lambda,  # Cloud setting
     "user_profile_events_per_cpu": true_false_lambda,
-    "validate_tcp_client_information": true_false_lambda,
     "vector_similarity_index_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
     "vector_similarity_index_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "vector_similarity_index_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
@@ -1216,13 +1215,24 @@ def normalize_cache_properties(
     if get_cache_setting(cache_element, "cache_policy", "SLRU") in ("SLRU", "SLRU_OVERCOMMIT"):
         # The same rounding as `std::lround` and `std::clamp` in `FileCacheSettings::validate`.
         get_ratio = lambda total, ratio: int(total * min(max(ratio, 0.0), 1.0) + 0.5)
-        max_size = parse_cache_size(get_cache_setting(cache_element, "max_size", "0"))
         ratio = float(get_cache_setting(cache_element, "slru_size_ratio", "0.6"))
-        parts = [max_size]
-        if get_cache_setting(cache_element, "use_split_cache", "0") == "1":
-            system_ratio = float(get_cache_setting(cache_element, "split_cache_ratio", "0.1"))
-            parts = [get_ratio(max_size, 1 - system_ratio), get_ratio(max_size, system_ratio)]
-        smallest_queue_size = min(min(get_ratio(part, ratio), get_ratio(part, 1 - ratio)) for part in parts)
+        use_split_cache = get_cache_setting(cache_element, "use_split_cache", "0") == "1"
+        system_ratio = float(get_cache_setting(cache_element, "split_cache_ratio", "0.1"))
+
+        def get_smallest_queue(total: int) -> int:
+            parts = [total]
+            if use_split_cache:
+                parts = [get_ratio(total, 1 - system_ratio), get_ratio(total, system_ratio)]
+            return min(min(get_ratio(part, ratio), get_ratio(part, 1 - ratio)) for part in parts)
+
+        # `SLRUFileCachePriority` also rejects a queue without elements.
+        max_elements = int(get_cache_setting(cache_element, "max_elements", "0"))
+        while get_smallest_queue(max_elements) == 0 and max_elements < MAX_CACHE_ELEMENTS:
+            max_elements += 1
+        set_cache_setting(cache_element, "max_elements", str(max_elements))
+
+        max_size = parse_cache_size(get_cache_setting(cache_element, "max_size", "0"))
+        smallest_queue_size = get_smallest_queue(max_size)
 
         max_file_segment_size = parse_cache_size(
             get_cache_setting(cache_element, "max_file_segment_size", str(32 << 20))
@@ -1317,7 +1327,6 @@ class ClusterPropertiesGroup(PropertiesGroup):
         cluster: ClickHouseCluster,
         is_private_binary: bool,
     ):
-        # remote_server_config = ET.SubElement(root, "remote_servers")
         existing_nodes = [f"node{i}" for i in range(0, len(args.replica_values))]
 
         # Remove default clusters
@@ -1724,11 +1733,6 @@ class DiskPropertiesGroup(PropertiesGroup):
                     lma_xml = tmp_disk_xml.find("load_metadata_asynchronously")
                     if lma_xml is not None:
                         tmp_disk_xml.remove(lma_xml)
-            # elif number_policies > 0 and next_opt <= 70: the disks must be local
-            #    tmp_policy_xml = ET.SubElement(root, "tmp_policy")
-            #    tmp_policy_xml.text = (
-            #        f"policy{random.choice(range(0, number_policies))}"
-            #    )
             else:
                 tmp_path_xml = ET.SubElement(top_root, "tmp_path")
                 tmp_path_xml.text = "/var/lib/clickhouse/tmp/"
@@ -1784,7 +1788,6 @@ class CachePropertiesGroup(PropertiesGroup):
         cluster: ClickHouseCluster,
         is_private_binary: bool,
     ):
-        # filesystem_caches_config = ET.SubElement(root, "filesystem_caches")
         lower_bound, upper_bound = args.number_caches
         number_caches = random.randint(lower_bound, upper_bound)
         for i in range(0, number_caches):
@@ -2049,18 +2052,6 @@ class LogTablePropertiesGroup(PropertiesGroup):
             # Created only with this `schema_type`; the default ("bucketed") makes the section a no-op
             schema_type_xml = ET.SubElement(property_element, "schema_type")
             schema_type_xml.text = "transposed"
-        # Can't use this without the engine parameter?
-        # number_policies = 0
-        # storage_configuration_xml = top_root.find("storage_configuration")
-        # if storage_configuration_xml is not None:
-        #    policies_xml = storage_configuration_xml.find("policies")
-        #    if policies_xml is not None:
-        #        number_policies = len([c for c in policies_xml])
-        # if number_policies > 0 and random.randint(1, 100) <= 75:
-        #    policy_choices = [f"policy{i}" for i in range(0, number_policies)]
-        #    log_table_properties["storage_policy"] = lambda: random.choice(
-        #        policy_choices
-        #    )
         apply_properties_recursively(property_element, log_table_properties, 0)
         # max_size_rows (default 1048576) cannot be smaller than reserved_size_rows (default 8192)
         max_size_rows_xml = property_element.find("max_size_rows")
@@ -2737,6 +2728,24 @@ def modify_user_settings(
         # `allnodes`), only pick one when it is missing or names a dropped cluster.
         if (cluster_for_parallel_replicas_xml.text or "").strip() not in cluster_names:
             cluster_for_parallel_replicas_xml.text = random.choice(cluster_names)
+
+    # Allocation failures inside merges and mutations, whose thread groups take the `background` profile, built
+    # only at startup. Without that profile they use the default one, so a new profile inherits it.
+    if random.randint(1, 3) == 1:
+        modified = True
+        profiles_xml = root.find("profiles")
+        if profiles_xml is None:
+            profiles_xml = ET.SubElement(root, "profiles")
+        background_xml = profiles_xml.find("background")
+        if background_xml is None:
+            background_xml = ET.SubElement(profiles_xml, "background")
+            ET.SubElement(background_xml, "profile").text = "default"
+        fault_xml = background_xml.find("memory_tracker_fault_probability")
+        if fault_xml is None:
+            fault_xml = ET.SubElement(
+                background_xml, "memory_tracker_fault_probability"
+            )
+        fault_xml.text = "0.001"
 
     if modified:
         ET.indent(tree, space="    ", level=0)  # indent tree

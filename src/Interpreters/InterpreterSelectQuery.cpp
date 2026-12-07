@@ -1,3 +1,5 @@
+#include <Common/AsyncTaskExecutor.h>
+#include <base/arithmeticOverflow.h>
 #include <algorithm>
 #include <ranges>
 #include <tuple>
@@ -44,6 +46,7 @@
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/ExpressionAnalyzer.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Interpreters/JoinToSubqueryTransformVisitor.h>
 #include <Interpreters/CrossToInnerJoinVisitor.h>
@@ -119,6 +122,7 @@
 #include <Interpreters/getEffectiveMaxThreads.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <base/types.h>
+#include <base/sanitizer_defs.h>
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/FieldAccurateComparison.h>
@@ -186,6 +190,7 @@ namespace Setting
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold;
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const SettingsBool adaptive_aggregator_disable_thaw;
+    extern const SettingsBool adaptive_aggregator_combine_arg_min_max;
     extern const SettingsBool use_aggregation_memory_tracker;
     extern const SettingsBool optimize_uniq_to_count;
     extern const SettingsUInt64 parallel_replicas_count;
@@ -1565,9 +1570,7 @@ static InterpolateDescriptionPtr getInterpolateDescription(
                     source_columns.emplace_back(column.name, column.type);
         }
 
-        auto syntax_result = TreeRewriter(context).analyze(exprs, source_columns);
-        ExpressionAnalyzer analyzer(exprs, syntax_result, context);
-        ActionsDAG actions = analyzer.getActionsDAG(true);
+        ActionsDAG actions = analyzeExpressionToActionsDAG(exprs, source_columns, context, true);
         ActionsDAG conv_dag = ActionsDAG::makeConvertingActions(actions.getResultColumns(),
             result_columns, ActionsDAG::MatchColumnsMode::Position, context, true);
         ActionsDAG merge_dag = ActionsDAG::merge(std::move(actions), std::move(conv_dag));
@@ -1596,6 +1599,7 @@ static SortDescription getSortDescriptionFromGroupBy(const ASTSelectQuery & quer
 }
 
 /// The LIMIT/OFFSET expression value can be either UInt64 or Float64, negative or positive.
+NO_SANITIZE_UNSIGNED_OVERFLOW
 static std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node, const ContextPtr & context, const std::string & expr)
 {
     const auto constant = evaluateConstantExpressionAsColumn(node, context);
@@ -1615,7 +1619,7 @@ static std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node
         Int64 int_value = converted->getInt(0);
         chassert(int_value < 0 && "nonnegative limit/offset values should be handled with UInt64");
 
-        const UInt64 magnitude = -static_cast<UInt64>(int_value);
+        const UInt64 magnitude = common::negateIgnoreOverflow(static_cast<UInt64>(int_value));
         return {magnitude, 0, true};
     }
 
@@ -2787,7 +2791,7 @@ void InterpreterSelectQuery::executeFetchColumns(QueryProcessingStage::Enum proc
      *
      */
     bool is_sync_remote = false;
-    if (storage && storage->isRemote() && !settings[Setting::async_socket_for_remote])
+    if (storage && storage->isRemote() && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote]))
     {
         is_sync_remote = true;
         max_threads_execute_query = max_streams = settings[Setting::max_distributed_connections];
@@ -2982,6 +2986,7 @@ static Aggregator::Params getAggregatorParams(
         settings[Setting::adaptive_aggregator_freeze_threshold],
         settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
         settings[Setting::adaptive_aggregator_disable_thaw],
+        settings[Setting::adaptive_aggregator_combine_arg_min_max],
         settings[Setting::use_aggregation_memory_tracker]};
 }
 
@@ -3253,7 +3258,7 @@ void InterpreterSelectQuery::executeWindow(QueryPlan & query_plan)
         const bool streams_fan_out
             = settings[Setting::query_plan_enable_multithreading_after_window_functions] && ((i + 1) == windows_sorted.size());
 
-        auto window_step = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window, window.window_functions, streams_fan_out, sort_settings);
+        auto window_step = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window, window.window_functions, streams_fan_out, sort_settings, WindowFunctionSettings::create(settings));
         window_step->setStepDescription(fmt::format("Window step for window '{}'", window.window_name), options.max_step_description_length);
 
         query_plan.addStep(std::move(window_step));
@@ -3464,12 +3469,24 @@ void InterpreterSelectQuery::executeLimitBy(QueryPlan & query_plan)
 
     const bool always_read_till_end = limitByAlwaysReadsTillEnd(query, context->getSettingsRef());
 
+    auto make_limit_by_step = [&](UInt64 length, UInt64 offset)
+    {
+        auto step = std::make_unique<LimitByStep>(
+            query_plan.getCurrentHeader(), LimitByStep::Settings(context->getSettingsRef()), length, offset, columns,
+            always_read_till_end);
+        /// `LIMIT BY` sits above the `ORDER BY` sorting in the plan: the sorted order has to survive it up to the result.
+        if (query.orderBy())
+            step->preserveInputOrder(getSortDescription(query, context));
+        return step;
+    };
+
+    /// Only `LimitByStep` can spill to disk. `NegativeLimitByStep` keeps its rows in memory, so a negative
+    /// limit or offset never spills; a form that also has a positive limit or offset spills only in its
+    /// `LimitByStep`.
     if (!is_limit_length_negative && !is_limit_offset_negative) [[likely]]
     {
         /// LIMIT N [OFFSET M] BY cols - standard positive case
-        auto limit_by = std::make_unique<LimitByStep>(
-            query_plan.getCurrentHeader(), limit_length, limit_offset, columns, always_read_till_end);
-        query_plan.addStep(std::move(limit_by));
+        query_plan.addStep(make_limit_by_step(limit_length, limit_offset));
     }
     else if (is_limit_length_negative && is_limit_offset_negative)
     {
@@ -3483,11 +3500,7 @@ void InterpreterSelectQuery::executeLimitBy(QueryPlan & query_plan)
         ///   1. LimitByStep(limit=MAX, offset=M) - skip first M per group (only if M > 0)
         ///   2. NegativeLimitByStep(limit=N, offset=0) - take last N from remainder
         if (limit_offset > 0)
-        {
-            auto step1 = std::make_unique<LimitByStep>(
-                query_plan.getCurrentHeader(), std::numeric_limits<UInt64>::max(), limit_offset, columns, always_read_till_end);
-            query_plan.addStep(std::move(step1));
-        }
+            query_plan.addStep(make_limit_by_step(std::numeric_limits<UInt64>::max(), limit_offset));
         auto step2 = std::make_unique<NegativeLimitByStep>(query_plan.getCurrentHeader(), limit_length, 0, columns);
         query_plan.addStep(std::move(step2));
     }
@@ -3500,9 +3513,7 @@ void InterpreterSelectQuery::executeLimitBy(QueryPlan & query_plan)
         auto step1 = std::make_unique<NegativeLimitByStep>(
             query_plan.getCurrentHeader(), std::numeric_limits<UInt64>::max(), limit_offset, columns);
         query_plan.addStep(std::move(step1));
-        auto step2 = std::make_unique<LimitByStep>(
-            query_plan.getCurrentHeader(), limit_length, 0, columns, always_read_till_end);
-        query_plan.addStep(std::move(step2));
+        query_plan.addStep(make_limit_by_step(limit_length, 0));
     }
 }
 
