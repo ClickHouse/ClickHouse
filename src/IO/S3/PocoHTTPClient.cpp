@@ -17,6 +17,7 @@
 #include <Common/FailPoint.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Common/Stopwatch.h>
+#include <Common/StringUtils.h>
 #include <Common/Throttler.h>
 #include <Common/re2.h>
 #include <Common/Silk/FiberScheduler.h>
@@ -629,9 +630,11 @@ void PocoHTTPClient::makeRequestInternalImpl(AWS::HTTPRequest & request, AWS::HT
             poco_request.setURI(path_and_query);
             poco_request.setMethod(method);
 
-            /// The names of the headers of the request are in lower case.
+            /// The names of the headers of the request are in lower case. The whitespace around a value is not a part of it
+            /// (the signature is made without it as well), and a line break at the end of a value, such as the one of a token
+            /// that was read from a file, would end the headers of the request.
             for (const auto & [header_name, header_value] : request.headers)
-                poco_request.set(header_name, header_value);
+                poco_request.set(header_name, String(trimWhitespace(header_value)));
             for (const auto & header : extra_headers)
             {
                 // AWS S3 canonical headers must include `Host`, `Content-Type` and any `x-amz-*`.

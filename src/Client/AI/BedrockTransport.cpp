@@ -365,17 +365,12 @@ ai::bedrock::BedrockTransports makeBedrockTransports(const BedrockTransportSetti
     const bool use_dual_stack = getFlag("AWS_USE_DUALSTACK_ENDPOINT", profile, "use_dualstack_endpoint");
 
     /// A Region can be named as its FIPS variant, which is not a Region of its own.
-    std::string_view region = settings.region;
-    if (region.starts_with("fips-"))
-    {
-        region.remove_prefix(5);
-        use_fips = true;
-    }
-    else if (region.ends_with("-fips"))
-    {
-        region.remove_suffix(5);
-        use_fips = true;
-    }
+    const auto [region, is_fips_region] = AWS::splitFIPSRegion(settings.region);
+    use_fips |= is_fips_region;
+
+    /// The AWS SDK for C++, which made these requests before, had this strategy for a client that is given none.
+    /// A request to a model is long and is paid for, so it is not repeated as many times as a request to S3.
+    const auto retry_strategy = AWS::makeConfiguredRetryStrategy();
 
     const String configured_endpoint = getConfiguredBedrockEndpoint();
 
@@ -399,7 +394,7 @@ ai::bedrock::BedrockTransports makeBedrockTransports(const BedrockTransportSetti
             AWS::ServiceClient(
                 http_client,
                 settings.api_key.empty() ? settings.credentials_provider : nullptr,
-                std::make_shared<AWS::ExponentialRetryStrategy>(),
+                retry_strategy,
                 std::move(configuration)),
             settings.api_key);
     };

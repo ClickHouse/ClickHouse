@@ -121,6 +121,30 @@ String getHostOfURL(std::string_view url)
     return String(url.substr(0, url.find_first_of("/:?")));
 }
 
+bool isValidDNSLabel(std::string_view label)
+{
+    if (label.empty() || label.size() > 63)
+        return false;
+    if (!isAlphaNumericASCII(label.front()) || !isAlphaNumericASCII(label.back()))
+        return false;
+    for (char c : label)
+        if (!isAlphaNumericASCII(c) && c != '-')
+            return false;
+    return true;
+}
+
+std::pair<std::string_view, bool> splitFIPSRegion(std::string_view region)
+{
+    static constexpr std::string_view prefix = "fips-";
+    static constexpr std::string_view suffix = "-fips";
+
+    if (region.starts_with(prefix))
+        return {region.substr(prefix.size()), true};
+    if (region.ends_with(suffix))
+        return {region.substr(0, region.size() - suffix.size()), true};
+    return {region, false};
+}
+
 void HTTPRequest::setEndpoint(const String & endpoint)
 {
     Poco::URI uri(endpoint);

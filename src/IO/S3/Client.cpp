@@ -923,6 +923,7 @@ Outcome<AWS::HTTPResponse> Client::sendHTTPRequest(AWS::HTTPRequest & http_reque
 
     /// The same for all the attempts of the request.
     http_request.headers["amz-sdk-invocation-id"] = AWS::generateInvocationId();
+    AWS::setTraceHeader(http_request);
 
     const size_t max_attempts = retry_strategy->getMaxAttempts();
     const String original_host = http_request.host;

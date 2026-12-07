@@ -225,6 +225,35 @@ TEST(AWSHTTP, HostOfURL)
     EXPECT_EQ(AWS::getHostOfURL("http://[::1/key"), "[::1");
 }
 
+TEST(AWSHTTP, DNSLabel)
+{
+    EXPECT_TRUE(AWS::isValidDNSLabel("us-east-1"));
+    EXPECT_TRUE(AWS::isValidDNSLabel("a"));
+    EXPECT_TRUE(AWS::isValidDNSLabel(String(63, 'a')));
+
+    EXPECT_FALSE(AWS::isValidDNSLabel(""));
+    EXPECT_FALSE(AWS::isValidDNSLabel(String(64, 'a')));
+    EXPECT_FALSE(AWS::isValidDNSLabel("-us-east-1"));
+    EXPECT_FALSE(AWS::isValidDNSLabel("us-east-1-"));
+    EXPECT_FALSE(AWS::isValidDNSLabel("us_east_1"));
+    /// What would change the host of an endpoint that is made of it.
+    EXPECT_FALSE(AWS::isValidDNSLabel("us-east-1.example.org"));
+    EXPECT_FALSE(AWS::isValidDNSLabel("us-east-1@example.org"));
+    EXPECT_FALSE(AWS::isValidDNSLabel("us-east-1/"));
+    EXPECT_FALSE(AWS::isValidDNSLabel("us-east-1:80"));
+    EXPECT_FALSE(AWS::isValidDNSLabel("us-east-1#"));
+}
+
+TEST(AWSHTTP, FIPSRegion)
+{
+    using Result = std::pair<std::string_view, bool>;
+
+    EXPECT_EQ(AWS::splitFIPSRegion("us-gov-west-1"), Result("us-gov-west-1", false));
+    EXPECT_EQ(AWS::splitFIPSRegion("fips-us-gov-west-1"), Result("us-gov-west-1", true));
+    EXPECT_EQ(AWS::splitFIPSRegion("us-gov-west-1-fips"), Result("us-gov-west-1", true));
+    EXPECT_EQ(AWS::splitFIPSRegion(""), Result("", false));
+}
+
 TEST(AWSHTTP, Headers)
 {
     AWS::HTTPRequest request;

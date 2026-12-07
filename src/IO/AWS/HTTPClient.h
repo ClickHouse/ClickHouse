@@ -94,6 +94,40 @@ private:
     const UInt64 scale_factor_ms;
 };
 
+/// The standard retry mode of the AWS SDKs, which a client of theirs has when it is given no strategy: three attempts,
+/// and before an attempt a random delay below a limit that doubles every time: it starts at 50 milliseconds,
+/// or at one second if the service asks to slow down, and stops at 20 seconds. The service can ask for a longer delay
+/// with `x-amz-retry-after`, in milliseconds: it adds five seconds at most.
+/// The quota of retries of that mode, which stops the retries of a client when too many of its requests fail, is not here.
+class StandardRetryStrategy : public IRetryStrategy
+{
+public:
+    static constexpr size_t DEFAULT_MAX_ATTEMPTS = 3;
+
+    /// Zero attempts is one attempt: there are no retries.
+    explicit StandardRetryStrategy(size_t max_attempts_ = DEFAULT_MAX_ATTEMPTS)
+        : max_attempts(max_attempts_ ? max_attempts_ : 1)
+    {
+    }
+
+    [[nodiscard]] bool shouldRetry(const Error & error, size_t attempted_retries) const override;
+    [[nodiscard]] std::chrono::milliseconds getDelayBeforeNextRetry(const Error & error, size_t attempted_retries) const override;
+    [[nodiscard]] size_t getMaxAttempts() const override { return max_attempts; }
+
+    /// The limit that the delay is chosen below.
+    static std::chrono::milliseconds getMaxDelay(const Error & error, size_t attempted_retries);
+
+private:
+    const size_t max_attempts;
+};
+
+/// The retry strategy of a client that is not given one, chosen as the AWS SDKs choose it:
+/// - `AWS_RETRY_MODE`, or `retry_mode` of the profile: `standard`, which is the default, is `StandardRetryStrategy`;
+///   `legacy` is `ExponentialRetryStrategy`, the strategy that the SDKs had before; `adaptive` is the standard one here,
+///   without the limit of the rate of the requests that the SDKs add to it.
+/// - `AWS_MAX_ATTEMPTS`, or `max_attempts` of the profile: the number of attempts of the modes other than the legacy one.
+RetryStrategyPtr makeConfiguredRetryStrategy();
+
 /// The clock of this host can be wrong, and a signature is valid only for some minutes around the time it was made at.
 /// So the time of a service is learned from its responses, and the requests are signed for that time.
 /// One object is for one service: the clients of the service share it.
@@ -125,6 +159,11 @@ String generateInvocationId();
 
 /// Sets `amz-sdk-request`, which tells the service the number of the attempt.
 void setAttemptHeader(HTTPRequest & request, size_t attempt, size_t max_attempts);
+
+/// In a function of AWS Lambda, passes the trace of the invocation, which Lambda puts into `_X_AMZN_TRACE_ID`,
+/// on to the service in `x-amzn-trace-id`, as the AWS SDKs do: the services find by it the functions that invoke
+/// themselves in a loop. The header is not signed. A request that has the header already keeps it.
+void setTraceHeader(HTTPRequest & request);
 
 }
 

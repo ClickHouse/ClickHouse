@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 
 namespace DB
@@ -60,6 +61,16 @@ String decodeURIComponent(std::string_view value);
 /// a name, an IPv4 address, or an IPv6 address in its square brackets. The port is not a part of it.
 /// The result is not checked: an invalid text gives an invalid host.
 String getHostOfURL(std::string_view url);
+
+/// A label of a host name: letters, digits and hyphens, with a letter or a digit at both ends, 63 characters at most.
+/// What becomes a part of the host of an endpoint, such as the name of a region, has to be one: otherwise it could
+/// change the place that the request goes to (`eu-west-1@example.org`, `eu-west-1/`).
+bool isValidDNSLabel(std::string_view label);
+
+/// A region can be named as its FIPS variant, `fips-us-gov-west-1` or `us-gov-west-1-fips`, which is not a region
+/// of its own: the AWS SDKs take the FIPS endpoint of the region for it, and sign the requests for the region.
+/// Returns the region, and whether the name asks for the FIPS endpoint.
+std::pair<std::string_view, bool> splitFIPSRegion(std::string_view region);
 
 struct HTTPRequest
 {

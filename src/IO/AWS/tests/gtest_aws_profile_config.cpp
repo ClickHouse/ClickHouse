@@ -4,6 +4,7 @@
 
 #include <IO/AWS/ProfileConfig.h>
 
+#include <IO/AWS/HTTPClient.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <base/scope_guard.h>
@@ -335,6 +336,136 @@ TEST(AWSProfileConfig, ConfiguredEndpoint)
         write_config("[profile dev]\nendpoint_url = http://profile.test:1\n[profile other]\nendpoint_url = http://other.test:1\n");
         EXPECT_EQ(AWS::getConfiguredEndpoint("glue"), "http://other.test:1");
     }
+}
+
+/// The retry strategy of a client that is not given one is set outside of it, as for the AWS SDKs:
+/// https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html
+TEST(AWSRetryStrategy, Configured)
+{
+    auto path = std::filesystem::temp_directory_path() / ("gtest_aws_configured_retries_" + std::to_string(getpid()));
+    auto write_config = [&](const String & content)
+    {
+        WriteBufferFromFile out(path.string());
+        writeString(content, out);
+        out.finalize();
+        AWS::reloadCachedProfileFiles();
+    };
+
+    ScopedEnvironmentVariable config_file("AWS_CONFIG_FILE", path.string());
+    ScopedEnvironmentVariable credentials_file("AWS_SHARED_CREDENTIALS_FILE", path.string() + ".none");
+    ScopedEnvironmentVariable default_profile("AWS_DEFAULT_PROFILE", std::nullopt);
+    ScopedEnvironmentVariable profile("AWS_PROFILE", "dev");
+    ScopedEnvironmentVariable no_mode("AWS_RETRY_MODE", std::nullopt);
+    ScopedEnvironmentVariable no_attempts("AWS_MAX_ATTEMPTS", std::nullopt);
+    /// The files that are read here must not stay for the tests that follow.
+    SCOPE_EXIT({
+        std::filesystem::remove(path);
+        AWS::reloadCachedProfileFiles();
+    });
+
+    const auto is_standard = [](const AWS::RetryStrategyPtr & strategy)
+    {
+        return dynamic_cast<const AWS::StandardRetryStrategy *>(strategy.get()) != nullptr;
+    };
+
+    /// Nothing is set: the standard mode with three attempts.
+    write_config("[profile dev]\nregion = eu-central-1\n");
+    auto strategy = AWS::makeConfiguredRetryStrategy();
+    EXPECT_TRUE(is_standard(strategy));
+    EXPECT_EQ(strategy->getMaxAttempts(), 3);
+
+    /// The profile.
+    write_config("[profile dev]\nmax_attempts = 5\n[profile other]\nmax_attempts = 7\nretry_mode = legacy\n");
+    strategy = AWS::makeConfiguredRetryStrategy();
+    EXPECT_TRUE(is_standard(strategy));
+    EXPECT_EQ(strategy->getMaxAttempts(), 5);
+
+    {
+        /// The environment goes before the profile.
+        ScopedEnvironmentVariable attempts("AWS_MAX_ATTEMPTS", "2");
+        strategy = AWS::makeConfiguredRetryStrategy();
+        EXPECT_TRUE(is_standard(strategy));
+        EXPECT_EQ(strategy->getMaxAttempts(), 2);
+
+        /// Zero is for no retries: one attempt.
+        ScopedEnvironmentVariable no_retries("AWS_MAX_ATTEMPTS", "0");
+        EXPECT_EQ(AWS::makeConfiguredRetryStrategy()->getMaxAttempts(), 1);
+
+        /// What is not a number of attempts is not looked at.
+        ScopedEnvironmentVariable negative("AWS_MAX_ATTEMPTS", "-4");
+        EXPECT_EQ(AWS::makeConfiguredRetryStrategy()->getMaxAttempts(), 3);
+        ScopedEnvironmentVariable text("AWS_MAX_ATTEMPTS", "many");
+        EXPECT_EQ(AWS::makeConfiguredRetryStrategy()->getMaxAttempts(), 3);
+    }
+
+    {
+        /// The legacy mode is the strategy with ten retries, whatever the number of attempts is set to.
+        ScopedEnvironmentVariable mode("AWS_RETRY_MODE", "Legacy");
+        strategy = AWS::makeConfiguredRetryStrategy();
+        EXPECT_FALSE(is_standard(strategy));
+        EXPECT_EQ(strategy->getMaxAttempts(), 11);
+    }
+
+    {
+        /// The adaptive mode is the standard one here, and so is a mode that is not known.
+        ScopedEnvironmentVariable mode("AWS_RETRY_MODE", "adaptive");
+        strategy = AWS::makeConfiguredRetryStrategy();
+        EXPECT_TRUE(is_standard(strategy));
+        EXPECT_EQ(strategy->getMaxAttempts(), 5);
+
+        ScopedEnvironmentVariable unknown("AWS_RETRY_MODE", "eager");
+        EXPECT_TRUE(is_standard(AWS::makeConfiguredRetryStrategy()));
+    }
+
+    {
+        /// The mode of the profile.
+        ScopedEnvironmentVariable other("AWS_PROFILE", "other");
+        strategy = AWS::makeConfiguredRetryStrategy();
+        EXPECT_FALSE(is_standard(strategy));
+
+        /// The environment goes before it.
+        ScopedEnvironmentVariable mode("AWS_RETRY_MODE", "standard");
+        strategy = AWS::makeConfiguredRetryStrategy();
+        EXPECT_TRUE(is_standard(strategy));
+        EXPECT_EQ(strategy->getMaxAttempts(), 7);
+    }
+}
+
+/// A function of AWS Lambda passes the trace of its invocation on to the services.
+TEST(AWSHTTPClient, TraceHeader)
+{
+    const auto get_header = [](AWS::HTTPRequest request = {})
+    {
+        AWS::setTraceHeader(request);
+        auto it = request.headers.find("x-amzn-trace-id");
+        return it == request.headers.end() ? String("none") : it->second;
+    };
+
+    {
+        /// Not in Lambda.
+        ScopedEnvironmentVariable function("AWS_LAMBDA_FUNCTION_NAME", std::nullopt);
+        ScopedEnvironmentVariable trace("_X_AMZN_TRACE_ID", "Root=1-5759e988-bd862e3fe1be46a994272793");
+        EXPECT_EQ(get_header(), "none");
+    }
+
+    ScopedEnvironmentVariable function("AWS_LAMBDA_FUNCTION_NAME", "some-function");
+    {
+        /// No trace.
+        ScopedEnvironmentVariable trace("_X_AMZN_TRACE_ID", std::nullopt);
+        EXPECT_EQ(get_header(), "none");
+    }
+
+    ScopedEnvironmentVariable trace("_X_AMZN_TRACE_ID", "Root=1-5759e988-bd862e3fe1be46a994272793;Sampled=1");
+    EXPECT_EQ(get_header(), "Root=1-5759e988-bd862e3fe1be46a994272793;Sampled=1");
+
+    /// The header that a request has already is kept.
+    AWS::HTTPRequest request;
+    request.headers["x-amzn-trace-id"] = "Root=own";
+    EXPECT_EQ(get_header(request), "Root=own");
+
+    /// What is not a printable ASCII character is percent-encoded: a line break does not get into the headers.
+    ScopedEnvironmentVariable with_line_break("_X_AMZN_TRACE_ID", "first\nsecond\xC3\xA9");
+    EXPECT_EQ(get_header(), "first%0Asecond%C3%A9");
 }
 
 #endif

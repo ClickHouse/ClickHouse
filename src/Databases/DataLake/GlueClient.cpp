@@ -3,6 +3,7 @@
 #if USE_AWS_S3 && USE_AVRO
 
 #include <Common/CurrentThread.h>
+#include <Common/Exception.h>
 #include <Common/ThreadStatus.h>
 #include <IO/AWS/Error.h>
 #include <IO/AWS/HTTP.h>
@@ -18,6 +19,11 @@
 #include <atomic>
 #include <sstream>
 
+
+namespace DB::ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 namespace DataLake::Glue
 {
@@ -258,8 +264,15 @@ constexpr Partition main_partition{"", "amazonaws.com", "api.aws"};
 
 }
 
-String Client::getEndpointForRegion(const String & region)
+String Client::getEndpointForRegion(const String & region_or_fips_variant)
 {
+    /// The name of the FIPS variant of a region asks for the FIPS endpoint of the region.
+    const auto [region, is_fips_region] = DB::AWS::splitFIPSRegion(region_or_fips_variant);
+
+    /// The region becomes a label of the host of the endpoint.
+    if (!DB::AWS::isValidDNSLabel(region))
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Invalid name of an AWS region: '{}'", region_or_fips_variant);
+
     const Partition * partition = &main_partition;
     for (const auto & candidate : partitions)
     {
@@ -270,7 +283,7 @@ String Client::getEndpointForRegion(const String & region)
         }
     }
 
-    const bool use_fips = isEnabledInEnvironmentOrProfile("AWS_USE_FIPS_ENDPOINT", "use_fips_endpoint");
+    const bool use_fips = is_fips_region || isEnabledInEnvironmentOrProfile("AWS_USE_FIPS_ENDPOINT", "use_fips_endpoint");
     const bool use_dual_stack = isEnabledInEnvironmentOrProfile("AWS_USE_DUALSTACK_ENDPOINT", "use_dualstack_endpoint");
 
     String res = "https://glue";
@@ -305,7 +318,8 @@ Client::Client(
     , credentials_provider(std::move(credentials_provider_))
 {
     configuration.endpoint = endpoint_override.empty() ? getDefaultEndpoint(region) : endpoint_override;
-    configuration.signing.region = region;
+    /// The requests to the FIPS endpoint of a region are signed for the region.
+    configuration.signing.region = String(DB::AWS::splitFIPSRegion(region).first);
     configuration.signing.service = "glue";
     configuration.error_format = DB::AWS::ServiceClient::ErrorFormat::JSON;
     configuration.user_agent = user_agent;

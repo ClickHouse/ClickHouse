@@ -110,6 +110,7 @@ Outcome<HTTPResponse> ServiceClient::send(HTTPRequest & request) const
     request.headers["host"] = request.getAuthority();
     request.setContentLength();
     request.headers["amz-sdk-invocation-id"] = generateInvocationId();
+    setTraceHeader(request);
 
     const size_t max_attempts = retry_strategy->getMaxAttempts();
     SigningParameters signing = configuration.signing;

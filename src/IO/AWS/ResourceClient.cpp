@@ -16,19 +16,6 @@ namespace DB::AWS
 namespace
 {
 
-/// A label of a host name: letters, digits and hyphens, with a letter or a digit at both ends.
-bool isValidDNSLabel(std::string_view label)
-{
-    if (label.empty() || label.size() > 63)
-        return false;
-    if (!isAlphaNumericASCII(label.front()) || !isAlphaNumericASCII(label.back()))
-        return false;
-    for (char c : label)
-        if (!isAlphaNumericASCII(c) && c != '-')
-            return false;
-    return true;
-}
-
 /// The host of an endpoint is often built from a setting, such as the name of a region. What is not a host name
 /// (`eu-west-1@example.org`, `eu-west-1/`) must not get into a URL, where it could change the place the request goes to.
 bool isValidHost(std::string_view host)

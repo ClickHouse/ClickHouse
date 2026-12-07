@@ -160,7 +160,9 @@ public:
     /// The endpoint of Glue in a region: `https` and a host such as `glue.us-east-1.amazonaws.com`.
     /// The variants of the endpoint, with FIPS or with both IPv4 and IPv6, are chosen as all the clients of AWS do:
     /// by `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT`, or by `use_fips_endpoint` and `use_dualstack_endpoint` of the profile.
-    static String getEndpointForRegion(const String & region);
+    /// A region that is named as its FIPS variant (`fips-us-gov-west-1`, `us-gov-west-1-fips`) gives the FIPS endpoint of the region.
+    /// Throws if the name cannot be a region: it is a part of the name of the host.
+    static String getEndpointForRegion(const String & region_or_fips_variant);
 
     /// The endpoint of a client that is not given one: the endpoint that the environment or the profile sets
     /// for Glue (`AWS_ENDPOINT_URL_GLUE`, `AWS_ENDPOINT_URL`, `endpoint_url`: see `DB::AWS::getConfiguredEndpoint`),

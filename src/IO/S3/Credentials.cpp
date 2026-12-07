@@ -1514,8 +1514,9 @@ bool GeneralHTTPCredentialsProvider::isEndpointAllowed(const String & relative_u
 {
     auto log = getLogger("GeneralHTTPCredentialsProvider");
 
-    /// The token is sent as the value of a header.
-    if (auth_token_.find_first_of("\r\n") != String::npos)
+    /// The token is sent as the value of a header: the whitespace around it is not a part of it,
+    /// and a line break inside it would end the header.
+    if (trimWhitespace(auth_token_).find_first_of("\r\n") != std::string_view::npos)
     {
         LOG_WARNING(log, "Can't use General HTTP Provider: AWS_CONTAINER_AUTHORIZATION_TOKEN env value contains invalid characters (\\r\\n)");
         return false;
@@ -1587,7 +1588,7 @@ GeneralHTTPCredentialsProvider::GeneralHTTPCredentialsProvider(
     const String & absolute_uri,
     const String & auth_token_,
     const String & auth_token_file_path_)
-    : auth_token(auth_token_)
+    : auth_token(trimWhitespace(auth_token_))
     , auth_token_file_path(auth_token_file_path_)
     , logger(getLogger("GeneralHTTPCredentialsProvider"))
 {
@@ -1640,12 +1641,14 @@ void GeneralHTTPCredentialsProvider::reload()
             LOG_ERROR(logger, "Unable to retrieve credentials: failed to open Auth Token file.");
             return;
         }
-        if (token_from_file->find_first_of("\r\n") != String::npos)
+        /// A file often ends with a line break, which is not a part of the token.
+        const std::string_view token = trimWhitespace(*token_from_file);
+        if (token.find_first_of("\r\n") != std::string_view::npos)
         {
             LOG_ERROR(logger, "Unable to retrieve credentials: file in AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE contains invalid characters (\\r\\n)");
             return;
         }
-        auth_token = *token_from_file;
+        auth_token = SecretString(token);
     }
 
     auto request = AWS::ResourceClient::createRequest(AWS::HTTPMethod::Get, url);

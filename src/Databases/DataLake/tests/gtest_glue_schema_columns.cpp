@@ -305,4 +305,27 @@ TEST(GlueClient, DefaultEndpoint)
     EXPECT_EQ(Glue::Client::getDefaultEndpoint("us-east-1"), "https://glue.us-east-1.amazonaws.com");
 }
 
+TEST(GlueClient, EndpointOfRegion)
+{
+    ScopedEnvironmentVariable no_fips("AWS_USE_FIPS_ENDPOINT", "false");
+    ScopedEnvironmentVariable no_dual_stack("AWS_USE_DUALSTACK_ENDPOINT", "false");
+
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("us-gov-west-1"), "https://glue.us-gov-west-1.amazonaws.com");
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("cn-north-1"), "https://glue.cn-north-1.amazonaws.com.cn");
+
+    /// A region that is named as its FIPS variant is the region with the FIPS endpoint.
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("fips-us-gov-west-1"), "https://glue-fips.us-gov-west-1.amazonaws.com");
+    EXPECT_EQ(Glue::Client::getEndpointForRegion("us-gov-west-1-fips"), "https://glue-fips.us-gov-west-1.amazonaws.com");
+
+    {
+        ScopedEnvironmentVariable fips("AWS_USE_FIPS_ENDPOINT", "true");
+        EXPECT_EQ(Glue::Client::getEndpointForRegion("us-east-1"), "https://glue-fips.us-east-1.amazonaws.com");
+        EXPECT_EQ(Glue::Client::getEndpointForRegion("us-east-1-fips"), "https://glue-fips.us-east-1.amazonaws.com");
+    }
+
+    /// The region is a part of the name of the host: what cannot be one is refused.
+    for (const auto * region : {"", "us-east-1.example.org", "us-east-1@example.org", "us-east-1/", "us-east-1#", "fips-"})
+        EXPECT_THROW(Glue::Client::getEndpointForRegion(region), DB::Exception) << region;
+}
+
 #endif

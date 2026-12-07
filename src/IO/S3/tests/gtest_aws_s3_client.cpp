@@ -3742,6 +3742,53 @@ TEST(IOTestAwsS3Client, AssumeRoleInvalidationDuringRefreshIsKept)
     EXPECT_EQ(sts_requests, sts_requests_before + 1);
 }
 
+/// The file with the token of the container credentials often ends with a line break. It is not a part of the token:
+/// the token is sent without it, and it does not make the token an invalid one.
+TEST(IOTestAwsS3Client, ContainerCredentialsTokenFileEndsWithLineBreak)
+{
+    initializeFiberSchedulerForTests();
+
+    std::atomic<size_t> requests_with_token = 0;
+    std::atomic<size_t> other_requests = 0;
+    FunctionHTTPServer container_agent([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    {
+        if (request.getURI() == "/credentials" && request.get("authorization", "") == "token-of-the-container")
+            ++requests_with_token;
+        else
+            ++other_requests;
+        sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, FIBER_TEST_CREDENTIALS_JSON);
+    });
+
+    /// The token is sent without TLS only to a loopback address, and the server tells the address that it listens at.
+    const std::string agent_url = fmt::format("http://127.0.0.1:{}/credentials", Poco::URI(container_agent.getUrl()).getPort());
+
+    const std::filesystem::path token_file = std::filesystem::temp_directory_path()
+        / fmt::format("clickhouse_container_token_for_gtest_{}", ::getpid());
+    SCOPE_EXIT({ std::filesystem::remove(token_file); });
+
+    const auto get_access_key = [&](const std::string & file_content)
+    {
+        std::ofstream(token_file) << file_content;
+        DB::S3::GeneralHTTPCredentialsProvider provider(
+            createFiberTestClientConfiguration("eu-west-1"),
+            /* relative_uri = */ "",
+            agent_url,
+            /* auth_token = */ "",
+            token_file.string());
+        return provider.getCredentials().access_key_id;
+    };
+
+    EXPECT_EQ(get_access_key("token-of-the-container\n"), "fiber_access_key");
+    EXPECT_EQ(requests_with_token, 1);
+    EXPECT_EQ(get_access_key("  token-of-the-container\r\n"), "fiber_access_key");
+    EXPECT_EQ(requests_with_token, 2);
+
+    /// A line break inside the token would end the header that it is sent in: there is no request with such a token.
+    EXPECT_EQ(get_access_key("token-of-the-container\nx-injected: 1\n"), "");
+    EXPECT_EQ(requests_with_token, 2);
+    EXPECT_EQ(other_requests, 0);
+}
+
 #endif
 
 /// The path of a redirect is written to the request line encoded the same way as the path of the request,

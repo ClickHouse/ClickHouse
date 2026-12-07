@@ -333,6 +333,63 @@ TEST(AWSServiceClient, DoesNotCorrectTheClockSkewOfUnsignedRequests)
     EXPECT_EQ(http_client->getRequests(), 1);
 }
 
+/// The standard retry mode of the AWS SDKs.
+TEST(AWSRetryStrategy, Standard)
+{
+    const AWS::Error transient(AWS::ErrorType::INTERNAL_FAILURE, "InternalFailure", "", /* retryable = */ true);
+    const AWS::Error throttled(AWS::ErrorType::THROTTLING, "ThrottlingException", "", /* retryable = */ true);
+    const AWS::Error permanent(AWS::ErrorType::ACCESS_DENIED, "AccessDenied", "", /* retryable = */ false);
+
+    /// Three attempts: two retries.
+    const AWS::StandardRetryStrategy strategy;
+    EXPECT_EQ(strategy.getMaxAttempts(), 3);
+    EXPECT_TRUE(strategy.shouldRetry(transient, 0));
+    EXPECT_TRUE(strategy.shouldRetry(transient, 1));
+    EXPECT_FALSE(strategy.shouldRetry(transient, 2));
+    EXPECT_FALSE(strategy.shouldRetry(permanent, 0));
+
+    /// No attempts is one attempt.
+    EXPECT_EQ(AWS::StandardRetryStrategy(0).getMaxAttempts(), 1);
+    EXPECT_FALSE(AWS::StandardRetryStrategy(0).shouldRetry(transient, 0));
+    EXPECT_FALSE(AWS::StandardRetryStrategy(1).shouldRetry(transient, 0));
+
+    /// The limit of the delay doubles, from 50 milliseconds, or from a second if the service asks to slow down, up to 20 seconds.
+    using std::chrono::milliseconds;
+    EXPECT_EQ(AWS::StandardRetryStrategy::getMaxDelay(transient, 0), milliseconds(50));
+    EXPECT_EQ(AWS::StandardRetryStrategy::getMaxDelay(transient, 1), milliseconds(100));
+    EXPECT_EQ(AWS::StandardRetryStrategy::getMaxDelay(transient, 8), milliseconds(12800));
+    EXPECT_EQ(AWS::StandardRetryStrategy::getMaxDelay(transient, 9), milliseconds(20000));
+    EXPECT_EQ(AWS::StandardRetryStrategy::getMaxDelay(transient, 1000), milliseconds(20000));
+    EXPECT_EQ(AWS::StandardRetryStrategy::getMaxDelay(throttled, 0), milliseconds(1000));
+    EXPECT_EQ(AWS::StandardRetryStrategy::getMaxDelay(throttled, 4), milliseconds(16000));
+    EXPECT_EQ(AWS::StandardRetryStrategy::getMaxDelay(throttled, 5), milliseconds(20000));
+
+    /// The delay is a random one below the limit.
+    for (size_t i = 0; i < 100; ++i)
+    {
+        const auto delay = strategy.getDelayBeforeNextRetry(transient, 1);
+        EXPECT_GE(delay, milliseconds(0));
+        EXPECT_LE(delay, milliseconds(100));
+    }
+
+    /// The service can ask for a longer delay, which adds five seconds at most.
+    AWS::Error asked_to_wait = transient;
+    asked_to_wait.headers["x-amz-retry-after"] = "3000";
+    EXPECT_EQ(strategy.getDelayBeforeNextRetry(asked_to_wait, 0), milliseconds(3000));
+
+    asked_to_wait.headers["x-amz-retry-after"] = "600000";
+    const auto longest_delay = strategy.getDelayBeforeNextRetry(asked_to_wait, 0);
+    EXPECT_GE(longest_delay, milliseconds(5000));
+    EXPECT_LE(longest_delay, milliseconds(5050));
+
+    /// And not for a shorter one, and what is not a number is not looked at.
+    for (const auto * value : {"0", "-5", "soon"})
+    {
+        asked_to_wait.headers["x-amz-retry-after"] = value;
+        EXPECT_LE(strategy.getDelayBeforeNextRetry(asked_to_wait, 0), milliseconds(50)) << value;
+    }
+}
+
 TEST(AWSResourceClient, RequestForURL)
 {
     auto request = AWS::ResourceClient::createRequest(AWS::HTTPMethod::Get, "http://169.254.169.254/latest/meta-data/iam/security-credentials/my%20role?a=b");
