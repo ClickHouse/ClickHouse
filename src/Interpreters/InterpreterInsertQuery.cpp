@@ -84,6 +84,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool async_insert;
     extern const SettingsBool async_insert_select_as_async_insert;
@@ -1480,6 +1481,8 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
     query_context->setSetting("skip_unavailable_shards", true);
+    /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
+    query_context->setSetting("allow_archive_path_syntax", settings[Setting::allow_archive_path_syntax].value);
     /// Same contract as the other remote paths: the inter-server settings packet must not carry the
     /// initiator-only settings either.
     {
@@ -1662,6 +1665,11 @@ BlockIO InterpreterInsertQuery::execute()
     /// spurious `ACCESS_DENIED` for table-scoped grants. Source `SELECT` access is still checked below.
     if (!query.table_function && !skip_target_insert_access_check)
         context->checkAccess(AccessType::INSERT, query.table_id, query_sample_block.getNames());
+
+    /// Record the inserted table and its columns in the query log. The tables written by materialized views are
+    /// recorded by `InsertDependenciesBuilder`.
+    if (context->hasQueryContext())
+        context->getQueryContext()->addQueryAccessInfo(table->getStorageID(), query_sample_block.getNames());
 
     /// Access the storage itself guards the write with (e.g. the source access of a table of a
     /// `URL` database). It is also checked when the sink is created, but that happens in a
