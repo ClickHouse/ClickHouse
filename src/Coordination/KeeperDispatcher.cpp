@@ -798,9 +798,11 @@ void KeeperDispatcher::clusterUpdateThread()
                 current_priority = target_config->get_priority();
             }
 
+            const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
+            last_command_was_leader_change = res == WaitBeforeChangingLeader;
+
             /// `rcfg` waits for the configuration and queues the action again by itself
-            if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
-                res == Accepted || (res == ChangeRequested && update.accepted))
+            if (res == Accepted || (res == ChangeRequested && update.accepted))
             {
                 LOG_DEBUG(log, "Processing config update {}: accepted", action);
                 if (update.accepted)
@@ -808,7 +810,6 @@ void KeeperDispatcher::clusterUpdateThread()
             }
             else
             {
-                last_command_was_leader_change = res == WaitBeforeChangingLeader;
                 if (res == ChangeRequested)
                 {
                     ++update.changes_requested;
