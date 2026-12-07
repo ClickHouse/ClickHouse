@@ -178,7 +178,21 @@ static bool mergeTreeReadCanBeCoordinated(const ReadFromMergeTree & read)
     /// `createParallelReplicasPlan` checks the read's context, where the planner may have disabled parallel replicas.
     /// Only a coordinated read has to pass it: a read which is only shipped, like the broadcast side of a join or the
     /// read of an `IN` set, is executed whole by every replica.
-    return mergeTreeReadCanBeShipped(read) && ClusterProxy::canUseParallelReplicasOnInitiator(read.getContext());
+    if (!mergeTreeReadCanBeShipped(read) || !ClusterProxy::canUseParallelReplicasOnInitiator(read.getContext()))
+        return false;
+
+    /// The functions over time series tags share the tags collector of the query context: `timeSeriesStoreTags` stores
+    /// the tags of a series, and the others look them up by the series id or group. A plan fragment does not carry that
+    /// state, so a replica looking up tags stored on another server fails with `Unknown identifier`. Such a function takes
+    /// the collector when it is built, before the plan is optimized, so a query that has one is not distributed until
+    /// the tags travel with the data: https://github.com/ClickHouse/ClickHouse/issues/136090.
+    const auto & context = read.getContext();
+    if (context->hasQueryContext() && context->getQueryContext()->hasTimeSeriesTagsCollector())
+    {
+        LOG_DEBUG(getLogger("ApplyParallelReplicas"), "Keeping the read of {} local: the query uses time series tags", read.getStorageID().getNameForLogs());
+        return false;
+    }
+    return true;
 }
 
 /// The broadcast side of a shipped join is executed in full by every replica, so its MergeTree reads must
@@ -422,14 +436,6 @@ public:
 
     bool visitTopDownImpl(QueryPlan::Node *, QueryPlan::Node *)
     {
-        // if (!parent_node)
-        //     return true;
-        //
-        // // there is no need to visit nodes below split step
-        // auto * split_step = typeid_cast<ParallelReplicasSplitStep *>(parent_node->step.get());
-        // if (split_step)
-        //     return false;
-        //
         return true;
     }
 
@@ -617,6 +623,10 @@ public:
             partial_aggregation_node.step = aggregating_step->clone();
             auto * partial_aggregation_step = typeid_cast<AggregatingStep *>(partial_aggregation_node.step.get());
             partial_aggregation_step->setFinal(false);
+            /// The remote replicas get the step without the kept-keys cutoff (see `AggregatingStep::serializeSettings`), but
+            /// the local replica runs this copy as is: with the cutoff it would drop its rows of the keys it did not keep,
+            /// which the merge could still return.
+            partial_aggregation_step->disableKeptKeysCutoff();
             /// Keep the bucket order when the original step already promised it to its consumer.
             partial_aggregation_step->setProduceResultsInBucketOrder(
                 should_produce_results_in_order_of_bucket_number || memory_efficient_aggregation);
@@ -659,11 +669,6 @@ public:
         {
             const auto sort_description = sorting_step->getSortDescription();
             const UInt64 limit = sorting_step->getLimit();
-            /// With `exact_rows_before_limit` the bound must not be shipped: a `LimitStep` in the fragment
-            /// would truncate a replica's stream before `rows_before_limit_at_least` is counted.
-            /// FIXME(#114723): the count is still inexact (as in classic parallel replicas) because the cloned
-            /// sort keeps its limit on the local half; rebuilding it unbounded fixes the count but hangs the
-            /// merge, which reaches its own limit and then never completes its `always_read_till_end` drain.
             const bool read_till_end = mustReadTillEnd();
 
             /// Per-replica sort. Still a full sort here: read-in-order runs later, separately on each side.
@@ -674,13 +679,15 @@ public:
 
             QueryPlan::Node * fragment_root = &partial_sorting_node;
 
-            /// `SortingStep::serialize` drops the limit and `deserialize` rebuilds an unbounded sort, so a
-            /// top-N has to be restated as a step to survive the wire. The offset is deliberately not shipped:
-            /// it applies once, globally, above the merge.
-            if (const UInt64 local_limit = read_till_end ? 0 : limit)
+            /// The top-N is restated as a step: the sort's own limit is not applied to an in-order read with one stream.
+            /// The offset is deliberately not shipped: it applies once, globally, above the merge. As a shard limit, it
+            /// lets `rows_before_limit_at_least` count the rows of the local replica, all of them with `exact_rows_before_limit`.
+            if (limit)
             {
                 auto & limit_node = nodes.emplace_back();
-                limit_node.step = std::make_unique<LimitStep>(partial_sorting_node.step->getOutputHeader(), local_limit, 0);
+                auto limit_step = std::make_unique<LimitStep>(partial_sorting_node.step->getOutputHeader(), limit, 0, read_till_end);
+                limit_step->markAsShardLimit();
+                limit_node.step = std::move(limit_step);
                 limit_node.step->setStepDescription("local top-N");
                 limit_node.children = {&partial_sorting_node};
                 fragment_root = &limit_node;
@@ -778,14 +785,6 @@ public:
 
     bool visitTopDownImpl(QueryPlan::Node *, QueryPlan::Node *)
     {
-        // if (!parent_node)
-        //     return true;
-        //
-        // // there is no need to visit nodes below split step
-        // auto * split_step = typeid_cast<ParallelReplicasSplitStep *>(parent_node->step.get());
-        // if (split_step)
-        //     return false;
-
         return true;
     }
 
