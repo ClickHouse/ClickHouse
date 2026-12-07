@@ -1,3 +1,4 @@
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TTL/TTLAggregationAlgorithm.h>
 
 #include <Interpreters/ActionsDAG.h>
@@ -11,7 +12,7 @@
 
 #include <Core/Settings.h>
 
-#include <unordered_set>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace DB
 {
@@ -175,6 +176,7 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         /* adaptive_aggregator_freeze_threshold */ 0,
         /* adaptive_aggregator_freeze_threshold_bytes */ 0,
         /* adaptive_aggregator_disable_thaw */ false,
+        /* adaptive_aggregator_combine_arg_min_max */ false,
         /* use_aggregation_memory_tracker */ true);
 
     aggregator_header = header;
@@ -243,12 +245,12 @@ void TTLAggregationAlgorithm::execute(Block & block)
         extractTimestamps(ttl_column.get(), timestamps);
 
         /// Resolve columns by name once per block, not once per row.
-        std::vector<const IColumn *> key_columns_in_block;
+        VectorWithMemoryTracking<const IColumn *> key_columns_in_block;
         key_columns_in_block.reserve(description.group_by_keys.size());
         for (const auto & key_column : description.group_by_keys)
             key_columns_in_block.push_back(block.getByName(key_column).column.get());
 
-        std::vector<std::pair<const IColumn *, size_t>> columns_in_block_and_header;
+        VectorWithMemoryTracking<std::pair<const IColumn *, size_t>> columns_in_block_and_header;
         columns_in_block_and_header.reserve(column_names.size());
         for (const auto & name : column_names)
             columns_in_block_and_header.emplace_back(block.getByName(name).column.get(), header.getPositionByName(name));
@@ -382,27 +384,24 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
             {
                 it.expression->execute(agg_block);
 
-                /// Restore LowCardinality wrappers on SET expression results if needed
-                /// Aggregation strips LowCardinality, but result_columns expects it
+                /// An aggregate is resolved on its argument types with `LowCardinality` removed
+                /// recursively, so a column aggregated implicitly by `any` comes back without the
+                /// wrappers `header` declares, at any depth. Restore them before appending it.
                 const auto & result_column_type = header.getByName(it.column_name).type;
-                if (result_column_type->lowCardinality())
+                auto & column_with_type = agg_block.getByName(it.expression_result_column_name);
+                if (!column_with_type.type->equals(*result_column_type)
+                    && recursiveRemoveLowCardinality(result_column_type)->equals(*column_with_type.type))
                 {
-                    auto & column_with_type = agg_block.getByName(it.expression_result_column_name);
-                    // Only convert if the column doesn't already have LowCardinality
-                    if (!column_with_type.type->lowCardinality())
-                    {
-                        auto nested_type = recursiveRemoveLowCardinality(result_column_type);
-                        column_with_type.column = recursiveLowCardinalityTypeConversion(
-                            column_with_type.column, nested_type, result_column_type);
-                        column_with_type.type = result_column_type;
-                    }
+                    column_with_type.column = recursiveLowCardinalityTypeConversion(
+                        column_with_type.column, column_with_type.type, result_column_type);
+                    column_with_type.type = result_column_type;
                 }
             }
 
             /// Since there might be intersecting columns between GROUP BY and SET, we prioritize
             /// the SET values over the GROUP BY because doing it the other way causes unexpected
             /// results.
-            std::unordered_set<String> columns_added;
+            UnorderedSetWithMemoryTracking<String> columns_added;
             for (const auto & it : description.set_parts)
             {
                 const IColumn * values_column = agg_block.getByName(it.expression_result_column_name).column.get();
