@@ -51,7 +51,7 @@ $CLICKHOUSE_CLIENT -q "
         \`kafka.linger_ms\` = '60000';
     CREATE NAMED COLLECTION ${name}_kill AS
         kafka_broker_list = '127.0.0.1:1', kafka_topic_list = 'topic', kafka_group_name = '${name}', kafka_format = 'JSONEachRow',
-        \`kafka.message_timeout_ms\` = '30000';
+        \`kafka.message_timeout_ms\` = '120000', \`kafka.linger_ms\` = '60000';
     CREATE TABLE ${name}_missing_topic (x UInt64) ENGINE = Kafka(${name}_missing_topic);
     CREATE TABLE ${name}_no_broker (x UInt64) ENGINE = Kafka(${name}_no_broker);
     CREATE TABLE ${name}_small_batches (x UInt64) ENGINE = Kafka(${name}_small_batches);
@@ -73,7 +73,10 @@ SECONDS=0
 select_out=$($CLICKHOUSE_CLIENT -q "INSERT INTO ${name}_select_error SELECT throwIf(number = 3) FROM numbers(10) SETTINGS max_block_size = 1" 2>&1)
 echo "select error: $(grep -m1 -c FUNCTION_THROW_IF_VALUE_IS_NON_ZERO <<< "$select_out"), within 15 s: $((SECONDS < 15))"
 
-# The messages wait for the broker in the final flush.
+# The messages wait for the broker in the final flush: with a `linger.ms` of a minute both of them stay in a batch until then,
+# however slow the server is. With the default 5 ms, a server that spends longer than that on the first message sends it alone,
+# waits for the broker with it, and does not produce the second one. The message timeout only limits the test when the INSERT
+# is not killed: it is long, so that the INSERT does not end by itself before the KILL.
 $CLICKHOUSE_CLIENT --query_id "$insert_id" -q "INSERT INTO ${name}_kill VALUES (1), (2)" > "${CLICKHOUSE_TMP}/${name}_kill.out" 2>&1 &
 for _ in {1..300}; do
     [ "$($CLICKHOUSE_CLIENT -q "SELECT ProfileEvents['KafkaMessagesProduced'] FROM system.processes WHERE query_id = '$insert_id'")" = 2 ] && break
