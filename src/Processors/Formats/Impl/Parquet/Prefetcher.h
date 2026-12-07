@@ -29,11 +29,13 @@ private:
 public:
     /// If `is_cancelled` is given and gets set while the whole file is being read into memory (when the input is not
     /// seekable), reading stops early: the caller has to check `is_cancelled` before using the data.
+    /// `remote_read_cost_model_`, if given, learns from this file's remote reads, and they are adapted to it.
     void init(
         ReadBuffer * reader_,
         const ReadOptions & options,
         FormatParserSharedResourcesPtr parser_shared_resources_,
-        const std::atomic<int> * is_cancelled = nullptr);
+        const std::atomic<int> * is_cancelled = nullptr,
+        RemoteReadCostModel * remote_read_cost_model_ = nullptr);
 
     /// Whether `init` can read only the needed ranges of the file. Otherwise it reads the whole file into memory.
     static bool supportsRandomAccess(ReadBuffer & reader_, const ReadOptions & options);

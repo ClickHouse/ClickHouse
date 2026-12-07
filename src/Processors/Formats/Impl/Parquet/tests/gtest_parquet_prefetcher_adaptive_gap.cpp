@@ -4,16 +4,21 @@
 #if USE_PARQUET
 
 #include <Processors/Formats/Impl/Parquet/Prefetcher.h>
+#include <Processors/Formats/Impl/Parquet/Reader.h>
+#include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
 #include <Core/Settings.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/SeekableReadBuffer.h>
 #include <IO/WithFileSize.h>
+#include <IO/WriteBufferFromString.h>
 #include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <base/unit.h>
 
+#include <cmath>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +26,10 @@
 namespace ProfileEvents
 {
     extern const Event ParquetPrefetcherAdaptiveGapReads;
+    extern const Event S3GetObject;
+    extern const Event ReadBufferFromS3InitMicroseconds;
+    extern const Event ReadBufferFromS3Microseconds;
+    extern const Event ReadBufferFromS3Bytes;
 }
 
 using namespace DB;
@@ -46,8 +55,30 @@ public:
     {
         reads.emplace_back(offset, n);
         memcpy(to, data.data() + offset, n);
+        if (fake_s3)
+        {
+            const size_t s3_bytes = fake_s3->s3_bytes.value_or(n);
+            ProfileEvents::increment(ProfileEvents::S3GetObject, fake_s3->requests);
+            ProfileEvents::increment(ProfileEvents::ReadBufferFromS3InitMicroseconds, fake_s3->first_byte_us);
+            ProfileEvents::increment(ProfileEvents::ReadBufferFromS3Bytes, s3_bytes);
+            ProfileEvents::increment(ProfileEvents::ReadBufferFromS3Microseconds,
+                fake_s3->first_byte_us + static_cast<UInt64>(std::llround(static_cast<double>(s3_bytes) / fake_s3->rate * 1e6)));
+        }
         return n;
     }
+
+    void write(size_t offset, const std::string & content) { data.replace(offset, content.size(), content); }
+
+    /// What the S3 counters of the calling thread would show for each read, if set.
+    struct FakeS3
+    {
+        size_t requests = 1;
+        UInt64 first_byte_us = 0;
+        double rate = 0;
+        /// Bytes that came from S3, if not all of the read.
+        std::optional<size_t> s3_bytes;
+    };
+    std::optional<FakeS3> fake_s3;
 
     mutable Reads reads;
 
@@ -75,7 +106,6 @@ struct Fixture
         , ext(std::make_shared<SharedResourcesExt>())
     {
         MainThreadStatus::getInstance();
-        resources->opaque = ext;
         options.min_bytes_for_seek = 4 * MiB;
         options.bytes_per_read_task = 16 * MiB;
         options.is_remote_fs = true;
@@ -85,7 +115,7 @@ struct Fixture
     /// Learns a gap of 1 ms x 256 MiB/s = 268,435 bytes.
     void feedQuarterMiBGap() { feed(ext->remote_read_cost_model, 4, MiB, 0.001, 256.0 * MiB); }
 
-    void init() { prefetcher.init(&buf, options, resources); }
+    void init() { prefetcher.init(&buf, options, resources, /*is_cancelled=*/ nullptr, &ext->remote_read_cost_model); }
 
     /// Registers ranges [offset, offset + length), requests the first one and returns the reads it made.
     Reads readFirst(const std::vector<std::pair<size_t, size_t>> & ranges, size_t num_requested = 1)
@@ -239,6 +269,83 @@ TEST(ParquetPrefetcherAdaptiveGap, FooterReadSize)
         f.feedQuarterMiBGap();
         f.init();
         EXPECT_EQ(f.prefetcher.remoteFooterReadSize(2 * MiB), 2 * MiB);
+    }
+}
+
+/// Reads that sent one S3 request each teach the model the request's time to first byte and transfer rate.
+TEST(ParquetPrefetcherAdaptiveGap, LearnsFromS3Reads)
+{
+    /// Reads `count` MiB, one by one.
+    auto read_mibs = [](Fixture & f, size_t count)
+    {
+        f.init();
+        std::string to(MiB, '\0');
+        for (size_t i = 0; i < count; ++i)
+            f.prefetcher.readSync(to.data(), MiB, i * MiB);
+        return f.ext->remote_read_cost_model.breakEvenGap();
+    };
+    const LoggingRemoteBuffer::FakeS3 s3{.requests = 1, .first_byte_us = 1000, .rate = 256.0 * MiB, .s3_bytes = std::nullopt};
+    {
+        Fixture f;
+        f.buf.fake_s3 = s3;
+        EXPECT_NEAR(static_cast<double>(read_mibs(f, 4)), 0.001 * 256.0 * MiB, 0.005 * 0.001 * 256.0 * MiB);
+    }
+    {
+        /// A read that sent two requests is not a sample.
+        Fixture f;
+        f.buf.fake_s3 = s3;
+        f.buf.fake_s3->requests = 2;
+        EXPECT_EQ(read_mibs(f, 4), 0u);
+    }
+    {
+        Fixture f(/*setting=*/ false);
+        f.buf.fake_s3 = s3;
+        EXPECT_EQ(read_mibs(f, 4), 0u);
+    }
+    {
+        /// Only 128 KiB of each read came from S3, too few for a transfer rate.
+        Fixture f;
+        f.buf.fake_s3 = s3;
+        f.buf.fake_s3->s3_bytes = 128 * KiB;
+        EXPECT_EQ(read_mibs(f, 4), 0u);
+    }
+}
+
+/// The first read of a remote file's tail, which holds the footer, has the size the model gives.
+TEST(ParquetPrefetcherAdaptiveGap, FooterReadUsesLearnedSize)
+{
+    parq::FileMetaData metadata;
+    metadata.__set_version(2);
+    parq::SchemaElement root;
+    root.__set_name("schema");
+    root.__set_num_children(0);
+    metadata.__set_schema({root});
+    metadata.__set_num_rows(0);
+    metadata.__set_row_groups({});
+    WriteBufferFromOwnString out;
+    serializeThriftStruct(metadata, out);
+    std::string tail = out.str();
+    const auto footer_size = static_cast<int32_t>(tail.size());
+    tail.append(reinterpret_cast<const char *>(&footer_size), 4);
+    tail += "PAR1";
+
+    auto first_read = [&](Fixture & f)
+    {
+        f.buf.write(0, "PAR1");
+        f.buf.write(16 * MiB - tail.size(), tail);
+        f.init();
+        EXPECT_EQ(Reader::readFileFooter(f.prefetcher, /*footer_read_size=*/ 0)->metadata.version, 2);
+        return f.buf.reads.at(0);
+    };
+    {
+        Fixture f;
+        feed(f.ext->remote_read_cost_model, 4, MiB, 0.001, 10.0 * MiB);
+        EXPECT_EQ(first_read(f), std::make_pair(16 * MiB - 128 * KiB, 128 * KiB));
+    }
+    {
+        Fixture f(/*setting=*/ false);
+        feed(f.ext->remote_read_cost_model, 4, MiB, 0.001, 10.0 * MiB);
+        EXPECT_EQ(first_read(f), std::make_pair(16 * MiB - 16 * MiB / 100, 16 * MiB / 100));
     }
 }
 

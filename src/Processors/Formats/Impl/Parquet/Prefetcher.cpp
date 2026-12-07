@@ -31,6 +31,8 @@ namespace ProfileEvents
     extern const Event ParquetPrefetcherAdaptiveGapReads;
     extern const Event S3GetObject;
     extern const Event ReadBufferFromS3InitMicroseconds;
+    extern const Event ReadBufferFromS3Microseconds;
+    extern const Event ReadBufferFromS3Bytes;
 }
 
 namespace DB::Parquet
@@ -49,18 +51,17 @@ void Prefetcher::init(
     ReadBuffer * reader_,
     const ReadOptions & options,
     FormatParserSharedResourcesPtr parser_shared_resources_,
-    const std::atomic<int> * is_cancelled)
+    const std::atomic<int> * is_cancelled,
+    RemoteReadCostModel * remote_read_cost_model_)
 {
     min_bytes_for_seek = options.min_bytes_for_seek;
     bytes_per_read_task = options.bytes_per_read_task;
     parser_shared_resources = parser_shared_resources_;
     determineReadModeAndFileSize(reader_, options, is_cancelled);
     /// A page cache miss fetches whole cells, so the time of a read does not describe the requested bytes.
-    const bool adapt_gap = options.is_remote_fs && options.format.parquet.adaptive_remote_min_bytes_for_seek && parser_shared_resources
-        && parser_shared_resources->opaque && read_mode == ReadMode::RandomRead && !is_local_file && !reader->readsThroughPageCache();
-    remote_read_cost_model = adapt_gap
-        ? &static_cast<SharedResourcesExt *>(parser_shared_resources->opaque.get())->remote_read_cost_model
-        : nullptr;
+    const bool adapt_gap = options.is_remote_fs && options.format.parquet.adaptive_remote_min_bytes_for_seek && remote_read_cost_model_
+        && read_mode == ReadMode::RandomRead && !is_local_file && !reader->readsThroughPageCache();
+    remote_read_cost_model = adapt_gap ? remote_read_cost_model_ : nullptr;
     range_sets.resize(1);
 }
 
@@ -148,17 +149,19 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
     if (offset > file_size || n > file_size - offset)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "File read out of bounds: offset {}, length {}, file size {}", offset, n, file_size);
 
-    /// A read that sent exactly one S3 request on this thread measures the time to first byte and the transfer rate.
+    /// A read that sent exactly one S3 request on this thread is a sample of that request's time to first byte, bytes and duration.
     const bool measure = remote_read_cost_model && CurrentThread::isInitialized();
     UInt64 requests_before = 0;
     UInt64 first_byte_us_before = 0;
-    Stopwatch watch;
+    UInt64 s3_us_before = 0;
+    UInt64 s3_bytes_before = 0;
     if (measure)
     {
         const auto & counters = CurrentThread::getProfileEvents();
         requests_before = counters[ProfileEvents::S3GetObject];
         first_byte_us_before = counters[ProfileEvents::ReadBufferFromS3InitMicroseconds];
-        watch.restart();
+        s3_us_before = counters[ProfileEvents::ReadBufferFromS3Microseconds];
+        s3_bytes_before = counters[ProfileEvents::ReadBufferFromS3Bytes];
     }
 
     size_t nread = 0;
@@ -196,8 +199,10 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
     {
         const auto & counters = CurrentThread::getProfileEvents();
         const UInt64 first_byte_us = counters[ProfileEvents::ReadBufferFromS3InitMicroseconds] - first_byte_us_before;
+        const UInt64 s3_us = counters[ProfileEvents::ReadBufferFromS3Microseconds] - s3_us_before;
+        const UInt64 s3_bytes = counters[ProfileEvents::ReadBufferFromS3Bytes] - s3_bytes_before;
         if (counters[ProfileEvents::S3GetObject] - requests_before == 1 && first_byte_us > 0)
-            remote_read_cost_model->addRead(n, watch.elapsedSeconds(), static_cast<double>(first_byte_us) / 1e6);
+            remote_read_cost_model->addRead(s3_bytes, static_cast<double>(s3_us) / 1e6, static_cast<double>(first_byte_us) / 1e6);
     }
 }
 
