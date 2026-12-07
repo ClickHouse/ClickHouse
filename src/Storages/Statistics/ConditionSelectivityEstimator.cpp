@@ -884,10 +884,11 @@ bool ConditionSelectivityEstimator::decideByColumnBounds(
     if (!estimate.min_max_covers_all_values || !estimate.null_count_covers_all_rows || stats->getNumRows() < described_rows)
         return false;
 
-    const DataTypePtr type = stats->getDataType();
-    /// Without metadata nothing else rejects statistics that predate a change of the column's type, for which
-    /// `KeyCondition` would rebuild the functions of the atom.
-    if (!type->equals(*inputs.front().type))
+    /// The functions of the atom are built for the type of its input. Statistics of another type predate a change of
+    /// the column (without metadata nothing else rejects them); `equals` ignores the time zone, which the bounds do not
+    /// depend on, so `KeyCondition` gets the input's type.
+    const DataTypePtr type = inputs.front().type;
+    if (!type->equals(*stats->getDataType()))
         return false;
     const auto range = createRangeFromEstimate(estimate, isNullableOrLowCardinalityNullable(type));
     if (!range)

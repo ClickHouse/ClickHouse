@@ -8,6 +8,7 @@ SET use_statistics_for_part_pruning = 0; -- else the part is pruned before a con
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS part2;
+DROP TABLE IF EXISTS tz;
 DROP TABLE IF EXISTS dim;
 
 CREATE TABLE tab (k UInt32, x Float64, i Int64, in_ Nullable(Int64), t DateTime('UTC'), s String) ENGINE = MergeTree ORDER BY k
@@ -55,6 +56,16 @@ INSERT INTO part2 SELECT number, 2000 + number FROM numbers(100) SETTINGS materi
 SELECT extract(explain, 'part2\\[(\\d+)\\]') FROM (EXPLAIN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM part2, dim WHERE part2.k = dim.k AND toInt64(i) > 1000) WHERE explain LIKE '%⋈%' LIMIT 1;
 
+SELECT '-- statistics written before a time zone change of the column';
+CREATE TABLE tz (k UInt32, t DateTime('UTC')) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic';
+SYSTEM STOP MERGES tz;
+INSERT INTO tz SELECT number, toDateTime('2026-01-01 20:00:00', 'UTC') + number % 3600 FROM numbers(1000);
+ALTER TABLE tz MODIFY COLUMN t DateTime('Asia/Tokyo');
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'tz';
+SELECT count() FROM tz WHERE toDate(t) = '2026-01-02';
+SELECT extract(explain, 'tz\\[(\\d+)\\]') FROM (EXPLAIN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM tz, dim WHERE tz.k = dim.k AND toDate(t) = '2026-01-02') WHERE explain LIKE '%⋈%' LIMIT 1;
+
 SELECT '-- PREWHERE runs the selective condition first: toFloat64(x) > 0 rejects no row';
 SET explain_query_plan_default = 'legacy';
 SELECT position(prewhere_line, 'equals(s') > 0
@@ -68,4 +79,5 @@ SELECT count() FROM tab WHERE toFloat64(x) > 0 AND s = 'absent';
 
 DROP TABLE tab;
 DROP TABLE part2;
+DROP TABLE tz;
 DROP TABLE dim;

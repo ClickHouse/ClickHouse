@@ -13,6 +13,7 @@
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -758,6 +759,19 @@ TEST(Statistics, FunctionOfColumnDecidedByBounds)
     /// Statistics that predate a change of the column's type, as the Cascades optimizer sees them without metadata.
     NamesAndTypesList columns_after_alter{{"i", int64}, {"f", std::make_shared<DataTypeString>()}};
     EXPECT_EQ(estimateRowsFor(estimator, "lower(f) = 'a'", columns_after_alter), 1u);
+
+    /// The same after a time zone change that left the statistics with the old zone.
+    const DataTypePtr utc = std::make_shared<DataTypeDateTime>("UTC");
+    MutableColumnPtr t_column = utc->createColumn();
+    for (UInt32 value = 1767297600; value < 1767297600 + 100 * 60; value += 60) /// 2026-01-01 20:00:00 UTC onwards
+        t_column->insert(value);
+    auto t_stats = createTestStats({StatisticsType::Basic}, utc);
+    t_stats->build(std::move(t_column));
+    ConditionSelectivityEstimatorBuilder tz_builder(getContext().context);
+    tz_builder.addStatistics("t", t_stats);
+    tz_builder.incrementRowCount(100);
+    NamesAndTypesList tokyo_columns{{"t", std::make_shared<DataTypeDateTime>("Asia/Tokyo")}};
+    EXPECT_EQ(estimateRowsFor(tz_builder.getEstimator(), "toDate(t) = '2026-01-02'", tokyo_columns), 100u);
 }
 
 /// STID 3524-3a4b (nullability) and STID 2404-35eb (value type): a statistics collector is declared

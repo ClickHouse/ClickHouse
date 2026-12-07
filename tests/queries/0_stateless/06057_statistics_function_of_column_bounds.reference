@@ -15,6 +15,10 @@
 9899
 -- a part without statistics: the bounds do not cover its rows
 66
+-- statistics written before a time zone change of the column
+0
+1000
+1000
 -- PREWHERE runs the selective condition first: toFloat64(x) > 0 rejects no row
 1
 0
