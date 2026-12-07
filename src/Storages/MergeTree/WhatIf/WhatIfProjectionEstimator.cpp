@@ -721,11 +721,16 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
         stableGetPermutation(data.materialized->key_block, sort_description, data.materialized->order);
         materialized_part.emplace(*data.materialized, data.materialized->rows);
     }
+    /// the writer takes the mark type from the table settings, not from the parent part
+    auto adaptive_marks_of = [&](MergeTreeDataPartType part_type)
+    { return MergeTreeIndexGranularityInfo(merge_tree, mt_settings, part_type).mark_type.adaptive; };
+    /// the writer ends a part of adaptive marks with a zero-row mark at the key of the last row, a sample does not have that row
+    auto has_final_mark = [&](MergeTreeDataPartType part_type)
+    { return data.read_rows == parent_part->rows_count && adaptive_marks_of(part_type); };
     /// the layouts the writer can leave for a part format, and the index of the likeliest one
     auto layouts_of = [&](MergeTreeDataPartType part_type)
     {
-        /// the writer takes the mark type from the table settings, not from the parent part
-        const bool adaptive_marks = MergeTreeIndexGranularityInfo(merge_tree, mt_settings, part_type).mark_type.adaptive;
+        const bool adaptive_marks = adaptive_marks_of(part_type);
         /// only adaptive granularity lets block sizes change the layout
         const bool granularity_per_block = part_type == MergeTreeDataPartType::Compact
             || (adaptive_marks && !mt_settings[MergeTreeSetting::use_const_adaptive_granularity]);
@@ -781,6 +786,9 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
             if (layouts[1].front() > layouts[0].front() + 1)
                 data.marks_between_layouts = layouts[0].size();
         }
+        if (has_final_mark(part_type))
+            for (auto & layout : layouts)
+                layout.push_back(0);
         return std::pair{std::move(layouts), primary};
     };
 
@@ -802,9 +810,11 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
             *materialized_part,
             materialized_type,
             mt_settings,
-            MergeTreeIndexGranularityInfo(merge_tree, mt_settings, materialized_type).mark_type.adaptive,
+            adaptive_marks_of(materialized_type),
             materialized_part->rows,
             0));
+        if (has_final_mark(materialized_type))
+            layouts.back().push_back(0);
     }
 
     auto build = [&](const std::vector<size_t> & rows_per_mark, const PartFromSample & source) -> MergeTreeDataPartPtr
@@ -817,7 +827,7 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
             partial_sums[mark] = row;
         }
 
-        /// primary index = the key at the first row of every granule
+        /// primary index = the key at the first row of every granule, and the key of the last row for a final mark
         Columns index_columns;
         index_columns.reserve(source.sample.key_block.columns());
         for (const auto & key_column : source.sample.key_block)
@@ -825,7 +835,8 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
             auto index_column = key_column.column->cloneEmpty();
             for (size_t mark = 0; mark < num_marks; ++mark)
                 index_column->insertFrom(
-                    *key_column.column, source.sample.order[source.sampleRow(mark != 0 ? partial_sums[mark - 1] : 0)]);
+                    *key_column.column,
+                    source.sample.order[source.sampleRow(std::min(mark != 0 ? partial_sums[mark - 1] : 0, source.rows - 1))]);
             index_columns.push_back(std::move(index_column));
         }
 
