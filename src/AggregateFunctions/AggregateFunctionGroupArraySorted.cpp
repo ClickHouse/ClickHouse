@@ -397,7 +397,7 @@ public:
     {
         auto & state = data(place);
         auto & values = getValues(place);
-        if (state.has_threshold && columns[0]->compareAt(row_num, state.threshold_row, *values, nan_direction_hint) >= 0)
+        if (state.has_threshold && compareValues(*columns[0], row_num, *values, state.threshold_row) >= 0)
             return;
 
         values->insertFrom(*columns[0], row_num);
@@ -432,7 +432,7 @@ public:
         {
             if (flags && !flags[row])
                 continue;
-            if (state.has_threshold && column.compareAt(row, state.threshold_row, *values, nan_direction_hint) >= 0)
+            if (state.has_threshold && compareValues(column, row, *values, state.threshold_row) >= 0)
                 continue;
             filter[row] = 1;
             ++selected;
@@ -525,8 +525,9 @@ public:
     bool allocatesMemoryInArena() const override { return false; }
 
 private:
-    /// Like the comparison of fields, where `Null` is the smallest value, put `NULL` first.
-    static constexpr int nan_direction_hint = -1;
+    /// Like the comparison of fields, where `Null` is the smallest value and `NaN` is greater than any other number,
+    /// put `NULL` first and `NaN` last. The columns use the same hint for both, so `NULL` is checked separately.
+    static constexpr int nan_direction_hint = 1;
     static constexpr size_t min_values_to_limit = 128;
 
     UInt64 max_elements;
@@ -541,6 +542,15 @@ private:
         return values;
     }
 
+    static int compareValues(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row)
+    {
+        const bool lhs_is_null = lhs.isNullAt(lhs_row);
+        const bool rhs_is_null = rhs.isNullAt(rhs_row);
+        if (lhs_is_null || rhs_is_null)
+            return static_cast<int>(rhs_is_null) - static_cast<int>(lhs_is_null);
+        return lhs.compareAt(lhs_row, rhs_row, rhs, nan_direction_hint);
+    }
+
     /// Returns the number of the first values in ascending order, which are the first in `permutation`.
     size_t getSortedPermutation(const MutableColumnPtr & values, IColumn::Permutation & permutation) const
     {
@@ -548,8 +558,19 @@ private:
             return 0;
 
         size_t size = std::min<size_t>(values->size(), max_elements);
+        IColumn::Permutation sorted;
         values->getPermutation(
-            IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortStability::Unstable, size, nan_direction_hint, permutation);
+            IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortStability::Unstable, size, nan_direction_hint, sorted);
+
+        /// `NULL` values are the last in `sorted`, so move them to the front.
+        permutation.resize(size);
+        size_t pos = 0;
+        for (size_t row = 0; row < values->size() && pos < size; ++row)
+            if (values->isNullAt(row))
+                permutation[pos++] = row;
+        for (size_t i = 0; i < size && pos < size; ++i)
+            if (!values->isNullAt(sorted[i]))
+                permutation[pos++] = sorted[i];
         return size;
     }
 
