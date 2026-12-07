@@ -244,6 +244,12 @@ private:
         RPNElement & out,
         bool ascii_case_folding = false) const;
 
+    /// Whether `JSONAllValues` can answer `function_name(node, value)`; `node` reads a JSON path, possibly under a cast.
+    [[nodiscard]] bool canSearchJSONAllValues(
+        const RPNBuilderTreeNode & node, const String & function_name, const DataTypePtr & value_type, const Field & value) const;
+    /// Whether the text of every value of a JSON path of type `path_type` that equals `needle` has the tokens of `needle`.
+    [[nodiscard]] bool equalValuesContainTokens(const IDataType & path_type, const String & needle) const;
+
     /// `position(s, 'x') > 0` and similar checks, handled as `s LIKE '%x%'`.
     bool traverseSubstringOccurrenceNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;
 

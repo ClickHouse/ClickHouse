@@ -1,10 +1,14 @@
 -- A `JSONAllValues` text index holds the default text of each value, while a value of a `Dynamic` or `Variant` path is
 -- compared in its own type after converting the constant (a stored `true` equals `1`), and its cast to `String` follows
--- the query's format settings. Only a string search on the path itself, or a typed subcolumn, may skip rows.
+-- the query's format settings. So the index may skip rows only for a string search on the path, a string constant whose
+-- conversions keep its tokens, a cast to `String` with the default output settings, or a typed subcolumn.
 
 DROP TABLE IF EXISTS t_dynamic;
 DROP TABLE IF EXISTS t_typed;
 DROP TABLE IF EXISTS t_tokens;
+DROP TABLE IF EXISTS t_string;
+DROP TABLE IF EXISTS t_zero;
+DROP TABLE IF EXISTS t_object;
 
 CREATE TABLE t_dynamic (id UInt64, j JSON, INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'splitByNonAlpha'))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
@@ -75,6 +79,65 @@ SELECT count() FROM t_tokens WHERE hasAllTokens(j.v, 'abc', 'array') SETTINGS us
 SELECT count() FROM t_tokens WHERE hasPhrase(j.v, 'abc', 'array');
 SELECT count() FROM t_tokens WHERE hasPhrase(j.v, 'abc', 'array') SETTINGS use_skip_indexes = 0;
 
+CREATE TABLE t_string (id UInt64, j JSON, INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'splitByNonAlpha'))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+
+INSERT INTO t_string VALUES (1, '{"i": 1}'), (2, '{"b": true}'), (3, '{"d": "2020-01-01"}'), (4, '{"a": [1, 2]}'),
+    (5, '{"s": "hello"}'), (6, '{"s": "world"}'), (7, '{"n": 42}'), (8, '{"n": 7}'), (9, '{"fa": [1.2345]}');
+
+SELECT dynamicType(j.i), dynamicType(j.b), dynamicType(j.d), dynamicType(j.a), dynamicType(j.n) FROM t_string WHERE id IN (1, 2, 3, 4, 7) ORDER BY id;
+
+-- Each constant converts to the stored value, whose text has other tokens: `1`, `true`, `2020-01-01`, `[1,2]`.
+SELECT count() FROM t_string WHERE j.i = '01';
+SELECT count() FROM t_string WHERE j.i = '01' SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_string WHERE j.b = '1';
+SELECT count() FROM t_string WHERE j.b = '1' SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_string WHERE j.d = '20200101';
+SELECT count() FROM t_string WHERE j.d = '20200101' SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_string WHERE j.a = '[01, 2]';
+SELECT count() FROM t_string WHERE j.a = '[01, 2]' SETTINGS use_skip_indexes = 0;
+
+-- These constants keep their tokens in every conversion, and a cast to `String` has the index's text by default.
+SELECT count() FROM t_string WHERE j.s = 'hello' SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM t_string WHERE j.s = 'hello' SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_string WHERE j.n = '42' SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM t_string WHERE j.n = '42' SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_string WHERE j.d = '2020-01-01' SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM t_string WHERE j.d = '2020-01-01' SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_string WHERE j.b::String = 'true' SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM t_string WHERE j.s::String IN ('hello', 'zzz') SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM t_string WHERE j.b::String = 'true' SETTINGS bool_true_representation = 'yes', force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
+SELECT count() FROM t_string WHERE j.fa::String = '[1.23]' SETTINGS output_format_float_precision = 2;
+SELECT count() FROM t_string WHERE j.fa::String = '[1.23]' SETTINGS output_format_float_precision = 2, use_skip_indexes = 0;
+
+CREATE TABLE t_zero (id UInt64, j JSON(v Variant(Float64, String), w Variant(FixedString(4), Int64)),
+    INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'array'))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+
+INSERT INTO t_zero VALUES (1, '{"v": -0.0}'), (2, '{"v": "zzz"}'), (3, '{"w": "ab"}');
+
+-- `-0` equals `0`, and the `array` tokenizer keeps the sign.
+SELECT count() FROM t_zero WHERE j.v = '0';
+SELECT count() FROM t_zero WHERE j.v = '0' SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_zero WHERE j.v = 'zzz' SETTINGS force_data_skipping_indices = 'idx';
+
+-- The index holds `ab` padded with zero bytes, which a cast to `String` drops.
+SELECT count() FROM t_zero WHERE j.w::String = 'ab';
+SELECT count() FROM t_zero WHERE j.w::String = 'ab' SETTINGS use_skip_indexes = 0;
+
+CREATE TABLE t_object (id UInt64, j JSON(o Variant(JSON(a Float64), Int64)), INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'array'))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+
+INSERT INTO t_object SELECT 1, CAST(tuple(CAST(CAST(map('a', inf), 'JSON(a Float64)'), 'Variant(JSON(a Float64), Int64)')), 'Tuple(o Variant(JSON(a Float64), Int64))');
+INSERT INTO t_object SELECT 2, '{"o": 5}';
+
+-- The index holds `{"a":"inf"}`, while a cast to `String` writes `{"a":null}`.
+SELECT count() FROM t_object WHERE j.o::String = '{"a":null}';
+SELECT count() FROM t_object WHERE j.o::String = '{"a":null}' SETTINGS use_skip_indexes = 0;
+
 DROP TABLE t_dynamic;
 DROP TABLE t_typed;
 DROP TABLE t_tokens;
+DROP TABLE t_string;
+DROP TABLE t_zero;
+DROP TABLE t_object;

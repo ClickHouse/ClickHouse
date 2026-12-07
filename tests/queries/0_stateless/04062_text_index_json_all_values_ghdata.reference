@@ -1,15 +1,24 @@
 -- Point lookup by string value
 SELECT count() FROM ghdata WHERE data.actor.login = 'dependabot[bot]'
 33
+Condition: (mode: All; tokens: ["bot", "dependabot"])
+Parts: 1/1
+Granules: 25/50
 -- Point lookup by numeric value
 SELECT count() FROM ghdata WHERE data.repo.id = 323586805
 3
 -- Equality on event type
 SELECT count() FROM ghdata WHERE data.type = 'WatchEvent'
 282
+Condition: (mode: All; tokens: ["watchevent"])
+Parts: 1/1
+Granules: 50/50
 -- Equality on nested path
 SELECT count() FROM ghdata WHERE data.payload.action = 'opened'
 227
+Condition: (mode: All; tokens: ["opened"])
+Parts: 1/1
+Granules: 50/50
 -- LIKE pattern matching (index cannot help, all granules scanned)
 SELECT count() FROM ghdata WHERE data.repo.name LIKE '%python%'
 36
@@ -25,18 +34,33 @@ Granules: 28/50
 -- hasAllTokens on string field with cast
 SELECT count() FROM ghdata WHERE hasAllTokens(data.payload.pull_request.title::String, 'Fix spelling')
 4
+Condition: (mode: All; tokens: ["fix", "spelling"])
+Parts: 1/1
+Granules: 4/50
 -- hasAnyTokens on string field with cast
 SELECT count() FROM ghdata WHERE hasAnyTokens(data.payload.pull_request.title::String, ['Fix', 'fix'])
 18
+Condition: (mode: Any; tokens: ["Fix", "fix"])
+Parts: 1/1
+Granules: 50/50
 -- IN operator on string field (rare values, granules should be skipped)
 SELECT count() FROM ghdata WHERE data.type::String IN ('MemberEvent', 'ForkEvent')
 112
+Condition: (mode: Any; tokens: ["forkevent", "memberevent"])
+Parts: 1/1
+Granules: 45/50
 -- IN operator on nested path (rare values, granules should be skipped)
 SELECT count() FROM ghdata WHERE data.payload.action::String IN ('reopened', 'published')
 42
+Condition: (mode: Any; tokens: ["published", "reopened"])
+Parts: 1/1
+Granules: 32/50
 -- Combined conditions on different paths
 SELECT count() FROM ghdata WHERE data.type = 'WatchEvent' AND data.repo.name = 'leonardomso/33-js-concepts'
 3
+Condition: (mode: All; tokens: ["33", "concepts", "js", "leonardomso", "watchevent"])
+Parts: 1/1
+Granules: 3/50
 -- Schema-agnostic search with JSONAllValues and hasAllTokens
 SELECT count() FROM ghdata WHERE hasAllTokens(JSONAllValues(data), ['football', 'team'])
 3

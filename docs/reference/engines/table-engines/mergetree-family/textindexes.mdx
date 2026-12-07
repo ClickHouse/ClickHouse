@@ -1297,11 +1297,11 @@ Text indexes can be used to accelerate searches on [JSON](/reference/data-types/
 Values of non-string datatypes (e.g. integers and arrays) are converted to their text representation.
 A text index build using `JSONAllValues` indexes these text representations across all JSON paths in each row.
 This index can then accelerate queries that filter on individual JSON subcolumns.
-When a query filters on a specific subcolumn (e.g. `data.user_name.:String = 'alice'`), the text index can quickly skip rows (and granules) that do not contain the search tokens in any of their JSON values.
+When a query filters on a specific subcolumn (e.g. `data.user_name = 'alice'`), the text index can quickly skip rows (and granules) that do not contain the search tokens in any of their JSON values.
 
 <Note>
 The index may produce false positives when different JSON paths contain the same tokens.
-For example, if row 1 has `{"a": "hello", "b": "world"}` and a query searches for `data.a.:String = 'world'`, the text index cannot distinguish that `world` belongs to path `b`, not `a`.
+For example, if row 1 has `{"a": "hello", "b": "world"}` and a query searches for `data.a = 'world'`, the text index cannot distinguish that `world` belongs to path `b`, not `a`.
 In such cases, the index will not skip the row, and the filter on the actual column data will handle the final evaluation.
 This is the same behavior as with other text index use cases where the index acts as a fast pre-filter.
 </Note>
@@ -1324,29 +1324,37 @@ ORDER BY id;
 ##### Supported query patterns {#json-all-values-supported-query-patterns}
 
 Once the index is created, it can speed up queries on JSON subcolumns using the same functions as for `String` columns.
-A path without a type hint has type `Dynamic`, and a path with a `Variant` type hint also holds values of several types: their values keep their own types, so `equals`, `has`, `IN` and a cast of the path compare them after a conversion (a stored `true` equals `1`) while the index holds their text.
-On such paths only `LIKE`, `ILIKE` (also as the [`position` comparisons](#functions-example-position)), `match`, `fullMatch`, `startsWith`, `endsWith`, `hasToken` and `hasTokenOrNull` with a string constant use the index; other queries use it on a typed subcolumn such as `data.user_name.:String`, or on a path whose type hint contains neither `Dynamic` nor `Variant`.
+
+A path without a type hint has type `Dynamic`, and its values keep their own types.
+Function `equals` converts a string constant to the type of each value, so `data.id = '01'` also matches a stored number `1`, whose text in the index is `1`.
+On such paths, and on paths with a `Variant` type hint, the index is used:
+
+- for `equals` with a string constant, unless the constant converts to a value whose text does not have its tokens, such as `'01'` for `1` or `'1'` for `true`,
+- for a cast to `String`, if the output format settings, such as `bool_true_representation`, have their default values and the path type has no `FixedString` or `JSON`,
+- for the functions that take only a string haystack: `LIKE`, `ILIKE` (also as the [`position` comparisons](#functions-example-position)), `match`, `fullMatch`, `startsWith`, `endsWith`, `hasToken` and `hasTokenOrNull`.
+
+Other comparisons on such paths, such as with a number or after a cast to another type, do not use the index.
 
 Subcolumn access:
 
 ```sql
+SELECT * FROM events WHERE data.user_name = 'alice';
 SELECT * FROM events WHERE data.message LIKE '% error %';
 SELECT * FROM events WHERE startsWith(data.status, 'fail');
 SELECT * FROM events WHERE hasToken(data.title, 'clickhouse');
 ```
 
-Typed subcolumn access:
+Subcolumn access with explicit `CAST`:
 
 ```sql
-SELECT * FROM events WHERE data.user_name.:String = 'alice';
-SELECT * FROM events WHERE hasAllTokens(data.message.:String, 'connection timeout');
-SELECT * FROM events WHERE data.status_code.:Int64 = 404;
+SELECT * FROM events WHERE hasAllTokens(data.message::String, 'connection timeout');
+SELECT * FROM events WHERE data.status_code::String = '404';
 ```
 
 `IN` operator:
 
 ```sql
-SELECT * FROM events WHERE data.level.:String IN ('error', 'critical');
+SELECT * FROM events WHERE data.level::String IN ('error', 'critical');
 ```
 
 ### Phrase search {#text-index-phrase-search}
