@@ -1,6 +1,6 @@
 -- The replicas take a read in order from the coordinator in tasks, as they do a read out of order, and the task size has
--- the same bound: a share of the read small enough for every replica to get some. Without the bound the first request
--- of a stream takes all that the stream has, and the replica that asks first reads everything.
+-- the same bound: a share of the read small enough for every replica to get some. Otherwise the first request of a
+-- stream would take all that the stream has, and the replica that asks first would read everything.
 
 DROP TABLE IF EXISTS t_read_in_order_task_size;
 
@@ -20,20 +20,17 @@ SET merge_tree_min_read_task_size = 8;
 SET merge_tree_min_rows_for_concurrent_read = 16384, merge_tree_min_bytes_for_concurrent_read = 0;
 SET merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 16384, merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem = 0;
 
-SELECT intDiv(key, 1024) AS g, sum(value) FROM t_read_in_order_task_size GROUP BY g FORMAT Null SETTINGS parallel_replicas_bound_read_task_size = 1, log_comment = '06048_bounded';
-SELECT intDiv(key, 1024) AS g, sum(value) FROM t_read_in_order_task_size GROUP BY g FORMAT Null SETTINGS parallel_replicas_bound_read_task_size = 0, log_comment = '06048_not_bounded';
+SELECT intDiv(key, 1024) AS g, sum(value) FROM t_read_in_order_task_size GROUP BY g FORMAT Null SETTINGS log_comment = '06048_bounded';
 
 SET enable_parallel_replicas = 0;
 
 SYSTEM FLUSH LOGS query_log;
 
 -- Every stream announces itself from each replica and gets a last, empty response on each: 6 requests that hand out
--- nothing. With the bound a stream needs at least 10 more to take its 1024 marks, without it one.
-SELECT log_comment, ProfileEvents['ParallelReplicasNumRequests'] >= 4 * 10 AS many_requests
+-- nothing. A stream needs at least 10 more to take its 1024 marks in tasks of 113; in one task it would need one.
+SELECT ProfileEvents['ParallelReplicasNumRequests'] >= 4 * 10 AS many_requests
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
-    AND log_comment LIKE '06048_%bounded' AND type = 'QueryFinish'
-ORDER BY log_comment
-FORMAT TSVWithNames;
+    AND log_comment = '06048_bounded' AND type = 'QueryFinish';
 
 DROP TABLE t_read_in_order_task_size;
