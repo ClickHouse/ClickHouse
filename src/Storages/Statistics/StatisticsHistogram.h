@@ -15,13 +15,22 @@ namespace DB
 /// Misra-Gries summary of the most common finite values of a histogram column statistic.
 /// Keys are finite Float64 values with canonical zero.
 ///
-/// The summary keeps at most `capacity` counters. When a new value would exceed it, a purge subtracts the
-/// median of all counters from every counter and deletes the counters that reach zero. The median is an
-/// exact order statistic, so purges depend only on the counters and never on the hash table layout or on
-/// the history of the summary. For every value: counter <= true count <= counter + maximum error, and values
-/// without a counter occur at most maximum error times, so a value with more rows is certainly tracked. At most
-/// half of the counters survive a purge, and a purge can delete all of them, so the summary can track fewer values
-/// than requested, or none.
+/// A purge subtracts the counter of the `(capacity + 1)`-th most common value from every counter and deletes the counters
+/// that reach zero, so that at most `capacity` counters are left. This is the rule that makes Misra-Gries summaries
+/// mergeable (Agarwal et al., "Mergeable Summaries", 2012). The subtracted count is an exact order statistic, so purges
+/// depend only on the counters and never on the hash table layout or on the history of the summary. For every value:
+/// counter <= true count <= counter + maximum error, and values without a counter occur at most maximum error times, so a
+/// value with more rows is certainly tracked. A purge subtracts its count from each of the `capacity + 1` largest
+/// counters, so the maximum error is at most (total weight - retained weight) / (capacity + 1). A purge keeps the
+/// counters above the subtracted one, which are fewer than `capacity` if several values are as common as the
+/// `(capacity + 1)`-th one.
+///
+/// While it counts rows (`update`), the summary keeps up to `capacity + COUNTING_SLACK` counters, and it purges only when
+/// a new value would exceed them. The counters are exact between purges, which keeps the subtracted counts small, and the
+/// cost of a purge is amortized over at least `COUNTING_SLACK` new values. The purges happen after the same rows however
+/// the rows are split into blocks. A summary is final if it has at most `capacity` counters: `finalize` purges to them,
+/// and only final summaries are serialized and merged. `merge` adds the counters of two final summaries and purges once,
+/// so the order of the counters cannot be observed.
 ///
 /// Every unit of weight that a purge removes from a counter is appended to a spill buffer, so the counters
 /// and the spilled weight together account for every update exactly. This is not an `IStatistics`: it is
@@ -38,6 +47,9 @@ public:
     static constexpr UInt64 MIN_VALUES = 1;
     /// Bounds the payload (about 12 bytes per value) and the cost of a purge.
     static constexpr UInt64 MAX_VALUES = 768;
+    /// The number of counters beyond the capacity that `update` keeps before it purges. They take about 400 KB while a
+    /// part is counted.
+    static constexpr UInt64 COUNTING_SLACK = 4096;
 
     struct Item
     {
@@ -59,12 +71,20 @@ public:
     /// The number of counters kept for `requested_values`: the summary sizes 6, 12, 24, ..., 768, rounded up.
     [[nodiscard]] static UInt64 getCapacityFor(UInt64 requested_values);
 
-    /// Counts one row with a finite value with canonical zero.
-    /// Weight evicted by a purge is appended to `spill`.
+    /// Counts one row with a finite value with canonical zero. Purges if the summary has more than
+    /// `capacity + COUNTING_SLACK` counters then. Weight evicted by a purge is appended to `spill` in value order.
     void update(Float64 finite_value, Spill & spill);
-    /// Adds the counters and purged rows of `other` in value order, or in any order if they fit without a purge, so the
-    /// result depends only on the counters, purged rows, total weights and maximum errors of both summaries. Weight
-    /// evicted by purges is appended to `spill`.
+    /// True if the summary has at most `capacity` counters.
+    [[nodiscard]] bool isFinal() const { return counters.size() <= capacity; }
+    /// Purges if the summary is not final, which makes it final. Weight evicted by the purge is appended to `spill` in value
+    /// order.
+    void finalize(Spill & spill);
+    /// A copy of this summary after `finalize`, whose purge appends the evicted weight to `spill`. Does not modify this
+    /// summary, so counting more rows gives the same result as if it was not called.
+    [[nodiscard]] HistogramFrequentValues getFinalized(Spill & spill) const;
+    /// Adds the counters and purged rows of `other` to those of this summary, and purges once if there are more than
+    /// `capacity` counters then, so the result depends only on the counters, purged rows, total weights and maximum errors
+    /// of both summaries. Both summaries must be final. Weight evicted by the purge is appended to `spill` in value order.
     void merge(const HistogramFrequentValues & other, Spill & spill);
 
     /// The number of values requested in `histogram(M)` (`M`).
@@ -72,8 +92,8 @@ public:
     /// The number of counters (the summary size): `M` rounded up, or the size stored in the payload it was read from.
     [[nodiscard]] UInt64 getCapacity() const { return capacity; }
     /// Maximum error (delta): true count - counter <= delta for every value, and untracked values occur
-    /// at most delta times. Every purge removes at least `delta_of_purge * (capacity / 2 + 1)`, so
-    /// delta <= (total weight - retained weight) / (capacity / 2 + 1) for summaries of one capacity.
+    /// at most delta times. Every purge removes at least `delta_of_purge * (capacity + 1)`, so
+    /// delta <= (total weight - retained weight) / (capacity + 1) for summaries of one capacity.
     [[nodiscard]] UInt64 getMaximumError() const { return maximum_error; }
     /// Sum of all counters.
     [[nodiscard]] UInt64 getRetainedWeight() const { return retained_weight; }
@@ -87,7 +107,8 @@ public:
     /// Bytes allocated by the summary, without `sizeof(HistogramFrequentValues)`.
     [[nodiscard]] size_t allocatedBytes() const;
 
-    /// Writes the maximum error and the counters with their purged rows. The owner stores `M` and the summary size.
+    /// Writes the maximum error and the counters with their purged rows of a final summary. The owner stores `M` and the
+    /// summary size.
     void serialize(WriteBuffer & buf) const;
     /// Reads and validates the summary of `finite_rows` finite rows within the given finite bounds, with at most
     /// `getCapacity` counters.
@@ -102,8 +123,9 @@ private:
     /// Iteration order is never observable: purges are order independent and outputs are sorted by value.
     using Counters = HashMap<Float64, Counter>;
 
-    /// Adds `weight` to the counter of `value` and `purged_rows` to its purged rows.
-    void add(Float64 value, UInt64 weight, UInt64 purged_rows, Spill & spill);
+    /// Adds `weight` to the counter of `value` and `purged_rows` to its purged rows, without purging.
+    void add(Float64 value, UInt64 weight, UInt64 purged_rows);
+    /// Purges to at most `capacity` counters, if there are more.
     void purge(Spill & spill);
     /// True if `sorted_items` holds the counters.
     [[nodiscard]] bool hasSortedItems() const { return sorted_items.size() == counters.size(); }
@@ -167,8 +189,12 @@ private:
 /// rows exceed the maximum error.
 ///
 /// The t-digest keeps neither its number of rows nor its bounds exactly, so they are kept beside it.
-/// The residual is used in its canonical form, see `getCanonicalResidualCentroids`, so that estimates,
+/// The residual is kept in its canonical form, see `getCanonicalCentroids`, so that estimates,
 /// merges and the payload do not depend on whether the statistic was just built or read from a part.
+///
+/// While it is built, the summary can have more counters than its size (see `HistogramFrequentValues`). The statistic is
+/// used as `finalize` would leave it: it is serialized, estimated and merged into another statistic like that, without
+/// being modified (see `getFinalized`), and merging into it finalizes it first.
 ///
 /// Parts built before `ALTER TABLE ... MODIFY STATISTICS` keep their parameters. A merge keeps the parameters of the
 /// accumulating statistic, which merges of parts and the query-time estimator create from the table definition (see
@@ -244,12 +270,12 @@ public:
     [[nodiscard]] UInt64 getMcvValues() const { return frequent_values.getRequestedValues(); }
     [[nodiscard]] UInt64 getNonNullCount() const { return non_null_count; }
     [[nodiscard]] UInt64 getFiniteCount() const { return non_null_count - nan_count - negative_inf_count - positive_inf_count; }
-    /// Number of finite rows held by the residual.
-    [[nodiscard]] UInt64 getResidualCount() const { return residual_rows; }
-    /// Maximum error of the MCV counters (delta).
-    [[nodiscard]] UInt64 getMaximumError() const { return frequent_values.getMaximumError(); }
-    /// The MCVs with their counters and purged rows, sorted by value.
-    [[nodiscard]] HistogramFrequentValues::Items getFrequentValues() const { return frequent_values.getSortedItems(); }
+    /// Number of finite rows held by the residual, after `finalize`.
+    [[nodiscard]] UInt64 getResidualCount() const;
+    /// Maximum error of the MCV counters (delta), after `finalize`.
+    [[nodiscard]] UInt64 getMaximumError() const;
+    /// The MCVs with their counters and purged rows, sorted by value, after `finalize`.
+    [[nodiscard]] HistogramFrequentValues::Items getFrequentValues() const;
 
     /// Data for estimating values that are not certainly frequent, tracked or not (PostgreSQL's non-MCV formula).
     struct NonFrequentSummary
@@ -307,6 +333,12 @@ private:
         /// residual, so no residual row is estimated below its minimum or above its maximum.
         HistogramCumulativeCentroids residual_centroids;
 
+        /// The maximum error of the summary and the rows and bounds of the residual after `finalize`.
+        UInt64 maximum_error = 0;
+        UInt64 residual_rows = 0;
+        Float64 residual_min = 0;
+        Float64 residual_max = 0;
+
         /// Counted rows of the MCVs < `value` (or <= if `inclusive`).
         [[nodiscard]] UInt64 frequentCountBelow(Float64 value, bool inclusive) const;
         /// The memory of the vectors, at least the memory of `mcv_count` MCVs and `residual_mean_count` distinct means of the
@@ -314,19 +346,47 @@ private:
         [[nodiscard]] size_t allocatedBytes(size_t mcv_count, size_t residual_mean_count) const;
     };
 
+    /// The summary and the residual of a statistic after `finalize`, see `getFinalized`.
+    struct Finalized
+    {
+        HistogramFrequentValues frequent_values;
+        Residual residual;
+        UInt64 residual_rows = 0;
+        Float64 residual_min = 0;
+        Float64 residual_max = 0;
+    };
+    /// References to the summary and the residual after `finalize`, see `getFinalView`.
+    struct FinalView
+    {
+        const HistogramFrequentValues & frequent_values;
+        const Residual & residual;
+        UInt64 residual_rows;
+        Float64 residual_min;
+        Float64 residual_max;
+    };
+
     Float64 projectToFloat64(const IColumn & column, size_t row) const;
-    /// Sorts `spill_buffer` by value, combines the weights of equal values and counts them in the residual rows and bounds.
-    void combineSpill();
-    /// Adds `spill_buffer` to the residual one value at a time, while building.
-    void flushSpill();
-    /// Merges `spill_buffer` into the residual as one sorted run, while merging.
-    void mergeSpill();
-    /// The centroids of the residual after `compress`, with their means clamped into the bounds of the residual and
-    /// made non-decreasing. A mean can leave the bounds when it is rounded, and it overflows when the values are beyond
-    /// +-8.9e307. The payload stores these centroids, and the model and merges use them.
-    [[nodiscard]] Residual::Centroids getCanonicalResidualCentroids() const;
-    /// Replaces the residual with its canonical form, unless it is canonical.
-    void canonicalizeResidual();
+    /// Merges the weight in `spill`, which one purge spilled in value order, into the canonical `residual` as one sorted run,
+    /// and counts it in the rows and the bounds of the residual. Clears `spill`. The residual has to be canonicalized after.
+    static void mergeSpillInto(
+        Residual & residual_, UInt64 & residual_rows_, Float64 & residual_min_, Float64 & residual_max_, HistogramFrequentValues::Spill & spill);
+    /// The centroids of `residual` after `compress`, with their means clamped into the bounds of the residual and made
+    /// non-decreasing. A mean can leave the bounds when it is rounded, and it overflows when the values are beyond
+    /// +-8.9e307. These centroids are the canonical form of the residual, which the payload stores, and which the residual of
+    /// a statistic is replaced with after every change.
+    [[nodiscard]] static Residual::Centroids getCanonicalCentroids(const Residual & residual_, Float64 residual_min_, Float64 residual_max_);
+    /// Replaces `residual_` with its canonical form.
+    static void canonicalize(Residual & residual_, Float64 residual_min_, Float64 residual_max_);
+    /// Merges `spill_buffer` into the residual of this statistic and canonicalizes it.
+    void mergeSpillIntoResidual();
+    /// Purges the summary to its size, if it has more counters, and merges the evicted weight into the residual.
+    void finalize();
+    /// The summary and the residual after `finalize`, without modifying this statistic, so that building more rows gives the
+    /// same result as if it was not called.
+    [[nodiscard]] Finalized getFinalized() const;
+    /// The summary and the residual of this statistic if its summary is final, else those of `getFinalized`, which is put
+    /// into `storage`.
+    [[nodiscard]] FinalView getFinalView(std::optional<Finalized> & storage) const;
     void assertInvariants() const;
     void invalidateModel();
     [[nodiscard]] const Model & getModel() const;
@@ -344,13 +404,11 @@ private:
     std::optional<Float64> finite_min;
     std::optional<Float64> finite_max;
     /// The finite rows evicted from `frequent_values`, with their exact number and bounds (valid if `residual_rows` > 0).
+    /// Always in its canonical form (see `getCanonicalCentroids`).
     Residual residual;
     UInt64 residual_rows = 0;
     Float64 residual_min = 0;
     Float64 residual_max = 0;
-    /// True if `residual` is in its canonical form: after `canonicalizeResidual` and `deserialize`, but not after spilled
-    /// weight or other centroids were added or merged into it.
-    bool residual_is_canonical = true;
     /// True if `deserialize` skipped a payload of an unknown version.
     bool unusable = false;
 

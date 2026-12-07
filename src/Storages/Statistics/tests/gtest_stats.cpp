@@ -1769,6 +1769,8 @@ enum class StreamKind
     Mixed,
     /// 20 distinct values.
     FewValues,
+    /// Zipf over 100000 values, so that summaries purge while they count.
+    ManyValues,
 };
 
 std::vector<Float64> generateStream(StreamKind kind, size_t rows, UInt64 seed)
@@ -1784,6 +1786,8 @@ std::vector<Float64> generateStream(StreamKind kind, size_t rows, UInt64 seed)
         }
         case StreamKind::Zipf:
             return generateZipf(rows, 5000, 1.1, seed);
+        case StreamKind::ManyValues:
+            return generateZipf(rows, 100000, 1.05, seed);
         case StreamKind::FewValues: {
             std::vector<Float64> result;
             for (size_t i = 0; i < rows; ++i)
@@ -1946,8 +1950,8 @@ void checkHistogram(const ColumnStatisticsPtr & stats, const std::vector<Float64
     ASSERT_EQ(delta == 0, residual_rows == 0);
     const UInt64 capacity = HistogramFrequentValues::getCapacityFor(histogram.getMcvValues());
     ASSERT_LE(frequent_values.size(), capacity);
-    /// Every purge removes at least its median times (capacity / 2 + 1) rows (all summaries here have one capacity).
-    ASSERT_LE(delta * (capacity / 2 + 1), residual_rows);
+    /// Every purge removes at least its subtracted count times (capacity + 1) rows (all summaries here have one capacity).
+    ASSERT_LE(delta * (capacity + 1), residual_rows);
 
     /// Misra-Gries guarantees with the purged rows: c(m) + purged rows <= true count <= c(m) + delta, untracked values occur
     /// at most delta times. The histogram counts a tracked value with its counted rows, which add an estimate to the
@@ -1975,8 +1979,8 @@ void checkHistogram(const ColumnStatisticsPtr & stats, const std::vector<Float64
         ASSERT_GE(rows, static_cast<Float64>(guaranteed_rows));
         ASSERT_LE(rows, static_cast<Float64>(item.count + delta));
         counted_rows[item.value] = rows;
-        /// A value that lost the median of every purge was tracked before the first purge of every merged part and never
-        /// deleted, so its guaranteed rows are its rows, and nothing is estimated for it.
+        /// A value that lost the subtracted count of every purge was tracked before the first purge of every merged part and
+        /// never deleted, so its guaranteed rows are its rows, and nothing is estimated for it.
         if (item.purged_rows == delta)
         {
             ASSERT_EQ(guaranteed_rows, true_count);
@@ -2165,26 +2169,35 @@ struct ReferenceFrequentValues
     /// tracked from their first row, so their counters plus their purged rows are their true counts.
     std::set<Float64> deleted;
 
-    void add(Float64 value, UInt64 weight, UInt64 purged = 0)
+    /// Counts one row, and purges when there are more than `capacity + COUNTING_SLACK` counters.
+    void update(Float64 value)
     {
-        total_weight += weight;
-        auto [it, inserted] = counters.try_emplace(value, 0);
-        it->second += weight;
-        purged_rows[value] += purged;
-        if (inserted && counters.size() > capacity)
+        add(value, 1, 0);
+        if (counters.size() > capacity + HistogramFrequentValues::COUNTING_SLACK)
             purge();
     }
 
+    void add(Float64 value, UInt64 weight, UInt64 purged)
+    {
+        total_weight += weight;
+        counters[value] += weight;
+        purged_rows[value] += purged;
+    }
+
+    /// Subtracts the counter of the (capacity + 1)-th most common value from all counters, if there are more than
+    /// `capacity`, and deletes the counters that reach zero.
     void purge()
     {
+        if (counters.size() <= capacity)
+            return;
         std::vector<UInt64> sorted;
         for (const auto & [_, count] : counters)
             sorted.push_back(count);
-        std::sort(sorted.begin(), sorted.end());
-        const UInt64 median = sorted[sorted.size() / 2];
+        std::sort(sorted.begin(), sorted.end(), std::greater<>());
+        const UInt64 subtracted = sorted[capacity];
         for (auto it = counters.begin(); it != counters.end();)
         {
-            const UInt64 removed = std::min(it->second, median);
+            const UInt64 removed = std::min(it->second, subtracted);
             spilled[it->first] += removed;
             it->second -= removed;
             if (it->second == 0)
@@ -2199,8 +2212,10 @@ struct ReferenceFrequentValues
                 ++it;
             }
         }
-        maximum_error += median;
+        maximum_error += subtracted;
     }
+
+    void finalize() { purge(); }
 
     void merge(const ReferenceFrequentValues & other)
     {
@@ -2210,6 +2225,7 @@ struct ReferenceFrequentValues
             add(value, count, other.purged_rows.at(value));
         total_weight = merged_total_weight;
         maximum_error += other.maximum_error;
+        purge();
     }
 };
 
@@ -2299,13 +2315,17 @@ HistogramFrequentValues roundTripFrequentValues(const HistogramFrequentValues & 
 
 TEST(Statistics, HistogramFrequentValuesPurgeEvictsEverything)
 {
-    /// Capacity 6: the 7th distinct value purges, and all counters equal the median.
+    /// Capacity 6: seven values with one row each. Counting keeps all of them, and `finalize` subtracts the counter of the
+    /// 7th most common value, which all of them have, so it evicts all of them.
     HistogramFrequentValues summary(1);
     HistogramFrequentValues::Spill spill;
-    for (Int64 value = 0; value < 6; ++value)
+    for (Int64 value = 0; value < 7; ++value)
         summary.update(static_cast<Float64>(value), spill);
     EXPECT_TRUE(spill.empty());
-    summary.update(6.0, spill);
+    EXPECT_EQ(summary.size(), 7u);
+    EXPECT_FALSE(summary.isFinal());
+    summary.finalize(spill);
+    EXPECT_TRUE(summary.isFinal());
     EXPECT_EQ(spill.size(), 7u);
     EXPECT_EQ(summary.size(), 0u);
     EXPECT_EQ(summary.getTotalWeight(), 7u);
@@ -2323,68 +2343,148 @@ TEST(Statistics, HistogramFrequentValuesPurgeEvictsEverything)
     EXPECT_EQ(target.getRetainedWeight(), 1u);
 }
 
+/// A purge subtracts the counter of the most common value after the first `capacity` ones, so one more value with a few
+/// rows leaves the counters of the others almost as they are, whether it comes in the same summary or in a merged one.
+TEST(Statistics, HistogramFrequentValuesPurgeKeepsTheMostCommonValues)
+{
+    /// Capacity 24.
+    constexpr UInt64 requested = 16;
+    auto expect_most_common_values_kept = [&](const HistogramFrequentValues & summary, const HistogramFrequentValues::Spill & spill)
+    {
+        const auto items = summary.getSortedItems();
+        ASSERT_EQ(items.size(), 24u);
+        for (const auto & item : items)
+        {
+            EXPECT_EQ(item.count, 999u) << item.value;
+            EXPECT_EQ(item.purged_rows, 1u) << item.value;
+        }
+        EXPECT_EQ(summary.getMaximumError(), 1u);
+        EXPECT_EQ(summary.getTotalWeight(), 24001u);
+        EXPECT_EQ(summary.getRetainedWeight(), 24u * 999);
+        /// One row of each of the 24 values and the row of the new value.
+        const auto spilled = aggregateSpill(spill);
+        EXPECT_EQ(spilled.size(), 25u);
+        for (const auto & [value, weight] : spilled)
+            EXPECT_EQ(weight, 1u) << value;
+    };
+
+    HistogramFrequentValues one_summary(requested);
+    HistogramFrequentValues::Spill one_summary_spill;
+    for (size_t i = 0; i < 24000; ++i)
+        one_summary.update(static_cast<Float64>(2 * (i % 24)), one_summary_spill);
+    one_summary.update(1.0, one_summary_spill);
+    EXPECT_TRUE(one_summary_spill.empty());
+    one_summary.finalize(one_summary_spill);
+    expect_most_common_values_kept(one_summary, one_summary_spill);
+
+    HistogramFrequentValues exact(requested);
+    HistogramFrequentValues one_row(requested);
+    HistogramFrequentValues::Spill merge_spill;
+    for (size_t i = 0; i < 24000; ++i)
+        exact.update(static_cast<Float64>(2 * (i % 24)), merge_spill);
+    one_row.update(1.0, merge_spill);
+    ASSERT_TRUE(exact.isFinal());
+    ASSERT_EQ(exact.getMaximumError(), 0u);
+    exact.merge(roundTripFrequentValues(one_row), merge_spill);
+    expect_most_common_values_kept(exact, merge_spill);
+
+    /// While counting, a purge happens only when a new value would exceed the capacity plus `COUNTING_SLACK` counters.
+    HistogramFrequentValues counting(requested);
+    HistogramFrequentValues::Spill counting_spill;
+    for (UInt64 value = 0; value < 24 + HistogramFrequentValues::COUNTING_SLACK; ++value)
+        counting.update(static_cast<Float64>(value), counting_spill);
+    EXPECT_TRUE(counting_spill.empty());
+    EXPECT_EQ(counting.size(), 24 + HistogramFrequentValues::COUNTING_SLACK);
+    counting.update(-1.0, counting_spill);
+    EXPECT_EQ(counting_spill.size(), 25 + HistogramFrequentValues::COUNTING_SLACK);
+    EXPECT_TRUE(counting.isFinal());
+    EXPECT_EQ(counting.getMaximumError(), 1u);
+}
+
 TEST(Statistics, HistogramFrequentValuesSpillAccounting)
 {
-    for (UInt64 requested : {UInt64(1), UInt64(10), UInt64(100), UInt64(768)})
+    for (auto kind : {StreamKind::Zipf, StreamKind::ManyValues})
     {
-        SCOPED_TRACE(requested);
-        const auto values = generateStream(StreamKind::Zipf, 30000, requested);
-        HistogramFrequentValues summary(requested);
-        HistogramFrequentValues::Spill spill;
-        std::map<Float64, UInt64> truth;
-        for (Float64 value : values)
+        for (UInt64 requested : {UInt64(1), UInt64(10), UInt64(100), UInt64(768)})
         {
-            summary.update(value, spill);
-            ++truth[value];
-        }
-        ASSERT_GT(summary.getMaximumError(), 0u);
+            SCOPED_TRACE(fmt::format("kind {}, requested {}", static_cast<int>(kind), requested));
+            const auto values = generateStream(kind, kind == StreamKind::ManyValues ? 60000 : 30000, requested);
+            HistogramFrequentValues summary(requested);
+            HistogramFrequentValues::Spill spill;
+            std::map<Float64, UInt64> truth;
+            for (Float64 value : values)
+            {
+                summary.update(value, spill);
+                ++truth[value];
+            }
+            /// Many values are purged while counting.
+            if (kind == StreamKind::ManyValues)
+                ASSERT_GT(summary.getMaximumError(), 0u);
 
-        /// Every row is either retained in a counter or spilled exactly once.
-        const auto spilled = aggregateSpill(spill);
-        UInt64 total_spilled = 0;
-        for (const auto & [_, weight] : spilled)
-            total_spilled += weight;
-        EXPECT_EQ(summary.getRetainedWeight() + total_spilled, values.size());
+            for (bool finalized : {false, true})
+            {
+                SCOPED_TRACE(finalized);
+                if (finalized)
+                {
+                    summary.finalize(spill);
+                    ASSERT_TRUE(summary.isFinal());
+                    ASSERT_GT(summary.getMaximumError(), 0u);
+                }
 
-        std::map<Float64, UInt64> counters;
-        for (const auto & item : summary.getSortedItems())
-        {
-            counters.emplace(item.value, item.count);
-            /// The purged rows of a value were spilled.
-            ASSERT_LE(item.purged_rows, spilled.contains(item.value) ? spilled.at(item.value) : 0);
+                /// Every row is either retained in a counter or spilled exactly once.
+                const auto spilled = aggregateSpill(spill);
+                UInt64 total_spilled = 0;
+                for (const auto & [_, weight] : spilled)
+                    total_spilled += weight;
+                EXPECT_EQ(summary.getRetainedWeight() + total_spilled, values.size());
+
+                std::map<Float64, UInt64> counters;
+                for (const auto & item : summary.getSortedItems())
+                {
+                    counters.emplace(item.value, item.count);
+                    /// The purged rows of a value were spilled.
+                    ASSERT_LE(item.purged_rows, spilled.contains(item.value) ? spilled.at(item.value) : 0);
+                }
+                for (const auto & [value, count] : truth)
+                {
+                    const UInt64 counter = counters.contains(value) ? counters.at(value) : 0;
+                    const UInt64 value_spilled = spilled.contains(value) ? spilled.at(value) : 0;
+                    ASSERT_EQ(counter + value_spilled, count);
+                    ASSERT_LE(value_spilled, summary.getMaximumError());
+                }
+                EXPECT_LE(summary.getMaximumError() * (summary.getCapacity() + 1), total_spilled);
+            }
         }
-        for (const auto & [value, count] : truth)
-        {
-            const UInt64 counter = counters.contains(value) ? counters.at(value) : 0;
-            const UInt64 value_spilled = spilled.contains(value) ? spilled.at(value) : 0;
-            ASSERT_EQ(counter + value_spilled, count);
-            ASSERT_LE(value_spilled, summary.getMaximumError());
-        }
-        EXPECT_LE(summary.getMaximumError() * (summary.getCapacity() / 2 + 1), total_spilled);
     }
 }
 
 TEST(Statistics, HistogramFrequentValuesPurgedRows)
 {
-    /// Capacity 6. 0 is every other row and the other rows are distinct, so every purge subtracts the median 1 from the
-    /// counter of 0, which it adds to its purged rows, and deletes the other counters.
+    /// Capacity 6. 0 is every other row and the other rows are distinct. `finalize` subtracts the counter of the 7th most
+    /// common value, 1, from the counter of 0, which it adds to its purged rows, and deletes the other counters.
     HistogramFrequentValues summary(1);
     ReferenceFrequentValues reference(6);
     HistogramFrequentValues::Spill spill;
     auto update = [&](Float64 value)
     {
         summary.update(value, spill);
-        reference.add(value, 1);
+        reference.update(value);
+    };
+    auto finalize = [&]
+    {
+        summary.finalize(spill);
+        reference.finalize();
     };
     for (size_t i = 0; i < 100; ++i)
     {
         update(0.0);
         update(static_cast<Float64>(i + 1));
     }
+    finalize();
     expectSameState(summary, reference);
     auto zero = summary.getSortedItems().front();
     ASSERT_EQ(zero.value, 0.0);
-    EXPECT_GT(zero.purged_rows, 0u);
+    EXPECT_EQ(zero.purged_rows, 1u);
     EXPECT_EQ(zero.purged_rows, summary.getMaximumError());
     EXPECT_EQ(zero.count + zero.purged_rows, 100u);
 
@@ -2396,12 +2496,12 @@ TEST(Statistics, HistogramFrequentValuesPurgedRows)
     EXPECT_EQ(doubled.getSortedItems().front().count, 2 * zero.count);
     EXPECT_EQ(doubled.getSortedItems().front().purged_rows, 2 * zero.purged_rows);
 
-    /// Five values with more rows than the counter of 0, then a new value: the median is above the counter of 0, so the
-    /// purge deletes it, and it forgets its purged rows.
-    for (size_t i = 0; i < 500; ++i)
-        update(static_cast<Float64>(1000 + i % 5));
-    ASSERT_EQ(summary.getSortedItems().front().value, 0.0);
+    /// Six values with more rows than the counter of 0, and a new value: the 7th most common value is 0, so `finalize`
+    /// deletes it, and it forgets its purged rows.
+    for (size_t i = 0; i < 1200; ++i)
+        update(static_cast<Float64>(1000 + i % 6));
     update(2000.0);
+    finalize();
     expectSameState(summary, reference);
     EXPECT_FALSE(reference.counters.contains(0.0));
     EXPECT_TRUE(reference.deleted.contains(0.0));
@@ -2419,14 +2519,19 @@ TEST(Statistics, HistogramFrequentValuesPurgedRows)
 TEST(Statistics, HistogramFrequentValuesMatchesReference)
 {
     PurgedRowsCoverage coverage;
+    size_t purged_while_counting = 0;
+    const std::vector<StreamKind> kinds
+        = {StreamKind::Zipf, StreamKind::Uniform, StreamKind::ManyValues, StreamKind::Zipf, StreamKind::ManyValues, StreamKind::Uniform};
     for (UInt64 seed = 1; seed <= 6; ++seed)
     {
         SCOPED_TRACE(seed);
         TestRandom random(seed);
         const UInt64 requested = std::vector<UInt64>{1, 7, 24, 64, 300, 768}[seed - 1];
-        const auto values = generateStream(seed % 2 ? StreamKind::Zipf : StreamKind::Uniform, 20000, seed);
+        const auto kind = kinds[seed - 1];
+        const size_t rows = kind == StreamKind::ManyValues ? 60000 : 20000;
+        const auto values = generateStream(kind, rows, seed);
 
-        /// Build parts, then merge them in a random tree with random round trips, comparing every step.
+        /// Build final parts, then merge them in a random tree with random round trips, comparing every step.
         struct Node
         {
             HistogramFrequentValues actual;
@@ -2438,15 +2543,22 @@ TEST(Statistics, HistogramFrequentValuesMatchesReference)
         size_t begin = 0;
         while (begin < values.size())
         {
-            const size_t end = std::min(values.size(), begin + 1 + random.below(6000));
+            const size_t end = std::min(values.size(), begin + 1 + random.below(rows * 3 / 10));
             Node node{HistogramFrequentValues(requested), ReferenceFrequentValues(HistogramFrequentValues::getCapacityFor(requested)), {}};
             HistogramFrequentValues::Spill spill;
             for (size_t i = begin; i < end; ++i)
             {
                 node.actual.update(values[i], spill);
-                node.expected.add(values[i], 1);
+                node.expected.update(values[i]);
                 ++node.truth[values[i]];
             }
+            expectSameState(node.actual, node.expected);
+            ASSERT_EQ(aggregateSpill(spill), node.expected.spilled);
+            checkPurgedRowsBounds(node.actual, node.expected, node.truth, coverage);
+            purged_while_counting += !spill.empty();
+
+            node.actual.finalize(spill);
+            node.expected.finalize();
             expectSameState(node.actual, node.expected);
             ASSERT_EQ(aggregateSpill(spill), node.expected.spilled);
             checkPurgedRowsBounds(node.actual, node.expected, node.truth, coverage);
@@ -2482,15 +2594,17 @@ TEST(Statistics, HistogramFrequentValuesMatchesReference)
         expectSameState(roundTripFrequentValues(nodes.front().actual), nodes.front().expected);
     }
 
-    /// Values that were tracked from their first row, and values that a purge deleted and that entered again.
+    /// Values that were tracked from their first row, and values that a purge deleted and that entered again, also while
+    /// counting.
     EXPECT_GT(coverage.tracked_from_first_row, 0u);
     EXPECT_GT(coverage.entered_again, 0u);
+    EXPECT_GT(purged_while_counting, 0u);
 }
 
-TEST(Statistics, HistogramFrequentValuesMergeOrders)
+TEST(Statistics, HistogramFrequentValuesMerge)
 {
-    /// Summaries that fit into one without a purge are merged in hash table order, others in value order, either from the
-    /// items read from the payload or sorted. All give the state and the spill of the reference.
+    /// Summaries built or read from a payload, with fewer or more values than fit, give the state and the spill of the
+    /// reference, in both orders.
     for (UInt64 requested : {UInt64(1), UInt64(24), UInt64(768)})
     {
         SCOPED_TRACE(requested);
@@ -2511,31 +2625,40 @@ TEST(Statistics, HistogramFrequentValuesMergeOrders)
                 HistogramFrequentValues::Spill spill;
                 for (Float64 value : values)
                     summary.update(value, spill);
+                summary.finalize(spill);
                 return read ? roundTripFrequentValues(summary) : std::move(summary);
             };
             auto build_reference = [&](const std::vector<Float64> & values)
             {
                 ReferenceFrequentValues reference(capacity);
                 for (Float64 value : values)
-                    reference.add(value, 1);
+                    reference.update(value);
+                reference.finalize();
                 reference.spilled.clear();
                 return reference;
             };
             const auto left_values = make_values(1);
             const auto right_values = make_values(2);
-            ReferenceFrequentValues expected = build_reference(left_values);
-            expected.merge(build_reference(right_values));
 
-            for (bool left_read : {false, true})
+            for (bool left_first : {true, false})
             {
-                for (bool right_read : {false, true})
+                SCOPED_TRACE(left_first);
+                const auto & first_values = left_first ? left_values : right_values;
+                const auto & second_values = left_first ? right_values : left_values;
+                ReferenceFrequentValues expected = build_reference(first_values);
+                expected.merge(build_reference(second_values));
+
+                for (bool first_read : {false, true})
                 {
-                    auto merged = build_summary(left_values, left_read);
-                    const auto other = build_summary(right_values, right_read);
-                    HistogramFrequentValues::Spill spill;
-                    merged.merge(other, spill);
-                    expectSameState(merged, expected);
-                    ASSERT_EQ(aggregateSpill(spill), expected.spilled);
+                    for (bool second_read : {false, true})
+                    {
+                        auto merged = build_summary(first_values, first_read);
+                        const auto other = build_summary(second_values, second_read);
+                        HistogramFrequentValues::Spill spill;
+                        merged.merge(other, spill);
+                        expectSameState(merged, expected);
+                        ASSERT_EQ(aggregateSpill(spill), expected.spilled);
+                    }
                 }
             }
 
@@ -2550,9 +2673,11 @@ TEST(Statistics, HistogramFrequentValuesMergeOrders)
             for (Float64 value : updates)
             {
                 read.update(value, spill);
-                updated.add(value, 1);
+                updated.update(value);
                 expectSameState(read, updated);
             }
+            read.finalize(spill);
+            updated.finalize();
             expectSameState(roundTripFrequentValues(read), updated);
         }
     }
@@ -2570,8 +2695,10 @@ TEST(Statistics, HistogramFrequentValuesMergeIntoItself)
     for (Float64 value : values)
     {
         summary.update(value, spill);
-        reference.add(value, 1);
+        reference.update(value);
     }
+    summary.finalize(spill);
+    reference.finalize();
     const auto items = summary.getSortedItems();
     ASSERT_TRUE(std::any_of(items.begin(), items.end(), [](const auto & item) { return item.purged_rows > 0; }));
     const ReferenceFrequentValues copy = reference;

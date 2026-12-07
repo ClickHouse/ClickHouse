@@ -1,0 +1,37 @@
+One part
+one part	v = 1000	1	10000
+one part	v = 1046	1	10000
+one part	v = 1001	1	1
+one part	v = 1003	1	0
+one part	v <= 1022	1	120001
+one part	v < 1022	1	110001
+one part	v > 1001	1	230000
+A part with the 24 values and a part with one row of another value
+two parts	v = 1000	1	10000
+two parts	v = 1046	1	10000
+two parts	v = 1001	1	1
+two parts	v = 1003	1	0
+two parts	v <= 1022	1	120001
+two parts	v < 1022	1	110001
+two parts	v > 1001	1	230000
+merged	v = 1000	1	10000
+merged	v = 1046	1	10000
+merged	v = 1001	1	1
+merged	v = 1003	1	0
+merged	v <= 1022	1	120001
+merged	v < 1022	1	110001
+merged	v > 1001	1	230000
+Skewed data, one part
+one part	z = 7919	1	106888
+one part	z = 79190	1	11921
+one part	z = 26701	1	7316
+one part	z = 37564	1	3631
+one part	z = 16751	1	2651
+one part	z = 75128	1	1809
+Skewed data, four parts
+four parts	z = 7919	1	106888
+four parts	z = 79190	1	11921
+four parts	z = 26701	1	7316
+four parts	z = 37564	1	3631
+four parts	z = 16751	1	2651
+four parts	z = 75128	1	1809

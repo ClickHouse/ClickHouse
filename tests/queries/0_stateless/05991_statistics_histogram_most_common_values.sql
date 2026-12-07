@@ -1,5 +1,5 @@
 -- The summary of the most common values of `histogram(M)` statistics, merged from four parts of skewed data: the counter
--- of a tracked value underestimates its rows by at most the maximum error, which is at most `2 * rows / (size + 2)`, and
+-- of a tracked value underestimates its rows by at most the maximum error, which is at most `rows / (size + 1)`, and
 -- every value with more rows than that is tracked. A large summary estimates the frequent values with less than a tenth of
 -- the error of a small one, and ranges better. A value with half of the rows is estimated within 1% of the rows, and for an
 -- untracked value, `uniq` spreads the rows that are not frequent values over the other distinct values. The estimated rows
@@ -159,7 +159,7 @@ INSERT INTO estimates SELECT 'range', 'small <= 99700',
 
 SELECT 'Every condition is estimated', count(estimate) = count() FROM estimates;
 SELECT 'The 12 most common values, within the maximum error of the large summary';
-SELECT cond, abs(estimate - actual) <= 2 * 200000 / (384 + 2) FROM estimates WHERE kind = 'equal' AND startsWith(cond, 'large') ORDER BY actual DESC;
+SELECT cond, abs(estimate - actual) <= 200000 / (384 + 1) FROM estimates WHERE kind = 'equal' AND startsWith(cond, 'large') ORDER BY actual DESC;
 SELECT 'The large summary is more accurate than the small one';
 SELECT kind, sumIf(abs(estimate - actual), startsWith(cond, 'large')) < 0.1 * sumIf(abs(estimate - actual), startsWith(cond, 'small'))
 FROM estimates WHERE kind = 'equal' GROUP BY kind;

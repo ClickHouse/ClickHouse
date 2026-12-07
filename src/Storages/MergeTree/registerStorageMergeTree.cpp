@@ -2675,20 +2675,22 @@ EXPLAIN indexes = 1 SELECT count() FROM test_stats WHERE value > 5000;
     The parameter is required and must be between `1` and `768`.
 
     Every row is counted by a [Misra-Gries](https://en.wikipedia.org/wiki/Misra%E2%80%93Gries_summary)
-    summary of the most common values first. When the summary runs out of space, it subtracts the
-    median of its counters from all of them, and the evicted rows are added to the t-digest, which has
-    `Float64` centroids. The counters and the t-digest therefore account for every row exactly once,
-    and the t-digest describes only the remaining (residual) values. ClickHouse persists both
-    structures in each part, merges them for the selected parts, and derives the estimates from the
-    merged state.
+    summary of the most common values first. While it counts the rows of a part, the summary counts up
+    to 4096 values beyond its size exactly. When it runs out of that space, and when the statistic is
+    written or merged, the summary purges: it subtracts the counter of the most common value after the
+    first `size` ones from all counters and deletes the counters that reach zero, so that at most `size`
+    values stay tracked. The evicted rows are added to the t-digest, which has `Float64` centroids. The
+    counters and the t-digest therefore account for every row exactly once, and the t-digest describes
+    only the remaining (residual) values. ClickHouse persists both structures in each part, merges them
+    for the selected parts, and derives the estimates from the merged state.
 
     `M` is rounded up to a summary size of 6, 12, 24, 48, 96, 192, 384 or 768 values: `1` to `6` track
     up to 6 values, `7` to `12` up to 12, and so on up to `385` to `768`, which track up to 768 values.
-    When the summary runs out of space, at most half of its values stay tracked, and it can become
-    empty, so it can track fewer than `M` values. The counter of a tracked value underestimates its row
-    count by at most the maximum error of the summary, which is at most `2 * rows / (size + 2)` for the
-    smallest size among the merged parts, and every value with more rows than the maximum error is
-    tracked. Columns with at most as many distinct values as the summary size (also across all merged
+    The summary tracks fewer values than its size if several values are as common as the first value
+    after them. The counter of a tracked value underestimates its row count by at most the maximum
+    error of the summary, which is at most `rows / (size + 1)` for the smallest size among the merged
+    parts, and usually much less for skewed data, and every value with more rows than the maximum error
+    is tracked. Columns with at most as many distinct values as the summary size (also across all merged
     parts) are represented exactly: the t-digest stays empty, and both equality and range estimates are
     exact.
 

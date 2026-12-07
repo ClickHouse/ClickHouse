@@ -50,7 +50,7 @@ bool isCanonicalFinite(Float64 value)
     return std::isfinite(value) && !isNegativeZero(value);
 }
 
-/// Grows `spill` geometrically, so that repeated purges while merging do not reallocate every time.
+/// Grows `spill` geometrically, so that it is not reallocated by every purge.
 void reserveSpill(HistogramFrequentValues::Spill & spill, size_t additional)
 {
     const size_t required = spill.size() + additional;
@@ -196,10 +196,29 @@ HistogramFrequentValues::HistogramFrequentValues(UInt64 requested_values_, UInt6
 void HistogramFrequentValues::update(Float64 finite_value, Spill & spill)
 {
     chassert(isCanonicalFinite(finite_value));
-    add(finite_value, 1, 0, spill);
+    add(finite_value, 1, 0);
+    if (counters.size() > capacity + COUNTING_SLACK)
+        purge(spill);
 }
 
-void HistogramFrequentValues::add(Float64 value, UInt64 weight, UInt64 purged_rows, Spill & spill)
+void HistogramFrequentValues::finalize(Spill & spill)
+{
+    purge(spill);
+}
+
+HistogramFrequentValues HistogramFrequentValues::getFinalized(Spill & spill) const
+{
+    HistogramFrequentValues result(requested_values, capacity);
+    result.counters = counters;
+    result.sorted_items = sorted_items;
+    result.total_weight = total_weight;
+    result.retained_weight = retained_weight;
+    result.maximum_error = maximum_error;
+    result.finalize(spill);
+    return result;
+}
+
+void HistogramFrequentValues::add(Float64 value, UInt64 weight, UInt64 purged_rows)
 {
     /// The counters change, so they are no longer the items that were read.
     sorted_items.clear();
@@ -216,13 +235,14 @@ void HistogramFrequentValues::add(Float64 value, UInt64 weight, UInt64 purged_ro
     }
 
     it->getMapped() = Counter{.count = weight, .purged_rows = purged_rows};
-    if (counters.size() > capacity)
-        purge(spill);
 }
 
 void HistogramFrequentValues::purge(Spill & spill)
 {
-    /// Allocate everything before the counters are modified. A purge happens with capacity + 1 counters.
+    if (counters.size() <= capacity)
+        return;
+
+    /// Allocate everything before the counters are modified.
     reserveSpill(spill, counters.size());
     purge_items.reserve(counters.size());
     purge_counts.reserve(counters.size());
@@ -234,56 +254,62 @@ void HistogramFrequentValues::purge(Spill & spill)
         purge_counts.push_back(cell.getMapped().count);
     }
 
-    /// The median is an order statistic of the counters, so it does not depend on the order of `counters`. The counters
-    /// at or above it (at least half of them, rounded up) each lose the full median, so each purge removes at least
-    /// `median * (capacity / 2 + 1)`, and the counters at or below it are deleted.
-    const size_t middle = purge_counts.size() / 2;
-    ::nth_element(purge_counts.begin(), purge_counts.begin() + middle, purge_counts.end());
-    const UInt64 median = purge_counts[middle];
+    /// The count of the (capacity + 1)-th most common value is an order statistic of the counters, and the spill is in value
+    /// order, so neither depends on the order of `counters`. The capacity + 1 largest counters are at least that count, and
+    /// each of them loses it, so each purge removes at least `subtracted * (capacity + 1)`. The counters at or below it are
+    /// deleted, and at most `capacity` counters are above it.
+    const size_t position = purge_counts.size() - capacity - 1;
+    ::nth_element(purge_counts.begin(), purge_counts.begin() + position, purge_counts.end());
+    const UInt64 subtracted = purge_counts[position];
+    ::sort(purge_items.begin(), purge_items.end(), [](const Item & lhs, const Item & rhs) { return lhs.value < rhs.value; });
 
-    /// Rebuilding a cleared table with fewer elements does not allocate. A surviving counter loses the full median, which
-    /// it adds to its purged rows. A deleted counter forgets its purged rows, which stay in the spilled weight.
+    /// Rebuilding a cleared table with fewer elements does not allocate. A surviving counter loses the subtracted count,
+    /// which it adds to its purged rows. A deleted counter forgets its purged rows, which stay in the spilled weight.
     counters.clear();
     for (const auto & item : purge_items)
     {
-        const UInt64 removed = std::min(item.count, median);
+        const UInt64 removed = std::min(item.count, subtracted);
         spill.emplace_back(item.value, removed);
         retained_weight -= removed;
-        if (item.count > median)
-            counters[item.value] = Counter{.count = item.count - median, .purged_rows = item.purged_rows + median};
+        if (item.count > subtracted)
+            counters[item.value] = Counter{.count = item.count - subtracted, .purged_rows = item.purged_rows + subtracted};
     }
-    maximum_error += median;
+    maximum_error += subtracted;
 }
 
 void HistogramFrequentValues::merge(const HistogramFrequentValues & other, Spill & spill)
 {
+    if (!isFinal() || !other.isFinal())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Cannot merge histogram frequent values that are not final: {} and {} counters for the summary sizes {} and {}",
+            counters.size(),
+            other.counters.size(),
+            capacity,
+            other.capacity);
+
     /// A summary whose counters were all purged still carries its total weight and maximum error.
     const UInt64 merged_total_weight = total_weight + other.total_weight;
     const UInt64 other_maximum_error = other.maximum_error;
 
-    if (&other != this && counters.size() + other.counters.size() <= capacity)
+    /// All counters are added before the purge, so the order in which they are added cannot be observed.
+    if (&other == this)
     {
-        /// Nothing can be purged, so the order in which the counters are added cannot be observed.
-        for (const auto & cell : other.counters)
-            add(cell.getKey(), cell.getMapped().count, cell.getMapped().purged_rows, spill);
-    }
-    else if (&other != this && other.hasSortedItems())
-    {
-        /// In value order, so the result depends only on the counters of `other` and not on its hash table.
-        for (const auto & item : other.sorted_items)
-            add(item.value, item.count, item.purged_rows, spill);
+        /// Copy first, which makes merging a summary into itself safe.
+        const auto items = getSortedItems();
+        for (const auto & item : items)
+            add(item.value, item.count, item.purged_rows);
     }
     else
     {
-        /// The same order. Copy first, which also makes merging a summary into itself safe.
-        const auto other_items = other.getSortedItems();
-        for (const auto & item : other_items)
-            add(item.value, item.count, item.purged_rows, spill);
+        for (const auto & cell : other.counters)
+            add(cell.getKey(), cell.getMapped().count, cell.getMapped().purged_rows);
     }
 
     /// `add` counted the counters of `other` as weight, but `other` also saw the rows it already evicted.
     total_weight = merged_total_weight;
     maximum_error += other_maximum_error;
+    purge(spill);
 }
 
 HistogramFrequentValues::Items HistogramFrequentValues::getSortedItems() const
@@ -307,6 +333,13 @@ size_t HistogramFrequentValues::allocatedBytes() const
 
 void HistogramFrequentValues::serialize(WriteBuffer & buf) const
 {
+    if (!isFinal())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Cannot serialize histogram frequent values that are not final: {} counters for the summary size {}",
+            counters.size(),
+            capacity);
+
     const auto items = getSortedItems();
     writeVarUInt(maximum_error, buf);
     writeVarUInt(items.size(), buf);
@@ -556,66 +589,44 @@ Float64 StatisticsHistogram::projectToFloat64(const IColumn & column, size_t row
     return column.getFloat64(row);
 }
 
-void StatisticsHistogram::combineSpill()
+void StatisticsHistogram::mergeSpillInto(
+    Residual & residual_, UInt64 & residual_rows_, Float64 & residual_min_, Float64 & residual_max_, HistogramFrequentValues::Spill & spill)
 {
-    /// Canonical input: sorted by value, with the weights of a value spilled by several purges combined.
-    std::sort(spill_buffer.begin(), spill_buffer.end(), [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
-    size_t last = 0;
-    for (size_t i = 1; i < spill_buffer.size(); ++i)
-    {
-        if (spill_buffer[i].first == spill_buffer[last].first)
-            spill_buffer[last].second += spill_buffer[i].second;
-        else
-            spill_buffer[++last] = spill_buffer[i];
-    }
-    spill_buffer.resize(last + 1);
-
-    for (const auto & [value, weight] : spill_buffer)
-    {
-        residual_min = residual_rows == 0 ? value : std::min(residual_min, value);
-        residual_max = residual_rows == 0 ? value : std::max(residual_max, value);
-        residual_rows += weight;
-    }
-}
-
-void StatisticsHistogram::flushSpill()
-{
-    if (spill_buffer.empty())
+    if (spill.empty())
         return;
 
-    combineSpill();
-    for (const auto & [value, weight] : spill_buffer)
-        residual.add(value, weight);
-    residual_is_canonical = false;
-    spill_buffer.clear();
-}
-
-void StatisticsHistogram::mergeSpill()
-{
-    if (spill_buffer.empty())
-        return;
-
+    /// A purge spills every value once, in value order, so the spill is a sorted run of centroids.
     Residual::Centroids spilled;
-    spilled.reserve_exact(spill_buffer.size());
-    combineSpill();
-    for (const auto & [value, weight] : spill_buffer)
+    spilled.reserve_exact(spill.size());
+    UInt64 rows = residual_rows_;
+    Float64 min = residual_min_;
+    Float64 max = residual_max_;
+    for (const auto & [value, weight] : spill)
+    {
+        min = rows == 0 ? value : std::min(min, value);
+        max = rows == 0 ? value : std::max(max, value);
+        rows += weight;
         spilled.emplace_back(value, static_cast<Float64>(weight));
-    residual.mergeSortedCentroids({spilled.data(), spilled.size()});
-    residual_is_canonical = false;
-    spill_buffer.clear();
+    }
+    residual_.mergeSortedCentroids({spilled.data(), spilled.size()});
+    residual_rows_ = rows;
+    residual_min_ = min;
+    residual_max_ = max;
+    spill.clear();
 }
 
-StatisticsHistogram::Residual::Centroids StatisticsHistogram::getCanonicalResidualCentroids() const
+StatisticsHistogram::Residual::Centroids
+StatisticsHistogram::getCanonicalCentroids(const Residual & residual_, Float64 residual_min_, Float64 residual_max_)
 {
-    auto centroids = residual.getCompressedCentroids();
-    Float64 previous_mean = residual_min;
+    auto centroids = residual_.getCompressedCentroids();
+    Float64 previous_mean = residual_min_;
     for (auto & centroid : centroids)
     {
         Float64 mean = centroid.mean;
         if (!(mean >= previous_mean))
             mean = previous_mean;
-        if (mean > residual_max)
-            mean = residual_max;
+        if (mean > residual_max_)
+            mean = residual_max_;
         /// -0.0 and +0.0 are the same value.
         if (mean == 0)
             mean = 0.0;
@@ -625,13 +636,55 @@ StatisticsHistogram::Residual::Centroids StatisticsHistogram::getCanonicalResidu
     return centroids;
 }
 
-void StatisticsHistogram::canonicalizeResidual()
+void StatisticsHistogram::canonicalize(Residual & residual_, Float64 residual_min_, Float64 residual_max_)
 {
-    if (residual_is_canonical)
+    const auto centroids = getCanonicalCentroids(residual_, residual_min_, residual_max_);
+    residual_.restoreCompressed({centroids.data(), centroids.size()});
+}
+
+void StatisticsHistogram::mergeSpillIntoResidual()
+{
+    if (spill_buffer.empty())
         return;
-    const auto centroids = getCanonicalResidualCentroids();
-    residual.restoreCompressed({centroids.data(), centroids.size()});
-    residual_is_canonical = true;
+    mergeSpillInto(residual, residual_rows, residual_min, residual_max, spill_buffer);
+    canonicalize(residual, residual_min, residual_max);
+}
+
+void StatisticsHistogram::finalize()
+{
+    if (frequent_values.isFinal())
+        return;
+    frequent_values.finalize(spill_buffer);
+    mergeSpillIntoResidual();
+}
+
+StatisticsHistogram::Finalized StatisticsHistogram::getFinalized() const
+{
+    /// The same steps as `finalize` on copies: the residual is canonical, so restoring a t-digest from its centroids gives
+    /// the same state.
+    HistogramFrequentValues::Spill spill;
+    Finalized result{
+        .frequent_values = frequent_values.getFinalized(spill),
+        .residual = {},
+        .residual_rows = residual_rows,
+        .residual_min = residual_min,
+        .residual_max = residual_max,
+    };
+    result.residual.restoreCompressed(residual.getCentroids());
+    if (!spill.empty())
+    {
+        mergeSpillInto(result.residual, result.residual_rows, result.residual_min, result.residual_max, spill);
+        canonicalize(result.residual, result.residual_min, result.residual_max);
+    }
+    return result;
+}
+
+StatisticsHistogram::FinalView StatisticsHistogram::getFinalView(std::optional<Finalized> & storage) const
+{
+    if (frequent_values.isFinal())
+        return {frequent_values, residual, residual_rows, residual_min, residual_max};
+    storage.emplace(getFinalized());
+    return {storage->frequent_values, storage->residual, storage->residual_rows, storage->residual_min, storage->residual_max};
 }
 
 void StatisticsHistogram::assertInvariants() const
@@ -639,6 +692,7 @@ void StatisticsHistogram::assertInvariants() const
 #ifndef NDEBUG
     const UInt64 finite_rows = getFiniteCount();
     const UInt64 maximum_error = frequent_values.getMaximumError();
+    chassert(frequent_values.size() <= frequent_values.getCapacity() + HistogramFrequentValues::COUNTING_SLACK);
     chassert(frequent_values.getTotalWeight() == finite_rows);
     chassert(frequent_values.getRetainedWeight() + residual_rows == finite_rows);
     chassert(residual_rows >= maximum_error);
@@ -680,10 +734,10 @@ void StatisticsHistogram::build(const ColumnPtr & column)
             finite_min = finite_min ? std::min(*finite_min, value) : value;
             finite_max = finite_max ? std::max(*finite_max, value) : value;
 
-            /// Flush at every purge, not at the end of the block, so the result does not depend on block boundaries.
+            /// Merge the spill of every purge, not at the end of the block, so the result does not depend on block boundaries.
             frequent_values.update(value, spill_buffer);
             if (!spill_buffer.empty())
-                flushSpill();
+                mergeSpillIntoResidual();
         }
     }
     assertInvariants();
@@ -696,21 +750,24 @@ void StatisticsHistogram::merge(const StatisticsPtr & other_stats)
     if (!other || data_type_name != other->data_type_name)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot merge incompatible histogram statistics");
 
-    /// Both residuals are used in their canonical form, so the result does not depend on whether a statistic was just
-    /// built or read from a part. This statistic can be `other`, which is then canonical as well.
-    canonicalizeResidual();
-    /// Read `other` before modifying this statistic. The centroids of a canonical `other` are used in place, unless
-    /// `other` is this statistic.
+    /// Both statistics are used as `finalize` leaves them, and their residuals are canonical, so the result does not depend
+    /// on whether a statistic was just built or read from a part. This statistic is finalized first, so if it is `other`,
+    /// `other` is final as well.
+    finalize();
+    /// Read `other` before modifying this statistic. A copy is finalized if `other` is not final, e.g. just built. The
+    /// centroids of `other` are used in place, unless `other` is this statistic.
+    std::optional<Finalized> other_finalized;
+    const FinalView other_final = other->getFinalView(other_finalized);
     Residual::Centroids other_centroids_copy;
-    std::span<const Residual::Centroid> other_centroids = other->residual.getCentroids();
-    if (!other->residual_is_canonical || other == this)
+    std::span<const Residual::Centroid> other_centroids = other_final.residual.getCentroids();
+    if (other == this)
     {
-        other_centroids_copy = other->getCanonicalResidualCentroids();
+        other_centroids_copy.assign(other_centroids.begin(), other_centroids.end());
         other_centroids = {other_centroids_copy.data(), other_centroids_copy.size()};
     }
-    const UInt64 other_residual_rows = other->residual_rows;
-    const Float64 other_residual_min = other->residual_min;
-    const Float64 other_residual_max = other->residual_max;
+    const UInt64 other_residual_rows = other_final.residual_rows;
+    const Float64 other_residual_min = other_final.residual_min;
+    const Float64 other_residual_max = other_final.residual_max;
 
     /// This (accumulating) statistic keeps its parameter: the frequent values keep the size of this summary.
     non_null_count += other->non_null_count;
@@ -729,12 +786,11 @@ void StatisticsHistogram::merge(const StatisticsPtr & other_stats)
         residual_max = residual_rows == 0 ? other_residual_max : std::max(residual_max, other_residual_max);
         residual_rows += other_residual_rows;
         residual.mergeSortedCentroids(other_centroids);
-        residual_is_canonical = false;
     }
-    frequent_values.merge(other->frequent_values, spill_buffer);
-    mergeSpill();
+    frequent_values.merge(other_final.frequent_values, spill_buffer);
+    mergeSpillInto(residual, residual_rows, residual_min, residual_max, spill_buffer);
     /// The merged residual is compressed, so only its means are left to clamp.
-    canonicalizeResidual();
+    canonicalize(residual, residual_min, residual_max);
 
     assertInvariants();
     invalidateModel();
@@ -742,6 +798,11 @@ void StatisticsHistogram::merge(const StatisticsPtr & other_stats)
 
 void StatisticsHistogram::serialize(WriteBuffer & buf, StatisticsFileVersion /*version*/)
 {
+    /// The statistic is written as `finalize` would leave it, but it is not finalized, so that building more rows gives the
+    /// same result as if it was not written.
+    std::optional<Finalized> finalized;
+    const FinalView final_state = getFinalView(finalized);
+
     writeBinary(HISTOGRAM_PAYLOAD_VERSION, buf);
     writeVarUInt(frequent_values.getRequestedValues(), buf);
     /// The summary size is stored beside `M`, so a payload does not depend on how `M` is rounded up.
@@ -759,16 +820,17 @@ void StatisticsHistogram::serialize(WriteBuffer & buf, StatisticsFileVersion /*v
         writeBinaryLittleEndian(*finite_max, buf);
     }
 
-    frequent_values.serialize(buf);
+    final_state.frequent_values.serialize(buf);
 
-    writeVarUInt(residual_rows, buf);
-    if (residual_rows != 0)
+    writeVarUInt(final_state.residual_rows, buf);
+    if (final_state.residual_rows != 0)
     {
-        writeBinaryLittleEndian(residual_min, buf);
-        writeBinaryLittleEndian(residual_max, buf);
+        writeBinaryLittleEndian(final_state.residual_min, buf);
+        writeBinaryLittleEndian(final_state.residual_max, buf);
     }
 
-    const auto centroids = getCanonicalResidualCentroids();
+    /// The residual is canonical.
+    const auto centroids = final_state.residual.getCentroids();
     writeVarUInt(centroids.size(), buf);
     for (const auto & centroid : centroids)
     {
@@ -903,7 +965,6 @@ void StatisticsHistogram::deserialize(ReadBuffer & buf, StatisticsFileVersion /*
 
     /// The validated centroids are canonical: `compress` and clamping their means do not change them.
     residual.restoreCompressed({centroids.data(), centroids.size()});
-    residual_is_canonical = true;
     frequent_values = std::move(restored_frequent_values);
     non_null_count = stored_non_null_count;
     nan_count = stored_nan_count;
@@ -935,9 +996,17 @@ const StatisticsHistogram::Model & StatisticsHistogram::getModel() const
     /// The vectors are reserved with at most the sizes that `allocatedBytes` counts.
     Model result;
 
+    /// The model describes the statistic as `finalize` would leave it.
+    std::optional<Finalized> finalized;
+    const FinalView final_state = getFinalView(finalized);
+    result.maximum_error = final_state.frequent_values.getMaximumError();
+    result.residual_rows = final_state.residual_rows;
+    result.residual_min = final_state.residual_min;
+    result.residual_max = final_state.residual_max;
+
     /// The purged rows of the tracked values are taken out of the centroids first, then the estimated forgotten rows at
     /// exactly each value, and both are counted with the values, see `Model`.
-    const auto items = frequent_values.getSortedItems();
+    const auto items = final_state.frequent_values.getSortedItems();
     result.mcv_values.reserve(items.size());
     result.mcv_counts.reserve(items.size());
     result.mcv_purged_rows.reserve(items.size());
@@ -953,12 +1022,15 @@ const StatisticsHistogram::Model & StatisticsHistogram::getModel() const
         result.mcv_purged_rows.push_back(item.purged_rows);
     }
 
-    auto centroids = getCanonicalResidualCentroids();
+    /// The residual is canonical.
+    const auto canonical_centroids = final_state.residual.getCentroids();
+    Residual::Centroids centroids;
+    centroids.assign(canonical_centroids.begin(), canonical_centroids.end());
     if (rows_taken != 0)
         takePurgedRows({centroids.data(), centroids.size()}, result.mcv_values, result.mcv_purged_rows);
     /// The values are distinct, so each centroid is reduced for at most one of them. The purged rows are at most the
     /// maximum error.
-    const UInt64 maximum_error = frequent_values.getMaximumError();
+    const UInt64 maximum_error = result.maximum_error;
     for (const auto & item : items)
     {
         const UInt64 forgotten_rows
@@ -972,7 +1044,7 @@ const StatisticsHistogram::Model & StatisticsHistogram::getModel() const
         centroids.end());
     /// The counts that are left are positive integers, and they are the residual rows that are not counted with the MCVs.
     result.residual_centroids = HistogramCumulativeCentroids({centroids.data(), centroids.size()});
-    chassert(result.residual_centroids.getTotalCount() == static_cast<Float64>(residual_rows - rows_taken));
+    chassert(result.residual_centroids.getTotalCount() == static_cast<Float64>(result.residual_rows - rows_taken));
 
     model = std::move(result);
     return *model;
@@ -1015,7 +1087,7 @@ StatisticsHistogram::EqualEstimate StatisticsHistogram::estimateEqualWithBounds(
 
     const Float64 value = *converted == 0 ? 0.0 : *converted;
     const auto & current_model = getModel();
-    const UInt64 maximum_error = frequent_values.getMaximumError();
+    const UInt64 maximum_error = current_model.maximum_error;
 
     /// A tracked value: its counter plus its purged rows are a lower bound, and its counter plus delta an upper bound.
     auto mcv = std::lower_bound(current_model.mcv_values.begin(), current_model.mcv_values.end(), value);
@@ -1034,7 +1106,7 @@ StatisticsHistogram::EqualEstimate StatisticsHistogram::estimateEqualWithBounds(
     }
 
     /// The rows of an untracked value were all evicted, so it occurs only within the bounds of the residual.
-    if (residual_rows == 0 || value < residual_min || value > residual_max)
+    if (current_model.residual_rows == 0 || value < current_model.residual_min || value > current_model.residual_max)
         return answer(0.0);
 
     /// Otherwise it occurs at most delta times, and the t-digest cannot tell more.
@@ -1045,8 +1117,8 @@ StatisticsHistogram::NonFrequentSummary StatisticsHistogram::getNonFrequentSumma
 {
     NonFrequentSummary summary;
     summary.finite_rows = static_cast<Float64>(getFiniteCount());
-    summary.maximum_error = frequent_values.getMaximumError();
     const auto & current_model = getModel();
+    summary.maximum_error = current_model.maximum_error;
     for (size_t i = 0; i < current_model.mcv_values.size(); ++i)
     {
         const UInt64 guaranteed_rows = current_model.mcv_counts[i] + current_model.mcv_purged_rows[i];
@@ -1137,12 +1209,13 @@ size_t StatisticsHistogram::Model::allocatedBytes(size_t mcv_count, size_t resid
 size_t StatisticsHistogram::allocatedBytes() const
 {
     /// The first estimation builds the model after the object is put into the statistics cache, see `getModel`, so
-    /// count it even if it is not built yet: `getModel` reserves exactly these sizes for the MCVs, and at most these for
-    /// the residual centroids, which are at most the centroids of the canonical residual. Compressing the residual does
-    /// not add centroids. It can be built concurrently.
+    /// count it even if it is not built yet: `getModel` reserves at most these sizes for the MCVs, which are at most the
+    /// counters of the summary, and for the residual centroids, which are at most the centroids of the canonical residual.
+    /// A statistic that is not final is described by the residual of `getFinalized`, which has at most the maximum number
+    /// of centroids. It can be built concurrently.
     std::lock_guard lock(model_mutex);
     const size_t mcv_count = frequent_values.size();
-    const size_t residual_mean_count = residual.getCentroids().size();
+    const size_t residual_mean_count = frequent_values.isFinal() ? residual.getCentroids().size() : Residual::getMaxCentroids();
     const size_t model_bytes
         = model ? model->allocatedBytes(mcv_count, residual_mean_count) : Model{}.allocatedBytes(mcv_count, residual_mean_count);
 
@@ -1160,10 +1233,27 @@ bool StatisticsHistogram::isCompatibleWith(const IStatistics & other) const
 bool StatisticsHistogram::mergeLosesInformation(const IStatistics & other) const
 {
     /// The values evicted by a smaller summary can have more rows than the maximum error of this one, so this summary
-    /// would track them if it was built from the rows. A smaller summary that has not evicted any row is exact.
+    /// would track them if it was built from the rows. A smaller summary that has not evicted any row is exact. One that is
+    /// not final evicts rows when it is finalized.
     const auto * histogram = typeid_cast<const StatisticsHistogram *>(&other);
     return histogram && histogram->frequent_values.getCapacity() < frequent_values.getCapacity()
-        && histogram->frequent_values.getMaximumError() != 0;
+        && (histogram->frequent_values.getMaximumError() != 0 || !histogram->frequent_values.isFinal());
+}
+
+UInt64 StatisticsHistogram::getResidualCount() const
+{
+    return getModel().residual_rows;
+}
+
+UInt64 StatisticsHistogram::getMaximumError() const
+{
+    return getModel().maximum_error;
+}
+
+HistogramFrequentValues::Items StatisticsHistogram::getFrequentValues() const
+{
+    std::optional<Finalized> finalized;
+    return getFinalView(finalized).frequent_values.getSortedItems();
 }
 
 bool histogramStatisticsValidator(const SingleStatisticsDescription & description, const DataTypePtr & data_type)
