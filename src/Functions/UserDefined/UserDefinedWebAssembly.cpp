@@ -5,6 +5,7 @@
 
 #include <ranges>
 #include <algorithm>
+#include <shared_mutex>
 #include <Common/Hex.h>
 
 #include <Columns/ColumnVector.h>
