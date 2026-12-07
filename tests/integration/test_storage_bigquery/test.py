@@ -1824,7 +1824,13 @@ def test_storage_read_api_same_result():
     # A table has the same content through both APIs: every type, NULLs, arrays, records (a NULL record
     # too), and GEOGRAPHY, which comes as WKT text in Arrow as well.
     storage_mock.reset()
-    for table in ("test_types", "test_nested_rec", "test_geo", "test_paging"):
+    for table in (
+        "test_types",
+        "test_nested_rec",
+        "test_geo",
+        "test_paging",
+        "test_datetime",
+    ):
         query = f"SELECT * FROM {bq_storage(table)} ORDER BY i FORMAT TSV"
         assert node.query(query, settings=STORAGE_READ) == node.query(query), table
 
@@ -1987,6 +1993,68 @@ def test_storage_read_api_pushdown():
     storage_mock.reset()
 
 
+def test_storage_read_api_datetime_time_zone():
+    # A DATETIME is a civil time: a column declared with another time zone than UTC has the same values
+    # through both read methods, in an array and in a record too, and for the local times that a change of
+    # the offset skips or repeats.
+    storage_mock.reset()
+    engine = bq_storage("test_datetime").replace("bigquery(", "BigQuery(", 1)
+    query = "SELECT * FROM bq_storage_datetime_tz ORDER BY i FORMAT TSV"
+    for zone in ("Asia/Tokyo", "America/New_York"):
+        t = f"DateTime64(6, '{zone}')"
+        node.query("DROP TABLE IF EXISTS bq_storage_datetime_tz")
+        node.query(
+            f"CREATE TABLE bq_storage_datetime_tz (i Int64, dt Nullable({t}), dts Array({t}), "
+            f"rec Tuple(dt Nullable({t}), req {t})) ENGINE = {engine}"
+        )
+        assert node.query(query, settings=STORAGE_READ) == node.query(query), zone
+
+    # Without a time zone in the type, the values are civil times in the time zone of the session that reads
+    # them, whatever time zone the table was created in.
+    t = "DateTime64(6)"
+    session = {"session_timezone": "Asia/Tokyo"}
+    for created_in in ({}, {"session_timezone": "UTC"}):
+        node.query("DROP TABLE IF EXISTS bq_storage_datetime_tz")
+        node.query(
+            f"CREATE TABLE bq_storage_datetime_tz (i Int64, dt Nullable({t}), dts Array({t}), "
+            f"rec Tuple(dt Nullable({t}), req {t})) ENGINE = {engine}",
+            settings=created_in,
+        )
+        assert node.query(query, settings=dict(STORAGE_READ, **session)) == node.query(
+            query, settings=session
+        ), created_in
+
+    # The literal of a DATETIME is the civil time in the time zone of the column, and it is sent only for a
+    # time zone with a fixed offset (Etc/GMT-9 is UTC+9). Asia/Tokyo had DST in 1948-1951, so ClickHouse
+    # filters by itself.
+    engine = bq_storage("test_filters").replace("bigquery(", "BigQuery(", 1)
+    literal = "`dt` = DATETIME '2024-01-01 05:00:00.000065'"
+    for type_, session, restriction in (
+        ("DateTime64(6, 'Etc/GMT-9')", {}, literal),
+        ("DateTime64(6, 'Asia/Tokyo')", {}, ""),
+        ("DateTime64(6)", {"session_timezone": "Etc/GMT-9"}, literal),
+    ):
+        node.query("DROP TABLE IF EXISTS bq_storage_datetime_tz")
+        node.query(
+            f"CREATE TABLE bq_storage_datetime_tz (i Int64, dt Nullable({type_})) ENGINE = {engine}"
+        )
+        query = (
+            "SELECT i, dt FROM bq_storage_datetime_tz WHERE i IN (62, 65) ORDER BY i"
+        )
+        expected = "62\t2024-01-01 02:00:00.000062\n65\t2024-01-01 05:00:00.000065\n"
+        assert node.query(query, settings=session) == expected, type_
+        assert (
+            node.query(query, settings=dict(STORAGE_READ, **session)) == expected
+        ), type_
+        query = "SELECT i FROM bq_storage_datetime_tz WHERE dt = '2024-01-01 05:00:00.000065'"
+        assert node.query(query, settings=session) == "65\n", type_
+        assert (
+            node.query(query, settings=dict(STORAGE_READ, **session)) == "65\n"
+        ), type_
+        assert storage_mock.create_requests[-1]["row_restriction"] == restriction, type_
+    node.query("DROP TABLE bq_storage_datetime_tz")
+
+
 def test_storage_read_api_streams():
     # The 10 rows are split into 3 streams of record batches of 2 rows. Every stream breaks once after its
     # first record batch, and is continued from the row it stopped at.
@@ -2130,3 +2198,57 @@ def test_storage_read_api_errors():
     )
     assert "partition elimination" in error and "the row restriction sent: (`s` != 'x')" in error
     storage_mock.reset()
+
+
+def test_storage_read_api_count_without_columns():
+    # A query that needs no column reads one that the Storage Read API can read, not a RANGE or INTERVAL.
+    for bigquery_type in ("RANGE", "INTERVAL"):
+        mock_reset()
+        storage_mock.reset()
+        mock_ctl(f"/__retype_schema__?table=test_paging&column=i&type={bigquery_type}")
+        table = bq_storage("test_paging")
+        for query, expected in (
+            (f"SELECT count() FROM {table}", "10\n"),
+            (f"SELECT 1 FROM {table}", "1\n" * 10),
+        ):
+            assert node.query(query) == expected
+            assert node.query(query, settings=STORAGE_READ) == expected
+        # The setting of a subquery only.
+        assert (
+            node.query(
+                f"SELECT * FROM (SELECT count() FROM {table} SETTINGS bigquery_use_storage_read_api = 1)"
+            )
+            == "10\n"
+        )
+        assert [r["selected_fields"] for r in storage_mock.create_requests] == [
+            ["s"]
+        ] * 3
+        # Reading the column itself is still refused.
+        error = node.query_and_get_error(
+            f"SELECT i FROM {table}", settings=STORAGE_READ
+        )
+        assert "NOT_IMPLEMENTED" in error and bigquery_type in error
+
+    # Persistent tables: the engine table takes its schema snapshot when the column is chosen, and does not choose a
+    # RECORD with a RANGE inside; a table created from the table function reads through a proxy.
+    mock_reset()
+    storage_mock.reset()
+    mock_ctl("/__retype_schema__?table=test_paging&column=i&type=RANGE")
+    mock_ctl("/__retype_schema__?table=test_drift&column=rec.name&type=RANGE")
+    tables = ["bq_count_function", "bq_count_engine"]
+    for name in tables:
+        node.query(f"DROP TABLE IF EXISTS {name}")
+    node.query(
+        "CREATE TABLE bq_count_engine (rec Tuple(name Nullable(String)), s Nullable(String)) "
+        f"ENGINE = BigQuery('{PROJECT}', '{DATASET}', 'test_drift', base_url = '{BASE_URL}', "
+        f"access_token = '{ACCESS_TOKEN}', storage_api_url = '{storage_api_url}')"
+    )
+    node.query(f"CREATE TABLE bq_count_function AS {bq_storage('test_paging')}")
+    for name, expected in (("bq_count_engine", "1\n"), ("bq_count_function", "10\n")):
+        assert (
+            node.query(f"SELECT count() FROM {name}", settings=STORAGE_READ) == expected
+        ), name
+    assert [r["selected_fields"] for r in storage_mock.create_requests] == [["s"]] * 2
+    for name in tables:
+        node.query(f"DROP TABLE {name}")
+    mock_reset()

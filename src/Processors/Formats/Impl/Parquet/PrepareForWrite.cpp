@@ -89,7 +89,7 @@ void assertNoDefOverflow(ColumnChunkWriteState & s)
 }
 
 NO_SANITIZE_UNSIGNED_OVERFLOW
-void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, const NullMap & null_map)
+void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, NullMapView null_map)
 {
     /// Increment definition levels for non-nulls.
     /// Filter the column to contain only non-null values.
@@ -156,7 +156,7 @@ void updateDefLevelsForAlwaysPresentOptionalGroup(ColumnChunkWriteState & s)
         ++x;
 }
 
-void updateRepDefLevelsForArray(ColumnChunkWriteState & s, const IColumn::Offsets & offsets)
+void updateRepDefLevelsForArray(ColumnChunkWriteState & s, IColumn::OffsetsView offsets)
 {
     /// Increment all definition levels.
     /// For non-first elements of arrays, increment repetition levels.
@@ -541,6 +541,10 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
             else
                 fixed_string(32);
             break;
+        /// The 512-bit integers do not fit into a `DECIMAL` that ClickHouse reads back (it would need 154 or 155 digits),
+        /// so they are always written as raw bytes, like the narrower wide integers are by default.
+        case TypeIndex::UInt512: fixed_string(64); break;
+        case TypeIndex::Int512:  fixed_string(64); break;
         /// Parquet doesn't have a logical type for `IPv6`.
         case TypeIndex::IPv6:    fixed_string(16); break;
 
@@ -548,6 +552,7 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
         {
             const UInt32 precision = getDecimalPrecision(*type);
             const UInt32 scale = getDecimalScale(*type);
