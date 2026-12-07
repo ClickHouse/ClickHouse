@@ -1,15 +1,7 @@
 #include <Storages/MergeTree/Streaming/ReadManager.h>
-#include <Storages/MergeTree/AlterConversions.h>
-#include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
-#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
-#include <Interpreters/Context.h>
-#include <Interpreters/Streaming/Utils.h>
-
 #include <Processors/IProcessor.h>
-
-#include <Core/Settings.h>
 
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -19,11 +11,6 @@
 
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
-}
 
 namespace
 {
@@ -42,46 +29,14 @@ bool isReadyPart(const IMergeTreeDataPart & part, Int64 cursor_block_number, Int
     return part.info.max_block >= cursor_block_number && part.info.min_block <= end_block_number;
 }
 
-Names getColumnsReadFromPart(const MergeTreeData::DataPartPtr & part, const StorageSnapshotPtr & storage_snapshot, Names columns)
-{
-    const auto part_info = std::make_shared<LoadedMergeTreeDataPartInfoForReader>(part, std::make_shared<AlterConversions>());
-    injectRequiredColumns(*part_info, storage_snapshot, /*with_subcolumns=*/true, columns);
-    return columns;
-}
-
-UInt64 getUncompressedBytes(const IMergeTreeDataPart & part, const Names & columns, const Settings & settings)
-{
-    if (part.getType() == MergeTreeDataPartType::Compact)
-        return part.getBytesUncompressedOnDisk();
-
-    UInt64 bytes = 0;
-    for (const auto & name : columns)
-    {
-        const auto column = part.tryGetColumn(name);
-        if (!column)
-            continue;
-
-        if (column->isSubcolumn() && settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading])
-            bytes += part.getSubcolumnSize(name).data_uncompressed;
-        else
-            bytes += part.getColumnSize(column->getNameInStorage()).data_uncompressed;
-    }
-
-    return bytes;
-}
-
 VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
-    const ReadRoundContext & context,
+    const MergeTreeData & storage,
     const ReadState & state,
     const std::set<String> & pending_partitions,
     const std::map<String, Int64> & safe_block_numbers)
 {
-    const auto storage_metadata = context.storage.getInMemoryMetadataPtr(context.context, /*bypass_metadata_cache=*/true);
-    const auto streaming_metadata = extendMetadataWithStream(storage_metadata, context.stream_settings);
-    const auto storage_snapshot = context.storage.getStorageSnapshotWithoutData(streaming_metadata, context.context);
-
     VectorWithMemoryTracking<ReadyPart> ready_parts;
-    for (const auto & part : context.storage.getDataPartsVectorForInternalUsage())
+    for (const auto & part : storage.getDataPartsVectorForInternalUsage())
     {
         const auto & partition_id = part->info.getPartitionId();
         if (!pending_partitions.contains(partition_id))
@@ -91,14 +46,13 @@ VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
         if (!isReadyPart(*part, cursor.block_number, safe_block_numbers.at(partition_id)))
             continue;
 
-        const auto columns = getColumnsReadFromPart(part, storage_snapshot, context.columns_to_read);
         const bool is_first_of_partition = ready_parts.empty() || ready_parts.back().partition_id != partition_id;
         const time_t previous_time = is_first_of_partition ? 0 : ready_parts.back().time;
         ready_parts.push_back(ReadyPart{
             .partition_id = partition_id,
             .part = part,
             .rows = part->rows_count,
-            .bytes = getUncompressedBytes(*part, columns, context.context->getSettingsRef()),
+            .bytes = part->getBytesUncompressedOnDisk(),
             .time = std::max(previous_time, part->modification_time),
         });
     }
@@ -112,14 +66,14 @@ VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
 }
 
 std::map<String, Int64> applyBudget(
-    const ReadRoundContext & context,
+    const MergeTreeData & storage,
     const ReadState & state,
     const std::set<String> & pending_partitions,
     const std::map<String, Int64> & safe_block_numbers,
     ReadBudget & budget)
 {
     std::map<String, Int64> end_block_numbers;
-    for (const auto & ready_part : getReadyPartsOldestFirst(context, state, pending_partitions, safe_block_numbers))
+    for (const auto & ready_part : getReadyPartsOldestFirst(storage, state, pending_partitions, safe_block_numbers))
         if (budget.tryAccount(ready_part.rows, ready_part.bytes))
             end_block_numbers[ready_part.partition_id] = std::min(ready_part.part->info.max_block, safe_block_numbers.at(ready_part.partition_id));
 
@@ -150,7 +104,7 @@ ReadManager::ReadManager(const ReadRoundContext & context_, ReadBudget & budget_
 
 ReadRound ReadManager::buildReadRound(const ReadState & state, const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers) const
 {
-    auto end_block_numbers = applyBudget(context, state, partitions.pending_partitions, safe_block_numbers, budget);
+    auto end_block_numbers = applyBudget(context.storage, state, partitions.pending_partitions, safe_block_numbers, budget);
     auto pipeline = buildReadRoundPipeline(context, state, partitions, end_block_numbers);
     if (pipeline.has_value())
         dropReadEstimates(pipeline->pipe);
