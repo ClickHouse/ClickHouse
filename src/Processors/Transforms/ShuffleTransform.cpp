@@ -104,7 +104,7 @@ ShuffleKeyGenerator::ShuffleKeyGenerator(const DataTypePtr & type, int direction
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Shuffle key column must be UInt64 or UInt32, got {}", type->getName());
 }
 
-ColumnPtr ShuffleKeyGenerator::makeColumn(const PaddedPODArray<UInt64> & keys) const
+ColumnPtr ShuffleKeyGenerator::makeColumn(PaddedSpan<const UInt64> keys) const
 {
     /// The keys are 64-bit. For a `UInt32` key, take the high bits, which is also uniformly distributed and keeps the order.
     /// For descending order, invert the bits, which keeps the distribution and reverses the order.
