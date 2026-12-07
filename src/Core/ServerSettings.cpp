@@ -247,7 +247,7 @@ The maximum number of jobs that can be scheduled on the thread pool for requests
     DECLARE(NonZeroUInt64, max_cache_dictionary_update_thread_pool_size, 1000, R"(
 Maximum total number of threads that update the dictionaries of the `cache` layouts (`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`). All such dictionaries share these threads. A dictionary uses a thread only while it requests keys from its source, and its own limit is the `max_threads_for_updates` parameter of the layout.
 
-When all threads are busy and a dictionary has no running update, a lookup that needs keys from the source fails with `CANNOT_SCHEDULE_TASK` after `update_queue_push_timeout_milliseconds` of the layout. This includes a lookup that reads expired keys with `allow_read_expired_keys`.
+When all threads are busy, a dictionary that already has a running update leaves the new request to it. A dictionary without a running update waits up to `update_queue_push_timeout_milliseconds` of the layout for a thread. Then the lookup and the other queued requests of this dictionary fail with `CANNOT_SCHEDULE_TASK`. This includes a lookup that reads expired keys with `allow_read_expired_keys`.
 
 A change of this setting needs a server restart.
 )", 0) \

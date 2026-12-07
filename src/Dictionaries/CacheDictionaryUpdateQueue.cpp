@@ -19,8 +19,8 @@ namespace
 Exception noFreeThreadException(const String & dictionary_name)
 {
     return Exception(ErrorCodes::CANNOT_SCHEDULE_TASK,
-        "Cannot start an update of dictionary {}: no free thread in the pool for updates of cache dictionaries, "
-        "see the server setting `max_cache_dictionary_update_thread_pool_size`",
+        "Cannot start an update of dictionary {}: no thread is available for it. Either the pool for updates of cache dictionaries is full "
+        "(see the server setting `max_cache_dictionary_update_thread_pool_size`), or the global thread pool cannot start a thread",
         dictionary_name);
 }
 
