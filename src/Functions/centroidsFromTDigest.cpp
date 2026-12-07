@@ -127,6 +127,9 @@ Extracts centroids from a serialized TDigest sketch.
 Returns a JSON string of the form `{"means":[...],"weights":[...]}` with parallel arrays
 of centroid means and weights. Parallel arrays are used because a TDigest can contain
 multiple centroids with the same mean.
+
+Only sketches with `double` values are supported (`TDigestDouble` in the Java library, `tdigest<double>` in the C++ library).
+A sketch with `float` values (`tdigest<float>`) is rejected as malformed.
 )",
         .syntax = "centroidsFromTDigest(serialized_sketch)",
         .examples{{"centroidsFromTDigest", "SELECT centroidsFromTDigest(serializedTDigest(number)) FROM numbers(10)", ""}},

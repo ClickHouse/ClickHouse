@@ -191,6 +191,10 @@ void registerAggregateFunctionMergeSerializedQuantiles(AggregateFunctionFactory 
 
     FunctionDocumentation::Description description = R"(
 Merges multiple serialized Quantiles sketches into a single sketch.
+
+Only sketches with `double` items are supported (`DoublesSketch` in the Java library, `quantiles_sketch<double>` in the C++ library).
+The serialized format does not record the item type, so a sketch with other items (for example, `quantiles_sketch<uint64_t>`)
+cannot be detected and is interpreted as if its items were `double`, which produces meaningless results.
 )";
     FunctionDocumentation::Syntax syntax = "mergeSerializedQuantiles([base64_encoded])(sketch_column)";
     FunctionDocumentation::Arguments arguments = {

@@ -135,6 +135,10 @@ Extracts values and weights from a serialized Quantiles sketch.
 Returns a JSON string of the form `{"values":[...],"weights":[...]}` with parallel arrays
 of retained values and their weights. Parallel arrays are used because a Quantiles sketch
 can retain the same value multiple times.
+
+Only sketches with `double` items are supported (`DoublesSketch` in the Java library, `quantiles_sketch<double>` in the C++ library).
+The serialized format does not record the item type, so a sketch with other items (for example, `quantiles_sketch<uint64_t>`)
+cannot be detected and is interpreted as if its items were `double`, which produces meaningless results.
 )",
         .syntax = "latencyValuesAndWeights(serialized_sketch)",
         .examples{{"latencyValuesAndWeights", "SELECT latencyValuesAndWeights(serializedQuantiles(number)) FROM numbers(10)", ""}},

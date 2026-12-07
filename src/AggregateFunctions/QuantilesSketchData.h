@@ -73,7 +73,9 @@ public:
         if (data_ptr == nullptr || data_size == 0)
             return;
 
-        /// Deserialize and merge the sketch
+        /// Deserialize and merge the sketch. The serialized format does not record the item type,
+        /// so only sketches of `double` items are supported (`DoublesSketch` in the Java library),
+        /// and sketches of other 8-byte items cannot be distinguished from them. This is documented.
         mergeSketch(deserializeSketch<datasketches::quantiles_sketch<double>>(data_ptr, data_size));
     }
 

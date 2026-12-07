@@ -112,6 +112,9 @@ Extracts a specific percentile value from a serialized TDigest sketch.
 
 The percentile parameter should be between 0.0 and 1.0 (e.g., 0.5 for median, 0.95 for p95).
 Returns NaN for empty sketches.
+
+Only sketches with `double` values are supported (`TDigestDouble` in the Java library, `tdigest<double>` in the C++ library).
+A sketch with `float` values (`tdigest<float>`) is rejected as malformed.
 )",
         .syntax = "percentileFromTDigest(serialized_sketch, percentile)",
         .examples{{"percentileFromTDigest", "SELECT percentileFromTDigest(serializedTDigest(number), 0.95) FROM numbers(1000)", ""}},

@@ -197,6 +197,10 @@ REGISTER_FUNCTION(PercentileFromQuantiles)
 Extracts the percentile value from a serialized Quantiles sketch.
 The function deserializes the sketch and returns the value at the specified percentile.
 Returns NaN for an empty sketch; throws an exception for input that is not a valid serialized Quantiles sketch.
+
+Only sketches with `double` items are supported (`DoublesSketch` in the Java library, `quantiles_sketch<double>` in the C++ library).
+The serialized format does not record the item type, so a sketch with other items (for example, `quantiles_sketch<uint64_t>`)
+cannot be detected and is interpreted as if its items were `double`, which produces meaningless results.
 )";
     FunctionDocumentation::Syntax syntax = "percentileFromQuantiles(serialized_sketch, percentile)";
     FunctionDocumentation::Arguments arguments = {

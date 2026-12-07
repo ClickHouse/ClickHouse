@@ -151,6 +151,9 @@ void registerAggregateFunctionMergeSerializedTDigest(AggregateFunctionFactory & 
 
     FunctionDocumentation::Description description = R"(
 Merges multiple serialized TDigest sketches into a single sketch.
+
+Only sketches with `double` values are supported (`TDigestDouble` in the Java library, `tdigest<double>` in the C++ library).
+A sketch with `float` values (`tdigest<float>`) is rejected as malformed.
 )";
     FunctionDocumentation::Syntax syntax = "mergeSerializedTDigest([base64_encoded])(sketch_column)";
     FunctionDocumentation::Arguments arguments = {

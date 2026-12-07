@@ -61,6 +61,8 @@ public:
         if (data == nullptr || size == 0)
             return;
 
+        /// Only `tdigest<double>` (`TDigestDouble` in the Java library) is supported; the serialized format
+        /// does not record the value type, and a `tdigest<float>` sketch is rejected as malformed. This is documented.
         mergeDigest(deserializeSketch<datasketches::tdigest<double>>(data, size));
     }
 
