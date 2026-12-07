@@ -3,6 +3,12 @@
 SET send_logs_level = 'error';
 
 DROP ROW POLICY IF EXISTS p_05837 ON t_05837_mv;
+DROP TABLE IF EXISTS t_05837_final_alias;
+DROP TABLE IF EXISTS t_05837_final_buf;
+DROP TABLE IF EXISTS t_05837_final_dist;
+DROP TABLE IF EXISTS t_05837_final_local;
+DROP TABLE IF EXISTS t_05837_merge_outer;
+DROP TABLE IF EXISTS t_05837_merge_alias;
 DROP TABLE IF EXISTS t_05837_merge_mv;
 DROP TABLE IF EXISTS t_05837_merge_buf;
 DROP TABLE IF EXISTS t_05837_remote_outer;
@@ -77,6 +83,20 @@ CREATE TABLE t_05837_merge_mv AS t_05837_local ENGINE = Merge(currentDatabase(),
 SELECT sum(a) FROM t_05837_merge_buf;
 SELECT a FROM t_05837_merge_buf ORDER BY a;
 SELECT sum(a) FROM t_05837_merge_mv;
+CREATE TABLE t_05837_merge_alias ENGINE = Alias(t_05837_merge_buf);
+CREATE TABLE t_05837_merge_outer AS t_05837_local ENGINE = Buffer(currentDatabase(), t_05837_merge_buf, 1, 100000, 100000, 1000000, 1000000, 100000000, 100000000);
+SELECT sum(a) FROM t_05837_merge_alias;
+SELECT sum(a) FROM t_05837_merge_outer;
+
+CREATE TABLE t_05837_final_local (a UInt32, v UInt32) ENGINE = ReplacingMergeTree(v) ORDER BY a SAMPLE BY a;
+SYSTEM STOP MERGES t_05837_final_local;
+INSERT INTO t_05837_final_local SETTINGS optimize_on_insert = 0 VALUES (1, 1), (1, 2), (3000000000, 1);
+CREATE TABLE t_05837_final_dist AS t_05837_final_local ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_05837_final_local);
+CREATE TABLE t_05837_final_buf AS t_05837_final_local ENGINE = Buffer(currentDatabase(), t_05837_final_dist, 1, 100000, 100000, 1000000, 1000000, 100000000, 100000000);
+CREATE TABLE t_05837_final_alias ENGINE = Alias(t_05837_final_buf);
+SELECT 'final and sample';
+SELECT a, v FROM t_05837_final_alias FINAL ORDER BY a, v;
+SELECT a, v FROM t_05837_final_alias SAMPLE 1/2 ORDER BY a, v;
 
 CREATE TABLE t_05837_remote AS remote('127.0.0.1', currentDatabase(), t_05837_local);
 CREATE TABLE t_05837_remote_buf (a UInt8) ENGINE = Buffer(currentDatabase(), t_05837_remote, 1, 100000, 100000, 1000000, 1000000, 100000000, 100000000);
@@ -85,6 +105,12 @@ CREATE TABLE t_05837_remote_outer (a Nullable(UInt8)) ENGINE = Buffer(currentDat
 SELECT 'nullable buffer over buffer over remote';
 SELECT sum(a) FROM t_05837_remote_outer SETTINGS prefer_localhost_replica = 0;
 
+DROP TABLE t_05837_final_alias;
+DROP TABLE t_05837_final_buf;
+DROP TABLE t_05837_final_dist;
+DROP TABLE t_05837_final_local;
+DROP TABLE t_05837_merge_outer;
+DROP TABLE t_05837_merge_alias;
 DROP TABLE t_05837_merge_mv;
 DROP TABLE t_05837_merge_buf;
 DROP TABLE t_05837_remote_outer;

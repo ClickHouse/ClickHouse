@@ -289,6 +289,12 @@ static bool isForwardedRead(const SelectQueryInfo & query_info, const StorageID 
         && !typeid_cast<const StorageMerge *>(resolveStorageProxy(table_node->getStorage()).get());
 }
 
+/// Whether a `Merge` table reads this table for its own query. At `FetchColumns` it unites the plain columns of its children.
+static bool isReadByMerge(const SelectQueryInfo & query_info)
+{
+    return query_info.initial_storage_snapshot && typeid_cast<const StorageMerge *>(&query_info.initial_storage_snapshot->storage);
+}
+
 QueryProcessingStage::Enum StorageBuffer::getQueryProcessingStage(
     ContextPtr local_context,
     QueryProcessingStage::Enum to_stage,
@@ -419,7 +425,10 @@ void StorageBuffer::read(
         });
 
         /// A remote destination plans the query it is given, and that query describes the forwarding table.
-        const bool read_destination_by_query = destination->isRemote() && isForwardedRead(query_info, getStorageID());
+        /// Below a `Merge` at `FetchColumns` it would return analyzer column identifiers, not the plain columns the `Merge` unites.
+        const bool read_destination_by_query = destination->isRemote()
+            && (isForwardedRead(query_info, getStorageID())
+                || (processed_stage == QueryProcessingStage::FetchColumns && isReadByMerge(query_info)));
 
         if (dst_has_same_structure && !read_destination_by_query)
         {
@@ -593,8 +602,12 @@ void StorageBuffer::read(
                     for (const String & column_name : columns_intersection)
                         columns_to_read.push_back(*get_destination_column(column_name));
 
-                    auto read_query = buildQueryToReadColumnsFromTableExpression(
-                        columns_to_read, std::make_shared<TableNode>(destination, destination_lock, destination_snapshot), local_context);
+                    /// The destination applies `FINAL` and `SAMPLE` itself, so its query keeps the modifiers of the table expression.
+                    auto destination_table = std::make_shared<TableNode>(destination, destination_lock, destination_snapshot);
+                    if (query_info.table_expression_modifiers)
+                        destination_table->setTableExpressionModifiers(*query_info.table_expression_modifiers);
+
+                    auto read_query = buildQueryToReadColumnsFromTableExpression(columns_to_read, destination_table, local_context);
                     InterpreterSelectQueryAnalyzer interpreter(read_query, local_context, SelectQueryOptions().subquery());
                     if (query_info.storage_limits)
                         interpreter.addStorageLimits(*query_info.storage_limits);
