@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
@@ -10,9 +11,20 @@
 namespace DB::Kafka
 {
 
-/// Owned byte buffer. Kafka keys/values/payloads are raw bytes; String is
-/// the pragmatic container (contiguous, SSO, maps 1:1 onto ClickHouse columns).
+/// Owned bytes besides the fields of a record: a SASL token, the metadata or the assignment of a member
+/// of a group, a batch that is compressed to be sent. They are raw bytes, and `String` is the pragmatic
+/// container for them: they are made from and passed to what takes a `String`.
 using Bytes = String;
+
+/// The bytes of a record: a key, a value, the key or the value of a header.
+///
+/// They are as long as the one who has written the record wanted, and a response has as many of them as
+/// fit into it. A copy of them out of what a broker has sent is refused by the limit of the memory of the
+/// one who reads: the allocation of a plain `String` is only counted, see `StringWithMemoryTracking`.
+/// A table reads them through a buffer or appends them to a column, and writes them out of the bytes of
+/// a formatted row, so the type adds no copy. Only the description of a message that was not parsed (the
+/// dead letter queue) copies them into a `String`.
+using RecordBytes = StringWithMemoryTracking;
 
 /// Kafka topic UUID (RFC 4122 byte order). Used by Metadata v10+ and Fetch v13+.
 struct TopicID
@@ -59,8 +71,8 @@ enum class OffsetResetPolicy : UInt8
 
 struct RecordHeader
 {
-    String key;
-    std::optional<Bytes> value;
+    RecordBytes key;
+    std::optional<RecordBytes> value;
 
     bool operator==(const RecordHeader &) const = default;
 };
@@ -73,8 +85,8 @@ struct Record
     /// Milliseconds since epoch. Meaning depends on the topic's timestamp type
     /// (CreateTime or LogAppendTime).
     Int64 timestamp_ms = -1;
-    std::optional<Bytes> key;
-    std::optional<Bytes> value;
+    std::optional<RecordBytes> key;
+    std::optional<RecordBytes> value;
     /// As many as the one who has written the record wanted, see `Protocol::RecordBatch::records`.
     VectorWithMemoryTracking<RecordHeader> headers;
 

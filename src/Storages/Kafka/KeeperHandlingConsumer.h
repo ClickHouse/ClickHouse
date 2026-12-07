@@ -47,8 +47,9 @@ public:
         [[nodiscard]] String currentTopic() const;
         [[nodiscard]] int32_t currentPartition() const;
         [[nodiscard]] int64_t currentOffset() const;
-        [[nodiscard]] String currentKey() const;
-        [[nodiscard]] String currentPayload() const;
+        /// Views into the message, see `KafkaConsumer2::currentKey`.
+        [[nodiscard]] std::string_view currentKey() const;
+        [[nodiscard]] std::string_view currentPayload() const;
         /// Milliseconds since epoch, nullopt when the broker sent no timestamp.
         [[nodiscard]] std::optional<int64_t> currentTimestampMs() const;
         [[nodiscard]] const VectorWithMemoryTracking<Kafka::RecordHeader> & currentHeaderList() const;

@@ -117,7 +117,12 @@ public:
 
     // Return values for the message that's being read.
     String currentTopic() const { return *current[-1].topic; }
-    String currentKey() const { return current[-1].record.key.value_or(String{}); }
+    /// The key and the payload are views into the message: they are valid until the next one is consumed.
+    std::string_view currentKey() const
+    {
+        const auto & key = current[-1].record.key;
+        return key ? std::string_view(*key) : std::string_view();
+    }
     auto currentOffset() const { return current[-1].record.offset; }
     auto currentPartition() const { return current[-1].partition; }
     /// Milliseconds since the epoch; nothing if the message has no timestamp.

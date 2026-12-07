@@ -15,7 +15,7 @@ namespace DB::Kafka::Protocol
 namespace
 {
 
-void encodeVarBytes(Writer & w, const std::optional<Bytes> & data)
+void encodeVarBytes(Writer & w, const std::optional<RecordBytes> & data)
 {
     if (!data)
     {
@@ -28,12 +28,13 @@ void encodeVarBytes(Writer & w, const std::optional<Bytes> & data)
     w.writeRaw(*data);
 }
 
-std::optional<Bytes> decodeVarBytes(Reader & r)
+/// The copy is what the limit of the memory refuses when the bytes do not fit, see `RecordBytes`.
+std::optional<RecordBytes> decodeVarBytes(Reader & r)
 {
     const Int32 len = r.readVarint();
     if (len < 0)
         return std::nullopt;
-    return Bytes(r.readRaw(static_cast<size_t>(len)));
+    return RecordBytes(r.readRaw(static_cast<size_t>(len)));
 }
 
 /// Wire sizes of the varint primitives, so records encode in place without a
@@ -59,7 +60,7 @@ size_t varlongSize(Int64 value)
     return unsignedVarintSize((static_cast<UInt64>(value) << 1) ^ static_cast<UInt64>(value >> 63));
 }
 
-size_t varBytesSize(const std::optional<Bytes> & data)
+size_t varBytesSize(const std::optional<RecordBytes> & data)
 {
     if (!data)
         return varintSize(-1);
@@ -152,7 +153,7 @@ BatchRecord decodeRecord(Reader & r)
         if (key_len < 0)
             throwProtocol("Null record header key");
         RecordHeader header;
-        header.key = String(body.readRaw(static_cast<size_t>(key_len)));
+        header.key = RecordBytes(body.readRaw(static_cast<size_t>(key_len)));
         header.value = decodeVarBytes(body);
         record.headers.push_back(std::move(header));
     }

@@ -55,8 +55,8 @@ struct BatchRecord
     Int32 offset_delta = 0;
     /// Timestamp relative to RecordBatch::first_timestamp.
     Int64 timestamp_delta = 0;
-    std::optional<Bytes> key;
-    std::optional<Bytes> value;
+    std::optional<RecordBytes> key;
+    std::optional<RecordBytes> value;
     VectorWithMemoryTracking<RecordHeader> headers;
 
     bool operator==(const BatchRecord &) const = default;

@@ -9,7 +9,7 @@
 #include <optional>
 #include <string_view>
 
-using DB::Kafka::Bytes;
+using DB::Kafka::RecordBytes;
 using DB::Kafka::choosePartition;
 using DB::Kafka::crc32;
 using DB::Kafka::fnv1a;
@@ -171,9 +171,9 @@ TEST(KafkaClientPartitioner, PartitionerNames)
 TEST(KafkaClientPartitioner, ChoosePartition)
 {
     constexpr Int32 count = 12;
-    const std::optional<Bytes> no_key;
-    const std::optional<Bytes> empty_key = Bytes{};
-    const std::optional<Bytes> key = Bytes{"kafka"};
+    const std::optional<RecordBytes> no_key;
+    const std::optional<RecordBytes> empty_key = RecordBytes{};
+    const std::optional<RecordBytes> key = RecordBytes{"kafka"};
 
     /// A record without a key goes to the sticky partition for the partitioners with the `_random` suffix.
     for (const auto type : {PartitionerType::ConsistentRandom, PartitionerType::Murmur2Random, PartitionerType::FNV1ARandom})

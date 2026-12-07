@@ -119,14 +119,14 @@ void KafkaProducer::produce(const String & message, size_t rows_in_message, cons
     ProfileEvents::increment(ProfileEvents::KafkaRowsWritten, rows_in_message);
 
     Kafka::Record record;
-    record.value = message;
+    record.value.emplace(std::string_view(message));
 
     // Note: if it will be few rows per message - it will take the value from last row of block
     if (key_column_index)
     {
         const auto & key_column = assert_cast<const ColumnString &>(*columns[key_column_index.value()]);
         const auto key_data = key_column.getDataAt(last_row);
-        record.key = Kafka::Bytes(key_data.data(), key_data.size());
+        record.key = Kafka::RecordBytes(key_data.data(), key_data.size());
     }
 
     if (timestamp_column_index)
@@ -159,8 +159,8 @@ void KafkaProducer::produce(const String & message, size_t rows_in_message, cons
         {
             const auto name = names_data.getDataAt(names_start + i);
             const auto value = values_data.getDataAt(values_start + i);
-            record.headers.push_back(
-                Kafka::RecordHeader{String(name.data(), name.size()), Kafka::Bytes(value.data(), value.size())});
+            record.headers.push_back(Kafka::RecordHeader{
+                Kafka::RecordBytes(name.data(), name.size()), Kafka::RecordBytes(value.data(), value.size())});
         }
     }
 

@@ -129,7 +129,7 @@ String recordsBlob(Int64 base_offset, const std::vector<String> & values)
     {
         BatchRecord record;
         record.offset_delta = static_cast<Int32>(i);
-        record.value = values[i];
+        record.value = RecordBytes(values[i]);
         records.push_back(std::move(record));
     }
     return encodeBatches({RecordBatch::make(base_offset, std::move(records))});

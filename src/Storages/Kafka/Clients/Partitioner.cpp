@@ -132,7 +132,7 @@ std::optional<PartitionerType> tryParsePartitionerType(std::string_view name)
     return std::nullopt;
 }
 
-std::optional<Int32> choosePartition(PartitionerType type, const std::optional<Bytes> & key, Int32 partition_count)
+std::optional<Int32> choosePartition(PartitionerType type, const std::optional<RecordBytes> & key, Int32 partition_count)
 {
     if (partition_count <= 0)
         throw Exception(ErrorKind::Config, "Partition count must be positive, got {}", partition_count);

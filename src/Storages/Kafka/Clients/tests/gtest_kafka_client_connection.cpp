@@ -7,6 +7,7 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/SASL.h>
 
 #include <Common/config_version.h>
+#include <base/scope_guard.h>
 
 #include "MemoryPeak.h"
 #include "ScriptedTransport.h"
@@ -277,6 +278,119 @@ TEST(KafkaClientConnection, AResponseRefusedByTheMemoryLimitNamesTheRequestAndTh
         });
         EXPECT_TRUE(message.ends_with(expected)) << message;
     }
+}
+
+namespace
+{
+
+/// A response to a Metadata request with a name of the cluster of `size` bytes, and nothing else.
+String metadataFrameWithLongName(Int32 correlation_id, size_t size)
+{
+    MetadataResponse response;
+    response.cluster_id = String(size, 'x');
+    return frameResponse(correlation_id, true, [&](Writer & w) { response.encode(w, 12); });
+}
+
+/// What the limit of the memory does to a Metadata request, and the text of the error.
+/// `taken_by_something_else` is the memory that is taken before the request, in the way that the limit
+/// does not refuse.
+std::pair<Tests::LimitedRun, String>
+callMetadataUnderMemoryLimit(BrokerConnection & connection, Int64 limit, size_t taken_by_something_else = 0)
+{
+    String message;
+    /// Declared outside of what runs under the limit, so that the memory is taken for sure: an allocation
+    /// that nothing can see could be optimized away.
+    String something_else;
+    const auto run = Tests::runUnderMemoryLimit(limit, [&]
+    {
+        something_else.assign(taken_by_something_else, 'x');
+        SCOPE_EXIT({ String().swap(something_else); });
+        try
+        {
+            [[maybe_unused]] const auto response = connection.call(MetadataRequest{}, forever);
+        }
+        catch (const DB::Exception & e)
+        {
+            message = e.message();
+            throw;
+        }
+    });
+    return {run, message};
+}
+
+}
+
+/// A frame is as large as the broker made it. The limit of the memory of the one who reads refuses it as it
+/// arrives: the buffer of the connection does not grow over the limit, so the frame is not read and then found
+/// too large when something else is allocated.
+TEST(KafkaClientConnection, AFrameThatDoesNotFitIntoTheMemoryLimitIsRefused)
+{
+    constexpr Int64 limit = 4 << 20;
+    constexpr size_t name_size = 8 << 20;
+
+    Rig rig;
+    rig.transport->script(apiVersionsFrame());
+    rig.connection.open("broker-7", 9093, forever);
+    rig.transport->script(metadataFrameWithLongName(2, name_size));
+
+    const auto [run, message] = callMetadataUnderMemoryLimit(rig.connection, limit);
+    EXPECT_TRUE(run.is_refused);
+    EXPECT_LE(run.peak, limit);
+    EXPECT_TRUE(message.contains(": while reading a response of ")) << message;
+    EXPECT_TRUE(message.ends_with(" bytes from the broker broker-7:9093")) << message;
+    /// The rest of the frame was not read, so the connection is not at the boundary of a frame.
+    EXPECT_TRUE(rig.connection.isPoisoned());
+}
+
+/// The names and the other strings of a response are plain strings, which the limit of the memory does not
+/// refuse as they are allocated, and a broker can make them as long as the frame. A large response that
+/// took the memory over the limit with them is refused when it has been read.
+TEST(KafkaClientConnection, ALargeResponseIsRefusedWhenTheMemoryIsOverTheLimit)
+{
+    constexpr Int64 limit = 1 << 20;
+    constexpr size_t name_size = 3 << 20;
+
+    Rig rig;
+    rig.transport->script(apiVersionsFrame());
+    rig.connection.open("broker-7", 9093, forever);
+
+    /// The buffer of the connection is kept between the responses: after a response of this size, the next
+    /// one takes no memory for its frame, and only what is read out of it is under the limit.
+    rig.transport->script(metadataFrameWithLongName(2, name_size));
+    const auto first = rig.connection.call(MetadataRequest{}, forever);
+    ASSERT_TRUE(first.cluster_id);
+    EXPECT_EQ(first.cluster_id->size(), name_size);
+
+    rig.transport->script(metadataFrameWithLongName(3, name_size));
+    const auto [run, message] = callMetadataUnderMemoryLimit(rig.connection, limit);
+    EXPECT_TRUE(run.is_refused);
+    EXPECT_TRUE(message.ends_with(": while reading the response to Metadata v12 of the broker broker-7:9093")) << message;
+    /// The whole frame was read: the connection is at the boundary of a frame and serves the next request.
+    EXPECT_FALSE(rig.connection.isPoisoned());
+    rig.transport->script(metadataFrameWithLongName(4, 10));
+    EXPECT_EQ(rig.connection.call(MetadataRequest{}, forever).cluster_id, String(10, 'x'));
+}
+
+/// The limit is not asked after a small response. The memory can be over the limit because of something
+/// else (a server over its limit refuses everyone), and the answer to a commit of offsets, to a heartbeat
+/// or to a produce request would be lost then, while the broker has done what was asked.
+TEST(KafkaClientConnection, ASmallResponseIsReadWhenTheMemoryIsOverTheLimit)
+{
+    constexpr Int64 limit = 1 << 20;
+
+    Rig rig;
+    rig.transport->script(apiVersionsFrame());
+    rig.connection.open("broker-7", 9093, forever);
+
+    /// The buffer of the connection is kept between the responses, so the next one takes no memory for its frame.
+    rig.transport->script(metadataFrameWithLongName(2, 64 << 10));
+    ASSERT_TRUE(rig.connection.call(MetadataRequest{}, forever).cluster_id);
+
+    rig.transport->script(metadataFrameWithLongName(3, 10));
+    const auto [run, message] = callMetadataUnderMemoryLimit(rig.connection, limit, /*taken_by_something_else=*/ 3 << 20);
+    EXPECT_FALSE(run.is_refused) << message;
+    EXPECT_GT(run.peak, limit);
+    EXPECT_FALSE(rig.connection.isPoisoned());
 }
 
 TEST(KafkaClientConnection, ResponsesFragmentedIntoSingleBytesStillParse)

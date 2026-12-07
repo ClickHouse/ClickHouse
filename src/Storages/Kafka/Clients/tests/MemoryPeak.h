@@ -37,13 +37,24 @@ Int64 peakMemoryOf(F && function)
     return tracker.getPeak();
 }
 
-/// Whether a limit of the memory of `limit` bytes refuses what `function` allocates.
+/// What a limit of the memory does to a function, see `runUnderMemoryLimit`.
+struct LimitedRun
+{
+    /// The limit has refused an allocation of the function.
+    bool is_refused = false;
+    /// The peak of the memory of the function. What a container `*WithMemoryTracking` asks for above the
+    /// limit is refused and is not in the peak. What the other containers allocate is only counted: a peak
+    /// above the limit shows such an allocation, also when something has been refused after it.
+    Int64 peak = 0;
+};
+
+/// Runs `function` under a limit of the memory of `limit` bytes.
 ///
 /// The limit is like the one of a query: the containers `*WithMemoryTracking` check it, and what the other
 /// containers allocate is only counted. The function runs in a thread of its own, as in `peakMemoryOf`.
 /// An exception of it that is not about the limit is thrown to the caller.
 template <typename F>
-bool memoryLimitRefuses(Int64 limit, F && function)
+LimitedRun runUnderMemoryLimit(Int64 limit, F && function)
 {
     MemoryTracker tracker(&total_memory_tracker, VariableContext::Process, false);
     tracker.setHardLimit(limit);
@@ -62,8 +73,11 @@ bool memoryLimitRefuses(Int64 limit, F && function)
             exception = std::current_exception();
         }
     }).join();
+
+    LimitedRun run;
+    run.peak = tracker.getPeak();
     if (!exception)
-        return false;
+        return run;
     try
     {
         std::rethrow_exception(exception);
@@ -73,7 +87,15 @@ bool memoryLimitRefuses(Int64 limit, F && function)
         if (e.code() != ErrorCodes::MEMORY_LIMIT_EXCEEDED)
             throw;
     }
-    return true;
+    run.is_refused = true;
+    return run;
+}
+
+/// Whether a limit of the memory of `limit` bytes refuses what `function` allocates.
+template <typename F>
+bool memoryLimitRefuses(Int64 limit, F && function)
+{
+    return runUnderMemoryLimit(limit, std::forward<F>(function)).is_refused;
 }
 
 }

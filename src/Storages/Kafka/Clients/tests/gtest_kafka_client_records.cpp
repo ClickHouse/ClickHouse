@@ -12,7 +12,7 @@
 #include <limits>
 
 using namespace DB::Kafka::Protocol;
-using DB::Kafka::Bytes;
+using DB::Kafka::RecordBytes;
 using DB::Kafka::ErrorKind;
 using DB::Kafka::Exception;
 using DB::Kafka::RecordHeader;
@@ -20,8 +20,8 @@ using DB::Kafka::RecordHeader;
 TEST(KafkaClientRecords, RecordBatchRoundTripsWithASingleRecord)
 {
     BatchRecord record;
-    record.key = Bytes{"k"};
-    record.value = Bytes{"v"};
+    record.key = RecordBytes{"k"};
+    record.value = RecordBytes{"v"};
     const RecordBatch batch = RecordBatch::make(0, {record});
 
     Writer w;
@@ -38,15 +38,15 @@ TEST(KafkaClientRecords, RecordBatchRoundTripsWithHeadersNullsAndEmptyValues)
     first.offset_delta = 0;
     first.timestamp_delta = 0;
     first.key = std::nullopt;
-    first.value = Bytes{"first"};
-    first.headers = {{"h1", Bytes{"v1"}}};
+    first.value = RecordBytes{"first"};
+    first.headers = {{"h1", RecordBytes{"v1"}}};
 
     BatchRecord second;
     second.offset_delta = 1;
     second.timestamp_delta = 100;
-    second.key = Bytes{"k2"};
+    second.key = RecordBytes{"k2"};
     second.value = std::nullopt;
-    second.headers = {{"h2", std::nullopt}, {"h3", Bytes{}}};
+    second.headers = {{"h2", std::nullopt}, {"h3", RecordBytes{}}};
 
     const RecordBatch batch = RecordBatch::make(42, {first, second});
     EXPECT_EQ(batch.last_offset_delta, 1);
@@ -63,8 +63,8 @@ TEST(KafkaClientRecords, RecordBatchRoundTripsWithHeadersNullsAndEmptyValues)
 TEST(KafkaClientRecords, CRCMismatchIsRejected)
 {
     BatchRecord record;
-    record.key = Bytes{"k"};
-    record.value = Bytes{"v"};
+    record.key = RecordBytes{"k"};
+    record.value = RecordBytes{"v"};
     const RecordBatch batch = RecordBatch::make(0, {record});
 
     Writer w;
@@ -266,6 +266,51 @@ TEST(KafkaClientRecords, RecordsThatDoNotFitIntoTheMemoryLimitAreRefused)
     }
 }
 
+TEST(KafkaClientRecords, TheBytesOfARecordThatDoNotFitIntoTheMemoryLimitAreRefused)
+{
+    /// One record with eight megabytes in one of its fields, and half of that as the limit of the one who
+    /// reads. The bytes of the batch are not under the limit here: they are what a broker has sent, the
+    /// frame of its response. The copy of the field out of them is refused: it is not made and then found
+    /// too large when something else is allocated, so the peak of the memory stays under the limit.
+    constexpr size_t field_size = 8 << 20;
+    constexpr Int64 limit = 4 << 20;
+    const RecordBytes large(field_size, 'x');
+
+    BatchRecord with_key;
+    with_key.key = large;
+    BatchRecord with_value;
+    with_value.value = large;
+    BatchRecord with_header_key;
+    with_header_key.headers = {{large, std::nullopt}};
+    BatchRecord with_header_value;
+    with_header_value.headers = {{"h", large}};
+
+    size_t index = 0;
+    for (const auto & record : {with_key, with_value, with_header_key, with_header_value})
+    {
+        SCOPED_TRACE(index++);
+        Writer w;
+        RecordBatch::make(0, {record}).encode(w);
+        const String bytes = w.take();
+        ASSERT_GT(bytes.size(), field_size);
+
+        const auto decoding = DB::Kafka::Tests::runUnderMemoryLimit(limit, [&] { decodeBatches(bytes); });
+        EXPECT_TRUE(decoding.is_refused);
+        EXPECT_LE(decoding.peak, limit);
+
+        const auto assembling
+            = DB::Kafka::Tests::runUnderMemoryLimit(limit, [&] { assembleFetchedRecords(bytes, 0, false, {}); });
+        EXPECT_TRUE(assembling.is_refused);
+        EXPECT_LE(assembling.peak, limit);
+
+        /// With room for it, the same bytes are the record.
+        EXPECT_FALSE(DB::Kafka::Tests::memoryLimitRefuses(Int64{1} << 30, [&]
+        {
+            EXPECT_EQ(assembleFetchedRecords(bytes, 0, false, {}).records.size(), 1);
+        }));
+    }
+}
+
 TEST(KafkaClientRecords, AFewHeadersTakeOneAllocation)
 {
     /// Three headers of two bytes are less than one `RecordHeader` in memory: the bytes alone would reserve
@@ -307,16 +352,16 @@ TEST(KafkaClientRecords, NonV2MagicIsRejectedAsNotSupported)
 TEST(KafkaClientRecords, CompressedBatchRoundTripsPerCodec)
 {
     BatchRecord first;
-    first.key = Bytes{"k"};
+    first.key = RecordBytes{"k"};
     /// What every codec makes smaller: records that a codec makes larger are written without it.
-    Bytes repetitive;
+    RecordBytes repetitive;
     for (size_t i = 0; i < 20; ++i)
         repetitive += "the quick brown fox jumps over the lazy dog, repeatedly and compressibly; ";
     first.value = repetitive;
     BatchRecord second;
     second.offset_delta = 1;
     second.key = std::nullopt;
-    second.value = Bytes{"another value"};
+    second.value = RecordBytes{"another value"};
     const RecordBatch batch = RecordBatch::make(7, {first, second});
 
     std::vector<CompressionType> codecs{CompressionType::Gzip, CompressionType::Lz4, CompressionType::Zstd};
@@ -340,10 +385,10 @@ TEST(KafkaClientRecords, CompressedBatchRoundTripsPerCodec)
 TEST(KafkaClientRecords, AGzipBatchOfSeveralMembersIsReadWhole)
 {
     BatchRecord first;
-    first.value = Bytes{"first"};
+    first.value = RecordBytes{"first"};
     BatchRecord second;
     second.offset_delta = 1;
-    second.value = Bytes{"second"};
+    second.value = RecordBytes{"second"};
 
     /// The bytes of the records: what follows the 61 bytes of the header of a batch.
     const auto bytes_of_records = [](DB::VectorWithMemoryTracking<BatchRecord> records)
@@ -383,7 +428,7 @@ TEST(KafkaClientRecords, RecordsThatACodecMakesLargerAreWrittenWithoutIt)
     /// Bytes that no codec makes smaller: each of them only adds its framing. The seed is fixed, so
     /// the bytes are the same in every run.
     pcg64 rng(42);
-    Bytes noise(500, '\0');
+    RecordBytes noise(500, '\0');
     for (auto & byte : noise)
         byte = static_cast<char>(rng() & 0xFF);
     BatchRecord record;
@@ -427,7 +472,7 @@ RecordBatch makeTransactionalBatch(Int64 base_offset, Int64 producer_id, bool tr
     {
         BatchRecord record;
         record.offset_delta = static_cast<Int32>(i);
-        record.value = Bytes{fmt::format("value-{}", base_offset + static_cast<Int64>(i))};
+        record.value = RecordBytes{fmt::format("value-{}", base_offset + static_cast<Int64>(i))};
         records.push_back(std::move(record));
     }
     RecordBatch batch = RecordBatch::make(base_offset, std::move(records));
@@ -442,7 +487,7 @@ RecordBatch makeControlBatch(Int64 base_offset, Int64 producer_id, Int16 marker_
 {
     BatchRecord marker;
     /// Control record key: version Int16 (0), type Int16, big-endian.
-    Bytes key(4, '\0');
+    RecordBytes key(4, '\0');
     key[3] = static_cast<char>(marker_type);
     marker.key = std::move(key);
     RecordBatch batch = RecordBatch::make(base_offset, {marker});
@@ -516,7 +561,7 @@ TEST(KafkaClientRecords, MultiBatchBlobRoundTrips)
 {
     const RecordBatch b1 = RecordBatch::make(0, {BatchRecord{}});
     BatchRecord r2;
-    r2.value = Bytes{"x"};
+    r2.value = RecordBytes{"x"};
     const RecordBatch b2 = RecordBatch::make(10, {r2});
 
     const String blob = encodeBatches({b1, b2});
@@ -530,7 +575,7 @@ TEST(KafkaClientRecords, MultiBatchBlobRoundTrips)
 TEST(KafkaClientRecords, TruncatedTrailingBatchIsToleratedAndFlaggedCutInsideTheSecondBatchBody)
 {
     BatchRecord rec;
-    rec.value = Bytes{"payload-payload-payload"};
+    rec.value = RecordBytes{"payload-payload-payload"};
     const RecordBatch b1 = RecordBatch::make(0, {rec});
     const RecordBatch b2 = RecordBatch::make(1, {rec});
     String blob = encodeBatches({b1, b2});
@@ -545,7 +590,7 @@ TEST(KafkaClientRecords, TruncatedTrailingBatchIsToleratedAndFlaggedCutInsideThe
 TEST(KafkaClientRecords, TruncatedTrailingBatchIsToleratedAndFlaggedCutInsideTheSecondBatchLengthPrefix)
 {
     BatchRecord rec;
-    rec.value = Bytes{"payload-payload-payload"};
+    rec.value = RecordBytes{"payload-payload-payload"};
     const RecordBatch b1 = RecordBatch::make(0, {rec});
     const RecordBatch b2 = RecordBatch::make(1, {rec});
     String blob = encodeBatches({b1, b2});

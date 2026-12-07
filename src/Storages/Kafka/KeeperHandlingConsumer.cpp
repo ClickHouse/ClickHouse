@@ -54,12 +54,12 @@ int64_t KeeperHandlingConsumer::MessageInfo::currentOffset() const
     return kafka_consumer.currentOffset();
 }
 
-String KeeperHandlingConsumer::MessageInfo::currentKey() const
+std::string_view KeeperHandlingConsumer::MessageInfo::currentKey() const
 {
     return kafka_consumer.currentKey();
 }
 
-String KeeperHandlingConsumer::MessageInfo::currentPayload() const
+std::string_view KeeperHandlingConsumer::MessageInfo::currentPayload() const
 {
     return kafka_consumer.currentPayload();
 }

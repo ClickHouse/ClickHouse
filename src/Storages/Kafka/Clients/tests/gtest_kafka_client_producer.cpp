@@ -127,7 +127,7 @@ std::vector<Record> makeRecords(size_t n, const String & prefix = "v")
     std::vector<Record> records(n);
     for (size_t i = 0; i < n; ++i)
     {
-        records[i].value = prefix + std::to_string(i);
+        records[i].value = RecordBytes(prefix + std::to_string(i));
         records[i].timestamp_ms = 1'000 + static_cast<Int64>(i);
     }
     return records;
@@ -637,7 +637,7 @@ TEST(KafkaClientProducer, RecordsAreSplitIntoBatchesUnderMaxBatchBytes)
     std::vector<Record> records(8);
     for (size_t i = 0; i < records.size(); ++i)
     {
-        records[i].value = String(100, static_cast<char>('a' + i));
+        records[i].value = RecordBytes(String(100, static_cast<char>('a' + i)));
         records[i].timestamp_ms = 1'000 + static_cast<Int64>(i);
     }
     PartitionProducer producer(rig.cluster, {"t", 0}, {.max_in_flight = 8, .max_batch_bytes = 300});
@@ -729,7 +729,7 @@ TEST(KafkaClientProducer, ABatchOfRecordsThatACodecMakesLargerIsUnderMaxBatchByt
     constexpr size_t max_batch_bytes = 1'000;
     pcg64 rng(42);
     Record record;
-    record.value = String(930, '\0');
+    record.value = RecordBytes(String(930, '\0'));
     for (auto & byte : *record.value)
         byte = static_cast<char>(rng() & 0xFF);
     record.timestamp_ms = 1'000;

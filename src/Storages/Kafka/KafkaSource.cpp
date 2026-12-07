@@ -232,7 +232,7 @@ Chunk KafkaSource::generateImpl()
             consumer->storeLastReadMessageOffset();
 
             auto topic = consumer->currentTopic();
-            auto key = consumer->currentKey();
+            const auto key = consumer->currentKey();
             auto offset = consumer->currentOffset();
             auto partition = consumer->currentPartition();
             const auto timestamp_ms = consumer->currentTimestampMs();
@@ -247,15 +247,15 @@ Chunk KafkaSource::generateImpl()
                 headers_values.reserve(header_list.size());
                 for (const auto & header : header_list)
                 {
-                    headers_names.emplace_back(header.key);
-                    headers_values.emplace_back(header.value.value_or(String{}));
+                    headers_names.emplace_back(std::string_view(header.key));
+                    headers_values.emplace_back(header.value ? std::string_view(*header.value) : std::string_view());
                 }
             }
 
             for (size_t i = 0; i < new_rows; ++i)
             {
                 virtual_columns[0]->insert(topic);
-                virtual_columns[1]->insert(key);
+                virtual_columns[1]->insertData(key.data(), key.size());
                 virtual_columns[2]->insert(offset);
                 virtual_columns[3]->insert(partition);
                 if (timestamp_ms)
@@ -307,7 +307,7 @@ Chunk KafkaSource::generateImpl()
                                 .topic_name = consumer->currentTopic(),
                                 .partition = consumer->currentPartition(),
                                 .offset = consumer->currentOffset(),
-                                .key = consumer->currentKey()}}; });
+                                .key = String(consumer->currentKey())}}; });
             }
 
             total_rows = total_rows + new_rows;

@@ -154,7 +154,7 @@ std::optional<SentProduce> decodeProduce(const ScriptedTransport & transport)
     sent.partition = request.topic_data[0].partition_data[0].index;
     for (const auto & batch : decodeBatches(*request.topic_data[0].partition_data[0].records).batches)
         for (const auto & record : batch.records)
-            sent.values.push_back(record.value.value_or(""));
+            sent.values.emplace_back(record.value ? std::string_view(*record.value) : std::string_view());
     return sent;
 }
 
@@ -168,7 +168,7 @@ std::vector<Record> makeUnkeyedRecords(size_t n)
     std::vector<Record> records(n);
     for (size_t i = 0; i < n; ++i)
     {
-        records[i].value = "u" + std::to_string(i);
+        records[i].value = RecordBytes("u" + std::to_string(i));
         records[i].timestamp_ms = 1'000 + static_cast<Int64>(i);
     }
     return records;
@@ -205,13 +205,13 @@ TEST(KafkaClientTopicProducer, KeyedRecordsRouteByMurmur2)
         for (int i = 0; i < 2; ++i)
         {
             Record record;
-            record.key = key;
-            record.value = key + "-v" + std::to_string(i);
+            record.key = RecordBytes(key);
+            record.value = RecordBytes(key + "-v" + std::to_string(i));
             record.timestamp_ms = 1'000;
             records.push_back(record);
         }
     Record empty_key;
-    empty_key.key = Bytes{};
+    empty_key.key = RecordBytes{};
     empty_key.value = "empty-key";
     empty_key.timestamp_ms = 1'000;
     records.push_back(empty_key);
@@ -291,14 +291,14 @@ TEST(KafkaClientTopicProducer, MixedKeysAndUnkeyed)
     TopicProducer producer(rig.cluster, "t", {});
     std::vector<Record> records;
     Record keyed_a;
-    keyed_a.key = key_a;
+    keyed_a.key = RecordBytes(key_a);
     keyed_a.value = "va";
     keyed_a.timestamp_ms = 1'000;
     records.push_back(keyed_a);
     for (const auto & unkeyed : makeUnkeyedRecords(3))
         records.push_back(unkeyed);
     Record keyed_b;
-    keyed_b.key = key_b;
+    keyed_b.key = RecordBytes(key_b);
     keyed_b.value = "vb";
     keyed_b.timestamp_ms = 1'000;
     records.push_back(keyed_b);
@@ -623,9 +623,9 @@ TEST(KafkaClientTopicProducer, TheDefaultPartitionerOfLibrdkafkaRoutesByCRC32)
 
     /// A key, an empty key and no key: the last two go to the sticky partition together.
     std::vector<Record> records(3);
-    records[0].key = key;
+    records[0].key = RecordBytes(key);
     records[0].value = "keyed";
-    records[1].key = Bytes{};
+    records[1].key = RecordBytes{};
     records[1].value = "empty-key";
     records[2].value = "no-key";
     for (auto & record : records)
@@ -710,8 +710,8 @@ TEST(KafkaClientTopicProducer, ACallWithoutTimeMakesOneStepAndTheNextCallsGetToT
     for (const auto & key : keys)
     {
         Record record;
-        record.key = key;
-        record.value = key + "-v";
+        record.key = RecordBytes(key);
+        record.value = RecordBytes(key + "-v");
         record.timestamp_ms = 1'000;
         records.push_back(record);
     }
@@ -773,8 +773,8 @@ Record recordForTheThirdPartition()
         if (partitionForKey(key, 3) == 2)
         {
             Record record;
-            record.key = key;
-            record.value = "value of " + key;
+            record.key = RecordBytes(key);
+            record.value = RecordBytes("value of " + key);
             record.timestamp_ms = 1'000;
             return record;
         }

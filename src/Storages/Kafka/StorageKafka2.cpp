@@ -1208,15 +1208,16 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                 headers_values.reserve(header_list.size());
                 for (const auto & header : header_list)
                 {
-                    headers_names.emplace_back(header.key);
-                    headers_values.emplace_back(header.value.value_or(""));
+                    headers_names.emplace_back(std::string_view(header.key));
+                    headers_values.emplace_back(header.value ? std::string_view(*header.value) : std::string_view());
                 }
             }
 
+            const auto key = msg_info.currentKey();
             for (size_t i = 0; i < new_rows; ++i)
             {
                 virtual_columns[0]->insert(msg_info.currentTopic());
-                virtual_columns[1]->insert(msg_info.currentKey());
+                virtual_columns[1]->insertData(key.data(), key.size());
                 virtual_columns[2]->insert(msg_info.currentOffset());
                 virtual_columns[3]->insert(msg_info.currentPartition());
 
@@ -1239,7 +1240,8 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                 {
                     if (exception_message)
                     {
-                        virtual_columns[9]->insert(msg_info.currentPayload());
+                        const auto payload = msg_info.currentPayload();
+                        virtual_columns[9]->insertData(payload.data(), payload.size());
                         virtual_columns[10]->insert(*exception_message);
                     }
                     else
@@ -1266,13 +1268,13 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                             .event_time_microseconds = timeInMicroseconds(time_now),
                             .database = storage_id.database_name,
                             .table = storage_id.table_name,
-                            .raw_message = msg_info.currentPayload(),
+                            .raw_message = String(msg_info.currentPayload()),
                             .error = exception_message.value(),
                             .details = DeadLetterQueueElement::KafkaDetails{
                                 .topic_name = msg_info.currentTopic(),
                                 .partition = msg_info.currentPartition(),
                                 .offset = msg_info.currentOffset(),
-                                .key = msg_info.currentKey()}}; });
+                                .key = String(msg_info.currentKey())}}; });
             }
 
             total_rows = total_rows + new_rows;

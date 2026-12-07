@@ -159,7 +159,12 @@ public:
 
     // Return values for the message that's being read.
     const String & currentTopic() const { return current_topic_partition.topic; }
-    String currentKey() const { return current[-1].key.value_or(""); }
+    /// The key and the payload are views into the message: they are valid until the next one is consumed.
+    std::string_view currentKey() const
+    {
+        const auto & key = current[-1].key;
+        return key ? std::string_view(*key) : std::string_view();
+    }
     auto currentOffset() const { return current[-1].offset; }
     auto currentPartition() const { return current_topic_partition.partition_id; }
     /// Milliseconds since epoch, nullopt when the broker sent no timestamp.
@@ -169,7 +174,11 @@ public:
         return timestamp_ms >= 0 ? std::optional{timestamp_ms} : std::nullopt;
     }
     const VectorWithMemoryTracking<Kafka::RecordHeader> & currentHeaderList() const { return current[-1].headers; }
-    String currentPayload() const { return current[-1].value.value_or(""); }
+    std::string_view currentPayload() const
+    {
+        const auto & value = current[-1].value;
+        return value ? std::string_view(*value) : std::string_view();
+    }
 
     /// Build the full list of partitions for our subscribed topics. A topic that the brokers do not
     /// know has no partitions. The list is empty if the brokers did not answer.

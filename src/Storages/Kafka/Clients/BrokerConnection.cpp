@@ -141,13 +141,29 @@ void BrokerConnection::readFrameBody(size_t size, const Net::Deadline & deadline
     /// arrives. So the buffer grows as the bytes arrive: above its initial size, it is never more than
     /// twice as large as what has been received. It is kept between the frames, so the zero-fill happens
     /// once per growth, not once per frame.
+    ///
+    /// The growth is what the limit of the memory of the one who reads refuses when the frame does not
+    /// fit. The rest of the frame stays unread then: the connection was marked as poisoned before the
+    /// frame was awaited and stays so, it is not used again.
     static constexpr size_t initial_size = 64 * 1024;
 
     size_t got = 0;
     while (got < size)
     {
         if (got == recv_buffer.size())
-            recv_buffer.resize(std::min(size, std::max(recv_buffer.size() * 2, initial_size)));
+        {
+            try
+            {
+                recv_buffer.resize(std::min(size, std::max(recv_buffer.size() * 2, initial_size)));
+            }
+            catch (DB::Exception & e)
+            {
+                /// Not an error of the client. Without the context, nothing in the error would say that
+                /// it is about what a broker has answered.
+                e.addMessage("while reading a response of {} bytes from the broker {}:{}", size, host, port);
+                throw;
+            }
+        }
         got += transport->readSome(recv_buffer.data() + got, std::min(size, recv_buffer.size()) - got, deadline);
     }
 }

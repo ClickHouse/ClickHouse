@@ -53,7 +53,7 @@ std::optional<PartitionerType> tryParsePartitionerType(std::string_view name);
 /// such records to a sticky partition since it has sticky partitioning, and to a random one before
 /// that). The partitioners without the suffix always hash the key, as in librdkafka: the partition
 /// of a record without a key is a function of the number of partitions only.
-std::optional<Int32> choosePartition(PartitionerType type, const std::optional<Bytes> & key, Int32 partition_count);
+std::optional<Int32> choosePartition(PartitionerType type, const std::optional<RecordBytes> & key, Int32 partition_count);
 
 /// Sticky choice for unkeyed records (the Java >= 2.4 behavior): all records
 /// go to one random partition until the owner re-sticks, which batches far

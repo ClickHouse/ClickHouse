@@ -18,6 +18,7 @@
 
 using namespace DB::Kafka::Protocol;
 using DB::Kafka::Bytes;
+using DB::Kafka::RecordBytes;
 using DB::Kafka::TopicID;
 using DB::VectorWithMemoryTracking;
 
@@ -283,8 +284,8 @@ TEST(KafkaClientMessagesRoundtrip, OffsetFetchRoundTripsAtV6V7AndV8NullTopicsMea
 TEST(KafkaClientMessagesRoundtrip, ProduceRoundTripsAtV7V8AndV9WithARealRecordBatch)
 {
     BatchRecord record;
-    record.key = Bytes{"k"};
-    record.value = Bytes{"v"};
+    record.key = RecordBytes{"k"};
+    record.value = RecordBytes{"v"};
     const String blob = encodeBatches({RecordBatch::make(0, {record})});
 
     for (Int16 version : {Int16{7}, Int16{8}, Int16{9}})

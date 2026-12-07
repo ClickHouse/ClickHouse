@@ -110,7 +110,7 @@ String fetchFrame(
             BatchRecord record;
             record.offset_delta = static_cast<Int32>(i);
             record.timestamp_delta = static_cast<Int64>(i);
-            record.value = values[i];
+            record.value = RecordBytes(values[i]);
             records.push_back(std::move(record));
         }
         auto batch = RecordBatch::make(base_offset, std::move(records));
@@ -304,10 +304,10 @@ TEST(KafkaClientCluster, FetchRoutesToThePartitionLeaderAndFlattensRecords)
 
     ASSERT_EQ(result.records.size(), 2);
     EXPECT_EQ(result.records[0].offset, 5);
-    EXPECT_EQ(result.records[0].value, Bytes{"a"});
+    EXPECT_EQ(result.records[0].value, RecordBytes{"a"});
     EXPECT_EQ(result.records[0].timestamp_ms, 1'000);
     EXPECT_EQ(result.records[1].offset, 6);
-    EXPECT_EQ(result.records[1].value, Bytes{"b"});
+    EXPECT_EQ(result.records[1].value, RecordBytes{"b"});
     EXPECT_EQ(result.next_offset, 7);
     EXPECT_EQ(result.high_watermark, 7);
     EXPECT_FALSE(result.truncated_tail);
@@ -344,7 +344,7 @@ TEST(KafkaClientCluster, FetchRetriesThroughALeaderChange)
     spec.offset = 0;
     const auto result = Ops::fetch(rig.cluster, spec, Net::Deadline::after(std::chrono::seconds{10}));
     ASSERT_EQ(result.records.size(), 1);
-    EXPECT_EQ(result.records[0].value, Bytes{"x"});
+    EXPECT_EQ(result.records[0].value, RecordBytes{"x"});
     EXPECT_EQ(rig.transports[2]->connected_host, "host-two");
 }
 
@@ -372,7 +372,7 @@ TEST(KafkaClientCluster, AConnectionToTheOldAddressOfABrokerIsNotUsedForTheBroke
     spec.offset = 0;
     const auto result = Ops::fetch(rig.cluster, spec, Net::Deadline::after(std::chrono::seconds{10}));
     ASSERT_EQ(result.records.size(), 1);
-    EXPECT_EQ(result.records[0].value, Bytes{"x"});
+    EXPECT_EQ(result.records[0].value, RecordBytes{"x"});
     EXPECT_EQ(rig.transports[1]->connected_host, "host-one");
     EXPECT_EQ(rig.transports[3]->connected_host, "host-one-moved");
     /// The old address was asked once.
@@ -848,7 +848,7 @@ TEST(KafkaClientCluster, FetchRetriesAfterAStorageErrorOfTheLeader)
     spec.offset = 0;
     const auto result = Ops::fetch(rig.cluster, spec, Net::Deadline::after(std::chrono::seconds{10}));
     ASSERT_EQ(result.records.size(), 1);
-    EXPECT_EQ(result.records[0].value, Bytes{"x"});
+    EXPECT_EQ(result.records[0].value, RecordBytes{"x"});
     EXPECT_EQ(rig.transports[2]->connected_host, "host-two");
 }
 
@@ -940,7 +940,7 @@ TEST(KafkaClientCluster, FetchRoutesByTopicNameAgainstPre31Brokers)
     presp.high_watermark = 1;
     presp.log_start_offset = 0;
     BatchRecord record;
-    record.value = Bytes{"old-broker"};
+    record.value = RecordBytes{"old-broker"};
     const String blob = encodeBatches({RecordBatch::make(0, {record})}); // outlives the view
     presp.records = blob;
     FetchTopicResponse topic_response;
@@ -960,7 +960,7 @@ TEST(KafkaClientCluster, FetchRoutesByTopicNameAgainstPre31Brokers)
     spec.offset = 0;
     const auto result = Ops::fetch(rig.cluster, spec, forever);
     ASSERT_EQ(result.records.size(), 1);
-    EXPECT_EQ(result.records[0].value, Bytes{"old-broker"});
+    EXPECT_EQ(result.records[0].value, RecordBytes{"old-broker"});
 
     /// The wire request is a v11 non-flexible Fetch addressed by name.
     const auto frames = rig.transports[1]->writtenFrames();
@@ -989,7 +989,7 @@ TEST(KafkaClientCluster, FetchRoutesByTopicNameWhenTheMetadataHasNoTopicId)
     presp.high_watermark = 1;
     presp.log_start_offset = 0;
     BatchRecord record;
-    record.value = Bytes{"by-name"};
+    record.value = RecordBytes{"by-name"};
     const String blob = encodeBatches({RecordBatch::make(0, {record})}); // outlives the view
     presp.records = blob;
     FetchTopicResponse topic_response;
@@ -1008,7 +1008,7 @@ TEST(KafkaClientCluster, FetchRoutesByTopicNameWhenTheMetadataHasNoTopicId)
     spec.offset = 0;
     const auto result = Ops::fetch(rig.cluster, spec, forever);
     ASSERT_EQ(result.records.size(), 1);
-    EXPECT_EQ(result.records[0].value, Bytes{"by-name"});
+    EXPECT_EQ(result.records[0].value, RecordBytes{"by-name"});
 
     /// The request is of v12, the last version with the names.
     const auto frames = rig.transports[1]->writtenFrames();
@@ -1041,13 +1041,13 @@ TEST(KafkaClientCluster, ProduceEncodesOneBatchAndReturnsTheAssignedBaseOffset)
     spec.topic = "t";
     spec.partition = 0;
     Record first;
-    first.key = Bytes{"k"};
-    first.value = Bytes{"v0"};
+    first.key = RecordBytes{"k"};
+    first.value = RecordBytes{"v0"};
     first.timestamp_ms = 1'000;
     Record second;
-    second.value = Bytes{"v1"};
+    second.value = RecordBytes{"v1"};
     second.timestamp_ms = 1'250;
-    second.headers = {{"h", Bytes{"x"}}};
+    second.headers = {{"h", RecordBytes{"x"}}};
     spec.records = {first, second};
 
     const auto result = Ops::produce(rig.cluster, spec, forever);
@@ -1067,7 +1067,7 @@ TEST(KafkaClientCluster, ProduceEncodesOneBatchAndReturnsTheAssignedBaseOffset)
     EXPECT_EQ(batch.first_timestamp, 1'000);
     EXPECT_EQ(batch.max_timestamp, 1'250);
     ASSERT_EQ(batch.records.size(), 2);
-    EXPECT_EQ(batch.records[0].key, Bytes{"k"});
+    EXPECT_EQ(batch.records[0].key, RecordBytes{"k"});
     EXPECT_EQ(batch.records[1].timestamp_delta, 250);
     EXPECT_EQ(batch.records[1].headers.size(), 1);
 }
@@ -1086,7 +1086,7 @@ TEST(KafkaClientCluster, ProduceWithAcksZeroWritesTheFrameAndNeverReads)
     spec.partition = 0;
     spec.acks = 0;
     Record record;
-    record.value = Bytes{"fire-and-forget"};
+    record.value = RecordBytes{"fire-and-forget"};
     spec.records = {record};
 
     const auto result = Ops::produce(rig.cluster, spec, forever);
@@ -1101,7 +1101,7 @@ TEST(KafkaClientCluster, ProduceValidatesItsInput)
     spec.topic = "t";
     EXPECT_THROW(Ops::produce(rig.cluster, spec, forever), Exception); // no records
     Record record;
-    record.value = Bytes{"v"};
+    record.value = RecordBytes{"v"};
     spec.records = {record};
     spec.acks = 2;
     EXPECT_THROW(Ops::produce(rig.cluster, spec, forever), Exception); // bad acks
@@ -1342,8 +1342,8 @@ TEST(KafkaClientCluster, PartitionReaderFollowsThePreferredReadReplica)
     /// One poll: the leader names the replica, and the records come from the replica.
     auto records = reader.poll(max_wait);
     ASSERT_EQ(records.size(), 2);
-    EXPECT_EQ(records[0].value, Bytes{"a"});
-    EXPECT_EQ(records[1].value, Bytes{"b"});
+    EXPECT_EQ(records[0].value, RecordBytes{"a"});
+    EXPECT_EQ(records[1].value, RecordBytes{"b"});
     EXPECT_EQ(reader.position(), 2);
     EXPECT_EQ(rig.transports[1]->connected_host, "host-one");
     EXPECT_EQ(rig.transports[2]->connected_host, "host-two");
@@ -1356,7 +1356,7 @@ TEST(KafkaClientCluster, PartitionReaderFollowsThePreferredReadReplica)
     /// So the leader is asked again.
     records = reader.poll(max_wait);
     ASSERT_EQ(records.size(), 1);
-    EXPECT_EQ(records[0].value, Bytes{"c"});
+    EXPECT_EQ(records[0].value, RecordBytes{"c"});
     EXPECT_EQ(reader.position(), 3);
 
     const auto to_leader = fetchRequests(*rig.transports[1]);
@@ -1418,7 +1418,7 @@ TEST(KafkaClientCluster, PartitionReaderFetchesWithItsFetchMaxWaitUntilRecordsAr
     /// The poll is much longer than the wait of a fetch: it is not what the broker is asked to wait for.
     const auto records = reader.poll(std::chrono::seconds{60});
     ASSERT_EQ(records.size(), 1);
-    EXPECT_EQ(records[0].value, Bytes{"a"});
+    EXPECT_EQ(records[0].value, RecordBytes{"a"});
     EXPECT_EQ(reader.position(), 1);
 
     const auto requests = fetchRequests(*rig.transports[1]);
@@ -1466,7 +1466,7 @@ TEST(KafkaClientCluster, PartitionReaderWithoutAFetchMaxWaitFetchesOncePerPoll)
 
     const auto records = reader.poll(std::chrono::seconds{60});
     ASSERT_EQ(records.size(), 1);
-    EXPECT_EQ(records[0].value, Bytes{"a"});
+    EXPECT_EQ(records[0].value, RecordBytes{"a"});
 
     const auto requests = fetchRequests(*rig.transports[1]);
     ASSERT_EQ(requests.size(), 2);

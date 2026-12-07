@@ -654,7 +654,7 @@ TEST(KafkaClientOldVersionsData, VersionsBelowTheSupportedRangeAreRejected)
 TEST(KafkaClientOldVersionsData, FetchListOffsetsAndProduceWorkAgainstKafka22)
 {
     BatchRecord record;
-    record.value = Bytes{"old-broker"};
+    record.value = RecordBytes{"old-broker"};
     const String blob = encodeBatches({RecordBatch::make(5, {record})}); // outlives the view
 
     FetchResponse fetch_response;
@@ -696,7 +696,7 @@ TEST(KafkaClientOldVersionsData, FetchListOffsetsAndProduceWorkAgainstKafka22)
     const auto fetched = Ops::fetch(rig.cluster, spec, forever);
     ASSERT_EQ(fetched.records.size(), 1);
     EXPECT_EQ(fetched.records[0].offset, 5);
-    EXPECT_EQ(fetched.records[0].value, Bytes{"old-broker"});
+    EXPECT_EQ(fetched.records[0].value, RecordBytes{"old-broker"});
     EXPECT_EQ(fetched.next_offset, 6);
     EXPECT_EQ(fetched.high_watermark, 6);
 
@@ -706,7 +706,7 @@ TEST(KafkaClientOldVersionsData, FetchListOffsetsAndProduceWorkAgainstKafka22)
     produce_spec.topic = "t";
     produce_spec.partition = 0;
     Record produced;
-    produced.value = Bytes{"v"};
+    produced.value = RecordBytes{"v"};
     produce_spec.records = {produced};
     EXPECT_EQ(Ops::produce(rig.cluster, produce_spec, forever).base_offset, 6);
 
@@ -828,7 +828,7 @@ TEST(KafkaClientOldVersionsData, ZstdIsRefusedWhenTheBrokerSpeaksProduceBelowV7)
     spec.partition = 0;
     spec.compression = Compression::Zstd;
     Record record;
-    record.value = Bytes{"v"};
+    record.value = RecordBytes{"v"};
     spec.records = {record};
     try
     {
