@@ -102,6 +102,9 @@
 #include <Common/ProfileEvents.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/logger_useful.h>
+#include <Common/setThreadName.h>
+#include <Common/threadPoolCallbackRunner.h>
+#include <IO/SharedThreadPools.h>
 
 #include <IO/WriteHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
@@ -149,6 +152,7 @@ extern const char iceberg_metadata_prefetch_pause[];
 namespace Setting
 {
 extern const SettingsNonZeroUInt64 max_block_size;
+extern const SettingsMaxThreads max_threads;
 extern const SettingsBool use_datalake_metadata_statistics;
 extern const SettingsBool use_statistics;
 extern const SettingsUInt64 max_bytes_in_set;
@@ -2209,6 +2213,72 @@ void mergeMinMaxCountStatistics(MinMaxCountStatistics & to, const MinMaxCountSta
     }
 }
 
+std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
+    const Iceberg::ManifestFileIterator::ManifestFileEntriesHandle & manifest_file,
+    const IcebergSchemaProcessor & schema_processor,
+    const std::vector<Int32> & field_ids,
+    const DataTypes & types)
+{
+    if (!manifest_file.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty()
+        || !manifest_file.getFilesWithoutDeleted(FileContentType::POSITION_DELETE).empty())
+        return {};
+
+    MinMaxCountStatistics manifest_result;
+    manifest_result.columns.resize(field_ids.size());
+    for (const auto & entry : manifest_file.getFilesWithoutDeleted(FileContentType::DATA))
+    {
+        const auto & parsed_entry = *entry->parsed_entry;
+        if (parsed_entry.record_count < 0)
+            return {};
+        manifest_result.total_rows += parsed_entry.record_count;
+        if (parsed_entry.record_count == 0)
+            continue;
+
+        MinMaxCountStatistics file_result;
+        file_result.columns.resize(field_ids.size());
+        for (size_t i = 0; i < field_ids.size(); ++i)
+        {
+            auto file_column = schema_processor.tryGetFieldCharacteristics(entry->resolved_schema_id, field_ids[i]);
+            if (!file_column)
+                return {};
+
+            auto file_type = removeNullable(file_column->type);
+            if (!file_type->equals(*types[i]) && !(WhichDataType(file_type).isInt32() && WhichDataType(types[i]).isInt64()))
+                return {};
+
+            std::optional<Int64> nulls_count;
+            if (auto info_it = parsed_entry.columns_infos.find(field_ids[i]); info_it != parsed_entry.columns_infos.end())
+                nulls_count = info_it->second.nulls_count;
+            if (!nulls_count && !file_column->type->isNullable())
+                nulls_count = 0;
+            if (!nulls_count || *nulls_count < 0 || *nulls_count > parsed_entry.record_count)
+                return {};
+
+            auto & column_result = file_result.columns[i];
+            column_result.non_null_rows = parsed_entry.record_count - *nulls_count;
+            if (column_result.non_null_rows == 0)
+                continue;
+
+            String lower;
+            String upper;
+            auto bounds_it = parsed_entry.value_bounds.find(field_ids[i]);
+            if (bounds_it == parsed_entry.value_bounds.end() || !bounds_it->second.first.tryGet(lower)
+                || !bounds_it->second.second.tryGet(upper))
+                return {};
+
+            auto lower_value = deserializeFieldFromBinaryRepr(lower, file_type, true, /*compensate_rounding=*/false);
+            auto upper_value = deserializeFieldFromBinaryRepr(upper, file_type, false, /*compensate_rounding=*/false);
+            if (!lower_value || !upper_value || *upper_value < *lower_value)
+                return {};
+
+            column_result.min = std::move(*lower_value);
+            column_result.max = std::move(*upper_value);
+        }
+        mergeMinMaxCountStatistics(manifest_result, file_result);
+    }
+    return manifest_result;
+}
+
 }
 
 std::optional<MinMaxCountStatistics>
@@ -2257,71 +2327,52 @@ IcebergMetadata::getMinMaxCountStatistics(
         types.push_back(std::move(type));
     }
 
-    Iceberg::ManifestFilesPrefetcher manifests(
-        object_storage, persistent_components, local_context, log, actual_data_snapshot->manifest_list_entries);
-    while (auto fetch = manifests.take())
+    struct Walk
     {
-        auto manifest_file_ptr = getManifestFileEntriesHandle(fetch->get(), persistent_components, local_context, fetch->key(), schema_id);
+        std::vector<Int32> field_ids;
+        DataTypes types;
+        std::atomic<size_t> next_manifest = 0;
+        std::atomic<bool> failed = false;
+        VectorWithMemoryTracking<std::optional<MinMaxCountStatistics>> manifest_results;
+    };
+    const auto & manifest_list_entries = actual_data_snapshot->manifest_list_entries;
+    auto walk = std::make_shared<Walk>();
+    walk->field_ids = std::move(field_ids);
+    walk->types = std::move(types);
+    walk->manifest_results.resize(manifest_list_entries.size());
 
-        if (!manifest_file_ptr.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty()
-            || !manifest_file_ptr.getFilesWithoutDeleted(FileContentType::POSITION_DELETE).empty())
-            return {};
+    const size_t num_workers = std::min<size_t>(local_context->getSettingsRef()[Setting::max_threads], manifest_list_entries.size());
+    {
+        ThreadPoolCallbackRunnerLocal<void> runner(getIOThreadPool().get(), ThreadName::ICEBERG_ITERATOR);
+        runner.reserve(num_workers);
+        for (size_t i = 0; i < num_workers; ++i)
+            runner.enqueueAndKeepTrack(
+                [this, walk, actual_data_snapshot, local_context, schema_id, query_status = local_context->getProcessListElement()]
+                {
+                    const auto & entries = actual_data_snapshot->manifest_list_entries;
+                    for (size_t manifest = walk->next_manifest++; manifest < entries.size() && !walk->failed;
+                         manifest = walk->next_manifest++)
+                    {
+                        if (query_status)
+                            query_status->checkTimeLimit();
 
-        MinMaxCountStatistics manifest_result;
-        manifest_result.columns.resize(field_ids.size());
-        for (const auto & entry : manifest_file_ptr.getFilesWithoutDeleted(FileContentType::DATA))
-        {
-            const auto & parsed_entry = *entry->parsed_entry;
-            if (parsed_entry.record_count < 0)
-                return {};
-            manifest_result.total_rows += parsed_entry.record_count;
-            if (parsed_entry.record_count == 0)
-                continue;
-
-            MinMaxCountStatistics file_result;
-            file_result.columns.resize(field_ids.size());
-            for (size_t i = 0; i < field_ids.size(); ++i)
-            {
-                auto file_column = schema_processor.tryGetFieldCharacteristics(entry->resolved_schema_id, field_ids[i]);
-                if (!file_column)
-                    return {};
-
-                auto file_type = removeNullable(file_column->type);
-                if (!file_type->equals(*types[i]) && !(WhichDataType(file_type).isInt32() && WhichDataType(types[i]).isInt64()))
-                    return {};
-
-                std::optional<Int64> nulls_count;
-                if (auto info_it = parsed_entry.columns_infos.find(field_ids[i]); info_it != parsed_entry.columns_infos.end())
-                    nulls_count = info_it->second.nulls_count;
-                if (!nulls_count && !file_column->type->isNullable())
-                    nulls_count = 0;
-                if (!nulls_count || *nulls_count < 0 || *nulls_count > parsed_entry.record_count)
-                    return {};
-
-                auto & column_result = file_result.columns[i];
-                column_result.non_null_rows = parsed_entry.record_count - *nulls_count;
-                if (column_result.non_null_rows == 0)
-                    continue;
-
-                String lower;
-                String upper;
-                auto bounds_it = parsed_entry.value_bounds.find(field_ids[i]);
-                if (bounds_it == parsed_entry.value_bounds.end() || !bounds_it->second.first.tryGet(lower)
-                    || !bounds_it->second.second.tryGet(upper))
-                    return {};
-
-                auto lower_value = deserializeFieldFromBinaryRepr(lower, file_type, true, /*compensate_rounding=*/false);
-                auto upper_value = deserializeFieldFromBinaryRepr(upper, file_type, false, /*compensate_rounding=*/false);
-                if (!lower_value || !upper_value || *upper_value < *lower_value)
-                    return {};
-
-                column_result.min = std::move(*lower_value);
-                column_result.max = std::move(*upper_value);
-            }
-            mergeMinMaxCountStatistics(manifest_result, file_result);
-        }
-        mergeMinMaxCountStatistics(result, manifest_result);
+                        auto manifest_file = getManifestFileEntriesHandle(
+                            object_storage, persistent_components, local_context, log, entries[manifest], schema_id,
+                            actual_data_snapshot->legacy_schema_scope);
+                        auto & manifest_result = walk->manifest_results[manifest];
+                        manifest_result = getManifestMinMaxCountStatistics(
+                            manifest_file, *persistent_components.schema_processor, walk->field_ids, walk->types);
+                        if (!manifest_result)
+                            walk->failed = true;
+                    }
+                });
+        runner.waitForAllToFinishAndRethrowFirstError();
     }
+
+    if (walk->failed)
+        return {};
+    for (const auto & manifest_result : walk->manifest_results)
+        mergeMinMaxCountStatistics(result, *manifest_result);
 
     ProfileEvents::increment(ProfileEvents::IcebergMinMaxOptimizationApplied);
     return result;
