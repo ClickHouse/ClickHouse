@@ -909,8 +909,16 @@ Block ProjectionDescription::calculateByQuery(
         return projection_block;
     }
 
+    /// The projection metadata (`sample_block`) is analyzed with the settings of the server, as a reload of the stored
+    /// definition does, not with the settings of the session that created the projection. So the projection is calculated
+    /// with the same settings: the settings of the inserting session may change the result types of the stored query,
+    /// e.g. `compatibility` turns off `to_start_of_interval_preserves_argument_type`, and `toStartOfInterval` of
+    /// a `DateTime64` then returns `DateTime` instead of the `DateTime64` of the metadata.
+    auto calculation_context = Context::createCopy(context);
+    calculation_context->setSettings(context->getGlobalContext()->getSettingsCopy());
+
     /// `_part_offset` is added above, so it is an ordinary column of the source block.
-    ProjectionPlanner planner(query_ast, ColumnsDescription(source_block.getNamesAndTypesList()), context);
+    ProjectionPlanner planner(query_ast, ColumnsDescription(source_block.getNamesAndTypesList()), calculation_context);
     auto plan = type == ProjectionDescription::Type::Aggregate
         ? planner.buildPlanForAggregateProjection(std::move(source_block))
         : planner.buildPlanForNormalProjection(std::move(source_block));

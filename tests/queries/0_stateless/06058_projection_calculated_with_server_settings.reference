@@ -1,0 +1,6 @@
+sum(v)	AggregateFunction(sum, Float32)
+toStartOfInterval(dt, toIntervalSecond(300))	DateTime64(3, \'UTC\')
+1000	499500
+sum(v)	AggregateFunction(sum, Float32)
+toStartOfInterval(dt, toIntervalSecond(300))	DateTime64(3, \'UTC\')
+1000
