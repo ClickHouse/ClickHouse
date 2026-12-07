@@ -20,14 +20,13 @@ namespace DB
 class AnthropicProvider : public IAIProvider
 {
 public:
-    AnthropicProvider(const String & endpoint_, std::string_view api_key_, const String & api_version_);
+    AnthropicProvider(const String & endpoint, std::string_view api_key_, const String & api_version_);
 
     [[nodiscard]] bool supportsChat() const override { return true; }
     void call(const AIChatRequest & request, const ConnectionTimeouts & timeouts, AIResponse & response) override;
     [[nodiscard]] HTTPHeaderEntries getHeaders() const override;
 
 private:
-    const String endpoint;
     const SecretString api_key;
     const String api_version;
     const Poco::URI uri;

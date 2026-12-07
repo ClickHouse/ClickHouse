@@ -21,10 +21,9 @@ namespace ErrorCodes
     extern const int MALFORMED_AI_PROVIDER_RESPONSE;
 }
 
-CohereProvider::CohereProvider(const String & endpoint_, std::string_view api_key_)
-    : endpoint(endpoint_)
-    , api_key(api_key_)
-    , uri(endpoint_)
+CohereProvider::CohereProvider(const String & endpoint, std::string_view api_key_)
+    : api_key(api_key_)
+    , uri(endpoint)
 {
 }
 

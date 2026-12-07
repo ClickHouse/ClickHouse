@@ -32,7 +32,7 @@ namespace DB
 class CohereProvider : public IAIProvider
 {
 public:
-    CohereProvider(const String & endpoint_, std::string_view api_key_);
+    CohereProvider(const String & endpoint, std::string_view api_key_);
 
     [[nodiscard]] HTTPHeaderEntries getHeaders() const override;
 
@@ -40,7 +40,6 @@ public:
     void rerank(const AIRerankRequest & ai_rerank_request, const ConnectionTimeouts & timeouts, AIRerankResponse & response) override;
 
 private:
-    const String endpoint;
     const SecretString api_key;
     const Poco::URI uri;
 };
