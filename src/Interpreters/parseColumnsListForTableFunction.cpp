@@ -1,5 +1,6 @@
 #include <Core/Settings.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Compression/CompressionFactory.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -179,6 +180,19 @@ void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & s
         if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&data_type))
             aggregate_function_type->getFunction()->checkAllowedBySettings(settings);
     });
+}
+
+void enableCodecsForStoredDefinition(const ContextMutablePtr & context)
+{
+    for (const auto & name : CompressionCodecFactory::instance().getGateSettingNames())
+        context->setSetting(name, Field(true));
+}
+
+ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context)
+{
+    auto stored_context = Context::createCopy(context);
+    enableCodecsForStoredDefinition(stored_context);
+    return stored_context;
 }
 
 ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context)

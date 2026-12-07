@@ -12,6 +12,7 @@
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
@@ -171,7 +172,7 @@ ProjectionPlanner::ProjectionPlanner(const ASTPtr & query_ast, const ColumnsDesc
     /// The stored query was checked against the settings of the query that defined it, so the aggregates in it are not
     /// checked again against the settings of an insert, a merge or a query that only calculates or reads the projection
     /// (`IAggregateFunction::checkAllowedBySettings`).
-    query_context->setQueryContext(nullptr);
+    enableCodecsForStoredDefinition(query_context);
 
     auto source = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, source_columns);
     query_tree = buildProjectionQueryTree(query_ast, source, query_context);

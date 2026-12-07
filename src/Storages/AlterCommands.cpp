@@ -2600,7 +2600,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         execution_context->setAllowCompoundTableIdentifierQualification(false);
                         /// They were checked against the settings of the query that defined them, the aggregates in them are not
                         /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
-                        execution_context->setQueryContext(nullptr);
+                        enableCodecsForStoredDefinition(execution_context);
                         auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns);
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)
@@ -2835,13 +2835,11 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
     validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns);
 
-    /// The existing defaults were checked against the settings of the query that defined them, so they are analysed as stored
-    /// definitions, without a query context, and the aggregates in them are not checked against the settings of this query
-    /// (`IAggregateFunction::checkAllowedBySettings`).
+    /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
+    /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`).
     if (!stored_default_expr_list->children.empty())
     {
-        auto stored_defaults_context = Context::createCopy(context);
-        stored_defaults_context->setQueryContext(nullptr);
+        auto stored_defaults_context = createContextForStoredDefinition(context);
         validateColumnsDefaultsAndGetSampleBlock(stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns);
     }
 

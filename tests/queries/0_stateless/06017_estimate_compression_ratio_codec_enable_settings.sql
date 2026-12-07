@@ -191,3 +191,26 @@ SELECT estimateCompressionRatio('FirstApplicable(T64(\'bit_mask\'), ZSTD)')(numb
 
 -- `Default` is not a codec family with a setting, it stays usable.
 SELECT estimateCompressionRatio('Default')(number) > 1, estimateCompressionRatio('Delta, Default')(number) > 1 FROM numbers(1000);
+
+-- An unrelated `ALTER` keeps the query context for the existing defaults, which a function in them may need.
+DROP TABLE IF EXISTS estimate_wallaby_query_context;
+CREATE TABLE estimate_wallaby_query_context (tags Map(String, String), derived Map(String, String) DEFAULT timeSeriesGroupToTags(timeSeriesTagsToGroup(tags))) ENGINE = Memory;
+INSERT INTO estimate_wallaby_query_context (tags) VALUES ({'env': 'prod'});
+ALTER TABLE estimate_wallaby_query_context ADD COLUMN unrelated UInt8;
+SELECT derived FROM estimate_wallaby_query_context;
+DROP TABLE estimate_wallaby_query_context;
+
+-- `CREATE TABLE ... AS` checks the copied projections against the settings of the query.
+DROP TABLE IF EXISTS estimate_wallaby_projection_source;
+DROP TABLE IF EXISTS estimate_wallaby_projection_copy;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_projection_source (x Float64, PROJECTION p (SELECT estimateCompressionRatio('Wallaby')(x))) ENGINE = MergeTree ORDER BY tuple();
+SET enable_wallaby_codec = 0;
+CREATE TABLE estimate_wallaby_projection_copy AS estimate_wallaby_projection_source; -- { serverError BAD_ARGUMENTS }
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_projection_copy AS estimate_wallaby_projection_source;
+SET enable_wallaby_codec = 0;
+INSERT INTO estimate_wallaby_projection_copy SELECT toFloat64(number) FROM numbers(10);
+SELECT count() FROM estimate_wallaby_projection_copy;
+DROP TABLE estimate_wallaby_projection_copy;
+DROP TABLE estimate_wallaby_projection_source;

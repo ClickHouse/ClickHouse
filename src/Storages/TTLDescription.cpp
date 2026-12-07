@@ -30,6 +30,7 @@
 #include <Parsers/ASTAssignment.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DDLTask.h>
 
 #include <DataTypes/DataTypeDate.h>
@@ -1218,18 +1219,12 @@ ContextPtr getTTLExpressionContext(const ContextPtr & context)
     return ttl_context;
 }
 
-/// The context to analyze a stored TTL expression (the timestamp, `DELETE WHERE`, `GROUP BY ... SET`). It has no query context,
-/// as when the table is loaded, so that the aggregates in it are not checked against the settings of a query that does not
-/// define them (`IAggregateFunction::checkAllowedBySettings`): a fresh definition is checked separately, with the settings of the query.
+/// The context to analyze a stored TTL expression (the timestamp, `DELETE WHERE`, `GROUP BY ... SET`). It enables every codec,
+/// so that the aggregates in it are not checked against the settings of a query that does not define them
+/// (`IAggregateFunction::checkAllowedBySettings`): a fresh definition is checked separately, with the settings of the query.
 ContextPtr getTTLAggregationContext(const ContextPtr & context)
 {
-    auto expression_context = getTTLExpressionContext(context);
-    if (!expression_context->hasQueryContext())
-        return expression_context;
-
-    auto aggregation_context = Context::createCopy(expression_context);
-    aggregation_context->setQueryContext(nullptr);
-    return aggregation_context;
+    return createContextForStoredDefinition(getTTLExpressionContext(context));
 }
 
 /// The context to analyze a TTL that the query defines. It is the context of a stored

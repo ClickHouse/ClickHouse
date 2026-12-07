@@ -2,6 +2,7 @@
 
 #include <string>
 #include <Core/Names.h>
+#include <Interpreters/Context_fwd.h>
 #include <Storages/ColumnsDescription.h>
 
 
@@ -30,6 +31,14 @@ void validateDataType(const DataTypePtr & type, const DataTypeValidationSettings
 /// Throws if an `AggregateFunction` type inside `type` uses a function that `settings` forbid, see `IAggregateFunction::checkAllowedBySettings`.
 /// For a type chosen for storage by a fresh definition (`CREATE`, `ALTER`), not for types of already stored data.
 void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings);
+
+/// Enables in `context` every setting that gates a codec, so that the aggregates in a stored definition (a default, a projection,
+/// a TTL), which was checked against the settings of the query that defined it, are not checked against the settings of the
+/// current query (`IAggregateFunction::checkAllowedBySettings`). The query context is kept: other functions may need it.
+void enableCodecsForStoredDefinition(const ContextMutablePtr & context);
+
+/// A copy of `context` with `enableCodecsForStoredDefinition` applied.
+ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context);
 
 /// Parses a common argument for table functions such as table structure given in string
 [[nodiscard]] ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context);

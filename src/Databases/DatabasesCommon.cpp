@@ -8,6 +8,7 @@
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/TreeRewriter.h>
@@ -108,11 +109,10 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     if (columns_desc.getInsertable().empty())
         throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_PASSED, "Cannot CREATE table without insertable columns");
 
-    /// The whole resulting metadata is analysed again, not only what the query defines, so it is analysed as stored definitions
-    /// are when the table is loaded: without a query context, so that the aggregates in it are not checked against the settings
-    /// of the query (`IAggregateFunction::checkAllowedBySettings`). What the query defines is checked by `AlterCommands::validate`.
-    auto stored_context = Context::createCopy(context);
-    stored_context->setQueryContext(nullptr);
+    /// The whole resulting metadata is analysed again, not only what the query defines, so the aggregates in it are not checked
+    /// against the codec settings of the query (`IAggregateFunction::checkAllowedBySettings`). What the query defines is checked
+    /// by `AlterCommands::validate`.
+    auto stored_context = createContextForStoredDefinition(context);
 
     /// Default expressions are only validated in level CREATE, so let's check them now
     DefaultExpressionsInfo default_expr_info;

@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IdentifierSemantic.h>
@@ -429,20 +430,14 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     /// A projection is stored SQL: read table names in it as written.
     mut_context->setAllowCompoundTableIdentifierQualification(false);
     mut_context->setQueryKindInitial();
-    /// A stored projection is analysed as when the table is loaded: the aggregates in it are not checked against the
-    /// settings of the query (`IAggregateFunction::checkAllowedBySettings`), which may be the global context anyway.
-    /// A fresh definition (`CREATE`, `ADD PROJECTION`) is checked against the settings of the query that defines it.
+    /// The aggregates in a stored projection are not checked against the codec settings of the query
+    /// (`IAggregateFunction::checkAllowedBySettings`). A fresh definition (`CREATE`, `ADD PROJECTION`) is checked against the
+    /// settings of the query that defines it.
     if (!check_settings_of_query)
-        mut_context->setQueryContext(nullptr);
+        enableCodecsForStoredDefinition(mut_context);
 
     /// The same for the key expressions of the projection, which are analysed with the settings of `query_context` otherwise.
-    ContextPtr key_context = query_context;
-    if (!check_settings_of_query && query_context->hasQueryContext())
-    {
-        auto stored_key_context = Context::createCopy(query_context);
-        stored_key_context->setQueryContext(nullptr);
-        key_context = stored_key_context;
-    }
+    ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);
 
     bool is_aggregate = false;
     {
