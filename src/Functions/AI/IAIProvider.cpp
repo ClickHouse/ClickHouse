@@ -5,6 +5,8 @@
 #include <Interpreters/Context.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/HiddenSecret.h>
+#include <Common/StringUtils.h>
 
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Object.h>
@@ -30,9 +32,13 @@ String sanitize(std::string_view input)
 
 /// Prefers the structured `error.message`/`error.type` fields, falling back to the first 256
 /// bytes of the body. Every part is drawn from the (external) response, so control characters are
-/// replaced with spaces to stop the endpoint from forging log lines or corrupting a terminal.
-String formatProviderError(int status_code, const String & response_body)
+/// replaced with spaces to stop the endpoint from forging log lines or corrupting a terminal. The API key
+/// is hidden.
+String formatProviderError(int status_code, String response_body, std::string_view api_key)
 {
+    /// An endpoint can quote the key it rejected.
+    replaceAll(response_body, api_key, HIDDEN_SECRET);
+
     try
     {
         Poco::JSON::Parser err_parser;
@@ -45,6 +51,9 @@ String formatProviderError(int status_code, const String & response_body)
             {
                 String msg = err->optValue<String>("message", "");
                 String type = err->optValue<String>("type", "");
+                /// Decoded, the fields can show the key that a JSON escape hid from the replacement above.
+                replaceAll(msg, api_key, HIDDEN_SECRET);
+                replaceAll(type, api_key, HIDDEN_SECRET);
                 if (!msg.empty())
                     return fmt::format("HTTP {} [{}]: {}", status_code, sanitize(type), sanitize(msg));
             }
@@ -86,17 +95,15 @@ AIProviderPtr createAIProvider(
     const ContextPtr & context, const String & provider_name, const String & endpoint, std::string_view api_key, const String & api_version)
 {
     AIProviderPtr provider;
-    if (provider_name == "openai" || provider_name == "huggingface" || provider_name == "tei")
+    if (provider_name == "openai")
         provider = std::make_unique<OpenAIProvider>(endpoint, api_key);
     else if (provider_name == "anthropic")
         provider = std::make_unique<AnthropicProvider>(endpoint, api_key, api_version);
     else if (provider_name == "cohere")
         provider = std::make_unique<CohereProvider>(endpoint, api_key);
     else
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Unknown AI provider '{}'. Supported: 'openai', 'anthropic', 'cohere', 'huggingface', 'tei'",
-            provider_name);
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Unknown AI provider '{}'. Supported: 'openai', 'anthropic', 'cohere'", provider_name);
 
     /// Rejects forbidden headers and CR/LF in values (the key comes from a named collection).
     auto headers = provider->getHeaders();

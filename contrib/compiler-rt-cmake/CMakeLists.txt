@@ -29,12 +29,18 @@ if (NOT IS_DIRECTORY "${BUILTINS_SOURCE_DIR}")
     return()
 endif()
 
-# Only Linux and FreeBSD wire our in-tree compiler-rt into the link.
+# Only Linux, FreeBSD and Windows wire our in-tree compiler-rt into the link.
 # SunOS uses -lgcc_s (see cmake/sunos/default_libs.cmake), Darwin relies on
 # Apple's bundled compiler-rt. Building our targets unconditionally would
 # create unused archives on those platforms — and linking them via global-libs
 # would risk duplicate-runtime conflicts.
-if (NOT (OS_LINUX OR OS_FREEBSD))
+#
+# Windows needs it for the same reason Linux does: cmake/windows/default_libs.cmake
+# links with -nodefaultlibs, which drops the -lgcc/-lgcc_s that clang's mingw driver
+# would otherwise add, so the builtins have to come from here. Building them
+# ourselves also keeps the cross-build from depending on a compiler-rt for the
+# mingw target being installed next to the host clang, which it usually is not.
+if (NOT (OS_LINUX OR OS_FREEBSD OR OS_WINDOWS))
     return()
 endif()
 
@@ -59,6 +65,7 @@ endif()
 #   * -march= / -mcpu= / -mtune= (target microarchitecture from cmake/cpu_features.cmake)
 #   * -mpclmul / -maltivec (explicit ISA features added by cmake/cpu_features.cmake)
 #   * -mbranch-protection= (return address signing, so the RTL is protected like the rest of the binary)
+#   * -fdebug-compilation-dir= / -ffile-prefix-map= (ENABLE_BUILD_PATH_MAPPING: the objects do not depend on the checkout)
 # The --target= flag is applied automatically by cmake from CMAKE_<LANG>_COMPILER_TARGET.
 #
 # Keeping the -march/-m* ISA bits aligns the RTL with the rest of the build:
@@ -72,7 +79,7 @@ endif()
 # state in the caller (e.g. -fsanitize-memory-track-origins=1 for MSan
 # drops the hot __msan_chain_origin calls; see cmake/sanitize.cmake),
 # or LTO so the inserter can see across the call boundary.
-set(_compiler_rt_keep_re "(--gcc-toolchain=[^ ]+|--no-default-config|-isystem +[^ ]+|-nostdlibinc|-march=[^ ]+|-mcpu=[^ ]+|-mtune=[^ ]+|-mpclmul|-maltivec|-mbranch-protection=[^ ]+)")
+set(_compiler_rt_keep_re "(--gcc-toolchain=[^ ]+|--no-default-config|-isystem +[^ ]+|-nostdlibinc|-march=[^ ]+|-mcpu=[^ ]+|-mtune=[^ ]+|-mpclmul|-maltivec|-mbranch-protection=[^ ]+|-fdebug-compilation-dir=[^ ]+|-ffile-prefix-map=[^ ]+)")
 foreach (lang C CXX ASM)
     string(REGEX MATCHALL "${_compiler_rt_keep_re}" _kept "${CMAKE_${lang}_FLAGS}")
     string(JOIN " " CMAKE_${lang}_FLAGS ${_kept})
@@ -121,6 +128,13 @@ if (ARCH_AMD64)
         x86_64/floatdixf.c
         x86_64/floatundixf.S
     )
+    if (OS_WINDOWS)
+        # `___chkstk_ms`, the stack-probe helper for frames larger than a page. GCC emits calls
+        # to it and normally supplies it from libgcc, so mingw-w64's own CRT objects reference
+        # it; with -nodefaultlibs we provide it from compiler-rt instead. Matches what upstream
+        # compiler-rt does for WIN32 (see llvm-project/compiler-rt/lib/builtins/CMakeLists.txt).
+        list (APPEND BUILTINS_ARCH_SOURCES x86_64/chkstk.S)
+    endif ()
 elseif (ARCH_AARCH64)
     set(BUILTINS_ARCH_SOURCES
         ${BUILTINS_GENERIC_SOURCES}
@@ -274,7 +288,7 @@ target_link_libraries(global-libs INTERFACE clang_rt_builtins)
 
 # $CACHE{}: contrib/CMakeLists.txt shadows WITH_COVERAGE to OFF in this scope,
 # so read the cache-level option instead.
-if (NOT (SANITIZE OR ENABLE_XRAY OR $CACHE{WITH_COVERAGE}))
+if (NOT (SANITIZE OR ENABLE_XRAY OR ENABLE_CFI_DIAGNOSTICS OR $CACHE{WITH_COVERAGE}))
     return()
 endif()
 
@@ -510,6 +524,9 @@ if (SANITIZE STREQUAL "memory")
         #                    functions that MSan needs to intercept)
         -fPIE
         -ffreestanding
+        # -ffreestanding also turns off clang's default asynchronous unwind tables, which an unwind
+        # started from a signal handler needs (musl-cmake pairs the two flags the same way).
+        -fasynchronous-unwind-tables
     )
     target_compile_definitions(clang_rt_msan PRIVATE ${SANITIZER_COMMON_DEFS})
     set_target_properties(clang_rt_msan PROPERTIES
@@ -520,7 +537,7 @@ if (SANITIZE STREQUAL "memory")
     add_library(clang_rt_msan_cxx STATIC "${MSAN_DIR}/${MSAN_CXX_SOURCES}")
     target_include_directories(clang_rt_msan_cxx PRIVATE ${SANITIZER_INCLUDE_DIRS})
     target_compile_options(clang_rt_msan_cxx PRIVATE
-        ${SANITIZER_COMMON_FLAGS} -fPIE -ffreestanding
+        ${SANITIZER_COMMON_FLAGS} -fPIE -ffreestanding -fasynchronous-unwind-tables
     )
     set_target_properties(clang_rt_msan_cxx PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
@@ -605,7 +622,7 @@ endif()
 # 6. UBSan (standalone)
 # ============================================================
 #
-if (SANITIZE STREQUAL "undefined")
+if (SANITIZE STREQUAL "undefined" OR ENABLE_CFI_DIAGNOSTICS)
     # UBSan standalone archive: ubsan + ubsan_standalone + preinit +
     # sanitizer_common + interception. Bundle list matches the OBJECT_LIBS for
     # clang_rt.ubsan_standalone (STATIC) in

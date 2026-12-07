@@ -245,6 +245,8 @@ For a materialized view, the settings must go on the `INSERT` that feeds the vie
 |----------|-----------------|----------------|---------------------|---------------------|-------|
 | OpenAI | `'openai'` | Yes | Yes | No | Default provider. Uses `/v1/chat/completions` for the chat functions and `/v1/embeddings` for the embedding functions. |
 | Anthropic | `'anthropic'` | Yes | No | No | Uses `/v1/messages` endpoint. |
+| HuggingFace TEI | `'openai'` | No | Yes | No | OpenAI-compatible embeddings server for `aiEmbed` and `aiSimilarity`. Does not report token usage. |
+| vLLM, Ollama, LiteLLM, OpenRouter | `'openai'` | Yes | Yes | No | OpenAI-compatible servers. |
 | Cohere | `'cohere'` | No | No | Yes | Uses the Rerank API (`/v2/rerank`; `/v1/rerank` also works). Any Cohere-compatible rerank endpoint can be used. |
 
 ## Observability {#observability}
