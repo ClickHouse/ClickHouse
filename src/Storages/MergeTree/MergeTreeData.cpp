@@ -15154,19 +15154,19 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
         }
     };
 
-    /// Set when the scan below refuses because an existing backup already holds the
-    /// counter's maximum. That refusal shares its error code with the counter file's
-    /// own overflow but is a different, externally-removable state, and only the
-    /// named reservation path below may treat one of the two as benign.
-    bool provider_refused_on_existing_backup = false;
+    /// Recovery cannot overflow the counter (the scan refuses at its maximum), so a
+    /// LIMIT_EXCEEDED raised once the scan has started is the scan's, never the counter
+    /// exhaustion the named reservation path below tolerates.
+    bool scan_started = false;
 
     /// Lower bound for the recovered counter. Computed lazily and ONLY on the
     /// recovery path (empty or missing counter), under the counter lock, via
     /// `Increment::get`'s provider argument: a healthy counter ignores the
     /// bound, so a freshly-started server with a valid counter never pays this
     /// scan, and a transient per-disk failure never fails an ordinary FREEZE.
-    auto max_existing_id_provider = [this, numeric_dir_value, &provider_refused_on_existing_backup]() -> UInt64
+    auto max_existing_id_provider = [this, numeric_dir_value, &scan_started]() -> UInt64
     {
+        scan_started = true;
         const String shadow_relative = "shadow";
         UInt64 max_existing_id = 0;
 
@@ -15279,10 +15279,6 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
         /// overflow and reuse that directory.
         if (max_existing_id >= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
         {
-            /// Distinguishes this refusal from the counter file's own overflow, which
-            /// carries the same error code but is a durable state. See the handler on
-            /// the named reservation path below.
-            provider_refused_on_existing_backup = true;
             throw Exception(
                 ErrorCodes::LIMIT_EXCEEDED,
                 "Cannot recover the FREEZE backup counter: a backup directory named {} already "
@@ -15337,11 +15333,11 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
         {
             /// Tolerated only when the COUNTER is at the maximum: nothing can be
             /// allocated in that state, so there is no id to reserve against, and it
-            /// is durable because only writing the file can leave it. The scan's
-            /// refusal shares this code but names a directory `SYSTEM UNFREEZE` can
+            /// is durable because only writing the file can leave it. A scan error with
+            /// this code is not: its refusal names a directory `SYSTEM UNFREEZE` can
             /// remove without the counter lock, so proceeding unreserved would let a
             /// later unnamed FREEZE hand out this very name.
-            if (e.code() != ErrorCodes::LIMIT_EXCEEDED || provider_refused_on_existing_backup)
+            if (e.code() != ErrorCodes::LIMIT_EXCEEDED || scan_started)
                 throw;
 
             LOG_TRACE(
