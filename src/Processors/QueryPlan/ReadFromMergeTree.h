@@ -523,6 +523,11 @@ public:
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
     size_t getMaxBlockSize() const { return block_size.max_block_size_rows; }
     size_t getNumStreams() const { return requested_num_streams; }
+    /// The number of the output ports of the read: its streams may be merged into fewer ports (see `output_streams_limit`).
+    [[nodiscard]] size_t getNumOutputStreams() const
+    {
+        return output_streams_limit ? std::min(output_streams_limit, requested_num_streams) : requested_num_streams;
+    }
     bool isParallelReadingEnabled() const { return read_task_callback != std::nullopt; }
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
