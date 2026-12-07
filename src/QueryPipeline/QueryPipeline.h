@@ -9,7 +9,8 @@
 
 #include <functional>
 
-#include <list>
+#include <Processors/IProcessor_fwd.h>
+#include <Processors/ProcessorsProfileLogInfo.h>
 #include <memory>
 
 namespace DB
@@ -17,10 +18,6 @@ namespace DB
 
 class InputPort;
 class OutputPort;
-
-class IProcessor;
-using ProcessorPtr = std::shared_ptr<IProcessor>;
-using Processors = std::list<ProcessorPtr>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
 class QueryStatus;
 class StepProfiler;
@@ -91,7 +88,7 @@ public:
         OutputPort * totals_ = nullptr,
         OutputPort * extremes_ = nullptr);
 
-    bool initialized() const { return !processors->empty(); }
+    bool initialized() const { return processors && !processors->empty(); }
     /// When initialized, exactly one of the following is true.
     /// Use PullingPipelineExecutor or PullingAsyncPipelineExecutor.
     bool pulling() const { return output != nullptr; }
@@ -141,6 +138,7 @@ public:
 
     /// Existing resources are not released here, see move ctor for QueryPlanResourceHolder.
     void addResources(QueryPlanResourceHolder holder) { resources = std::move(holder); }
+    const QueryPlanResourceHolder & getResources() const { return resources; }
 
     /// Skip updating profile events.
     /// For merges in mutations it may need special logic, it's done inside ProgressCallback.
@@ -155,11 +153,23 @@ public:
     void setStepProfiler(StepProfilerPtr step_profiler_);
     StepProfilerPtr getStepProfiler() const { return step_profiler; }
 
+    /// Only for completed. Make a pipe from all processors of the pipeline and `output_processor`,
+    /// whose inputs are connected to the processors of the pipeline, and whose not connected outputs become the outputs of the pipe.
+    /// The resources of the pipeline are moved to `resources_`.
+    static Pipe toPipeWithOutputProcessor(QueryPipeline pipeline, ProcessorPtr output_processor, QueryPlanResourceHolder & resources_);
+
     /// Add processors and resources from other pipeline. Other pipeline should be completed.
     void addCompletedPipeline(QueryPipeline && other);
     void addCompletedPipeline(const QueryPipeline & other);
 
     const Processors & getProcessors() const { return *processors; }
+
+    /// The profiles of the processors that the executor removed from the pipeline during execution, which
+    /// `getProcessors` no longer returns.
+    const RemovedProcessorProfiles & getRemovedProcessorProfiles() const { return *removed_processor_profiles; }
+
+    /// The profiles of every processor that the pipeline ran: the remaining ones and the removed ones.
+    VectorWithMemoryTracking<ProcessorsProfileLogInfo> getProcessorsProfileLogInfo() const;
 
     /// For pulling pipeline, convert structure to expected.
     /// Trash, need to remove later.
@@ -179,6 +189,8 @@ private:
     StepProfilerPtr step_profiler;
 
     std::shared_ptr<Processors> processors;
+    /// Shared with the executor, which adds the profile of every processor that it removes from `processors`.
+    RemovedProcessorProfilesPtr removed_processor_profiles = std::make_shared<RemovedProcessorProfiles>();
 
     InputPort * input = nullptr;
 

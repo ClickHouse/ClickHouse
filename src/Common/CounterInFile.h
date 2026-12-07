@@ -1,7 +1,6 @@
 #pragma once
 
 #include <fcntl.h>
-#include <sys/file.h>
 #include <sys/stat.h>
 
 #include <functional>
@@ -11,6 +10,7 @@
 
 #include <Poco/Exception.h>
 
+#include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/WriteIntText.h>
@@ -18,6 +18,7 @@
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <base/defines.h>
+#include <base/pathToString.h>
 #include <base/types.h>
 
 
@@ -112,13 +113,13 @@ public:
         int open_flags = O_RDWR | O_CLOEXEC;
         if (create_if_need)
             open_flags |= O_CREAT;
-        int fd = ::open(path.c_str(), open_flags, 0666);
+        int fd = DB::platformOpenFile(path, open_flags, 0666);
         if (-1 == fd)
             DB::ErrnoException::throwFromPath(DB::ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
 
         try
         {
-            int flock_ret = flock(fd, LOCK_EX);
+            int flock_ret = DB::platformLockFileExclusive(fd, /*blocking*/ true);
             if (-1 == flock_ret)
                 DB::ErrnoException::throwFromPath(DB::ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot lock file {}", path);
 
@@ -197,7 +198,7 @@ public:
         return add(delta, [](UInt64){}, create_if_need, min_initial_value, min_initial_value_provider);
     }
 
-    const std::string & getPath() const
+    [[nodiscard]] const std::string & getPath() const
     {
         return path;
     }
@@ -211,9 +212,9 @@ public:
     // Not thread-safe and not synchronized between processes.
     void fixIfBroken(UInt64 value)
     {
-        bool file_exists = fs::exists(path);
+        bool file_exists = fs::exists(pathFromString(path));
 
-        int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        int fd = DB::platformOpenFile(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
         if (-1 == fd)
             DB::ErrnoException::throwFromPath(DB::ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
 

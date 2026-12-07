@@ -72,6 +72,22 @@ TableNode::TableNode(StoragePtr storage_, StorageID storage_id_, TableLockHolder
     , parameterized_view_query_hash(getParameterizedViewQueryHash(storage, storage_snapshot))
 {}
 
+TableNode::TableNode(
+    CloneTag,
+    StoragePtr storage_,
+    StorageID storage_id_,
+    TableLockHolder storage_lock_,
+    StorageSnapshotPtr storage_snapshot_,
+    std::optional<IASTHash> parameterized_view_query_hash_)
+    : ITableExpressionNode(children_size)
+    , storage(std::move(storage_))
+    , storage_id(std::move(storage_id_))
+    , storage_lock(std::move(storage_lock_))
+    , storage_metadata(storage_snapshot_->metadata)
+    , storage_snapshot(std::move(storage_snapshot_))
+    , parameterized_view_query_hash(std::move(parameterized_view_query_hash_))
+{}
+
 TableNode::TableNode(StoragePtr storage_, TableLockHolder storage_lock_, StorageSnapshotPtr storage_snapshot_)
     : ITableExpressionNode(children_size)
     , storage(std::move(storage_))
@@ -144,6 +160,13 @@ void TableNode::updateStorage(StoragePtr storage_value, const ContextPtr & conte
     parameterized_view_query_hash = getParameterizedViewQueryHash(storage, storage_snapshot);
 }
 
+void TableNode::replaceStorage(StoragePtr storage_value, StorageSnapshotPtr storage_snapshot_value)
+{
+    storage = std::move(storage_value);
+    storage_metadata = storage_snapshot_value->metadata;
+    storage_snapshot = std::move(storage_snapshot_value);
+}
+
 void TableNode::setTableExpressionModifiers(TableExpressionModifiers table_expression_modifiers_value)
 {
     table_expression_modifiers = std::move(table_expression_modifiers_value);
@@ -203,9 +226,15 @@ void TableNode::updateTreeHashImpl(HashState & state, CompareOptions) const
         // In case of cross-replication we don't know what database is used for the table.
         // `storage_id.hasDatabase()` can return false only on the initiator node.
         // Each shard will use the default database (in the case of cross-replication shards may have different defaults).
-        auto full_name = storage_id.hasDatabase() ? storage_id.getFullNameNotQuoted() : storage_id.getTableName();
-        state.update(full_name.size());
-        state.update(full_name);
+        if (storage_id.hasDatabase())
+        {
+            /// 0 is never the length of an alias or a table name, so an aliased table cannot hash like a qualified one.
+            state.update(size_t{0});
+            state.update(storage_id.database_name.size());
+            state.update(storage_id.database_name);
+        }
+        state.update(storage_id.table_name.size());
+        state.update(storage_id.table_name);
     }
 
     if (table_expression_modifiers)
@@ -222,12 +251,12 @@ void TableNode::updateTreeHashImpl(HashState & state, CompareOptions) const
 
 QueryTreeNodePtr TableNode::cloneImpl() const
 {
-    auto result_table_node = std::make_shared<TableNode>(storage, storage_id, storage_lock, storage_snapshot);
+    auto result_table_node = std::shared_ptr<TableNode>(
+        new TableNode(CloneTag{}, storage, storage_id, storage_lock, storage_snapshot, parameterized_view_query_hash));
     result_table_node->table_expression_modifiers = table_expression_modifiers;
     result_table_node->temporary_table_name = temporary_table_name;
 
     result_table_node->materialized_cte = materialized_cte;
-    result_table_node->parameterized_view_query_hash = parameterized_view_query_hash;
 
     return result_table_node;
 }

@@ -1,12 +1,19 @@
-#include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/TreeRewriter.h>
+#include <Interpreters/misc.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Storages/IndicesDescription.h>
 
+#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/extractKeyExpressionList.h>
@@ -28,25 +35,132 @@ namespace ErrorCodes
 namespace
 {
 
-/// Only the `preprocessor` and `postprocessor` arguments contain column expressions.
-void expandTextIndexTransformAliases(const ASTPtr & arguments, const ColumnsDescription & columns)
+/// Calls `fn` with the value of each `preprocessor` / `postprocessor` argument of a text index.
+template <typename F>
+void forEachTransformArgument(const ASTPtr & arguments, F && fn)
 {
-    using ReplaceAliasToExprVisitor = InDepthNodeVisitor<ReplaceAliasByExpressionMatcher, true>;
     for (const auto & child : arguments->children)
     {
-        const auto * func = child->as<ASTFunction>();
+        auto * func = child->as<ASTFunction>();
         if (!func || func->name != "equals" || !func->arguments || func->arguments->children.size() != 2)
             continue;
 
         const auto * key = func->arguments->children[0]->as<ASTIdentifier>();
         if (key && (key->name() == "preprocessor" || key->name() == "postprocessor"))
-        {
-            ReplaceAliasToExprVisitor::Data data{columns, {}, /*reject_lambda_capture=*/ true};
-            ReplaceAliasToExprVisitor{data}.visit(func->arguments->children[1]);
-        }
+            fn(func->arguments->children[1]);
     }
 }
 
+void expandTextIndexTransformAliases(const ASTPtr & arguments, const ColumnsDescription & columns)
+{
+    using ReplaceAliasToExprVisitor = InDepthNodeVisitor<ReplaceAliasByExpressionMatcher, true>;
+    forEachTransformArgument(arguments, [&](ASTPtr & expression)
+    {
+        ReplaceAliasToExprVisitor::Data data{columns, {}, /*reject_lambda_capture=*/ true};
+        ReplaceAliasToExprVisitor{data}.visit(expression);
+    });
+}
+
+/// Resolving a name gives the function's resolver, and `checkAccessOnBuild` checks its privileges with no
+/// arguments. Names only: building the expression would report its type errors from here, not from the validator.
+///
+/// A transform is analysed under the global context, so reading a table or a dictionary during analysis
+/// would happen with full access. Such access depends on the arguments, not the function name, so
+/// authorizing names cannot cover it, and these constructs are refused. Only here, where a user declares
+/// the index: metadata stored by an older version must still load and stay alterable.
+void checkFunctionsAsUser(const ASTPtr & ast, const ContextPtr & context)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>() || ast->as<ASTTableIdentifier>())
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "A text index transform expression must not contain subqueries or table references");
+
+    if (const auto * function = ast->as<ASTFunction>())
+    {
+        if (functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
+        {
+            const auto & set = function->arguments->children[1];
+            if (set->as<ASTIdentifier>() || set->as<ASTTableIdentifier>())
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "A text index transform expression must not use a table or a set as the right side of `{}`", function->name);
+        }
+
+        /// Only the name, which for `dictGet` and the like does not touch the dictionary; analysis would.
+        if (auto resolver = FunctionFactory::instance().tryGet(function->name, context))
+        {
+            resolver->checkAccessOnBuild();
+
+            if (!resolver->isDeterministic())
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "A text index transform expression must not contain non-deterministic functions. Got `{}`", function->name);
+        }
+    }
+
+    for (const auto & child : ast->children)
+        checkFunctionsAsUser(child, context);
+}
+
+void checkTransformPermissions(const ASTPtr & arguments, const ContextPtr & context)
+{
+    forEachTransformArgument(arguments, [&](ASTPtr & argument)
+    {
+        auto expression = argument->clone();
+        /// Inlines SQL UDF bodies, as `TreeRewriter` does, so a function used only inside one is seen.
+        if (!UserDefinedSQLFunctionFactory::instance().empty())
+            UserDefinedSQLFunctionVisitor::visit(expression, context);
+
+        checkFunctionsAsUser(expression, context);
+    });
+}
+
+}
+
+void checkTextIndexPreAndPostProcessorPermissions(const IndexDescription & index, const ContextPtr & context)
+{
+    if (index.type == TEXT_INDEX_NAME && index.arguments)
+        checkTransformPermissions(index.arguments, context);
+}
+
+bool hasTextIndexPreOrPostProcessor(const IndexDescription & index)
+{
+    if (index.type != TEXT_INDEX_NAME || !index.arguments)
+        return false;
+
+    bool found = false;
+    forEachTransformArgument(index.arguments, [&](ASTPtr &) { found = true; });
+    return found;
+}
+
+[[noreturn]] static void throwTransformNeedsInitiatorUser()
+{
+    throw Exception(
+        ErrorCodes::INCORRECT_QUERY,
+        "A text index preprocessor or postprocessor is authorized on the host the query is submitted to, and the "
+        "other hosts resolve it against their own schema without that user. Let every host run the query as the "
+        "initiating user instead: enable the server setting distributed_ddl_use_initial_user_and_roles on every "
+        "host, and set distributed_ddl_entry_format_version to at least {}",
+        DDLLogEntry::INITIATOR_USER_VERSION);
+}
+
+void rejectTextIndexTransformWithoutInitiatorUser(const ASTIndexDeclaration & declaration)
+{
+    if (hasTextIndexPreOrPostProcessor(declaration))
+        throwTransformNeedsInitiatorUser();
+}
+
+void rejectTextIndexTransformWithoutInitiatorUser(const IndexDescription & index)
+{
+    if (hasTextIndexPreOrPostProcessor(index))
+        throwTransformNeedsInitiatorUser();
+}
+
+bool hasTextIndexPreOrPostProcessor(const ASTIndexDeclaration & declaration)
+{
+    const auto * type = declaration.getType() ? declaration.getType()->as<ASTFunction>() : nullptr;
+    if (!type || Poco::toLower(type->name) != TEXT_INDEX_NAME || !type->arguments)
+        return false;
+
+    bool found = false;
+    forEachTransformArgument(type->arguments, [&](ASTPtr &) { found = true; });
+    return found;
 }
 
 IndexDescription::IndexDescription(const IndexDescription & other)
@@ -104,14 +218,42 @@ IndexDescription & IndexDescription::operator=(const IndexDescription & other)
     return *this;
 }
 
+namespace
+{
+
+/// Clone an index declaration with the SQL user-defined functions of its expression inlined. Only the
+/// expression is visited: the `TYPE` of the index is an `ASTFunction` too, and a function named like the
+/// index type (e.g. `minmax`) must not be expanded there.
+ASTPtr cloneWithExpandedUserDefinedFunctions(const ASTPtr & definition_ast, ContextPtr context)
+{
+    ASTPtr result = definition_ast->clone();
+    auto * index_definition = result->as<ASTIndexDeclaration>();
+    if (!index_definition || index_definition->children.empty())
+        return result;
+
+    /// The expression is the first child, see `ASTIndexDeclaration::getExpression`.
+    ASTPtr & expression = index_definition->children.front();
+    auto * old_ptr = expression.get();
+    UserDefinedSQLFunctionVisitor::visit(expression, context);
+    if (expression.get() != old_ptr)
+        index_definition->updatePointerToChild(old_ptr, expression.get());
+
+    return result;
+}
+
+}
+
 IndexDescription IndexDescription::getIndexFromAST(
     const ASTPtr & definition_ast,
     const ColumnsDescription & columns,
     bool is_implicitly_created,
     bool escape_filenames,
-    ContextPtr context)
+    ContextPtr context,
+    bool validate_expressions)
 {
-    const auto * index_definition = definition_ast->as<ASTIndexDeclaration>();
+    ASTPtr expanded_definition_ast = cloneWithExpandedUserDefinedFunctions(definition_ast, context);
+
+    const auto * index_definition = expanded_definition_ast->as<ASTIndexDeclaration>();
     if (!index_definition)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot create skip index from non ASTIndexDeclaration AST");
 
@@ -134,7 +276,7 @@ IndexDescription IndexDescription::getIndexFromAST(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Index GRANULARITY must be a positive integer");
 
     IndexDescription result;
-    result.definition_ast = index_definition->clone();
+    result.definition_ast = expanded_definition_ast;
     result.name = index_definition->name;
     result.type = Poco::toLower(index_type->name);
     result.granularity = index_definition->granularity;
@@ -142,7 +284,7 @@ IndexDescription IndexDescription::getIndexFromAST(
     result.escape_filenames = escape_filenames;
 
     checkExpressionDoesntContainSubqueries(*index_definition->getExpression());
-    result.initExpressionInfo(index_definition->getExpression(), columns, context);
+    result.initExpressionInfo(index_definition->getExpression(), columns, context, validate_expressions);
 
     for (auto & elem : result.sample_block)
     {
@@ -167,15 +309,11 @@ IndexDescription IndexDescription::getIndexFromAST(
     return result;
 }
 
-void IndexDescription::recalculateWithNewColumns(const ColumnsDescription & new_columns, ContextPtr context)
+namespace
 {
-    *this = getIndexFromAST(definition_ast, new_columns, is_implicitly_created, escape_filenames, context);
-}
 
-void IndexDescription::initExpressionInfo(ASTPtr index_expression, const ColumnsDescription & columns, ContextPtr context)
+ASTPtr replaceAliasesInExpressionList(ASTPtr index_expression, const ColumnsDescription & columns)
 {
-    chassert(index_expression != nullptr);
-
     using ReplaceAliasToExprVisitor = InDepthNodeVisitor<ReplaceAliasByExpressionMatcher, true>;
 
     ASTPtr expr_list = extractKeyExpressionList(index_expression);
@@ -184,15 +322,56 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
 
     ReplaceAliasToExprVisitor::Data data{columns, {}};
     ReplaceAliasToExprVisitor{data}.visit(expr_list);
+    return expr_list;
+}
+
+}
+
+ASTPtr IndexDescription::getExpandedExpressionList(const ASTPtr & definition_ast, const ColumnsDescription & columns, ContextPtr context)
+{
+    ASTPtr expanded_definition_ast = cloneWithExpandedUserDefinedFunctions(definition_ast, context);
+
+    const auto * index_definition = expanded_definition_ast->as<ASTIndexDeclaration>();
+    if (!index_definition || !index_definition->getExpression())
+        return nullptr;
+
+    return replaceAliasesInExpressionList(index_definition->getExpression(), columns);
+}
+
+void IndexDescription::recalculateWithNewColumns(const ColumnsDescription & new_columns, ContextPtr context)
+{
+    /// Rebuilding stored metadata, not fresh user input: the definition was already validated when it
+    /// was accepted, and a definition grandfathered in before a check existed must keep working.
+    *this = getIndexFromAST(definition_ast, new_columns, is_implicitly_created, escape_filenames, context, /* validate_expressions = */ false);
+}
+
+void IndexDescription::initExpressionInfo(ASTPtr index_expression, const ColumnsDescription & columns, ContextPtr context, bool validate_expressions)
+{
+    chassert(index_expression != nullptr);
+
+    ASTPtr expr_list = replaceAliasesInExpressionList(index_expression, columns);
+
+    /// The stored `definition_ast` keeps the matcher text, and `recalculateWithNewColumns`
+    /// rebuilds the index from it after a column-layout change, so a wildcard or a column
+    /// matcher would silently resolve to a different column set on `ALTER TABLE ... ADD COLUMN`
+    /// while existing parts keep index files built with the previous schema. Checked after
+    /// alias replacement, so a matcher hidden in an `ALIAS` column is rejected too.
+    /// Only for fresh definitions: an index over an `ALIAS` column whose expression hides a matcher
+    /// or a subquery could be persisted by older servers (they only checked the raw index expression),
+    /// and such a table has to keep loading and keep surviving unrelated `ALTER`s.
+    if (validate_expressions)
+    {
+        checkExpressionDoesntContainMatchers(*expr_list);
+        checkExpressionDoesntContainSubqueries(*expr_list);
+    }
 
     expression_list_ast = expr_list->clone();
 
-    TreeRewriterResultPtr syntax = TreeRewriter(context).analyze(
+    expression = analyzeExpressionToActions(
         expr_list,
-        columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns())
-    );
-
-    expression = ExpressionAnalyzer(expr_list, syntax, context).getActions(true);
+        columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()),
+        context,
+        true);
 
     sample_block = expression->getSampleBlock();
 }
@@ -288,9 +467,11 @@ IndicesDescription::parse(const String & str, const ColumnsDescription & columns
     ParserIndexDeclarationList parser;
     ASTPtr list = parseQuery(parser, str, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 
+    /// Parsing the index definitions stored in the table metadata: they were validated when they were
+    /// accepted, so the fresh-definition-only checks must not be applied again here.
     for (const auto & index : list->children)
-        result.emplace_back(
-            IndexDescription::getIndexFromAST(index, columns, /* is_implicitly_created */ false, escape_index_filenames, context));
+        result.emplace_back(IndexDescription::getIndexFromAST(
+            index, columns, /* is_implicitly_created */ false, escape_index_filenames, context, /* validate_expressions = */ false));
 
     return result;
 }
@@ -303,8 +484,7 @@ ExpressionActionsPtr IndicesDescription::getSingleExpressionForIndices(const Col
         for (const auto & index_expr : index.expression_list_ast->children)
             combined_expr_list->children.push_back(index_expr->clone());
 
-    auto syntax_result = TreeRewriter(context).analyze(combined_expr_list, columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()));
-    return ExpressionAnalyzer(combined_expr_list, syntax_result, context).getActions(false);
+    return analyzeExpressionToActions(combined_expr_list, columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()), context);
 }
 
 VectorWithMemoryTracking<String> IndicesDescription::getAllRegisteredNames() const
@@ -332,7 +512,9 @@ IndexDescription createImplicitMinMaxIndexDescription(
     const String & column_name, const ColumnsDescription & columns, bool escape_index_filenames, ContextPtr context)
 {
     auto index_ast = createImplicitMinMaxIndexAST(column_name);
-    return IndexDescription::getIndexFromAST(index_ast, columns, /* is_implicitly_created */ true, escape_index_filenames, context);
+    /// Built by the server itself over a single plain column, so there is nothing to validate.
+    return IndexDescription::getIndexFromAST(
+        index_ast, columns, /* is_implicitly_created */ true, escape_index_filenames, context, /* validate_expressions = */ false);
 }
 
 }

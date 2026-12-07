@@ -26,9 +26,9 @@ log_user 0
 set timeout 60
 match_max 100000
 # The annotation is shown only when the progress bar is wider than twice the annotation, and it
-# covers the first cells of the bar: the terminal is just wide enough for it to be shown, so that
-# the annotation spans more than a third of the bar and covers the green-to-yellow transition.
-set stty_init "rows 25 cols 180"
+# covers the first cells of the bar, including the green-to-yellow transition. The terminal is wide
+# enough for an `IO` term too, which the annotation gets in the LLVM coverage build.
+set stty_init "rows 25 cols 220"
 
 expect_after {
     -i $any_spawn_id eof { exp_continue }
@@ -51,7 +51,9 @@ expect "bash) "
 # of the bar is read at full speed (green), the remaining seconds are spent sleeping in the
 # throttler (yellow). The reads are 64 KB each, so that the throttler is applied to every block
 # and the progress is smooth, instead of being read 1 MB at a time between long sleeps.
-send "\$CLICKHOUSE_LOCAL --path \"\$CLICKHOUSE_LOCAL_PATH\" --progress --max_threads 1 --max_read_buffer_size 65536 --max_local_read_bandwidth 300000 --query 'SELECT count() FROM t WHERE NOT ignore(n)' >/dev/null 2>&1\r"
+# The data was just written and is in the OS page cache: the `read` method cannot tell such reads
+# from the device reads, so the throttler accounts every one of them.
+send "\$CLICKHOUSE_LOCAL --path \"\$CLICKHOUSE_LOCAL_PATH\" --progress --max_threads 1 --max_read_buffer_size 65536 --max_local_read_bandwidth 300000 --local_filesystem_read_method read --query 'SELECT count() FROM t WHERE NOT ignore(n)' >/dev/null 2>&1\r"
 
 # Past 50% the annotation is rendered at the left, on top of the bar, with a black-on-green
 # (`30;42`) or black-on-yellow (`30;43`) background. A single background for the whole
