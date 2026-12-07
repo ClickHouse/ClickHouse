@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -100,12 +101,24 @@ public:
     using ResultWriter = AggregateFunctionTimeSeriesResultWriter<ResultType>;
 
     using Bucket = typename Traits::Bucket;
+    using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType, /* compacting = */ true>;
 
-    struct State
+    /// Traits with `using Bucket = std::span<const Sample>` keep all samples of a state in one sorted buffer instead of a map
+    /// of buckets, and pass the aggregator each bucket's run of that buffer.
+    static constexpr bool flat_samples = std::is_same_v<Bucket, std::span<const typename Samples::Sample>>;
+
+    struct BucketsState
     {
         /// Maps bucket index to the set of all timestamps and values
         TimeSeriesBucketsMap<Bucket> buckets;
     };
+
+    struct FlatSamplesState
+    {
+        AggregateFunctionTimeseriesFlatSamples<TimestampType, ValueType> samples;
+    };
+
+    using State = std::conditional_t<flat_samples, FlatSamplesState, BucketsState>;
 
     /// Types of timestamps and intervals with the scale of the grid: grid points, bucket bounds, windows, cut-offs
     /// and sample timestamps converted to the scale of the grid.
@@ -332,14 +345,49 @@ public:
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
-        auto & buckets = data(place)->buckets;
-        const auto & rhs_buckets = data(rhs)->buckets;
-        buckets.reserve(rhs_buckets.size());
-        for (const auto & rhs_bucket : rhs_buckets)
+        if constexpr (flat_samples)
         {
-            auto & bucket = buckets[rhs_bucket.getKey()];
-            bucket.merge(rhs_bucket.getMapped());
+            data(place)->samples.merge(data(rhs)->samples);
         }
+        else
+        {
+            auto & buckets = data(place)->buckets;
+            const auto & rhs_buckets = data(rhs)->buckets;
+            buckets.reserve(rhs_buckets.size());
+            for (const auto & rhs_bucket : rhs_buckets)
+            {
+                auto & bucket = buckets[rhs_bucket.getKey()];
+                bucket.merge(rhs_bucket.getMapped());
+            }
+        }
+    }
+
+    /// A flat state that is destroyed after the merge gives its buffers away instead of having them copied. A function with
+    /// extra state (such as the `phi` of `timeSeriesQuantileToGrid`) merges it in its `mergeImpl`, so it takes the generic path.
+    void mergeAndDestroyBatch(AggregateDataPtr * dst_places, AggregateDataPtr * src_places, size_t size, size_t offset,
+        ThreadPool & thread_pool, std::atomic<bool> & is_cancelled, Arena * arena) const override
+    {
+        if constexpr (flat_samples && FunctionImpl::num_extra_arguments == 0)
+        {
+            size_t i = 0;
+            try
+            {
+                for (; i < size; ++i)
+                {
+                    data(dst_places[i] + offset)->samples.mergeAndDestroy(data(src_places[i] + offset)->samples);
+                    destroy(src_places[i] + offset);
+                }
+            }
+            catch (...)
+            {
+                /// The caller has detached the sources, so the ones not destroyed yet are destroyed here.
+                for (; i < size; ++i)
+                    destroy(src_places[i] + offset);
+                throw;
+            }
+        }
+        else
+            Base::mergeAndDestroyBatch(dst_places, src_places, size, offset, thread_pool, is_cancelled, arena);
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
@@ -347,12 +395,19 @@ public:
         writeBinaryLittleEndian(FORMAT_VERSION, buf);
         writeBinaryLittleEndian(bucket_count, buf);
 
-        writeBinaryLittleEndian(data(place)->buckets.size(), buf);
-
-        for (const auto & entry : data(place)->buckets)
+        if constexpr (flat_samples)
         {
-            writeBinaryLittleEndian(entry.getKey(), buf);
-            entry.getMapped().serialize(buf);
+            data(place)->samples.serialize(buf);
+        }
+        else
+        {
+            writeBinaryLittleEndian(data(place)->buckets.size(), buf);
+
+            for (const auto & entry : data(place)->buckets)
+            {
+                writeBinaryLittleEndian(entry.getKey(), buf);
+                entry.getMapped().serialize(buf);
+            }
         }
     }
 
@@ -370,30 +425,46 @@ public:
         if (size != bucket_count)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with different bucket count");
 
-        size_t buckets_size = 0;
-        readBinaryLittleEndian(buckets_size, buf);
-
-        if (buckets_size > bucket_count)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with more buckets than expected");
-
-        /// `bucket_count` is derived from the function parameters and a huge window makes it enormous, so the
-        /// number of buckets is only reserved up to a bound and the map grows while the buckets are read. That way
-        /// a corrupted count fails with an end-of-buffer error instead of allocating memory for the claimed number.
-        data(place)->buckets.reserve(std::min(buckets_size, MAX_BUCKETS_TO_RESERVE));
-
-        for (size_t i = 0; i < buckets_size; ++i)
+        if constexpr (flat_samples)
         {
-            size_t bucket_index = 0;
-            readBinaryLittleEndian(bucket_index, buf);
+            data(place)->samples.deserialize(buf);
+            data(place)->samples.withSortedSamples([this](std::span<const typename Samples::Sample> samples)
+            {
+                forEachSampleRun(samples, [](size_t bucket_index, std::span<const typename Samples::Sample> run)
+                {
+                    if (bucket_index == NO_BUCKET)
+                        throw Exception(ErrorCodes::INCORRECT_DATA,
+                            "Cannot deserialize data: timestamp {} is outside every bucket", static_cast<Int64>(run.front().first));
+                });
+            });
+        }
+        else
+        {
+            size_t buckets_size = 0;
+            readBinaryLittleEndian(buckets_size, buf);
 
-            if (bucket_index >= bucket_count)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with index {} greater than bucket count {}", bucket_index, bucket_count);
+            if (buckets_size > bucket_count)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with more buckets than expected");
 
-            auto & bucket = data(place)->buckets[bucket_index];
-            bucket.deserialize(buf);
+            /// `bucket_count` is derived from the function parameters and a huge window makes it enormous, so the
+            /// number of buckets is only reserved up to a bound and the map grows while the buckets are read. That way
+            /// a corrupted count fails with an end-of-buffer error instead of allocating memory for the claimed number.
+            data(place)->buckets.reserve(std::min(buckets_size, MAX_BUCKETS_TO_RESERVE));
 
-            /// Validate that each deserialized sample falls into this bucket's timestamp range.
-            bucket.checkTimestampsInRange(bucketTimeRange(bucket_index));
+            for (size_t i = 0; i < buckets_size; ++i)
+            {
+                size_t bucket_index = 0;
+                readBinaryLittleEndian(bucket_index, buf);
+
+                if (bucket_index >= bucket_count)
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with index {} greater than bucket count {}", bucket_index, bucket_count);
+
+                auto & bucket = data(place)->buckets[bucket_index];
+                bucket.deserialize(buf);
+
+                /// Validate that each deserialized sample falls into this bucket's timestamp range.
+                bucket.checkTimestampsInRange(bucketTimeRange(bucket_index));
+            }
         }
     }
 
@@ -442,7 +513,7 @@ protected:
     /// `Aggregator::add` (which preaggregates them into a `Summary` where needed), and `getResult` reads off the window's
     /// value. The aggregator keeps only the window's worth of data, so there is no materialization of all buckets and
     /// no global sort in the dense case.
-    void doInsertResultInto(AggregateDataPtr __restrict place, ResultWriter & writer) const
+    void doInsertResultInto(AggregateDataPtr __restrict place, ResultWriter & writer) const requires (!flat_samples)
     {
         writer.addRow();
 
@@ -450,7 +521,7 @@ protected:
             return;
 
         const auto & buckets = data(place)->buckets;
-        auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(buckets.size()));
+        auto aggregator = derived().createAggregator(getStackSizeForTwoStacks([&](size_t) { return buckets.size(); }));
 
         /// Visit the populated buckets in ascending index order, feeding each into the sliding window when its
         /// grid point's window reaches it. When most bucket slots are populated (`use_range_scan`) looking each
@@ -494,6 +565,88 @@ protected:
                 writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
             }
         }
+    }
+
+    /// Walks the sorted samples of a flat state once and passes each bucket's run of them to the sliding aggregator.
+    void doInsertResultInto(AggregateDataPtr __restrict place, ResultWriter & writer) const requires flat_samples
+    {
+        writer.addRow();
+
+        if (!grid_size)
+            return;
+
+        data(place)->samples.withSortedSamples([&](std::span<const typename Samples::Sample> samples)
+        {
+            /// The two-stack queue is sized for the populated buckets, as for a state with a map of buckets: a sparse state
+            /// can hold far more samples than buckets.
+            auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(
+                [&](size_t limit) { return countPopulatedBuckets(samples, limit); }));
+
+            size_t grid_index = 0;
+            /// The buckets that left the window of a grid point are removed once, before a bucket that enters it is added.
+            size_t removed_for = grid_size;
+            auto remove_out_of_window = [&]
+            {
+                if (removed_for == grid_index)
+                    return;
+                removeOutOfWindow(aggregator, grid_index);
+                removed_for = grid_index;
+            };
+
+            /// Stores the results of the grid points whose windows end before bucket `bucket_index`.
+            auto store_results_before = [&](size_t bucket_index)
+            {
+                for (; grid_index < grid_size && bucketRangeInWindow(grid_index).second <= bucket_index; ++grid_index)
+                {
+                    remove_out_of_window();
+                    writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
+                }
+            };
+
+            forEachSampleRun(samples, [&](size_t bucket_index, std::span<const typename Samples::Sample> run)
+            {
+                if (bucket_index == NO_BUCKET)
+                    return;
+                store_results_before(bucket_index);
+                remove_out_of_window();
+                aggregator.add(run, bucketEnd(bucket_index));
+            });
+            store_results_before(NO_BUCKET);
+        });
+    }
+
+    /// Calls `f(bucket_index, run)` for each run of sorted samples in one bucket, or in one range of rejected timestamps (`NO_BUCKET`).
+    template <typename F>
+    void forEachSampleRun(std::span<const typename Samples::Sample> samples, F && f) const
+    {
+        size_t pos = 0;
+        while (pos < samples.size())
+        {
+            const SampleClass sample_class = classifySample(samples[pos].first);
+            const Int64 run_end_time = static_cast<Int64>(sample_class.time_range.end_time);
+            size_t run_end = pos + 1;
+            while (run_end < samples.size() && static_cast<Int64>(samples[run_end].first) <= run_end_time)
+                ++run_end;
+            f(sample_class.bucket_index, samples.subspan(pos, run_end - pos));
+            pos = run_end;
+        }
+    }
+
+    /// Counts the buckets of the sorted samples, each of them one run of the samples as in `forEachSampleRun`, up to `limit`.
+    size_t countPopulatedBuckets(std::span<const typename Samples::Sample> samples, size_t limit) const
+    {
+        size_t num_populated_buckets = 0;
+        size_t pos = 0;
+        while (pos < samples.size() && num_populated_buckets < limit)
+        {
+            const SampleClass sample_class = classifySample(samples[pos].first);
+            num_populated_buckets += (sample_class.bucket_index != NO_BUCKET);
+            const Int64 run_end_time = static_cast<Int64>(sample_class.time_range.end_time);
+            ++pos;
+            while (pos < samples.size() && static_cast<Int64>(samples[pos].first) <= run_end_time)
+                ++pos;
+        }
+        return num_populated_buckets;
     }
 
     /// Closed range `[start_time, end_time]` of timestamps with the scale of the input columns.
@@ -1099,16 +1252,24 @@ private:
     /// The enable threshold is compared to the average number of populated buckets per window (not the dense
     /// maximum), so sparse data stays on the cheaper recompute path; the hard cap still forces two-stacks
     /// for large windows, where a low average can hide a locally dense window.
-    [[nodiscard]] size_t getStackSizeForTwoStacks(size_t num_populated_buckets) const
+    /// `count_populated_buckets(limit)` returns the number of populated buckets and may stop counting at `limit`. A flat
+    /// state counts them with a pass over its samples, so it is called only when the result depends on it.
+    template <typename CountPopulatedBuckets>
+    [[nodiscard]] size_t getStackSizeForTwoStacks(CountPopulatedBuckets && count_populated_buckets) const
     {
         if constexpr (requires { Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS; Traits::BPW_TO_FORCE_TWO_STACKS; })
         {
+            const bool force_two_stacks = buckets_per_window >= Traits::BPW_TO_FORCE_TWO_STACKS;
+            /// The average below is at most `buckets_per_window`, so a window narrower than both thresholds recomputes without counting.
+            if (!force_two_stacks && buckets_per_window < Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS)
+                return 0;
+            /// A forced two-stack queue reserves at most `buckets_per_window`, so the counting stops there.
+            const size_t num_populated_buckets = count_populated_buckets(force_two_stacks ? buckets_per_window : bucket_count);
             const size_t avg_buckets_in_window = bucket_count
                 ? static_cast<size_t>(static_cast<double>(buckets_per_window) * static_cast<double>(num_populated_buckets)
                     / static_cast<double>(bucket_count))
                 : 0;
-            const bool use_two_stacks = avg_buckets_in_window >= Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS
-                || buckets_per_window >= Traits::BPW_TO_FORCE_TWO_STACKS;
+            const bool use_two_stacks = force_two_stacks || avg_buckets_in_window >= Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS;
             /// Reserve at most `buckets_per_window`, but capped by `num_populated_buckets` - else a huge window
             /// (forced onto two-stacks by the hard cap) would `reserve(~INT64_MAX)` and fail to allocate.
             return use_two_stacks ? std::min(buckets_per_window, num_populated_buckets) : 0;
@@ -1135,8 +1296,10 @@ private:
         if (bucket_index == NO_BUCKET)
             return;  /// The sample can't contribute to any bucket.
 
-        auto & bucket = data(place)->buckets[bucket_index];
-        bucket.add(timestamp, value);
+        if constexpr (flat_samples)
+            data(place)->samples.add(timestamp, value);
+        else
+            data(place)->buckets[bucket_index].add(timestamp, value);
     }
 
     static constexpr ALWAYS_INLINE Int64 toInt64(GridScaleTimestampType timestamp)
@@ -1245,7 +1408,12 @@ private:
             /// against an infinite loop.
             const size_t count = std::max<size_t>(run, static_cast<size_t>(1));
             if (sample_class.bucket_index != NO_BUCKET)
-                state->buckets[sample_class.bucket_index].addMany(timestamps + i, values + i, count);
+            {
+                if constexpr (flat_samples)
+                    state->samples.addMany(timestamps + i, values + i, count);
+                else
+                    state->buckets[sample_class.bucket_index].addMany(timestamps + i, values + i, count);
+            }
             i += count;
         }
     })
