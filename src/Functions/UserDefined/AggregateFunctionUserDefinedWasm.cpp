@@ -399,28 +399,6 @@ public:
         accumulate(rows, columns);
     }
 
-    void addBatchLookupTable8(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr * map,
-        size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
-        const UInt8 * key,
-        const IColumn ** columns,
-        Arena *) const override
-    {
-        StatesWithNumbers rows;
-        rows.reserve(row_end - row_begin);
-        for (size_t i = row_begin; i < row_end; ++i)
-        {
-            AggregateDataPtr & place = map[key[i]];
-            if (unlikely(!place))
-                init(place);
-            rows.add(place + place_offset, i);
-        }
-        accumulate(rows, columns);
-    }
-
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
         StatesWithNumbers pairs;
