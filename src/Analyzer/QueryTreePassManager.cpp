@@ -37,6 +37,7 @@
 #include <Analyzer/Passes/DictGetTupleElementPass.h>
 #include <Analyzer/Passes/InverseDictionaryLookupPass.h>
 #include <Analyzer/Passes/DistanceTransposedPartialReadsPass.h>
+#include <Analyzer/Passes/FlattenRedundantSubqueriesPass.h>
 #include <Analyzer/Passes/LikePerfectAffixRewritePass.h>
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 #include <Analyzer/Passes/MultiIfToIfPass.h>
@@ -302,6 +303,9 @@ void addQueryTreePasses(
     /// This pass should be run for the secondary queries
     /// to ensure that the only required columns are read from VIEWs on the shards.
     manager.addPass(std::make_unique<RemoveUnusedProjectionColumnsPass>());
+    /// Runs on the subqueries with unused projection columns already removed. As the first optimization pass,
+    /// it lets the next passes see the table expressions read by the flattened subqueries, e.g. for subcolumns.
+    manager.addPass(std::make_unique<FlattenRedundantSubqueriesPass>());
     manager.addPass(std::make_unique<PruneArrayJoinColumnsPass>());
 
     manager.addPass(std::make_unique<DictGetTupleElementPass>());

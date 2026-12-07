@@ -1,6 +1,8 @@
 -- { echo }
 
 SET optimize_syntax_fuse_functions = 1;
+-- Keep the subqueries: flattened, `count(b)` may be rewritten to read the subcolumn `b.null` depending on `optimize_functions_to_subcolumns`.
+SET optimize_flatten_redundant_subqueries = 0;
 
 DROP TABLE IF EXISTS test;
 CREATE TABLE test (`a` Float64, `b` Nullable(Int8)) ENGINE = Log;

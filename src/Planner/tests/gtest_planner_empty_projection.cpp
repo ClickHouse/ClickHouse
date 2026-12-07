@@ -131,8 +131,12 @@ TEST(PlannerJoinTreeEmptyProjectionGuard, SubqueryWithEmptyProjectionThrowsUnsup
     ParserSelectQuery parser;
     ASTPtr ast = parseQuery(parser, "SELECT 1 FROM (SELECT x FROM t)", 1000, 1000, 1000000);
 
-    auto query_tree = buildQueryTree(ast, state.context);
-    QueryTreePassManager pass_manager(state.context);
+    /// Otherwise `FlattenRedundantSubqueriesPass` removes the subquery.
+    auto context = Context::createCopy(state.context);
+    context->setSetting("optimize_flatten_redundant_subqueries", false);
+
+    auto query_tree = buildQueryTree(ast, context);
+    QueryTreePassManager pass_manager(context);
     addQueryTreePasses(pass_manager);
     pass_manager.run(query_tree);
 
@@ -150,7 +154,7 @@ TEST(PlannerJoinTreeEmptyProjectionGuard, SubqueryWithEmptyProjectionThrowsUnsup
     /// Use the query-tree constructor so no further analyzer passes are run
     /// (re-running passes would re-resolve the projection columns we just cleared).
     SelectQueryOptions options;
-    InterpreterSelectQueryAnalyzer interpreter(query_tree, state.context, options);
+    InterpreterSelectQueryAnalyzer interpreter(query_tree, context, options);
 
     try
     {

@@ -11,7 +11,7 @@ select * from (
 ) where explain not like '%Address:%'
     and explain not like '%Parts send:%' and explain not like '%Parts received:%'
     and explain not like '%Granules send:%' and explain not like '%Granules received:%';
-Expression ((Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+Expression ((Project names + (Projection + Change column names to column identifiers)))
   Filter (additional filter)
     ReadFromMergeTree (default.test_1m)
     Indexes:

@@ -7853,6 +7853,12 @@ Rewrite `has` functions to `IN` when the first argument is a constant array. For
 Rewrite `tupleElement(dictGet('dict', ('a', 'b', 'c'), key), 2)` into `dictGet('dict', 'b', key)` to avoid fetching unnecessary dictionary attributes. Supports positional (`.1`, `.2`, ...) and named (`.b`) access, and also applies to `dictGetOrDefault` when the default argument is a constant tuple or a `tuple(...)` of constants.
 )", 0, \
         {"26.5", false, true, "Rewrite tupleElement(dictGet(..., tuple_of_attrs, ...), N) into a single-attribute dictGet call."}) \
+    DECLARE(Bool, optimize_flatten_redundant_subqueries, true, R"(
+Remove a subquery in `FROM` that passes every row of its table expression through unchanged, so that the outer query reads the table expression directly. For example, `SELECT x FROM (SELECT a AS x, b FROM t) WHERE b > 0` is executed as `SELECT a AS x FROM t WHERE b > 0`, and the optimizations of the outer query apply to the table `t`.
+
+The subquery is removed if it is the only table expression in `FROM` of the outer query, and it only selects columns of a table, a table function or another subquery: without `DISTINCT`, `WHERE`, `PREWHERE`, `GROUP BY`, `HAVING`, `WINDOW`, `QUALIFY`, `ORDER BY`, `LIMIT BY`, `LIMIT`, `OFFSET`, `JOIN`, `ARRAY JOIN` and `SETTINGS`. The subquery is kept if the outer query has `PREWHERE`, or the subquery reads a remote table (e.g. `Distributed`): it defines which part of the outer query runs on the remote servers. For the same reason, no subquery is removed when parallel reading from replicas is enabled (`enable_parallel_replicas`).
+)", 0, \
+        {"26.12", false, true, "New setting"}) \
     DECLARE(Bool, optimize_rewrite_like_perfect_affix, true, R"(
 Rewrite LIKE expressions with perfect prefix or suffix (e.g. `col LIKE 'ClickHouse%'`) to startsWith or endsWith functions (e.g. `startsWith(col, 'ClickHouse')`).
 )", 0, \

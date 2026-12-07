@@ -44,7 +44,7 @@ Sorting (Sorting for ORDER BY)
 Sorting: __table3.a ASC
 Sorting: a ASC
 -- aliases DONT break sorting order
--- QUERY (analyzer): set optimize_read_in_order=1;set max_threads=3;set query_plan_remove_redundant_sorting=0;EXPLAIN PLAN actions=1, header=1, sorting=1 SELECT a, b FROM (SELECT x AS a, y AS b FROM (SELECT a AS x, b AS y FROM optimize_sorting) ORDER BY x, y)
+-- QUERY (analyzer): set optimize_read_in_order=1;set max_threads=3;set query_plan_remove_redundant_sorting=0;set optimize_flatten_redundant_subqueries=0;EXPLAIN PLAN actions=1, header=1, sorting=1 SELECT a, b FROM (SELECT x AS a, y AS b FROM (SELECT a AS x, b AS y FROM optimize_sorting) ORDER BY x, y)
 Sorting (Sorting for ORDER BY)
 Sorting: __table2.x ASC, __table2.y ASC
 Sorting: a ASC, b ASC

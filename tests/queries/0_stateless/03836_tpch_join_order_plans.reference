@@ -348,7 +348,7 @@ Expression ((Project names + (Before ORDER BY + Projection)))
                 Expression ((WHERE + Change column names to column identifiers))
                   ShuffleExchange
                     ReadFromMergeTree (ParallelRead default.part)
-              Expression ((Create result for always true EXISTS expression + ((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + (WHERE + Change column names to column identifiers))))
+              Expression ((Create result for always true EXISTS expression + ((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + Projection)))) + (WHERE + Change column names to column identifiers))))
                 ReadFromMergeTree (ReplicatedRead default.supplier)
 -- Q17
 Expression ((Project names + Projection))
@@ -415,9 +415,9 @@ Expression (Project names)
                             ShuffleExchange
                               ReadFromMergeTree (ParallelRead default.orders)
                           Expression ((WHERE + Create result for always true EXISTS expression))
-                            Filter (((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + HAVING))
+                            Filter (((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + Projection)))) + HAVING))
                               Aggregating
-                                Expression ((((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + HAVING) + (Before GROUP BY + Change column names to column identifiers)))
+                                Expression ((((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + Projection)))) + HAVING) + (Before GROUP BY + Change column names to column identifiers)))
                                   ShuffleExchange
                                     ReadFromMergeTree (ParallelRead default.lineitem)
                       Expression (Change column names to column identifiers)
@@ -453,17 +453,17 @@ Expression (Project names)
       Sorting
         JoinLogical (Shuffle HashJoin )
           Expression (Create result for always true EXISTS expression)
-            Filter (((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + WHERE))
+            Filter (((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + Projection)))) + WHERE))
               JoinLogical (Shuffle HashJoin  swapped)
                 JoinLogical (Broadcast HashJoin  swapped)
-                  Expression (((((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + WHERE) + WHERE) + Change column names to column identifiers))
+                  Expression (((((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + Projection)))) + WHERE) + WHERE) + Change column names to column identifiers))
                     ShuffleExchange
                       ReadFromMergeTree (ParallelRead default.partsupp)
-                  Expression ((Create result for always true EXISTS expression + ((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + (WHERE + Change column names to column identifiers))))
+                  Expression ((Create result for always true EXISTS expression + ((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + Projection)))) + (WHERE + Change column names to column identifiers))))
                     ReadFromMergeTree (ReplicatedRead default.part)
-                Expression ((((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + WHERE) + (Create renaming actions for scalar subquery + (Create correlated subquery result alias + (Project names + Projection)))))
+                Expression ((((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + Projection)))) + WHERE) + (Create renaming actions for scalar subquery + (Create correlated subquery result alias + (Project names + Projection)))))
                   Aggregating
-                    Expression ((((((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + WHERE) + (Create renaming actions for scalar subquery + (Create correlated subquery result alias + (Project names + Projection)))) + Before GROUP BY) + (WHERE + (Renaming correlated columns to equivalent expressions in subquery + Change column names to column )
+                    Expression ((((((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + Projection)))) + WHERE) + (Create renaming actions for scalar subquery + (Create correlated subquery result alias + (Project names + Projection)))) + Before GROUP BY) + (WHERE + (Renaming correlated columns to equivalent expressions in subquery + Change column names to column identifiers))))
                       ShuffleExchange
                         ReadFromMergeTree (ParallelRead default.lineitem)
           ShuffleExchange
