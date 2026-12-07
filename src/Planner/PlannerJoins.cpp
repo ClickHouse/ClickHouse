@@ -1268,7 +1268,8 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                 params.grace_hash_join_max_buckets,
                 build_layout,
                 stats_collecting_params,
-                params.join_any_take_last_row);
+                params.join_any_take_last_row,
+                params.rhs_rows_for_spilling);
         }
 
         return HashJoin::create(
@@ -1312,7 +1313,8 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                 table_join->getTempDataOnDisk(),
                 params.join_any_take_last_row,
                 table_join->legacyJoinSizeLimitsTriggerSpilling() ? 0 : params.max_bytes_before_external_join,
-                params.max_threads);
+                params.max_threads,
+                params.rhs_rows_for_spilling);
         }
     }
 
@@ -1329,7 +1331,8 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                 params.grace_hash_join_max_buckets,
                 build_layout,
                 stats_collecting_params,
-                params.join_any_take_last_row);
+                params.join_any_take_last_row,
+                params.rhs_rows_for_spilling);
         }
 
         if (MergeJoin::isSupported(table_join))

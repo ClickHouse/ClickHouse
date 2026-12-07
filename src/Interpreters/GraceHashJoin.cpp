@@ -18,6 +18,8 @@
 #include <Columns/ColumnNullable.h>
 #include <Core/Settings.h>
 
+#include <bit>
+#include <cmath>
 #include <numeric>
 #include <fmt/format.h>
 
@@ -343,7 +345,8 @@ GraceHashJoin::GraceHashJoin(
     TemporaryDataOnDiskScopePtr tmp_data_,
     bool any_take_last_row_,
     size_t external_join_threshold_,
-    size_t max_threads_)
+    size_t max_threads_,
+    std::optional<UInt64> right_rows_estimate_)
     : log{getLogger("GraceHashJoin")}
     , table_join{std::move(table_join_)}
     , left_sample_block{left_sample_block_}
@@ -352,6 +355,7 @@ GraceHashJoin::GraceHashJoin(
     , initial_num_buckets(initial_num_buckets_)
     , max_num_buckets(max_num_buckets_)
     , external_join_threshold(external_join_threshold_)
+    , right_rows_estimate(right_rows_estimate_)
     , max_threads(std::max<size_t>(1, max_threads_))
     , left_key_names(table_join->getOnlyClause().key_names_left)
     , right_key_names(table_join->getOnlyClause().key_names_right)
@@ -477,15 +481,35 @@ bool GraceHashJoin::hasMemoryOverflow(size_t total_rows, size_t total_bytes) con
     return has_overflow;
 }
 
-GraceHashJoin::Buckets GraceHashJoin::rehashBuckets()
+GraceHashJoin::Buckets GraceHashJoin::rehashBuckets(const HashJoin * full_bucket)
 {
     std::unique_lock lock(rehash_mutex);
 
     if (!isPowerOf2(buckets.size())) [[unlikely]]
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Number of buckets should be power of 2 but it's {}", buckets.size());
 
-    const size_t to_size = buckets.size() * 2;
+    size_t to_size = buckets.size() * 2;
     size_t current_size = buckets.size();
+
+    /// At the bytes per row of the full bucket, the right side fills `right_rows_estimate * bytes / rows` bytes, in buckets of
+    /// half the threshold (see `hasMemoryOverflow`), rounded up to the power of two that doubling would reach. The first split
+    /// of one bucket goes there at once, but to no more buckets than it has keys, or than the half of the threshold it frees can
+    /// hold the write buffers of (two files a bucket); the next splits double as usual.
+    if (current_size == 1 && full_bucket && right_rows_estimate && external_join_threshold)
+    {
+        const size_t rows = full_bucket->getRightTableRowCount();
+        const size_t keys = full_bucket->getTotalRowCount();
+        if (rows && keys >= 2)
+        {
+            const double right_bytes = static_cast<double>(*right_rows_estimate) * static_cast<double>(full_bucket->getTotalByteCount())
+                / static_cast<double>(rows);
+            const size_t max_size = std::bit_floor(max_num_buckets);
+            const double num_buckets = std::min(right_bytes * 2 / static_cast<double>(external_join_threshold), static_cast<double>(max_size));
+            const size_t needed = std::bit_ceil(static_cast<size_t>(std::ceil(num_buckets)));
+            const size_t buffered = external_join_threshold / 2 / (2 * table_join->temporaryFilesBufferSize());
+            to_size = std::max(to_size, std::min({needed, std::bit_floor(keys), std::bit_floor(buffered), max_size}));
+        }
+    }
 
     if (to_size > max_num_buckets)
     {
@@ -1118,13 +1142,14 @@ bool GraceHashJoin::canForceRepartition() const
         && getNumBuckets() * 2 <= max_num_buckets;
 }
 
-/// Split the bucket held in memory: `rehashBuckets` doubles the bucket count, so about half of its rows
-/// move to the new bucket on disk. Caller holds `hash_join_mutex`; `leftover` is not in the table yet.
-void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context)
+/// Split the bucket held in memory: `rehashBuckets` multiplies the bucket count, so the rows of the new
+/// buckets move to disk. Caller holds `hash_join_mutex`; `leftover` is not in the table yet.
+void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context, bool by_threshold)
 {
     const size_t bucket_index = current_bucket->idx;
+    const size_t num_buckets_before = getNumBuckets();
     // Must use the latest buckets snapshot in case that it has been rehashed by other threads.
-    Buckets buckets_snapshot = rehashBuckets();
+    Buckets buckets_snapshot = rehashBuckets(by_threshold ? hash_join.get() : nullptr);
     /// The replacement table reserves only ~half, so capture the peak before the rehash splits it away.
     stats.peak_in_memory_bytes = std::max(stats.peak_in_memory_bytes, hash_join->getPeakBuildBytes());
     /// `releaseJoinedBlocks` resets the join's data before it finishes allocating, so detach
@@ -1158,12 +1183,12 @@ void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftove
     /// The rows without a key may have moved to the other half.
     hash_join_has_rows_without_keys = hasRightRowsWithoutKeys(leftover);
 
-    /// `rehashBuckets` doubles the bucket count from N to 2N. Of the `prev_keys_num` rows that
-    /// were in this bucket, about half map to bucket `i` and half to bucket `i + N` under the
-    /// new modulus, so ~half stay here and the rest are flushed to disk. Reserving for the
+    /// `rehashBuckets` multiplies the bucket count by K (2, or more for the first split of one bucket). Of the
+    /// `prev_keys_num` rows that were in this bucket, about 1/K stay here and the rest are flushed to disk. Reserving for the
     /// full `prev_keys_num` would allocate a power-of-two buffer for the pre-rehash size and
     /// immediately blow past `max_bytes_before_external_join`.
-    hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), prev_keys_num / 2, parallel_streams);
+    hash_join = makeInMemoryJoin(
+        fmt::format("grace{}", bucket_index), prev_keys_num / (buckets_snapshot.size() / num_buckets_before), parallel_streams);
 
     if (leftover.rows() > 0)
         hash_join->addBlockToJoin(leftover, leftover.rows(), context.callerChecksLimits());
@@ -1196,7 +1221,7 @@ size_t GraceHashJoin::spill(size_t at_least_bytes)
     /// Let the scheduler check the remaining estimate before requesting another split.
     const size_t before = hash_join->getTotalByteCount();
     /// The bucket's inner `HashJoin` is exclusively held by `hash_join_mutex`.
-    repartitionCurrentBucket(hash_join->getTotalRowCount(), {}, JoinBuildContext::serial());
+    repartitionCurrentBucket(hash_join->getTotalRowCount(), {}, JoinBuildContext::serial(), /*by_threshold=*/ false);
     const size_t after = hash_join->getTotalByteCount();
     return before > after ? before - after : 0;
 }

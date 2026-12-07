@@ -4893,6 +4893,8 @@ Possible values:
     DECLARE(NonZeroUInt64, grace_hash_join_initial_buckets, 1, R"(
 The number of buckets the `grace_hash` join algorithm starts with. The rows of both tables are distributed between the buckets by the hash of the join keys; only one bucket is kept in memory, and the others are written to disk and joined later. When the bucket in memory exceeds the memory limits, the number of buckets is doubled, up to `grace_hash_join_max_buckets`.
 
+If the join starts with one bucket and the number of rows of the right table is known, the first split at the spill threshold goes straight to the number of buckets these rows need. The rows are counted exactly, estimated from statistics, or taken from a previous run of the same join that fit in memory.
+
 The value is rounded up to a power of two. A larger value avoids redistributing rows when the right table is known to be large, at the cost of more temporary files.
 )", 0, \
         {"26.11", 1, 1, "The setting is no longer experimental. The default is unchanged."}) \

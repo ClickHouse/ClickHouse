@@ -15,6 +15,7 @@
 #include <base/defines.h>
 
 #include <mutex>
+#include <optional>
 
 namespace DB
 {
@@ -89,7 +90,8 @@ public:
         TemporaryDataOnDiskScopePtr tmp_data_,
         bool any_take_last_row_,
         size_t external_join_threshold_,
-        size_t max_threads_);
+        size_t max_threads_,
+        std::optional<UInt64> right_rows_estimate_ = {});
 
     ~GraceHashJoin() override;
 
@@ -158,8 +160,9 @@ private:
     /// no bucket is left. Caller holds `current_bucket_mutex`.
     bool startNextBucket(size_t num_streams);
 
-    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
-    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
+    /// Split the bucket held in memory (see `rehashBuckets`), part of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
+    /// `by_threshold`: the bucket reached the spill threshold, not a request of the scheduler.
+    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context, bool by_threshold = true);
     bool canForceRepartition() const;
 
     /// Check that join satisfies limits on rows/bytes in table_join.
@@ -174,7 +177,8 @@ private:
     ///
     /// NB: after @rehashBuckets there may be rows that are written to the buckets that they do not belong to.
     /// It is fine; these rows will be written to the corresponding buckets during the third stage.
-    Buckets rehashBuckets();
+    /// `full_bucket` is the join of the bucket in memory if it reached the threshold, else null.
+    Buckets rehashBuckets(const HashJoin * full_bucket);
 
     /// Perform some bookkeeping after all calls to @joinBlock.
     void startReadingDelayedBlocks();
@@ -203,6 +207,8 @@ private:
     const size_t initial_num_buckets;
     const size_t max_num_buckets;
     const size_t external_join_threshold;
+    /// The rows of the right side, from statistics or from a previous run of the join.
+    const std::optional<UInt64> right_rows_estimate;
     const size_t max_threads;
 
     Names left_key_names;

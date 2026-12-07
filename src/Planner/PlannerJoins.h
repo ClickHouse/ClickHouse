@@ -272,6 +272,9 @@ struct JoinAlgorithmParams
     std::chrono::milliseconds lock_acquire_timeout{};
 
     std::optional<UInt64> rhs_size_estimation;
+    /// The rows of the right side counted by a previous run of the join, or estimated exactly or with statistics. It
+    /// decides the number of buckets of the first split of a grace hash join.
+    std::optional<UInt64> rhs_rows_for_spilling;
     bool keep_probe_width = false;
     std::optional<UInt64> result_rows_estimation;
 

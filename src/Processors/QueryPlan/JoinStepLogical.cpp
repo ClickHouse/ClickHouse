@@ -2828,6 +2828,13 @@ void JoinStepLogical::buildPhysicalJoin(
                     && *probe.estimated_rows <= join_settings.max_block_size)))
             || (build.rows_exact && build.estimated_rows == 0 && isEmptyForEmptyRightSide(op.kind, op.strictness));
 
+        /// An exact count or a statistics estimate, not the upper bound of the primary index or the estimate of a join.
+        if (build.estimated_rows
+            && (build.rows_exact
+                || (!build.imprecise_estimate
+                    && (build.source == RowEstimateSource::Statistics || build.source == RowEstimateSource::HashTableCache))))
+            join_step->join_algorithm_params->rhs_rows_for_spilling = build.estimated_rows;
+
         join_step->join_algorithm_params->sender_estimated_small_right_side = join_step->sender_estimated_small_right_side;
         join_step->join_algorithm_params->runtime_filter_keeps_matching_rows = join_step->runtime_filter_keeps_matching_rows;
 
@@ -2845,7 +2852,16 @@ void JoinStepLogical::buildPhysicalJoin(
                 optimization_settings.max_size_to_preallocate_for_joins};
             auto & hash_table_stats = getHashTablesStatistics<HashJoinEntry>();
             if (auto hint = hash_table_stats.getSizeHint(params))
+            {
                 join_step->join_algorithm_params->rhs_size_estimation = hint->source_rows;
+                /// A stored count can be of an older, larger right side (see `HashJoinEntry::shouldBeUpdated`), so a current
+                /// estimate or upper bound caps it.
+                UInt64 stored_rows = hint->source_rows;
+                if (build.estimated_rows && build.source == RowEstimateSource::PrimaryIndex)
+                    stored_rows = std::min(stored_rows, *build.estimated_rows);
+                auto & rhs_rows_for_spilling = join_step->join_algorithm_params->rhs_rows_for_spilling;
+                rhs_rows_for_spilling = std::min(rhs_rows_for_spilling.value_or(stored_rows), stored_rows);
+            }
         }
     }
 

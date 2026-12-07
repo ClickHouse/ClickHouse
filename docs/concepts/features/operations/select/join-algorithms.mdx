@@ -100,6 +100,8 @@ The `grace_hash` algorithm is a hash JOIN that does not require the right-hand s
 
 The initial number of buckets is [`grace_hash_join_initial_buckets`](/reference/settings/session-settings/grace-hash#grace_hash_join_initial_buckets), rounded up to a power of two. If the in-memory hash table exceeds the spill threshold, ClickHouse doubles the number of buckets and moves the rows that no longer belong to the current bucket. The number of buckets cannot exceed [`grace_hash_join_max_buckets`](/reference/settings/session-settings/grace-hash#grace_hash_join_max_buckets).
 
+If the join starts with one bucket and the number of rows of the right-hand side is known, the first split at the spill threshold goes straight to the number of buckets these rows need. The rows are counted exactly, estimated from statistics, or taken from a previous run of the same join that fit in memory.
+
 **When it is used.** The `hash` and `parallel_hash` algorithms switch to `grace_hash` automatically when the right-hand side exceeds the spill threshold. Selecting `grace_hash` explicitly makes the JOIN partition the right-hand side from the first block, without an in-memory phase. The algorithm supports `INNER`, `LEFT`, `RIGHT`, and `FULL` JOINs with `ALL`, `ANY`, `SEMI`, and `ANTI` strictness.
 
 **Memory and spilling.** Memory use is bounded by the spill threshold. A larger initial number of buckets reduces memory use and increases execution time. The algorithm requires a non-zero spill threshold and configured temporary storage. Without a threshold, ClickHouse skips `grace_hash` when other algorithms are listed in `join_algorithm`, and rejects the query when `grace_hash` is the only value.

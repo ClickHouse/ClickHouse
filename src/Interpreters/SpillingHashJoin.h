@@ -3,6 +3,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
@@ -57,7 +58,8 @@ public:
         size_t max_num_buckets_,
         HashJoinBuildLayout build_layout_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
-        bool any_take_last_row_ = false);
+        bool any_take_last_row_ = false,
+        std::optional<UInt64> right_rows_estimate_ = {});
 
     ~SpillingHashJoin() override;
 
@@ -190,6 +192,8 @@ private:
     size_t max_num_buckets;
     bool any_take_last_row;
     size_t max_bytes_before_external_join;
+    /// Passed to `GraceHashJoin`, see `GraceHashJoin::rehashBuckets`.
+    std::optional<UInt64> right_rows_estimate;
 
     SharedMutex switch_mutex;
     std::atomic<size_t> next_build_stream_to_convert{0};

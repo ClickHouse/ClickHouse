@@ -61,7 +61,8 @@ SpillingHashJoin::SpillingHashJoin(
     size_t max_num_buckets_,
     HashJoinBuildLayout build_layout_,
     const HashJoinStatsCollectingParams & stats_collecting_params_,
-    bool any_take_last_row_)
+    bool any_take_last_row_,
+    std::optional<UInt64> right_rows_estimate_)
     : log(getLogger("SpillingHashJoin"))
     , table_join(std::move(table_join_))
     , left_sample_block(std::move(left_sample_block_))
@@ -71,6 +72,7 @@ SpillingHashJoin::SpillingHashJoin(
     , max_num_buckets(max_num_buckets_)
     , any_take_last_row(any_take_last_row_)
     , max_bytes_before_external_join(table_join->maxBytesBeforeExternalJoin())
+    , right_rows_estimate(right_rows_estimate_)
 {
     hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
     /// Until the build phase ends this join may have to hand its right blocks to `GraceHashJoin`.
@@ -418,7 +420,8 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             tmp_data,
             any_take_last_row,
             max_bytes_before_external_join,
-            getMaxBuildThreads());
+            getMaxBuildThreads(),
+            right_rows_estimate);
         grace_join->initialize(*left_sample_block);
         return grace_join;
     };
