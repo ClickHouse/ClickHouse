@@ -973,3 +973,42 @@ def test_removal_csn_concurrent_rollback_stress(start_cluster):
         )
 
     node.query("DROP TABLE IF EXISTS mt_race_stress SYNC")
+
+
+def test_restart_forgets_deduplication_of_unfinished_insert(start_cluster):
+    """
+    An INSERT whose transaction is unresolved at a hard kill loads rolled back on restart;
+    a retry of its deduplication token must insert its rows, and a replay of the retry must not.
+    """
+    node.query("DROP TABLE IF EXISTS mt_restart_dedup SYNC")
+    node.query(
+        "CREATE TABLE mt_restart_dedup (n Int64) ENGINE=MergeTree ORDER BY n"
+        " SETTINGS non_replicated_deduplication_window=100"
+    )
+
+    insert_a = "INSERT INTO mt_restart_dedup SETTINGS insert_deduplication_token='A' VALUES (1)"
+
+    tx(10, "BEGIN TRANSACTION")
+    tx(10, insert_a)
+
+    node.restart_clickhouse(kill=True)
+    node.query("SYSTEM WAIT LOADING PARTS mt_restart_dedup")
+
+    # The uncommitted part is loaded as an outdated rolled back part.
+    assert (
+        node.query(
+            "SELECT name, active, creation_csn FROM system.parts"
+            " WHERE database='default' AND table='mt_restart_dedup'"
+        )
+        == "all_1_1_0\t0\t18446744073709551615\n"
+    )
+
+    # Red if the retry is deduplicated against the rolled back part (count 0).
+    node.query(insert_a)
+    assert node.query("SELECT count() FROM mt_restart_dedup") == "1\n"
+
+    # Red if a replay of the retried token inserts its rows again (count 2).
+    node.query(insert_a)
+    assert node.query("SELECT count() FROM mt_restart_dedup") == "1\n"
+
+    node.query("DROP TABLE mt_restart_dedup SYNC")

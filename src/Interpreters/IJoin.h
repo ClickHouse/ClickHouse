@@ -188,13 +188,15 @@ public:
     /// the join of a step with its clone: a join can be made anew for a shard and still not be replaceable.
     [[nodiscard]] virtual bool isCloneForShardSupported() const { return isCloneSupported(); }
 
-    /// A new empty join for one of the `num_shards` shards of this join. The joins of the shards run at
-    /// the same time, so what this join may use as a whole, such as memory, is divided between them.
+    /// A new empty join for one of the shards of this join, which `num_streams` of the `total_streams`
+    /// streams of this join build and probe. The joins of the shards run at the same time, so what this
+    /// join may use as a whole, such as memory, is divided between them in proportion to their streams.
     [[nodiscard]] virtual std::shared_ptr<IJoin> cloneForShard(
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader left_sample_block_,
         SharedHeader right_sample_block_,
-        size_t /*num_shards*/) const
+        size_t /*num_streams*/,
+        size_t /*total_streams*/) const
     {
         return clone(table_join_, left_sample_block_, right_sample_block_);
     }
