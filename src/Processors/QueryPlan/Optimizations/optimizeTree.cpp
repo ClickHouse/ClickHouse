@@ -264,6 +264,14 @@ void optimizeTreeFirstPass(
     if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
         return;
 
+    /// a pass over the whole plan, so the local optimizations run again after it
+    if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
+    {
+        ++total_applied_optimizations;
+        if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
+            return;
+    }
+
     if (!optimization_settings.remove_unused_columns)
         return;
 
@@ -403,6 +411,7 @@ void optimizeTreeSecondPass(
             optimizeJoinLogical(frame_node, nodes, optimization_settings);
             optimizeJoinLegacy(frame_node, nodes, optimization_settings);
             useMemoryBufferForCommonSubplanResult(frame_node, optimization_settings);
+            markJoinInputsSortedByKey(frame_node);
         },
         [&](auto & frame_node)
         {
@@ -1069,6 +1078,9 @@ void optimizeTreeSecondPass(
     if (optimization_settings.query_plan_join_shard_by_pk_ranges)
         optimizeJoinByShards(root);
 
+    /// After `optimizeJoinByShards`, which claims its reads first.
+    if (optimization_settings.query_plan_join_shard_by_partitions)
+        optimizeJoinByPartitions(root);
     /// Runs after the filters were pushed down into the reading steps: the mark is detected
     /// from the `__applyFilter` conjunct of the reading step's own filter.
     if (optimization_settings.join_seal_gated_reading)
@@ -1115,7 +1127,7 @@ void optimizeTreeSecondPass(
 
     /// After every optimization that can replace the reading step: the aggregation relies on the layers of the read.
     if (optimization_settings.aggregation_in_order && !optimization_settings.make_distributed_plan)
-        traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeUniqExactInOrderLayers(frame_node); });
+        traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeAggregationInOrderLayers(frame_node); });
 
     /// Run after every optimization that works with `SortingStep`, so that it only changes how the sorting is executed.
     /// Keep `SortingStep` while building distributed fragments; replace it only when optimizing a local executable plan.
