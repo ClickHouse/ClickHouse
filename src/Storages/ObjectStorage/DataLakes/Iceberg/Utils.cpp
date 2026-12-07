@@ -1977,37 +1977,12 @@ CompressionMethod setMetadataCompressionCodecProperty(Poco::JSON::Object::Ptr me
     return compression_method;
 }
 
-static bool isFormatVersion1(const Poco::JSON::Object::Ptr & metadata)
-{
-    return metadata->has(f_format_version) && metadata->getValue<Int32>(f_format_version) == 1;
-}
-
-Poco::JSON::Array::Ptr tryGetPartitionSpecs(const Poco::JSON::Object::Ptr & metadata)
-{
-    if (metadata->has(f_partition_specs))
-        return metadata->getArray(f_partition_specs);
-
-    if (!isFormatVersion1(metadata))
-        return nullptr;
-
-    auto fields = metadata->getArray(f_partition_spec);
-    if (!fields)
-        return nullptr;
-
-    Poco::JSON::Object::Ptr spec = new Poco::JSON::Object;
-    spec->set(f_spec_id, 0);
-    spec->set(f_fields, fields);
-    Poco::JSON::Array::Ptr specs = new Poco::JSON::Array;
-    specs->add(spec);
-    return specs;
-}
-
 Poco::JSON::Object::Ptr getDefaultPartitionSpec(const Poco::JSON::Object::Ptr & metadata)
 {
     const auto specs = tryGetPartitionSpecs(metadata);
     if (!specs)
     {
-        if (isFormatVersion1(metadata))
+        if (tryGetInt32Value(metadata, f_format_version) == 1)
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                 "Cannot resolve the partition spec of Iceberg table metadata: neither '{}' nor '{}' field is present",

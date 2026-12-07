@@ -102,3 +102,12 @@ query "SELECT * FROM ${TABLE} ORDER BY id"
 query "CREATE TABLE ${TABLE_V2} (id Int32, p String) ENGINE = IcebergLocal('${TABLE_V2_DIR}/') PARTITION BY p SETTINGS iceberg_format_version = 2"
 drop_partition_specs "${TABLE_V2_DIR}"
 query "INSERT INTO ${TABLE_V2} VALUES (1, 'a')" 2>&1 | grep -o -m1 'ICEBERG_SPECIFICATION_VIOLATION'
+
+# A manifest without `partition-spec` in its Avro metadata takes the spec from the table metadata, here `partition-spec`:
+# a Dremio table whose manifests have no such key, without `partition-specs` and `default-spec-id`.
+work_dir="${CLICKHOUSE_TEST_UNIQUE_NAME}_dremio"
+rm -rf "./${work_dir}"
+cp -r "$CUR_DIR/data_iceberg/dremio/internal_metadata_inconsistent_partitions" "./${work_dir}"
+python3 -c 'import json, sys; p = sys.argv[1]; m = json.load(open(p)); del m["partition-specs"], m["default-spec-id"]; json.dump(m, open(p, "w"))' "./${work_dir}"/metadata/*.metadata.json
+$CLICKHOUSE_LOCAL --query "SELECT * FROM icebergLocal('$PWD/${work_dir}') WHERE dir1 IS NULL OR dir1 = 'sub_2_1' ORDER BY ALL"
+rm -rf "./${work_dir}"
