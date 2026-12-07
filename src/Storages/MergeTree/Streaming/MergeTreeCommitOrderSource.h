@@ -3,8 +3,8 @@
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
-#include <Storages/MergeTree/Streaming/ReadingPlan/buildReadRoundPipeline.h>
 #include <Storages/MergeTree/Streaming/PartitionsClassification.h>
+#include <Storages/MergeTree/Streaming/ReadManager.h>
 #include <Storages/MergeTree/Streaming/ReadState.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -19,9 +19,7 @@
 #include <Interpreters/StreamingCursor.h>
 
 #include <atomic>
-#include <map>
 #include <optional>
-#include <string>
 
 namespace DB
 {
@@ -29,18 +27,12 @@ namespace DB
 /// Read-round loop streaming source.
 class MergeTreeCommitOrderSource final : public IProcessor
 {
-    struct ReadRound
-    {
-        std::optional<ReadRoundPipeline> pipeline;
-        std::map<std::string, int64_t> safe_block_numbers;
-        ClassifiedPartitions partitions;
-    };
-
     Status prepareImpl();
     Status handleRunningPipeline();
     Status handleShutdown();
-    Status handleReconfiguration(const ClassifiedPartitions & partitions, bool subscription_updated);
+    Status handleReconfiguration(const ClassifiedPartitions & partitions);
     Status handleBoundedReconfiguration(const ClassifiedPartitions & partitions, bool subscription_updated);
+    Status handleUnboundedReconfiguration(const ClassifiedPartitions & partitions);
     void startRound();
     void finishRound();
     void surfaceFinalCursor();
@@ -82,6 +74,8 @@ private:
 
     /// Runtime information
     ReadState read_state;
+    ReadBudget read_budget;
+    ReadManager read_manager;
     int64_t finished_rounds = 0;
     /// Whether the cursor of the bounded read was reported to the query, see `surfaceFinalCursor`. Also read by
     /// `onUpdatePorts`, which the executor may call while another thread prepares this processor.
