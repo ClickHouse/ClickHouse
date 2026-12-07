@@ -686,44 +686,32 @@ private:
         bool else_is_const,
         ColumnArray & res)
     {
-        /// What the loops below read of one argument.
-        struct Source
-        {
-            ColumnArray::OffsetsView offsets;
-            ColumnString::OffsetsView string_offsets;
-            ColumnString::CharsView chars;
-            /// Zero for a constant array: it has one row, which is read for every row of the result.
-            size_t row_mask;
-        };
-
-        const auto get_source = [](const ColumnArray & array, bool is_const)
-        {
-            const auto & strings = assert_cast<const ColumnString &>(array.getData());
-            const size_t row_mask = is_const ? 0 : std::numeric_limits<size_t>::max();
-            return Source{array.getOffsets(), strings.getOffsets(), strings.getChars(), row_mask};
-        };
-
-        /// The two arguments, indexed by the value of the condition.
-        ///
-        /// The row of a constant array is chosen by a mask on the row number, and the mask comes with the argument.
-        /// When it was one more choice, between zero and the row number, on top of the choice of the argument,
-        /// the compiler made a branch of it. That branch follows the condition, which is data: for a random condition
-        /// it was mispredicted for half of the rows, and `if` of a constant array and a full one was 15% slower
-        /// (marking the choice with `__builtin_unpredictable` does not prevent the branch inside a loop).
-        const Source sources[2] = {get_source(else_array, else_is_const), get_source(then_array, then_is_const)};
+        const auto & then_strings = assert_cast<const ColumnString &>(then_array.getData());
+        const auto & else_strings = assert_cast<const ColumnString &>(else_array.getData());
+        const auto & then_offsets_column = assert_cast<const ColumnArray::ColumnOffsets &>(then_array.getOffsetsColumn());
+        const auto & else_offsets_column = assert_cast<const ColumnArray::ColumnOffsets &>(else_array.getOffsetsColumn());
 
         auto & res_offsets = res.getOffsets();
         const size_t rows = cond.size();
         res_offsets.resize(rows);
 
+        /// In both loops the choice is between the two columns, and the views are taken from the chosen column
+        /// inside the loop, not from both columns before it. A view is a pair of values, and a choice between values
+        /// that are known before the loop is a choice that the compiler may turn into a branch. That branch follows
+        /// the condition, which is data: for a random condition it is mispredicted for half of the rows. It happened
+        /// both ways: with the views taken before the loop, the row number of a constant array was chosen by a branch
+        /// on AArch64 (15% slower), and with the views in an array indexed by the condition, the argument was chosen
+        /// by a branch on x86-64 (up to 17% slower). `__builtin_unpredictable` does not prevent it inside a loop.
         size_t elements = 0;
         size_t chars = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            const Source & source = sources[cond[i] != 0];
-            const ssize_t row = static_cast<ssize_t>(i & source.row_mask);
-            elements += source.offsets[row] - source.offsets[row - 1];
-            chars += source.string_offsets[ssize_t(source.offsets[row]) - 1] - source.string_offsets[ssize_t(source.offsets[row - 1]) - 1];
+            const bool from_then = cond[i];
+            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
+            const auto string_offsets = (from_then ? then_strings : else_strings).getOffsets();
+            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            elements += offsets[row] - offsets[row - 1];
+            chars += string_offsets[ssize_t(offsets[row]) - 1] - string_offsets[ssize_t(offsets[row - 1]) - 1];
             res_offsets[i] = elements;
         }
 
@@ -738,17 +726,20 @@ private:
         ColumnString::Offset out_chars_offset = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            const Source & source = sources[cond[i] != 0];
-            const ssize_t row = static_cast<ssize_t>(i & source.row_mask);
+            const bool from_then = cond[i];
+            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
+            const ColumnString & strings = from_then ? then_strings : else_strings;
+            const auto string_offsets = strings.getOffsets();
+            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
 
-            const ssize_t begin = source.offsets[row - 1];
-            const size_t size = source.offsets[row] - source.offsets[row - 1];
-            const size_t chars_begin = source.string_offsets[begin - 1];
-            const size_t chars_size = source.string_offsets[begin + ssize_t(size) - 1] - chars_begin;
+            const ssize_t begin = offsets[row - 1];
+            const size_t size = offsets[row] - offsets[row - 1];
+            const size_t chars_begin = string_offsets[begin - 1];
+            const size_t chars_size = string_offsets[begin + ssize_t(size) - 1] - chars_begin;
 
-            memcpy(out_chars + out_chars_offset, source.chars.data() + chars_begin, chars_size);
+            memcpy(out_chars + out_chars_offset, strings.getChars().data() + chars_begin, chars_size);
             for (size_t k = 0; k < size; ++k)
-                out_offsets[k] = source.string_offsets[begin + ssize_t(k)] - chars_begin + out_chars_offset;
+                out_offsets[k] = string_offsets[begin + ssize_t(k)] - chars_begin + out_chars_offset;
             out_offsets += size;
             out_chars_offset += chars_size;
         }
