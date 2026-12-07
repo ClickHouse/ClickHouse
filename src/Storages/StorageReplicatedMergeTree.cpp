@@ -1,6 +1,8 @@
 #include <Common/timespanFromSeconds.h>
 #include <base/pathToString.h>
 #include <Core/Defines.h>
+#include <Poco/Exception.h>
+#include <Poco/Net/NetException.h>
 
 #include <atomic>
 #include <mutex>
@@ -335,6 +337,9 @@ namespace ErrorCodes
     extern const int FAULT_INJECTED;
     extern const int CANNOT_FORGET_PARTITION;
     extern const int TIMEOUT_EXCEEDED;
+    extern const int NETWORK_ERROR;
+    extern const int SOCKET_TIMEOUT;
+    extern const int ATTEMPT_TO_READ_AFTER_EOF;
 }
 
 namespace ActionLocks
@@ -349,6 +354,43 @@ namespace ActionLocks
     extern const StorageActionBlockType Cleanup;
 }
 
+
+namespace
+{
+
+/// Must be called from a `catch` block. Whether the exception being handled means that the source replica could
+/// not send a part: it is unreachable, refuses or drops the connection, times out, or answers with an error.
+/// Such a failure is specific to the source, so `FETCH PART` and `FETCH PARTITION` may try another source.
+bool isFetchSourceError()
+{
+    try
+    {
+        throw;
+    }
+    catch (const DB::Exception & e)
+    {
+        return e.code() == ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER
+            || e.code() == ErrorCodes::RECEIVED_ERROR_TOO_MANY_REQUESTS
+            || e.code() == ErrorCodes::CANNOT_READ_ALL_DATA
+            || e.code() == ErrorCodes::NETWORK_ERROR
+            || e.code() == ErrorCodes::SOCKET_TIMEOUT
+            || e.code() == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF;
+    }
+    catch (const Poco::Net::NetException &)
+    {
+        return true;
+    }
+    catch (const Poco::TimeoutException &)
+    {
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+}
 
 static const auto QUEUE_UPDATE_ERROR_SLEEP_MS        = 1 * 1000;
 static const auto MUTATIONS_FINALIZING_SLEEP_MS      = 1 * 1000;
@@ -9299,8 +9341,9 @@ void StorageReplicatedMergeTree::fetchPartition(
             throw Exception(ErrorCodes::DUPLICATE_DATA_PART, "Detached part {} already exists.", part_name);
         LOG_INFO(log, "Will fetch part {} from shard {}", part_name, from_);
 
-        for (const String & part_path : part_paths)
+        for (size_t i = 0; i < part_paths.size(); ++i)
         {
+            const String & part_path = part_paths[i];
             try
             {
                 /// part name, metadata, part_path, true, 0, zookeeper
@@ -9308,13 +9351,13 @@ void StorageReplicatedMergeTree::fetchPartition(
                     throw Exception(ErrorCodes::UNFINISHED, "Failed to fetch part {} from {}", part_name, from_);
                 return;
             }
-            catch (const DB::Exception & e)
+            catch (...)
             {
-                if (e.code() != ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER && e.code() != ErrorCodes::RECEIVED_ERROR_TOO_MANY_REQUESTS
-                    && e.code() != ErrorCodes::CANNOT_READ_ALL_DATA)
+                /// The error of the last source is the error of the query.
+                if (i + 1 == part_paths.size() || !isFetchSourceError())
                     throw;
 
-                LOG_INFO(log, "Cannot fetch part {} from {}: {}", part_name, part_path, getExceptionMessage(e, /* with_stacktrace */ false));
+                LOG_INFO(log, "Cannot fetch part {} from {}: {}", part_name, part_path, getCurrentExceptionMessage(/* with_stacktrace */ false));
             }
         }
         return;
@@ -9621,13 +9664,12 @@ void StorageReplicatedMergeTree::fetchPartition(
                         zookeeper,
                         /*try_fetch_shared=*/ false);
                 }
-                catch (const DB::Exception & e)
+                catch (...)
                 {
-                    if (e.code() != ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER && e.code() != ErrorCodes::RECEIVED_ERROR_TOO_MANY_REQUESTS
-                        && e.code() != ErrorCodes::CANNOT_READ_ALL_DATA)
+                    if (!isFetchSourceError())
                         throw;
 
-                    LOG_INFO(log, getExceptionMessageAndPattern(e, /* with_stacktrace */ false));
+                    LOG_INFO(log, "Cannot fetch part {} from {}: {}", part, best_replica_path, getCurrentExceptionMessage(/* with_stacktrace */ false));
                     failed = true;
                 }
 

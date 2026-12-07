@@ -681,6 +681,53 @@ def test_fetch_falls_back_when_same_region_cannot_send(start_cluster):
         apac1.query("DROP TABLE IF EXISTS unsendable_dst SYNC")
 
 
+def test_fetch_falls_back_when_same_region_refuses_connection(start_cluster):
+    src_path = "/clickhouse/tables/fetch_refused_src"
+    zk = start_cluster.get_kazoo_client("zoo1")
+    try:
+        for node, replica in [(apac2, "apac2"), (us3, "us3")]:
+            node.query(
+                f"CREATE TABLE refused_src(key UInt64, data String) ENGINE = ReplicatedMergeTree('{src_path}', '{replica}') ORDER BY tuple() PARTITION BY key"
+                + " SETTINGS geo_replication_control_leader_wait = 1, geo_replication_control_leader_wait_timeout = 60"
+            )
+
+        apac1.query(
+            "CREATE TABLE refused_dst(key UInt64, data String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/fetch_refused_dst', 'apac1') ORDER BY tuple() PARTITION BY key"
+        )
+
+        us3.query("INSERT INTO refused_src SELECT 1, '0'")
+        us3.query("INSERT INTO refused_src SELECT 2, '0'")
+        apac2.query("SYSTEM SYNC REPLICA refused_src")
+
+        # The same-region replica stays active and has all the data, so it is preferred, but its interserver
+        # endpoint refuses connections: point its address in Keeper at a closed port.
+        host_path = f"{src_path}/replicas/apac2/host"
+        address, _ = zk.get(host_path)
+        address = "\n".join(
+            "port: 1" if line.startswith("port: ") else line
+            for line in address.decode().split("\n")
+        )
+        zk.set(host_path, address.encode())
+
+        apac1.query(f"ALTER TABLE refused_dst FETCH PARTITION 1 FROM '{src_path}'")
+
+        part_name = us3.query(
+            "SELECT name FROM system.parts WHERE table = 'refused_src' AND partition_id = '2' AND active"
+        ).strip()
+        apac1.query(f"ALTER TABLE refused_dst FETCH PART '{part_name}' FROM '{src_path}'")
+
+        detached = apac1.query(
+            "SELECT partition_id FROM system.detached_parts WHERE table = 'refused_dst' ORDER BY partition_id"
+        ).split()
+        assert detached == ["1", "2"], "Expected parts of partitions 1 and 2 to be fetched from the out-of-region replica, got {}".format(detached)
+
+    finally:
+        zk.stop()
+        for node in [apac2, us3]:
+            node.query("DROP TABLE IF EXISTS refused_src SYNC")
+        apac1.query("DROP TABLE IF EXISTS refused_dst SYNC")
+
+
 def test_fetch_partition_falls_back_when_same_region_has_no_partition(start_cluster):
     src_path = "/clickhouse/tables/fetch_partition_fallback_src"
     try:
