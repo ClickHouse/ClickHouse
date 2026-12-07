@@ -1,0 +1,20 @@
+-- every row matches
+20000
+20000
+20000
+20000
+-- no row matches
+0
+0
+-- the default stays: NaN hidden by the bounds of a float, NULL turned into a value, a set
+6600
+6600
+200
+-- negated and merged with a condition on the column
+0
+9899
+-- a part without statistics: the bounds do not cover its rows
+66
+-- PREWHERE runs the selective condition first: toFloat64(x) > 0 rejects no row
+1
+0

@@ -721,6 +721,41 @@ TEST(Statistics, LikeSelectivity)
     EXPECT_EQ(notilike_direct_rows, 9000u);
 }
 
+/// A condition on a function of a column is decided by the column's bounds without metadata, as the Cascades
+/// optimizer calls the estimator.
+TEST(Statistics, FunctionOfColumnDecidedByBounds)
+{
+    tryRegisterFunctions();
+    tryRegisterAggregateFunctions();
+
+    const DataTypePtr int64 = std::make_shared<DataTypeInt64>();
+    const DataTypePtr float64 = std::make_shared<DataTypeFloat64>();
+    MutableColumnPtr i_column = int64->createColumn();
+    MutableColumnPtr f_column = float64->createColumn();
+    for (Int64 value = 100; value < 200; ++value)
+    {
+        i_column->insert(value);
+        f_column->insert(static_cast<Float64>(value));
+    }
+    auto i_stats = createTestStats({StatisticsType::Basic}, int64);
+    i_stats->build(std::move(i_column));
+    auto f_stats = createTestStats({StatisticsType::Basic}, float64);
+    f_stats->build(std::move(f_column));
+
+    ConditionSelectivityEstimatorBuilder builder(getContext().context);
+    builder.addStatistics("i", i_stats);
+    builder.addStatistics("f", f_stats);
+    builder.incrementRowCount(100);
+    auto estimator = builder.getEstimator();
+    NamesAndTypesList columns{{"i", int64}, {"f", float64}};
+
+    EXPECT_EQ(estimateRowsFor(estimator, "toFloat64(f) > 0", columns), 100u);
+    EXPECT_EQ(estimateRowsFor(estimator, "i + 1 > 0", columns), 100u);
+    EXPECT_EQ(estimateRowsFor(estimator, "intDiv(i, 10) > 1000", columns), 0u);
+    /// The bounds of a float column do not show NaN, so no row matching is not claimed.
+    EXPECT_EQ(estimateRowsFor(estimator, "toFloat64(f) > 1000", columns), 33u);
+}
+
 /// STID 3524-3a4b (nullability) and STID 2404-35eb (value type): a statistics collector is declared
 /// on one column type, then the block column reaching `build` has a different type (a pending MODIFY
 /// COLUMN mutation, or an asymmetric merge where `structureEquals` only compares statistics types and
