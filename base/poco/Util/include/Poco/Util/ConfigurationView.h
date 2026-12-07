@@ -47,12 +47,7 @@ namespace Util
     /// A ConfigurationView is most useful in combination with a
     /// LayeredConfiguration.
     ///
-    /// If a property is not found in the view, it is searched in
-    /// the original configuration. Given the above example configuration,
-    /// the property named "config.value1" will still be found in the view.
-    ///
-    /// The main reason for this is that placeholder expansion (${property})
-    /// still works as expected given a ConfigurationView.
+    /// Only the properties under the prefix are visible through the view.
     {
     public:
         ConfigurationView(const std::string & prefix, AbstractConfiguration * pConfig);
