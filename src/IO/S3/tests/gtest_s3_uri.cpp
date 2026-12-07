@@ -70,24 +70,63 @@ TEST(IOTestS3URI, UserInfoIsRejected)
 
     for (const auto style : {S3UriStyle::AUTO, S3UriStyle::PATH, S3UriStyle::VIRTUAL_HOSTED})
     {
-        rejected("http://usr:SECRET@minio1:9001/root/key", style);
-        rejected("http://SECRET@minio1:9001/root/key", style);
-        rejected("https://usr:SECRET@s3.us-east-1.amazonaws.com/bucket-name/key", style);
-        rejected("https://usr:SECRET@bucket-name.s3.us-east-1.amazonaws.com/key", style);
-        rejected("http://usr:SECRET@minio1:9001/root/data/file_??.csv", style);
+        rejected("http://usr:pw@minio1:9001/root/key", style);
+        rejected("http://usr@minio1:9001/root/key", style);
+        rejected("https://usr:pw@s3.us-east-1.amazonaws.com/bucket-name/key", style);
+        rejected("https://usr:pw@bucket-name.s3.us-east-1.amazonaws.com/key", style);
+        rejected("http://usr:pw@minio1:9001/root/data/file_??.csv", style);
+        /// `Poco::URI` gives an empty user information for these.
+        rejected("http://usr:pw@@minio1:9001/root/key", style);
+        rejected("http://@minio1:9001/root/key", style);
     }
 
     /// The constructor encodes a '?' that is not a query and parses the URL again. It examines this result too.
-    rejected("http://minio1:9001?SECRET@minio1:9001/root/key", S3UriStyle::AUTO);
+    rejected("http://usr?pw@minio1:9001/root/key", S3UriStyle::AUTO);
     /// The user information before the scheme mapping is rejected too.
-    rejected("s3://usr:SECRET@bucket-name/key", S3UriStyle::AUTO);
+    rejected("s3://usr:pw@bucket-name/key", S3UriStyle::AUTO);
+    rejected("s3://usr@@bucket-name/key", S3UriStyle::AUTO);
+}
+
+/// A definition stored before the check may have user information. Without `reject_user_info` it is ignored.
+TEST(IOTestS3URI, UserInfoInStoredDefinition)
+{
+    using namespace DB;
+
+    const auto parse = [](const std::string & url)
+    {
+        return S3::URI(
+            url,
+            /* allow_archive_path_syntax */ false,
+            /* keep_presigned_query_parameters */ true,
+            S3UriStyle::AUTO,
+            /* validate_bucket_name */ true,
+            /* reject_user_info */ false);
+    };
+
+    for (const auto * url : {"http://usr:pw@minio1:9001/root/key", "http://usr:pw@@minio1:9001/root/key", "http://@minio1:9001/root/key"})
+    {
+        const auto uri = parse(url);
+        EXPECT_TRUE(uri.user_info_ignored) << url;
+        EXPECT_EQ(uri.uri.getUserInfo(), "") << url;
+        EXPECT_EQ(uri.endpoint, "http://minio1:9001") << url;
+        EXPECT_EQ(uri.bucket, "root") << url;
+        EXPECT_EQ(uri.key, "key") << url;
+    }
+
+    const auto virtual_hosted = parse("https://usr:pw@bucket-name.s3.us-east-1.amazonaws.com/key");
+    EXPECT_TRUE(virtual_hosted.user_info_ignored);
+    EXPECT_EQ(virtual_hosted.endpoint, "https://s3.us-east-1.amazonaws.com");
+    EXPECT_EQ(virtual_hosted.bucket, "bucket-name");
+    EXPECT_EQ(virtual_hosted.key, "key");
+
+    EXPECT_FALSE(parse("http://minio1:9001/root/key").user_info_ignored);
 }
 
 TEST(IOTestS3URI, MakeEndpoint)
 {
     using namespace DB;
 
-    EXPECT_EQ(S3::URI::makeEndpoint(Poco::URI("http://usr:SECRET@minio1:9001/root/key")), "http://minio1:9001");
+    EXPECT_EQ(S3::URI::makeEndpoint(Poco::URI("http://usr:pw@minio1:9001/root/key")), "http://minio1:9001");
     EXPECT_EQ(S3::URI::makeEndpoint(Poco::URI("https://s3.us-east-1.amazonaws.com:443/bucket-name")), "https://s3.us-east-1.amazonaws.com");
     EXPECT_EQ(S3::URI::makeEndpoint(Poco::URI("http://[::1]:9000/root/key?versionId=1")), "http://[::1]:9000");
 

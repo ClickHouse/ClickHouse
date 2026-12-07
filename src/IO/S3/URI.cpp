@@ -9,6 +9,7 @@
 #include <Common/quoteString.h>
 #include <Common/re2.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/StringUtils.h>
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/parseURI.h>
 
@@ -93,10 +94,35 @@ String maskedQuotedString(String value)
     return quoteString(value);
 }
 
+/// True if the authority (from "://" to the next '/', '?' or '#') has '@'. Unlike `Poco::URI::getUserInfo`,
+/// this also finds an empty user information, as in `http://@host` or `http://user@@host`.
+bool authorityHasUserInfo(std::string_view url)
+{
+    const size_t scheme_end = url.find("://");
+    if (scheme_end == std::string_view::npos || scheme_end == 0
+        || !std::ranges::all_of(url.substr(0, scheme_end), [](char c) { return isAlphaNumericASCII(c) || c == '+' || c == '-' || c == '.'; }))
+        return false;
+
+    const size_t authority_begin = scheme_end + 3;
+    const size_t authority_end = std::min(url.find_first_of("/?#", authority_begin), url.size());
+    return url.substr(authority_begin, authority_end - authority_begin).contains('@');
+}
+
+/// The URL as written, and with the scheme mapping applied.
+bool hasUserInfo(const String & url)
+{
+    return authorityHasUserInfo(url) || authorityHasUserInfo(URI::applySchemeMapper(url));
+}
+
 }
 
 URI::URI(
-    std::string_view uri_, bool allow_archive_path_syntax, bool keep_presigned_query_parameters, S3UriStyle uri_style, bool validate_bucket_name)
+    std::string_view uri_,
+    bool allow_archive_path_syntax,
+    bool keep_presigned_query_parameters,
+    S3UriStyle uri_style,
+    bool validate_bucket_name,
+    bool reject_user_info)
 {
     /// Case when AWS Private Link Interface is being used
     /// E.g. (bucket.vpce-07a1cd78f1bd55c5f-j3a3vg6w.s3.us-east-1.vpce.amazonaws.com/bucket-name/key)
@@ -111,6 +137,8 @@ URI::URI(
     uri = parseURI(String(uri_str));
     /// Keep a copy of how Poco parsed the original string before any mapping
     Poco::URI original_uri{String(uri_str)};
+    /// Examined again below, after the encoding of '?'.
+    bool has_user_info = !original_uri.getUserInfo().empty() || hasUserInfo(String(uri_str));
     bool looks_like_presigned = false;
     for (const auto & [qk, qv] : getURIQueryParameters(original_uri))
     {
@@ -151,14 +179,20 @@ URI::URI(
         String uri_with_question_mark_encode;
         Poco::URI::encode(uri_, "?", uri_with_question_mark_encode);
         uri = parseURI(uri_with_question_mark_encode);
+        has_user_info = has_user_info || hasUserInfo(uri_with_question_mark_encode);
         if (!mapper.empty())
             URIConverter::modifyURI(uri, mapper);
     }
 
-    /// S3 URLs do not support user information. Examine the URL before and after the scheme mapping
-    /// and the encoding of '?' above. Do not put the URL into the message, because it contains a secret.
-    if (!original_uri.getUserInfo().empty() || !uri.getUserInfo().empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
+    has_user_info = has_user_info || !uri.getUserInfo().empty();
+    if (has_user_info)
+    {
+        /// Do not put the URL into the message, because it contains a secret.
+        if (reject_user_info)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
+        uri.setUserInfo("");
+        user_info_ignored = true;
+    }
 
     /// Defer handling of non-versionId, non-presigned queries until after style detection.
 

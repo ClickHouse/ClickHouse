@@ -88,6 +88,7 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
 {
     const auto context = args.getLocalContext();
     configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, context);
+    configuration->ignore_url_user_info = configuration->is_replayed_definition;
     StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, context, false, &args.table_id);
 
     // Format settings come from the server's settings, as for `File` and `URL`, plus the SETTINGS clause. Not from the

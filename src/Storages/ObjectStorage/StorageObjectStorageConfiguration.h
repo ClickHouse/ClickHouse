@@ -448,6 +448,10 @@ public:
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
 
+    /// Set by the storage or the table function when the definition is replayed from stored metadata. Such a definition
+    /// may have an S3 URL with user information from an older version: it is ignored with a warning, not rejected.
+    bool ignore_url_user_info = false;
+
     /// Set by `initialize` when the arguments come from a named collection.
     bool initialized_from_named_collection = false;
 

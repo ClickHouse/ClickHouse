@@ -149,14 +149,19 @@ ObjectStoragePtr ObjectStorageFactory::create(
 namespace
 {
 
-S3::URI getS3URI(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, const ContextPtr & context, S3UriStyle uri_style)
+S3::URI getS3URI(
+    const Poco::Util::AbstractConfiguration & config,
+    const std::string & config_prefix,
+    const ContextPtr & context,
+    S3UriStyle uri_style,
+    bool reject_user_info)
 {
     String endpoint = context->getMacros()->expand(config.getString(config_prefix + ".endpoint"));
     String endpoint_subpath;
     if (config.has(config_prefix + ".endpoint_subpath"))
         endpoint_subpath = context->getMacros()->expand(config.getString(config_prefix + ".endpoint_subpath"));
 
-    S3::URI uri((fs::path(endpoint) / endpoint_subpath).string(), false, true, uri_style);
+    S3::URI uri((fs::path(endpoint) / endpoint_subpath).string(), false, true, uri_style, true, reject_user_info);
 
     /// An empty key remains empty.
     if (!uri.key.empty() && !uri.key.ends_with('/'))
@@ -178,11 +183,7 @@ static std::string getEndpoint(
 /// host[:port]/bucket of an S3 endpoint, as in an <s3_bucket> entry.
 static std::string getS3BucketEntry(const S3::URI & uri)
 {
-    Poco::URI endpoint_uri(uri.endpoint);
-    std::string host_and_port = endpoint_uri.getAuthority();
-    if (auto at = host_and_port.rfind('@'); at != std::string::npos)
-        host_and_port.erase(0, at + 1);
-    return host_and_port + "/" + uri.bucket;
+    return Poco::URI(uri.endpoint).getAuthority() + "/" + uri.bucket;
 }
 
 static void registerS3ObjectStorage(ObjectStorageFactory & factory)
@@ -200,7 +201,17 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
         auto endpoint = getEndpoint(config, config_prefix, context);
         auto settings = std::make_unique<S3Settings>();
         settings->loadFromConfigForObjectStorage(config, config_prefix, context->getSettingsRef(), parseURI(endpoint).getScheme(), true);
-        auto uri = getS3URI(config, config_prefix, context, settings->auth_settings[S3AuthSetting::uri_style]);
+        /// Only a disk defined by a query rejects user information in the endpoint. A disk from the server config
+        /// or from existing metadata may have it from an older version: it is ignored, so that the disk still loads.
+        const bool reject_user_info = remote_host_filter_check == RemoteHostFilterCheck::Enforce;
+        const auto uri_style = settings->auth_settings[S3AuthSetting::uri_style].value;
+        auto uri = getS3URI(config, config_prefix, context, uri_style, reject_user_info);
+        if (uri.user_info_ignored)
+            LOG_WARNING(
+                getLogger("ObjectStorageFactory"),
+                "The endpoint of disk `{}` has user information. User information is not supported in an S3 URL, so it is "
+                "ignored. Remove it from the disk definition.",
+                name);
         /// The endpoint of a disk created in SQL is user input, so it is subject to `remote_url_allow_hosts`
         /// like the URL of an `s3` table; checked before the client is built, which already talks to the endpoint.
         /// For a disk loaded from existing metadata a rejection is only reported: throwing here would fail
@@ -214,7 +225,11 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
             warnAboutDiskNotAllowedByRemoteHostFilter(
                 name, s3_bucket_entry, fmt::format("<s3_bucket>{}</s3_bucket>", s3_bucket_entry), context->getGlobalContext());
         }
-        auto client = getClient(endpoint, *settings, context, /* for_disk_s3 */ true, name);
+        /// The same URI as `getClient(endpoint, ...)` makes, with the same rule for user information.
+        S3::URI client_uri(endpoint, false, true, uri_style, true, reject_user_info);
+        if (!client_uri.key.ends_with('/'))
+            client_uri.key.push_back('/');
+        auto client = getClient(client_uri, *settings, context, /* for_disk_s3 */ true, name);
         auto key_generator = getKeyGenerator(uri, config, config_prefix);
 
         return std::make_shared<S3ObjectStorage>(std::move(client), std::move(settings), uri, s3_capabilities, key_generator, name);
