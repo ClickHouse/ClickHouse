@@ -6,6 +6,7 @@ from datetime import datetime
 import pandas as pd
 import pyarrow as pa
 import pytest
+import requests
 from pyiceberg.catalog.rest import RestCatalog
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
@@ -69,7 +70,7 @@ def create_table(
 
 
 def create_clickhouse_iceberg_database(
-    started_cluster, node, name, additional_settings={}
+    started_cluster, node, name, additional_settings={}, url=BASE_URL
 ):
     settings = {
         "catalog_type": "rest",
@@ -83,7 +84,7 @@ def create_clickhouse_iceberg_database(
         f"""
 DROP DATABASE IF EXISTS {name};
 SET allow_database_iceberg=true;
-CREATE DATABASE {name} ENGINE = DataLakeCatalog('{BASE_URL}', 'minio', '{minio_secret_key}')
+CREATE DATABASE {name} ENGINE = DataLakeCatalog('{url}', 'minio', '{minio_secret_key}')
 SETTINGS {",".join((k+"="+repr(v) for k, v in settings.items()))}
     """
     )
@@ -96,13 +97,13 @@ def get_nessie_local_url(cluster):
     return f"http://localhost:{cluster.iceberg_rest_catalog_port}/iceberg/"
 
 
-def load_catalog_impl(started_cluster):
+def load_catalog_impl(started_cluster, branch=""):
     s3_endpoint = f"http://{started_cluster.minio_ip}:{started_cluster.minio_port}"
 
     return RestCatalog(
         name="my_catalog",
         warehouse=WAREHOUSE_NAME,
-        uri=get_nessie_local_url(started_cluster),
+        uri=get_nessie_local_url(started_cluster) + branch,
         token="dummy",
         **{
             "s3.endpoint": s3_endpoint,
@@ -587,3 +588,42 @@ def test_invalid_auth_header_format(started_cluster):
             """
         )
     assert "Invalid auth header format" in str(err.value)
+
+
+def test_branch_url(started_cluster):
+    node = started_cluster.instances["node1"]
+    nessie_url = f"http://localhost:{started_cluster.iceberg_rest_catalog_port}"
+    branch = f"branch_{uuid.uuid4().hex[:8]}"
+
+    main = requests.get(f"{nessie_url}/api/v2/trees/main").json()["reference"]
+    requests.post(
+        f"{nessie_url}/api/v2/trees", params={"name": branch, "type": "BRANCH"}, json=main
+    ).raise_for_status()
+
+    schema = Schema(NestedField(field_id=1, name="id", field_type=DoubleType(), required=False))
+    main_table = (f"{branch}_main_ns", "t")
+    branch_table = (f"{branch}_branch_ns", "t")
+    for catalog, (namespace, table) in [
+        (load_catalog_impl(started_cluster), main_table),
+        (load_catalog_impl(started_cluster, branch), branch_table),
+    ]:
+        catalog.create_namespace((namespace,))
+        catalog.create_table(
+            (namespace, table), schema=schema, properties={"write.metadata.compression-codec": "none"}
+        )
+
+    # `auth_header` makes the database alterable; Nessie runs without authentication.
+    create_clickhouse_iceberg_database(
+        started_cluster, node, "nessie_branch", {"auth_header": "Authorization: Bearer dummy"}, url=BASE_URL + branch
+    )
+
+    def check_tables():
+        tables = node.query("SHOW TABLES FROM nessie_branch").split()
+        assert ".".join(branch_table) in tables
+        assert ".".join(main_table) not in tables
+
+    check_tables()
+    # Reloads the config, which must again be the one of the branch.
+    node.query("ALTER DATABASE nessie_branch MODIFY SETTING auth_header = 'Authorization: Bearer dummy2'")
+    check_tables()
+    node.query("DROP DATABASE nessie_branch")
