@@ -42,9 +42,7 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
 
         for (const auto & manifest_entry : manifest_keys)
         {
-            /// Manifest files are immutable and shared between snapshots, so each is read once.
-            if (!files.manifest_paths.insert(manifest_entry.manifest_file_path).second)
-                continue;
+            files.manifest_paths.insert(manifest_entry.manifest_file_path);
 
             auto entries_handle = getManifestFileEntriesHandle(
                 object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id);
@@ -133,7 +131,7 @@ ReachableFilesResult collectReachableFiles(
     const std::shared_ptr<DataLake::ICatalog> & catalog,
     const String & table_identifier)
 {
-    auto [version, metadata_path, compression_method, _] = getLatestMetadataFileAndVersionWithCatalog(
+    auto [version, metadata_path, compression_method] = getLatestMetadataFileAndVersionWithCatalog(
         object_storage,
         catalog,
         table_identifier,
@@ -177,7 +175,6 @@ ReachableFilesResult collectReachableFiles(
     }
 
     Int32 current_schema_id = metadata->getValue<Int32>(f_current_schema_id);
-    persistent_table_components.schema_processor->registerMetadata(metadata);
 
     auto snapshot_files = collectSnapshotReferencedFiles(
         snapshots, object_storage, persistent_table_components, context, log, current_schema_id);
