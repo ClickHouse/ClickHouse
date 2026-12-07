@@ -1821,10 +1821,14 @@ ObjectInfoPtr ObjectStorageQueueSource::FileIterator::next(size_t processor)
                 /// default (non-hash-ring-batched) claim path and Ordered mode's bucketed path,
                 /// which both funnel through this same call when a bucket has no cached file
                 /// metadata yet (see bucket_info.keys.emplace_back(object_info, nullptr) above).
+                /// The cleanup goes first: the metric update allocates and can throw, and an
+                /// exception from this handler is not caught by the sibling `catch (...)`, so
+                /// the unresolved claim of the file would stay registered and block its ordering
+                /// domain forever.
+                onSetProcessingException(object_info);
                 DimensionalMetrics::add(
                     DimensionalMetrics::ObjectStorageQueueFailures,
                     {storage_id.getDatabaseName(), storage_id.getTableName(), "set_processing", String(magic_enum::enum_name(e.code))});
-                onSetProcessingException(object_info);
                 throw;
             }
             catch (...)
