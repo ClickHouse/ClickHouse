@@ -18,11 +18,13 @@ CREATE TABLE t_distributed AS t_mt ENGINE = Distributed(test_shard_localhost, cu
 CREATE TABLE t_merge AS t_mt ENGINE = Merge(currentDatabase(), '^t_mt$');
 CREATE TABLE t_null AS t_mt ENGINE = Null;
 CREATE VIEW t_view AS SELECT * FROM t_mt;
+CREATE TABLE t_merge_function AS merge(currentDatabase(), '^t_mt$');
 
 INSERT INTO t_mt SELECT number, arrayMap(j -> toFloat32(number * 100 + j + 1), range(8)) FROM numbers(16);
 SELECT count(), min(length(vec.quantized)) FROM t_distributed;
 SELECT count(), min(length(vec.quantized)) FROM t_merge;
 
+DROP TABLE t_merge_function;
 DROP TABLE t_view;
 DROP TABLE t_null;
 DROP TABLE t_merge;

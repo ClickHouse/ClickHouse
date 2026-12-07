@@ -250,7 +250,7 @@ public:
     /// Returns true if the storage supports columns with dynamic structure (like JSON or Dynamic types).
     virtual bool supportsColumnsWithDynamicStructure() const { return false; }
 
-    /// Returns true if the storage can serve the subcolumns of a column with the `Quantized` codec.
+    /// Returns true if a column with the `Quantized` codec is allowed: the storage stores its codes, or no data of its own.
     virtual bool supportsQuantizedCodec() const { return false; }
 
     /// Returns true if a storage snapshot captured now can be read later and is guaranteed to return
