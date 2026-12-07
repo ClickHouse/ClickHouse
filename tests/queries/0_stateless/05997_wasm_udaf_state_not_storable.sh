@@ -64,5 +64,12 @@ SELECT ${P}avgMerge(s) FROM (SELECT ${P}avgState(x) AS s FROM src GROUP BY k);
 
 DROP TABLE src;
 DROP FUNCTION ${P}avg;
-DELETE FROM system.webassembly_modules WHERE name = '${MODULE}';
 EOF
+
+# The query on the other shard can still run after the initiator fails. It holds the function, and so the module.
+for _ in {1..60}
+do
+    error=$(${CLICKHOUSE_CLIENT} --query "DELETE FROM system.webassembly_modules WHERE name = '${MODULE}'" 2>&1) && break
+    sleep 0.5
+done
+echo -n "$error"

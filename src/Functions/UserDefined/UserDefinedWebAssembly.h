@@ -162,8 +162,20 @@ public:
     /// Returns true if function was removed
     bool dropIfExists(const String & function_name);
 
-    /// Returns all registered WASM functions with their metadata for introspection (e.g. system.functions).
-    VectorWithMemoryTracking<RegisteredFunction> getAllFunctions() const;
+    /// The description of a registered function for introspection (e.g. `system.functions`).
+    /// It holds no function object: a module cannot be deleted while a function that refers to it is alive.
+    struct FunctionInfo
+    {
+        String sql_name;
+        bool is_aggregate = false;
+        Strings argument_names;
+        Strings argument_type_names;
+        /// Empty when the function has no result type.
+        String result_type_name;
+        ASTPtr create_query;
+    };
+
+    VectorWithMemoryTracking<FunctionInfo> getAllFunctions() const;
 
     static UserDefinedWebAssemblyFunctionFactory & instance();
 private:

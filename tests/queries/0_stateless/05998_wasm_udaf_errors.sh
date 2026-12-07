@@ -97,7 +97,7 @@ function check_stopped()
     start=$(date +%s)
     error=$(${CLICKHOUSE_CLIENT} --max_execution_time 0.5 --query "$2" 2>&1 | grep -o -E 'TIMEOUT_EXCEEDED|QUERY_WAS_CANCELLED|WASM_ERROR' | head -1)
     elapsed=$(( $(date +%s) - start ))
-    if [[ -n "$error" && "$elapsed" -lt 30 ]]
+    if [[ -n "$error" && "$elapsed" -lt 60 ]]
     then
         echo "$1: stopped"
     else

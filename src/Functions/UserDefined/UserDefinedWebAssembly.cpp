@@ -775,13 +775,29 @@ bool UserDefinedWebAssemblyFunctionFactory::dropIfExists(const String & function
     return removed;
 }
 
-VectorWithMemoryTracking<UserDefinedWebAssemblyFunctionFactory::RegisteredFunction> UserDefinedWebAssemblyFunctionFactory::getAllFunctions() const
+VectorWithMemoryTracking<UserDefinedWebAssemblyFunctionFactory::FunctionInfo> UserDefinedWebAssemblyFunctionFactory::getAllFunctions() const
 {
     std::shared_lock lock(registry_mutex);
-    VectorWithMemoryTracking<RegisteredFunction> result;
+    VectorWithMemoryTracking<FunctionInfo> result;
     result.reserve(registry.size());
     for (const auto & [sql_name, entry] : registry)
-        result.push_back(RegisteredFunction{sql_name, entry.function, entry.aggregate_function, entry.create_query});
+    {
+        const auto * aggregate = entry.aggregate_function.get();
+        const auto & argument_types = aggregate ? aggregate->argument_types : entry.function->getArguments();
+        const auto & result_type = aggregate ? aggregate->result_type : entry.function->getResultType();
+
+        FunctionInfo info;
+        info.sql_name = sql_name;
+        info.is_aggregate = aggregate != nullptr;
+        info.argument_names = aggregate ? aggregate->argument_names : entry.function->getArgumentNames();
+        info.argument_type_names.reserve(argument_types.size());
+        for (const auto & type : argument_types)
+            info.argument_type_names.push_back(type->getName());
+        if (result_type)
+            info.result_type_name = result_type->getName();
+        info.create_query = entry.create_query;
+        result.push_back(std::move(info));
+    }
     return result;
 }
 
