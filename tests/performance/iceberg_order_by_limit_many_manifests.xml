@@ -1,0 +1,66 @@
+<test>
+    <!-- Planning of `ORDER BY ... LIMIT` over an Iceberg table with many manifests.
+         Before reading, the planner walks every manifest of the snapshot to decide whether the files are sorted
+         by the sorting key (read in order) and whether lazy materialization can be used.
+         Setup creates one data manifest per INSERT commit: 14 x 14 = 196 manifests of one 500-row data file each.
+         The metadata cache is off for the queried twin, so every run reads all manifests again.
+         The second query has a filter that prunes every data file, so it spends its time in planning only. -->
+    <settings>
+        <allow_insert_into_iceberg>1</allow_insert_into_iceberg>
+        <iceberg_metadata_log_level>none</iceberg_metadata_log_level>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>a</name>
+            <values>
+                <value>0</value>
+                <value>1</value>
+                <value>2</value>
+                <value>3</value>
+                <value>4</value>
+                <value>5</value>
+                <value>6</value>
+                <value>7</value>
+                <value>8</value>
+                <value>9</value>
+                <value>10</value>
+                <value>11</value>
+                <value>12</value>
+                <value>13</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>b</name>
+            <values>
+                <value>0</value>
+                <value>1</value>
+                <value>2</value>
+                <value>3</value>
+                <value>4</value>
+                <value>5</value>
+                <value>6</value>
+                <value>7</value>
+                <value>8</value>
+                <value>9</value>
+                <value>10</value>
+                <value>11</value>
+                <value>12</value>
+                <value>13</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>DROP TABLE IF EXISTS perf_iceberg_order_by_limit</create_query>
+    <create_query>CREATE TABLE perf_iceberg_order_by_limit (id Int64, data String) ENGINE = IcebergLocal(concat(getServerSetting('user_files_path'), '/perf_iceberg_order_by_limit/')) ORDER BY id</create_query>
+    <create_query>INSERT INTO perf_iceberg_order_by_limit SELECT toInt64(number + ({a} * 14 + {b}) * 500), toString(number) FROM numbers(500)</create_query>
+    <!-- use_iceberg_metadata_files_cache is read when the table is created, so this twin reads all 196 manifests on every run. -->
+    <create_query>DROP TABLE IF EXISTS perf_iceberg_order_by_limit_cold</create_query>
+    <create_query>CREATE TABLE perf_iceberg_order_by_limit_cold ENGINE = IcebergLocal(concat(getServerSetting('user_files_path'), '/perf_iceberg_order_by_limit/')) SETTINGS use_iceberg_metadata_files_cache = 0</create_query>
+
+    <query>SELECT id, data FROM perf_iceberg_order_by_limit_cold ORDER BY id LIMIT 10</query>
+    <query>SELECT id, data FROM perf_iceberg_order_by_limit_cold WHERE id &lt; 0 ORDER BY id LIMIT 10</query>
+
+    <drop_query>DROP TABLE IF EXISTS perf_iceberg_order_by_limit_cold</drop_query>
+    <drop_query>DROP TABLE IF EXISTS perf_iceberg_order_by_limit</drop_query>
+</test>
