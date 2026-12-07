@@ -1227,7 +1227,7 @@ TEST(HTTPConnectionPoolResponse, RejectsSwitchingProtocols)
     auto connection = getPooledConnection(server);
     sendGet(*connection);
     Poco::Net::HTTPResponse response;
-    ASSERT_THROW(connection->receiveResponse(response), Poco::Net::MessageException);
+    ASSERT_THROW(connection->receiveResponse(response), Poco::Net::MalformedMessageException);
     ASSERT_FALSE(connection->connected());
 }
 
@@ -1241,7 +1241,7 @@ TEST(HTTPConnectionPoolResponse, InterimResponsesAreLimited)
     auto connection = getPooledConnection(server);
     sendGet(*connection);
     Poco::Net::HTTPResponse response;
-    ASSERT_THROW(connection->receiveResponse(response), Poco::Net::MessageException);
+    ASSERT_THROW(connection->receiveResponse(response), Poco::Net::MalformedMessageException);
 }
 
 TEST(HTTPClientSessionEarlyResponse, SkipsInterimResponses)

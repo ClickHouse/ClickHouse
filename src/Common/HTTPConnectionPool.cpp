@@ -537,7 +537,7 @@ private:
             if (response.getStatus() == Poco::Net::HTTPResponse::HTTP_SWITCHING_PROTOCOLS)
             {
                 reset();
-                throw Poco::Net::MessageException(
+                throw Poco::Net::MalformedMessageException(
                     "Unexpected HTTP response 101 Switching Protocols to a request that does not ask for a protocol upgrade");
             }
 
