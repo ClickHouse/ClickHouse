@@ -368,14 +368,23 @@ NetCDFTableLayout getNetCDFTableLayout(const NetCDFHeader & header, const Format
 
     layout.row_axes = orderRowAxes(layout.axis_dimensions.size(), variable_axes);
 
-    layout.num_rows = 1;
+    bool has_empty_row_axis = false;
     for (size_t axis_id : layout.row_axes)
     {
         UInt64 length = header.dimensions[layout.axis_dimensions[axis_id]].length;
         layout.row_axis_lengths.push_back(length);
-        if (common::mulOverflow(layout.num_rows, length, layout.num_rows))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-                "The number of rows of the NetCDF file does not fit in 64 bits");
+        has_empty_row_axis |= length == 0;
+    }
+
+    /// An empty axis makes the Cartesian product empty whatever the lengths of the other axes are,
+    /// so the product of the other axes may not fit in 64 bits, wherever the empty axis is.
+    layout.num_rows = has_empty_row_axis ? 0 : 1;
+    if (!has_empty_row_axis)
+    {
+        for (UInt64 length : layout.row_axis_lengths)
+            if (common::mulOverflow(layout.num_rows, length, layout.num_rows))
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                    "The number of rows of the NetCDF file does not fit in 64 bits");
     }
 
     UnorderedMapWithMemoryTracking<std::string_view, size_t> variable_ids;
