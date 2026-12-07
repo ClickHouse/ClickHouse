@@ -76,7 +76,7 @@ size_t getQueryHardRoom()
 }
 
 /// The most that the keys or hashes built for a whole block may take. They only save time, so they leave the query at least as
-/// much memory as they take, besides the `key_copy_bytes` that the insert of the block may copy into the arenas.
+/// much memory as they take, besides the `key_copy_bytes` that the inserts may copy into the arenas.
 size_t maxSavedKeyBytes(size_t key_copy_bytes = 0)
 {
     const size_t room = getQueryHardRoom();
@@ -108,6 +108,14 @@ size_t keyColumnBytes(const ColumnRawPtrs & key_columns)
     for (const auto * column : key_columns)
         bytes += column->byteSize();
     return bytes;
+}
+
+/// What the inserts of the waiting blocks and of a block with `key_columns` may copy into the arenas.
+size_t keyCopyBytes(const HashJoinBuildState & state, const ColumnRawPtrs & key_columns)
+{
+    if (!state.string_keys)
+        return 0;
+    return JoinSpillBudget::add(state.waiting_key_bytes.load(std::memory_order_relaxed), keyColumnBytes(key_columns));
 }
 
 /// The key columns of a waiting block as its insert reads them, see `WaitingKeySource`.
@@ -565,7 +573,7 @@ HashJoinPreparedBlock HashJoin::prepareWaitingBlock(
         /// the key columns, so nothing is built ahead for them.
         const size_t max_saved_bytes = strictness == JoinStrictness::Asof || stored.columns.empty()
             ? 0
-            : maxSavedKeyBytes(state.string_keys ? keyColumnBytes(prepared.key_columns) : 0);
+            : maxSavedKeyBytes(keyCopyBytes(state, prepared.key_columns));
         /// Keys are built ahead for the insert only when they replace converted copies of all key columns, or when they are
         /// smaller than the key columns: building them again reads the longer values, a SipHash for a long string. Otherwise they
         /// would only duplicate the key columns that the stored block keeps.
@@ -796,7 +804,7 @@ void HashJoin::insertDirectly(
                     insert_rows,
                     saved_keys,
                     nullptr,
-                    maxSavedKeyBytes(state.string_keys ? keyColumnBytes(key_column_ptrs) : 0),
+                    maxSavedKeyBytes(keyCopyBytes(state, key_column_ptrs)),
                     /*keep_keys=*/true);
             });
     }
