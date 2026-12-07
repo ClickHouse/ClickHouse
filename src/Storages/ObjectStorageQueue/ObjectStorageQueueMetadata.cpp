@@ -189,7 +189,7 @@ std::string ObjectStorageQueueMetadata::getKeeperIdentity() const
 {
     if (zookeeper_name == zkutil::DEFAULT_ZOOKEEPER_NAME)
         return zookeeper_path;
-    return zookeeper_name + ":" + zookeeper_path.string();
+    return zookeeper_name + ":" + zookeeper_path;
 }
 
 ZooKeeperWithFaultInjection::Ptr ObjectStorageQueueMetadata::getZooKeeper(LoggerPtr log, const String & zookeeper_name)
