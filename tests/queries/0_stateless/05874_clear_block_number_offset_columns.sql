@@ -3,6 +3,10 @@
 -- `ALTER TABLE ... CLEAR COLUMN _block_number | _block_offset` resets both columns: a part then reads
 -- `_block_number` as its `min_block` and `_block_offset` as `_part_offset`.
 
+-- `_block_offset` after `CLEAR COLUMN` is `_part_offset`, the physical row position. A descending key
+-- (`force_primary_key_reverse_order`) reverses it relative to `id`, so keep the key ascending.
+SET force_primary_key_reverse_order = 0;
+
 SET mutations_sync = 2;
 SET alter_sync = 2;
 
@@ -87,7 +91,8 @@ CREATE TABLE t_clear_block_deps (id UInt64, s String, PROJECTION p_by_block (SEL
 ENGINE = MergeTree ORDER BY id
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, part_minmax_index_columns = 'with_block_number_offset',
     add_minmax_index_for_block_number_column = 1, add_minmax_index_for_block_offset_column = 1, allow_commit_order_projection = 1, index_granularity = 1,
-    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+    add_minmax_index_for_numeric_columns = 0; -- The implicit index of `id` stays in the part, and the test checks that no skip index is left.
 
 INSERT INTO t_clear_block_deps VALUES (1, 'a'), (2, 'b');
 INSERT INTO t_clear_block_deps VALUES (3, 'c'), (4, 'd');

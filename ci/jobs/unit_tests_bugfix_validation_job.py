@@ -42,11 +42,11 @@ sanitizer, where such a case exists. That costs a third cold build only for thos
 
 Like the functional/integration validators, this job only checks the "before" side.
 The complementary "the touched tests PASS on the PR binary" side is delegated to the
-regular `Unit tests (asan_ubsan)` job, which compiles and runs the full suite —
+regular `Unit tests (arm_asan_ubsan)` job, which compiles and runs the full suite —
 including the new test — on the PR binary; a regression test that is itself broken
 makes that job red and blocks the PR.  That delegation is per build type: the counterpart
-of the build type that reproduced is the `Unit tests (<that build type's sanitizer>)` job, so
-a bug reproduced on the `arm_tsan` build type is complemented by `Unit tests (tsan)`.
+of the build type that reproduced is the `Unit tests (<that build type>)` job, so
+a bug reproduced on the `arm_tsan` build type is complemented by `Unit tests (arm_tsan)`.
 Delegating it also lets this job avoid a direct dependency on the PR's
 `UNITTEST_ARM_ASAN_UBSAN` artifact.
 
@@ -480,7 +480,7 @@ def configure_before_binary(info, build_type):
     mistaken for "the test depends on the fix". Only a *compile* failure carries that
     meaning. See main().
     """
-    setup_build_caches_env(info)
+    setup_build_caches_env(info, BUILD_TYPE_TO_CMAKE[build_type])
     os.makedirs(f"{BEFORE_SRC}/build", exist_ok=True)
     if not Shell.check("sccache --start-server", retries=3):
         print("WARNING: sccache server failed to start, build will proceed without it")
