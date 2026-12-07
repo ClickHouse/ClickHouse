@@ -8,6 +8,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Interpreters/ExpressionAnalyzer.h>
@@ -257,10 +258,16 @@ static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_defini
             if (type_name_upper == "DATE")
                 data_type_node->name = "Date32";
         }
+        DataTypePtr type = DataTypeFactory::instance().get(data_type);
         if (is_nullable)
-            data_type = makeASTDataType("Nullable", data_type);
+        {
+            /// Same fallback as convertMySQLDataType: `Geometry` cannot be inside `Nullable`.
+            if (!type->canBeInsideNullable())
+                type = std::make_shared<DataTypeString>();
+            type = std::make_shared<DataTypeNullable>(type);
+        }
 
-        columns_name_and_type.emplace_back(declare_column->name, DataTypeFactory::instance().get(data_type));
+        columns_name_and_type.emplace_back(declare_column->name, type);
     }
 
     return columns_name_and_type;
