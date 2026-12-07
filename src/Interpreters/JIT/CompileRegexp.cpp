@@ -1179,32 +1179,29 @@ std::shared_ptr<CompiledRegexpHolder> compileMatcher(const RegexpProgram & progr
     {
         RegexpEmitter(module, program, /* code_point_mode */ false).emit("regexp_match");
         if (program.matches_code_points)
-            RegexpEmitter(module, program, /* code_point_mode */ true).emit("regexp_match_code_points");
+            RegexpEmitter(module, program, /* code_point_mode */ true).emit("regexp_code_points");
     });
 
     auto get_function = [&](const std::string & name)
     {
         auto it = compiled_module.function_name_to_symbol.find(name);
         if (it == compiled_module.function_name_to_symbol.end())
-        {
-            jit->deleteCompiledModule(compiled_module);
             throw Exception(ErrorCodes::CANNOT_COMPILE_CODE, "Compiled regexp module has no `{}` symbol", name);
-        }
         return reinterpret_cast<JITRegexpMatcherFunc>(it->second);
     };
-    auto func = get_function("regexp_match");
-    auto code_points_func = program.matches_code_points ? get_function("regexp_match_code_points") : nullptr;
 
     /// `compileModule` has already registered the module in the JIT instance; it is released only by
     /// `deleteCompiledModule` (called from `~CompiledRegexpHolder`). Until the holder is constructed and
-    /// takes ownership, there is an unmanaged gap: if `make_shared` throws (e.g. `bad_alloc`), the module
-    /// would stay mapped until a full reset of the regexp JIT instance. Delete it explicitly on that path.
-    /// The raw pointer stays valid even after `jit` is moved from, because `regexp_jit_instance` keeps the
-    /// `CHJIT` alive.
+    /// takes ownership, there is an unmanaged gap: if a symbol is missing or `make_shared` throws (e.g.
+    /// `bad_alloc`), the module would stay mapped until a full reset of the regexp JIT instance. Delete it
+    /// explicitly on that path. The raw pointer stays valid even after `jit` is moved from, because
+    /// `regexp_jit_instance` keeps the `CHJIT` alive.
     CHJIT * jit_ptr = jit.get();
     std::shared_ptr<CompiledRegexpHolder> holder;
     try
     {
+        auto func = get_function("regexp_match");
+        auto code_points_func = program.matches_code_points ? get_function("regexp_code_points") : nullptr;
         holder = std::make_shared<CompiledRegexpHolder>(compiled_module, std::move(jit), func, code_points_func, program.num_captures);
     }
     catch (...)
