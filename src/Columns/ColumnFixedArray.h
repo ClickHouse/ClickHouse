@@ -108,13 +108,13 @@ public:
     void insertManyDefaults(size_t length) override { data->insertManyDefaults(n * length); }
     void popBack(size_t elems) override;
 
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
-    void filter(const Filter & filt) override;
-    void expand(const Filter & mask, bool inverted) override;
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
+    void filter(FilterView filt) override;
+    void expand(FilterView mask, bool inverted) override;
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
-    template <typename Type> ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
-    ColumnPtr replicate(const Offsets & replicate_offsets) const override;
+    template <typename Type> ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
+    ColumnPtr replicate(OffsetsView replicate_offsets) const override;
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t lhs, size_t rhs, const IColumn & rhs_column, int nan_direction_hint) const override;
@@ -214,7 +214,7 @@ private:
 
     /// Expand a selection of rows to the selection of elements of the nested column.
     template <typename Type>
-    MutableColumnPtr expandIndexes(const PaddedPODArray<Type> & indexes, size_t limit) const;
+    MutableColumnPtr expandIndexes(PaddedSpan<const Type> indexes, size_t limit) const;
 
     int compareAtImpl(size_t lhs, size_t rhs, const IColumn & rhs_column, int nan_direction_hint, const Collator * collator) const;
 };

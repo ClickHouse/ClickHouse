@@ -295,7 +295,7 @@ void ColumnFixedArray::popBack(size_t elems)
 }
 
 /// Repeat every byte of the filter `n` times, so that it selects the elements of the selected rows.
-static IColumn::Filter expandFilter(const IColumn::Filter & filt, size_t n)
+static IColumn::Filter expandFilter(IColumn::FilterView filt, size_t n)
 {
     IColumn::Filter res(filt.size() * n);
     for (size_t i = 0; i < filt.size(); ++i)
@@ -303,7 +303,7 @@ static IColumn::Filter expandFilter(const IColumn::Filter & filt, size_t n)
     return res;
 }
 
-ColumnPtr ColumnFixedArray::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnFixedArray::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (filt.size() != size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -314,7 +314,7 @@ ColumnPtr ColumnFixedArray::filter(const Filter & filt, ssize_t result_size_hint
     return ColumnFixedArray::create(data->filter(expandFilter(filt, n), result_size_hint < 0 ? result_size_hint : result_size_hint * n), n);
 }
 
-void ColumnFixedArray::filter(const Filter & filt)
+void ColumnFixedArray::filter(FilterView filt)
 {
     if (filt.size() != size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -325,7 +325,7 @@ void ColumnFixedArray::filter(const Filter & filt)
         data->filter(expandFilter(filt, n));
 }
 
-void ColumnFixedArray::expand(const Filter & mask, bool inverted)
+void ColumnFixedArray::expand(FilterView mask, bool inverted)
 {
     if (n == 1)
         data->expand(mask, inverted);
@@ -334,7 +334,7 @@ void ColumnFixedArray::expand(const Filter & mask, bool inverted)
 }
 
 template <typename Type>
-MutableColumnPtr ColumnFixedArray::expandIndexes(const PaddedPODArray<Type> & indexes, size_t limit) const
+MutableColumnPtr ColumnFixedArray::expandIndexes(PaddedSpan<const Type> indexes, size_t limit) const
 {
     auto nested_indexes_column = ColumnUInt64::create(limit * n);
     auto & nested_indexes = nested_indexes_column->getData();
@@ -347,7 +347,7 @@ MutableColumnPtr ColumnFixedArray::expandIndexes(const PaddedPODArray<Type> & in
     return nested_indexes_column;
 }
 
-ColumnPtr ColumnFixedArray::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnFixedArray::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -358,7 +358,7 @@ ColumnPtr ColumnFixedArray::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename Type>
-ColumnPtr ColumnFixedArray::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnFixedArray::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -370,7 +370,7 @@ ColumnPtr ColumnFixedArray::indexImpl(const PaddedPODArray<Type> & indexes, size
 
 INSTANTIATE_INDEX_IMPL(ColumnFixedArray)
 
-ColumnPtr ColumnFixedArray::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnFixedArray::replicate(OffsetsView replicate_offsets) const
 {
     size_t col_size = size();
     if (col_size != replicate_offsets.size())
@@ -390,7 +390,7 @@ ColumnPtr ColumnFixedArray::replicate(const Offsets & replicate_offsets) const
         prev_offset = replicate_offsets[i];
     }
 
-    return indexImpl(indexes, res_size);
+    return indexImpl<UInt64>(indexes, res_size);
 }
 
 int ColumnFixedArray::compareAtImpl(size_t lhs, size_t rhs, const IColumn & rhs_column, int nan_direction_hint, const Collator * collator) const
