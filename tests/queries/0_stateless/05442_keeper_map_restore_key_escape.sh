@@ -4,9 +4,6 @@
 
 # A backup is user input. A key in the data file of the backup must not reach Keeper nodes outside of the data node of the table.
 
-# In this branch `BACKUP` to S3 logs a warning about `s3_disable_checksum` when `max_backup_bandwidth` is set (it is set in the test config).
-CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=error
-
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
@@ -21,7 +18,8 @@ $CLICKHOUSE_CLIENT -m -q "
     INSERT INTO keeper_map_restore SELECT 1, 11;
 "
 
-$CLICKHOUSE_CLIENT -q "BACKUP TABLE keeper_map_restore TO S3($s3_location)" | cut -f2
+# `--send_logs_level error`: before 26.9, `BACKUP` to `S3` logs a warning about `s3_disable_checksum` when `max_backup_bandwidth` is set.
+$CLICKHOUSE_CLIENT --send_logs_level error -q "BACKUP TABLE keeper_map_restore TO S3($s3_location)" | cut -f2
 $CLICKHOUSE_CLIENT -q "DROP TABLE keeper_map_restore SYNC"
 
 # `_path` starts with the bucket name, the URL of the file does not.
