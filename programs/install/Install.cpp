@@ -43,6 +43,7 @@
 #include <Poco/Util/XMLConfiguration.h>
 
 #include "config.h"
+#include "config_tools.h"
 
 /// Embedded configuration files used inside the install program
 constexpr unsigned char resource_config_xml[] =
@@ -170,7 +171,8 @@ static bool hasAuthentication(const Poco::Util::AbstractConfiguration & config, 
         return true;
 
     for (const auto * key : {"no_password", "password_sha256_hex", "password_scram_sha256_hex", "password_double_sha1_hex",
-             "ldap", "kerberos", "ssl_certificates", "ssh_keys", "http_authentication", "auth_methods", "time_based_one_time_password"})
+             "password_bcrypt_hash", "ldap", "kerberos", "ssl_certificates", "ssh_keys", "http_authentication", "auth_methods",
+             "time_based_one_time_password"})
         if (config.has(user_path + "." + key))
             return true;
 
@@ -180,7 +182,8 @@ static bool hasAuthentication(const Poco::Util::AbstractConfiguration & config, 
 /// Whether a flat authentication method at `path` in a users config is a non-empty password.
 static bool hasPasswordAt(const Poco::Util::AbstractConfiguration & config, const std::string & path)
 {
-    for (const auto * key : {"password", "password_sha256_hex", "password_scram_sha256_hex", "password_double_sha1_hex"})
+    for (const auto * key :
+         {"password", "password_sha256_hex", "password_scram_sha256_hex", "password_double_sha1_hex", "password_bcrypt_hash"})
         if (!config.getString(path + "." + key, "").empty())
             return true;
     return false;
@@ -642,6 +645,9 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
             "clickhouse-format",
             "clickhouse-extract-from-config",
             "clickhouse-keeper",
+#if ENABLE_CLICKHOUSE_KEEPER_CLIENT
+            "clickhouse-keeper-client",
+#endif
             "clickhouse-keeper-converter",
             "clickhouse-disks",
 #if USE_CHDIG
