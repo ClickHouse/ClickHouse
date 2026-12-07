@@ -849,7 +849,8 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     {
         const Cluster::Addresses no_replicas;
         const auto & replicas = shard_index < shards_addresses.size() ? shards_addresses[shard_index] : no_replicas;
-        const bool parallel_replicas_enabled = replicas.size() > 1 && local_context->canUseTaskBasedParallelReplicas();
+        const bool parallel_replicas_enabled = replicas.size() > 1 && local_context->canUseTaskBasedParallelReplicas()
+            && !local_context->isSQLSecurityOverriddenBody();
         const bool use_local_plan = shards_info[shard_index].isLocal() && settings[Setting::prefer_localhost_replica]
             && !parallel_replicas_enabled;
         /// Without the table here, `SelectStreamFactory::createForShardImpl` reads the shard over TCP, this server included.
