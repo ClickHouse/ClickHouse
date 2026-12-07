@@ -15,8 +15,8 @@ DROP TABLE IF EXISTS t_groups_in_order_spread;
 
 -- Every row is a group.
 CREATE TABLE t_groups_in_order_unique (g UInt64, v UInt64) ENGINE = MergeTree ORDER BY g
-SETTINGS index_granularity = 1024, index_granularity_bytes = '10M';
-INSERT INTO t_groups_in_order_unique SELECT number, cityHash64(number, 1) FROM numbers(100000);
+SETTINGS index_granularity = 128, index_granularity_bytes = '10M';
+INSERT INTO t_groups_in_order_unique SELECT number, cityHash64(number, 1) FROM numbers(16384);
 OPTIMIZE TABLE t_groups_in_order_unique FINAL;
 
 -- 8 rows in a group, spread over the rows of one value of p.
