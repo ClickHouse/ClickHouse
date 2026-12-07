@@ -427,8 +427,10 @@ private:
     std::atomic<size_t> element_count = 0;
     size_t bucket_count = 0;
     /// The distance for `DictionaryKeysExtractor::forEachKeyWithPrefetch` in the lookups. It is zero, which is no prefetch,
-    /// while the hash tables of every attribute fit in the L2 cache: there a prefetch only adds instructions.
-    /// It is set once, after the load.
+    /// while the hash tables of every attribute are smaller than half of the L2 cache: there a prefetch only adds
+    /// instructions. A hash table of the size of the cache does not fit there, because the blocks of the keys and
+    /// of the results that the query processes are in the cache too, and without the prefetch the lookups in such
+    /// a hash table in the Robin Hood mode take 1.6 times more time. It is set once, after the load.
     size_t lookup_prefetch_distance = 0;
     mutable std::atomic<size_t> query_count{0};
     mutable std::atomic<size_t> found_count{0};
@@ -1515,7 +1517,7 @@ void HashedDictionary<dictionary_key_type, sparse>::calculateBytesAllocated()
     }
 
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
-        lookup_prefetch_distance = max_hash_tables_bytes > getL2CacheSize() ? large_hash_tables_prefetch_distance : 0;
+        lookup_prefetch_distance = max_hash_tables_bytes >= getL2CacheSize() / 2 ? large_hash_tables_prefetch_distance : 0;
 
     if (update_field_loaded_block)
         bytes_allocated += update_field_loaded_block->allocatedBytes();
