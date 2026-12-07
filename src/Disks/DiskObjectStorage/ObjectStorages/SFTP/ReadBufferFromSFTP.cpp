@@ -25,11 +25,13 @@ ReadBufferFromSFTP::ReadBufferFromSFTP(
     const String & path_,
     size_t buf_size,
     bool use_external_buffer_,
-    std::optional<size_t> file_size_)
+    std::optional<size_t> file_size_,
+    ThrottlerPtr throttler_)
     : ReadBufferFromFileBase(use_external_buffer_ ? 0 : buf_size, nullptr, 0, file_size_)
     , session_pool(std::move(session_pool_))
     , path(path_)
     , use_external_buffer(use_external_buffer_)
+    , throttler(std::move(throttler_))
 {
 }
 
@@ -59,6 +61,9 @@ bool ReadBufferFromSFTP::nextImpl()
 
     if (bytes_read == 0)
         return false;
+
+    if (throttler)
+        throttler->throttle(bytes_read);
 
     working_buffer = Buffer(internal_buffer.begin(), internal_buffer.begin() + bytes_read);
     file_offset_of_buffer_end += bytes_read;

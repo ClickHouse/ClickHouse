@@ -5,6 +5,7 @@
 #if USE_SSH
 
 #include <IO/ReadBufferFromFileBase.h>
+#include <Common/IThrottler.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/SFTP/SFTPSession.h>
 
 namespace DB
@@ -19,7 +20,8 @@ public:
         const String & path_,
         size_t buf_size,
         bool use_external_buffer_,
-        std::optional<size_t> file_size_);
+        std::optional<size_t> file_size_,
+        ThrottlerPtr throttler_);
 
     ~ReadBufferFromSFTP() override;
 
@@ -44,6 +46,8 @@ private:
     SFTPSessionPoolPtr session_pool;
     String path;
     bool use_external_buffer;
+    /// `ReadSettings::remote_throttler`: the limits of the network bandwidth of the query, the user and the server.
+    ThrottlerPtr throttler;
 
     std::unique_ptr<SFTPFile> file;
     size_t file_offset_of_buffer_end = 0;
