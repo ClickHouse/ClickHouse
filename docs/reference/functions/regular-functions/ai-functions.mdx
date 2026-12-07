@@ -241,11 +241,11 @@ For a materialized view, the settings must go on the `INSERT` that feeds the vie
 
 ## Supported providers {#supported-providers}
 
-| Provider | `provider` value | Chat functions | Reranking functions | Notes |
-|----------|-----------------|----------------|---------------------|-------|
-| OpenAI | `'openai'` | Yes | No | Default provider. |
-| Anthropic | `'anthropic'` | Yes | No | Uses `/v1/messages` endpoint. |
-| Cohere | `'cohere'` | No | Yes | Uses the Rerank API (`/v2/rerank`; `/v1/rerank` also works). Any Cohere-compatible rerank endpoint can be used. |
+| Provider | `provider` value | Chat functions | Embedding functions | Reranking functions | Notes |
+|----------|-----------------|----------------|---------------------|---------------------|-------|
+| OpenAI | `'openai'` | Yes | Yes | No | Default provider. Uses `/v1/chat/completions` for the chat functions and `/v1/embeddings` for the embedding functions. |
+| Anthropic | `'anthropic'` | Yes | No | No | Uses `/v1/messages` endpoint. |
+| Cohere | `'cohere'` | No | No | Yes | Uses the Rerank API (`/v2/rerank`; `/v1/rerank` also works). Any Cohere-compatible rerank endpoint can be used. |
 
 ## Observability {#observability}
 
