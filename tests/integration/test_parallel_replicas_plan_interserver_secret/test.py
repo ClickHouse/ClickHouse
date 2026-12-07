@@ -1,6 +1,8 @@
 # With `process_query_plan_packet` off, a server accepts a query plan only over an interserver connection
 # authenticated with the cluster `secret`, i.e. from another server of the cluster, and refuses one from a client.
 
+import uuid
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -8,16 +10,15 @@ from helpers.cluster import ClickHouseCluster
 cluster = ClickHouseCluster(__file__)
 
 node1 = cluster.add_instance(
-    "node1", main_configs=["configs/remote_servers.xml", "configs/process_query_plan_packet.xml"]
+    "node1", main_configs=["configs/remote_servers.xml", "configs/process_query_plan_packet.xml"], with_zookeeper=True
 )
 node2 = cluster.add_instance(
-    "node2", main_configs=["configs/remote_servers.xml", "configs/process_query_plan_packet.xml"]
+    "node2", main_configs=["configs/remote_servers.xml", "configs/process_query_plan_packet.xml"], with_zookeeper=True
 )
 
 PLAN_BASED_SETTINGS = {
     "enable_parallel_replicas": 2,
     "parallel_replicas_plan_based": 1,
-    "parallel_replicas_for_non_replicated_merge_tree": 1,
     "max_parallel_replicas": 2,
     "automatic_parallel_replicas_mode": 0,
 }
@@ -27,17 +28,17 @@ PLAN_BASED_SETTINGS = {
 def start_cluster():
     try:
         cluster.start()
-        # The same rows on both servers: each replica reads its own copy of the parts it is given.
-        for node in (node1, node2):
-            node.query("CREATE TABLE t (key UInt64) ENGINE = MergeTree ORDER BY key")
-            node.query("INSERT INTO t SELECT number FROM numbers(100000)")
+        for replica, node in enumerate((node1, node2)):
+            node.query(f"CREATE TABLE t (key UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/t', 'r{replica}') ORDER BY key")
+        node1.query("INSERT INTO t SELECT number FROM numbers(100000)")
+        node2.query("SYSTEM SYNC REPLICA t")
         yield cluster
     finally:
         cluster.shutdown()
 
 
 def test_plan_fragment_over_cluster_with_secret():
-    query_id = "plan_fragment_over_cluster_with_secret"
+    query_id = str(uuid.uuid4())
     assert (
         node1.query(
             "SELECT sum(key) FROM t",
