@@ -985,7 +985,7 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         std::lock_guard lock(mutex);
         commit_settings_copy = commit_settings;
         after_processing_settings_copy = after_processing_settings;
-        add_deduplication_info = deduplication_v2;
+        add_deduplication_info = deduplication_v2 && !is_direct_select;
     }
     /// `alter` publishes the action together with its destination settings, so a batch of the altered table never captures
     /// `MOVE` without its destination. But the action lives in the Keeper metadata, which is shared by every table of the
