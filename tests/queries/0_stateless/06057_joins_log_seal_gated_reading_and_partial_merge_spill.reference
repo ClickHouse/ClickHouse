@@ -1,0 +1,8 @@
+100
+-- explain analyze
+100.00
+19999900000
+-- seal gated reading
+100	1
+-- partial merge spill
+PARTIAL_MERGE	1

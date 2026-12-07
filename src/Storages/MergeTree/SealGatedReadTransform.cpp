@@ -2,6 +2,7 @@
 
 #include <Processors/Transforms/JoiningTransform.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
+#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -19,6 +20,12 @@ SealGatedReadTransform::SealGatedReadTransform(
 }
 
 SealGatedReadTransform::~SealGatedReadTransform() = default;
+
+bool SealGatedReadTransform::isSealInput(const InputPort & port)
+{
+    const auto * gated_read = typeid_cast<const SealGatedReadTransform *>(&port.getProcessor());
+    return gated_read && &gated_read->inputs.front() == &port;
+}
 
 IProcessor::Status SealGatedReadTransform::prepare()
 {

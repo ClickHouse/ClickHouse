@@ -17,6 +17,7 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
+#include <Storages/MergeTree/SealGatedReadTransform.h>
 #include <Common/typeid_cast.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
@@ -305,7 +306,9 @@ void AnalyzeStepsStats::collectIOStats(const Processors & processors)
             if (!input_port.isConnected())
                 continue;
 
-            if (crosses_step_boundary(*proc, input_port.getOutputPort().getProcessor()))
+            /// The seal a join sends to the gated reads of its probe side is not a row of the query.
+            if (crosses_step_boundary(*proc, input_port.getOutputPort().getProcessor())
+                && !SealGatedReadTransform::isSealInput(input_port))
             {
                 const auto counters = proc->getPortDataCounters(input_port);
                 step_stats.input_rows += counters.rows;
@@ -318,7 +321,8 @@ void AnalyzeStepsStats::collectIOStats(const Processors & processors)
             if (!output_port.isConnected())
                 continue;
 
-            if (crosses_step_boundary(*proc, output_port.getInputPort().getProcessor()))
+            if (crosses_step_boundary(*proc, output_port.getInputPort().getProcessor())
+                && !SealGatedReadTransform::isSealInput(output_port.getInputPort()))
             {
                 const auto counters = proc->getPortDataCounters(output_port);
                 step_stats.output_rows += counters.rows;

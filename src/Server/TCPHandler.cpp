@@ -108,6 +108,8 @@ namespace Setting
     extern const SettingsBool async_insert;
     extern const SettingsUInt64 async_insert_max_data_size;
     extern const SettingsBool calculate_text_stack_trace;
+    extern const SettingsBool log_joins;
+    extern const SettingsBool log_queries;
     extern const SettingsBool discard_query_data;
     extern const SettingsUInt64 idle_connection_timeout;
     extern const SettingsBool input_format_defaults_for_omitted_fields;
@@ -3097,6 +3099,11 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     const auto & context = state.query_context;
 
     FailPointInjection::pauseFailPoint(FailPoints::tcp_handler_pause_before_query_plan_deserialization);
+
+    /// The joins of the plan take what they count from the context they are deserialized with, so the
+    /// log is enabled before, under the same conditions as in `executeQuery`, which runs the plan.
+    if (context->getSettingsRef()[Setting::log_joins] && context->getSettingsRef()[Setting::log_queries] && context->getJoinsLog())
+        context->enableJoinsLog();
 
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
     auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));

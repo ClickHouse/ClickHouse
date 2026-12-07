@@ -44,7 +44,9 @@ WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND
     AND q.log_comment = '06017_sharded_spill' AND j.event_date >= yesterday();
 
 SELECT '-- distributed plan';
-SELECT count() > 0, groupUniqArray(j.algorithm), sum(j.output_rows)
+-- The joins of a deserialized plan collect their statistics as the joins of a planned query do.
+SELECT count() > 0, groupUniqArray(j.algorithm), sum(j.output_rows), sum(j.build_rows), sum(j.probe_rows),
+    sum(j.hash_table_entries), min(j.hash_table_peak_bytes) > 0
 FROM system.joins_log AS j
 INNER JOIN system.query_log AS q ON j.query_id = q.query_id
 WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND q.type = 'QueryFinish'

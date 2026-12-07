@@ -1,4 +1,4 @@
 -- sharded spill
 GRACE_HASH	1
 -- distributed plan
-1	['HASH']	100
+1	['HASH']	100	100	1000	100	1

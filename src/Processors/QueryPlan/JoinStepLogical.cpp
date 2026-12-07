@@ -3283,6 +3283,9 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
 
     SortingStep::Settings sort_settings(ctx.settings);
     JoinSettings join_settings(ctx.settings, ctx.version);
+    /// What the joins count for `EXPLAIN ANALYZE` and `system.joins_log` is decided by the server that
+    /// executes the plan, as the planner does from the query context, so it does not travel with the plan.
+    join_settings.join_analyze_mode = ctx.context->getJoinAnalyzeMode();
 
     auto step = std::make_unique<JoinStepLogical>(
         std::move(left_header),

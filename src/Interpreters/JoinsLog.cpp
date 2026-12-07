@@ -25,6 +25,7 @@
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Processors/Transforms/BuildRuntimeFilterTransform.h>
 #include <Processors/Transforms/JoiningTransform.h>
+#include <Storages/MergeTree/SealGatedReadTransform.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/ClickHouseRevision.h>
 #include <Common/SensitiveDataMasker.h>
@@ -97,6 +98,7 @@ UInt64 nonNegative(Int64 value)
 
 /// Rows the processors of a step pushed to processors of another step, which is what the step outputs.
 /// Counting the output of the join transforms alone would miss the joins that run in other processors.
+/// The seal that releases the gated reads of the probe side is a signal, not a row of the join result.
 UInt64 countStepOutputRows(const VectorWithMemoryTracking<IProcessor *> & step_processors, UInt64 step_index)
 {
     UInt64 rows = 0;
@@ -106,8 +108,8 @@ UInt64 countStepOutputRows(const VectorWithMemoryTracking<IProcessor *> & step_p
         {
             if (!output.isConnected())
                 continue;
-            const IProcessor & next = output.getInputPort().getProcessor();
-            if (next.getQueryPlanStepIndex() != step_index)
+            const InputPort & next_input = output.getInputPort();
+            if (next_input.getProcessor().getQueryPlanStepIndex() != step_index && !SealGatedReadTransform::isSealInput(next_input))
                 rows += processor->getPortDataCounters(output).rows;
         }
     }
@@ -138,6 +140,8 @@ void fillFromReport(JoinsLogElement & element, const StepAnalysisReport & report
     {
         element.build_rows = findQuantity(*right, MetricKey::Rows);
         element.build_matched_rows = findQuantity(*right, MetricKey::Matched);
+        /// `partial_merge` reports the build side it wrote to disk with the build side, not in a `Spill` group.
+        element.spilled_build_bytes = findQuantity(*right, MetricKey::Spilled);
     }
     if (const auto * hash_table = findGroup(report, MetricGroupKey::HashTable))
     {
@@ -148,7 +152,8 @@ void fillFromReport(JoinsLogElement & element, const StepAnalysisReport & report
     if (const auto * spill = findGroup(report, MetricGroupKey::Spill))
     {
         element.spilled_probe_bytes = findQuantity(*spill, MetricKey::LeftSpilled);
-        element.spilled_build_bytes = findQuantity(*spill, MetricKey::RightSpilled);
+        if (const auto spilled_build_bytes = findQuantity(*spill, MetricKey::RightSpilled))
+            element.spilled_build_bytes = spilled_build_bytes;
     }
 }
 
