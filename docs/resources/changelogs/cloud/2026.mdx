@@ -12,7 +12,7 @@ In addition to this ClickHouse Cloud changelog, please see the [Cloud Compatibil
 
 <Update label="2026-12-07">
 
-This week brings the general availability of replica-aware routing for eligible ClickHouse Cloud and BYOC deployments, plus Everpure FlashBlade support for ClickHouse Private and ClickHouse Government. We're also highlighting a new on-demand course on using dbt with ClickHouse.
+This week brings the general availability of replica-aware routing for eligible ClickHouse Cloud and BYOC deployments, plus Everpure FlashBlade support for ClickHouse Private and ClickHouse Government. Postgres and MySQL CDC ClickPipes now support native JSON type mapping, and we're also highlighting a new on-demand course on using dbt with ClickHouse.
 
 ## New features {#2026-12-07-new-features}
 
@@ -23,6 +23,12 @@ This week brings the general availability of replica-aware routing for eligible 
 ### Everpure FlashBlade support for ClickHouse Private and ClickHouse Government {#everpure-flashblade-support-for-clickhouse-private-and-clickhouse-government}
 
 Everpure FlashBlade is now a generally available object store option for [ClickHouse Private](/products/cloud/guides/infrastructure/deployment-options/clickhouse-private#supported-configurations) and [ClickHouse Government](/products/cloud/guides/infrastructure/deployment-options/clickhouse-government#supported-configurations), alongside MinIO AIStor. Organizations that already run FlashBlade can use it for on-premises ClickHouse deployments without adding a separate storage platform.
+
+## ClickPipes {#2026-12-07-clickpipes}
+
+### Native JSON mapping for Postgres and MySQL CDC ClickPipes {#native-json-mapping-for-postgres-and-mysql-cdc-clickpipes}
+
+Postgres `json` and `jsonb`, and MySQL/MariaDB `JSON`, source columns can now be replicated as native ClickHouse `JSON` instead of `String`. This lets you query typed subcolumns directly rather than repeatedly extracting values from JSON strings. Enable native JSON mapping when creating a new pipe in the ClickPipes UI, OpenAPI, or Terraform; existing pipes must be recreated. Because ClickHouse `JSON` accepts objects at the top level, scalar and array values are wrapped under `_value`. See the [Postgres](https://clickhouse.com/docs/integrations/clickpipes/postgres/faq#postgres-native-json) and [MySQL/MariaDB](https://clickhouse.com/docs/integrations/clickpipes/mysql/datatypes#native-json) documentation for details.
 
 ## Integrations {#2026-12-07-integrations}
 
