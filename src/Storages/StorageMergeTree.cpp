@@ -5297,10 +5297,10 @@ void StorageMergeTree::dropDeduplicationOfRolledBackPart(const IMergeTreeDataPar
         dropDeduplicationOfRolledBackPartFromLog(*current_deduplication_log, part);
 }
 
-void StorageMergeTree::dropDeduplicationOfRolledBackPartFromLog(MergeTreeDeduplicationLog & log, const IMergeTreeDataPart & part)
+void StorageMergeTree::dropDeduplicationOfRolledBackPartFromLog(MergeTreeDeduplicationLog & from_log, const IMergeTreeDataPart & part)
 {
     /// Only the part's own entries: a rolled back merge or mutation must keep the entries of its committed sources.
-    log.dropPart(part.info, /*sync_to_disk=*/ false, /*include_covered_parts=*/ false);
+    from_log.dropPart(part.info, /*sync_to_disk=*/ false, /*include_covered_parts=*/ false);
 }
 
 struct FutureNewEmptyPart

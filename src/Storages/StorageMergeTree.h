@@ -402,8 +402,8 @@ private:
     /// block ids of that data; the newer log was already reconciled with the committed covering parts on load.
     void dropDeduplicationLogParts(const DataPartsVector & parts, UInt64 admission_epoch);
 
-    /// Forgets the entries of exactly this rolled back part in `log`, which can be a log that is not published yet.
-    static void dropDeduplicationOfRolledBackPartFromLog(MergeTreeDeduplicationLog & log, const IMergeTreeDataPart & part);
+    /// Forgets the entries of exactly this rolled back part in `from_log`, which can be a log that is not published yet.
+    static void dropDeduplicationOfRolledBackPartFromLog(MergeTreeDeduplicationLog & from_log, const IMergeTreeDataPart & part);
 
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
