@@ -68,7 +68,7 @@ public:
     {
         FunctionArgumentDescriptors mandatory_args{
             {"haystack", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"},
-            {"pattern", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"}
+            {"pattern", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"}
         };
 
         validateFunctionArguments(func, arguments, mandatory_args);

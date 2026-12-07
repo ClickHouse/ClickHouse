@@ -774,6 +774,9 @@ std::optional<KeeperHandlingConsumer::OffsetGuard> KeeperHandlingConsumer::poll(
             topic_partition.topic,
             topic_partition.partition_id);
 
+    const bool retry = partitions_to_retry.contains(topic_partition);
+    const bool single_message_batch = retry && !intent_size.has_value();
+
     MessageInfo message_info(*kafka_consumer);
     ReadBufferPtr buf;
     uint64_t consumed_messages = 0;
@@ -784,9 +787,12 @@ std::optional<KeeperHandlingConsumer::OffsetGuard> KeeperHandlingConsumer::poll(
         {
             /// When replaying an intent, never consume past it: a batch with different messages would have a different
             /// hash, and deduplication could not filter out the messages inserted by the previous (failed) attempt.
-            const auto messages_left_in_intent
-                = intent_size.has_value() ? std::optional<uint64_t>(*intent_size - consumed_messages) : std::nullopt;
-            buf = kafka_consumer->consume(topic_partition, messages_left_in_intent);
+            std::optional<uint64_t> messages_left;
+            if (intent_size.has_value())
+                messages_left = *intent_size - consumed_messages;
+            else if (single_message_batch)
+                messages_left = 1 - consumed_messages;
+            buf = kafka_consumer->consume(topic_partition, messages_left);
             last_poll_timestamp = timeInSeconds(std::chrono::system_clock::now());
 
             /// The batch is incomplete: `consume` dropped the messages it had pulled, but the Kafka
@@ -809,14 +815,15 @@ std::optional<KeeperHandlingConsumer::OffsetGuard> KeeperHandlingConsumer::poll(
                 ++consumed_messages;
                 last_read_offset = message_info.currentOffset();
             }
-            /// Each `consume` call returns at most one message and pulls at most `messages_left_in_intent` messages
+            /// Each `consume` call returns at most one message and pulls at most `messages_left` messages
             /// into the consumer, so a replay cannot run past the intent.
             chassert(!intent_size.has_value() || consumed_messages <= *intent_size);
             /// Let's call message sink even if we couldn't pull any messages, so it can count of how many failed polled attempts did we have
             const bool sink_requests_stop = message_sink(
-                buf, message_info, kafka_consumer->hasMorePolledMessages(), kafka_consumer->isStalled(), intent_size.has_value());
+                buf, message_info, kafka_consumer->hasMorePolledMessages(), kafka_consumer->isStalled(), intent_size.has_value(), retry);
             const bool intent_is_fulfilled = intent_size.has_value() && consumed_messages >= *intent_size;
-            if (sink_requests_stop || intent_is_fulfilled)
+            const bool single_message_is_read = single_message_batch && consumed_messages >= 1;
+            if (sink_requests_stop || intent_is_fulfilled || single_message_is_read)
             {
                 if (consumed_messages == 0)
                     return std::nullopt;
@@ -840,6 +847,7 @@ std::optional<KeeperHandlingConsumer::OffsetGuard> KeeperHandlingConsumer::poll(
                 }
 
                 saveIntentSize(topic_partition, committed_offset, consumed_messages);
+                partitions_to_retry.erase(topic_partition);
                 return OffsetGuard(*this, last_read_offset + 1, /* replays_existing_intent = */ intent_size.has_value());
             }
         }
@@ -851,6 +859,21 @@ std::optional<KeeperHandlingConsumer::OffsetGuard> KeeperHandlingConsumer::poll(
         /// batch would commit past messages that were never delivered.
         rollbackToCommittedOffsetsNoThrow();
         throw;
+    }
+}
+
+void KeeperHandlingConsumer::markCurrentPartitionForRetry() noexcept
+{
+    chassert(isInUse() && !assigned_topic_partitions.empty());
+    /// Called while a memory limit error is handled, where the memory tracker can still raise another one.
+    LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
+    try
+    {
+        partitions_to_retry.insert(assigned_topic_partitions[topic_partition_index_to_consume_from]);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Failed to mark the topic-partition for a retry");
     }
 }
 

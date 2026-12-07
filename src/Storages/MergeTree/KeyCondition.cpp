@@ -1,10 +1,13 @@
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Analyzer/Utils.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/BoolMask.h>
+#include <Storages/VirtualColumnUtils.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Core/AccurateComparison.h>
 #include <Core/PlainRanges.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeTime64.h>
@@ -70,8 +73,10 @@
 
 #include <absl/container/inlined_vector.h>
 
-#include <boost/geometry.hpp>
-#include <boost/geometry/geometries/polygon.hpp>
+#include <Common/Geometry/BoxPredicates.h>
+#include <Common/Geometry/Envelope.h>
+#include <Common/Geometry/Measures.h>
+#include <Common/Geometry/Validity.h>
 #include <boost/smart_ptr/make_shared_object.hpp>
 
 
@@ -1923,6 +1928,8 @@ KeyCondition::KeyCondition(
             for (const auto & mapping : element.set_index->getIndexesMapping())
                 next_function_number += mapping.functions.size();
     }
+
+    forEachAtomWithPolarity(rpn, [](RPNElement & element, bool positive) { element.under_not = !positive; });
 }
 
 KeyCondition::KeyCondition(
@@ -3713,8 +3720,9 @@ std::optional<KeyCondition::SetIndexAnalysisResult> KeyCondition::tryAnalyzePred
     return result;
 }
 
-/// Whether the chain ends by rendering a native integer (or a `Date`) as text that the cast into `element_type` parses back to the
-/// same value, as an element renders. A custom serialization (`Bool`, also in `SimpleAggregateFunction`) breaks that.
+/// Whether the chain ends by rendering a native integer, `Date`, or a supported `DateTime` as text that the cast into
+/// `element_type` parses back to the same value, as an element renders. A custom serialization (`Bool`, also in
+/// `SimpleAggregateFunction`) breaks that.
 static bool isTextOfElementValues(const std::vector<FunctionBasePtr> & chain, const DataTypePtr & element_type)
 {
     if (chain.empty())
@@ -3731,7 +3739,21 @@ static bool isTextOfElementValues(const std::vector<FunctionBasePtr> & chain, co
     if (source_type->getCustomSerialization() || element_type->getCustomSerialization())
         return false;
 
-    return (isNativeInteger(source_type) && isNativeInteger(element_type)) || (isDate(source_type) && isDate(element_type));
+    if ((isNativeInteger(source_type) && isNativeInteger(element_type)) || (isDate(source_type) && isDate(element_type)))
+        return true;
+
+    if (name != "toString")
+        return false;
+
+    /// For a plain `DateTime`, both `toString` and the index-side cast use `writeDateTimeText` regardless of
+    /// `date_time_output_format`. Require matching explicit fixed-offset zones for an unambiguous round trip,
+    /// since `DataTypeDateTime::equals` ignores the time zone.
+    const auto * source_date_time = typeid_cast<const DataTypeDateTime *>(source_type.get());
+    const auto * element_date_time = typeid_cast<const DataTypeDateTime *>(element_type.get());
+    return source_date_time && element_date_time
+        && source_date_time->hasExplicitTimeZone() && element_date_time->hasExplicitTimeZone()
+        && source_date_time->getTimeZone().getTimeZone() == element_date_time->getTimeZone().getTimeZone()
+        && source_date_time->getTimeZone().hasFixedOffset();
 }
 
 bool KeyCondition::tryPrepareSetColumnsForIndex(
@@ -3821,7 +3843,6 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// `JSON` accepts only objects, a `Variant` infers an alternative from the spelling (`CAST('42',
         /// 'Variant(Date)')` throws), and a `Dynamic` does so under `cast_string_to_dynamic_use_inference` -
         /// so the full scan may match another spelling or raise a conversion error that pruning would hide.
-        /// A string the key chain computes as the text of an integer (or a `Date`) holds no other spelling, so such a set keeps the index.
         if (membership_compares_carriers)
         {
             const DataTypePtr predicate_column_type
@@ -5079,9 +5100,9 @@ std::optional<KeyCondition::DeterministicKeyDag> KeyCondition::tryGetDeterminist
 
 struct KeyCondition::RPNElement::Polygon
 {
-    using PointT = boost::geometry::model::d2::point_xy<Float64>;
-    using RingT = boost::geometry::model::ring<PointT>;
-    using BoxT = boost::geometry::model::box<PointT>;
+    using PointT = Geo::Point;
+    using RingT = Geo::Ring;
+    using BoxT = Geo::Box;
 
     /// Outer ring of the polygon. We do not store holes; index analysis only
     /// uses the outer boundary
@@ -5125,8 +5146,8 @@ KeyCondition::RPNElement::RPNElement(Function function_, std::vector<size_t> key
 static bool holesAreValidForShell(
     const RPNBuilderFunctionTreeNode & func, size_t num_args, const KeyCondition::RPNElement::Polygon::RingT & shell)
 {
-    boost::geometry::model::polygon<KeyCondition::RPNElement::Polygon::PointT> polygon;
-    polygon.outer().assign(shell.begin(), shell.end());
+    Geo::Polygon polygon;
+    polygon.outer.assign(shell.begin(), shell.end());
 
     for (size_t i = 2; i < num_args; ++i)
     {
@@ -5135,7 +5156,7 @@ static bool holesAreValidForShell(
         if (!func.getArgumentAt(i).tryGetConstant(hole_value, hole_type) || !WhichDataType(hole_type).isArray())
             return false;
 
-        auto & hole = polygon.inners().emplace_back();
+        auto & hole = polygon.inners.emplace_back();
         for (const auto & elem : hole_value.safeGet<Array>())
         {
             if (elem.getType() != Field::Types::Tuple)
@@ -5151,8 +5172,8 @@ static bool holesAreValidForShell(
         }
     }
 
-    boost::geometry::correct(polygon);
-    return boost::geometry::is_valid(polygon);
+    Geo::correct<Geo::Cartesian>(polygon);
+    return Geo::isValid(Geo::GeometryParts(polygon), Geo::RingOrder::Clockwise);
 }
 
 
@@ -5481,10 +5502,19 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
         && readsInputNamedIn(*node_dag, info.columns_named_like_key_expressions))
         return;
 
+    /// A key expression is never non-deterministic, so a predicate that calls `rand` or `blockSize` (also inside a
+    /// lambda body) is not computed by a key column with the same name.
+    if (node_dag && !VirtualColumnUtils::isDeterministicInScopeOfQuery(node_dag))
+        return;
+
     /// For example, `ORDER BY a` and `WHERE a = 1`. Here, the function is "equals".
     if (node.isFunction())
     {
         extractAtomsFromFunction(node, info, group);
+
+        if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName())
+            && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
+            extractBareColumnAtoms(node, info, group);
     }
     else
     {
@@ -5782,11 +5812,11 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
         element.polygon->ring.emplace_back(x, y);
     }
 
-    boost::geometry::correct(element.polygon->ring);
+    Geo::correct<Geo::Cartesian>(element.polygon->ring);
 
     /// `correct` does not make a ring valid, and `intersects` at evaluation time only agrees with
     /// the algorithm the function evaluates for a ring that is. Prune only from a valid one.
-    if (!boost::geometry::is_valid(element.polygon->ring))
+    if (!Geo::isValid(Geo::GeometryParts(element.polygon->ring), Geo::RingOrder::Clockwise))
         return;
 
     /// Holes are not stored, so the evaluation tests the shell alone. That over-approximates the
@@ -5797,7 +5827,7 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
 
     /// Store bounding box of the polygon so that we can quickly reject blocks/parts and avoid
     /// costly `intersects` checks
-    boost::geometry::envelope(element.polygon->ring, element.polygon->bbox);
+    element.polygon->bbox = Geo::envelope(Geo::PointsView(element.polygon->ring));
 
     group.atoms.emplace_back(std::move(element));
 }
@@ -6480,10 +6510,9 @@ void KeyCondition::extractAtomsFromConstant(const RPNBuilderTreeNode & node, Ato
 
 void KeyCondition::extractBareColumnAtoms(const RPNBuilderTreeNode & node, const BuildInfo & info, AtomGroup & group)
 {
-    /// A bare numeric column used directly as a boolean condition, for example `WHERE id` or
-    /// `WHERE flag`. We only reach this point for a non-function, non-constant node (functions and
-    /// constants are handled by `extractAtomsFromFunction` and `extractAtomsFromConstant`), so this
-    /// matches exactly the boolean-predicate positions that `RPNBuilder::traverseTree` descends to
+    /// A bare numeric column, or a 0/1 function that is itself a key expression, used directly as a boolean condition, for
+    /// example `WHERE flag`, or `WHERE has(arr, 'x')` with `ORDER BY has(arr, 'x')`. We reach this point only for a leaf of
+    /// the predicate tree, so this matches exactly the boolean-predicate positions that `RPNBuilder::traverseTree` descends to
     /// through `and` / `or` / `not` / `indexHint`. Treat the column as `key != 0` and hand it to the
     /// shared comparison machinery, so that every key column the column can constrain produces an
     /// atom, exactly as the explicit predicate `flag != 0` would (including multiple atoms per leaf).
@@ -7531,42 +7560,52 @@ BoolMask KeyCondition::checkInRange(
         });
 }
 
-/// A type conversion between native integers of the same signedness, applied to a Field directly, without executing the function.
-/// UInt8/16/32/64 are all stored as UInt64 in Field, Int8/16/32/64 as Int64. `DateTime` is a number of seconds stored as UInt32
-/// (UInt64 in Field), so `toUnixTimestamp(DateTime)` and casts between `DateTime` and unsigned integers convert it the same way.
-/// A conversion to a type at least as wide as the source keeps the Field value; a narrower one wraps it around, keeping the
-/// low `result_size` bytes, as the conversion of a column does.
+/// A type conversion between native integers, applied to a Field directly, without executing the function.
+/// UInt8/16/32/64 are stored as UInt64 in Field, Int8/16/32/64 as Int64, and `DateTime` (seconds, as UInt32) as UInt64.
+/// The conversion of a column keeps the low `result_size` bytes and extends them with the sign of the result type,
+/// except one with a `max_kept_value`: it keeps only the values from 0 to `max_kept_value` and is applied only to those.
 struct IntegerCastOnField
 {
     size_t from_size = 0;
     size_t result_size = 0;
-    bool is_signed = false;
+    bool from_signed = false;
+    bool result_signed = false;
+    std::optional<UInt64> max_kept_value;
 
-    [[nodiscard]] bool keepsValue() const { return result_size >= from_size; }
-
-    /// Whether `apply` handles the Field: a narrowing conversion needs the representation of its family.
-    [[nodiscard]] bool canApply(const Field & value) const
+    [[nodiscard]] bool keepsValue() const
     {
-        return keepsValue() || value.getType() == (is_signed ? Field::Types::Int64 : Field::Types::UInt64);
+        return !max_kept_value && from_signed == result_signed && result_size >= from_size;
     }
 
-    /// Converts the value in place, which keeps the Field type (see `canApply`).
+    /// Whether `apply` handles the Field: a conversion that changes it needs the representation of the source family.
+    [[nodiscard]] bool canApply(const Field & value) const
+    {
+        if (keepsValue())
+            return true;
+        if (value.getType() != (from_signed ? Field::Types::Int64 : Field::Types::UInt64))
+            return false;
+        if (!max_kept_value)
+            return true;
+        if (from_signed)
+        {
+            const Int64 v = value.safeGet<Int64>();
+            return v >= 0 && static_cast<UInt64>(v) <= *max_kept_value;
+        }
+        return value.safeGet<UInt64>() <= *max_kept_value;
+    }
+
+    /// Converts the value as the conversion of a column does, giving it the Field type of the result.
     void apply(Field & value) const
     {
         if (keepsValue())
             return;
 
+        const UInt64 bits = from_signed ? static_cast<UInt64>(value.safeGet<Int64>()) : value.safeGet<UInt64>();
         const size_t shift = 64 - result_size * 8;
-        if (is_signed)
-        {
-            auto & v = value.safeGet<Int64>();
-            v = static_cast<Int64>(static_cast<UInt64>(v) << shift) >> shift;
-        }
+        if (result_signed)
+            value = static_cast<Int64>(bits << shift) >> shift;
         else
-        {
-            auto & v = value.safeGet<UInt64>();
-            v = v << shift >> shift;
-        }
+            value = bits << shift >> shift;
     }
 };
 
@@ -7580,30 +7619,47 @@ static std::optional<IntegerCastOnField> getIntegerCastOnField(
     const FunctionBasePtr & func, const DataTypePtr & from_type, const DataTypePtr & to_type)
 {
     /// This is called for every range (e.g. for every granule of a skip index), so the cheap checks go first.
-    WhichDataType from(*from_type);
-    WhichDataType to(*to_type);
+    /// A `Nullable` type converts a value as its nested type does, and a `NULL` bound is never converted (see the caller).
+    const IDataType * from_nested = from_type.get();
+    WhichDataType from(*from_nested);
+    if (from.isNullable())
+    {
+        from_nested = static_cast<const DataTypeNullable &>(*from_type).getNestedType().get();
+        from = WhichDataType(*from_nested);
+    }
+    const DataTypePtr * to_nested = &to_type;
+    WhichDataType to(**to_nested);
+    if (to.isNullable())
+    {
+        to_nested = &static_cast<const DataTypeNullable &>(*to_type).getNestedType();
+        to = WhichDataType(**to_nested);
+    }
 
     /// `Date`, `Date32` and `DateTime64` must not be added here: `toDateTime(Date)`, `toUnixTimestamp(Date)`
     /// and `toUnixTimestamp(DateTime64)` change the value, and this check only looks at the name and the types.
-    /// `Nullable` and `LowCardinality` types are not in either family, so they are rejected here too.
+    /// `LowCardinality` types are not in either family, so they are rejected here too.
     auto is_uint_or_datetime = [](WhichDataType which) { return which.isNativeUInt() || which.isDateTime(); };
 
-    /// Check that both types are in the same family before calling
+    /// Check that both types are integers before calling
     /// getSizeOfValueInMemory, which throws for variable-length types like String.
-    const bool is_signed = from.isNativeInt() && to.isNativeInt();
-    if (!is_signed && !(is_uint_or_datetime(from) && is_uint_or_datetime(to)))
-        return {};
-
-    /// `Bool` and `SimpleAggregateFunction(f, Bool)` are stored as `UInt8`, yet a cast into them maps every nonzero value to 1.
-    if (to.isUInt8() && (isBool(to_type) || isSimpleAggregateFunctionOfBool(*to_type)))
+    const bool from_signed = from.isNativeInt();
+    const bool result_signed = to.isNativeInt();
+    if ((!from_signed && !is_uint_or_datetime(from)) || (!result_signed && !is_uint_or_datetime(to)))
         return {};
 
     IntegerCastOnField cast{
-        .from_size = from_type->getSizeOfValueInMemory(), .result_size = to_type->getSizeOfValueInMemory(), .is_signed = is_signed};
+        .from_size = from_nested->getSizeOfValueInMemory(),
+        .result_size = (*to_nested)->getSizeOfValueInMemory(),
+        .from_signed = from_signed,
+        .result_signed = result_signed,
+        .max_kept_value = std::nullopt};
 
-    /// A conversion of a wider integer to `DateTime` does not wrap around: it is not a plain truncation.
-    if (!cast.keepsValue() && to.isDateTime())
-        return {};
+    /// `Bool` and `SimpleAggregateFunction(f, Bool)` are stored as `UInt8`, yet a cast into them maps every nonzero value to 1.
+    if (to.isUInt8() && (isBool(*to_nested) || isSimpleAggregateFunctionOfBool(**to_nested)))
+        cast.max_kept_value = 1;
+    /// A conversion of a signed or wider integer to `DateTime` saturates (or throws) instead of wrapping around.
+    else if (to.isDateTime() && !cast.keepsValue())
+        cast.max_kept_value = std::numeric_limits<UInt32>::max();
 
     /// Only type conversion functions preserve Field values across integer type boundaries.
     /// Arithmetic functions like plus/minus change the value even with same-family types.
@@ -7611,7 +7667,7 @@ static std::optional<IntegerCastOnField> getIntegerCastOnField(
     bool is_cast = (name == "_CAST" || name == "CAST"
         || name == "toUInt8" || name == "toUInt16" || name == "toUInt32" || name == "toUInt64"
         || name == "toInt8" || name == "toInt16" || name == "toInt32" || name == "toInt64"
-        || name == "toDateTime" || name == "toUnixTimestamp");
+        || name == "toDateTime" || name == "toDateTime32" || name == "toUnixTimestamp");
 
     if (!is_cast)
         return {};
@@ -7686,7 +7742,7 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
 
             /// For functions like CAST between integer types that share the same Field representation
             /// (e.g., UInt16 and UInt64 both use UInt64 in Field), the result is computed on the Field
-            /// directly: the value is kept, or wrapped around for a narrowing conversion.
+            /// directly, as the conversion of a column does (see `IntegerCastOnField`).
             /// We can skip the expensive function application that creates columns and executes the function.
             /// A bound referencing a column in the index block is advanced by the application itself:
             /// skipping would leave it on the previous column while `current_type` moves on.
@@ -8200,13 +8256,14 @@ bool keyTypeMayHoldNestedNullOrNaN(const DataTypePtr & key_type)
 /// puts such a value above every value that shares its prefix, and a row whose first differing position
 /// holds one compares greater than the constant at row level too, or is `NULL`, which `WHERE` rejects
 /// as well. So a range bounded above by an ordinary value excludes it on both sides, and only a range
-/// that reaches `+inf` can claim it as matching, while a negated range may claim it either way. A set
-/// atom is not affected: both the set index and the row-level `IN` compare whole tuples by hash, so a
-/// nested `NULL` or `NaN` matches only its identical copy on both sides.
+/// that reaches `+inf` can claim it as matching, while `FUNCTION_NOT_IN_RANGE` or a range under `NOT`
+/// may claim it either way. A set atom is not affected: both the set index and the row-level `IN`
+/// compare whole tuples by hash, so a nested `NULL` or `NaN` matches only its identical copy on both sides.
 bool atomMayClaimNestedNullOrNaN(const KeyCondition::RPNElement & element)
 {
     return element.function == KeyCondition::RPNElement::FUNCTION_NOT_IN_RANGE
-        || (element.function == KeyCondition::RPNElement::FUNCTION_IN_RANGE && element.range.right.isPositiveInfinity());
+        || (element.function == KeyCondition::RPNElement::FUNCTION_IN_RANGE
+            && (element.under_not || element.range.right.isPositiveInfinity()));
 }
 
 /// Whether the analysed range of a key column, read by `element`, may hold a NULL value. A NULL key
@@ -8684,29 +8741,29 @@ BoolMask KeyCondition::checkInHyperrectangle(
             }
 
             using Point = KeyCondition::RPNElement::Polygon::PointT;
-            using Box   = boost::geometry::model::box<Point>;
+            using Box   = Geo::Box;
 
             Box index_box(Point(x_min, y_min), Point(x_max, y_max));
 
             // Very cheap bbox vs bbox check
             const auto & poly_bbox = element.polygon->bbox;
-            const auto & poly_min = poly_bbox.min_corner();
-            const auto & poly_max = poly_bbox.max_corner();
-            const auto & index_min = index_box.min_corner();
-            const auto & index_max = index_box.max_corner();
+            const auto & poly_min = poly_bbox.min_corner;
+            const auto & poly_max = poly_bbox.max_corner;
+            const auto & index_min = index_box.min_corner;
+            const auto & index_max = index_box.max_corner;
 
             bool disjoint
-                = index_max.x() < poly_min.x() || index_min.x() > poly_max.x() || index_max.y() < poly_min.y() || index_min.y() > poly_max.y();
+                = index_max.x < poly_min.x || index_min.x > poly_max.x || index_max.y < poly_min.y || index_min.y > poly_max.y;
 
             if (disjoint)
             {
-                // Indices box does not overlap with polygon bbox. So we can skip expensive `boost::geometry::intersects` call
+                // Indices box does not overlap with polygon bbox. So we can skip the expensive `intersects` call
                 rpn_stack.emplace_back(false, true);
                 return true;
             }
 
             /// Because the polygon may have a hole so the "can_be_false" should always be true.
-            bool intersects = boost::geometry::intersects(index_box, element.polygon->ring);
+            bool intersects = Geo::intersects(index_box, element.polygon->ring);
             rpn_stack.emplace_back(intersects, true);
         }
         else if (
@@ -9194,29 +9251,29 @@ BoolMask KeyCondition::checkInHyperrectangle(
             }
 
             using Point = KeyCondition::RPNElement::Polygon::PointT;
-            using Box   = boost::geometry::model::box<Point>;
+            using Box   = Geo::Box;
 
             Box index_box(Point(x_min, y_min), Point(x_max, y_max));
 
             // Very cheap bbox vs bbox check
             const auto & poly_bbox = element.polygon->bbox;
-            const auto & poly_min = poly_bbox.min_corner();
-            const auto & poly_max = poly_bbox.max_corner();
-            const auto & index_min = index_box.min_corner();
-            const auto & index_max = index_box.max_corner();
+            const auto & poly_min = poly_bbox.min_corner;
+            const auto & poly_max = poly_bbox.max_corner;
+            const auto & index_min = index_box.min_corner;
+            const auto & index_max = index_box.max_corner;
 
             bool disjoint
-                = index_max.x() < poly_min.x() || index_min.x() > poly_max.x() || index_max.y() < poly_min.y() || index_min.y() > poly_max.y();
+                = index_max.x < poly_min.x || index_min.x > poly_max.x || index_max.y < poly_min.y || index_min.y > poly_max.y;
 
             if (disjoint)
             {
-                // Index box does not overlap with polygon bbox. So we can skip expensive `boost::geometry::intersects` call
+                // Index box does not overlap with polygon bbox. So we can skip the expensive `intersects` call
                 rpn_stack.emplace_back(false, true);
                 return;
             }
 
             /// Because the polygon may have a hole so the "can_be_false" should always be true.
-            bool intersects = boost::geometry::intersects(index_box, element.polygon->ring);
+            bool intersects = Geo::intersects(index_box, element.polygon->ring);
             rpn_stack.emplace_back(intersects, true);
         }
         else if (element.function == RPNElement::FUNCTION_IS_NULL
@@ -9603,7 +9660,7 @@ String KeyCondition::RPNElement::toString(const std::vector<String> & key_names)
             {
                 if (i != 0)
                     buf << ", ";
-                buf << "(" << ring[i].x() << ", " << ring[i].y() << ")";
+                buf << "(" << ring[i].x << ", " << ring[i].y << ")";
             }
             buf << "]";
             buf << ")";

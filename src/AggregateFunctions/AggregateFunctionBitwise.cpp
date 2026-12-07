@@ -114,7 +114,7 @@ struct AggregateFunctionGroupBitXorData
 
 /// Counts bitwise operation on numbers.
 template <typename T, typename Data>
-class AggregateFunctionBitwise final : public IAggregateFunctionDataHelper<Data, AggregateFunctionBitwise<T, Data>>
+class AggregateFunctionBitwise final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionBitwise<T, Data>>
 {
 private:
     MULTITARGET_FUNCTION_X86_V4(
@@ -190,7 +190,7 @@ private:
 
 public:
     explicit AggregateFunctionBitwise(const DataTypePtr & type)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionBitwise<T, Data>>({type}, {}, createResultType())
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionBitwise<T, Data>>({type}, {}, createResultType())
     {}
 
     [[nodiscard]] String getName() const override { return Data::name(); }
@@ -401,7 +401,7 @@ SELECT groupBitOr(num) FROM t;
     FunctionDocumentation::Category category_or = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_or = {description_or, syntax_or, arguments_or, parameters_or, returned_value_or, examples_or, introduced_in_or, category_or};
 
-    factory.registerFunction("groupBitOr", {createAggregateFunctionBitwise<AggregateFunctionGroupBitOrData>, documentation_or, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
+    factory.registerFunction("groupBitOr", {createAggregateFunctionBitwise<AggregateFunctionGroupBitOrData>, documentation_or, {.variant_arguments_conversion = VariantArgumentsConversion::All, .ignores_identical_values = true}});
 
     FunctionDocumentation::Description description = R"(
 Applies bitwise AND for series of numbers.
@@ -439,7 +439,7 @@ SELECT groupBitAnd(num) FROM t;
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction("groupBitAnd", {createAggregateFunctionBitwise<AggregateFunctionGroupBitAndData>, documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
+    factory.registerFunction("groupBitAnd", {createAggregateFunctionBitwise<AggregateFunctionGroupBitAndData>, documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All, .ignores_identical_values = true}});
 
     FunctionDocumentation::Description description_xor = R"(
 Applies bitwise XOR for series of numbers.
