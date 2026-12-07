@@ -1193,8 +1193,7 @@ void considerEnablingParallelReplicas(
             const UInt64 period = retry_after == std::numeric_limits<UInt64>::max() ? retry_after : retry_after + 1;
             const UInt64 execution = undecided->executions.fetch_add(1, std::memory_order_relaxed);
             const bool first_retry = undecided->first && execution == 0;
-            /// The first retry does not use the turn, and it is the only one where `execution - 1` would wrap.
-            if (const auto turn = (undecided->first && !first_retry ? execution - 1 : execution) % period; !first_retry && turn < retry_after)
+            if (const auto turn = (undecided->first ? execution - 1 : execution) % period; !first_retry && turn < retry_after)
             {
                 ProfileEvents::increment(undecided->outcome_event);
                 ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRetryDeferred);
@@ -1266,9 +1265,18 @@ void considerEnablingParallelReplicas(
     }
     LOG_TRACE(getLogger("AutoParallelReplicas"), "Top node of replicas plan: {}", replicas_plan_boundary->step->getName());
 
-    const auto pr_node_hashes = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode());
-    std::tie(single_replica_plan_boundary, single_replica_plan_boundary_hash)
-        = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(replicas_plan_boundary), root, nopr_node_hashes);
+    /// The replicas plan takes over this plan's index analysis, so the two are to match only where they compute the same
+    /// values. The keys above leave out a large constant, which can differ between the plans: the replicas plan is
+    /// built with other settings, and a query can compute a value from one of them (`getSetting`). So the plans are
+    /// matched on keys that identify such a constant by the column holding it: the plans share that column for the
+    /// result of a scalar subquery, and reading a large value to hash it would cost more than the rest of planning. The
+    /// keys above stay what the statistics and the boundary are stored under: the boundary remembered from them can
+    /// only decline.
+    const auto nopr_matching_hashes = calculateHashTableCacheKeys(root, /*for_autopr_plan_matching=*/true);
+    const auto pr_node_hashes
+        = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), /*for_autopr_plan_matching=*/true);
+    single_replica_plan_boundary
+        = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(replicas_plan_boundary), root, nopr_matching_hashes).first;
     if (!single_replica_plan_boundary)
     {
         /// `findCorrespondingNodeInSingleNodePlan` has logged why. Both plans in full, each step tagged with
@@ -1279,10 +1287,11 @@ void considerEnablingParallelReplicas(
             "No usable match for hash {}. Plan with parallel replicas:\n{}\nSingle-node plan:\n{}",
             pr_node_hashes.at(replicas_plan_boundary),
             explainWithHashes(*plan_with_parallel_replicas, pr_node_hashes),
-            explainWithHashes(query_plan, nopr_node_hashes));
+            explainWithHashes(query_plan, nopr_matching_hashes));
         end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
         return;
     }
+    single_replica_plan_boundary_hash = nopr_node_hashes.at(single_replica_plan_boundary);
 
     /// Now we need to identify the reading step that should be instrumented for statistics collection.
     /// It has to be the read parallel replicas will actually coordinate, because the cost model divides its
@@ -1693,9 +1702,7 @@ static bool decideAtBoundary(
         if (reads->lazy_to_instrument)
             reads->lazy_to_instrument->setRuntimeDataflowStatisticsCacheUpdater(updater);
 
-        /// An updater for each read: the blocks are counted once by the updater, and two reads of a table load them twice.
-        /// The two halves of a lazily materialized read are one read, found by the rows they share, like the coordinated one.
-        UnorderedMapWithMemoryTracking<const LazyMaterializingRows *, RuntimeDataflowStatisticsCacheUpdaterPtr> lazy_read_updaters;
+        auto duplicated_reads_updater = std::make_shared<RuntimeDataflowStatisticsCacheUpdater>(statistics_block, /*duplicated=*/ true);
         for (auto * read_step : collectReadSteps(*single_replica_plan_boundary))
         {
             /// The coordinated read and its own lazy half are set up above, and their bytes are `input_bytes`.
@@ -1704,19 +1711,7 @@ static bool decideAtBoundary(
                 continue;
             if (!read_step->supportsDataflowStatisticsCollection())
                 continue;
-            const LazyMaterializingRows * lazy_rows = nullptr;
-            if (const auto * read = typeid_cast<const ReadFromMergeTree *>(read_step))
-                lazy_rows = read->getLazyReadRows().get();
-            else if (const auto * lazy_read = typeid_cast<const LazilyReadFromMergeTree *>(read_step))
-                lazy_rows = lazy_read->getLazyMaterializingRows().get();
-            RuntimeDataflowStatisticsCacheUpdaterPtr updater_of_read = lazy_rows ? lazy_read_updaters[lazy_rows] : nullptr;
-            if (!updater_of_read)
-            {
-                updater_of_read = std::make_shared<RuntimeDataflowStatisticsCacheUpdater>(statistics_block, /*duplicated=*/ true);
-                if (lazy_rows)
-                    lazy_read_updaters[lazy_rows] = updater_of_read;
-            }
-            read_step->setRuntimeDataflowStatisticsCacheUpdater(updater_of_read);
+            read_step->setRuntimeDataflowStatisticsCacheUpdater(duplicated_reads_updater);
         }
     }
     return false;

@@ -57,10 +57,8 @@ size_t adaptiveSpillMinBytes(const Aggregator::Params & params)
 /// Growing set states also retain distinct arguments, even when their group keys repeat. Their estimated
 /// payload is added to the per-key state cost. Switching in the middle of a stream retains the staged records
 /// as well as the new table, so the estimated state cost gets the same hysteresis as the calibrated bound of
-/// cheap states: both are multiplied by `adaptive_thaw_state_cost_multiplier`. The only producer of an
-/// aggregation weighs both once, because nothing merges its table on the ordinary path (see
-/// `adaptive_thaw_lone_producer_state_cost_multiplier`). Multiplication by the record count avoids division,
-/// and 128-bit products accommodate streams of billions of records without overflow.
+/// cheap states: both are multiplied by `adaptive_thaw_state_cost_multiplier`. Multiplication by the record
+/// count avoids division, and 128-bit products accommodate streams of billions of records without overflow.
 bool Aggregator::adaptiveStagingRepeats(const AdaptiveAggregationProducer & adaptive) const
 {
     if (!params.adaptiveMayThaw())
@@ -69,7 +67,7 @@ bool Aggregator::adaptiveStagingRepeats(const AdaptiveAggregationProducer & adap
     const auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
     const size_t distinct = frozen.getEstimatedStagedKeyCount();
     if (frozen.staged_records < adaptive_thaw_min_staged_records
-        || (!adaptive.session->hasLoneProducer() && frozen.staged_records * adaptive_thaw_staged_share_inverse < frozen.rows)
+        || frozen.staged_records * adaptive_thaw_staged_share_inverse < frozen.rows
         || frozen.staged_records <= distinct)
         return false;
 
@@ -77,12 +75,8 @@ bool Aggregator::adaptiveStagingRepeats(const AdaptiveAggregationProducer & adap
     const UInt128 state_bytes = static_cast<UInt128>(retained_bytes_per_key) * distinct
         + static_cast<UInt128>(adaptive_state_bytes_per_distinct_input) * frozen.getEstimatedDistinctInputCount();
 
-    const size_t state_cost_multiplier = adaptive.session->hasLoneProducer()
-        ? adaptive_thaw_lone_producer_state_cost_multiplier
-        : adaptive_thaw_state_cost_multiplier;
-
     return static_cast<UInt128>(frozen.staged_records - distinct) * frozen.staged_bytes
-        > state_bytes * frozen.staged_records * state_cost_multiplier;
+        > state_bytes * frozen.staged_records * adaptive_thaw_state_cost_multiplier;
 }
 
 void Aggregator::accountStagedBatch(
@@ -90,36 +84,17 @@ void Aggregator::accountStagedBatch(
 {
     auto & misses = adaptive.misses;
     const size_t total = misses.size();
-    /// A constant-key block whose miss combined into an earlier record leaves an empty batch marked constant.
     if (!total)
-    {
-        misses.clear();
         return;
-    }
     const auto * hashes = misses.getHashes().data();
 
-    /// The rows behind the records go to the count bins of the top-K pruning. A batch that carries
-    /// multiplicities gives the rows that each record stands for: the batch of count records always does,
-    /// and that of a row selection that counts rows once a record stands for several rows. Every record of
-    /// any other batch stands for one row. A record that replaced an earlier one also carries the rows of
-    /// that record, which left the bins with it (see `AdaptiveMissCombiner`).
+    /// The rows behind the records go to the count bins of the top-K pruning: a count record carries
+    /// its combined multiplicity.
     if (adaptive.count_bins.isAllocated())
-    {
-        const bool has_multiplicities = misses.hasMultiplicities();
-        const auto & multiplicities = misses.getMultiplicities();
         for (size_t i = 0; i < total; ++i)
-            adaptive.count_bins.add(hashes[i], has_multiplicities ? multiplicities[i] : 1);
-    }
+            adaptive.count_bins.add(hashes[i], is_simple_count ? misses.getMultiplicities()[i] : 1);
 
-    /// The records of the batch that replace records of earlier batches (see
-    /// `AdaptiveMissBatch::addReplaced`) take the place of those, so the counts below are net of them. Each
-    /// replacing record is in the batch, so the record counts stay positive, and every replaced record was
-    /// counted in this frozen phase.
-    const size_t replaced = misses.replacedRecords();
-    const AdaptiveStagedBytes replaced_bytes = misses.replacedBytes();
-    chassert(replaced <= total && replaced_bytes.key_bytes <= staged.key_bytes);
-    const size_t records = total - replaced;
-    adaptive.total_staged_records += records;
+    adaptive.total_staged_records += total;
 
     /// The thaw evidence of the thread (see `adaptiveStagingRepeats`). A batch updates:
     ///
@@ -151,10 +126,8 @@ void Aggregator::accountStagedBatch(
     {
         chassert(!adaptive_state_bytes_per_distinct_input || adaptive_distinct_input_aggregate < aggregates_positions.size());
         auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
-        frozen.staged_records += records;
+        frozen.staged_records += total;
         frozen.staged_bytes += staged.record_bytes + total * adaptive_thaw_record_cost;
-        chassert(frozen.staged_bytes >= replaced_bytes.record_bytes + replaced * adaptive_thaw_record_cost);
-        frozen.staged_bytes -= replaced_bytes.record_bytes + replaced * adaptive_thaw_record_cost;
         const auto sample = [&](size_t i)
         {
             const auto hash = hashes[i];
@@ -189,8 +162,8 @@ void Aggregator::accountStagedBatch(
 
     misses.clear();
 
-    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedRecords, records);
-    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedBytes, staged.key_bytes - replaced_bytes.key_bytes);
+    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedRecords, total);
+    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedBytes, staged.key_bytes);
 }
 
 AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers) const
@@ -218,7 +191,7 @@ bool Aggregator::advanceAdaptiveProducer(
     /// Over the external-aggregation threshold a producer writes its staged records to disk, whatever its phase: one
     /// back on the baseline path keeps the records it staged while frozen, which flushing its own table cannot free.
     if (over_external_threshold && adaptiveStagingWorthSpilling(adaptive))
-        spillAdaptiveStagedRecords(adaptive);
+        spillAdaptivePartitions(*adaptive.session, *adaptive.partitions);
 
     /// A frozen producer whose staged stream repeats its misses thaws for good, and the baseline's checks
     /// apply, unless the top-K pruning is expected to free most of what it stages.
@@ -367,17 +340,6 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
         estimated_merge_work += collectAdaptiveTableStatistics(
             local_variants, count_bins, max_count_per_bucket, table_threshold ? &*table_threshold : nullptr);
 
-    /// The NULL key of a method that keeps it in a slot of its own is a group outside the cells, which the
-    /// count bins and the table's floor do not rank (see `keeps_null_key_slot`). The statistics above rank
-    /// the groups only for a descending top-K with the pruning, while the session needs the NULL key's rank
-    /// for every top-K (see `AdaptiveTopKNullKey`), so the producer reads it here. The rank joins the table's
-    /// floor like the rank of a cell, and goes to the session.
-    std::optional<UInt64> null_key_rank;
-    if (params.bucket_top_k)
-        null_key_rank = adaptiveNullKeyRank(local_variants);
-    if (null_key_rank && table_threshold)
-        table_threshold->offer({&*null_key_rank, 1});
-
     const UInt64 top_k_floor = table_threshold ? table_threshold->current() : 0;
 
     std::optional<AdaptiveTopKPruning::ProducerBins> bins;
@@ -406,8 +368,6 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     ++shared.finished_producers;
     shared.table_cells += local_variants.sizeWithoutOverflowRow();
     shared.top_k_floor = std::max(shared.top_k_floor, top_k_floor);
-    if (null_key_rank)
-        shared.top_k_null_key.addProducerRank(*null_key_rank);
     if (froze)
     {
         ++shared.frozen_producers;
@@ -430,12 +390,7 @@ void Aggregator::prepareAdaptiveTopK(
     if (pruning)
     {
         if (mergePrunesByTopK(shared, *pruning, producers, external_merge, collects_statistics))
-        {
-            /// Bucket 0 holds the NULL key outside the bins. Every producer counted, so its upper bound
-            /// holds.
-            pruning->raiseBucketBound(0, shared.top_k_null_key.upperBound());
             pruning->orderBuckets();
-        }
         else
             pruning.reset();
     }
@@ -456,13 +411,6 @@ void Aggregator::prepareAdaptiveTopK(
         best_possible_rank = bucket_top_k_min_rank;
     shared.top_k_threshold = std::make_unique<AdaptiveTopKThreshold>(
         params.bucket_top_k, params.bucket_top_k_ascending, best_possible_rank, shared.top_k_floor);
-
-    /// The producers' tables bound the NULL key's rank, so the threshold takes it before the merge.
-    shared.top_k_null_key.offerBeforeMerge(
-        *shared.top_k_threshold,
-        params.bucket_top_k_ascending,
-        /*exact_ranks=*/bucket_top_k_rank != BucketTopKRank::FinalizedResult,
-        /*every_producer_finished=*/shared.finished_producers == producers);
 }
 
 bool Aggregator::mergePrunesByTopK(
@@ -530,7 +478,7 @@ size_t Aggregator::spillAdaptiveProducer(
         std::optional<MemoryTrackerSwitcher> aggregator_scope;
         if (aggregator_tracker)
             aggregator_scope.emplace(aggregator_tracker);
-        spillAdaptiveStagedRecords(adaptive);
+        spillAdaptivePartitions(*adaptive.session, *adaptive.partitions);
         released = staged_bytes;
     }
     if (released >= at_least_bytes)
@@ -541,7 +489,7 @@ size_t Aggregator::spillAdaptiveProducer(
         return released;
 
     const size_t before = result.memoryUsage();
-    spillAdaptiveTable(result, adaptive, getTemporaryFileReserveSize(before, params.min_free_disk_space));
+    spillAdaptiveTable(result, adaptive, before + params.min_free_disk_space);
     const size_t after = result.memoryUsage();
     return released + (before > after ? before - after : 0);
 }
@@ -580,12 +528,6 @@ void AdaptiveAggregationSession::endHandedOverSpills()
     spillable_handed_over_bytes.store(0, std::memory_order_relaxed);
 }
 
-void Aggregator::spillAdaptiveStagedRecords(AdaptiveAggregationProducer & adaptive) const
-{
-    spillAdaptivePartitions(*adaptive.session, *adaptive.partitions);
-    adaptive.tails.reset();
-}
-
 void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, PartitionedRecordBuffer & partitions) const
 {
     if (!shared.spill_scope)
@@ -615,7 +557,7 @@ void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, Pa
             continue;
 
         const UInt64 partition_bytes = shared.spilled_partitions[partition].append(
-            shared.spill_scope, partitions, partition, getTemporaryFileReserveSize(unwritten_bytes, params.min_free_disk_space), space_check);
+            shared.spill_scope, partitions, partition, unwritten_bytes + params.min_free_disk_space, space_check);
         unwritten_bytes -= std::min<size_t>(unwritten_bytes, partition_bytes);
         spilled_bytes += partition_bytes;
         partitions.releasePartition(partition);
@@ -641,9 +583,6 @@ UInt64 AdaptiveAggregationSession::SpilledPartition::append(
     partitions.forEachChunk(partition, [&](std::string_view chunk) { bytes += chunk.size(); });
 
     std::lock_guard lock(mutex);
-    if (write_failure)
-        std::rethrow_exception(write_failure);
-
     if (!stream)
     {
         stream = std::make_unique<TemporaryDataBuffer>(scope, reserve_size);
@@ -657,16 +596,8 @@ UInt64 AdaptiveAggregationSession::SpilledPartition::append(
         });
         space_check.beforeAppend(*stream, reserve_size);
     }
-    try
-    {
-        writeBinaryLittleEndian(bytes, *stream);
-        partitions.forEachChunk(partition, [&](std::string_view chunk) { stream->write(chunk.data(), chunk.size()); });
-    }
-    catch (...)
-    {
-        write_failure = std::current_exception();
-        throw;
-    }
+    writeBinaryLittleEndian(bytes, *stream);
+    partitions.forEachChunk(partition, [&](std::string_view chunk) { stream->write(chunk.data(), chunk.size()); });
     record_count += partitions.recordsOf(partition);
     return bytes;
 }
@@ -693,9 +624,8 @@ void AdaptiveAggregationSession::SpilledPartition::readBack(const std::function<
 bool Aggregator::adaptiveTopKPruningFreesStaging(AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive) const
 {
     /// Only a lone `count()` weighs the pruning against a thaw: its records combine the repeats of a key in a
-    /// batch, so staging costs little where the merge frees most of them unread, and its table keeps the count
-    /// of each key in the cell, where `adaptiveLocalTopKCount` reads the local top. The other aggregates thaw
-    /// on the evidence alone, a row selection too, although its records combine as well.
+    /// batch, so staging costs little where the merge frees most of them unread. The records of the other
+    /// aggregates do not combine, so they thaw on the evidence alone.
     if (!is_simple_count || !params.adaptiveTopKPrunes())
         return false;
     chassert(adaptive.count_bins.isAllocated());
@@ -719,7 +649,7 @@ bool Aggregator::adaptiveTopKPruningFreesStaging(AggregatedDataVariants & table,
     return adaptive_thaw_pruned_share_inverse * adaptive.count_bins.rowsInBinsBelow(*top / divisor) >= frozen.staged_records;
 }
 
-std::optional<Aggregator::AdaptiveStagingVerdict> Aggregator::adaptiveStagingVerdict(const AdaptiveAggregationSession & shared) const
+std::optional<bool> Aggregator::adaptiveStagingVerdict(const AdaptiveAggregationSession & shared) const
 {
     /// A run measures the verdict only when some producer froze and the producers could thaw: a run that may
     /// not thaw gathers no evidence, and keeping its tables frozen whatever the repeats is what it asked for.
@@ -730,28 +660,28 @@ std::optional<Aggregator::AdaptiveStagingVerdict> Aggregator::adaptiveStagingVer
     /// threads in every run, and its later runs take 1.23 times as long when they stay adaptive.
     if (!shared.frozen_producers || !params.adaptiveMayThaw())
         return std::nullopt;
-    return AdaptiveStagingVerdict{
-        .lone_producer = shared.hasLoneProducer(), .repeat_dominated = 2 * shared.thawed_producers >= shared.frozen_producers};
+    return 2 * shared.thawed_producers >= shared.frozen_producers;
 }
 
-/// The flushed variants' sizes are meaningless by the time the external path finishes, so a stored entry
-/// keeps its sizes and the verdict of the other kind of run: only the verdict of this run is written, and
-/// only when the run measured one.
+/// The flushed variants' sizes are meaningless by the time the external path finishes, so a stored entry keeps its
+/// sizes: only the verdict is written, and only when the run measured one.
 void Aggregator::recordAdaptiveStagingVerdict(const AdaptiveAggregationSession & shared) const
 {
     const auto & stats_params = params.stats_collecting_params;
     if (!stats_params.isCollectionAndUseEnabled())
         return;
 
-    const auto verdict = adaptiveStagingVerdict(shared);
-    if (!verdict)
+    const auto repeat_dominated = adaptiveStagingVerdict(shared);
+    if (!repeat_dominated)
         return;
 
     auto & stats = getHashTablesStatistics<AggregationEntry>();
-    AggregationEntry entry;
+    AggregationEntry entry{.adaptive_staging_repeat_dominated = *repeat_dominated};
     if (const auto prev = stats.getSizeHint(stats_params))
-        entry = *prev;
-    entry.adaptiveStagingRepeatDominated(verdict->lone_producer) = verdict->repeat_dominated;
+    {
+        entry.sum_of_sizes = prev->sum_of_sizes;
+        entry.median_size = prev->median_size;
+    }
     stats.update(entry, stats_params);
 }
 

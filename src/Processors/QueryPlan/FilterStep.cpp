@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Formats/FormatSettings.h>
+#include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
 
 #include <limits>
@@ -30,6 +31,7 @@
 
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <fmt/ranges.h>
+#include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -398,8 +400,26 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
         return {};
 
     /// Non-trivial atoms from left to right.
-    auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter);
-    std::erase_if(atoms, isTrivialSubtree);
+    VectorWithMemoryTracking<const ActionsDAG::Node *> atoms;
+    StackWithMemoryTracking<const ActionsDAG::Node *> nodes;
+    nodes.push(filter);
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.top();
+        nodes.pop();
+
+        if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "and")
+        {
+            /// The order is important. We should take the left-most atom, so put conditions on stack in reverse order.
+            for (const auto * child : node->children | std::ranges::views::reverse)
+                nodes.push(child);
+
+            continue;
+        }
+
+        if (!isTrivialSubtree(node))
+            atoms.push_back(node);
+    }
 
     /// Do not split subtree if it's the last non-trivial one.
     if (atoms.size() < 2)
@@ -664,7 +684,7 @@ void FilterStep::serialize(Serialization & ctx) const
     /// shipped fragment). What the predicate computes says the same thing build-independently, and
     /// unlike an output index it does not move when the two builds order their outputs differently.
     if (ctx.for_cache_key)
-        writeIntBinary(actions_dag.getOutputIdentity(filter_column_name, ctx.input_header), ctx.out);
+        writeIntBinary(actions_dag.getOutputIdentity(filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching), ctx.out);
     else
         writeStringBinary(filter_column_name, ctx.out);
 

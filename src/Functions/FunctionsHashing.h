@@ -52,11 +52,6 @@
 #include <algorithm>
 #include <memory>
 
-/// Hash functions are built on wrapping arithmetic: multiplications by large odd constants,
-/// additions of the length and of the block words. Switch off the check for unsigned integer
-/// overflow for the whole file instead of annotating every single implementation.
-#pragma clang attribute push (__attribute__((__no_sanitize__("unsigned-integer-overflow"))), apply_to = function)
-
 namespace DB
 {
 
@@ -670,11 +665,6 @@ struct ImplCityHash64
 
     static auto combineHashes(UInt64 h1, UInt64 h2) { return CityHash_v1_0_2::Hash128to64(uint128_t(h1, h2)); }
     static auto apply(const char * s, const size_t len) { return CityHash_v1_0_2::CityHash64(s, len); }
-    /// Values of `UUID`, `IPv6`, `(U)Int128` and `Decimal` of up to 16 bytes are hashed inline, see `CityHash64UpTo16`.
-    /// Integers of up to 8 bytes are hashed with `intHash64` (`use_int_hash_for_pods`).
-    template <size_t size>
-    requires (size <= 16)
-    static auto applyFixedSize(const char * s) { return CityHash_v1_0_2::CityHash64UpTo16<size>(s); }
     static constexpr bool use_int_hash_for_pods = true;
     static constexpr bool return_bigint_instead_of_fixedstring = false;
 };
@@ -1028,7 +1018,7 @@ private:
                     {
                         auto value = vec_from[i];
                         transformEndianness<std::endian::little>(value);
-                        hash = applyValue(key, value);
+                        hash = apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
                     }
                 }
 
@@ -1068,7 +1058,7 @@ private:
                 else
                 {
                     transformEndianness<std::endian::little>(value);
-                    hash = applyValue(key, value);
+                    hash = apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
                 }
             }
 
@@ -1120,13 +1110,13 @@ private:
                     if (!key_cols.is_const && i != 0)
                         key = Impl::getKey(key_cols, i);
                 if constexpr (std::endian::native == std::endian::little)
-                    hash = applyValue(key, vec_from[i]);
+                    hash = apply(key, reinterpret_cast<const char *>(&vec_from[i]), sizeof(vec_from[i]));
                 else
                 {
                     auto value = vec_from[i];
                     to_little_endian(value);
 
-                    hash = applyValue(key, value);
+                    hash = apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
                 }
                 if constexpr (first)
                     vec_to[i] = hash;
@@ -1147,7 +1137,7 @@ private:
             auto value = col_from_const->template getValue<FromType>();
             to_little_endian(value);
 
-            const auto hash = applyValue(key, value);
+            const auto hash = apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
             const size_t size = vec_to.size();
             if constexpr (first)
                 vec_to.assign(size, hash);
@@ -1740,16 +1730,6 @@ public:
             return Impl::apply(begin, size);
     }
 
-    /// For a value of a fixed-size type.
-    template <typename T>
-    static ToType applyValue(const KeyType & key, const T & value)
-    {
-        if constexpr (!Keyed && requires { Impl::template applyFixedSize<sizeof(T)>(reinterpret_cast<const char *>(&value)); })
-            return Impl::template applyFixedSize<sizeof(T)>(reinterpret_cast<const char *>(&value));
-        else
-            return apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
-    }
-
     /// For data that is followed by at least 7 readable bytes, such as a value of a padded column.
     static ToType applyPadded(const KeyType & key, const char * begin, size_t size)
     {
@@ -2102,7 +2082,5 @@ using FunctionXXH3_128 = FunctionAnyHash<ImplXXH3_128>;
 
 using FunctionWyHash64 = FunctionAnyHash<ImplWyHash64>;
 }
-
-#pragma clang attribute pop
 
 #pragma clang diagnostic pop

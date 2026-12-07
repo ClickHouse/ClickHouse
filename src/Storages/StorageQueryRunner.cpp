@@ -83,6 +83,7 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_QUERY;
     extern const int NOT_IMPLEMENTED;
     extern const int USER_EXPIRED;
 }
@@ -610,8 +611,7 @@ private:
         std::swap(format_settings.native.encode_types_in_binary_format, format_settings.native.decode_types_in_binary_format);
         connection->setFormatSettings(format_settings);
 
-        /// No header: the result of the job is read and thrown away, whatever its structure.
-        auto registered = RegisteredRemoteQueryExecutor::tryCreate(cluster_executors, *connection, job.query, SharedHeader{}, job_context);
+        auto registered = RegisteredRemoteQueryExecutor::tryCreate(cluster_executors, *connection, job.query, std::make_shared<const Block>(), job_context);
         if (!registered)
             return;
         auto & executor = *registered;
@@ -807,7 +807,14 @@ StorageQueryRunner::StorageQueryRunner(
         storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
 
         if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        {
+            if (!storage_metadata.definer)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
+                    "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                    getName(), table_id_.getNameForLogs());
             DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
+        }
     }
 
     setInMemoryMetadata(storage_metadata);

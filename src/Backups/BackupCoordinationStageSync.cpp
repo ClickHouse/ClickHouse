@@ -79,15 +79,6 @@ bool BackupCoordinationStageSync::HostInfo::operator !=(const HostInfo & other) 
     return !(*this == other);
 }
 
-String BackupCoordinationStageSync::HostInfo::getStatusDesc(const String & operation) const
-{
-    if (!started)
-        return fmt::format(": the host hasn't started working on this {} yet", operation);
-    if (!connected)
-        return fmt::format(": the host is currently disconnected, last connection was at {}", last_connection_time);
-    return "";
-}
-
 bool BackupCoordinationStageSync::State::operator ==(const State & other) const = default;
 bool BackupCoordinationStageSync::State::operator !=(const State & other) const = default;
 
@@ -291,6 +282,7 @@ void BackupCoordinationStageSync::createStartAndAliveNodesAndCheckConcurrency(Co
     std::optional<size_t> num_hosts;
     int num_hosts_version = -1;
 
+    bool check_concurrency = !allow_concurrency;
     int alive_tracker_version = -1;
 
     for (size_t attempt_no = 1; attempt_no <= max_attempts_after_bad_version; ++attempt_no)
@@ -306,14 +298,14 @@ void BackupCoordinationStageSync::createStartAndAliveNodesAndCheckConcurrency(Co
             }
         }
 
-        /// Each retry below follows a change that also bumped `alive_tracker`, so read its version again.
-        if (!allow_concurrency)
+        if (check_concurrency)
         {
             Coordination::Stat stat;
             zookeeper->exists(alive_tracker_node_path, &stat);
             alive_tracker_version = stat.version;
 
             checkConcurrency(zookeeper);
+            check_concurrency = false;
         }
 
         if (zookeeper->exists(start_node_path))
@@ -402,7 +394,7 @@ void BackupCoordinationStageSync::createStartAndAliveNodesAndCheckConcurrency(Co
             (responses[alive_tracker_node_pos]->error == Coordination::Error::ZBADVERSION))
         {
             show_error_before_next_attempt(fmt::format("The version of node {} changed", alive_tracker_node_path));
-            /// needs another attempt
+            check_concurrency = true; /// needs to recheck for concurrency again
         }
         else
         {
@@ -891,7 +883,20 @@ void BackupCoordinationStageSync::setStage(const String & stage, const String & 
 
 void BackupCoordinationStageSync::createStageNode(const String & stage, const String & stage_result, Coordination::ZooKeeperWithFaultInjection::Ptr zookeeper)
 {
-    rethrowErrorIfSet(zookeeper);
+    if (isErrorSet())
+        rethrowSetError();
+
+    String serialized_error;
+    if (zookeeper->tryGet(error_node_path, serialized_error))
+    {
+        auto [exception, host] = parseErrorNode(serialized_error);
+        if (exception)
+        {
+            std::lock_guard lock{mutex};
+            state.addErrorInfo(exception, host);
+            std::rethrow_exception(exception);
+        }
+    }
 
     auto code = zookeeper->tryCreate(getStageNodePath(stage), stage_result, zkutil::CreateMode::Persistent);
     if (code == Coordination::Error::ZOK)
@@ -978,7 +983,13 @@ bool BackupCoordinationStageSync::checkIfHostsReachStage(const Strings & hosts, 
         if (should_stop_watching_thread)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "waitHostsReachStage() can't wait for stage {} after the watching thread stopped", stage_to_wait);
 
-        LOG_TRACE(log, "Waiting for {} to reach stage {}{}", getHostDesc(host), stage_to_wait, host_info.getStatusDesc(operation_name));
+        String host_status;
+        if (!host_info.started)
+            host_status = fmt::format(": the host hasn't started working on this {} yet", operation_name);
+        else if (!host_info.connected)
+            host_status = fmt::format(": the host is currently disconnected, last connection was at {}", host_info.last_connection_time);
+
+        LOG_TRACE(log, "Waiting for {} to reach stage {}{}", getHostDesc(host), stage_to_wait, host_status);
         return false; /// wait for next change of `state_changed`
     }
 
@@ -1068,7 +1079,23 @@ void BackupCoordinationStageSync::createFinishNodeAndRemoveAliveNode(Coordinatio
     for (size_t attempt_no = 1; attempt_no <= max_attempts_after_bad_version; ++attempt_no)
     {
         if (throw_if_error)
-            rethrowErrorIfSet(zookeeper);
+        {
+            /// Rethrow the current error if there is an error node.
+            if (isErrorSet())
+                rethrowSetError();
+
+            String serialized_error;
+            if (zookeeper->tryGet(error_node_path, serialized_error))
+            {
+                auto [exception, host] = parseErrorNode(serialized_error);
+                if (exception)
+                {
+                    std::lock_guard lock{mutex};
+                    state.addErrorInfo(exception, host);
+                    std::rethrow_exception(exception);
+                }
+            }
+        }
 
         /// The 'num_hosts' node may not exist if createStartAndAliveNodes() failed when startup() was called.
         if (!num_hosts)
@@ -1277,7 +1304,11 @@ bool BackupCoordinationStageSync::checkIfOtherHostsFinish(
 
         String reason_text = reason.empty() ? "" : (" " + reason);
 
-        String host_status = host_info.getStatusDesc(operation_name);
+        String host_status;
+        if (!host_info.started)
+            host_status = fmt::format(": the host hasn't started working on this {} yet", operation_name);
+        else if (!host_info.connected)
+            host_status = fmt::format(": the host is currently disconnected, last connection was at {}", host_info.last_connection_time);
 
         if (time_is_out)
         {
@@ -1532,24 +1563,6 @@ void BackupCoordinationStageSync::rethrowSetError() const
     std::lock_guard lock{mutex};
     chassert(state.host_with_error);
     std::rethrow_exception(state.hosts.at(*state.host_with_error).exception);
-}
-
-void BackupCoordinationStageSync::rethrowErrorIfSet(Coordination::ZooKeeperWithFaultInjection::Ptr zookeeper)
-{
-    if (isErrorSet())
-        rethrowSetError();
-
-    String serialized_error;
-    if (zookeeper->tryGet(error_node_path, serialized_error))
-    {
-        auto [exception, host] = parseErrorNode(serialized_error);
-        if (exception)
-        {
-            std::lock_guard lock{mutex};
-            state.addErrorInfo(exception, host);
-            std::rethrow_exception(exception);
-        }
-    }
 }
 
 }
