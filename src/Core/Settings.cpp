@@ -3440,9 +3440,9 @@ Not applied to `FINAL`, `ASOF`, joins with several disjuncts in `ON`, or when re
     DECLARE(Bool, query_plan_join_shard_by_partitions, false, R"(
 Execute a JOIN of two `MergeTree` tables partition by partition if both tables are partitioned by the same function of the join keys, for example both are `PARTITION BY toYYYYMM(date)` and joined `ON l.date = r.date`. Rows with equal join keys are then in the partitions with the same ID in both tables, so each group of partitions is joined with its own small hash table in its own stream, without scattering the rows by the hash of the keys. Partitions which cannot produce result rows are not read, for example for `INNER JOIN` the partitions present in only one table.
 
-The partitions are split into at most `max_threads` groups, and each group is read and joined by one thread. So the join uses fewer threads than usual if the tables have fewer partitions to read than `max_threads`.
+If there are at least as many partitions to read as `max_threads`, they are split into `max_threads` groups of about the same size, and each group is read and joined by one thread. If there are fewer, every partition is a group, and the threads are divided between the groups in proportion to their sizes, at least one for a group, like the threads of a `Merge` table are divided between its tables. A join whose tables have one partition in common is executed as usual, but the other partitions are not read.
 
-A join which may spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) spills by groups: the threshold is divided equally between the groups, each group switches to the external join when its own right side reaches its share, and the other groups stay in memory. The share of a group is at least 1 MiB, or the whole threshold if it is less.
+A join which may spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) spills by groups: the threshold is divided between the groups in proportion to their threads, each group switches to the external join when its own right side reaches its share, and the other groups stay in memory. The share of a group is at least 1 MiB for each of its threads, or the whole threshold if it is less.
 
 Supported for `hash` and `parallel_hash` algorithms and `INNER`, `LEFT`, `RIGHT` and `FULL` joins with a single disjunct of equality conditions. Every element of the partition key must be a function of one column, which is a join key. Not applied if the partition key depends on a floating-point column or on a `DateTime` without an explicit time zone, or applies a function to an `Int8` or `Int16` column (the column could be an `Enum` when the parts were written), and to a table with a part whose partition is not the one the current partition key gives for the values in the part, which is possible after `ALTER TABLE ... MODIFY COLUMN` of a partition key column.
 )", EXPERIMENTAL, \
@@ -9196,7 +9196,7 @@ Max wait time when trying to read data for remote disk
 Max attempts to read with backoff
 )", 0) \
     DECLARE(Bool, cluster_function_process_archive_on_multiple_nodes, true, R"(
-If set to `true`, increases performance of processing archives in cluster functions. Should be set to `false` for compatibility and to avoid errors during upgrade to 25.7+ if using cluster functions with archives on earlier versions.
+If set to `true`, increases performance of processing archives in cluster functions. Should be set to `false` for compatibility and to avoid errors during upgrade to 25.7+ if using cluster functions with archives on earlier versions. It has no effect on `fileCluster`, which reads all files of an archive on the same node.
 )", 0, \
         {"25.7", false, true, "New setting"}) \
     DECLARE(UInt64, max_streams_for_files_processing_in_cluster_functions, 0, R"(
@@ -10970,6 +10970,7 @@ Controls how data is split into tasks when executing a CLUSTER TABLE FUNCTION.
 This setting defines the granularity of work distribution across the cluster:
 - `file` — each task processes an entire file.
 - `bucket` — tasks are created per internal data block within a file (for example, Parquet row groups).
+  Formats without internal blocks, such as `CSV`, stay one task per file.
 
 Choosing finer granularity (like `bucket`) can improve parallelism when working with a small number of large files.
 For instance, if a Parquet file contains multiple row groups, enabling `bucket` granularity allows each group to be processed independently by different workers.
@@ -11647,12 +11648,6 @@ write path that constructs the probe is wired up. Declared now so the lever ship
 implementation.
 )", EXPERIMENTAL, \
         {"26.8", "auto", "auto", "New setting: selects the UNIQUE KEY probe implementation (currently only the simple baseline exists)"}) \
-    DECLARE(UInt64, unique_key_sst_reader_cache_max_probe_rows, 128, R"(
-The largest `UNIQUE KEY` deduplication probe, in rows, that uses the cache of opened SST readers (server setting `unique_key_sst_reader_cache_size_bytes`). Applies only when the server has no `UNIQUE KEY` index block cache (server setting `unique_key_index_cache_size_bytes` is `0`); with it, every probe uses the cache. For an `INSERT`, a probe is one inserted block after the split by partition. `0` sends every probe to a reader of its own when the server has no block cache.
-
-A larger probe opens its own reader for each part: without the block cache, a cached reader opens a read buffer for every batch of keys it reads, which costs a large probe more than the cache saves.
-)", EXPERIMENTAL, \
-        {"26.12", 128, 128, "New setting: the largest UNIQUE KEY deduplication probe, in rows, that uses the cache of opened SST readers"}) \
     DECLARE_WITH_ALIAS(Bool, enable_unique_key, false, R"(
 Allows creation of tables with the `UNIQUE KEY` clause on MergeTree-family engines.
 )", EXPERIMENTAL, allow_experimental_unique_key, \
