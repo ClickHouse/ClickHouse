@@ -72,8 +72,9 @@ bool isStepInvariant(const Node * node, const VectorWithMemoryTracking<bool> & i
             return false;
 
         case NodeType::Offset:
-            /// The child is a selector or a subquery (see above): only a fixed @ makes its window the same at every step.
-            return static_cast<const PrometheusQueryTree::Offset &>(*node).hasAtModifier();
+            /// A fixed @ gives the child the same evaluation time at every step, and an offset only shifts the evaluation time,
+            /// which a step-invariant child doesn't depend on.
+            return static_cast<const PrometheusQueryTree::Offset &>(*node).hasAtModifier() || all_children_step_invariant();
 
         case NodeType::UnaryOperator:
         case NodeType::BinaryOperator:
