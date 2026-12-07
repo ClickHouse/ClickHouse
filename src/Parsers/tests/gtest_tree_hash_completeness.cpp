@@ -370,9 +370,9 @@ TEST(TreeHashCompleteness, FormatRoundTripHashesEqual)
 
 TEST(TreeHashCompleteness, MemberOnlyClausesAreSignificant)
 {
-    /// `ASTCheckTableQuery::partition` / `part_name` and `ASTOptimizeQuery::deduplicate_by_columns`
-    /// are kept outside `children`,
-    /// so `CloneHashesEqual` above would pass for them even if a clone dropped them.
+    /// `ASTCheckTableQuery::part_name` is kept outside `children`, so `CloneHashesEqual` above would pass
+    /// for it even if a clone dropped it. `ASTCheckTableQuery::partition` and
+    /// `ASTOptimizeQuery::deduplicate_by_columns` are children that the classes also keep in members.
     EXPECT_NE(hashOf("CHECK TABLE t"), hashOf("CHECK TABLE t PARTITION 1"));
     EXPECT_NE(hashOf("CHECK TABLE t PARTITION 1"), hashOf("CHECK TABLE t PARTITION 2"));
     EXPECT_NE(hashOf("CHECK TABLE t"), hashOf("CHECK TABLE t PART 'all_1_1_0'"));
