@@ -101,8 +101,11 @@ public:
         /// (the Set is keyed by raw 16-bit payload, so `+0`/`-0` and NaN bit patterns diverge).
         if (isFloat(unwrapped_element_type) || isFloat(unwrapped_second_arg_type))
             return;
-        const bool both_native_integers = isNativeInteger(unwrapped_element_type) && isNativeInteger(unwrapped_second_arg_type)
-            && !isBool(unwrapped_element_type) && !isBool(unwrapped_second_arg_type);
+        /// `equals` compares only the C++ type, so `Bool` would match `UInt8`. A raw `Bool` value such as 2
+        /// is converted differently by `in()`, so never rewrite when either side is `Bool`.
+        if (isBool(unwrapped_element_type) || isBool(unwrapped_second_arg_type))
+            return;
+        const bool both_native_integers = isNativeInteger(unwrapped_element_type) && isNativeInteger(unwrapped_second_arg_type);
         if (!both_native_integers && !unwrapped_element_type->equals(*unwrapped_second_arg_type))
             return;
 
