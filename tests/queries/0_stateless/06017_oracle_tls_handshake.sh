@@ -14,11 +14,13 @@ rm -rf "$dir"
 mkdir -p "$dir"
 
 # A certificate authority, a server certificate issued by it for the address 127.0.0.1, and another authority.
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=Test CA" -keyout "$dir/ca.key" -out "$dir/ca.crt" 2>/dev/null
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=Other CA" -keyout "$dir/other_ca.key" -out "$dir/other_ca.crt" 2>/dev/null
+# The certificates are valid for a hundred years: `openssl` issues them by the clock of the machine, and the server
+# verifies them by its own clock, which a job of CI shifts by decades.
+openssl req -x509 -newkey rsa:2048 -nodes -days 36500 -subj "/CN=Test CA" -keyout "$dir/ca.key" -out "$dir/ca.crt" 2>/dev/null
+openssl req -x509 -newkey rsa:2048 -nodes -days 36500 -subj "/CN=Other CA" -keyout "$dir/other_ca.key" -out "$dir/other_ca.crt" 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -subj "/CN=127.0.0.1" -keyout "$dir/server.key" -out "$dir/server.csr" 2>/dev/null
 printf 'subjectAltName=IP:127.0.0.1\n' > "$dir/server.ext"
-openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial -days 1 \
+openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial -days 36500 \
     -extfile "$dir/server.ext" -out "$dir/server.crt" 2>/dev/null
 
 port_file="$dir/port"
