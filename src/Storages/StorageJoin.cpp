@@ -11,6 +11,7 @@
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Core/ColumnNumbers.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/hasNullable.h>
 #include <Interpreters/joinDispatch.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/TableJoin.h>
@@ -795,6 +796,9 @@ public:
                 key_output_positions.emplace(name, i);
                 const auto & column = join->right_table_keys.getByName(name);
                 restored_block.insert(column);
+                /// The rows hold the inserted value of a float key, the map holds it with negative zeros replaced.
+                if (saved_block.has(name) && hasTypeThatCanContainFloat(column.type))
+                    stored_float_keys.emplace_back(i, saved_block.getPositionByName(name));
             }
             else
             {
@@ -861,6 +865,10 @@ private:
     std::vector<std::optional<size_t>> key_outputs;
     /// Indexed by output column position, so the fill loops test a column in constant time.
     std::vector<bool> is_key_column;
+    /// (output position, stored position) of each selected float key that the rows also store.
+    std::vector<std::pair<size_t, size_t>> stored_float_keys;
+    /// The ref word of each output row of the chunk being filled, kept only when `stored_float_keys` is not empty.
+    PaddedPODArray<UInt64> row_refs;
 
     HashJoinTable::Cursor position;
 
@@ -901,7 +909,10 @@ private:
     {
         const StoredBlock * const * stored_columns = join->getJoinedData()->stored_columns_index->blocksData();
 
-        return join->data->tables.front()->readCells<Maps>(
+        row_refs.clear();
+        PaddedPODArray<UInt64> * refs = stored_float_keys.empty() ? nullptr : &row_refs;
+
+        const size_t rows = join->data->tables.front()->readCells<Maps>(
             position,
             max_block_size,
             key_outputs,
@@ -912,15 +923,35 @@ private:
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "This JOIN is not implemented yet");
                 /// RIGHT ANTI has a map with one row per key only for `EXCEPT DISTINCT`, never in a `Join` table.
                 else if constexpr (readsAllRowsOfKey(KIND, STRICTNESS) && std::is_same_v<std::decay_t<decltype(mapped)>, RowRefList>)
-                    return fillAll(columns, column_indices, is_key_column, mapped, stored_columns);
+                    return fillAll(columns, column_indices, is_key_column, mapped, stored_columns, refs);
                 else
-                    return fillOne(columns, column_indices, is_key_column, mapped, stored_columns);
+                    return fillOne(columns, column_indices, is_key_column, mapped, stored_columns, refs);
             });
+
+        /// Only a zero can differ from the stored value, so a chunk without one keeps the keys of the map.
+        for (const auto & [output_position, stored_position] : stored_float_keys)
+        {
+            if (!hasZero(*columns[output_position]))
+                continue;
+
+            auto column = columns[output_position]->cloneEmpty();
+            column->reserve(row_refs.size());
+            for (UInt64 ref_word : row_refs)
+                column->insertFrom(*stored_columns[refWordBlockNo(ref_word)]->columns[stored_position], refWordRowNo(ref_word));
+            columns[output_position] = std::move(column);
+        }
+
+        return rows;
+    }
+
+    static bool hasZero(const IColumn & column)
+    {
+        return removeNullable(column.convertToFullColumnIfLowCardinality())->getNumberOfDefaultRows() != 0;
     }
 
     template <typename Mapped>
     static size_t fillOne(MutableColumns & columns, const ColumnNumbers & column_indices, const std::vector<bool> & is_key_column,
-                          const Mapped & mapped, const StoredBlock * const * stored_columns)
+                          const Mapped & mapped, const StoredBlock * const * stored_columns, PaddedPODArray<UInt64> * row_refs)
     {
         /// The mapped value of MapsOne is a single encoded ref; the mapped value of MapsAll
         /// (RightAny under preferUseMapsAll) is a tagged ref list whose first element is taken.
@@ -929,12 +960,14 @@ private:
         for (size_t j = 0; j < columns.size(); ++j)
             if (!is_key_column[j])
                 columns[j]->insertFrom(*block->columns[column_indices[j]], refWordRowNo(ref_word));
+        if (row_refs)
+            row_refs->push_back(ref_word);
         return 1;
     }
 
     template <typename Mapped>
     static size_t fillAll(MutableColumns & columns, const ColumnNumbers & column_indices, const std::vector<bool> & is_key_column,
-                          const Mapped & mapped, const StoredBlock * const * stored_columns)
+                          const Mapped & mapped, const StoredBlock * const * stored_columns, PaddedPODArray<UInt64> * row_refs)
     {
         size_t rows_added = 0;
         for (auto ref_it = mapped.begin(); ref_it.ok(); ++ref_it)
@@ -944,6 +977,8 @@ private:
             for (size_t j = 0; j < columns.size(); ++j)
                 if (!is_key_column[j])
                     columns[j]->insertFrom(*block->columns[column_indices[j]], refWordRowNo(ref_word));
+            if (row_refs)
+                row_refs->push_back(ref_word);
             ++rows_added;
         }
         return rows_added;
