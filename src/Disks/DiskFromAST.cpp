@@ -70,6 +70,18 @@ static void checkCustomDiskRemoteHosts(DiskPtr disk, const ContextPtr & context)
     }
 }
 
+/// `encrypted` and `read_only` wrap a disk; a `cache` layer holds the object storages of the disk it wraps.
+static void checkBackendsSourceAccess(const DiskPtr & disk, const ContextPtr & context)
+{
+    DiskPtr inner = disk;
+    while (!dynamic_cast<const DiskObjectStorage *>(inner.get()) && inner->getDelegateDiskIfExists())
+        inner = inner->getDelegateDiskIfExists();
+
+    if (const auto * object_disk = dynamic_cast<const DiskObjectStorage *>(inner.get()))
+        for (const auto & [_, storage] : object_disk->getObjectStorages())
+            DiskFromAST::checkObjectStorageSourceAccess(storage->getType(), context);
+}
+
 /// Resolve `include`, `from_env` and `from_zk` in a disk definition.
 static Poco::AutoPtr<Poco::Util::XMLConfiguration> resolveDiskConfiguration(
     Poco::AutoPtr<Poco::XML::Document> xml_document, ContextPtr context, bool attach)
@@ -242,7 +254,10 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
         /// A wrapper takes the disk it names from the map, so no object storage is built (and checked) for it.
         /// Checked before the wrapper is built: `cache` starts the wrapped disk, which writes to it.
         if (check_remote_hosts && wrapped != disks_map.end())
+        {
             checkCustomDiskRemoteHosts(wrapped->second, context);
+            checkBackendsSourceAccess(wrapped->second, context);
+        }
         auto result = DiskFactory::instance().create(
             disk_name, *config, /* config_path */"", context, disks_map, /* attach */attach, /* custom_disk */true);
         /// Mark that disk can be used without storage policy.
@@ -617,17 +632,8 @@ void DiskFromAST::checkObjectStorageSourceAccess(ObjectStorageType type, const C
 
 void DiskFromAST::checkDiskSourceAccess(const DiskPtr & disk, ContextPtr context)
 {
-    if (!disk->isCustomDisk())
-        return;
-
-    /// `encrypted` and `read_only` wrap a disk; a `cache` layer holds the object storages of the disk it wraps.
-    DiskPtr inner = disk;
-    while (!dynamic_cast<const DiskObjectStorage *>(inner.get()) && inner->getDelegateDiskIfExists())
-        inner = inner->getDelegateDiskIfExists();
-
-    if (const auto * object_disk = dynamic_cast<const DiskObjectStorage *>(inner.get()))
-        for (const auto & [_, storage] : object_disk->getObjectStorages())
-            checkObjectStorageSourceAccess(storage->getType(), context);
+    if (disk->isCustomDisk())
+        checkBackendsSourceAccess(disk, context);
 }
 
 bool DiskFromAST::definesDisk(const ASTPtr & ast)

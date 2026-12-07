@@ -24,6 +24,12 @@ BAD_ARGUMENTS
 J: cache over a configured disk
 READ, WRITE ON S3
 0
+0
+M: the source of each backend type
+READ, WRITE ON AZURE
+READ, WRITE ON URL
+allowed
+0
 L: Replicated database
 READ, WRITE ON S3
 0

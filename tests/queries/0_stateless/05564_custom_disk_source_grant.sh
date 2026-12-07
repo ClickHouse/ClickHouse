@@ -91,6 +91,18 @@ echo "J: cache over a configured disk"
 as_user "CREATE TABLE t_05564_j ${TABLE} SETTINGS disk = disk(name = '05564_j_${DB}', type = cache,
     max_size = '100Ki', max_file_segment_size = '32Ki', boundary_alignment = '32Ki', path = '05564_j_${DB}', disk = s3_disk)"
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE t_05564_j"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.disks WHERE name = '05564_j_${DB}'"
+
+echo "M: the source of each backend type"
+as_user "CREATE TABLE t_05564_m1 ${TABLE} SETTINGS disk = disk(name = '05564_m1_${DB}', type = object_storage,
+    object_storage_type = azure_blob_storage, endpoint = 'http://localhost:10000/devstoreaccount1/cont-05564/${DB}',
+    account_name = 'devstoreaccount1',
+    account_key = 'Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==')"
+as_user "CREATE TABLE t_05564_m2 ${TABLE} SETTINGS disk = disk(name = '05564_m2_${DB}', type = web,
+    endpoint = 'http://localhost:11111/test/05564_${DB}/m2/')"
+as_user "CREATE TABLE t_05564_m3 ${TABLE} SETTINGS disk = disk(name = '05564_m3_${DB}', type = object_storage,
+    object_storage_type = local_blob_storage, path = '${CLICKHOUSE_DISKS_FILES}/05564_m3_${DB}/')"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.disks WHERE name IN ('05564_m1_${DB}', '05564_m2_${DB}')"
 
 echo "L: Replicated database"
 $CLICKHOUSE_CLIENT -m -q "
