@@ -1870,6 +1870,12 @@ void ActionsDAG::substitute(const std::unordered_map<const Node *, ColumnWithTyp
     }
 }
 
+void ActionsDAG::replaceWithAlias(const Node * node, const Node & source)
+{
+    auto & replaced = const_cast<Node &>(*node);
+    replaced = createAlias(source, std::move(replaced.result_name));
+}
+
 void ActionsDAG::substituteInputForConsumersOnly(const std::string & input_name, const ColumnWithTypeAndName & replacement)
 {
     auto it = std::ranges::find_if(inputs, [&](const Node * node) { return node->result_name == input_name; });
@@ -5701,8 +5707,7 @@ ActionsDAG ActionsDAG::deserialize(
     size_t nesting_depth)
 {
     /// max_type_complexity is the type-complexity guard resolved once by the caller: the effective setting for
-    /// client-reachable QueryPlan packets, or unlimited (0) for trusted internal metadata (e.g. data-lake
-    /// schema transforms deserialized with the global context).
+    /// client-reachable packets (QueryPlan, read task responses of cluster functions), or unlimited (0) for trusted data.
 
     checkActionsDAGDeserializationDepth(nesting_depth);
 

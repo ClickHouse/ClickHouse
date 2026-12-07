@@ -12,6 +12,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/repeatExpressionResult.h>
 
 #include <iterator>
 #include <optional>
@@ -99,7 +100,7 @@ SQLQueryPiece applyFunctionPredictLinear(
     checkArgumentType(function_node, arguments, 0, ResultType::RANGE_VECTOR, context);
     checkArgumentType(function_node, arguments, 1, ResultType::SCALAR, context);
 
-    auto node_range = context.node_range_getter.get(function_node);
+    auto node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
@@ -132,7 +133,8 @@ SQLQueryPiece applyFunctionPredictLinear(
     {
         /// The line fitted to the frozen window is the same at every step, so the single result of the aggregation
         /// is repeated over the grid.
-        regression = repeatFixedAtResultOverGrid(std::move(regression), aggregation_range, result_grid_size);
+        chassert(stepsInTimeSeriesRange(aggregation_range.start_time, aggregation_range.end_time, aggregation_range.step) == 1);
+        regression = repeatFirstGridValue(std::move(regression), result_grid_size);
 
         /// A fixed @ freezes only the sample window, the prediction is still made from the evaluation time: PromQL evaluates
         /// `predict_linear` at every step even if all its arguments are fixed (see AtModifierUnsafeFunctions in Prometheus).

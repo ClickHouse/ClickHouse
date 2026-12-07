@@ -1,6 +1,5 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionDoubleExponentialSmoothing.h>
 
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
@@ -20,7 +19,7 @@ SQLQueryPiece applyFunctionDoubleExponentialSmoothing(
     checkArgumentType(function_node, arguments, 1, ResultType::SCALAR, context);
     checkArgumentType(function_node, arguments, 2, ResultType::SCALAR, context);
 
-    auto node_range = context.node_range_getter.get(function_node);
+    auto node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
@@ -50,12 +49,6 @@ SQLQueryPiece applyFunctionDoubleExponentialSmoothing(
     const auto aggregation_range = getRangeAggregationRange(range_argument, node_range, context);
     ASTPtr result_values = makeGridAggregateFunction(
         "timeSeriesDoubleExponentialSmoothingToGrid", std::move(aggregate_function_arguments), aggregation_range, context);
-
-    /// With constant factors, a fixed @ on the range vector makes the whole call step-invariant in PromQL, so it is evaluated once.
-    const auto * const fixed_at_node = getFixedAtModifier(range_argument);
-    if (fixed_at_node)
-        result_values = repeatFixedAtResultOverGrid(
-            std::move(result_values), aggregation_range, stepsInTimeSeriesRange(node_range.start_time, node_range.end_time, node_range.step));
 
     /// `double_exponential_smoothing` always drops the metric name (PromQL: function outputs have no `__name__`).
     return makeInstantVectorGridFromRange(
