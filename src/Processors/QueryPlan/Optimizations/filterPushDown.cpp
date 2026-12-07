@@ -843,11 +843,12 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     };
     std::vector<CrossTypeReplacement> cross_type_replacements_for_left_stream;
     std::vector<CrossTypeReplacement> cross_type_replacements_for_right_stream;
+    /// Names substituted by a cast of the opposite side's key, as opposed to the equal-typed renames above.
     NameSet cross_type_equivalent_columns;
 
-    if (logical_join
-        && (!left_stream_filter_push_down_input_columns_available
-            || !right_stream_filter_push_down_input_columns_available))
+    /// The map keyed by a name of one side is applied to the filter pushed to the other side, while the
+    /// flag admitting its keys is the one of that name's own side, so a pair it rejects stays inert below.
+    if (logical_join)
     {
         const auto & join_output_header = *join_header;
 
@@ -873,6 +874,18 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 
             const auto * replaced = join_output_header.findByName(replaced_name);
             if (!replaced || !replaced->type->equals(*supertype))
+                return;
+
+            /// A float key can be join-equal while bit-different: `-0.0` and `+0.0` are equal to the comparison a merge-based
+            /// algorithm joins on, so a bit-sensitive predicate disagrees between the two sides. The supertype is what the JOIN
+            /// compares in, and a nested float is no different. A `Dynamic` or `JSON` supertype describes neither the runtime
+            /// contents nor the representation, and a predicate can read either, so both are declined outright.
+            bool supertype_is_unsafe = false;
+            auto check_type = [&](const IDataType & type)
+            { supertype_is_unsafe |= isFloat(type) || isDynamic(type) || isObject(type); };
+            check_type(*supertype);
+            supertype->forEachChild(check_type);
+            if (supertype_is_unsafe)
                 return;
 
             if (!canComputeJoinKeyTwice(source))
@@ -988,6 +1001,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         equivalent_columns_to_push_down,
         equivalent_left_stream_column_to_right_stream_column,
         equivalent_right_stream_column_to_left_stream_column,
+        cross_type_equivalent_columns,
         equivalent_expression_nodes,
         filter_is_always_false);
 
