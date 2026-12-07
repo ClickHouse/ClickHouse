@@ -387,13 +387,23 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(low_cardinality_key_string) \
         M(low_cardinality_key_fixed_string) \
 
+    /// The variants whose table is a fixed hash map, bounded by the key space.
     /// NOLINTNEXTLINE
-    #define APPLY_FOR_VARIANTS_NOT_CONVERTIBLE_TO_TWO_LEVEL(M) \
+    #define APPLY_FOR_VARIANTS_WITH_FIXED_HASH_MAP(M) \
         M(key8)             \
         M(key16)            \
         M(nullable_key8) \
         M(nullable_key16) \
         M(keys16)           \
+        M(low_cardinality_key8) \
+        M(low_cardinality_key16) \
+
+    /// The variants with a better hash function. Only `Aggregator::mergeBlocks` builds them (see
+    /// `chooseMergeBlocksMethod`): their tables take the rows of partially aggregated blocks and are converted to a
+    /// block. They never aggregate source rows, are never merged with another table and never become two-level, so
+    /// the code of those paths is not compiled for them (see `MergeBlocksOnlyAggregationMethod`).
+    /// NOLINTNEXTLINE
+    #define APPLY_FOR_VARIANTS_OF_MERGE_BLOCKS(M) \
         M(key64_hash64)     \
         M(key64_void_hash64) \
         M(keys128_void_hash64) \
@@ -416,13 +426,45 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(nullable_key64_hash64) \
         M(nullable_keys128_hash64) \
         M(nullable_keys256_hash64) \
-        M(low_cardinality_key8) \
-        M(low_cardinality_key16) \
+
+    /// NOLINTNEXTLINE
+    #define APPLY_FOR_VARIANTS_NOT_CONVERTIBLE_TO_TWO_LEVEL(M) \
+        APPLY_FOR_VARIANTS_WITH_FIXED_HASH_MAP(M) \
+        APPLY_FOR_VARIANTS_OF_MERGE_BLOCKS(M) \
 
     /// NOLINTNEXTLINE
     #define APPLY_FOR_VARIANTS_SINGLE_LEVEL(M) \
         APPLY_FOR_VARIANTS_NOT_CONVERTIBLE_TO_TWO_LEVEL(M) \
         APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M) \
+
+    /// The single-level variants that aggregate source rows: all but those of `mergeBlocks`.
+    /// NOLINTNEXTLINE
+    #define APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M) \
+        APPLY_FOR_VARIANTS_WITH_FIXED_HASH_MAP(M) \
+        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M) \
+
+    /// The map variants that have a key-only twin, `NAME_void`. `Aggregator` chooses the twin when there are no
+    /// aggregate functions, so these variants and their two-level forms always have aggregate functions (see
+    /// `AggregationMethodWithKeyOnlyTwin`).
+    /// NOLINTNEXTLINE
+    #define APPLY_FOR_VARIANTS_WITH_KEY_ONLY_TWIN(M) \
+        M(key32) \
+        M(key64) \
+        M(keys32) \
+        M(keys64) \
+        M(keys128) \
+        M(keys256) \
+        M(serialized) \
+        M(nullable_serialized) \
+        M(prealloc_serialized) \
+        M(nullable_prealloc_serialized) \
+        M(nullable_key32) \
+        M(nullable_key64) \
+        M(nullable_keys128) \
+        M(nullable_keys256) \
+        M(keys32_packed_string) \
+        M(keys64_packed_string) \
+        M(keys128_packed_string) \
 
     /// NOLINTNEXTLINE
     #define APPLY_FOR_VARIANTS_TWO_LEVEL(M) \
@@ -666,6 +708,38 @@ void AggregatedDataVariants::indexCells(size_t num_partitions, PartitionOf && pa
 using AggregatedDataVariantsPtr = std::shared_ptr<AggregatedDataVariants>;
 using ManyAggregatedDataVariants = std::vector<AggregatedDataVariantsPtr>;
 using ManyAggregatedDataVariantsPtr = std::shared_ptr<ManyAggregatedDataVariants>;
+
+/// The dispatch over the variants is generated for every variant, so a code path is compiled even for the variants
+/// that never take it. These concepts name such variants: the code path gets an overload or a branch for them that
+/// only throws, in place of its loops. Every variant has a method type of its own (`getDataVariant` is specialized
+/// for each of them), so a concept holds for the variants of its list only.
+
+/// The method of a variant that only `Aggregator::mergeBlocks` builds (see `APPLY_FOR_VARIANTS_OF_MERGE_BLOCKS`).
+template <typename Method>
+concept MergeBlocksOnlyAggregationMethod = false
+#define M(NAME) || std::same_as<Method, decltype(AggregatedDataVariants::NAME)::element_type>
+    APPLY_FOR_VARIANTS_OF_MERGE_BLOCKS(M)
+#undef M
+    ;
+
+/// The method of a map variant that has a key-only twin, or of its two-level form (see
+/// `APPLY_FOR_VARIANTS_WITH_KEY_ONLY_TWIN`).
+template <typename Method>
+concept AggregationMethodWithKeyOnlyTwin = false
+#define M(NAME) \
+    || std::same_as<Method, decltype(AggregatedDataVariants::NAME)::element_type> \
+    || std::same_as<Method, decltype(AggregatedDataVariants::NAME##_two_level)::element_type>
+    APPLY_FOR_VARIANTS_WITH_KEY_ONLY_TWIN(M)
+#undef M
+    ;
+
+/// The method of a variant for `LowCardinality` keys (see `APPLY_FOR_LOW_CARDINALITY_VARIANTS`).
+template <typename Method>
+concept LowCardinalityAggregationMethod = false
+#define M(NAME) || std::same_as<Method, decltype(AggregatedDataVariants::NAME)::element_type>
+    APPLY_FOR_LOW_CARDINALITY_VARIANTS(M)
+#undef M
+    ;
 
 /// The two-level twin of a convertible variant type; other types map to themselves.
 inline AggregatedDataVariants::Type convertToTwoLevelTypeIfPossible(AggregatedDataVariants::Type type)
