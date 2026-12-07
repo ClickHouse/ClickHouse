@@ -42,17 +42,17 @@ doc_type: 'guide'
 
 <div className="ch-image-lg">
   <Frame>
-    ![ハッシュ結合のパイプライン: 2つのストリームが右テーブルを読み取って単一のインメモリハッシュテーブルを構築し、その後2つの並列ストリームが左テーブルを読み取り、そのハッシュテーブルを参照して各行を結合する](/images/guides/join-algorithms/hash-join.png)
+    ![ハッシュ結合のパイプライン: 2つのストリームが右テーブルを読み取って単一のインメモリハッシュテーブルを構築し、その後2つの並列ストリームが左テーブルを読み取り、そのハッシュテーブルをルックアップして各行を結合する](/images/guides/join-algorithms/hash-join.png)
   </Frame>
 </div>
 
-`hash` アルゴリズムは、右側全体をメモリに読み込み、そこからインメモリのハッシュテーブルを構築します。その後、左側を並列にストリーム処理し、各行のキーをハッシュテーブルで検索して結合します。ClickHouse は、JOIN のキーカラムの型と JOIN の strictness に基づいてハッシュテーブルの実装を選択します。
+`hash` アルゴリズムは、右側全体をメモリに読み込み、そこからインメモリのハッシュテーブルを構築します。その後、左側を並列にストリーム処理し、各行のキーをハッシュテーブルでルックアップして結合します。ClickHouse は、JOIN のキーカラムの型と JOIN の strictness に基づいてハッシュテーブルの実装を選択します。
 
-`INNER`、`LEFT`、`RIGHT`、`FULL` JOIN では、[`parallel_hash_join_threshold`](/ja/reference/settings/session-settings/parallel#parallel_hash_join_threshold) によってハッシュテーブルの構築方法が決まります。右側の推定行数がしきい値未満の場合、上図のように単一のスレッドが1つのハッシュテーブルにデータを書き込みます。しきい値以上の場合、ClickHouse はハッシュテーブルを複数の部分に分割し、[`parallel_hash`](#parallel-hash) で示すように、最大 [`max_threads`](/ja/reference/settings/session-settings/max-threads#max_threads) 個のスレッドが並行してそれらにデータを書き込みます。推定値が得られない場合も、ハッシュテーブルは分割されます。Dictionary などの特殊なストレージを使用する右側では、常に単一のスレッドが1つのハッシュテーブルを構築します。
+`INNER`、`LEFT`、`RIGHT`、`FULL` JOIN では、[`parallel_hash_join_threshold`](/ja/reference/settings/session-settings/parallel#parallel_hash_join_threshold) によってハッシュテーブルの構築方法が決まります。右側の推定行数がしきい値未満の場合、上図のように単一のスレッドが1つのハッシュテーブルにデータを書き込みます。しきい値以上の場合、ClickHouse はハッシュテーブルを複数の部分に分割し、[`parallel_hash`](#parallel-hash) で示すように、最大 [`max_threads`](/ja/reference/settings/session-settings/max-threads#max_threads) 個のスレッドが並行してそれらにデータを書き込みます。推定値が得られない場合も、ハッシュテーブルは分割されます。辞書 などの特殊なストレージを使用する右側では、常に単一のスレッドが1つのハッシュテーブルを構築します。
 
-**使用される場面。** `hash` アルゴリズムは最も汎用的な実装です。ClickHouse が実装するすべての結合の種類と strictness の組み合わせをサポートします (ただし `ASOF` は `INNER` および `LEFT` JOIN に限られます)。`ON` 句内で `OR` によって組み合わされた複数の結合キーをサポートする唯一のアルゴリズムでもあります。`auto` 値でこのような JOIN を扱えるのは、`hash` で実行されるためです。また、`parallel_hash` や `grace_hash` と同様に、等値比較のキーに加えて両テーブルのカラムを比較する条件もサポートします。
+**使用される場面。** `hash` アルゴリズムは最も汎用的な実装です。ClickHouse が実装するすべての結合の種類と strictness の組み合わせをサポートします (ただし `ASOF` は `INNER` および `LEFT` JOIN に限られます)。`ON` 句内で `OR` によって組み合わされた複数の結合キーをサポートする唯一のアルゴリズムでもあります。`auto` 値でこのような JOIN を扱えるのは、`hash` で実行されるためです。また、`parallel_hash` や `grace_hash` と同様に、等値比較キーに加えて両テーブルのカラムを比較する条件もサポートします。
 
-**メモリとスピル。** ハッシュテーブルと右側の行はメモリに収まる必要があります。ハッシュテーブルは段階的にリサイズされ、常に満杯とは限らないため、メモリ使用量が右側の非圧縮サイズを超えることがあります。スピル threshold が設定されている場合、JOIN はメモリ内で開始され、右側がしきい値を超えると `grace_hash` アルゴリズムに切り替わります。詳しくは [JOIN のメモリ管理とスピル](/ja/concepts/features/operations/select/join-memory-management) を参照してください。
+**メモリとスピル。** ハッシュテーブルと右側の行はメモリに収まる必要があります。ハッシュテーブルは段階的にリサイズされ、常に満杯とは限らないため、メモリ使用量が右側の非圧縮サイズを超えることがあります。スピル threshold が設定されている場合、JOIN はメモリ内で開始され、右側がしきい値を超えると `grace_hash` アルゴリズムに切り替わります。分割されたハッシュテーブルは、スピルやメモリ制限の超過を避けるため、先により高密度な [Robin Hood モード](/ja/concepts/features/operations/select/join-memory-management#robin-hood-mode-under-memory-pressure) に切り替わる場合があります。詳しくは [JOIN のメモリ管理とスピル](/ja/concepts/features/operations/select/join-memory-management) を参照してください。
 
 **制限事項。** ハッシュテーブルが分割されない場合、ビルドフェーズは単一のスレッドで実行されます。右側が推定値よりも大幅に大きい場合、このフェーズがクエリ実行時間の大半を占めることがあります。
 

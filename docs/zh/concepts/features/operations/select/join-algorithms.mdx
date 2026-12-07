@@ -46,13 +46,13 @@ doc_type: 'guide'
   </Frame>
 </div>
 
-`hash` 算法会将完整的右侧数据读入内存，并据此构建一个 in-memory 哈希表。随后，它以并行方式流式读取左侧数据，对每一行在哈希表中查找其键以完成连接。ClickHouse 会根据 JOIN 键列的类型和 JOIN 严格性来选择哈希表的具体实现。
+`hash` 算法会将完整的右侧数据读入内存，并据此构建一个 in-memory 哈希表。随后，它以并行方式流式读取左侧数据，对每一行在哈希表中查找其键以完成连接。ClickHouse 会根据连接键列的类型和 JOIN 严格性来选择哈希表的具体实现。
 
 对于 `INNER`、`LEFT`、`RIGHT` 和 `FULL` JOIN，由 [`parallel_hash_join_threshold`](/zh/reference/settings/session-settings/parallel#parallel_hash_join_threshold) 决定哈希表的构建方式。如果估计右侧的行数低于该阈值，则由单个线程填充一个哈希表，如上图所示。如果达到或超过该阈值，ClickHouse 会将哈希表拆分为多个部分，由最多 [`max_threads`](/zh/reference/settings/session-settings/max-threads#max_threads) 个线程并发地填充，如 [`parallel_hash`](#parallel-hash) 中所示。如果没有估计值，哈希表同样会被拆分。若右侧使用特殊存储 (例如字典) ，则始终只构建一个哈希表，并由单个线程填充。
 
-**适用场景。** `hash` 算法是最通用的实现，支持 ClickHouse 所实现的所有连接类型与严格性组合，其中 `ASOF` 仅限于 `INNER` 和 `LEFT` JOIN。它是唯一支持在 `ON` 子句中用 `OR` 组合多个 JOIN 键的算法。`auto` 值之所以支持此类 JOIN，是因为它会使用 `hash` 来执行。此外，与 `parallel_hash` 和 `grace_hash` 一样，它除了相等键之外，还支持比较两个表中列的条件。
+**适用场景。** `hash` 算法是最通用的实现，支持 ClickHouse 所实现的所有连接类型与严格性组合，其中 `ASOF` 仅限于 `INNER` 和 `LEFT` JOIN。它是唯一支持在 `ON` 子句中用 `OR` 组合多个连接键的算法。`auto` 值之所以支持此类 JOIN，是因为它会使用 `hash` 来执行。此外，与 `parallel_hash` 和 `grace_hash` 一样，它除了等值连接键之外，还支持比较两个表中列的条件。
 
-**内存与溢写。** 哈希表和右侧的行必须能够全部放入内存。内存使用量可能超过右侧数据的未压缩大小，因为哈希表是逐步扩容的，并不总是处于填满状态。如果设置了落盘阈值，JOIN 会先在内存中执行，一旦右侧数据超过该阈值，就切换为 `grace_hash` 算法。请参阅 [JOIN 内存管理与溢写](/zh/concepts/features/operations/select/join-memory-management)。
+**内存与溢写。** 哈希表和右侧的行必须能够全部放入内存。内存使用量可能超过右侧数据的未压缩大小，因为哈希表是逐步扩容的，并不总是处于填满状态。如果设置了溢写阈值，JOIN 会先在内存中执行，一旦右侧数据超过该阈值，就切换为 `grace_hash` 算法。已拆分的哈希表可以先切换到更紧凑的 [Robin Hood 模式](/zh/concepts/features/operations/select/join-memory-management#robin-hood-mode-under-memory-pressure)，以避免溢写或超出内存限制。请参阅 [JOIN 内存管理与溢写](/zh/concepts/features/operations/select/join-memory-management)。
 
 **限制。** 如果哈希表未被拆分，构建阶段将在单个线程中运行。当右侧数据远大于估计值时，该阶段可能占据查询时间的大部分。
 

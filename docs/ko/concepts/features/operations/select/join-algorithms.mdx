@@ -48,11 +48,11 @@ doc_type: 'guide'
 
 `hash` 알고리즘은 오른쪽 입력 전체를 메모리로 읽어 들여 인메모리 해시 테이블을 구성합니다. 그런 다음 왼쪽 입력을 병렬로 스트리밍하면서 각 행의 키를 해시 테이블에서 조회하여 조인합니다. ClickHouse는 JOIN 키 컬럼의 유형과 JOIN 엄격성에 따라 해시 테이블 구현 방식을 선택합니다.
 
-`INNER`, `LEFT`, `RIGHT`, `FULL` JOIN에서는 [`parallel_hash_join_threshold`](/ko/reference/settings/session-settings/parallel#parallel_hash_join_threshold)에 따라 해시 테이블 구성 방식이 결정됩니다. 오른쪽 입력의 예상 행 수가 임계값보다 적으면 위 다이어그램과 같이 단일 스레드가 하나의 해시 테이블을 채웁니다. 임계값 이상이면 ClickHouse는 해시 테이블을 여러 부분으로 분할하고, [`parallel_hash`](#parallel-hash)에서 설명한 것처럼 최대 [`max_threads`](/ko/reference/settings/session-settings/max-threads#max_threads)개의 스레드가 이를 동시에 채웁니다. 예상 행 수를 알 수 없는 경우에도 해시 테이블이 분할됩니다. 딕셔너리(dictionary)처럼 특수한 스토리지를 사용하는 오른쪽 입력은 항상 단일 스레드가 채우는 하나의 해시 테이블을 사용합니다.
+`INNER`, `LEFT`, `RIGHT`, `FULL` JOIN에서는 [`parallel_hash_join_threshold`](/ko/reference/settings/session-settings/parallel#parallel_hash_join_threshold)에 따라 해시 테이블 구성 방식이 결정됩니다. 오른쪽 입력의 예상 행 수가 임계값보다 적으면 위 다이어그램과 같이 단일 스레드가 하나의 해시 테이블을 채웁니다. 임계값 이상이면 ClickHouse는 해시 테이블을 여러 파트로 분할하고, [`parallel_hash`](#parallel-hash)에서 설명한 것처럼 최대 [`max_threads`](/ko/reference/settings/session-settings/max-threads#max_threads)개의 스레드가 이를 동시에 채웁니다. 예상 행 수를 알 수 없는 경우에도 해시 테이블이 분할됩니다. 딕셔너리(dictionary)처럼 특수한 스토리지를 사용하는 오른쪽 입력은 항상 단일 스레드가 채우는 하나의 해시 테이블을 사용합니다.
 
 **사용 시점.** `hash` 알고리즘은 가장 범용적인 구현입니다. ClickHouse가 구현하는 모든 JOIN 유형과 엄격성 조합을 지원하며, 단 `ASOF`는 `INNER` 및 `LEFT` JOIN에서만 사용할 수 있습니다. 또한 `ON` 절에서 `OR`로 결합된 여러 JOIN 키를 지원하는 유일한 알고리즘입니다. `auto` 값은 이러한 JOIN을 `hash`로 실행하므로 이를 지원합니다. 아울러 `parallel_hash`, `grace_hash`와 마찬가지로 동등 키 외에 두 테이블의 컬럼을 비교하는 조건도 지원합니다.
 
-**메모리와 스필.** 해시 테이블과 오른쪽 입력의 행이 모두 메모리에 들어가야 합니다. 해시 테이블은 단계적으로 크기가 조정되며 항상 가득 차 있지는 않으므로, 메모리 사용량이 오른쪽 입력의 압축되지 않은 크기를 초과할 수 있습니다. 디스크 유출 임계값(spill threshold)이 설정되어 있으면 JOIN은 메모리에서 시작하고, 오른쪽 입력이 임계값을 초과하면 `grace_hash` 알고리즘으로 전환됩니다. 자세한 내용은 [JOIN 메모리 관리 및 스필](/ko/concepts/features/operations/select/join-memory-management)을 참조하십시오.
+**메모리와 스필.** 해시 테이블과 오른쪽 입력의 행이 모두 메모리에 들어가야 합니다. 해시 테이블은 단계적으로 크기가 조정되며 항상 가득 차 있지는 않으므로, 메모리 사용량이 오른쪽 입력의 압축되지 않은 크기를 초과할 수 있습니다. 디스크 유출 임계값(spill threshold)이 설정되어 있으면 JOIN은 메모리에서 시작하고, 오른쪽 입력이 임계값을 초과하면 `grace_hash` 알고리즘으로 전환됩니다. 분할된 해시 테이블은 스필이나 메모리 제한 초과를 피하기 위해 먼저 더 조밀한 [Robin Hood 모드](/ko/concepts/features/operations/select/join-memory-management#robin-hood-mode-under-memory-pressure)로 전환될 수 있습니다. 자세한 내용은 [JOIN 메모리 관리 및 스필](/ko/concepts/features/operations/select/join-memory-management)을 참조하십시오.
 
 **제한 사항.** 해시 테이블이 분할되지 않으면 빌드 단계가 단일 스레드에서 실행됩니다. 오른쪽 입력이 예상보다 훨씬 큰 경우 이 단계가 쿼리 시간의 대부분을 차지할 수 있습니다.
 

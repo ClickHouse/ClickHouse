@@ -116,20 +116,22 @@ doc_type: 'reference'
 
 ## 内存限制与溢写 {#memory-limits-and-spilling}
 
-| 设置项                                                                                                                               | 描述                                                                           |
-| --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| [`max_rows_in_join`](/zh/reference/settings/session-settings/max-rows#max_rows_in_join)                                              | 限制 JOIN 右表数据结构中的行数。                                                          |
-| [`max_bytes_in_join`](/zh/reference/settings/session-settings/max-bytes#max_bytes_in_join)                                           | 限制 JOIN 右表数据结构的大小 (以字节为单位) 。                                                 |
-| [`join_overflow_mode`](/zh/reference/settings/session-settings/join#join_overflow_mode)                                              | 定义 JOIN 达到 `max_rows_in_join` 或 `max_bytes_in_join` 时所执行的操作。                 |
-| [`default_max_bytes_in_join`](/zh/reference/settings/session-settings/default#default_max_bytes_in_join)                             | 在需要限制但未设置 `max_bytes_in_join` 时，设置右表的最大大小。                                   |
-| [`max_bytes_before_external_join`](/zh/reference/settings/session-settings/max-bytes#max_bytes_before_external_join)                 | 设置基于哈希的 JOIN 在右表大小 (以字节为单位) 达到多少时落盘。                                         |
-| [`max_bytes_ratio_before_external_join`](/zh/reference/settings/session-settings/max-bytes#max_bytes_ratio_before_external_join)     | 以占可用内存的比率设置基于哈希的 JOIN 的落盘阈值。                                                 |
-| [`legacy_join_size_limits_trigger_spilling`](/zh/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) | 恢复旧版行为：`max_rows_in_join` 和 `max_bytes_in_join` 会使 JOIN 中磁盘上的部分继续落盘，而不是终止查询。 |
-| [`max_bytes_before_external_sort`](/zh/reference/settings/session-settings/max-bytes#max_bytes_before_external_sort)                 | 设置排序 (包括 `full_sorting_merge` JOIN 中的排序) 在内存使用量达到多少时落盘。                      |
-| [`max_bytes_ratio_before_external_sort`](/zh/reference/settings/session-settings/max-bytes#max_bytes_ratio_before_external_sort)     | 设置排序 (包括 `full_sorting_merge` JOIN 中的排序) 在内存使用量占可用内存的比率达到多少时落盘。              |
-| [`cross_join_min_rows_to_compress`](/zh/reference/settings/session-settings/cross-join#cross_join_min_rows_to_compress)              | 设置 `CROSS JOIN` 或块嵌套循环连接的块在行数达到多少时于内存中压缩。                                    |
-| [`cross_join_min_bytes_to_compress`](/zh/reference/settings/session-settings/cross-join#cross_join_min_bytes_to_compress)            | 设置 `CROSS JOIN` 或块嵌套循环连接的块在大小 (以字节为单位) 达到多少时于内存中压缩。                          |
-| [`temporary_files_codec`](/zh/reference/settings/session-settings/temporary-files#temporary_files_codec)                             | 设置排序和 JOIN 操作写入磁盘的临时文件所使用的压缩编解码器。                                            |
+| 设置                                                                                                                                        | 描述                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| [`max_rows_in_join`](/zh/reference/settings/session-settings/max-rows#max_rows_in_join)                                                       | 限制 JOIN 右表数据结构中的行数。                                                          |
+| [`max_bytes_in_join`](/zh/reference/settings/session-settings/max-bytes#max_bytes_in_join)                                                    | 限制 JOIN 右表数据结构的大小 (以字节为单位) 。                                                 |
+| [`join_overflow_mode`](/zh/reference/settings/session-settings/join#join_overflow_mode)                                                       | 定义 JOIN 达到 `max_rows_in_join` 或 `max_bytes_in_join` 时所执行的操作。                 |
+| [`default_max_bytes_in_join`](/zh/reference/settings/session-settings/default#default_max_bytes_in_join)                                      | 在需要限制但未设置 `max_bytes_in_join` 时，设置右表的最大大小。                                   |
+| [`max_bytes_before_external_join`](/zh/reference/settings/session-settings/max-bytes#max_bytes_before_external_join)                          | 设置基于哈希的 JOIN 在右表大小 (以字节为单位) 达到多少时落盘。                                         |
+| [`max_bytes_ratio_before_external_join`](/zh/reference/settings/session-settings/max-bytes#max_bytes_ratio_before_external_join)              | 以占可用内存的比率设置基于哈希的 JOIN 的落盘阈值。                                                 |
+| [`legacy_join_size_limits_trigger_spilling`](/zh/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling)          | 恢复旧版行为：`max_rows_in_join` 和 `max_bytes_in_join` 会使 JOIN 中磁盘上的部分继续落盘，而不是终止查询。 |
+| [`enable_robin_hood_hash_under_memory_pressure`](/zh/reference/settings/session-settings/enable#enable_robin_hood_hash_under_memory_pressure) | 允许使用拆分哈希表的哈希 JOIN 采用更紧凑的 Robin Hood 模式，以避免落盘或超出内存限制。                         |
+| [`enable_robin_hood_hash_for_joins`](/zh/reference/settings/session-settings/enable#enable_robin_hood_hash_for_joins)                         | 将拆分哈希表中所有较大的部分切换为 Robin Hood 模式，该模式占用内存更少，但可能导致查找变慢。                         |
+| [`max_bytes_before_external_sort`](/zh/reference/settings/session-settings/max-bytes#max_bytes_before_external_sort)                          | 设置排序 (包括 `full_sorting_merge` JOIN 中的排序) 在内存使用量达到多少时落盘。                      |
+| [`max_bytes_ratio_before_external_sort`](/zh/reference/settings/session-settings/max-bytes#max_bytes_ratio_before_external_sort)              | 设置排序 (包括 `full_sorting_merge` JOIN 中的排序) 在内存使用量占可用内存的比率达到多少时落盘。              |
+| [`cross_join_min_rows_to_compress`](/zh/reference/settings/session-settings/cross-join#cross_join_min_rows_to_compress)                       | 设置 `CROSS JOIN` 或块嵌套循环连接的块在行数达到多少时于内存中压缩。                                    |
+| [`cross_join_min_bytes_to_compress`](/zh/reference/settings/session-settings/cross-join#cross_join_min_bytes_to_compress)                     | 设置 `CROSS JOIN` 或块嵌套循环连接的块在大小 (以字节为单位) 达到多少时于内存中压缩。                          |
+| [`temporary_files_codec`](/zh/reference/settings/session-settings/temporary-files#temporary_files_codec)                                      | 设置排序和 JOIN 操作写入磁盘的临时文件所使用的压缩编解码器。                                            |
 
 ## 分布式 JOIN {#distributed-joins}
 
