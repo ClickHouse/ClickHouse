@@ -11,6 +11,10 @@ SELECT 'right';
 SELECT * FROM (SELECT number % 10 AS k, count() AS c FROM numbers(100) GROUP BY k WITH TOTALS) AS r
 RIGHT JOIN (SELECT number + 1 AS k FROM numbers(1)) AS l ON r.k = l.k ORDER BY ALL;
 
+SELECT 'left semi';
+SELECT * FROM (SELECT number % 10 AS k, count() AS c FROM numbers(100) GROUP BY k WITH TOTALS) AS r
+LEFT SEMI JOIN (SELECT number + 1 AS k FROM numbers(1)) AS l ON r.k = l.k ORDER BY ALL;
+
 SELECT 'left anti';
 SELECT * FROM (SELECT number % 10 AS k, count() AS c FROM numbers(100) GROUP BY k WITH TOTALS) AS r
 LEFT ANTI JOIN (SELECT number + 1 AS k FROM numbers(9)) AS l ON r.k = l.k ORDER BY ALL;
