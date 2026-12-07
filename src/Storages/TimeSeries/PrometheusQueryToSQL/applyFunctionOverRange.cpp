@@ -20,9 +20,7 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
-    /// The minimum number of points of the grid of a range function for which it aggregates the samples of a selector by `id`
-    /// in order, see `aggregate_by_id` in `applyFunctionOverRange`. Merging the streams read in order is single-threaded, so for
-    /// a shorter grid the hash aggregation is faster, and its states are still small enough.
+    /// Shorter grids keep the hash aggregation, which is more parallel and whose states are small.
     constexpr size_t MIN_GRID_SIZE_TO_AGGREGATE_BY_ID = 720;
 
     struct ImplInfo
@@ -250,10 +248,7 @@ SQLQueryPiece applyFunctionOverRange(
     const bool from_scalar = (argument.store_method == StoreMethod::CONST_SCALAR)
         || (argument.store_method == StoreMethod::SINGLE_SCALAR) || (argument.store_method == StoreMethod::SCALAR_GRID);
 
-    /// The samples of a selector come in the order of `id` (see `raw_data_has_id`), so aggregating by `id` instead of `group`
-    /// lets the aggregation run in order: only a few series are kept in memory at once instead of all of them.
-    /// That pays off when the grid of each series is long. For a short grid, like in an instant query, the states are small
-    /// and the usual aggregation by `group` is faster, because reading in order limits the parallelism.
+    /// Aggregating by `id` runs in the order of the samples table, so only a few series are in memory at once.
     const bool aggregate_by_id = ((argument.store_method == StoreMethod::SAMPLES) || (argument.store_method == StoreMethod::TIMESTAMP_AND_VALUE))
         && argument.raw_data_has_id
         && (stepsInTimeSeriesRange(aggregation_range.start_time, aggregation_range.end_time, aggregation_range.step)

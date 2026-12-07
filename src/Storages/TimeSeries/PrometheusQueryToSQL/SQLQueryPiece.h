@@ -85,9 +85,7 @@ struct SQLQueryPiece
     /// Operators and functions drop the metric name, i.e. the tag named '__name__.
     bool metric_name_dropped = false;
 
-    /// Used only if `store_method` is SAMPLES or TIMESTAMP_AND_VALUE. If true, the SELECT query also outputs the column `id` of the time series
-    /// read by a selector, in the order of `id`: a range function can then aggregate by `id` in order, keeping in memory
-    /// one series at a time instead of all of them.
+    /// Used only if `store_method` is SAMPLES or TIMESTAMP_AND_VALUE. If true, the SELECT query also outputs `id`, in its order.
     bool raw_data_has_id = false;
 
     /// `start_time`, `end_time`, `step` are used only if `store_method` is one of

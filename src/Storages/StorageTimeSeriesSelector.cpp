@@ -956,9 +956,7 @@ namespace
     ///
     /// The requested columns (see `Configuration::ReturnColumns`) are made from this query by convertToReturnColumns().
     ///
-    /// A column which already has the expected type is selected as is, without a cast: a cast, even a no-op one,
-    /// hides that the result is sorted by the primary key of the samples table, so an aggregation by `id` over this storage
-    /// could not be executed in order (see `optimize_aggregation_in_order`).
+    /// Columns of the expected type are not casted: a cast of a `Tuple` like `id` hides the order of the samples table.
     ASTPtr makeSelectQuery(ASTPtr select_query_from_samples_table,
                            const ColumnsDescription & samples_table_columns,
                            const TableTimeRange & time_range_to_filter_samples,
@@ -976,8 +974,6 @@ namespace
         /// Casting in an outer SELECT keeps the WHERE conditions of the inner query on the bare primary key columns,
         /// and the casts run only for the rows which passed the filter. The internal `_CAST` returns exactly the specified type
         /// (`CAST` and conversion functions like `toDateTime64` keep the timezone of the casted expression).
-        /// A column which already has the expected type is not casted, see the comment above.
-
         auto add_column = [&](const String & column_name, const DataTypePtr & expected_type)
         {
             if (samples_table_columns.getPhysical(column_name).type->equals(*expected_type))
