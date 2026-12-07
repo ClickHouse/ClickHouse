@@ -1252,7 +1252,8 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
             if (!hash_join_has_rows_without_keys && hasRightRowsWithoutKeys(current_block))
                 hash_join_has_rows_without_keys = true;
             hash_join->addBlockToJoin(current_block, current_block.rows(), context.callerChecksLimits());
-            if (!hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getTotalByteCount()))
+            if (!hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getTotalByteCount())
+                && !(spill_budget && spill_budget->getShareWhenOverBudget()))
                 return;
             block_added = true;
         }
@@ -1313,12 +1314,16 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
             = !one_key_bucket && external_join_threshold > 0 && pre_total_bytes * 2 >= external_join_threshold;
         size_t share = shareForSplit();
         const bool pre_threshold_overflow = pre_own_overflow || (share && pre_total_bytes * 2 >= share);
-        bool split_by_share_only = !block_added && pre_threshold_overflow && !pre_own_overflow;
+        bool split_by_share_only = pre_threshold_overflow && !pre_own_overflow;
 
         if (!block_added && !pre_threshold_overflow)
         {
             hash_join->addBlockToJoin(current_block, current_block.rows(), context.callerChecksLimits());
             block_added = true;
+        }
+
+        if (block_added)
+        {
             /// The insert, or a join that starts building meanwhile, can change the share.
             share = shareForSplit();
             size_t hash_join_total_keys = hash_join->getTotalRowCount();
