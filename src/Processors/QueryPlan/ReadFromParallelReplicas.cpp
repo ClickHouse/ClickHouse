@@ -266,7 +266,7 @@ Pipe ReadFromParallelReplicasStep::createPipeForSingeReplica(
         context->getExternalTables(),
         QueryProcessingStage::QueryPlan,
         RemoteQueryExecutor::Extension{
-            .parallel_reading_coordinator = coordinator, .replica_info = std::move(replica_info), .skip_replica_without_table = true},
+            .parallel_reading_coordinator = coordinator, .replica_info = std::move(replica_info), .skip_replica_that_cannot_read_table = true},
         connection_pool_with_failover,
         query_plan);
 

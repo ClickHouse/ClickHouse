@@ -55,6 +55,7 @@ namespace ProfileEvents
     extern const Event SelectedBytes;
     extern const Event ReadTaskRequestsReceived;
     extern const Event DistributedConnectionMissingTable;
+    extern const Event ParallelReplicasExcludedReplicaWithChangedTable;
     extern const Event MergeTreeReadTaskRequestsReceived;
     extern const Event ParallelReplicasAvailableCount;
     extern const Event DistributedShardsSkipped;
@@ -83,6 +84,7 @@ namespace ErrorCodes
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
     extern const int SYSTEM_ERROR;
     extern const int UNKNOWN_TABLE;
+    extern const int INCOMPATIBLE_COLUMNS;
     extern const int UNKNOWN_DATABASE;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
@@ -1069,7 +1071,7 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
         case Protocol::Server::Exception:
             got_exception_from_replica = true;
 
-            if (skipParallelReplicaWithoutTable(*packet.exception))
+            if (skipParallelReplicaThatCannotReadTable(*packet.exception))
                 return ReadResult(Block{});
 
             if (shouldIgnoreShardException(packet.exception->code()))
@@ -1385,7 +1387,7 @@ void RemoteQueryExecutor::finishUnlocked()
             case Protocol::Server::Exception:
                 got_exception_from_replica = true;
 
-                if (skipParallelReplicaWithoutTable(*packet.exception))
+                if (skipParallelReplicaThatCannotReadTable(*packet.exception))
                     break;
 
                 if (shouldIgnoreShardException(packet.exception->code()))
@@ -1632,23 +1634,27 @@ bool RemoteQueryExecutor::shouldIgnoreShardException(int exception_code) const
     }
 }
 
-bool RemoteQueryExecutor::skipParallelReplicaWithoutTable(const Exception & exception)
+bool RemoteQueryExecutor::skipParallelReplicaThatCannotReadTable(const Exception & exception)
 {
-    if (!extension || !extension->parallel_reading_coordinator || !extension->skip_replica_without_table)
+    if (!extension || !extension->parallel_reading_coordinator || !extension->skip_replica_that_cannot_read_table)
         return false;
 
-    if (exception.code() != ErrorCodes::UNKNOWN_TABLE && exception.code() != ErrorCodes::UNKNOWN_DATABASE)
+    /// A table the replica does not have, or one whose structure differs from the one in the shipped plan, e.g. while an
+    /// `ALTER` is applied on one server but not yet on another.
+    const bool table_missing = exception.code() == ErrorCodes::UNKNOWN_TABLE || exception.code() == ErrorCodes::UNKNOWN_DATABASE;
+    if (!table_missing && exception.code() != ErrorCodes::INCOMPATIBLE_COLUMNS)
         return false;
 
     /// A replica builds the plan of the query (or deserializes the shipped one) before it reads anything, so a table it
-    /// does not have fails the query there, before it is given ranges to read. It is excluded then like a replica that
+    /// cannot read fails the query there, before it is given ranges to read. It is excluded then like a replica that
     /// cannot be connected to, and the others read its share.
     chassert(extension->replica_info);
     if (!extension->parallel_reading_coordinator->markReplicaAsUnavailableIfUnused(extension->replica_info->number_of_current_replica))
         return false;
 
     LOG_INFO(log, "Excluded parallel replica {} from the query: {}", connections->dumpAddresses(), exception.message());
-    ProfileEvents::increment(ProfileEvents::DistributedConnectionMissingTable);
+    ProfileEvents::increment(
+        table_missing ? ProfileEvents::DistributedConnectionMissingTable : ProfileEvents::ParallelReplicasExcludedReplicaWithChangedTable);
 
     /// The server terminated the query with this exception and will not send `EndOfStream`.
     finished = true;

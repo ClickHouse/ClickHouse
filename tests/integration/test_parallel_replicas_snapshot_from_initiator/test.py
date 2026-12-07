@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -81,3 +83,47 @@ def test_initiator_snapshot_is_used_for_reading(start_cluster):
             )
             == f"{expected}\n"
         )
+
+
+# A replica of plan-based parallel replicas whose table has a different structure from the one in the shipped plan, e.g.
+# while an `ALTER` is applied on one server but not yet on another, is excluded from the query, and the others read its
+# share: https://github.com/ClickHouse/ClickHouse/issues/138146
+def test_plan_based_replica_with_changed_table_is_excluded(start_cluster):
+    table_name = "t_changed"
+    for node in nodes:
+        node.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
+        node.query(f"CREATE TABLE {table_name} (key UInt64, value UInt32) ENGINE = MergeTree ORDER BY key")
+        node.query(f"INSERT INTO {table_name} SELECT number, number FROM numbers(1000)")
+
+    # Only node1 has the new type, as if the `ALTER` had not reached the others yet.
+    nodes[1].query(f"ALTER TABLE {table_name} MODIFY COLUMN value String")
+
+    query_id = str(uuid.uuid4())
+    assert (
+        nodes[0].query(
+            f"SELECT sum(value), any(toTypeName(value)) FROM {table_name}",
+            settings={
+                "enable_parallel_replicas": 2,
+                "parallel_replicas_plan_based": 1,
+                "parallel_replicas_for_non_replicated_merge_tree": 1,
+                "max_parallel_replicas": 6,
+                "cluster_for_parallel_replicas": "parallel_replicas",
+                "parallel_replicas_local_plan": 0,
+                "automatic_parallel_replicas_mode": 0,
+            },
+            query_id=query_id,
+        )
+        == "499500\tUInt32\n"
+    )
+
+    nodes[0].query("SYSTEM FLUSH LOGS query_log")
+    assert (
+        nodes[0].query(
+            "SELECT ProfileEvents['ParallelReplicasExcludedReplicaWithChangedTable'] FROM system.query_log "
+            f"WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        )
+        == "1\n"
+    )
+
+    for node in nodes:
+        node.query(f"DROP TABLE {table_name} SYNC")
