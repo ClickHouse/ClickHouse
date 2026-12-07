@@ -90,7 +90,7 @@ def test_default_codec_single(start_cluster):
             key UInt64,
             data1 String CODEC(Default)
         ) ENGINE = ReplicatedMergeTree('/t', '{}') ORDER BY tuple() PARTITION BY key
-        SETTINGS enable_adaptive_codec_selection = 0;
+        SETTINGS enable_adaptive_codec_selection = 0, add_minmax_index_for_numeric_columns = 0;
         """.format(
                 i
             )
@@ -255,7 +255,9 @@ def test_default_codec_multiple(start_cluster):
         CREATE TABLE compression_table_multiple (
             key UInt64,
             data1 String CODEC(NONE, Default)
-        ) ENGINE = ReplicatedMergeTree('/d', '{}') ORDER BY tuple() PARTITION BY key;
+        ) ENGINE = ReplicatedMergeTree('/d', '{}') ORDER BY tuple() PARTITION BY key
+        -- See the comment in `test_default_codec_single`.
+        SETTINGS add_minmax_index_for_numeric_columns = 0;
         """.format(
                 i
             ),
