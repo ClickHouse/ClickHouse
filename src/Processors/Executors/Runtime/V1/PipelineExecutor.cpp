@@ -545,7 +545,7 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
             }
 
             /// Preemption and downscaling.
-            if (resources.isCPULeaseRenewNeeded()) // Check if preemption is enabled (see `cpu_slot_preemption` server setting)
+            if (resources.isCPULeaseRenewNeeded())
             {
                 try
                 {

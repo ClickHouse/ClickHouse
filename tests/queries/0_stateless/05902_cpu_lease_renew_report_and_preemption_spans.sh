@@ -2,7 +2,7 @@
 # Tags: no-parallel
 # Tag no-parallel: the MASTER THREAD CPU resource is system-global, the server allows only one at a time
 
-# With the `cpu_slot_preemption` server setting (on by default) "every thread renews its CPU slot
+# "Every thread renews its CPU slot
 # periodically (according to `cpu_slot_quantum_ns` server setting). Such a renewal can block
 # execution if CPU is overloaded" -- docs/concepts/features/configuration/server-config/
 # workload-scheduling.mdx, "Preemption and down-scaling". The session setting
