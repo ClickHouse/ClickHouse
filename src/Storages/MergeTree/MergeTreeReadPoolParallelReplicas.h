@@ -46,8 +46,8 @@ private:
     bool cutRangesToRead(size_t & part_idx, size_t & need_marks, MarkRanges & ranges_to_read, MarkRangesPtr & read_request_map);
 
     /// Cuts up to need_marks more marks, or returns false if the assignment buffer
-    /// does not continue with the same part. Never requests more from the coordinator.
-    bool cutMoreRangesToRead(size_t part_idx, size_t need_marks, MarkRanges & ranges_to_read);
+    /// does not continue with the same part at `continue_from_mark`. Never requests more from the coordinator.
+    bool cutMoreRangesToRead(size_t part_idx, size_t need_marks, size_t continue_from_mark, MarkRanges & ranges_to_read);
 
     /// Must be called under the mutex.
     void cutFromCurrentTask(size_t need_marks, MarkRanges & ranges_to_read);
@@ -57,6 +57,8 @@ private:
     LoggerPtr log = getLogger("MergeTreeReadPoolParallelReplicas");
     const ParallelReadingExtension extension;
     const CoordinationMode coordination_mode;
+    /// `parallel_replicas_split_read_tasks_at_gaps`
+    const bool split_tasks_at_gaps;
 
     /// Retained for backward compatibility with old initiators that read it from each read request.
     /// New initiators (protocol >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MIN_MARKS_PER_TASK)
