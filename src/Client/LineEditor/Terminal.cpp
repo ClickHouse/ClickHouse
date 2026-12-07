@@ -155,12 +155,12 @@ bool writeAll(int fd, const char * data, size_t size)
 
 /// The modifiers of a key that a control sequence has as a parameter: one plus the sum of
 /// 1 for `Shift`, 2 for `Alt`, 4 for `Ctrl`, and 8 for `Meta`.
-char32_t decodeModifiers(UInt32 parameter)
+UInt32 decodeModifiers(UInt32 parameter)
 {
     if (parameter < 2)
         return 0;
     const UInt32 bits = parameter - 1;
-    char32_t modifiers = 0;
+    UInt32 modifiers = 0;
     if (bits & 1)
         modifiers |= Key::BASE_SHIFT;
     if (bits & (2 | 8))
@@ -171,7 +171,7 @@ char32_t decodeModifiers(UInt32 parameter)
 }
 
 /// The key of a sequence `CSI <number> ~`.
-char32_t decodeNumberedKey(UInt32 number)
+UInt32 decodeNumberedKey(UInt32 number)
 {
     switch (number)
     {
@@ -202,20 +202,20 @@ char32_t decodeNumberedKey(UInt32 number)
 }
 
 /// The key of a sequence `CSI <letter>`, `CSI 1 ; <modifiers> <letter>` or `SS3 <letter>`.
-char32_t decodeLetterKey(char32_t letter)
+UInt32 decodeLetterKey(UInt32 letter)
 {
     switch (letter)
     {
-        case U'A': return Key::UP;
-        case U'B': return Key::DOWN;
-        case U'C': return Key::RIGHT;
-        case U'D': return Key::LEFT;
-        case U'H': return Key::HOME;
-        case U'F': return Key::END;
-        case U'P': return Key::F1;
-        case U'Q': return Key::F2;
-        case U'R': return Key::F3;
-        case U'S': return Key::F4;
+        case 'A': return Key::UP;
+        case 'B': return Key::DOWN;
+        case 'C': return Key::RIGHT;
+        case 'D': return Key::LEFT;
+        case 'H': return Key::HOME;
+        case 'F': return Key::END;
+        case 'P': return Key::F1;
+        case 'Q': return Key::F2;
+        case 'R': return Key::F3;
+        case 'S': return Key::F4;
         default: return Key::UNKNOWN;
     }
 }
@@ -343,7 +343,7 @@ bool Terminal::writeOutput(std::string_view data) const
     return writeAll(out_fd, data.data(), data.size());
 }
 
-void Terminal::write(std::u32string_view text)
+void Terminal::write(TextView text)
 {
     write(std::string_view(encodeUTF8(text)));
 }
@@ -534,7 +534,7 @@ int Terminal::readByte(int timeout_ms)
     }
 }
 
-std::optional<char32_t> Terminal::readCharacter(int timeout_ms)
+std::optional<UInt32> Terminal::readCharacter(int timeout_ms)
 {
     while (true)
     {
@@ -574,13 +574,13 @@ std::optional<char32_t> Terminal::readCharacter(int timeout_ms)
 
 #endif
 
-std::optional<char32_t> Terminal::readKey()
+std::optional<UInt32> Terminal::readKey()
 {
     auto c = readCharacter();
     if (!c)
         return std::nullopt;
 
-    char32_t modifiers = 0;
+    UInt32 modifiers = 0;
     while (*c == Key::ESCAPE)
     {
         /// Either the `Esc` key, or the beginning of the sequence of a key, or the prefix that terminals
@@ -588,9 +588,9 @@ std::optional<char32_t> Terminal::readKey()
         c = readCharacter(escape_delay_ms > 0 ? escape_delay_ms : -1);
         if (!c)
             return Key::ESCAPE;
-        if (*c == U'[')
+        if (*c == '[')
             return readControlSequence(modifiers);
-        if (*c == U'O')
+        if (*c == 'O')
             return readSingleShiftSequence(modifiers);
         modifiers = Key::BASE_META;
     }
@@ -606,14 +606,14 @@ std::optional<char32_t> Terminal::readKey()
 /// the intermediate bytes, and the final byte that tells what the sequence is.
 /// Every well-formed sequence is read to its end, also the ones that are not keys known to the editor,
 /// so that their remains are not taken for typed characters.
-std::optional<char32_t> Terminal::readControlSequence(char32_t modifiers)
+std::optional<UInt32> Terminal::readControlSequence(UInt32 modifiers)
 {
     static constexpr size_t max_parameters = 4;
     UInt32 parameters[max_parameters] {};
     size_t parameters_count = 0;
     bool has_parameter = false;
     bool recognizable = true;
-    char32_t final_byte = 0;
+    UInt32 final_byte = 0;
 
     while (true)
     {
@@ -621,7 +621,7 @@ std::optional<char32_t> Terminal::readControlSequence(char32_t modifiers)
         if (!c)
             return std::nullopt;
 
-        if (*c >= U'0' && *c <= U'9')
+        if (*c >= '0' && *c <= '9')
         {
             if (!has_parameter)
             {
@@ -634,9 +634,9 @@ std::optional<char32_t> Terminal::readControlSequence(char32_t modifiers)
             UInt32 & parameter = parameters[parameters_count - 1];
             /// No key has a parameter this large.
             if (parameter < 100000)
-                parameter = parameter * 10 + (*c - U'0');
+                parameter = parameter * 10 + (*c - '0');
         }
-        else if (*c == U';')
+        else if (*c == ';')
         {
             /// An omitted parameter is zero.
             if (!has_parameter)
@@ -663,30 +663,30 @@ std::optional<char32_t> Terminal::readControlSequence(char32_t modifiers)
     if (!recognizable)
         return Key::UNKNOWN;
 
-    if (final_byte == U'~')
+    if (final_byte == '~')
     {
         if (parameters_count == 0 || parameters_count > 2)
             return Key::UNKNOWN;
-        const char32_t key = decodeNumberedKey(parameters[0]);
+        const UInt32 key = decodeNumberedKey(parameters[0]);
         if (key == Key::UNKNOWN || key == Key::PASTE_START || key == Key::PASTE_FINISH)
             return key;
         return modifiers | decodeModifiers(parameters[1]) | key;
     }
 
-    if (final_byte == U'Z' && parameters_count == 0)
+    if (final_byte == 'Z' && parameters_count == 0)
         return modifiers | Key::shift(Key::TAB);
 
     /// `CSI A` or `CSI 1 ; <modifiers> A`.
     if (parameters_count > 2 || (parameters_count > 0 && parameters[0] != 1))
         return Key::UNKNOWN;
-    const char32_t key = decodeLetterKey(final_byte);
+    const UInt32 key = decodeLetterKey(final_byte);
     if (key == Key::UNKNOWN)
         return key;
     return modifiers | decodeModifiers(parameters[1]) | key;
 }
 
 /// `ESC O` and a letter: the keys of the application mode of the keypad, and the first four functional keys.
-std::optional<char32_t> Terminal::readSingleShiftSequence(char32_t modifiers)
+std::optional<UInt32> Terminal::readSingleShiftSequence(UInt32 modifiers)
 {
     const auto c = readCharacter();
     if (!c)
@@ -695,24 +695,24 @@ std::optional<char32_t> Terminal::readSingleShiftSequence(char32_t modifiers)
     switch (*c)
     {
         /// The arrows with `Ctrl` of `rxvt`.
-        case U'a': return modifiers | Key::control(Key::UP);
-        case U'b': return modifiers | Key::control(Key::DOWN);
-        case U'c': return modifiers | Key::control(Key::RIGHT);
-        case U'd': return modifiers | Key::control(Key::LEFT);
+        case 'a': return modifiers | Key::control(Key::UP);
+        case 'b': return modifiers | Key::control(Key::DOWN);
+        case 'c': return modifiers | Key::control(Key::RIGHT);
+        case 'd': return modifiers | Key::control(Key::LEFT);
         default: break;
     }
 
-    const char32_t key = decodeLetterKey(*c);
+    const UInt32 key = decodeLetterKey(*c);
     if (key == Key::UNKNOWN)
         return key;
     return modifiers | key;
 }
 
-std::u32string Terminal::readVerbatim()
+Text Terminal::readVerbatim()
 {
     static constexpr size_t max_size = 32;
 
-    std::u32string res;
+    Text res;
     auto c = readCharacter();
     if (!c)
         return res;
@@ -923,7 +923,7 @@ Terminal::Event Terminal::waitForInput(int timeout_ms)
 }
 
 /// A console gives characters, not bytes: UTF-16, a record of the input for every code unit.
-std::optional<char32_t> Terminal::readCharacter(int timeout_ms)
+std::optional<UInt32> Terminal::readCharacter(int timeout_ms)
 {
     auto * handle = toHandle(in_fd);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout_ms, 0));
@@ -955,7 +955,7 @@ std::optional<char32_t> Terminal::readCharacter(int timeout_ms)
             continue;
 
         const KEY_EVENT_RECORD & key = record.Event.KeyEvent;
-        char32_t character = key.uChar.UnicodeChar;
+        UInt32 character = key.uChar.UnicodeChar;
         if (character >= 0xD800 && character < 0xDC00)
         {
             pending_high_surrogate = character;

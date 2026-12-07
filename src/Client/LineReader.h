@@ -189,7 +189,7 @@ private:
     /// entry sets the mode (AI vs SQL) and the prefix is stripped from the editable line again.
     /// The hint suppression is armed around the action as well (see `suppress_hints_once`): the
     /// entry it recalls is a line displayed programmatically and must not pop hints by itself.
-    LineEditor::ActionResult historyNavigate(LineEditor::Action action, char32_t code);
+    LineEditor::ActionResult historyNavigate(LineEditor::Action action, UInt32 code);
     void restoreHistoryPrefix();
     void syncModeFromHistory();
 
@@ -208,40 +208,40 @@ private:
     /// Run a history-search action: a selected entry needs exactly the treatment a recalled one
     /// gets, so this goes through `historyNavigate`. C-R, C-S, Meta-R and the ClickHouse regular
     /// history-search binding all use this wrapper.
-    LineEditor::ActionResult historySearch(LineEditor::Action action, char32_t code);
+    LineEditor::ActionResult historySearch(LineEditor::Action action, UInt32 code);
 
     /// Bind the vim-style normal/operator/motion keymap. Defined in VimMode.cpp.
     void setupVimKeybindings(bool allow_editor);
     /// Run `func` on the cursor position and text of the input, both in code points.
-    void withVimState(const std::function<void(int &, std::u32string &)> & func);
+    void withVimState(const std::function<void(int &, LineEditor::Text &)> & func);
     /// Clear any pending vim command and start the next input in insert mode.
     void resetVimForNewInput();
-    void vimCharwise(int & pos, std::u32string & text, int oldpos, bool allow_empty = false);
-    void vimLinewise(int & pos, std::u32string & text, int oldpos);
+    void vimCharwise(int & pos, LineEditor::Text & text, int oldpos, bool allow_empty = false);
+    void vimLinewise(int & pos, LineEditor::Text & text, int oldpos);
     /// If a characterwise delete of `[start, end)` becomes linewise, like in vim, delete the lines and return true.
-    bool vimDeleteLinewise(int & pos, std::u32string & text, int start, int end);
+    bool vimDeleteLinewise(int & pos, LineEditor::Text & text, int start, int end);
     /// `dvd` and `cvc`.
-    void vimForcedDoubledOperator(int & pos, std::u32string & text);
+    void vimForcedDoubledOperator(int & pos, LineEditor::Text & text);
     /// `cc`, also used by `S`.
-    void vimChangeLines(int & pos, std::u32string & text);
+    void vimChangeLines(int & pos, LineEditor::Text & text);
     /// The `$` motion, also used by `D` and `C`.
-    void vimDollar(int & pos, std::u32string & text);
-    void fixTrailingNewline(int * pos, std::u32string * text);
-    void resetVim(int * pos = nullptr, std::u32string * text = nullptr);
+    void vimDollar(int & pos, LineEditor::Text & text);
+    void fixTrailingNewline(int * pos, LineEditor::Text * text);
+    void resetVim(int * pos = nullptr, LineEditor::Text * text = nullptr);
     template <typename T>
     LineEditor::KeyHandler vimHandler(T && func);
     template <typename T>
-    void bindKey(char32_t key, T && func, int mode);
+    void bindKey(UInt32 key, T && func, int mode);
     /// Bind `func` to every key without its own binding in `mode`.
     template <typename T>
     void bindDefaultKey(T && func, int mode);
-    void recomputeCurswant(int pos, std::u32string & text);
+    void recomputeCurswant(int pos, LineEditor::Text & text);
     int vimReps() const;
-    void vimWordMotion(int & pos, std::u32string & text, char motion);
-    void vimWordObject(int & pos, std::u32string & text, bool bigword);
-    void vimBracketObject(int & pos, std::u32string & text, char32_t open_char, char32_t close_char);
-    void vimForcedBracketObject(int & pos, std::u32string & text, int open, int close, bool around);
-    void find(std::u32string & text, int & pos, char direction, char32_t c, bool repeat);
+    void vimWordMotion(int & pos, LineEditor::Text & text, char motion);
+    void vimWordObject(int & pos, LineEditor::Text & text, bool bigword);
+    void vimBracketObject(int & pos, LineEditor::Text & text, UInt32 open_char, UInt32 close_char);
+    void vimForcedBracketObject(int & pos, LineEditor::Text & text, int open, int close, bool around);
+    void find(LineEditor::Text & text, int & pos, char direction, UInt32 c, bool repeat);
 
     /// Whether the text cursor is at the very end of the input (where as-you-type hints render).
     bool isCursorAtEndOfInput();
@@ -374,7 +374,7 @@ private:
     int inclusivity_flip = 0;
 
     bool vim = false;
-    char32_t last_find_char = 0;
+    UInt32 last_find_char = 0;
     char last_find_direction = 0;
 };
 

@@ -1,9 +1,7 @@
 #pragma once
 
+#include <Client/LineEditor/Unicode.h>
 #include <Common/DequeWithMemoryTracking.h>
-
-#include <string>
-#include <string_view>
 
 namespace DB::LineEditor
 {
@@ -24,7 +22,7 @@ public:
     Action last_action = Action::Other;
 
     /// `forward`: the text was after the cursor, so it goes after the text of the previous kill.
-    void kill(std::u32string_view text, bool forward)
+    void kill(TextView text, bool forward)
     {
         if (text.empty())
             return;
@@ -33,19 +31,19 @@ public:
         if (last_action == Action::Kill && !ring.empty())
         {
             if (forward)
-                ring.front().append(text);
+                appendText(ring.front(), text);
             else
-                ring.front().insert(0, text);
+                insertText(ring.front(), 0, text);
             return;
         }
 
         if (ring.size() == capacity)
             ring.pop_back();
-        ring.emplace_front(text);
+        ring.emplace_front(text.begin(), text.end());
         index = 0;
     }
 
-    [[nodiscard]] const std::u32string * yank() const
+    [[nodiscard]] const Text * yank() const
     {
         return ring.empty() ? nullptr : &ring[index];
     }
@@ -53,7 +51,7 @@ public:
     /// How many texts were killed: tells if an action has killed anything.
     [[nodiscard]] size_t getKillCount() const { return kill_count; }
 
-    const std::u32string * yankPop()
+    const Text * yankPop()
     {
         if (ring.empty())
             return nullptr;
@@ -66,7 +64,7 @@ public:
 private:
     static constexpr size_t capacity = 10;
 
-    DequeWithMemoryTracking<std::u32string> ring;
+    DequeWithMemoryTracking<Text> ring;
     size_t index = 0;
     size_t kill_count = 0;
 };

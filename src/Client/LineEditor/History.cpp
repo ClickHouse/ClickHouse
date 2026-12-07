@@ -27,7 +27,8 @@ namespace
 {
 
 /// The character that stands for a line feed inside an entry of the file.
-constexpr char32_t ETB = 0x17;
+constexpr UInt32 ETB = 0x17;
+constexpr UInt32 LINE_FEED = '\n';
 
 bool isTimestampLine(std::string_view line)
 {
@@ -52,7 +53,7 @@ bool isTimestampLine(std::string_view line)
 struct Record
 {
     std::string timestamp;
-    std::u32string text;
+    Text text;
 };
 
 using Records = VectorWithMemoryTracking<Record>;
@@ -89,8 +90,8 @@ void readRecords(const std::string & path, Records & records)
         if (line.empty())
             continue;
 
-        std::u32string text = decodeUTF8(line);
-        std::replace(text.begin(), text.end(), ETB, U'\n');
+        Text text = decodeUTF8(line);
+        std::replace(text.begin(), text.end(), ETB, LINE_FEED);
         records.push_back(Record{timestamp, std::move(text)});
     }
 }
@@ -103,7 +104,7 @@ void sortAndRemoveDuplicates(Records & records)
     /// The records stay in place while the set refers to their texts.
     VectorWithMemoryTracking<UInt8> is_latest(records.size());
     {
-        UnorderedSetWithMemoryTracking<std::u32string_view> seen;
+        UnorderedSetWithMemoryTracking<TextView, TextViewHash, TextViewEqual> seen;
         for (size_t i = records.size(); i > 0; --i)
             is_latest[i - 1] = seen.insert(records[i - 1].text).second;
     }
@@ -140,7 +141,7 @@ std::string History::currentTimestamp()
         parts.tm_year + 1900, parts.tm_mon + 1, parts.tm_mday, parts.tm_hour, parts.tm_min, parts.tm_sec, milliseconds % 1000);
 }
 
-void History::add(const std::u32string & line)
+void History::add(const Text & line)
 {
     if (max_size == 0)
         return;
@@ -209,7 +210,7 @@ void History::save(const std::string & path)
         {
             if (record.text.empty())
                 continue;
-            std::replace(record.text.begin(), record.text.end(), U'\n', ETB);
+            std::replace(record.text.begin(), record.text.end(), LINE_FEED, ETB);
             line.clear();
             line += "### ";
             line += record.timestamp;
@@ -244,7 +245,7 @@ bool History::isLast() const
     return current_entry == (entries.empty() ? entries.end() : std::prev(entries.end()));
 }
 
-void History::setCurrentScratch(const std::u32string & line)
+void History::setCurrentScratch(const Text & line)
 {
     if (current_entry == entries.end())
         return;
@@ -267,7 +268,7 @@ void History::resetScratches()
     scratches_modified = false;
 }
 
-void History::updateLast(const std::u32string & line)
+void History::updateLast(const Text & line)
 {
     if (entries.empty())
         return;
@@ -305,12 +306,12 @@ void History::jump(bool to_first, bool reset_recall)
         recall_most_recent = false;
 }
 
-bool History::commonPrefixSearch(const std::u32string & line, size_t prefix_size, bool backward, bool ignore_case)
+bool History::commonPrefixSearch(const Text & line, size_t prefix_size, bool backward, bool ignore_case)
 {
     if (entries.empty())
         return false;
 
-    const std::u32string_view prefix = std::u32string_view(line).substr(0, prefix_size);
+    const TextView prefix = subText(line, 0, prefix_size);
     /// An upper case letter anywhere in the line makes the search case sensitive.
     const bool case_insensitive = ignore_case && !hasUpperCase(line);
     const int step = backward ? -1 : 1;
@@ -319,7 +320,7 @@ bool History::commonPrefixSearch(const std::u32string & line, size_t prefix_size
     moveIterator(it, step, true);
     while (it != current_entry)
     {
-        const std::u32string & candidate = it->scratch;
+        const Text & candidate = it->scratch;
         const bool matches = candidate.size() >= prefix.size()
             && (case_insensitive
                 ? std::equal(prefix.begin(), prefix.end(), candidate.begin(), equalIgnoringCase)
@@ -429,7 +430,7 @@ void History::trimToMaxSize()
         erase(entries.begin());
 }
 
-void History::removeDuplicate(const std::u32string & line)
+void History::removeDuplicate(const Text & line)
 {
     const auto it = locations.find(line);
     if (it != locations.end())

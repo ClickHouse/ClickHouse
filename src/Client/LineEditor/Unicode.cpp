@@ -9,9 +9,9 @@
 namespace DB::LineEditor
 {
 
-std::u32string decodeUTF8(std::string_view text)
+Text decodeUTF8(std::string_view text)
 {
-    std::u32string res;
+    Text res;
     res.reserve(text.size());
 
     const auto * pos = reinterpret_cast<const UInt8 *>(text.data());
@@ -20,7 +20,7 @@ std::u32string decodeUTF8(std::string_view text)
     {
         if (*pos < 0x80)
         {
-            res.push_back(static_cast<char32_t>(*pos));
+            res.push_back(static_cast<UInt32>(*pos));
             ++pos;
             continue;
         }
@@ -33,7 +33,7 @@ std::u32string decodeUTF8(std::string_view text)
             continue;
         }
 
-        char32_t code_point = 0;
+        UInt32 code_point = 0;
         if (length == 2)
             code_point = ((pos[0] & 0x1Fu) << 6) | (pos[1] & 0x3Fu);
         else if (length == 3)
@@ -47,7 +47,7 @@ std::u32string decodeUTF8(std::string_view text)
     return res;
 }
 
-void appendUTF8(std::string & out, char32_t code_point)
+void appendUTF8(std::string & out, UInt32 code_point)
 {
     if (code_point > 0x10FFFF || UTF8::isSurrogateCodePoint(code_point))
         code_point = REPLACEMENT_CHARACTER;
@@ -76,53 +76,53 @@ void appendUTF8(std::string & out, char32_t code_point)
     }
 }
 
-void appendUTF8(std::string & out, std::u32string_view text)
+void appendUTF8(std::string & out, TextView text)
 {
     out.reserve(out.size() + text.size());
-    for (char32_t code_point : text)
+    for (UInt32 code_point : text)
         appendUTF8(out, code_point);
 }
 
-std::string encodeUTF8(std::u32string_view text)
+std::string encodeUTF8(TextView text)
 {
     std::string res;
     appendUTF8(res, text);
     return res;
 }
 
-int characterWidth(char32_t c)
+int characterWidth(UInt32 c)
 {
     return static_cast<int>(UTF8::codePointWidth(c));
 }
 
-bool isUpperCase(char32_t c)
+bool isUpperCase(UInt32 c)
 {
     return Poco::Unicode::isUpper(static_cast<int>(c));
 }
 
-bool isLowerCase(char32_t c)
+bool isLowerCase(UInt32 c)
 {
     return Poco::Unicode::isLower(static_cast<int>(c));
 }
 
-bool isWhitespace(char32_t c)
+bool isWhitespace(UInt32 c)
 {
     if (c < 0x80)
-        return c == U' ' || (c >= U'\t' && c <= U'\r');
+        return c == ' ' || (c >= '\t' && c <= '\r');
     return Poco::Unicode::isSpace(static_cast<int>(c));
 }
 
-char32_t toUpperCase(char32_t c)
+UInt32 toUpperCase(UInt32 c)
 {
-    return static_cast<char32_t>(Poco::Unicode::toUpper(static_cast<int>(c)));
+    return static_cast<UInt32>(Poco::Unicode::toUpper(static_cast<int>(c)));
 }
 
-char32_t toLowerCase(char32_t c)
+UInt32 toLowerCase(UInt32 c)
 {
-    return static_cast<char32_t>(Poco::Unicode::toLower(static_cast<int>(c)));
+    return static_cast<UInt32>(Poco::Unicode::toLower(static_cast<int>(c)));
 }
 
-bool hasUpperCase(std::u32string_view text)
+bool hasUpperCase(TextView text)
 {
     return std::any_of(text.begin(), text.end(), isUpperCase);
 }
