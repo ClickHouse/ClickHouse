@@ -140,6 +140,7 @@ namespace FailPoints
     extern const char mt_alter_throw_after_mutation_registered[];
     extern const char mt_throw_after_mutation_commit[];
     extern const char mt_pause_before_register_mutation[];
+    extern const char merge_tree_leader_election_no_lease_renewal_after_mutation_published[];
     extern const char mt_alter_throw_in_durable_rollback[];
     extern const char mt_lightweight_update_pause_after_block_allocation[];
     extern const char merge_tree_leader_election_stale_epoch_before_commit[];
@@ -2062,6 +2063,11 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     assertNotReadonly();
     assertWritableLeaderAtEpoch(admission_epoch);
     entry.commit(version);
+
+    /// The request that has published the file may have reached the storage late, see
+    /// `confirmLeaseAfterMutationFilePublished`. If it throws, the destructor of the entry removes the file only
+    /// while this node is the leader that has published it (`may_remove_unregistered_file`).
+    confirmLeaseAfterMutationFilePublished(entry.file_name, admission_epoch);
 
     /// From here until `addPreparedMutationEntry` registers the entry in
     /// `current_mutations_by_version`, a throw would leave `mutation_*.txt`
@@ -7789,6 +7795,27 @@ void StorageMergeTree::recordMutationVersionInLease(UInt64 version, UInt64 epoch
             "The lease does not record the version {} of a mutation: this node has stopped being the writable leader "
             "of the leadership epoch {} before it could write the lease (leader_election)",
             version, epoch);
+}
+
+void StorageMergeTree::confirmLeaseAfterMutationFilePublished(const String & file_name, UInt64 epoch)
+{
+    if (!leader_election_ptr)
+        return;
+
+    bool confirmed = leader_election_ptr->waitForLeaseRenewalStartedAfterNow(epoch);
+
+    /// For testing: as if this node has stopped being the leader while the file was being published.
+    fiu_do_on(FailPoints::merge_tree_leader_election_no_lease_renewal_after_mutation_published,
+    {
+        confirmed = false;
+    });
+
+    if (!confirmed)
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "The mutation {} is not accepted: this node has stopped being the writable leader of the leadership epoch {} "
+            "before it could renew the lease after the file of the mutation was published, so it does not know whether "
+            "the leader of the table has the mutation (leader_election)",
+            file_name, epoch);
 }
 
 void StorageMergeTree::assertWritableLeaderAtEpoch(UInt64 admission_epoch) const

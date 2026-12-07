@@ -659,6 +659,8 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
         const UInt64 moved_parts_generation_to_record = moved_parts_generation.load(std::memory_order_acquire);
         /// See `max_mutation_version`. Read once as well: a version that is announced later waits for the next write.
         const UInt64 max_mutation_version_to_record = max_mutation_version.load(std::memory_order_acquire);
+        /// See `waitForLeaseRenewalStartedAfterNow`. Read before the write starts, like the numbers above.
+        const UInt64 lease_renewal_requests_to_serve = lease_renewal_requests.load(std::memory_order_acquire);
 
         String content = buildLeaseContent(moved_parts_generation_to_record, max_mutation_version_to_record);
 
@@ -693,6 +695,9 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
             std::lock_guard lock(lease_records_mutex);
             moved_parts_generation_in_lease = moved_parts_generation_to_record;
             max_mutation_version_in_lease = max_mutation_version_to_record;
+            /// A write that acquires the lease says nothing about the time before it.
+            if (!is_acquisition)
+                lease_renewal_requests_served = lease_renewal_requests_to_serve;
         }
         lease_record_written.notify_all();
 
@@ -947,6 +952,42 @@ bool MergeTreeLeaderElection::waitForMutationVersionInLease(UInt64 version, UInt
     }
 
     return max_mutation_version_in_lease >= version;
+}
+
+bool MergeTreeLeaderElection::waitForLeaseRenewalStartedAfterNow(UInt64 epoch)
+{
+    const UInt64 request = lease_renewal_requests.fetch_add(1, std::memory_order_acq_rel) + 1;
+
+    /// The lease is renewed now instead of at the next heartbeat, as in `waitForMutationVersionInLease`.
+    try
+    {
+        if (task)
+            task->schedule();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot schedule the heartbeat task to renew the lease");
+    }
+
+    std::unique_lock lock(lease_records_mutex);
+
+    /// The same rules as in `waitForMutationVersionInLease`.
+    auto must_stop_waiting = [&]
+    {
+        return lease_renewal_requests_served >= request
+            || stopped.load(std::memory_order_acquire)
+            || leadership_epoch.load(std::memory_order_acquire) != epoch
+            || !isLeaderAndWritable();
+    };
+
+    while (!must_stop_waiting())
+    {
+        const auto valid_until = last_renewal_time.load(std::memory_order_acquire) + std::chrono::milliseconds(heartbeat_interval_ms * 2);
+        lease_record_written.wait_until(lock, valid_until);
+    }
+
+    /// A renewal in a later leadership epoch does not count: this node has lost the lease in between.
+    return lease_renewal_requests_served >= request && leadership_epoch.load(std::memory_order_acquire) == epoch;
 }
 
 void MergeTreeLeaderElection::wakeWaitersForLeaseRecords()

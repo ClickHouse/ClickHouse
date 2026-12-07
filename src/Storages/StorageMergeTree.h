@@ -512,6 +512,15 @@ private:
     /// parsed.
     void recordMutationVersionInLease(UInt64 version, UInt64 epoch);
 
+    /// Under `leader_election`, after the file of a mutation was published and before the mutation is reported as
+    /// accepted. The request that publishes the file can reach the storage after the lease of this node has expired
+    /// and the next leader has listed the mutations of the table: that leader does not have the mutation and does
+    /// not execute it, although the file is there. So the command waits for a renewal of the lease that has started
+    /// after the file was published (see `MergeTreeLeaderElection::waitForLeaseRenewalStartedAfterNow`), and fails
+    /// if there is none: this node does not know then whether the leader of the table has the mutation, and the
+    /// file is left to that leader.
+    void confirmLeaseAfterMutationFilePublished(const String & file_name, UInt64 epoch);
+
     /// Register a mutation prepared by `prepareMutationEntry` in the in-memory structures
     /// and wake up the merge-mutation task. Returns the mutation version.
     Int64 startMutation(PreparedMutationEntry prepared, ContextPtr query_context);

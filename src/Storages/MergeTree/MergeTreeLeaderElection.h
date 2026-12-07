@@ -106,6 +106,12 @@ namespace DB
   *   that acquires the lease keeps the number that the lease had, and counts the block numbers from at
   *   least that number. The name of the file of a mutation is therefore not given to another mutation,
   *   and a late request affects only the file of its own mutation.
+  * - The request that publishes the file can reach the storage late as well, after the next leader has
+  *   listed the mutations of the table: that leader does not have the mutation and does not execute it.
+  *   So the leader reports a mutation as accepted only after a write that renews the lease, and that it has
+  *   started after the file was published, has succeeded in the same leadership epoch
+  *   (`waitForLeaseRenewalStartedAfterNow`). The lease is written with a condition on what this node wrote
+  *   before, so no other node had acquired it by then, and a node that acquires it later lists the file.
   */
 class MergeTreeLeaderElection
 {
@@ -263,6 +269,13 @@ public:
     /// long as this node is the writable leader of the leadership epoch `epoch`. Returns whether the lease
     /// records the version.
     bool waitForMutationVersionInLease(UInt64 version, UInt64 epoch);
+
+    /// For the leader: waits until a write that renews the lease, and that this node has started after this
+    /// call, has succeeded, for as long as this node is the writable leader of the leadership epoch `epoch`.
+    /// Returns whether it has, and this node is still in that epoch. Then no other node had acquired the lease
+    /// by the time of the call, so what this node has written to the storage before the call is there for
+    /// the takeover of every later leader.
+    bool waitForLeaseRenewalStartedAfterNow(UInt64 epoch);
 
     /// The highest version recorded by the latest successful write of the lease of this instance. A write
     /// that acquires the lease records at least what the lease had.
@@ -424,6 +437,11 @@ private:
     std::atomic<UInt64> max_mutation_version{0};
     /// The number recorded by the latest successful write of the lease. Guarded by `lease_records_mutex`.
     UInt64 max_mutation_version_in_lease = 0;
+
+    /// See `waitForLeaseRenewalStartedAfterNow`: the number of its calls, and the number of them that the latest
+    /// successful write that renewed the lease has found before it started (guarded by `lease_records_mutex`).
+    std::atomic<UInt64> lease_renewal_requests{0};
+    UInt64 lease_renewal_requests_served = 0;
 
     /// For what the latest successful write of the lease has recorded. The condition variable is notified
     /// after every successful write of the lease.

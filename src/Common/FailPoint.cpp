@@ -107,6 +107,7 @@ namespace DB
     REGULAR(merge_tree_leader_election_stale_lease_mid_detached_rename) \
     ONCE(merge_tree_leader_election_fail_recording_detached_change) \
     ONCE(merge_tree_leader_election_fail_parsing_lease) \
+    ONCE(merge_tree_leader_election_no_lease_renewal_after_mutation_published) \
     REGULAR(merge_tree_leader_election_stale_lease_dedup_log_write) \
     REGULAR(merge_tree_leader_election_stale_lease_dedup_log_mid_batch) \
     REGULAR(merge_tree_leader_election_stale_lease_dedup_log_before_rotate) \
