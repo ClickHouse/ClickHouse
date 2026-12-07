@@ -657,7 +657,7 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
     auto access = new_session_context->getAccess();
     UInt64 max_sessions_for_user = 0;
     /// Set user information for the new context: current profiles, roles, access rights.
-    /// A reused context keeps its own user, which `EXECUTE AS` may have switched, so a dropped one fails here.
+    /// A reused context keeps its own user, which `EXECUTE AS` may have switched.
     if (!access->tryGetUser())
     {
         new_session_context->setUser(new_session_context->getUserID().value_or(*user_id), external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
@@ -763,10 +763,7 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         query_context->setCurrentAddress(*prepared_client_info->current_address);
     }
 
-    /// `EXECUTE AS` may have switched the user of the session context, while the client info names the
-    /// authenticated user (a reattached named session, gRPC). Name the user of the session context, so that
-    /// `currentUser` and the initial user sent to other servers (set below) match its access rights.
-    /// The name is read from the access storage, so a dropped user fails the query.
+    /// The client info names the authenticated user, while `EXECUTE AS` may have switched the session context's user.
     if (const auto session_user_id = session_context ? session_context->getUserID() : std::nullopt;
         session_user_id && session_user_id != user_id)
         query_context->setCurrentUserName(global_context->getAccessControl().read<User>(*session_user_id)->getName());
@@ -811,8 +808,6 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
     /// Set user information for the new context: current profiles, roles, access rights.
     if (user_id && !query_context->getAccess()->tryGetUser())
     {
-        /// The user of the session context, which `EXECUTE AS` may have switched away from the authenticated user:
-        /// a detached context is copied from the global context, and a dropped user fails here.
         const UUID context_user_id = session_context ? session_context->getUserID().value_or(*user_id) : *user_id;
         query_context->setUser(context_user_id, effective_external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
     }
