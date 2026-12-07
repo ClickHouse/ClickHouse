@@ -1889,6 +1889,7 @@ class SettingsRandomizer:
         # change a written or inferred type are not randomized.
         "input_format_parquet_filter_push_down": lambda: random.random() > 0.1,
         "input_format_parquet_bloom_filter_push_down": lambda: random.random() > 0.1,
+        "input_format_parquet_skip_prewhere_for_matching_row_groups": lambda: random.random() > 0.1,
         "input_format_parquet_page_filter_push_down": lambda: random.random() > 0.1,
         "input_format_parquet_use_offset_index": lambda: random.random() > 0.1,
         "input_format_parquet_verify_checksums": lambda: random.random() > 0.2,
@@ -7806,6 +7807,13 @@ ORDER BY (test_name, callee_offset)
             blacklist_tolerate_only.extend(blacklist)
         else:
             blacklist_check.extend(blacklist)
+
+    # The bundled musl shifts the clocks (`MUSL_CLOCK_REALTIME_OFFSET`, used by the `clock offset` CI job). Some
+    # tests fail only after a certain date, so their failures are tolerated, but they are not required to fail.
+    if os.getenv("MUSL_CLOCK_REALTIME_OFFSET", "0") not in ("", "0"):
+        blacklist_tolerate_only.extend(
+            try_get_skip_list(base_dir, "../clock_offset_blacklist.txt")
+        )
 
     if args.no_async_insert is True:
         skip_list_async_inserts = try_get_skip_list(
