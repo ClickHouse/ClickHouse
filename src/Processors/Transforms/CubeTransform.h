@@ -36,6 +36,9 @@ private:
     bool synthesis_done = false;
     UInt64 synthesis_const_mask = 0;
     UInt64 synthesis_mask = 0;
+    /// The legacy analyzer strips constant keys, leaving none: the aggregation's keyless row is
+    /// passed through as the constant-key level and re-merged once into the empty-set row.
+    bool keyless_row_merged = false;
 };
 
 }

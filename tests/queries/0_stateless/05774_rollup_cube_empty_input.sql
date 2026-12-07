@@ -134,3 +134,12 @@ SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY ROLLUP(
 SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', number), ('k'), ()) ORDER BY ALL
 SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+
+-- The legacy analyzer strips constant keys before the step: the constant-key level arrives
+-- as the aggregation's keyless row and the empty set is merged on top of it.
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k') ORDER BY ALL
+SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k') ORDER BY ALL
+SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k'), ()) ORDER BY ALL
+SETTINGS enable_analyzer = 0, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;

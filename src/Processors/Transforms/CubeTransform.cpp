@@ -57,6 +57,18 @@ Chunk CubeTransform::generate()
         current_chunk = merge(std::move(chunks), !use_nulls, false);
     }
 
+    else if (keys.empty() && current_chunk.hasRows())
+    {
+        /// The legacy analyzer strips constant CUBE keys before this step (see RollupTransform):
+        /// the aggregated keyless row is the constant-key level, and the empty set is merged on
+        /// top of it.
+        Chunks chunks;
+        auto columns = current_chunk.getColumns();
+        auto num_rows = current_chunk.getNumRows();
+        chunks.emplace_back(std::move(columns), num_rows);
+        keyless_row_merged = true;
+        gen_chunk = merge(std::move(chunks), !use_nulls, false);
+    }
     else if (!gen_chunk.hasRows() && !saw_input && !keys.empty()
              && !params->params.empty_result_for_aggregation_by_empty_set && !synthesis_done)
     {
@@ -89,6 +101,10 @@ Chunk CubeTransform::generate()
         else
             synthesis_mask = (synthesis_mask - 1) & synthesis_const_mask;
     }
+
+    /// Keep the pre-finalized row so the next generate() can re-merge it into the empty-set row.
+    if (keys.empty() && gen_chunk.hasRows() && !keyless_row_merged)
+        current_chunk = gen_chunk.clone();
 
     finalizeChunk(gen_chunk, aggregates_mask, finalized_header);
     if (!gen_chunk.empty())

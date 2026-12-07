@@ -91,6 +91,9 @@ private:
     bool synthesizing = false;
     bool synthesis_done = false;
     size_t synthesis_level = 0;
+    /// The legacy analyzer strips constant keys, leaving none: the aggregation's keyless row is
+    /// passed through as the constant-key level and re-merged once into the empty-set row.
+    bool keyless_row_merged = false;
 };
 
 }
