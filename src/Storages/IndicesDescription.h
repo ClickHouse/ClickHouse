@@ -61,13 +61,22 @@ struct IndexDescription
     /// (if using the `escape_index_filenames`).
     bool escape_filenames{};
 
-    /// Parse index from definition AST
+    /// Parse index from definition AST.
+    /// `validate_expressions` enables the checks that only fresh user input (`CREATE TABLE`,
+    /// `ALTER TABLE ... ADD INDEX`) has to pass. Metadata read back from disk is loaded without them,
+    /// so a table created before a check existed keeps loading - see `initExpressionInfo`.
     static IndexDescription getIndexFromAST(
         const ASTPtr & definition_ast,
         const ColumnsDescription & columns,
         bool is_implicitly_created,
         bool escape_filenames,
-        ContextPtr context);
+        ContextPtr context,
+        bool validate_expressions);
+
+    /// The expression list `getIndexFromAST` would compile for `definition_ast`, with SQL UDFs and
+    /// `ALIAS` columns expanded, but without analyzing it - so it neither builds sets nor reads tables.
+    /// Returns `nullptr` if the definition has no expression.
+    static ASTPtr getExpandedExpressionList(const ASTPtr & definition_ast, const ColumnsDescription & columns, ContextPtr context);
 
     IndexDescription() = default;
 
@@ -82,17 +91,9 @@ struct IndexDescription
 
     [[nodiscard]] bool isImplicitlyCreated() const { return is_implicitly_created; }
 
-    void initExpressionInfo(ASTPtr index_expression, const ColumnsDescription & columns, ContextPtr context);
+    void initExpressionInfo(ASTPtr index_expression, const ColumnsDescription & columns, ContextPtr context, bool validate_expressions);
 
     [[nodiscard]] bool isSimpleSingleColumnIndex() const;
-
-    /// An ALIAS column can bring in an `x IN table` that the check of the declared expression in `getIndexFromAST`
-    /// does not see, and a skip index cannot evaluate such a set. These look at the expression with ALIAS columns
-    /// expanded. `getIndexFromAST` does not throw for it itself, because it also loads definitions accepted before
-    /// this check existed (e.g. with a `Set` table on the right-hand side, which works): only new definitions
-    /// (`CREATE`, `ALTER ADD INDEX`, `ALTER` that changes the expression of an existing index) are checked.
-    void checkExpandedExpressionDoesntContainSubqueries() const;
-    [[nodiscard]] bool expandedExpressionContainsSubqueries() const;
 };
 
 /// Checks that the functions referenced by the text index preprocessor and postprocessor expressions
