@@ -18,6 +18,9 @@ DROP TABLE IF EXISTS t_hinted_partition;
 DROP TABLE IF EXISTS t_projection;
 DROP TABLE IF EXISTS t_hinted_projection;
 DROP TABLE IF EXISTS t_shadowed;
+DROP TABLE IF EXISTS t_join_left;
+DROP TABLE IF EXISTS t_join_right;
+DROP TABLE IF EXISTS t_array_join;
 
 CREATE TABLE events
 (
@@ -39,23 +42,13 @@ SELECT Id FROM events WHERE hasAny(documents.key.:`Array(JSON)`.id, ['e-3', 'e-7
 SELECT Id FROM events WHERE hasAny(documents.key.id, ['e-3', 'e-7']) ORDER BY Id;
 SELECT count() FROM events WHERE documents.key.:`Array(JSON)`.id = documents.key.id AND documents.d.:`Dynamic` = documents.d;
 
-SELECT 'Column names in the query tree';
+SELECT 'Hints that select another subcolumn';
 -- A hint on a dynamic path or of another type than the typed path selects another subcolumn and is kept.
-SELECT extract(explain, 'column_name: (.*), result_type') FROM
-(
-    EXPLAIN QUERY TREE SELECT documents.key.:`Array(JSON)`.id, documents.d.:`Dynamic`, documents.d.:`Int64`, documents.other.:`Array(JSON)`.id FROM events
-)
-WHERE explain LIKE '%COLUMN id%';
 SELECT documents.d.:`Int64`, documents.d.:`String`, documents.other.:`Array(JSON)`.id, documents.other.id FROM events ORDER BY Id LIMIT 2;
 
 -- Without the hint the name reads another typed path, so the hint is kept.
 CREATE TABLE t_overlap (json JSON(a Array(JSON), `a.b` Int64)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_overlap VALUES ('{"a":[{"b":1}], "a.b":42}');
-SELECT extract(explain, 'column_name: (.*), result_type') FROM
-(
-    EXPLAIN QUERY TREE SELECT json.a.:`Array(JSON)`.b, json.a.b FROM t_overlap
-)
-WHERE explain LIKE '%COLUMN id%';
 SELECT json.a.:`Array(JSON)`.b, json.a.b FROM t_overlap;
 
 SELECT 'Result column names';
@@ -146,21 +139,30 @@ SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j FROM t_hinted_projection
 SELECT j FROM t_projection WHERE j.a.:`UInt32` = 3;
 SELECT j FROM t_hinted_projection WHERE j.a.:`UInt32` = 3;
 
--- The name without the hint is a column of its own, so the hint is kept.
-CREATE TABLE t_shadowed (j JSON(a UInt32), `j.a` UInt32) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_shadowed VALUES ('{"a":1}', 99);
+-- The name without the hint is a column of its own, which the primary key reads, so the hint is kept.
+CREATE TABLE t_shadowed (j JSON(a UInt32), `j.a` UInt32) ENGINE = MergeTree ORDER BY `j.a`
+SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
+INSERT INTO t_shadowed VALUES ('{"a":1}', 99), ('{"a":99}', 1);
 
 SELECT 'Name without the hint is another column';
-SELECT extract(explain, 'column_name: (.*), result_type') FROM
-(
-    EXPLAIN QUERY TREE SELECT j.a.:`UInt32`, j.a FROM t_shadowed
-)
-WHERE explain LIKE '%COLUMN id%';
-SELECT j.a.:`UInt32`, j.a, j.^a FROM t_shadowed;
-SELECT count() FROM t_shadowed WHERE j.a.:`UInt32` = 1;
-SELECT count() FROM t_shadowed WHERE j.a = 99;
+SELECT j.a.:`UInt32`, j.a FROM t_shadowed WHERE j.a.:`UInt32` = 1;
+SELECT j.a.:`UInt32`, j.a FROM t_shadowed WHERE j.a = 1;
 
--- `Distributed` and `Merge` pass the name to the tables they read, which match it to their keys.
+-- Only index analysis drops the hint: the query reads and resolves the name as written.
+CREATE TABLE t_join_left (j JSON(a UInt32)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_join_right (j JSON(a UInt32)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_join_left VALUES ('{"a":1}');
+INSERT INTO t_join_right VALUES ('{"a":2}');
+
+CREATE TABLE t_array_join (j JSON(a Array(JSON(b UInt32)))) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_array_join VALUES ('{"a":[{"b":1},{"b":2}]}');
+
+SELECT 'JOIN USING and ARRAY JOIN';
+SELECT j.a.:`UInt32` FROM t_join_left RIGHT JOIN t_join_right USING (j.a.:`UInt32`) SETTINGS join_use_nulls = 0;
+SELECT j.a.:`UInt32` FROM t_join_left FULL JOIN t_join_right USING (j.a.:`UInt32`) ORDER BY 1 SETTINGS join_use_nulls = 0;
+SELECT j.a.:`Array(JSON)`.b FROM t_array_join ARRAY JOIN j.a.:`Array(JSON)` ORDER BY 1;
+
+-- `Distributed` and `Merge` read the tables that match the name to their keys.
 SELECT 'Tables read through other storages';
 SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_hinted_keys) WHERE j.a.:`UInt32` = 3 SETTINGS force_primary_key = 1;
 SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_keys) WHERE j.a.:`UInt32` = 3 SETTINGS force_primary_key = 1;
@@ -175,3 +177,6 @@ DROP TABLE t_hinted_partition;
 DROP TABLE t_projection;
 DROP TABLE t_hinted_projection;
 DROP TABLE t_shadowed;
+DROP TABLE t_join_left;
+DROP TABLE t_join_right;
+DROP TABLE t_array_join;

@@ -20,6 +20,7 @@
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/TypeTree.h>
@@ -191,6 +192,54 @@ bool isNodeOverSortingKey(const ActionsDAG::Node * node, const NameSet & sorting
         if (!isNodeOverSortingKey(child, sorting_key_set))
             return false;
     return true;
+}
+
+/// The indexes match the filter by column name, so a `JSON` subcolumn read with a redundant type hint, e.g.
+/// ``j.a.:`UInt32` `` for `j JSON(a UInt32)`, is renamed in the filter to its name without the hints (see
+/// `DataTypeObject::removeRedundantTypeHints`). The name is kept if a key or an index reads the subcolumn by it, or if
+/// the name without the hints is another column, such as `j.a` beside `j`.
+std::optional<ActionsDAG> buildIndexFilterWithoutRedundantTypeHints(const ActionsDAG & filter, const StorageInMemoryMetadata & metadata)
+{
+    const auto & columns = metadata.getColumns();
+    UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> renamed_inputs;
+    std::optional<NameSet> names_read_by_indexes;
+    for (const auto * input : filter.getInputs())
+    {
+        if (!input->result_name.contains(".:`") || renamed_inputs.contains(input->result_name))
+            continue;
+
+        auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input->result_name);
+        if (!subcolumn || !subcolumn->isSubcolumn())
+            continue;
+
+        auto subcolumn_name = DataTypeObject::removeRedundantTypeHints(*subcolumn->getTypeInStorage(), subcolumn->getSubcolumnName());
+        if (subcolumn_name == subcolumn->getSubcolumnName())
+            continue;
+
+        auto name = subcolumn->getNameInStorage() + "." + subcolumn_name;
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (!column || column->getNameInStorage() != subcolumn->getNameInStorage())
+            continue;
+
+        if (!names_read_by_indexes)
+        {
+            names_read_by_indexes.emplace();
+            auto add = [&](const Names & names) { names_read_by_indexes->insert(names.begin(), names.end()); };
+            add(metadata.getColumnsRequiredForPartitionKey());
+            add(metadata.getColumnsRequiredForSortingKey());
+            add(metadata.getColumnsRequiredForPrimaryKey());
+            for (const auto & index : metadata.getSecondaryIndices())
+                add(index.expression->getRequiredColumns());
+        }
+
+        if (!names_read_by_indexes->contains(input->result_name))
+            renamed_inputs.emplace(input->result_name, ColumnWithTypeAndName{input->result_type, name});
+    }
+
+    if (renamed_inputs.empty())
+        return {};
+
+    return ActionsDAG::buildFilterActionsDAG({filter.getOutputs().front()}, renamed_inputs);
 }
 
 /// `Graphite` FINAL rolls rows with different times into one row, so the indexes may prune only by the path,
@@ -3583,7 +3632,15 @@ ReadFromMergeTree::IndexAnalysisFilter ReadFromMergeTree::prepareIndexAnalysisFi
         filter_actions_dag_ = graphite_final_filter ? &*graphite_final_filter : nullptr;
     }
 
-    /// The wrapper clones the predicate, so `graphite_final_filter` may be destroyed on return.
+    std::optional<ActionsDAG> filter_without_type_hints;
+    if (filter_actions_dag_)
+    {
+        filter_without_type_hints = buildIndexFilterWithoutRedundantTypeHints(*filter_actions_dag_, metadata);
+        if (filter_without_type_hints)
+            filter_actions_dag_ = &*filter_without_type_hints;
+    }
+
+    /// The wrapper clones the predicate, so `graphite_final_filter` and `filter_without_type_hints` may be destroyed on return.
     auto dag = std::make_shared<ActionsDAGWithInversionPushDown>(
         filter_actions_dag_ ? filter_actions_dag_->getOutputs().front() : nullptr, query_context, /* boolean_context */ true);
     const bool skip_constant_folding

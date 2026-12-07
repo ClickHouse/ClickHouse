@@ -11,15 +11,9 @@ Results
 3
 7
 10
-Column names in the query tree
-documents.key.id
-documents.d
-documents.d.:`Int64`
-documents.other.:`Array(JSON)`.id
+Hints that select another subcolumn
 0	\N	['o-0']	\N
 1	\N	['o-1']	\N
-json.a.:`Array(JSON)`.b
-json.a.b
 [1]	42
 Result column names
 documents.key.:`Array(JSON)`.id	documents.key.id	documents.d.:`Dynamic`
@@ -81,11 +75,14 @@ ReadFromMergeTree (p)
 {"a":3}
 {"a":3}
 Name without the hint is another column
-j.a.:`UInt32`
-j.a
-1	99	{}
+1	99
+99	1
+JOIN USING and ARRAY JOIN
+2
 1
+2
 1
+2
 Tables read through other storages
 1
 1
