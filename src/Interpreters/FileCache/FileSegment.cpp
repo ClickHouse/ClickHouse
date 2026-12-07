@@ -1,4 +1,5 @@
 #include <Interpreters/FileCache/FileSegment.h>
+#include <base/pathToString.h>
 
 #include <filesystem>
 #include <fcntl.h>
@@ -13,12 +14,14 @@
 #include <Common/Hex.h>
 #include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
+#include <Common/Scheduler/ResourceSchedulingContext.h>
 
 namespace fs = std::filesystem;
 
@@ -26,6 +29,8 @@ namespace ProfileEvents
 {
     extern const Event FileSegmentWaitMicroseconds;
     extern const Event FileSegmentWaitTimeouts;
+    extern const Event FileSegmentWaitWithoutData;
+    extern const Event FileSegmentWaitWithoutDataMicroseconds;
     extern const Event FileSegmentCompleteMicroseconds;
     extern const Event FileSegmentWriteMicroseconds;
     extern const Event FileSegmentIncreasePriorityMicroseconds;
@@ -64,6 +69,55 @@ String toString(FileSegmentKind kind)
     return String(magic_enum::enum_name(kind));
 }
 
+namespace
+{
+
+/// Not `ResourceLink::operator==`, which ignores `scheduling_context`.
+bool sameLinks(const IOSchedulingSettings & lhs, const IOSchedulingSettings & rhs)
+{
+    auto same = [](const ResourceLink & a, const ResourceLink & b)
+    {
+        return a.queue == b.queue && a.allocation_queue == b.allocation_queue && a.scheduling_context == b.scheduling_context;
+    };
+    return same(lhs.read_resource_link, rhs.read_resource_link) && same(lhs.write_resource_link, rhs.write_resource_link);
+}
+
+bool hasLinks(const IOSchedulingSettings & io_scheduling)
+{
+    return io_scheduling.read_resource_link || io_scheduling.write_resource_link;
+}
+
+void countBoundCachedReader([[maybe_unused]] const IOSchedulingSettings & io_scheduling, [[maybe_unused]] bool bind)
+{
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    for (const auto * link : {&io_scheduling.read_resource_link, &io_scheduling.write_resource_link})
+    {
+        if (!link->scheduling_context)
+            continue;
+        if (bind)
+            link->scheduling_context->bound_cached_readers.fetch_add(1);
+        else
+            link->scheduling_context->bound_cached_readers.fetch_sub(1);
+    }
+#endif
+}
+
+}
+
+FileSegment::DownloadState::~DownloadState()
+{
+    countBoundCachedReader(reader_io_scheduling, /* bind */ false);
+}
+
+void FileSegment::setReaderIOSchedulingUnlocked(DownloadState & download, const IOSchedulingSettings & io_scheduling)
+{
+    if (download.remote_file_reader && !sameLinks(download.reader_io_scheduling, io_scheduling))
+        download.remote_file_reader->setIOSchedulingSettings(io_scheduling);
+    countBoundCachedReader(io_scheduling, /* bind */ true);
+    countBoundCachedReader(download.reader_io_scheduling, /* bind */ false);
+    download.reader_io_scheduling = io_scheduling;
+}
+
 FileSegment::FileSegment(
         const Key & key_,
         size_t offset_,
@@ -80,6 +134,7 @@ FileSegment::FileSegment(
     , segment_kind(settings.kind)
     , is_unbound(settings.unbounded)
     , background_download_enabled(background_download_enabled_)
+    , is_temporary(settings.temporary)
     , size_in_filename(size_in_filename_)
     , download_state(download_state_)
     , key_metadata(key_metadata_)
@@ -115,7 +170,7 @@ FileSegment::FileSegment(
             /// the recorded one and discards the broken entry (re-fetching from the source) rather than
             /// raising a server-bug-class error. Asserting the on-disk size here would both re-introduce
             /// the `stat` and turn that discardable inconsistency into an abort in debug/sanitizer builds.
-            chassert(size_in_filename || fs::file_size(getPath()) == size_);
+            chassert(size_in_filename || fs::file_size(pathFromString(getPath())) == size_);
             chassert(queue_iterator);
             chassert(key_metadata.lock());
             break;
@@ -304,7 +359,7 @@ void FileSegment::resetDownloadDataUnlocked(const FileSegmentGuard::Lock &)
     download_data.reset();
 }
 
-String FileSegment::getOrSetDownloader()
+String FileSegment::getOrSetDownloader(const IOSchedulingSettings & io_scheduling)
 {
     auto lk = lock();
 
@@ -319,12 +374,43 @@ String FileSegment::getOrSetDownloader()
         if (!allow_new_downloader)
             return "notAllowed:" + stateToString(download_state);
 
-        current_downloader = getOrCreateDownloadDataUnlocked(lk).downloader_id = caller_id;
+        auto & download = getOrCreateDownloadDataUnlocked(lk);
+        setReaderIOSchedulingUnlocked(download, io_scheduling);
+        current_downloader = download.downloader_id = caller_id;
         setDownloadState(State::DOWNLOADING, lk);
         chassert(key_metadata.lock());
     }
 
     return current_downloader;
+}
+
+scope_guard FileSegment::tryTakeDownloaderOfPartiallyDownloaded()
+{
+    /// Most calls are for downloaded segments: skip the lock for them.
+    if (download_state != State::PARTIALLY_DOWNLOADED)
+        return {};
+
+    auto lk = lock();
+
+    if (download_state != State::PARTIALLY_DOWNLOADED)
+        return {};
+
+    /// Every transition to `PARTIALLY_DOWNLOADED` resets the downloader under the same lock.
+    chassert(getDownloaderUnlocked(lk).empty());
+
+    auto & download = getOrCreateDownloadDataUnlocked(lk);
+    /// The idle reader may still be bound to the I/O scheduling links of a previous downloader's query.
+    /// Unbind it like `getOrSetDownloader` does, because `complete` keeps the links while there is a downloader
+    /// and they would outlive the holder they belong to.
+    setReaderIOSchedulingUnlocked(download, {});
+    download.downloader_id = getCallerId();
+    setDownloadState(State::DOWNLOADING, lk);
+    return [this]
+    {
+        /// The guard runs in a destructor, and `resetDownloader` does small allocations.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+        resetDownloader();
+    };
 }
 
 void FileSegment::resetDownloadingStateUnlocked(const FileSegmentGuard::Lock & lock)
@@ -411,14 +497,17 @@ void FileSegment::resetRemoteFileReader()
         download_data->remote_file_reader.reset();
 }
 
-FileSegment::RemoteFileReaderPtr FileSegment::extractRemoteFileReader()
+FileSegment::RemoteFileReaderPtr FileSegment::extractRemoteFileReader(const IOSchedulingSettings & io_scheduling)
 {
     auto lk = lock();
     if (download_data && download_data->remote_file_reader
         && (download_state == State::DOWNLOADED
             || download_state == State::PARTIALLY_DOWNLOADED_NO_CONTINUATION))
     {
-        return std::move(download_data->remote_file_reader);
+        setReaderIOSchedulingUnlocked(*download_data, io_scheduling);
+        auto reader = std::move(download_data->remote_file_reader);
+        setReaderIOSchedulingUnlocked(*download_data, {});
+        return reader;
     }
     return nullptr;
 }
@@ -435,8 +524,11 @@ void FileSegment::setRemoteFileReader(RemoteFileReaderPtr remote_file_reader_)
     download.remote_file_reader = remote_file_reader_;
 }
 
-void FileSegment::write(char * from, size_t size, size_t offset_in_file)
+void FileSegment::write(char * from, size_t size, size_t offset_in_file, bool keep_temporary)
 {
+    if (!keep_temporary)
+        is_temporary.store(false, std::memory_order_relaxed);
+
     /// Keeps the segment in DOWNLOADING state, for testing the concurrent download wait timeout.
     FailPointInjection::pauseFailPoint(FailPoints::file_segment_pause_before_write);
 
@@ -541,15 +633,15 @@ void FileSegment::write(char * from, size_t size, size_t offset_in_file)
         e.addMessage(fmt::format("{}, current cache state: {}", e.what(), getInfoForLogUnlocked(lk)));
         setDownloadFailedUnlocked(lk);
 
-        if (fs::exists(file_segment_path))
+        if (fs::exists(pathFromString(file_segment_path)))
         {
             if (downloaded_size == 0)
             {
-                fs::remove(file_segment_path);
+                fs::remove(pathFromString(file_segment_path));
             }
             else if (is_no_space_left_error)
             {
-                const auto file_size = fs::file_size(file_segment_path);
+                const auto file_size = fs::file_size(pathFromString(file_segment_path));
 
                 LOG_TRACE(getLog(), "Failed to write to file: no space left on device "
                           "(file size: {}, downloaded size: {}, reserved size: {})",
@@ -574,7 +666,7 @@ void FileSegment::write(char * from, size_t size, size_t offset_in_file)
         if (downloaded_size == 0)
         {
             std::error_code ec;
-            fs::remove(file_segment_path, ec);
+            fs::remove(pathFromString(file_segment_path), ec);
         }
 
         throw;
@@ -587,7 +679,7 @@ void FileSegment::write(char * from, size_t size, size_t offset_in_file)
         if (downloaded_size == 0)
         {
             std::error_code ec;
-            fs::remove(file_segment_path, ec);
+            fs::remove(pathFromString(file_segment_path), ec);
         }
 
         throw ErrnoException(e.code().value(),
@@ -651,6 +743,13 @@ FileSegment::State FileSegment::wait(size_t offset, size_t timeout_ms)
             const auto slice = std::min<std::chrono::steady_clock::duration>(std::chrono::seconds(1), deadline - now);
             if (cv.wait_for(cv_lk, slice, downloaded))
                 break;
+        }
+
+        /// The downloader released the segment before it downloaded the awaited offset.
+        if (download_state != State::DOWNLOADING && offset >= getCurrentWriteOffset())
+        {
+            ProfileEvents::increment(ProfileEvents::FileSegmentWaitWithoutData);
+            ProfileEvents::increment(ProfileEvents::FileSegmentWaitWithoutDataMicroseconds, watch.elapsed());
         }
     }
 
@@ -810,7 +909,7 @@ void FileSegment::setDownloadedUnlocked(const FileSegmentGuard::Lock & lock)
     download_finished_time = timeInSeconds(std::chrono::system_clock::now());
 
     chassert(downloaded_size > 0);
-    chassert(fs::file_size(getPath()) == downloaded_size);
+    chassert(fs::file_size(pathFromString(getPath())) == downloaded_size);
 }
 
 void FileSegment::renameToIncludeSizeInNameUnlocked(const FileSegmentGuard::Lock &)
@@ -943,7 +1042,7 @@ void FileSegment::completePartAndResetDownloader()
 void FileSegment::shrinkFileSegmentToDownloadedSize(const LockedKey & locked_key, const FileSegmentGuard::Lock & lock, bool force_shrink_to_downloaded_size)
 {
     chassert(downloaded_size);
-    chassert(fs::file_size(getPath()) > 0);
+    chassert(fs::file_size(pathFromString(getPath())) > 0);
 
     if (downloaded_size == range().size())
     {
@@ -1044,12 +1143,16 @@ size_t FileSegment::getSizeForBackgroundDownloadUnlocked(const FileSegmentGuard:
     return desired_size - downloaded_size;
 }
 
-void FileSegment::complete(FileSegmentPtr && file_segment, bool allow_background_download, bool force_shrink_to_downloaded_size)
+void FileSegment::complete(
+    FileSegmentPtr && file_segment,
+    bool allow_background_download,
+    bool force_shrink_to_downloaded_size,
+    const IOSchedulingSettings & holder_io_scheduling)
 {
     if (!file_segment)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "File segment is nullptr");
 
-    if (file_segment->isCompleted())
+    if (file_segment->isCompleted() && !file_segment->is_temporary)
         return;
 
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FileSegmentCompleteMicroseconds);
@@ -1068,15 +1171,24 @@ void FileSegment::complete(FileSegmentPtr && file_segment, bool allow_background
         file_segment.reset();
     );
 
-    file_segment->complete(locked_key, allow_background_download, force_shrink_to_downloaded_size);
+    file_segment->complete(locked_key, allow_background_download, force_shrink_to_downloaded_size, holder_io_scheduling);
 }
 
-void FileSegment::complete(const LockedKeyPtr & locked_key, bool allow_background_download, bool force_shrink_to_downloaded_size)
+void FileSegment::complete(
+    const LockedKeyPtr & locked_key,
+    bool allow_background_download,
+    bool force_shrink_to_downloaded_size,
+    const IOSchedulingSettings & holder_io_scheduling)
 {
     auto segment_lock = lock();
 
     if (isCompleted(false))
+    {
+        /// A completed temporary segment also leaves the cache at its last release.
+        if (is_temporary && download_state == State::DOWNLOADED && locked_key->isLastOwnerOfFileSegment(offset()))
+            locked_key->removeFileSegment(offset(), segment_lock);
         return;
+    }
 
     const bool is_downloader = isDownloaderUnlocked(segment_lock);
     const bool is_last_holder = locked_key->isLastOwnerOfFileSegment(offset());
@@ -1098,7 +1210,12 @@ void FileSegment::complete(const LockedKeyPtr & locked_key, bool allow_backgroun
         resetDownloaderUnlocked(segment_lock);
     }
 
-    if (segment_kind == FileSegmentKind::Ephemeral && is_last_holder)
+    /// The idle reader must not keep the links of a holder that leaves.
+    if (download_data && download_data->downloader_id.empty() && hasLinks(download_data->reader_io_scheduling)
+        && sameLinks(download_data->reader_io_scheduling, holder_io_scheduling))
+        setReaderIOSchedulingUnlocked(*download_data, {});
+
+    if ((segment_kind == FileSegmentKind::Ephemeral || is_temporary) && is_last_holder)
     {
         LOG_TEST(getLog(),"Removing temporary file segment: {}", getInfoForLogUnlocked(segment_lock));
         locked_key->removeFileSegment(offset(), segment_lock);
@@ -1110,7 +1227,7 @@ void FileSegment::complete(const LockedKeyPtr & locked_key, bool allow_backgroun
         case State::DOWNLOADED:
         {
             chassert(current_downloaded_size == range().size());
-            chassert(current_downloaded_size == fs::file_size(getPath()));
+            chassert(current_downloaded_size == fs::file_size(pathFromString(getPath())));
             chassert(!download_data);
             break;
         }
@@ -1128,8 +1245,8 @@ void FileSegment::complete(const LockedKeyPtr & locked_key, bool allow_backgroun
         case State::PARTIALLY_DOWNLOADED:
         {
             chassert(current_downloaded_size > 0);
-            chassert(fs::exists(getPath()));
-            chassert(fs::file_size(getPath()) > 0);
+            chassert(fs::exists(pathFromString(getPath())));
+            chassert(fs::file_size(pathFromString(getPath())) > 0);
 
             if (is_last_holder)
             {
@@ -1313,10 +1430,10 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
 
         if (downloaded_size == 0)
         {
-            if (download_state != State::DOWNLOADING && fs::exists(file_path))
+            if (download_state != State::DOWNLOADING && fs::exists(pathFromString(file_path)))
                 throw_logical("Expected file " + file_path + " not to exist");
         }
-        else if (!fs::exists(file_path))
+        else if (!fs::exists(pathFromString(file_path)))
         {
             throw_logical("Expected file " + file_path + " to exist");
         }
@@ -1331,7 +1448,7 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
         case State::EMPTY:
         {
             chassert(getDownloaderUnlocked(lock).empty());
-            chassert(!fs::exists(getPath()));
+            chassert(!fs::exists(pathFromString(getPath())));
             chassert(!queue_iterator);
             break;
         }
@@ -1352,7 +1469,7 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
             /// debug/sanitizer builds (`FileCache::assertCacheCorrectness` runs right after metadata load).
             if (!size_in_filename)
             {
-                auto file_size = fs::file_size(getPath());
+                auto file_size = fs::file_size(pathFromString(getPath()));
                 UNUSED(file_size);
 
                 chassert(file_size == range().size());
@@ -1369,7 +1486,7 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
             if (downloaded_size)
             {
                 chassert(queue_iterator);
-                chassert(fs::file_size(getPath()) > 0);
+                chassert(fs::file_size(pathFromString(getPath())) > 0);
             }
             break;
         }
@@ -1380,7 +1497,7 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
             chassert(reserved_size >= downloaded_size);
             chassert(downloaded_size > 0);
 
-            auto file_size = fs::file_size(getPath());
+            auto file_size = fs::file_size(pathFromString(getPath()));
             UNUSED(file_size);
 
             chassert(file_size > 0);
@@ -1483,6 +1600,8 @@ void FileSegment::setDetachedState(const FileSegmentGuard::Lock & lock)
     queue_iterator = nullptr;
     if (download_data && download_data->cache_writer)
         download_data->cache_writer->cancel();
+    if (download_data)
+        setReaderIOSchedulingUnlocked(*download_data, {});
     resetDownloadDataUnlocked(lock);
 }
 
@@ -1498,6 +1617,8 @@ void FileSegment::detach(const FileSegmentGuard::Lock & lock, const LockedKey &)
 
 void FileSegment::increasePriority()
 {
+    is_temporary.store(false, std::memory_order_relaxed);
+
     if (!cache)
     {
         chassert(isDetached());
@@ -1517,7 +1638,12 @@ void FileSegment::increasePriority()
         auto it = getQueueIterator();
         if (it)
         {
-            if (!cache->tryIncreasePriority(*this))
+            /// A move between priority queues must not run concurrently with a space reservation for
+            /// this segment. A completed segment never reserves again. A partially downloaded one is
+            /// safe while we hold its downloader role, because only the downloader reserves.
+            const auto downloader_guard = tryTakeDownloaderOfPartiallyDownloaded();
+
+            if (!cache->tryIncreasePriority(*it, downloader_guard || isCompleted()))
                 ProfileEvents::increment(ProfileEvents::FileSegmentFailToIncreasePriority);
 
             /// Used only for system.filesystem_cache.
@@ -1595,6 +1721,7 @@ FileSegmentsHolderSharedPtr FileSegmentsHolder::popHolder()
     /// already counts it, so the splice just transfers ownership. The new holder completes the
     /// segment (and decrements the gauge) on destruction.
     auto result = std::make_shared<FileSegmentsHolder>();
+    result->io_scheduling = io_scheduling;
     result->file_segments.splice(result->file_segments.begin(), file_segments, file_segments.begin());
     chassert(result->file_segments.size() == 1);
     return result;
@@ -1608,7 +1735,7 @@ FileSegmentsHolder::~FileSegmentsHolder()
 FileSegments::iterator FileSegmentsHolder::completeAndPopFrontImpl(bool allow_background_download, bool force_shrink_to_downloaded_size)
 {
     auto file_segment_it = file_segments.begin();
-    FileSegment::complete(std::move(*file_segment_it), allow_background_download, force_shrink_to_downloaded_size);
+    FileSegment::complete(std::move(*file_segment_it), allow_background_download, force_shrink_to_downloaded_size, io_scheduling);
     CurrentMetrics::sub(CurrentMetrics::FilesystemCacheHoldFileSegments);
     return file_segments.erase(file_segment_it);
 }

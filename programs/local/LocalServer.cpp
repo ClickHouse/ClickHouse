@@ -1,10 +1,15 @@
+#include <base/pathToString.h>
 #include <LocalServer.h>
 
 #include <Server/StartupWarnings.h>
+
+#if !defined(OS_WINDOWS)
 #include <sys/resource.h>
+#endif
 #include <exception>
 #include <Common/Config/getConfigPath.h>
 #include <Common/Config/getLocalConfigPath.h>
+#include <Common/getUserHomePath.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/PerCPUMemory.h>
 #include <Common/logger_useful.h>
@@ -43,7 +48,6 @@
 #include <base/errnoToString.h>
 #include <Common/Macros.h>
 #include <Common/Config/ConfigProcessor.h>
-#include <Common/ThreadStackSize.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/TLDListsHolder.h>
@@ -77,6 +81,7 @@
 #include <Functions/registerFunctions.h>
 #include <Parsers/registerParsers.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Storages/registerStorages.h>
 #include <Dictionaries/registerDictionaries.h>
@@ -101,7 +106,6 @@
 #include <Server/TCPServer.h>
 #include <Server/ServerType.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/ThreadPool.h>
 
 #include <algorithm>
 #include <thread>
@@ -154,6 +158,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 columns_cache_size;
     extern const ServerSettingsDouble columns_cache_size_ratio;
     extern const ServerSettingsDouble columns_cache_size_to_ram_ratio;
+    extern const ServerSettingsBool enable_gpu;
     extern const ServerSettingsBool jemalloc_collect_global_profile_samples_in_trace_log;
     extern const ServerSettingsBool jemalloc_enable_background_threads;
     extern const ServerSettingsBool jemalloc_enable_global_profiler;
@@ -197,6 +202,9 @@ namespace ServerSetting
     extern const ServerSettingsString unique_key_bitmap_cache_policy;
     extern const ServerSettingsUInt64 unique_key_bitmap_cache_size_bytes;
     extern const ServerSettingsDouble unique_key_bitmap_cache_size_ratio;
+    extern const ServerSettingsString unique_key_sst_reader_cache_policy;
+    extern const ServerSettingsUInt64 unique_key_sst_reader_cache_size_bytes;
+    extern const ServerSettingsDouble unique_key_sst_reader_cache_size_ratio;
     extern const ServerSettingsString iceberg_metadata_files_cache_policy;
     extern const ServerSettingsUInt64 iceberg_metadata_files_cache_size;
     extern const ServerSettingsUInt64 iceberg_metadata_files_cache_max_entries;
@@ -236,15 +244,15 @@ namespace ServerSetting
     extern const ServerSettingsString statistics_cache_policy;
     extern const ServerSettingsUInt64 statistics_cache_size;
     extern const ServerSettingsDouble statistics_cache_size_ratio;
-    extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_size;
+    extern const ServerSettingsNonZeroUInt64 max_prefixes_deserialization_thread_pool_size;
     extern const ServerSettingsUInt64 max_prefixes_deserialization_thread_pool_free_size;
     extern const ServerSettingsUInt64 prefixes_deserialization_thread_pool_thread_pool_queue_size;
     extern const ServerSettingsUInt64 max_format_parsing_thread_pool_size;
     extern const ServerSettingsUInt64 max_format_parsing_thread_pool_free_size;
     extern const ServerSettingsUInt64 format_parsing_thread_pool_queue_size;
-    extern const ServerSettingsUInt64 max_iceberg_manifest_decode_thread_pool_size;
-    extern const ServerSettingsUInt64 max_iceberg_manifest_decode_thread_pool_free_size;
-    extern const ServerSettingsUInt64 iceberg_manifest_decode_thread_pool_queue_size;
+    extern const ServerSettingsNonZeroUInt64 ai_function_max_thread_pool_size;
+    extern const ServerSettingsUInt64 ai_function_max_thread_pool_free_size;
+    extern const ServerSettingsUInt64 ai_function_thread_pool_queue_size;
     extern const ServerSettingsUInt64 page_cache_history_window_ms;
     extern const ServerSettingsString page_cache_policy;
     extern const ServerSettingsDouble page_cache_size_ratio;
@@ -265,8 +273,6 @@ namespace ServerSetting
     extern const ServerSettingsBool listen_try;
     extern const ServerSettingsInt32 max_connections;
     extern const ServerSettingsUInt64 max_concurrent_queries;
-    extern const ServerSettingsUInt64 global_profiler_real_time_period_ns;
-    extern const ServerSettingsUInt64 global_profiler_cpu_time_period_ns;
     extern const ServerSettingsSeconds keep_alive_timeout;
     extern const ServerSettingsUInt64 max_keep_alive_requests;
     extern const ServerSettingsBool asynchronous_metrics_enable_heavy_metrics;
@@ -281,6 +287,7 @@ namespace ErrorCodes
     extern const int FILE_ALREADY_EXISTS;
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int NETWORK_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
 }
 
@@ -338,6 +345,10 @@ Poco::Util::LayeredConfiguration & LocalServer::getClientConfiguration()
 
 void LocalServer::processError(std::string_view query) const
 {
+    /// The reader of the output went away, e.g. `clickhouse-local -q '...' | head -1`: stop quietly.
+    if (stdout_is_broken)
+        return;
+
     /// `--ignore-error` asks to carry on with the next statement, not to hide what went wrong, so
     /// the exception is reported here rather than rethrown - rethrowing it would end the run.
     if (is_interactive || ignore_error)
@@ -391,9 +402,10 @@ void LocalServer::initialize(Poco::Util::Application & self)
 {
     Poco::Util::Application::initialize(self);
 
-    const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
-    if (home_path_cstr)
-        home_path = home_path_cstr;
+    /// Not the raw `HOME`: on Windows the home directory lives in `USERPROFILE`
+    /// (see getUserHomePath), and without it the `~/.clickhouse-local` config
+    /// auto-discovery below never fires there.
+    home_path = pathFromString(getUserHomePath());
 
     /// Load config files if exists
     std::string config_path;
@@ -404,7 +416,7 @@ void LocalServer::initialize(Poco::Util::Application & self)
     else if (auto path_in_current_directory = tryGetConfigPath("config"))
         config_path = *path_in_current_directory;
     else
-        config_path = getLocalConfigPath(home_path).value_or("");
+        config_path = getLocalConfigPath(pathToGenericString(home_path)).value_or("");
 
     /// The names of the merge directories are derived from the name of the main config file, see
     /// `ConfigProcessor::getConfigMergeFiles`, so without a config file there is nothing to derive
@@ -413,15 +425,15 @@ void LocalServer::initialize(Poco::Util::Application & self)
     /// the base config path: then `./config.d` and `./conf.d` are merged into it, and running
     /// `clickhouse-local` in a directory with a `config.d` does not additionally require creating
     /// an otherwise empty `config.xml` next to it.
-    if (!fs::exists(config_path))
+    if (!fs::exists(pathFromString(config_path)))
     {
         config_path = "config.xml";
         ConfigProcessor::registerEmbeddedConfig(config_path, "<clickhouse/>");
     }
 
     ConfigProcessor config_processor(config_path);
-    const fs::path config_dir = fs::path(config_path).parent_path();
-    ConfigProcessor::setConfigPath(config_dir.empty() ? fs::path(".") : config_dir);
+    const fs::path config_dir = pathFromString(config_path).parent_path();
+    ConfigProcessor::setConfigPath(config_dir.empty() ? "." : pathToGenericString(config_dir));
     auto loaded_config = config_processor.loadConfig();
     getClientConfiguration().add(loaded_config.configuration.duplicate(), PRIO_DEFAULT, false);
     loaded_config_path = config_path;
@@ -521,10 +533,10 @@ void LocalServer::initialize(Poco::Util::Application & self)
         server_settings[ServerSetting::max_format_parsing_thread_pool_free_size],
         server_settings[ServerSetting::format_parsing_thread_pool_queue_size]);
 
-    getIcebergManifestDecodeThreadPool().initialize(
-        server_settings[ServerSetting::max_iceberg_manifest_decode_thread_pool_size],
-        server_settings[ServerSetting::max_iceberg_manifest_decode_thread_pool_free_size],
-        server_settings[ServerSetting::iceberg_manifest_decode_thread_pool_queue_size]);
+    getAIRequestThreadPool().initialize(
+        server_settings[ServerSetting::ai_function_max_thread_pool_size],
+        server_settings[ServerSetting::ai_function_max_thread_pool_free_size],
+        server_settings[ServerSetting::ai_function_thread_pool_queue_size]);
 }
 
 
@@ -571,7 +583,7 @@ void deferSystemDatabaseTables(ContextPtr context, IDatabase & system_database)
 UUID tryReadAtomicDatabaseUUID(const String & name, ContextPtr context)
 {
     auto db_disk = context->getDatabaseDisk();
-    auto metadata_file_path = DatabaseCatalog::getMetadataFilePath(name);
+    auto metadata_file_path = pathToGenericString(DatabaseCatalog::getMetadataFilePath(name));
     if (!db_disk->existsFile(metadata_file_path))
         return UUIDHelpers::Nil;
 
@@ -587,13 +599,13 @@ void writeMissingDatabaseMetadataFile(const IDatabase & database, ContextPtr con
 {
     auto db_disk = context->getDatabaseDisk();
     const String database_name = database.getDatabaseName();
-    auto metadata_file_path = DatabaseCatalog::getMetadataFilePath(database_name);
+    auto metadata_file_path = pathToGenericString(DatabaseCatalog::getMetadataFilePath(database_name));
     if (db_disk->existsFile(metadata_file_path))
         return;
 
     String statement = fmt::format("ATTACH DATABASE {} UUID '{}'\nENGINE = Atomic\n", TABLE_WITH_UUID_NAME_PLACEHOLDER, toString(database.getUUID()));
-    auto metadata_tmp_file_path = DatabaseCatalog::getMetadataTmpFilePath(database_name);
-    db_disk->createDirectories(DatabaseCatalog::getMetadataDirPath());
+    auto metadata_tmp_file_path = pathToGenericString(DatabaseCatalog::getMetadataTmpFilePath(database_name));
+    db_disk->createDirectories(pathToGenericString(DatabaseCatalog::getMetadataDirPath()));
     db_disk->removeFileIfExists(metadata_tmp_file_path);
     writeMetadataFile(
         db_disk,
@@ -615,14 +627,15 @@ DatabasePtr createClickHouseLocalDatabaseOverlay(const String & name_, ContextPt
     /// Using a hardcoded `"default"` here means a non-default `default_database`
     /// (e.g. `--default_database=mydb`) silently loses data on restart because
     /// the lookup misses the previous run's symlink and a fresh UUID is picked.
-    fs::path existing_path_symlink = fs::weakly_canonical(context->getPath()) / DatabaseCatalog::getMetadataDirPath(name_);
+    const fs::path context_path = pathFromString(context->getPath());
+    fs::path existing_path_symlink = fs::weakly_canonical(context_path) / DatabaseCatalog::getMetadataDirPath(name_);
     if (FS::isSymlinkNoThrow(existing_path_symlink))
     {
         auto symlink_path = FS::readSymlink(existing_path_symlink);
         /// If symlink ends with '/':
         if (!symlink_path.has_filename() && symlink_path.has_parent_path())
             symlink_path = symlink_path.parent_path();
-        default_database_uuid = parse<UUID>(symlink_path.filename());
+        default_database_uuid = parse<UUID>(pathToGenericString(symlink_path.filename()));
     }
     /// The file is written on the first run, before any table creates the symlink.
     else if (UUID uuid_from_metadata_file = tryReadAtomicDatabaseUUID(name_, context); uuid_from_metadata_file != UUIDHelpers::Nil)
@@ -630,10 +643,10 @@ DatabasePtr createClickHouseLocalDatabaseOverlay(const String & name_, ContextPt
     else
         default_database_uuid = UUIDHelpers::generateV4();
 
-    fs::path default_database_metadata_path = fs::weakly_canonical(context->getPath()) /
+    fs::path default_database_metadata_path = fs::weakly_canonical(context_path) /
         DatabaseCatalog::getStoreDirPath(default_database_uuid);
 
-    overlay->registerNextDatabase(std::make_shared<DatabaseAtomic>(name_, default_database_metadata_path, default_database_uuid, context));
+    overlay->registerNextDatabase(std::make_shared<DatabaseAtomic>(name_, pathToGenericString(default_database_metadata_path), default_database_uuid, context));
     /// The URL database handles local files, URLs and object storage uniformly: with the `file://`
     /// base URL, a plain table name resolves to `file://<name>` -- a path relative to the current
     /// directory, read by the File engine (globs included) -- while a name with a URL scheme
@@ -648,15 +661,22 @@ DatabasePtr createClickHouseLocalDatabaseOverlay(const String & name_, ContextPt
 /// If path is specified and not empty, will try to setup server environment and load existing metadata
 void LocalServer::tryInitPath()
 {
-    std::string path;
+    /// Kept as `fs::path` until the final `set*Path` boundaries: on Windows a round trip
+    /// through a narrow string and back into `std::filesystem` would reinterpret the bytes
+    /// through the active code page (see base/pathToString.h).
+    fs::path path;
 
-    if (getClientConfiguration().has("path"))
+    if (getClientConfiguration().has("path") && (path_from_command_line || !getClientConfiguration().has("tmp")))
     {
-        /// User-supplied path.
-        path = getClientConfiguration().getString("path");
-        Poco::trimInPlace(path);
+        /// User-supplied path. A path from the command line takes precedence over --tmp, so that wrappers
+        /// can pass --tmp as a baseline and still redirect particular invocations to an explicit location.
+        /// A path from a config file does not, so --tmp always gives a unique temporary directory
+        /// and never loads or locks the directory configured in the home or the current directory.
+        auto path_string = getClientConfiguration().getString("path");
+        Poco::trimInPlace(path_string);
+        path = pathFromString(path_string);
 
-        if (path.empty())
+        if (path_string.empty())
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot work with empty storage path that is explicitly specified"
@@ -664,7 +684,7 @@ void LocalServer::tryInitPath()
                 " correct the --path.");
         }
     }
-    else
+    else if (getClientConfiguration().has("tmp"))
     {
         /// The user requested to use a temporary path - use a unique path in the system temporary directory
         /// (or in the current dir if a temporary doesn't exist)
@@ -685,7 +705,7 @@ void LocalServer::tryInitPath()
             parent_folder = std::filesystem::current_path();
 
             (void)std::filesystem::is_directory(parent_folder); // checks the path is accessible (may throw on I/O error)
-            LOG_DEBUG(log, "Will create working directory inside current directory: {}", parent_folder.string());
+            LOG_DEBUG(log, "Will create working directory inside current directory: {}", pathToString(parent_folder));
         }
 
         /// we can have another clickhouse-local running simultaneously, even with the same PID (for ex. - several dockers mounting the same folder)
@@ -696,47 +716,117 @@ void LocalServer::tryInitPath()
         default_path = parent_folder / fmt::format("clickhouse-local-{}", UUIDHelpers::generateV4());
 
         if (fs::exists(default_path))
-            throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Unsuccessful attempt to set up the working directory: {} already exists.", default_path.string());
+            throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Unsuccessful attempt to set up the working directory: {} already exists.", pathToString(default_path));
 
         /// The directory can be created lazily during the runtime.
         temporary_directory_to_delete = default_path;
+        use_temporary_path = true;
 
-        path = default_path.string();
-        LOG_DEBUG(log, "Working directory will be created as needed: {}", path);
+        path = default_path;
+        LOG_DEBUG(log, "Working directory will be created as needed: {}", pathToString(path));
+    }
+    else
+    {
+        /// By default, work with a designated directory for application data in the user's home,
+        /// like a usual desktop application does, so the data survives between runs:
+        /// - Linux and other systems: `$XDG_DATA_HOME/clickhouse-local` or `~/.local/share/clickhouse-local`;
+        /// - macOS: `~/Library/Application Support/clickhouse-local`.
+        std::filesystem::path data_home;
+
+#if defined(OS_DARWIN)
+        if (!home_path.empty())
+            data_home = home_path / "Library" / "Application Support";
+#else
+        /// The XDG Base Directory Specification tells to treat a relative $XDG_DATA_HOME as unset.
+        /// Read it through the wide environment on Windows and construct the path from UTF-8:
+        /// `getenv` + `fs::path(const char *)` would round-trip through the active code page
+        /// and mangle any component outside it.
+        const auto xdg_data_home = pathFromString(getPathFromEnvironment("XDG_DATA_HOME"));
+        if (!xdg_data_home.empty() && xdg_data_home.is_absolute())
+            data_home = xdg_data_home;
+        else if (!home_path.empty())
+            data_home = home_path / ".local" / "share";
+#endif
+
+        if (data_home.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot determine the default directory for data: the HOME environment variable is not set."
+                " Specify the location explicitly with the --path option,"
+                " or use the --tmp option to work with a temporary directory.");
+
+        path = data_home / "clickhouse-local";
+
+        /// The directory may hold user data, so restrict it on creation, similarly to the data
+        /// directory of a server. The permissions of an already existing directory are left as is.
+        if (!fs::exists(path))
+        {
+            fs::create_directories(path);
+            fs::permissions(path, fs::perms::owner_all);
+        }
+
+        /// Let the rest of the code (loading of the metadata, the persistent storage for access
+        /// entities, the status file) treat the default directory exactly like an explicit --path.
+        getClientConfiguration().setString("path", pathToGenericString(path));
+        LOG_DEBUG(&logger(), "Using the default working directory: {}", pathToString(path));
     }
 
     fs::create_directories(path);
 
-    global_context->setPath(fs::path(path) / "");
+    /// Lock a durable directory before anything touches its contents: the initialization of the temporary
+    /// storage below removes the leftover `tmp*` files, and the persistent storage for access entities
+    /// (`setupUsers`) may rebuild its lists and remove its temporary files. A second instance started
+    /// in the same directory must fail here without damaging the files of the running one.
+    if (!use_temporary_path)
+    {
+        try
+        {
+            status.emplace(pathToGenericString(path / "status"), StatusFile::write_full_info);
+        }
+        catch (Exception & e)
+        {
+            /// Typically the directory is locked by a concurrent instance ("Another server instance
+            /// in same directory is already running"), so suggest the ways out: the options that
+            /// give this instance its own directory, or turning the instance that holds the
+            /// directory into a server and connecting to it.
+            e.addMessage("Use the --tmp option to work with a unique temporary directory that is removed on exit,"
+                " or the --path option to specify a different location for the data."
+                " Alternatively, the already running instance can serve concurrent clients:"
+                " execute SYSTEM START LISTEN TCP in it and connect with clickhouse-client,"
+                " or execute SYSTEM START LISTEN HTTP and open http://localhost:8123/play in a web browser");
+            throw;
+        }
+    }
+
+    global_context->setPath(pathToGenericString(path / ""));
 
     /// clickhouse-local keeps a generous default limit on temporary data to guard against
     /// runaway queries filling up the disk. It can be raised, or lifted entirely with a value of 0,
     /// via the `max_temporary_data_on_disk_size` server setting.
     const auto & max_temporary_data_on_disk_size = server_settings[ServerSetting::max_temporary_data_on_disk_size];
     global_context->setTemporaryStoragePath(
-        fs::path(path) / "tmp" / "", max_temporary_data_on_disk_size.changed ? max_temporary_data_on_disk_size.value : 1_TiB);
-    global_context->setFlagsPath(fs::path(path) / "flags" / "");
+        pathToGenericString(path / "tmp" / ""), max_temporary_data_on_disk_size.changed ? max_temporary_data_on_disk_size.value : 1_TiB);
+    global_context->setFlagsPath(pathToGenericString(path / "flags" / ""));
 
     global_context->setUserFilesPath(""); /// user's files are everywhere
 
-    std::string user_scripts_path = getClientConfiguration().getString("user_scripts_path", fs::path(path) / "user_scripts" / "");
+    std::string user_scripts_path = getClientConfiguration().getString("user_scripts_path", pathToGenericString(path / "user_scripts" / ""));
     global_context->setUserScriptsPath(user_scripts_path);
 
     std::string dynamic_udf_path = getClientConfiguration().getString(
         "dynamic_user_defined_executable_functions_path",
-        fs::path(path) / "dynamic_user_defined_executable_functions" / "");
+        pathToGenericString(path / "dynamic_user_defined_executable_functions" / ""));
     global_context->setDynamicUserDefinedExecutableFunctionsPath(dynamic_udf_path);
-    fs::create_directories(dynamic_udf_path);
+    fs::create_directories(pathFromString(dynamic_udf_path));
 
     /// Set path for filesystem caches
-    String filesystem_caches_path(getClientConfiguration().getString("filesystem_caches_path", fs::path(path) / "cache" / ""));
+    String filesystem_caches_path(getClientConfiguration().getString("filesystem_caches_path", pathToGenericString(path / "cache" / "")));
     if (!filesystem_caches_path.empty())
         global_context->setFilesystemCachesPath(filesystem_caches_path);
 
     /// top_level_domains_lists
-    const std::string & top_level_domains_path = getClientConfiguration().getString("top_level_domains_path", fs::path(path) / "top_level_domains/");
+    const std::string & top_level_domains_path = getClientConfiguration().getString("top_level_domains_path", pathToGenericString(path / "top_level_domains/"));
     if (!top_level_domains_path.empty())
-        TLDListsHolder::getInstance().parseConfig(fs::path(top_level_domains_path) / "", getClientConfiguration());
+        TLDListsHolder::getInstance().parseConfig(pathToGenericString(pathFromString(top_level_domains_path) / ""), getClientConfiguration());
 }
 
 
@@ -825,16 +915,9 @@ void LocalServer::startServers(const ServerType & server_type)
     }
 
     /// Size the connection pool from the same server settings as `Server::main` so that a
-    /// `SYSTEM START LISTEN` in `clickhouse-local` honors `max_connections` (and the global
-    /// profiler periods) instead of a hard-coded limit.
+    /// `SYSTEM START LISTEN` in `clickhouse-local` honors `max_connections` instead of a hard-coded limit.
     if (!server_pool)
-        server_pool = std::make_unique<Poco::ThreadPool>(
-            /* minCapacity */ 3,
-            /* maxCapacity */ server_settings[ServerSetting::max_connections],
-            /* idleTime */ 60,
-            /* stackSize */ DEFAULT_THREAD_STACK_SIZE ? static_cast<int>(DEFAULT_THREAD_STACK_SIZE) : POCO_THREAD_STACK_SIZE,
-            server_settings[ServerSetting::global_profiler_real_time_period_ns],
-            server_settings[ServerSetting::global_profiler_cpu_time_period_ns]);
+        server_pool = std::make_unique<TCPServerThreadPool>(server_settings[ServerSetting::max_connections]);
 
     if (!async_metrics)
     {
@@ -1059,21 +1142,21 @@ void LocalServer::cleanup()
         if (current_connections)
         {
             /// There is no better way to force connections to close in Poco. If we tried
-            /// `server_pool->joinAll`, connection handlers would keep the threads busy and
+            /// `server_pool->wait`, connection handlers would keep the threads busy and
             /// shutdown would be unbounded. Mirror `Server::main`: log and force-exit.
             LOG_WARNING(&logger(), "Closed connections. But {} remain.", current_connections);
             LOG_WARNING(&logger(), "Will shutdown forcefully.");
             /// `cleanup` can run from `SCOPE_EXIT` in `main` while the stack is unwinding from a
             /// failed query. Force-exiting here bypasses the surrounding `catch`, so preserve a
             /// nonzero status in that case instead of always reporting success.
-            /// No leak check: handlers below `server_pool->joinAll()` still own memory it would
+            /// No leak check: handlers below `server_pool->wait()` still own memory it would
             /// report as leaked. Quiet, because here stderr is program output, not a log.
             safeExit(std::uncaught_exceptions() ? 1 : 0, LeakCheck::SkipQuietly);
         }
 
         /// Join the server thread pool to avoid use-after-free of destroyed context in handlers.
         if (server_pool)
-            server_pool->joinAll();
+            server_pool->wait();
 
         {
             std::lock_guard lock(servers_lock);
@@ -1103,6 +1186,9 @@ void LocalServer::cleanup()
 
         if (global_context)
         {
+            /// Wait for the running jobs of the asynchronous table load and cancel the pending ones,
+            /// so that they do not race with the shutdown of the databases, as in the server.
+            global_context->getAsyncLoader().shutdown();
             global_context->shutdown();
             global_context.reset();
         }
@@ -1233,15 +1319,20 @@ void LocalServer::setupUsers()
     access_control.setThrowOnInvalidReplicatedAccessEntities(config.getBool("access_control_improvements.throw_on_invalid_replicated_access_entities", true));
     access_control.setForbidSQLAccessEntitiesTargetingUsersConfig(config.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
     access_control.setThrowOnAmbiguousUserOrRoleNames(config.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", false));
+    access_control.setDictionariesWithoutCredentialsUseSQLSecurity(config.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
 
     /// Keep in sync with `AccessControl::setupFromMainConfig` and `attachSystemTables`: `system.user_query_log`
     /// is attached (and thus safe to grant SELECT on implicitly) only when this is enabled.
     access_control.setUserQueryLogEnabled(config.getBool("query_log.enable_user_query_log", true));
 
+    /// Before the users config is loaded: its settings profiles may set custom settings.
+    if (config.has("custom_settings_prefixes"))
+        access_control.setCustomSettingsPrefixes(config.getString("custom_settings_prefixes"));
+
     /// Apply user-level configuration from the config processed in `initialize`: a config file
     /// auto-discovered via `getLocalConfigPath` (e.g. `~/.clickhouse-local/config.xml`), or the
     /// merge directories of the current directory processed on top of the embedded config.
-    const auto config_dir = fs::path{loaded_config_path}.remove_filename().string();
+    const auto config_dir = pathFromString(loaded_config_path).remove_filename();
     bool has_user_directories = getClientConfiguration().has("user_directories");
     String users_config_path = getClientConfiguration().getString("users_config", "");
 
@@ -1251,8 +1342,8 @@ void LocalServer::setupUsers()
     /// Anchor relative paths to the config's directory, not the cwd.
     /// Otherwise a missing `users.xml` silently falls back to `./users.xml`,
     /// which could grant `access_management` to the default user.
-    if (!users_config_path.empty() && fs::path(users_config_path).is_relative())
-        users_config_path = fs::path(config_dir) / users_config_path;
+    if (!users_config_path.empty() && pathFromString(users_config_path).is_relative())
+        users_config_path = pathToGenericString(config_dir / pathFromString(users_config_path));
 
     if (users_config_path.empty())
         users_config = getConfigurationFromXMLString(minimal_default_user_xml);
@@ -1269,17 +1360,21 @@ void LocalServer::setupUsers()
 
     /// Add a writeable storage for SQL-based access management.
     /// This allows creating users, roles, row policies, etc. via SQL queries.
-    if (getClientConfiguration().has("path"))
+    if (!use_temporary_path)
     {
-        /// Use disk storage for persistence when --path is specified.
-        String access_path = fs::path(global_context->getPath()) / "access" / "";
+        /// Use disk storage for persistence when working with a durable directory
+        /// (--path or the default designated directory in the home).
+        String access_path = pathToGenericString(pathFromString(global_context->getPath()) / "access" / "");
         access_control.addDiskStorage(DiskAccessStorage::STORAGE_TYPE, access_path, /* readonly= */ false, /* allow_backup= */ false);
     }
     else
     {
-        /// Use in-memory storage for temporary/ephemeral mode.
+        /// Use in-memory storage for the temporary/ephemeral mode (--tmp).
         access_control.addMemoryStorage(MemoryAccessStorage::STORAGE_TYPE, /* allow_backup= */ false);
     }
+
+    /// The users config was loaded before the storage above was added, so its entities were not checked against it.
+    access_control.checkNoDottedNameCollisionsOfUsersConfig();
 }
 
 void LocalServer::connect()
@@ -1325,6 +1420,11 @@ try
     std::cout << std::fixed << std::setprecision(3);
     std::cerr << std::fixed << std::setprecision(3);
 
+#if defined(OS_WINDOWS)
+    /// There is no equivalent limit to raise: Windows caps the number of *stdio streams*
+    /// (`_setmaxstdio`, and only for the CRT's own layer), not the number of open handles, which
+    /// is bounded by memory rather than by a per-process rlimit.
+#else
     /// Try to increase limit on number of open files.
     {
         rlimit rlim{};
@@ -1339,6 +1439,7 @@ try
                 std::cerr << fmt::format("Cannot set max number of file descriptors to {}. Try to specify max_open_files according to your system limits. error: {}", rlim.rlim_cur, errnoToString()) << '\n';
         }
     }
+#endif
 
     is_interactive = stdin_is_a_tty
         && (getClientConfiguration().hasOption("interactive")
@@ -1356,6 +1457,7 @@ try
     /// Don't initialize DateLUT
     registerFunctions();
     registerAggregateFunctions();
+    registerWindowFunctions();
     registerTableFunctions();
     registerDatabases();
     registerStorages();
@@ -1364,8 +1466,6 @@ try
     registerDisks(/* global_skip_access_check= */ true);
     registerFormats();
     QueryPlanStepRegistry::registerPlanSteps();
-
-    processConfig();
 
     /// `workerFunction()` returns only on `terminateThread()`, so it must not hold a slot of a
     /// bounded pool. SCOPE_EXIT is LIFO, so registering this guard before the `cleanup()` one keeps
@@ -1380,7 +1480,14 @@ try
         }
     });
 
+    /// Registered before `processConfig`, because it can throw after scheduling the asynchronous load
+    /// of the persisted tables (e.g. `--database` names a nonexistent database). Without the guard,
+    /// the members would be destroyed with the load jobs still running: `status` would release the
+    /// lock of the directory while the jobs still access it, and they would race with the shutdown
+    /// of the context. `cleanup` copes with a partially initialized state.
     SCOPE_EXIT({ cleanup(); });
+
+    processConfig();
 
     cancellation_thread = std::thread([] { CancellationChecker::getInstance().workerFunction(); });
 
@@ -1459,6 +1566,9 @@ try
 }
 catch (DB::Exception & e)
 {
+    if (stdout_is_broken)
+        return Application::EXIT_OK;
+
     bool need_print_stack_trace = getClientConfiguration().getBool("stacktrace", false);
     std::cerr << getExceptionMessageForLogging(e, need_print_stack_trace, true) << std::endl;
     auto code = DB::getCurrentExceptionCode();
@@ -1466,6 +1576,9 @@ catch (DB::Exception & e)
 }
 catch (...)
 {
+    if (stdout_is_broken)
+        return Application::EXIT_OK;
+
     std::cerr << DB::getCurrentExceptionMessage(true) << '\n';
     auto code = DB::getCurrentExceptionCode();
     return static_cast<UInt8>(code) ? code : 1;
@@ -1484,6 +1597,7 @@ void LocalServer::processConfig()
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Options '--query' and '--queries-file' cannot be specified at the same time");
 
     pager = getClientConfiguration().getString("pager", "");
+    checkPagerIsSupported(pager);
 
     delayed_interactive = getClientConfiguration().has("interactive") && (!queries.empty() || !queries_files.empty());
     if (!is_interactive || delayed_interactive)
@@ -1669,6 +1783,15 @@ void LocalServer::processConfig()
     }
     global_context->setUncompressedCache(uncompressed_cache_policy, uncompressed_cache_size, uncompressed_cache_size_ratio);
 
+    if (server_settings[ServerSetting::enable_gpu])
+    {
+#if USE_GPU
+        global_context->setGPU(server_settings);
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server setting `enable_gpu` is set, but the server is built without GPU support");
+#endif
+    }
+
     String mark_cache_policy = server_settings[ServerSetting::mark_cache_policy];
     size_t mark_cache_size = server_settings[ServerSetting::mark_cache_size];
     double mark_cache_size_ratio = server_settings[ServerSetting::mark_cache_size_ratio];
@@ -1715,6 +1838,17 @@ void LocalServer::processConfig()
         LOG_INFO(log, "Lowered UNIQUE KEY delete-bitmap cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(unique_key_bitmap_cache_size));
     }
     global_context->setDeleteBitmapCache(unique_key_bitmap_cache_policy_name, unique_key_bitmap_cache_size, unique_key_bitmap_cache_size_ratio);
+
+    /// UNIQUE KEY SST reader cache. Zero size disables.
+    String unique_key_sst_reader_cache_policy_name = server_settings[ServerSetting::unique_key_sst_reader_cache_policy];
+    size_t unique_key_sst_reader_cache_size = server_settings[ServerSetting::unique_key_sst_reader_cache_size_bytes];
+    double unique_key_sst_reader_cache_size_ratio = server_settings[ServerSetting::unique_key_sst_reader_cache_size_ratio];
+    if (unique_key_sst_reader_cache_size > max_cache_size)
+    {
+        unique_key_sst_reader_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered UNIQUE KEY SST reader cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(unique_key_sst_reader_cache_size));
+    }
+    global_context->setUniqueKeySSTReaderCache(unique_key_sst_reader_cache_policy_name, unique_key_sst_reader_cache_size, unique_key_sst_reader_cache_size_ratio);
 
     String index_uncompressed_cache_policy = server_settings[ServerSetting::index_uncompressed_cache_policy];
     size_t index_uncompressed_cache_size = server_settings[ServerSetting::index_uncompressed_cache_size];
@@ -1919,36 +2053,78 @@ void LocalServer::processConfig()
         global_context->setCurrentDatabase(server_default_database);
     }
 
-    if (getClientConfiguration().has("path"))
+    /// The `--no-system-tables` option is honored in both modes below. The default working directory
+    /// sets `path` as well, so without this the option would be silently ignored unless the user also
+    /// passes `--tmp`, while it used to work in the default mode when that mode had no `path` at all.
+    const bool attach_system_tables = !getClientConfiguration().has("no-system-tables");
+
+    if (!use_temporary_path)
     {
-        createMemoryDatabaseWithDeferredTables(global_context, DatabaseCatalog::INFORMATION_SCHEMA,
-            [context = global_context](IDatabase & database) { attachInformationSchema(context, database); });
-        createMemoryDatabaseWithDeferredTables(global_context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE,
-            [context = global_context](IDatabase & database) { attachInformationSchema(context, database); });
+        if (attach_system_tables)
+        {
+            createMemoryDatabaseWithDeferredTables(global_context, DatabaseCatalog::INFORMATION_SCHEMA,
+                [context = global_context](IDatabase & database) { attachInformationSchema(context, database); });
+            createMemoryDatabaseWithDeferredTables(global_context, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE,
+                [context = global_context](IDatabase & database) { attachInformationSchema(context, database); });
+        }
 
         /// Attaching "automatic" tables in the system database is done after attaching the system database.
         /// Consequently, it depends on whether we load it from the path.
         /// If it is loaded from a user-specified path, we load it as usual. If not, we create it as a memory (ephemeral) database.
         bool attached_system_database = false;
 
-        String path = global_context->getPath();
+        /// `getPath` returns UTF-8; `pathFromString` (rather than the narrow `fs::path`
+        /// constructor) keeps it intact on Windows.
+        fs::path path = pathFromString(global_context->getPath());
 
-        /// Lock path directory before read
-        fs::create_directories(fs::path(path));
-        status.emplace(fs::path(path) / "status", StatusFile::write_full_info);
+        /// The directory is already locked by `tryInitPath`.
+
         bool started_background_tasks = false;
 
         /// With `--only-system-tables` the directory is only inspected, so the default database is not recorded in it.
         if (!server_default_database.empty() && !getClientConfiguration().has("only-system-tables"))
             writeMissingDatabaseMetadataFile(*DatabaseCatalog::instance().getDatabase(server_default_database), global_context);
 
-        if (fs::exists(fs::path(path) / "metadata"))
+        if (fs::exists(path / "metadata"))
         {
-            LOG_DEBUG(log, "Loading metadata from {}", path);
+            LOG_DEBUG(log, "Loading metadata from {}", pathToString(path));
 
-            if (fs::exists(std::filesystem::path(path) / "metadata" / "system.sql"))
+            /// System log tables keep their data in this directory. In a `system` database with the `Memory` engine
+            /// their metadata would be lost at exit, and on the next run the data directories left behind would not let
+            /// them be created again. So, when system logs are enabled, make the `system` database persistent, like in
+            /// the server.
+            const bool has_system_database_metadata = fs::exists(path / "metadata" / "system.sql");
+            bool persistent_system_database = attach_system_tables
+                && !getClientConfiguration().has("only-system-tables")
+                && hasAnySystemLogConfigured(config());
+
+            /// A directory used before with a `system` database of the `Memory` engine may hold the data of system log
+            /// tables as real directories in `data/system`. The `Atomic` engine refuses to load such a directory (it
+            /// expects symbolic links there), so keep the `Memory` engine for it rather than fail to start.
+            if (persistent_system_database && !has_system_database_metadata)
             {
-                LoadTaskPtrs load_system_metadata_tasks = loadMetadataSystem(global_context);
+                const fs::path system_data_path = path / "data" / DatabaseCatalog::SYSTEM_DATABASE;
+                if (fs::is_directory(system_data_path))
+                {
+                    for (const auto & entry : fs::directory_iterator(system_data_path))
+                    {
+                        if (!entry.is_symlink())
+                        {
+                            LOG_WARNING(log,
+                                "The system log tables are not kept between runs, because {} was left by an older version "
+                                "with a non-persistent `system` database. Move it away to keep the system log tables",
+                                pathToString(entry.path()));
+                            persistent_system_database = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (attach_system_tables && (persistent_system_database || has_system_database_metadata))
+            {
+                LoadTaskPtrs load_system_metadata_tasks
+                    = loadMetadataSystem(global_context, /* async_load_system_database */ false, persistent_system_database);
                 waitLoad(TablesLoaderForegroundPoolId, load_system_metadata_tasks);
 
                 deferSystemDatabaseTables(global_context, *DatabaseCatalog::instance().tryGetDatabase(DatabaseCatalog::SYSTEM_DATABASE));
@@ -1958,7 +2134,15 @@ void LocalServer::processConfig()
             if (!getClientConfiguration().has("only-system-tables"))
             {
                 DatabaseCatalog::instance().createBackgroundTasks();
-                waitLoad(loadMetadata(global_context));
+
+                /// Load the persisted tables asynchronously, like the server does with `async_load_databases`:
+                /// a query waits only for the tables it uses, so a short invocation does not pay for loading
+                /// every table kept in the default directory, and a table that cannot be loaded any more
+                /// (a `File` table whose file is gone, a table of an engine this build does not have) fails
+                /// only the queries that use it. The databases keep the load tasks of their tables, so the
+                /// returned ones are not needed; the pending jobs are canceled in `cleanup`.
+                std::ignore = loadMetadata(global_context, /* default_database_name */ {}, /* async_load_databases */ true);
+
                 DatabaseCatalog::instance().startupBackgroundTasks();
                 started_background_tasks = true;
             }
@@ -1966,20 +2150,21 @@ void LocalServer::processConfig()
             LOG_DEBUG(log, "Loaded metadata.");
         }
 
-        /// `DROP ... SYNC` waits for the drop task, so it has to run also when no metadata was loaded.
+        /// `DROP ... SYNC` waits for the drop task, so it has to run also when no metadata was loaded,
+        /// which is the usual case on the first run in the default directory.
         if (!started_background_tasks)
         {
             DatabaseCatalog::instance().createBackgroundTasks();
             DatabaseCatalog::instance().startupBackgroundTasks();
         }
 
-        if (!attached_system_database)
+        if (attach_system_tables && !attached_system_database)
             deferSystemDatabaseTables(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE));
 
-        if (fs::exists(fs::path(path) / "user_defined"))
+        if (fs::exists(path / "user_defined"))
             global_context->getUserDefinedSQLObjectsStorage().loadObjects();
     }
-    else if (!getClientConfiguration().has("no-system-tables"))
+    else if (attach_system_tables)
     {
         deferSystemDatabaseTables(global_context, *createMemoryDatabaseIfNotExists(global_context, DatabaseCatalog::SYSTEM_DATABASE));
         createMemoryDatabaseWithDeferredTables(global_context, DatabaseCatalog::INFORMATION_SCHEMA,
@@ -1988,14 +2173,14 @@ void LocalServer::processConfig()
             [context = global_context](IDatabase & database) { attachInformationSchema(context, database); });
 
         /// Create background tasks necessary for DDL operations like DROP VIEW SYNC,
-        /// even in temporary mode (--path not set) without persistent storage
+        /// even in temporary mode (--tmp) without persistent storage
         DatabaseCatalog::instance().createBackgroundTasks();
         DatabaseCatalog::instance().startupBackgroundTasks();
     }
     else
     {
         /// Similarly, for other cases, create background tasks for DDL operations like
-        /// DROP VIEW SYNC in temporaty mode (--path not set) without persistent storage
+        /// DROP VIEW SYNC in temporary mode (--tmp) without persistent storage
         DatabaseCatalog::instance().createBackgroundTasks();
         DatabaseCatalog::instance().startupBackgroundTasks();
     }
@@ -2032,7 +2217,7 @@ void LocalServer::processConfig()
     if (getClientConfiguration().has("prompt"))
         prompt = getClientConfiguration().getString("prompt");
     else if (getClientConfiguration().has("prompt_by_server_display_name.default"))
-        prompt = getClientConfiguration().getRawString("prompt_by_server_display_name.default");
+        prompt = getClientConfiguration().getString("prompt_by_server_display_name.default");
     else
         prompt = "{display_name}";
 
@@ -2140,7 +2325,11 @@ void LocalServer::addExtraOptions(OptionsDescription & options_description)
         ("logger.level", po::value<std::string>(), "Log level")
 
         ("no-system-tables", "Do not attach system tables (better startup time)")
-        ("path", po::value<std::string>(), "Storage path. If it was not specified, we will use a temporary directory, that is cleaned up on exit.")
+        ("path", po::value<std::string>(), "Storage path. By default, a designated directory for application data in the home directory is used"
+            " ($XDG_DATA_HOME/clickhouse-local or ~/.local/share/clickhouse-local on Linux, ~/Library/Application Support/clickhouse-local on macOS),"
+            " and the data survives between runs. See also: --tmp.")
+        ("tmp", "Use a unique temporary directory for the data, that is removed on exit (this was the default behavior in older versions)."
+            " Has no effect if --path is specified.")
         ("only-system-tables", "Attach only system tables from specified path")
         ("top_level_domains_path", po::value<std::string>(), "Path to lists with custom TLDs")
 
@@ -2243,7 +2432,12 @@ void LocalServer::applyCmdOptions(ContextMutablePtr context)
 void LocalServer::processOptions(const OptionsDescription &, const CommandLineOptions & options, const std::vector<Arguments> &, const std::vector<Arguments> &)
 {
     if (options.contains("path"))
+    {
         getClientConfiguration().setString("path", options["path"].as<std::string>());
+        path_from_command_line = true;
+    }
+    if (options.contains("tmp"))
+        getClientConfiguration().setBool("tmp", true);
     if (options.contains("table"))
         getClientConfiguration().setString("table-name", options["table"].as<std::string>());
     if (options.contains("file"))
