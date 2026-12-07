@@ -412,6 +412,8 @@ public:
     /// Whether `requestReadingInOrder` accepts a reverse direction. With `FINAL`, only the engines whose merge
     /// does not depend on the direct order of rows can read in reverse order.
     bool canReadInReverseOrder() const;
+    /// Whether `requestReadingInOrder` accepts `prefix_size`: it must not exceed the sorting key of this table.
+    bool canReadInOrderWithPrefix(size_t prefix_size) const;
     bool setVirtualRowConversions(ActionsDAG virtual_row_conversion_);
     void copyVirtualRowConversions(const ReadFromMergeTree & other)
     {
@@ -527,9 +529,11 @@ public:
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
     size_t getMaxBlockSize() const { return block_size.max_block_size_rows; }
     size_t getNumStreams() const { return requested_num_streams; }
-    /// The number of streams this read outputs. With asynchronous reads `requested_num_streams` is the
-    /// internal width of the read pool, and the output is resized to the lower `output_streams_limit`.
-    size_t getNumOutputStreams() const { return output_streams_limit ? output_streams_limit : requested_num_streams; }
+    /// The number of the output ports of the read: its streams may be merged into fewer ports (see `output_streams_limit`).
+    [[nodiscard]] size_t getNumOutputStreams() const
+    {
+        return output_streams_limit ? std::min(output_streams_limit, requested_num_streams) : requested_num_streams;
+    }
     /// Lower the number of output streams when another read shares the pipeline width with this one.
     /// The internal width of an asynchronous read pool is kept.
     void limitNumOutputStreams(size_t num_streams)
