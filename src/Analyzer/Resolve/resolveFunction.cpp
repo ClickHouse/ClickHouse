@@ -2946,7 +2946,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         const bool use_null_as_unknown = scope.context->getSettingsRef()[Setting::in_null_as_unknown]
             && (function_name == "in" || function_name == "notIn") && !empty_list && !right_uses_set_path;
 
-        if (scope.context->getSettingsRef()[Setting::transform_null_in] && !use_null_as_unknown)
+        /// An empty set has a definite result even for a NULL probe. Keep the
+        /// original set operation so aggregate and arrayJoin arguments still run.
+        if ((scope.context->getSettingsRef()[Setting::transform_null_in]
+                || (scope.context->getSettingsRef()[Setting::in_null_as_unknown] && empty_list))
+            && !use_null_as_unknown)
             function_name = getNullInFunctionName(function_name);
 
         if (isCorrelatedQueryOrUnionNode(function_in_arguments_nodes[0]) || isCorrelatedQueryOrUnionNode(function_in_arguments_nodes[1]))
