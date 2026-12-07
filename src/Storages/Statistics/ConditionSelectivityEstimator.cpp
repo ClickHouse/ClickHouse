@@ -868,11 +868,11 @@ bool ConditionSelectivityEstimator::decideByColumnBounds(
     if (!filter_dag.dag)
         return false;
 
-    const Names inputs = filter_dag.dag->getRequiredColumnsNames();
+    const NamesAndTypesList inputs = filter_dag.dag->getRequiredColumns();
     /// An operand that is the column itself is estimated from the column's statistics.
-    if (inputs.size() != 1 || inputs.front() == compared_name)
+    if (inputs.size() != 1 || inputs.front().name == compared_name)
         return false;
-    const String & column_name = inputs.front();
+    const String & column_name = inputs.front().name;
 
     auto it = column_estimators.find(column_name);
     if (it == column_estimators.end() || !isCompatibleStatistics(metadata, it->second.stats, column_name))
@@ -885,6 +885,10 @@ bool ConditionSelectivityEstimator::decideByColumnBounds(
         return false;
 
     const DataTypePtr type = stats->getDataType();
+    /// Without metadata nothing else rejects statistics that predate a change of the column's type, for which
+    /// `KeyCondition` would rebuild the functions of the atom.
+    if (!type->equals(*inputs.front().type))
+        return false;
     const auto range = createRangeFromEstimate(estimate, isNullableOrLowCardinalityNullable(type));
     if (!range)
         return false;

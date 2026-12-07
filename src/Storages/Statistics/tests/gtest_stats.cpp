@@ -754,6 +754,10 @@ TEST(Statistics, FunctionOfColumnDecidedByBounds)
     EXPECT_EQ(estimateRowsFor(estimator, "intDiv(i, 10) > 1000", columns), 0u);
     /// The bounds of a float column do not show NaN, so no row matching is not claimed.
     EXPECT_EQ(estimateRowsFor(estimator, "toFloat64(f) > 1000", columns), 33u);
+
+    /// Statistics that predate a change of the column's type, as the Cascades optimizer sees them without metadata.
+    NamesAndTypesList columns_after_alter{{"i", int64}, {"f", std::make_shared<DataTypeString>()}};
+    EXPECT_EQ(estimateRowsFor(estimator, "lower(f) = 'a'", columns_after_alter), 1u);
 }
 
 /// STID 3524-3a4b (nullability) and STID 2404-35eb (value type): a statistics collector is declared
