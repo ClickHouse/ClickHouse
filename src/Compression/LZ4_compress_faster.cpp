@@ -158,9 +158,11 @@ ALWAYS_INLINE UInt8 * emitLastLiterals(UInt8 * d, const UInt8 * literals, size_t
   *
   * The result is the same address in both cases, so the output of the compressor does not depend on this.
   * Measured on columns of sequential and of monotonic `UInt64` (the data of `tests/performance/codecs_int_insert.xml`):
-  * the compressor is 1.43 and 1.52 times faster on Graviton 4, and 1.16 and 1.18 times faster on an EPYC 7R13;
-  * on five tables it is 0.3 to 0.9% slower on Graviton 4. The candidate of the first position of a step is used
-  * as the table gives it: with it included, nothing was faster, and the tables were up to 1% slower.
+  * the compressor is 1.43 and 1.52 times faster on Graviton 4, 1.41 and 1.42 times on a Xeon 8488C,
+  * and 1.19 and 1.16 times on an EPYC 7R13. Five tables are 0.3 to 0.9% slower with it on Graviton 4;
+  * on the Xeon they are from 0.8% slower to 1.5% faster, and on the EPYC from 0.2% slower to 3.8% faster.
+  * The candidate of the first position of a step is used as the table gives it: with it included,
+  * nothing was faster, and the tables were up to 1% slower.
   */
 ALWAYS_INLINE const UInt8 * candidateOfMatch(const UInt8 * base, size_t index, const UInt8 * position, size_t last_offset)
 {
@@ -216,7 +218,8 @@ ALWAYS_INLINE void moveWindow(UInt16 * table, size_t table_size, size_t delta)
   *
   * Five bytes, as in the `lz4` library, and not six, as in the encoder of MinLZ that this search is derived from.
   * With six bytes the search is faster (on five tables: 1.32 times the speed of the library instead of 1.22
-  * on Graviton 4), and the tables are only 1.5% larger. But a match of exactly five bytes is then never found,
+  * on Graviton 4, 1.20 instead of 1.11 on a Xeon 8488C, 1.13 instead of 1.06 on an EPYC 7R13),
+  * and the tables are only 1.5% larger. But a match of exactly five bytes is then never found,
   * and there are columns that have no other matches: with numbers of four bytes stored in eight the data was
   * 1.27 times larger than with the library, strings of five digits were not compressed at all, and of the columns
   * of the five tables, fifteen were more than 3% larger than with the library (the worst one: 1.19 times).
