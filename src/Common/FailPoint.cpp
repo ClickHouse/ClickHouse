@@ -192,7 +192,7 @@ static struct InitFiu
     ONCE(keeper_changelog_preallocate_no_space) \
     ONCE(zk_send_thread_request_window_throw) \
     ONCE(hash_join_throw_after_data_release) \
-
+REGULAR(aggregate_function_state_transfer_throw)
 
 namespace FailPoints
 {
