@@ -14,6 +14,7 @@
 #include <Coordination/KeeperStorage_fwd.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/SharedMutex.h>
 #include <Common/Concepts.h>
 
@@ -163,8 +164,14 @@ public:
     Watches persistent_recursive_watches;
 
     /// ACLs of the nodes removed by the request being processed: its commit releases them, the watches fire later.
-    UnorderedMultiMapWithMemoryTracking<
-        String, Coordination::ACLs, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>
+    /// One request can remove a path many times, so whether a session passes all of them is found out once.
+    struct RemovedNodeACLs
+    {
+        VectorWithMemoryTracking<Coordination::ACLs> acls;
+        UnorderedMapWithMemoryTracking<int64_t, bool> readable_by_session;
+    };
+    UnorderedMapWithMemoryTracking<
+        String, RemovedNodeACLs, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>
         removed_nodes_acls;
 
     /// Mapping session_id -> set of watched nodes paths

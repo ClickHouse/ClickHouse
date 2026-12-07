@@ -1327,8 +1327,11 @@ TEST_P(CoordinationTest, TestRecursiveWatchChecksReadACL)
             only_reader(
                 {{Event::DELETED, "/secret/open"}, {Event::DELETED, "/secret/open/child"}, {Event::DELETED, "/secret/open/other"}}));
     }
+    add_recursive_watch("/open", anonymous);
+    EXPECT_EQ(create("/open/hidden", secret), only_reader({{Event::CREATED, "/open/hidden"}}));
     {
         const Requests ops{
+            zkutil::makeRemoveRequest("/open/hidden", -1),
             zkutil::makeRemoveRequest("/open", -1),
             zkutil::makeCreateRequest("/open", "", zkutil::CreateMode::Persistent),
             zkutil::makeCreateRequest("/open/child", "", zkutil::CreateMode::Persistent),
@@ -1341,7 +1344,8 @@ TEST_P(CoordinationTest, TestRecursiveWatchChecksReadACL)
                  {Event::CREATED, "/open/child"},
                  {Event::DELETED, "/open"},
                  {Event::DELETED, "/open"},
-                 {Event::DELETED, "/open/child"}}));
+                 {Event::DELETED, "/open/child"},
+                 {Event::DELETED, "/open/hidden"}}));
     }
     create("/open", open);
     create("/open/secret", secret);

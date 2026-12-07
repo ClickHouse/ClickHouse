@@ -298,11 +298,13 @@ std::pair<KeeperResponsesForSessions, Int64> KeeperStorage::processWatchesImpl(
     if (!persistent_recursive_watches.empty())
     {
         /// The event reveals the path of the node, so a session needs `Read` on every node from the watched one down to it.
+        UnorderedMapWithMemoryTracking<int64_t, std::string_view> next_node_to_check;
         for (std::string_view current_path = path;; current_path = Coordination::parentNodePath(current_path))
         {
             events.collectIf(persistent_recursive_watches, current_path, [&](int64_t session_id)
             {
-                for (std::string_view node_path = path;; node_path = Coordination::parentNodePath(node_path))
+                auto & node_path = next_node_to_check.try_emplace(session_id, path).first->second;
+                for (;; node_path = Coordination::parentNodePath(node_path))
                 {
                     if (!canReadWatchedNode(node_path, session_id))
                         return false;
@@ -363,10 +365,17 @@ std::pair<KeeperResponsesForSessions, Int64> KeeperStorage::processACLChangeWatc
 
 bool KeeperStorage::canReadWatchedNode(std::string_view path, int64_t session_id)
 {
-    auto [removed_begin, removed_end] = removed_nodes_acls.equal_range(path);
-    for (auto it = removed_begin; it != removed_end; ++it)
+    auto removed_it = removed_nodes_acls.find(path);
+    if (removed_it != removed_nodes_acls.end())
     {
-        if (!checkACL(it->second, Coordination::ACL::Read, session_id, /*committed=*/ true))
+        auto & [acls, readable_by_session] = removed_it->second;
+        auto [readable_it, inserted] = readable_by_session.try_emplace(session_id);
+        if (inserted)
+            readable_it->second = std::ranges::all_of(acls, [&](const auto & node_acls)
+            {
+                return checkACL(node_acls, Coordination::ACL::Read, session_id, /*committed=*/ true);
+            });
+        if (!readable_it->second)
             return false;
     }
 
@@ -374,7 +383,7 @@ bool KeeperStorage::canReadWatchedNode(std::string_view path, int64_t session_id
     SharedLockGuard storage_lock(storage_mutex);
     if (nodes_storage->getCommittedNodeSimple(path, &stats, /*out_data=*/nullptr))
         return checkACL(stats.acl_id, Coordination::ACL::Read, session_id, /*committed=*/ true);
-    return removed_begin != removed_end;
+    return removed_it != removed_nodes_acls.end();
 }
 
 KeeperStorage::~KeeperStorage() = default;
@@ -839,7 +848,7 @@ Coordination::Error KeeperStorage::commit(KeeperStorage::DeltaRange deltas)
                 else if constexpr (std::same_as<DeltaType, RemoveNodeDelta>)
                 {
                     if (!persistent_recursive_watches.empty())
-                        removed_nodes_acls.emplace(path, acl_map.convertNumber(operation.stat.acl_id));
+                        removed_nodes_acls[path].acls.push_back(acl_map.convertNumber(operation.stat.acl_id));
                     acl_map.removeUsage(operation.stat.acl_id);
                     if (operation.stat.isEphemeral())
                     {
@@ -876,7 +885,7 @@ Coordination::Error KeeperStorage::commit(KeeperStorage::DeltaRange deltas)
                             break;
                         case NodeAction::Remove:
                             if (!persistent_recursive_watches.empty())
-                                removed_nodes_acls.emplace(path, acl_map.convertNumber(operation.old_acl_id));
+                                removed_nodes_acls[path].acls.push_back(acl_map.convertNumber(operation.old_acl_id));
                             acl_map.removeUsage(operation.old_acl_id);
                             if (operation.ephemeral_owner != 0)
                             {
