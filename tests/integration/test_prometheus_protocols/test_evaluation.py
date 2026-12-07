@@ -94,12 +94,16 @@ def execute_query_in_clickhouse_http_api(query, timestamp, expect_error=False):
     )
 
 
-# Executes a prometheus query in ClickHouse via SQL query
-def execute_query_in_clickhouse_sql(query, timestamp, expect_error=False):
+# Executes a prometheus query in ClickHouse via SQL query.
+# The data of these tests has no native histograms, so unless `with_native_histograms` is set, the columns of the histogram samples
+# are left out: `histogram` of a vector (always NULL) and `histograms` of a matrix (always empty). `EXCEPT` without `STRICT` also
+# accepts the results without such a column (a matrix has no `histogram`, scalars and strings have neither).
+def execute_query_in_clickhouse_sql(
+    query, timestamp, expect_error=False, table="prometheus", with_native_histograms=False
+):
     quoted_query = "'" + query.replace("'", "''") + "'"
-    sql_query = (
-        f"SELECT * FROM prometheusQuery(prometheus, {quoted_query}, {timestamp})"
-    )
+    columns = "*" if with_native_histograms else "* EXCEPT (histogram, histograms)"
+    sql_query = f"SELECT {columns} FROM prometheusQuery({table}, {quoted_query}, {timestamp})"
     if expect_error:
         return node.query_and_get_error(sql_query)
     return node.query(sql_query)
@@ -147,10 +151,14 @@ def execute_range_query_in_clickhouse_http_api(query, start_time, end_time, step
     )
 
 
-# Executes a range query in ClickHouse via SQL query
-def execute_range_query_in_clickhouse_sql(query, start_time, end_time, step):
+# Executes a range query in ClickHouse via SQL query. Unless `with_native_histograms` is set, the column `histograms` is left out
+# (see execute_query_in_clickhouse_sql); a range query has no `histogram` column.
+def execute_range_query_in_clickhouse_sql(
+    query, start_time, end_time, step, table="prometheus", with_native_histograms=False
+):
+    columns = "*" if with_native_histograms else "* EXCEPT (histograms)"
     return node.query(
-        f"SELECT * FROM prometheusQueryRange(prometheus, '{query}', {start_time}, {end_time}, {step})"
+        f"SELECT {columns} FROM prometheusQueryRange({table}, '{query}', {start_time}, {end_time}, {step})"
     )
 
 
@@ -585,7 +593,6 @@ def do_query_test(
     clickhouse_http_api_result_is_same_as_prometheus=True,
     eps=0,
     prometheus_query=None,
-    clickhouse_http_api_result=None,
 ):
     actual_result = execute_query_in_prometheus(
         prometheus_query or query, timestamp, eps=eps
@@ -604,10 +611,6 @@ def do_query_test(
         http_api_response_close_to(actual_result_from_http_api, result, eps=eps)
         == clickhouse_http_api_result_is_same_as_prometheus
     ), f"actual_result_from_http_api: {actual_result_from_http_api}, expected: {result}"
-    if clickhouse_http_api_result is not None:
-        assert http_api_response_close_to(
-            actual_result_from_http_api, clickhouse_http_api_result, eps=eps
-        ), f"actual_result_from_http_api: {actual_result_from_http_api}, expected: {clickhouse_http_api_result}"
 
 
 def do_query_test_expect_error(
@@ -691,7 +694,7 @@ def test_up():
         "up",
         1753176757.89,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "up", "job": "prometheus"}, "value": [1753176757.89, "1"]}]}',
-        [["[('__name__','up'),('job','prometheus')]", "2025-07-22 09:32:37.890", "1"]],
+        [["{'__name__':'up','job':'prometheus'}", "2025-07-22 09:32:37.890", "1"]],
     )
 
 
@@ -701,14 +704,14 @@ def test_at_start_and_end_modifiers():
         "test @ start()",
         250,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "test"}, "value": [250, "13"]}]}',
-        [["[('__name__','test')]", "1970-01-01 00:04:10.000", "13"]],
+        [["{'__name__':'test'}", "1970-01-01 00:04:10.000", "13"]],
     )
 
     do_query_test(
         "test @ end()",
         250,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "test"}, "value": [250, "13"]}]}',
-        [["[('__name__','test')]", "1970-01-01 00:04:10.000", "13"]],
+        [["{'__name__':'test'}", "1970-01-01 00:04:10.000", "13"]],
     )
 
     # In a range query the modifier stays fixed at the range boundary.
@@ -718,7 +721,7 @@ def test_at_start_and_end_modifiers():
         250,
         60,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[130, "3"], [190, "3"], [250, "3"]]}]}',
-        [["[('__name__','test')]", "[('1970-01-01 00:02:10.000',3),('1970-01-01 00:03:10.000',3),('1970-01-01 00:04:10.000',3)]"]],
+        [["{'__name__':'test'}", "[('1970-01-01 00:02:10.000',3),('1970-01-01 00:03:10.000',3),('1970-01-01 00:04:10.000',3)]"]],
     )
 
     do_range_query_test(
@@ -727,7 +730,7 @@ def test_at_start_and_end_modifiers():
         250,
         60,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[130, "13"], [190, "13"], [250, "13"]]}]}',
-        [["[('__name__','test')]", "[('1970-01-01 00:02:10.000',13),('1970-01-01 00:03:10.000',13),('1970-01-01 00:04:10.000',13)]"]],
+        [["{'__name__':'test'}", "[('1970-01-01 00:02:10.000',13),('1970-01-01 00:03:10.000',13),('1970-01-01 00:04:10.000',13)]"]],
     )
 
     do_range_query_test(
@@ -736,7 +739,7 @@ def test_at_start_and_end_modifiers():
         250,
         60,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[130, "13"], [190, "13"], [250, "13"]]}]}',
-        [["[('__name__','test')]", "[('1970-01-01 00:02:10.000',13),('1970-01-01 00:03:10.000',13),('1970-01-01 00:04:10.000',13)]"]],
+        [["{'__name__':'test'}", "[('1970-01-01 00:02:10.000',13),('1970-01-01 00:03:10.000',13),('1970-01-01 00:04:10.000',13)]"]],
     )
 
     # A fixed raw range vector keeps its original sample timestamps.
@@ -744,7 +747,7 @@ def test_at_start_and_end_modifiers():
         "test[45s] @ 250",
         250,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[210, "8"], [220, "12"], [230, "13"]]}]}',
-        [["[('__name__','test')]", "[('1970-01-01 00:03:30.000',8),('1970-01-01 00:03:40.000',12),('1970-01-01 00:03:50.000',13)]"]],
+        [["{'__name__':'test'}", "[('1970-01-01 00:03:30.000',8),('1970-01-01 00:03:40.000',12),('1970-01-01 00:03:50.000',13)]"]],
     )
 
     # A subquery has its own inner time grid. A fixed @ modifier must preserve that
@@ -755,7 +758,7 @@ def test_at_start_and_end_modifiers():
         250,
         60,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[130, "1"], [190, "1"], [250, "1"]]}]}',
-        [["[('__name__','test')]", "[('1970-01-01 00:02:10.000',1),('1970-01-01 00:03:10.000',1),('1970-01-01 00:04:10.000',1)]"]],
+        [["{'__name__':'test'}", "[('1970-01-01 00:02:10.000',1),('1970-01-01 00:03:10.000',1),('1970-01-01 00:04:10.000',1)]"]],
     )
 
     do_range_query_test(
@@ -764,7 +767,7 @@ def test_at_start_and_end_modifiers():
         250,
         60,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[130, "13"], [190, "13"], [250, "13"]]}]}',
-        [["[('__name__','test')]", "[('1970-01-01 00:02:10.000',13),('1970-01-01 00:03:10.000',13),('1970-01-01 00:04:10.000',13)]"]],
+        [["{'__name__':'test'}", "[('1970-01-01 00:02:10.000',13),('1970-01-01 00:03:10.000',13),('1970-01-01 00:04:10.000',13)]"]],
     )
 
     # Numeric @ on a subquery uses the same fixed-grid path.
@@ -774,7 +777,7 @@ def test_at_start_and_end_modifiers():
         250,
         60,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[130, "13"], [190, "13"], [250, "13"]]}]}',
-        [["[('__name__','test')]", "[('1970-01-01 00:02:10.000',13),('1970-01-01 00:03:10.000',13),('1970-01-01 00:04:10.000',13)]"]],
+        [["{'__name__':'test'}", "[('1970-01-01 00:02:10.000',13),('1970-01-01 00:03:10.000',13),('1970-01-01 00:04:10.000',13)]"]],
     )
 
     # The fixed evaluation timestamp is not aligned to the subquery step. This matters for rate's boundary
@@ -783,7 +786,7 @@ def test_at_start_and_end_modifiers():
         "rate(test[5m:1m] @ 250)",
         250,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [250, "0.04666666666666667"]}]}',
-        [["[]", "1970-01-01 00:04:10.000", 0.04666666666666667]],
+        [["{}", "1970-01-01 00:04:10.000", 0.04666666666666667]],
         eps=1e-9,
     )
 
@@ -793,7 +796,7 @@ def test_at_start_and_end_modifiers():
         250,
         60,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[130, "0.04666666666666667"], [190, "0.04666666666666667"], [250, "0.04666666666666667"]]}]}',
-        [["[]", "[('1970-01-01 00:02:10.000',0.04666666666666667),('1970-01-01 00:03:10.000',0.04666666666666667),('1970-01-01 00:04:10.000',0.04666666666666667)]"]],
+        [["{}", "[('1970-01-01 00:02:10.000',0.04666666666666667),('1970-01-01 00:03:10.000',0.04666666666666667),('1970-01-01 00:04:10.000',0.04666666666666667)]"]],
         eps=1e-9,
     )
 
@@ -802,7 +805,7 @@ def test_at_start_and_end_modifiers():
         "increase(test[5m:1m] @ 250)",
         250,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [250, "14"]}]}',
-        [["[]", "1970-01-01 00:04:10.000", 14]],
+        [["{}", "1970-01-01 00:04:10.000", 14]],
     )
 
     do_range_query_test(
@@ -811,7 +814,7 @@ def test_at_start_and_end_modifiers():
         250,
         60,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[130, "14"], [190, "14"], [250, "14"]]}]}',
-        [["[]", "[('1970-01-01 00:02:10.000',14),('1970-01-01 00:03:10.000',14),('1970-01-01 00:04:10.000',14)]"]],
+        [["{}", "[('1970-01-01 00:02:10.000',14),('1970-01-01 00:03:10.000',14),('1970-01-01 00:04:10.000',14)]"]],
     )
 
     # This is a common dashboard shape. The fixed result must keep its grouping labels and repeat over the outer grid.
@@ -821,7 +824,7 @@ def test_at_start_and_end_modifiers():
         250,
         60,
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[130, "0.017777777777777778"], [190, "0.017777777777777778"], [250, "0.017777777777777778"]]}]}',
-        [["[('job','test')]", "[('1970-01-01 00:02:10.000',0.017777777777777778),('1970-01-01 00:03:10.000',0.017777777777777778),('1970-01-01 00:04:10.000',0.017777777777777778)]"]],
+        [["{'job':'test'}", "[('1970-01-01 00:02:10.000',0.017777777777777778),('1970-01-01 00:03:10.000',0.017777777777777778),('1970-01-01 00:04:10.000',0.017777777777777778)]"]],
         eps=1e-9,
     )
 
@@ -830,7 +833,7 @@ def test_at_start_and_end_modifiers():
         "rate(test[5m:1m] @ 250 offset 10s)",
         250,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [250, "0.043333333333333335"]}]}',
-        [["[]", "1970-01-01 00:04:10.000", 0.043333333333333335]],
+        [["{}", "1970-01-01 00:04:10.000", 0.043333333333333335]],
         eps=1e-9,
     )
 
@@ -838,7 +841,7 @@ def test_at_start_and_end_modifiers():
         "rate(test[5m:1m] offset 10s @ 250)",
         250,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [250, "0.043333333333333335"]}]}',
-        [["[]", "1970-01-01 00:04:10.000", 0.043333333333333335]],
+        [["{}", "1970-01-01 00:04:10.000", 0.043333333333333335]],
         eps=1e-9,
     )
 
@@ -847,7 +850,7 @@ def test_at_start_and_end_modifiers():
         "rate(test[5m:1m] @ end() offset 10s)",
         250,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [250, "0.043333333333333335"]}]}',
-        [["[]", "1970-01-01 00:04:10.000", 0.043333333333333335]],
+        [["{}", "1970-01-01 00:04:10.000", 0.043333333333333335]],
         eps=1e-9,
     )
 
@@ -867,7 +870,7 @@ def test_range_selectors():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[110, "1"], [120, "1"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1)]",
             ]
         ],
@@ -879,7 +882,7 @@ def test_range_selectors():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[110, "1"], [120, "1"], [130, "3"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',3)]",
             ]
         ],
@@ -891,7 +894,7 @@ def test_range_selectors():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[110, "1"], [120, "1"], [130, "3"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',3)]",
             ]
         ],
@@ -903,7 +906,7 @@ def test_range_selectors():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[130, "3"], [140, "4"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:02:10.000',3),('1970-01-01 00:02:20.000',4)]",
             ]
         ],
@@ -915,7 +918,7 @@ def test_range_selectors():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[140, "4"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:02:20.000',4)]",
             ]
         ],
@@ -927,7 +930,7 @@ def test_range_selectors():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[140, "4"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:02:20.000',4)]",
             ]
         ],
@@ -939,7 +942,7 @@ def test_range_selectors():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[120, "1"], [130, "3"], [140, "4"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',3),('1970-01-01 00:02:20.000',4)]",
             ]
         ],
@@ -953,7 +956,7 @@ def test_instant_selectors():
         '{"resultType": "vector", "result": [{"metric": {"__name__": "test"}, "value": [129, "1"]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "1970-01-01 00:02:09.000",
                 "1",
             ]
@@ -966,7 +969,7 @@ def test_instant_selectors():
         '{"resultType": "vector", "result": [{"metric": {"__name__": "test"}, "value": [130, "3"]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "1970-01-01 00:02:10.000",
                 "3",
             ]
@@ -979,7 +982,7 @@ def test_instant_selectors():
         '{"resultType": "vector", "result": [{"metric": {"__name__": "test"}, "value": [131, "3"]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "1970-01-01 00:02:11.000",
                 "3",
             ]
@@ -993,7 +996,7 @@ def test_stale_markers():
         "stale_marker_metric",
         125,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "stale_marker_metric"}, "value": [125, "2"]}]}',
-        [["[('__name__','stale_marker_metric')]", "1970-01-01 00:02:05.000", "2"]],
+        [["{'__name__':'stale_marker_metric'}", "1970-01-01 00:02:05.000", "2"]],
     )
 
     # A stale marker is the end of the series for instant-selector semantics.
@@ -1009,7 +1012,7 @@ def test_stale_markers():
         "ordinary_nan_metric",
         145,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "ordinary_nan_metric"}, "value": [145, "NaN"]}]}',
-        [["[('__name__','ordinary_nan_metric')]", "1970-01-01 00:02:25.000", "nan"]],
+        [["{'__name__':'ordinary_nan_metric'}", "1970-01-01 00:02:25.000", "nan"]],
     )
 
     # Downstream presence-based operators must see the stale selector as absent too.
@@ -1026,7 +1029,7 @@ def test_stale_markers():
         'abs({__name__=~"stale_collision_a|stale_collision_b", job="x"})',
         145,
         '{"resultType": "vector", "result": [{"metric": {"job": "x"}, "value": [145, "3"]}]}',
-        [["[('job','x')]", "1970-01-01 00:02:25.000", "3"]],
+        [["{'job':'x'}", "1970-01-01 00:02:25.000", "3"]],
     )
 
     # Range selectors omit stale markers, so range functions can still see older real samples.
@@ -1034,7 +1037,7 @@ def test_stale_markers():
         "last_over_time(stale_marker_metric[1m])",
         145,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "stale_marker_metric"}, "value": [145, "2"]}]}',
-        [["[('__name__','stale_marker_metric')]", "1970-01-01 00:02:25.000", "2"]],
+        [["{'__name__':'stale_marker_metric'}", "1970-01-01 00:02:25.000", "2"]],
     )
 
     # In a range query, evaluation steps at and after the stale marker are absent.
@@ -1044,7 +1047,7 @@ def test_stale_markers():
         160,
         20,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "stale_marker_metric"}, "values": [[100, "1"], [120, "2"]]}]}',
-        [["[('__name__','stale_marker_metric')]", "[('1970-01-01 00:01:40.000',1),('1970-01-01 00:02:00.000',2)]"]],
+        [["{'__name__':'stale_marker_metric'}", "[('1970-01-01 00:01:40.000',1),('1970-01-01 00:02:00.000',2)]"]],
     )
 
 
@@ -1056,7 +1059,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[120, "1"], [135, "3"], [150, "4"], [165, "4"], [180, "4"], [195, "5"], [210, "8"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',3),('1970-01-01 00:02:30.000',4),('1970-01-01 00:02:45.000',4),('1970-01-01 00:03:00.000',4),('1970-01-01 00:03:15.000',5),('1970-01-01 00:03:30.000',8)]",
             ]
         ],
@@ -1069,7 +1072,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[120, "1"], [135, "3"], [195, "5"], [210, "8"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',3),('1970-01-01 00:03:15.000',5),('1970-01-01 00:03:30.000',8)]",
             ]
         ],
@@ -1081,7 +1084,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[120, "1"], [135, "3"], [150, "4"], [165, "4"], [180, "4"], [195, "5"], [210, "8"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',3),('1970-01-01 00:02:30.000',4),('1970-01-01 00:02:45.000',4),('1970-01-01 00:03:00.000',4),('1970-01-01 00:03:15.000',5),('1970-01-01 00:03:30.000',8)]",
             ]
         ],
@@ -1094,7 +1097,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [135, "2"], [150, "1"], [165, "1"], [210, "3"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',2),('1970-01-01 00:02:30.000',1),('1970-01-01 00:02:45.000',1),('1970-01-01 00:03:30.000',3)]",
             ]
         ],
@@ -1106,7 +1109,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [135, "2"], [150, "1"], [210, "3"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',2),('1970-01-01 00:02:30.000',1),('1970-01-01 00:03:30.000',3)]",
             ]
         ],
@@ -1119,7 +1122,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [135, "0.2"], [150, "0.1"], [165, "0.1"], [210, "0.3"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',0.2),('1970-01-01 00:02:30.000',0.1),('1970-01-01 00:02:45.000',0.1),('1970-01-01 00:03:30.000',0.3)]",
             ]
         ],
@@ -1132,7 +1135,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [135, "0.06666666666666667"], [150, "0.1"], [165, "0.05555555555555555"], [210, "0.08333333333333333"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',0.06666666666666667),('1970-01-01 00:02:30.000',0.1),('1970-01-01 00:02:45.000',0.05555555555555555),('1970-01-01 00:03:30.000',0.08333333333333333)]",
             ]
         ],
@@ -1145,7 +1148,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [135, "3"], [150, "4.5"], [165, "2.5"], [210, "3.75"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',3),('1970-01-01 00:02:30.000',4.5),('1970-01-01 00:02:45.000',2.5),('1970-01-01 00:03:30.000',3.75)]",
             ]
         ],
@@ -1157,7 +1160,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[120, "6"], [135, "10.5"], [150, "5.625"], [165, "-3.5"], [180, "8"], [210, "-1.25"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:02:00.000',6),('1970-01-01 00:02:15.000',10.5),('1970-01-01 00:02:30.000',5.625),('1970-01-01 00:02:45.000',-3.5),('1970-01-01 00:03:00.000',8),('1970-01-01 00:03:30.000',-1.25)]",
             ]
         ],
@@ -1171,7 +1174,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [135, "3"], [150, "4.5"], [165, "2.5"], [210, "3.75"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',3),('1970-01-01 00:02:30.000',4.5),('1970-01-01 00:02:45.000',2.5),('1970-01-01 00:03:30.000',3.75)]",
             ]
         ],
@@ -1183,7 +1186,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[120, "5"], [135, "9.75"], [150, "14.000000000000002"], [165, "10.5"], [180, "8"], [210, "11.25"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:02:00.000',5),('1970-01-01 00:02:15.000',9.75),('1970-01-01 00:02:30.000',14),('1970-01-01 00:02:45.000',10.5),('1970-01-01 00:03:00.000',8),('1970-01-01 00:03:30.000',11.25)]",
             ]
         ],
@@ -1198,7 +1201,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [135, "0.1"], [150, "0.11"], [165, "0.1"], [210, "0.15"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',0.1),('1970-01-01 00:02:30.000',0.11),('1970-01-01 00:02:45.000',0.1),('1970-01-01 00:03:30.000',0.15)]",
             ]
         ],
@@ -1213,7 +1216,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [135, "1"], [150, "2"], [165, "1"], [180, "0"], [195, "0"], [210, "1"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',1),('1970-01-01 00:02:30.000',2),('1970-01-01 00:02:45.000',1),('1970-01-01 00:03:00.000',0),('1970-01-01 00:03:15.000',0),('1970-01-01 00:03:30.000',1)]",
             ]
         ],
@@ -1226,7 +1229,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "2"], [135, "5"], [150, "9"], [165, "7"], [180, "4"], [195, "5"], [210, "18"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',2),('1970-01-01 00:02:15.000',5),('1970-01-01 00:02:30.000',9),('1970-01-01 00:02:45.000',7),('1970-01-01 00:03:00.000',4),('1970-01-01 00:03:15.000',5),('1970-01-01 00:03:30.000',18)]",
             ]
         ],
@@ -1236,7 +1239,7 @@ def test_function_over_time():
         "changes(vector(NaN)[80:10])",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "0"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", 0]],
+        [["{}", "1970-01-01 00:03:00.000", 0]],
     )
 
     # changes: `resets` also counts decreases as changes, unlike `resets()` below.
@@ -1246,7 +1249,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[120, "1"], [135, "2"], [150, "4"], [165, "2"], [180, "1"], [195, "0"], [210, "2"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',2),('1970-01-01 00:02:30.000',4),('1970-01-01 00:02:45.000',2),('1970-01-01 00:03:00.000',1),('1970-01-01 00:03:15.000',0),('1970-01-01 00:03:30.000',2)]",
             ]
         ],
@@ -1259,7 +1262,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "1"], [135, "1.6666666666666667"], [150, "2.25"], [165, "3.5"], [180, "4"], [195, "5"], [210, "6"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',1.6666666666666667),('1970-01-01 00:02:30.000',2.25),('1970-01-01 00:02:45.000',3.5),('1970-01-01 00:03:00.000',4),('1970-01-01 00:03:15.000',5),('1970-01-01 00:03:30.000',6)]",
             ]
         ],
@@ -1273,7 +1276,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "2"], [135, "3"], [150, "4"], [165, "2"], [180, "1"], [195, "1"], [210, "3"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',2),('1970-01-01 00:02:15.000',3),('1970-01-01 00:02:30.000',4),('1970-01-01 00:02:45.000',2),('1970-01-01 00:03:00.000',1),('1970-01-01 00:03:15.000',1),('1970-01-01 00:03:30.000',3)]",
             ]
         ],
@@ -1286,7 +1289,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [135, "0"], [150, "0"], [165, "0"], [180, "0"], [195, "0"], [210, "0"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',0),('1970-01-01 00:02:30.000',0),('1970-01-01 00:02:45.000',0),('1970-01-01 00:03:00.000',0),('1970-01-01 00:03:15.000',0),('1970-01-01 00:03:30.000',0)]",
             ]
         ],
@@ -1299,7 +1302,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "1"], [135, "1"], [195, "1"], [210, "1"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',1),('1970-01-01 00:03:15.000',1),('1970-01-01 00:03:30.000',1)]",
             ]
         ],
@@ -1312,7 +1315,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[120, "0"], [135, "0"], [150, "1"], [165, "1"], [180, "0"], [195, "0"], [210, "1"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',0),('1970-01-01 00:02:30.000',1),('1970-01-01 00:02:45.000',1),('1970-01-01 00:03:00.000',0),('1970-01-01 00:03:15.000',0),('1970-01-01 00:03:30.000',1)]",
             ]
         ],
@@ -1326,7 +1329,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[120, "5"], [135, "8"], [150, "8"], [165, "8"], [180, "6"], [195, "10"], [210, "10"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:02:00.000',5),('1970-01-01 00:02:15.000',8),('1970-01-01 00:02:30.000',8),('1970-01-01 00:02:45.000',8),('1970-01-01 00:03:00.000',6),('1970-01-01 00:03:15.000',10),('1970-01-01 00:03:30.000',10)]",
             ]
         ],
@@ -1339,7 +1342,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[120, "1"], [135, "1"], [150, "1"], [165, "2"], [180, "2"], [195, "10"], [210, "3"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',1),('1970-01-01 00:02:30.000',1),('1970-01-01 00:02:45.000',2),('1970-01-01 00:03:00.000',2),('1970-01-01 00:03:15.000',10),('1970-01-01 00:03:30.000',3)]",
             ]
         ],
@@ -1353,7 +1356,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "120"], [135, "120"], [150, "120"], [165, "130"], [180, "140"], [195, "190"], [210, "200"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',120),('1970-01-01 00:02:15.000',120),('1970-01-01 00:02:30.000',120),('1970-01-01 00:02:45.000',130),('1970-01-01 00:03:00.000',140),('1970-01-01 00:03:15.000',190),('1970-01-01 00:03:30.000',200)]",
             ]
         ],
@@ -1367,7 +1370,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[120, "120"], [135, "130"], [150, "130"], [165, "130"], [180, "150"], [195, "190"], [210, "190"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:02:00.000',120),('1970-01-01 00:02:15.000',130),('1970-01-01 00:02:30.000',130),('1970-01-01 00:02:45.000',130),('1970-01-01 00:03:00.000',150),('1970-01-01 00:03:15.000',190),('1970-01-01 00:03:30.000',190)]",
             ]
         ],
@@ -1379,14 +1382,14 @@ def test_function_over_time():
         "ts_of_max_over_time(test[45s])",
         210,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [210, "210"]}]}',
-        [["[]", "1970-01-01 00:03:30.000", 210]],
+        [["{}", "1970-01-01 00:03:30.000", 210]],
     )
 
     do_query_test(
         "ts_of_min_over_time(resets[45s])",
         210,
         '{"resultType": "vector", "result": [{"metric": {"job": "test"}, "value": [210, "200"]}]}',
-        [["[('job','test')]", "1970-01-01 00:03:30.000", 200]],
+        [["{'job':'test'}", "1970-01-01 00:03:30.000", 200]],
     )
 
     # first_over_time: the earliest sample of each window, e.g. at 165 the window (120, 165] holds 3@130 and 4@140.
@@ -1397,7 +1400,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[120, "1"], [135, "1"], [150, "1"], [165, "3"], [180, "4"], [195, "5"], [210, "5"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',1),('1970-01-01 00:02:30.000',1),('1970-01-01 00:02:45.000',3),('1970-01-01 00:03:00.000',4),('1970-01-01 00:03:15.000',5),('1970-01-01 00:03:30.000',5)]",
             ]
         ],
@@ -1411,7 +1414,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "resets", "job": "test"}, "values": [[120, "1"], [135, "1"], [150, "1"], [165, "8"], [180, "2"], [195, "10"], [210, "10"]]}]}',
         [
             [
-                "[('__name__','resets'),('job','test')]",
+                "{'__name__':'resets','job':'test'}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',1),('1970-01-01 00:02:30.000',1),('1970-01-01 00:02:45.000',8),('1970-01-01 00:03:00.000',2),('1970-01-01 00:03:15.000',10),('1970-01-01 00:03:30.000',10)]",
             ]
         ],
@@ -1424,7 +1427,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[120, "1"], [135, "3"], [195, "5"], [210, "8"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',3),('1970-01-01 00:03:15.000',5),('1970-01-01 00:03:30.000',8)]",
             ]
         ],
@@ -1437,7 +1440,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "110"], [135, "110"], [150, "110"], [165, "130"], [180, "140"], [195, "190"], [210, "190"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',110),('1970-01-01 00:02:15.000',110),('1970-01-01 00:02:30.000',110),('1970-01-01 00:02:45.000',130),('1970-01-01 00:03:00.000',140),('1970-01-01 00:03:15.000',190),('1970-01-01 00:03:30.000',190)]",
             ]
         ],
@@ -1450,7 +1453,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "120"], [135, "130"], [150, "140"], [165, "140"], [180, "140"], [195, "190"], [210, "210"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',120),('1970-01-01 00:02:15.000',130),('1970-01-01 00:02:30.000',140),('1970-01-01 00:02:45.000',140),('1970-01-01 00:03:00.000',140),('1970-01-01 00:03:15.000',190),('1970-01-01 00:03:30.000',210)]",
             ]
         ],
@@ -1462,21 +1465,21 @@ def test_function_over_time():
         "first_over_time(resets[45s])",
         210,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "resets", "job": "test"}, "value": [210, "10"]}]}',
-        [["[('__name__','resets'),('job','test')]", "1970-01-01 00:03:30.000", 10]],
+        [["{'__name__':'resets','job':'test'}", "1970-01-01 00:03:30.000", 10]],
     )
 
     do_query_test(
         "ts_of_first_over_time(resets[45s])",
         210,
         '{"resultType": "vector", "result": [{"metric": {"job": "test"}, "value": [210, "190"]}]}',
-        [["[('job','test')]", "1970-01-01 00:03:30.000", 190]],
+        [["{'job':'test'}", "1970-01-01 00:03:30.000", 190]],
     )
 
     do_query_test(
         "ts_of_last_over_time(test[45s])",
         210,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [210, "210"]}]}',
-        [["[]", "1970-01-01 00:03:30.000", 210]],
+        [["{}", "1970-01-01 00:03:30.000", 210]],
     )
 
     # present_over_time: 1 wherever the window has a sample; the metric name is dropped.
@@ -1486,7 +1489,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "1"], [135, "1"], [150, "1"], [165, "1"], [180, "1"], [195, "1"], [210, "1"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',1),('1970-01-01 00:02:30.000',1),('1970-01-01 00:02:45.000',1),('1970-01-01 00:03:00.000',1),('1970-01-01 00:03:15.000',1),('1970-01-01 00:03:30.000',1)]",
             ]
         ],
@@ -1500,7 +1503,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[105, "1"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:01:45.000',1)]",
             ]
         ],
@@ -1512,7 +1515,7 @@ def test_function_over_time():
         'absent_over_time(nonexistent_metric_name{job="api"}[45s:15s])',
         210,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [210, "1"]}]}',
-        [["[]", "1970-01-01 00:03:30.000", 1]],
+        [["{}", "1970-01-01 00:03:30.000", 1]],
     )
 
     # quantile_over_time with interpolation: at 150 the window holds {1,1,3,4} -> 2,
@@ -1523,7 +1526,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "1"], [135, "1"], [150, "2"], [165, "3.5"], [180, "4"], [195, "5"], [210, "5"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',1),('1970-01-01 00:02:30.000',2),('1970-01-01 00:02:45.000',3.5),('1970-01-01 00:03:00.000',4),('1970-01-01 00:03:15.000',5),('1970-01-01 00:03:30.000',5)]",
             ]
         ],
@@ -1535,21 +1538,57 @@ def test_function_over_time():
         "quantile_over_time(2, test[45s])",
         210,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [210, "+Inf"]}]}',
-        [["[]", "1970-01-01 00:03:30.000", "inf"]],
+        [["{}", "1970-01-01 00:03:30.000", "inf"]],
     )
 
     do_query_test(
         "quantile_over_time(-1, test[45s])",
         210,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [210, "-Inf"]}]}',
-        [["[]", "1970-01-01 00:03:30.000", "-inf"]],
+        [["{}", "1970-01-01 00:03:30.000", "-inf"]],
     )
 
     do_query_test(
         "quantile_over_time(NaN, test[45s])",
         210,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [210, "NaN"]}]}',
-        [["[]", "1970-01-01 00:03:30.000", "nan"]],
+        [["{}", "1970-01-01 00:03:30.000", "nan"]],
+    )
+
+    # double_exponential_smoothing: the windows at 120, 135, 150, 165 and 210 hold {1,1}, {1,1,3}, {1,1,3,4}, {3,4}
+    # and {5,5,8}; the other windows hold fewer than two samples and give nothing.
+    do_query_test(
+        "double_exponential_smoothing(test[45s], 0.5, 0.5)[120s:15s]",
+        210,
+        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "1"], [135, "2"], [150, "3.25"], [165, "4"], [210, "6.5"]]}]}',
+        [
+            [
+                "{}",
+                "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',2),('1970-01-01 00:02:30.000',3.25),('1970-01-01 00:02:45.000',4),('1970-01-01 00:03:30.000',6.5)]",
+            ]
+        ],
+    )
+
+    # The smoothing factor `time() / 300` is another one at every step: 0.4, 0.45, 0.5, 0.55 and 0.7.
+    do_query_test(
+        "double_exponential_smoothing(test[45s], time() / 300, 0.5)[120s:15s]",
+        210,
+        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "1"], [135, "1.9"], [150, "3.25"], [165, "4"], [210, "7.1"]]}]}',
+        [
+            [
+                "{}",
+                "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',1.9),('1970-01-01 00:02:30.000',3.25),('1970-01-01 00:02:45.000',4),('1970-01-01 00:03:30.000',7.1)]",
+            ]
+        ],
+        eps=1e-9,
+    )
+
+    # A factor must be greater than 0 and less than 1. One sample in the window is enough for the check.
+    do_query_test_expect_error(
+        "double_exponential_smoothing(test[45s], 2, 0.5)",
+        180,
+        "invalid smoothing factor",
+        "Invalid smoothing factor",
     )
 
     # mad_over_time: the median absolute deviation `median(|x - median(x)|)`, on `resets` because it goes up and down.
@@ -1562,21 +1601,24 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[110, "0"], [120, "2"], [130, "3"], [140, "2"], [150, "3"], [160, "1.5"], [170, "2"], [180, "2"], [190, "2"], [200, "3.5"], [210, "1"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',2),('1970-01-01 00:02:10.000',3),('1970-01-01 00:02:20.000',2),('1970-01-01 00:02:30.000',3),('1970-01-01 00:02:40.000',1.5),('1970-01-01 00:02:50.000',2),('1970-01-01 00:03:00.000',2),('1970-01-01 00:03:10.000',2),('1970-01-01 00:03:20.000',3.5),('1970-01-01 00:03:30.000',1)]",
             ]
         ],
     )
 
-    # A NaN sample makes the result NaN, as in Prometheus since 3.14. The Prometheus image used by this test is older:
-    # it still sorts the NaN before the real values and gives 0 for the window {1,NaN,3} at 130 and 1 for {1,NaN,3,4}
-    # at 140. So only the window {1,NaN} at 120, where both versions give NaN, is compared with Prometheus here;
-    # the other windows are covered by 05241_timeseries_mad_to_grid.
+    # A NaN sample makes the result of every window containing it NaN: the windows from 120 to 160 hold the NaN at 120.
+    # The window at 110 holds {1} -> 0, and the window at 170 holds {3,4}: median 3.5, deviations {0.5,0.5} -> 0.5.
     do_query_test(
-        "mad_over_time(nan_among_values[45s])",
-        120,
-        '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "NaN"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "nan"]],
+        "mad_over_time(nan_among_values[45s])[70s:10s]",
+        170,
+        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "0"], [120, "NaN"], [130, "NaN"], [140, "NaN"], [150, "NaN"], [160, "NaN"], [170, "0.5"]]}]}',
+        [
+            [
+                "{}",
+                "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',nan),('1970-01-01 00:02:10.000',nan),('1970-01-01 00:02:20.000',nan),('1970-01-01 00:02:30.000',nan),('1970-01-01 00:02:40.000',nan),('1970-01-01 00:02:50.000',0.5)]",
+            ]
+        ],
     )
 
     # predict_linear over 2-3 sample windows with exact slopes; windows with fewer than
@@ -1588,7 +1630,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "1"], [135, "10"], [150, "8"], [210, "12"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',10),('1970-01-01 00:02:30.000',8),('1970-01-01 00:03:30.000',12)]",
             ]
         ],
@@ -1605,7 +1647,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [135, "0.9428090415820634"], [150, "1.299038105676658"], [165, "0.5"], [180, "0"], [195, "0"], [210, "1.4142135623730951"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',0.9428090415820634),('1970-01-01 00:02:30.000',1.299038105676658),('1970-01-01 00:02:45.000',0.5),('1970-01-01 00:03:00.000',0),('1970-01-01 00:03:15.000',0),('1970-01-01 00:03:30.000',1.4142135623730951)]",
             ]
         ],
@@ -1620,7 +1662,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [135, "0.888888888888889"], [150, "1.6875000000000002"], [165, "0.25"], [180, "0"], [195, "0"], [210, "2"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:15.000',0.8888888888888888),('1970-01-01 00:02:30.000',1.6875),('1970-01-01 00:02:45.000',0.25),('1970-01-01 00:03:00.000',0),('1970-01-01 00:03:15.000',0),('1970-01-01 00:03:30.000',2)]",
             ]
         ],
@@ -1635,7 +1677,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [130, "0"], [140, "0"], [190, "0"], [200, "0"], [210, "0"], [220, "0"], [230, "0"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:03:10.000',0),('1970-01-01 00:03:20.000',0),('1970-01-01 00:03:30.000',0),('1970-01-01 00:03:40.000',0),('1970-01-01 00:03:50.000',0)]",
             ]
         ],
@@ -1647,7 +1689,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "0"], [130, "0"], [140, "0"], [190, "0"], [200, "0"], [210, "0"], [220, "0"], [230, "0"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:03:10.000',0),('1970-01-01 00:03:20.000',0),('1970-01-01 00:03:30.000',0),('1970-01-01 00:03:40.000',0),('1970-01-01 00:03:50.000',0)]",
             ]
         ],
@@ -1660,7 +1702,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[100, "0"], [110, "0.5"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:01:40.000',0),('1970-01-01 00:01:50.000',0.5)]",
             ]
         ],
@@ -1673,7 +1715,7 @@ def test_function_over_time():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[100, "0"], [110, "0.25"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:01:40.000',0),('1970-01-01 00:01:50.000',0.25)]",
             ]
         ],
@@ -1696,7 +1738,7 @@ def test_function_absent():
         'absent(nonexistent_metric_name{job="api", instance=~".+", zone!="test"})',
         140,
         '{"resultType": "vector", "result": [{"metric": {"job": "api"}, "value": [140, "1"]}]}',
-        [["[('job','api')]", "1970-01-01 00:02:20.000", 1]],
+        [["{'job':'api'}", "1970-01-01 00:02:20.000", 1]],
     )
 
     # Prometheus treats an exact matcher with an empty value as label absence,
@@ -1705,7 +1747,7 @@ def test_function_absent():
         'absent(nonexistent_metric_name{job=""})',
         140,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [140, "1"]}]}',
-        [["[]", "1970-01-01 00:02:20.000", 1]],
+        [["{}", "1970-01-01 00:02:20.000", 1]],
     )
 
     # Offset modifiers still leave a selector simple enough for label inference.
@@ -1713,7 +1755,7 @@ def test_function_absent():
         'absent(nonexistent_metric_name{job="api"} offset 5m)',
         140,
         '{"resultType": "vector", "result": [{"metric": {"job": "api"}, "value": [140, "1"]}]}',
-        [["[('job','api')]", "1970-01-01 00:02:20.000", 1]],
+        [["{'job':'api'}", "1970-01-01 00:02:20.000", 1]],
     )
 
     # A second matcher for the same label makes that label ambiguous. Prometheus
@@ -1722,7 +1764,7 @@ def test_function_absent():
         'absent(nonexistent_metric_name{job="a", job="b", foo="bar"})',
         140,
         '{"resultType": "vector", "result": [{"metric": {"foo": "bar"}, "value": [140, "1"]}]}',
-        [["[('foo','bar')]", "1970-01-01 00:02:20.000", 1]],
+        [["{'foo':'bar'}", "1970-01-01 00:02:20.000", 1]],
     )
 
     # For compatibility with Prometheus' historic order-sensitive behavior, a
@@ -1733,7 +1775,7 @@ def test_function_absent():
         '{"resultType": "vector", "result": [{"metric": {"foo": "bar", "job": "b"}, "value": [140, "1"]}]}',
         [
             [
-                "[('foo','bar'),('job','b')]",
+                "{'foo':'bar','job':'b'}",
                 "1970-01-01 00:02:20.000",
                 1,
             ]
@@ -1747,7 +1789,7 @@ def test_function_absent():
         'absent(nonexistent_metric_name{job="a", job=~"c", job="d"})',
         140,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [140, "1"]}]}',
-        [["[]", "1970-01-01 00:02:20.000", 1]],
+        [["{}", "1970-01-01 00:02:20.000", 1]],
     )
 
     # Labels cannot be inferred through a more complex expression.
@@ -1755,7 +1797,7 @@ def test_function_absent():
         'absent(sum(nonexistent_metric_name{job="api"}))',
         140,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [140, "1"]}]}',
-        [["[]", "1970-01-01 00:02:20.000", 1]],
+        [["{}", "1970-01-01 00:02:20.000", 1]],
     )
 
     # Evaluate emptiness independently at each grid point. `foo` has no sample in
@@ -1764,7 +1806,7 @@ def test_function_absent():
         "absent(last_over_time(foo[10]))[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[140, "1"]]}]}',
-        [["[]", "[('1970-01-01 00:02:20.000',1)]"]],
+        [["{}", "[('1970-01-01 00:02:20.000',1)]"]],
     )
 
 
@@ -1803,7 +1845,7 @@ def test_function_timestamp():
         "timestamp(test)",
         135,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [135, "130"]}]}',
-        [["[]", "1970-01-01 00:02:15.000", 130]],
+        [["{}", "1970-01-01 00:02:15.000", 130]],
     )
 
     # Selector wrapped in an offset modifier: returns the selected sample's own timestamp (130).
@@ -1811,7 +1853,7 @@ def test_function_timestamp():
         "timestamp(test offset 1m)",
         195,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [195, "130"]}]}',
-        [["[]", "1970-01-01 00:03:15.000", 130]],
+        [["{}", "1970-01-01 00:03:15.000", 130]],
     )
 
     # Selector wrapped in an @ modifier: returns the selected sample's own timestamp (120).
@@ -1819,7 +1861,7 @@ def test_function_timestamp():
         "timestamp(test @ 120)",
         135,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [135, "120"]}]}',
-        [["[]", "1970-01-01 00:02:15.000", 120]],
+        [["{}", "1970-01-01 00:02:15.000", 120]],
     )
 
     # Combined modifiers evaluate at @ minus offset (90), before `test` has samples.
@@ -1835,7 +1877,7 @@ def test_function_timestamp():
         "timestamp(stale_marker_metric)",
         125,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [125, "120"]}]}',
-        [["[]", "1970-01-01 00:02:05.000", 120]],
+        [["{}", "1970-01-01 00:02:05.000", 120]],
     )
 
     do_query_test(
@@ -1850,7 +1892,7 @@ def test_function_timestamp():
         'timestamp({__name__=~"stale_collision_a|stale_collision_b", job="x"})',
         145,
         '{"resultType": "vector", "result": [{"metric": {"job": "x"}, "value": [145, "140"]}]}',
-        [["[('job','x')]", "1970-01-01 00:02:25.000", 140]],
+        [["{'job':'x'}", "1970-01-01 00:02:25.000", 140]],
     )
 
     # Range query regression for offset-modified selector (/api/v1/query_range):
@@ -1863,7 +1905,7 @@ def test_function_timestamp():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[190, "130"], [200, "140"], [210, "140"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:03:10.000',130),('1970-01-01 00:03:20.000',140),('1970-01-01 00:03:30.000',140)]",
             ]
         ],
@@ -1879,7 +1921,7 @@ def test_function_timestamp():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[135, "120"], [145, "120"], [155, "120"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:15.000',120),('1970-01-01 00:02:25.000',120),('1970-01-01 00:02:35.000',120)]",
             ]
         ],
@@ -1903,28 +1945,28 @@ def test_function_timestamp():
         "timestamp(test * 1)",
         135,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [135, "135"]}]}',
-        [["[]", "1970-01-01 00:02:15.000", 135]],
+        [["{}", "1970-01-01 00:02:15.000", 135]],
     )
 
     do_query_test(
         "timestamp(-test)",
         135,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [135, "135"]}]}',
-        [["[]", "1970-01-01 00:02:15.000", 135]],
+        [["{}", "1970-01-01 00:02:15.000", 135]],
     )
 
     do_query_test(
         "timestamp(timestamp(test))",
         135,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [135, "135"]}]}',
-        [["[]", "1970-01-01 00:02:15.000", 135]],
+        [["{}", "1970-01-01 00:02:15.000", 135]],
     )
 
     do_query_test(
         "timestamp(test > bool 10)",
         135,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [135, "135"]}]}',
-        [["[]", "1970-01-01 00:02:15.000", 135]],
+        [["{}", "1970-01-01 00:02:15.000", 135]],
     )
 
     # A comparison without `bool` filters out non-matching samples (at t=135 test is 3, so test > 10 drops the sample),
@@ -1942,7 +1984,7 @@ def test_function_timestamp():
         "abs(timestamp(vector(1)))",
         135,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [135, "135"]}]}',
-        [["[]", "1970-01-01 00:02:15.000", 135]],
+        [["{}", "1970-01-01 00:02:15.000", 135]],
     )
 
     do_query_test(
@@ -2109,21 +2151,21 @@ def test_unary_operators():
         "+test",
         180,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "test"}, "value": [180, "4"]}]}',
-        [["[('__name__','test')]", "1970-01-01 00:03:00.000", 4]],
+        [["{'__name__':'test'}", "1970-01-01 00:03:00.000", 4]],
     )
 
     do_query_test(
         "+test",
         180,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "test"}, "value": [180, "4"]}]}',
-        [["[('__name__','test')]", "1970-01-01 00:03:00.000", 4]],
+        [["{'__name__':'test'}", "1970-01-01 00:03:00.000", 4]],
     )
 
     do_query_test(
         "-test",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "-4"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", -4]],
+        [["{}", "1970-01-01 00:03:00.000", -4]],
     )
 
     do_query_test(
@@ -2132,7 +2174,7 @@ def test_unary_operators():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "-1"], [135, "-3"], [150, "-4"], [165, "-4"], [180, "-4"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',-1),('1970-01-01 00:02:15.000',-3),('1970-01-01 00:02:30.000',-4),('1970-01-01 00:02:45.000',-4),('1970-01-01 00:03:00.000',-4)]",
             ]
         ],
@@ -2144,28 +2186,28 @@ def test_conversion_functions():
         "vector(1)",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "1"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", 1]],
+        [["{}", "1970-01-01 00:03:00.000", 1]],
     )
 
     do_query_test(
         "vector(-1)",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "-1"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", -1]],
+        [["{}", "1970-01-01 00:03:00.000", -1]],
     )
 
     do_query_test(
         "-vector(1)",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "-1"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", -1]],
+        [["{}", "1970-01-01 00:03:00.000", -1]],
     )
 
     do_query_test(
         "vector(time())",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "180"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", 180]],
+        [["{}", "1970-01-01 00:03:00.000", 180]],
     )
 
     do_query_test(
@@ -2174,7 +2216,7 @@ def test_conversion_functions():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[150, "1"], [160, "1"], [170, "1"], [180, "1"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:30.000',1),('1970-01-01 00:02:40.000',1),('1970-01-01 00:02:50.000',1),('1970-01-01 00:03:00.000',1)]",
             ]
         ],
@@ -2186,7 +2228,7 @@ def test_conversion_functions():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[150, "150"], [160, "160"], [170, "170"], [180, "180"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:30.000',150),('1970-01-01 00:02:40.000',160),('1970-01-01 00:02:50.000',170),('1970-01-01 00:03:00.000',180)]",
             ]
         ],
@@ -2211,7 +2253,7 @@ def test_conversion_functions():
         "vector(scalar(clamp(vector(1), 1, -1)))",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "NaN"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", "nan"]],
+        [["{}", "1970-01-01 00:03:00.000", "nan"]],
     )
 
     do_query_test(
@@ -2220,7 +2262,7 @@ def test_conversion_functions():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[150, "NaN"], [160, "NaN"], [170, "NaN"], [180, "NaN"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:30.000',nan),('1970-01-01 00:02:40.000',nan),('1970-01-01 00:02:50.000',nan),('1970-01-01 00:03:00.000',nan)]",
             ]
         ],
@@ -2234,7 +2276,7 @@ def test_conversion_functions():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[140, "NaN"], [150, "NaN"], [160, "NaN"], [170, "NaN"], [180, "NaN"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:20.000',nan),('1970-01-01 00:02:30.000',nan),('1970-01-01 00:02:40.000',nan),('1970-01-01 00:02:50.000',nan),('1970-01-01 00:03:00.000',nan)]",
             ]
         ],
@@ -2246,7 +2288,7 @@ def test_conversion_functions():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[140, "NaN"], [150, "NaN"], [160, "NaN"], [170, "NaN"], [180, "NaN"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:20.000',nan),('1970-01-01 00:02:30.000',nan),('1970-01-01 00:02:40.000',nan),('1970-01-01 00:02:50.000',nan),('1970-01-01 00:03:00.000',nan)]",
             ]
         ],
@@ -2258,7 +2300,7 @@ def test_conversion_functions():
         "quantile(scalar(clamp(vector(1), 1, -1)), vector(2))",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "NaN"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", "nan"]],
+        [["{}", "1970-01-01 00:03:00.000", "nan"]],
     )
 
     do_query_test(
@@ -2267,7 +2309,7 @@ def test_conversion_functions():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[150, "150"], [160, "160"], [170, "170"], [180, "180"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:30.000',150),('1970-01-01 00:02:40.000',160),('1970-01-01 00:02:50.000',170),('1970-01-01 00:03:00.000',180)]",
             ]
         ],
@@ -2279,7 +2321,7 @@ def test_conversion_functions():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "1"], [120, "5"], [130, "NaN"], [140, "NaN"], [150, "NaN"], [160, "NaN"], [170, "NaN"], [180, "NaN"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',5),('1970-01-01 00:02:10.000',nan),('1970-01-01 00:02:20.000',nan),('1970-01-01 00:02:30.000',nan),('1970-01-01 00:02:40.000',nan),('1970-01-01 00:02:50.000',nan),('1970-01-01 00:03:00.000',nan)]",
             ]
         ],
@@ -2291,7 +2333,7 @@ def test_conversion_functions():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "1"], [120, "5"], [130, "0"], [140, "NaN"], [150, "1"], [160, "NaN"], [170, "NaN"], [180, "NaN"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',5),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',nan),('1970-01-01 00:02:30.000',1),('1970-01-01 00:02:40.000',nan),('1970-01-01 00:02:50.000',nan),('1970-01-01 00:03:00.000',nan)]",
             ]
         ],
@@ -2303,14 +2345,14 @@ def test_date_time_functions():
         "day_of_week(vector(time()))",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "0"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 0]],
+        [["{}", "2026-02-08 20:30:40.000", 0]],
     )
 
     do_query_test(
         "day_of_week()",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "0"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 0]],
+        [["{}", "2026-02-08 20:30:40.000", 0]],
     )
 
     do_query_test(
@@ -2319,7 +2361,7 @@ def test_date_time_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[110, "0"], [120, "6"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',6)]",
             ]
         ],
@@ -2329,14 +2371,14 @@ def test_date_time_functions():
         "day_of_month(vector(time()))",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "8"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 8]],
+        [["{}", "2026-02-08 20:30:40.000", 8]],
     )
 
     do_query_test(
         "day_of_month()",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "8"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 8]],
+        [["{}", "2026-02-08 20:30:40.000", 8]],
     )
 
     do_query_test(
@@ -2345,7 +2387,7 @@ def test_date_time_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[110, "30"], [120, "6"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:50.000',30),('1970-01-01 00:02:00.000',6)]",
             ]
         ],
@@ -2355,14 +2397,14 @@ def test_date_time_functions():
         "days_in_month(vector(time()))",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "28"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 28]],
+        [["{}", "2026-02-08 20:30:40.000", 28]],
     )
 
     do_query_test(
         "days_in_month()",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "28"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 28]],
+        [["{}", "2026-02-08 20:30:40.000", 28]],
     )
 
     do_query_test(
@@ -2371,7 +2413,7 @@ def test_date_time_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[110, "30"], [120, "31"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:50.000',30),('1970-01-01 00:02:00.000',31)]",
             ]
         ],
@@ -2381,14 +2423,14 @@ def test_date_time_functions():
         "day_of_year(vector(time()))",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "39"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 39]],
+        [["{}", "2026-02-08 20:30:40.000", 39]],
     )
 
     do_query_test(
         "day_of_year()",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "39"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 39]],
+        [["{}", "2026-02-08 20:30:40.000", 39]],
     )
 
     do_query_test(
@@ -2397,7 +2439,7 @@ def test_date_time_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[110, "334"], [120, "340"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:50.000',334),('1970-01-01 00:02:00.000',340)]",
             ]
         ],
@@ -2407,14 +2449,14 @@ def test_date_time_functions():
         "minute(vector(time()))",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "30"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 30]],
+        [["{}", "2026-02-08 20:30:40.000", 30]],
     )
 
     do_query_test(
         "minute()",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "30"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 30]],
+        [["{}", "2026-02-08 20:30:40.000", 30]],
     )
 
     do_query_test(
@@ -2423,7 +2465,7 @@ def test_date_time_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[110, "30"], [120, "30"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:50.000',30),('1970-01-01 00:02:00.000',30)]",
             ]
         ],
@@ -2433,14 +2475,14 @@ def test_date_time_functions():
         "hour(vector(time()))",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "20"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 20]],
+        [["{}", "2026-02-08 20:30:40.000", 20]],
     )
 
     do_query_test(
         "hour()",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "20"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 20]],
+        [["{}", "2026-02-08 20:30:40.000", 20]],
     )
 
     do_query_test(
@@ -2449,7 +2491,7 @@ def test_date_time_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[110, "10"], [120, "15"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',15)]",
             ]
         ],
@@ -2459,14 +2501,14 @@ def test_date_time_functions():
         "month(vector(time()))",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "2"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 2]],
+        [["{}", "2026-02-08 20:30:40.000", 2]],
     )
 
     do_query_test(
         "month()",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "2"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 2]],
+        [["{}", "2026-02-08 20:30:40.000", 2]],
     )
 
     do_query_test(
@@ -2475,7 +2517,7 @@ def test_date_time_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[110, "11"], [120, "12"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:50.000',11),('1970-01-01 00:02:00.000',12)]",
             ]
         ],
@@ -2485,14 +2527,14 @@ def test_date_time_functions():
         "year(vector(time()))",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "2026"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 2026]],
+        [["{}", "2026-02-08 20:30:40.000", 2026]],
     )
 
     do_query_test(
         "year()",
         1770582640,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1770582640, "2026"]}]}',
-        [["[]", "2026-02-08 20:30:40.000", 2026]],
+        [["{}", "2026-02-08 20:30:40.000", 2026]],
     )
 
     do_query_test(
@@ -2501,7 +2543,7 @@ def test_date_time_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[110, "2025"], [120, "2025"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:50.000',2025),('1970-01-01 00:02:00.000',2025)]",
             ]
         ],
@@ -2516,7 +2558,7 @@ def test_date_time_functions():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1770582580, "29"], [1770582640, "30"], [1770582700, "31"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('2026-02-08 20:29:40.000',29),('2026-02-08 20:30:40.000',30),('2026-02-08 20:31:40.000',31)]",
             ]
         ],
@@ -2546,76 +2588,60 @@ def test_date_time_functions_zero_arg_with_float32_scalar():
 
     try:
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute()', 1770582700)"
-            ),
-            [["[]", "2026-02-08 20:31:40.000", 31]],
+            execute_query_in_clickhouse_sql("minute()", 1770582700, table="prometheus_f32"),
+            [["{}", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute(vector(time()))', 1770582700)"
-            ),
-            [["[]", "2026-02-08 20:31:40.000", 31]],
+            execute_query_in_clickhouse_sql("minute(vector(time()))", 1770582700, table="prometheus_f32"),
+            [["{}", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute(vector(scalar(vector(time()))))', 1770582700)"
-            ),
-            [["[]", "2026-02-08 20:31:40.000", 31]],
+            execute_query_in_clickhouse_sql("minute(vector(scalar(vector(time()))))", 1770582700, table="prometheus_f32"),
+            [["{}", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQuery(prometheus_f32, 'minute(vector(+time()))', 1770582700)"
-            ),
-            [["[]", "2026-02-08 20:31:40.000", 31]],
+            execute_query_in_clickhouse_sql("minute(vector(+time()))", 1770582700, table="prometheus_f32"),
+            [["{}", "2026-02-08 20:31:40.000", 31]],
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute()', 1770582580, 1770582700, 60)"
-            ),
+            execute_range_query_in_clickhouse_sql("minute()", 1770582580, 1770582700, 60, table="prometheus_f32"),
             [
                 [
-                    "[]",
+                    "{}",
                     "[('2026-02-08 20:29:40.000',29),('2026-02-08 20:30:40.000',30),('2026-02-08 20:31:40.000',31)]",
                 ]
             ],
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute(vector(time()))', 1770582580, 1770582700, 60)"
-            ),
+            execute_range_query_in_clickhouse_sql("minute(vector(time()))", 1770582580, 1770582700, 60, table="prometheus_f32"),
             [
                 [
-                    "[]",
+                    "{}",
                     "[('2026-02-08 20:29:40.000',29),('2026-02-08 20:30:40.000',30),('2026-02-08 20:31:40.000',31)]",
                 ]
             ],
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute(vector(scalar(vector(time()))))', 1770582580, 1770582700, 60)"
-            ),
+            execute_range_query_in_clickhouse_sql("minute(vector(scalar(vector(time()))))", 1770582580, 1770582700, 60, table="prometheus_f32"),
             [
                 [
-                    "[]",
+                    "{}",
                     "[('2026-02-08 20:29:40.000',29),('2026-02-08 20:30:40.000',30),('2026-02-08 20:31:40.000',31)]",
                 ]
             ],
         )
 
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32, 'minute(vector(+time()))', 1770582580, 1770582700, 60)"
-            ),
+            execute_range_query_in_clickhouse_sql("minute(vector(+time()))", 1770582580, 1770582700, 60, table="prometheus_f32"),
             [
                 [
-                    "[]",
+                    "{}",
                     "[('2026-02-08 20:29:40.000',29),('2026-02-08 20:30:40.000',30),('2026-02-08 20:31:40.000',31)]",
                 ]
             ],
@@ -2644,12 +2670,10 @@ def test_range_functions_with_varying_scalar_on_float32_table():
         # The prediction horizon is the evaluation time itself, so the predicted values are the fitted value at
         # t=110 plus 110 seconds of growth (20 + 110) and the fitted value at t=120 plus 120 seconds (30 + 120).
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32_range, 'predict_linear(m[30], time())', 110, 120, 10)"
-            ),
+            execute_range_query_in_clickhouse_sql("predict_linear(m[30], time())", 110, 120, 10, table="prometheus_f32_range"),
             [
                 [
-                    "[('host','h1')]",
+                    "{'host':'h1'}",
                     "[('1970-01-01 00:01:50.000',130),('1970-01-01 00:02:00.000',150)]",
                 ]
             ],
@@ -2658,12 +2682,10 @@ def test_range_functions_with_varying_scalar_on_float32_table():
         # The quantile level is 0 at the first evaluation step and 1 at the second one, so the results are the
         # smallest value in the first window (10) and the greatest value in the second one (30).
         assert tsv_close_to(
-            node.query(
-                "SELECT * FROM prometheusQueryRange(prometheus_f32_range, 'quantile_over_time(scalar(q), m[30])', 110, 120, 10)"
-            ),
+            execute_range_query_in_clickhouse_sql("quantile_over_time(scalar(q), m[30])", 110, 120, 10, table="prometheus_f32_range"),
             [
                 [
-                    "[('host','h1')]",
+                    "{'host':'h1'}",
                     "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',30)]",
                 ]
             ],
@@ -2677,7 +2699,7 @@ def test_math_functions():
         "abs(vector(-3))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "3"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 3]],
+        [["{}", "1970-01-01 00:08:20.000", 3]],
     )
 
     do_query_test(
@@ -2686,7 +2708,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "2"], [200, "1"], [300, "0.5"], [400, "0"], [500, "0.5"], [600, "1"], [700, "2"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',2),('1970-01-01 00:03:20.000',1),('1970-01-01 00:05:00.000',0.5),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.5),('1970-01-01 00:10:00.000',1),('1970-01-01 00:11:40.000',2)]",
             ]
         ],
@@ -2698,7 +2720,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[100, "2"], [200, "1"], [300, "0.5"], [400, "0"], [500, "0.5"], [600, "1"], [700, "2"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:01:40.000',2),('1970-01-01 00:03:20.000',1),('1970-01-01 00:05:00.000',0.5),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.5),('1970-01-01 00:10:00.000',1),('1970-01-01 00:11:40.000',2)]",
             ]
         ],
@@ -2708,21 +2730,21 @@ def test_math_functions():
         "sgn(vector(-3))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "-1"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", -1]],
+        [["{}", "1970-01-01 00:08:20.000", -1]],
     )
 
     do_query_test(
         "sgn(vector(NaN))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "NaN"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", "nan"]],
+        [["{}", "1970-01-01 00:08:20.000", "nan"]],
     )
 
     do_query_test(
         "sgn(vector(-0))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "-0"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", "-0"]],
+        [["{}", "1970-01-01 00:08:20.000", "-0"]],
     )
 
     do_query_test(
@@ -2731,7 +2753,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-1"], [200, "-1"], [300, "-1"], [400, "0"], [500, "1"], [600, "1"], [700, "1"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-1),('1970-01-01 00:03:20.000',-1),('1970-01-01 00:05:00.000',-1),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',1),('1970-01-01 00:10:00.000',1),('1970-01-01 00:11:40.000',1)]",
             ]
         ],
@@ -2741,7 +2763,7 @@ def test_math_functions():
         "floor(vector(5.6))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "5"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 5]],
+        [["{}", "1970-01-01 00:08:20.000", 5]],
     )
 
     do_query_test(
@@ -2750,7 +2772,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-2"], [200, "-1"], [300, "-1"], [400, "0"], [500, "0"], [600, "1"], [700, "2"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-2),('1970-01-01 00:03:20.000',-1),('1970-01-01 00:05:00.000',-1),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0),('1970-01-01 00:10:00.000',1),('1970-01-01 00:11:40.000',2)]",
             ]
         ],
@@ -2760,7 +2782,7 @@ def test_math_functions():
         "ceil(vector(5.6))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "6"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 6]],
+        [["{}", "1970-01-01 00:08:20.000", 6]],
     )
 
     do_query_test(
@@ -2769,7 +2791,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-2"], [200, "-1"], [300, "-0"], [400, "0"], [500, "1"], [600, "1"], [700, "2"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-2),('1970-01-01 00:03:20.000',-1),('1970-01-01 00:05:00.000',-0),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',1),('1970-01-01 00:10:00.000',1),('1970-01-01 00:11:40.000',2)]",
             ]
         ],
@@ -2779,7 +2801,7 @@ def test_math_functions():
         "sqrt(vector(1.44))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "1.2"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 1.2]],
+        [["{}", "1970-01-01 00:08:20.000", 1.2]],
     )
 
     do_query_test(
@@ -2788,7 +2810,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "NaN"], [200, "NaN"], [300, "NaN"], [400, "0"], [500, "0.7071067811865476"], [600, "1"], [700, "1.4142135623730951"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',nan),('1970-01-01 00:03:20.000',nan),('1970-01-01 00:05:00.000',nan),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.7071067811865476),('1970-01-01 00:10:00.000',1),('1970-01-01 00:11:40.000',1.4142135623730951)]",
             ]
         ],
@@ -2798,7 +2820,7 @@ def test_math_functions():
         "exp(vector(2))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "7.38905609893065"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 7.389056098924109]],
+        [["{}", "1970-01-01 00:08:20.000", 7.389056098924109]],
         eps=1e-11,  # See https://github.com/ClickHouse/ClickHouse/issues/30340
     )
 
@@ -2808,7 +2830,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "0.1353352832366127"], [200, "0.36787944117144233"], [300, "0.6065306597126334"], [400, "1"], [500, "1.6487212707001282"], [600, "2.718281828459045"], [700, "7.38905609893065"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',0.13533528323672805),('1970-01-01 00:03:20.000',0.3678794411711252),('1970-01-01 00:05:00.000',0.6065306597123097),('1970-01-01 00:06:40.000',1),('1970-01-01 00:08:20.000',1.6487212707014907),('1970-01-01 00:10:00.000',2.7182818284606256),('1970-01-01 00:11:40.000',7.389056098924109)]",
             ]
         ],
@@ -2819,7 +2841,7 @@ def test_math_functions():
         "ln(vector(2))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "0.6931471805599453"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 0.6931471805599453]],
+        [["{}", "1970-01-01 00:08:20.000", 0.6931471805599453]],
     )
 
     do_query_test(
@@ -2828,7 +2850,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "NaN"], [200, "NaN"], [300, "NaN"], [400, "-Inf"], [500, "-0.6931471805599453"], [600, "0"], [700, "0.6931471805599453"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',nan),('1970-01-01 00:03:20.000',nan),('1970-01-01 00:05:00.000',nan),('1970-01-01 00:06:40.000',-inf),('1970-01-01 00:08:20.000',-0.6931471805599453),('1970-01-01 00:10:00.000',0),('1970-01-01 00:11:40.000',0.6931471805599453)]",
             ]
         ],
@@ -2838,7 +2860,7 @@ def test_math_functions():
         "log2(vector(256))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "8"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 8]],
+        [["{}", "1970-01-01 00:08:20.000", 8]],
     )
 
     do_query_test(
@@ -2847,7 +2869,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "NaN"], [200, "NaN"], [300, "NaN"], [400, "-Inf"], [500, "-1"], [600, "0"], [700, "1"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',nan),('1970-01-01 00:03:20.000',nan),('1970-01-01 00:05:00.000',nan),('1970-01-01 00:06:40.000',-inf),('1970-01-01 00:08:20.000',-1),('1970-01-01 00:10:00.000',0),('1970-01-01 00:11:40.000',1)]",
             ]
         ],
@@ -2857,7 +2879,7 @@ def test_math_functions():
         "log10(vector(1000000))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "6"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 6]],
+        [["{}", "1970-01-01 00:08:20.000", 6]],
     )
 
     do_query_test(
@@ -2866,7 +2888,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "NaN"], [200, "NaN"], [300, "NaN"], [400, "-Inf"], [500, "-0.3010299956639812"], [600, "0"], [700, "0.3010299956639812"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',nan),('1970-01-01 00:03:20.000',nan),('1970-01-01 00:05:00.000',nan),('1970-01-01 00:06:40.000',-inf),('1970-01-01 00:08:20.000',-0.3010299956639812),('1970-01-01 00:10:00.000',0),('1970-01-01 00:11:40.000',0.3010299956639812)]",
             ]
         ],
@@ -2876,7 +2898,7 @@ def test_math_functions():
         "rad(vector(30))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "0.5235987755982988"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 0.5235987755982988]],
+        [["{}", "1970-01-01 00:08:20.000", 0.5235987755982988]],
     )
 
     do_query_test(
@@ -2885,7 +2907,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-0.03490658503988659"], [200, "-0.017453292519943295"], [300, "-0.008726646259971648"], [400, "0"], [500, "0.008726646259971648"], [600, "0.017453292519943295"], [700, "0.03490658503988659"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-0.03490658503988659),('1970-01-01 00:03:20.000',-0.017453292519943295),('1970-01-01 00:05:00.000',-0.008726646259971648),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.008726646259971648),('1970-01-01 00:10:00.000',0.017453292519943295),('1970-01-01 00:11:40.000',0.03490658503988659)]",
             ]
         ],
@@ -2895,7 +2917,7 @@ def test_math_functions():
         "deg(vector(pi()))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "180"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 180]],
+        [["{}", "1970-01-01 00:08:20.000", 180]],
     )
 
     do_query_test(
@@ -2904,7 +2926,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-114.59155902616465"], [200, "-57.29577951308232"], [300, "-28.64788975654116"], [400, "0"], [500, "28.64788975654116"], [600, "57.29577951308232"], [700, "114.59155902616465"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-114.59155902616465),('1970-01-01 00:03:20.000',-57.29577951308232),('1970-01-01 00:05:00.000',-28.64788975654116),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',28.64788975654116),('1970-01-01 00:10:00.000',57.29577951308232),('1970-01-01 00:11:40.000',114.59155902616465)]",
             ]
         ],
@@ -2914,7 +2936,7 @@ def test_math_functions():
         "sin(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "0.8414709848078965"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 0.8414709848078965]],
+        [["{}", "1970-01-01 00:08:20.000", 0.8414709848078965]],
     )
 
     do_query_test(
@@ -2923,7 +2945,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-0.9092974268256816"], [200, "-0.8414709848078965"], [300, "-0.479425538604203"], [400, "0"], [500, "0.479425538604203"], [600, "0.8414709848078965"], [700, "0.9092974268256816"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-0.9092974268256817),('1970-01-01 00:03:20.000',-0.8414709848078965),('1970-01-01 00:05:00.000',-0.479425538604203),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.479425538604203),('1970-01-01 00:10:00.000',0.8414709848078965),('1970-01-01 00:11:40.000',0.9092974268256817)]",
             ]
         ],
@@ -2934,7 +2956,7 @@ def test_math_functions():
         "cos(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "0.5403023058681398"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 0.5403023058681398]],
+        [["{}", "1970-01-01 00:08:20.000", 0.5403023058681398]],
     )
 
     do_query_test(
@@ -2943,7 +2965,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-0.4161468365471424"], [200, "0.5403023058681398"], [300, "0.8775825618903728"], [400, "1"], [500, "0.8775825618903728"], [600, "0.5403023058681398"], [700, "-0.4161468365471424"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-0.4161468365471424),('1970-01-01 00:03:20.000',0.5403023058681398),('1970-01-01 00:05:00.000',0.8775825618903728),('1970-01-01 00:06:40.000',1),('1970-01-01 00:08:20.000',0.8775825618903728),('1970-01-01 00:10:00.000',0.5403023058681398),('1970-01-01 00:11:40.000',-0.4161468365471424)]",
             ]
         ],
@@ -2953,7 +2975,7 @@ def test_math_functions():
         "tan(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "1.557407724654902"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 1.5574077246549023]],
+        [["{}", "1970-01-01 00:08:20.000", 1.5574077246549023]],
         eps=1e-15,
     )
 
@@ -2963,7 +2985,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "2.185039863261519"], [200, "-1.557407724654902"], [300, "-0.5463024898437905"], [400, "0"], [500, "0.5463024898437905"], [600, "1.557407724654902"], [700, "-2.185039863261519"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',2.185039863261519),('1970-01-01 00:03:20.000',-1.5574077246549023),('1970-01-01 00:05:00.000',-0.5463024898437905),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.5463024898437905),('1970-01-01 00:10:00.000',1.5574077246549023),('1970-01-01 00:11:40.000',-2.185039863261519)]",
             ]
         ],
@@ -2974,7 +2996,7 @@ def test_math_functions():
         "asin(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "1.5707963267948966"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 1.5707963267948966]],
+        [["{}", "1970-01-01 00:08:20.000", 1.5707963267948966]],
     )
 
     do_query_test(
@@ -2983,7 +3005,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "NaN"], [200, "-1.5707963267948966"], [300, "-0.5235987755982989"], [400, "0"], [500, "0.5235987755982989"], [600, "1.5707963267948966"], [700, "NaN"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',nan),('1970-01-01 00:03:20.000',-1.5707963267948966),('1970-01-01 00:05:00.000',-0.5235987755982991),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.5235987755982991),('1970-01-01 00:10:00.000',1.5707963267948966),('1970-01-01 00:11:40.000',nan)]",
             ]
         ],
@@ -2994,7 +3016,7 @@ def test_math_functions():
         "acos(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "0"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 0]],
+        [["{}", "1970-01-01 00:08:20.000", 0]],
     )
 
     do_query_test(
@@ -3003,7 +3025,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "NaN"], [200, "3.141592653589793"], [300, "2.0943951023931957"], [400, "1.5707963267948966"], [500, "1.0471975511965976"], [600, "0"], [700, "NaN"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',nan),('1970-01-01 00:03:20.000',3.141592653589793),('1970-01-01 00:05:00.000',2.0943951023931957),('1970-01-01 00:06:40.000',1.5707963267948966),('1970-01-01 00:08:20.000',1.0471975511965974),('1970-01-01 00:10:00.000',0),('1970-01-01 00:11:40.000',nan)]",
             ]
         ],
@@ -3014,7 +3036,7 @@ def test_math_functions():
         "atan(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "0.7853981633974483"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 0.7853981633974483]],
+        [["{}", "1970-01-01 00:08:20.000", 0.7853981633974483]],
     )
 
     do_query_test(
@@ -3023,7 +3045,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-1.1071487177940904"], [200, "-0.7853981633974483"], [300, "-0.4636476090008061"], [400, "0"], [500, "0.4636476090008061"], [600, "0.7853981633974483"], [700, "1.1071487177940904"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-1.1071487177940904),('1970-01-01 00:03:20.000',-0.7853981633974483),('1970-01-01 00:05:00.000',-0.4636476090008061),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.4636476090008061),('1970-01-01 00:10:00.000',0.7853981633974483),('1970-01-01 00:11:40.000',1.1071487177940904)]",
             ]
         ],
@@ -3033,7 +3055,7 @@ def test_math_functions():
         "sinh(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "1.1752011936438014"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 1.1752011936438014]],
+        [["{}", "1970-01-01 00:08:20.000", 1.1752011936438014]],
     )
 
     do_query_test(
@@ -3042,7 +3064,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-3.626860407847019"], [200, "-1.1752011936438014"], [300, "-0.5210953054937474"], [400, "0"], [500, "0.5210953054937474"], [600, "1.1752011936438014"], [700, "3.626860407847019"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-3.626860407847019),('1970-01-01 00:03:20.000',-1.1752011936438014),('1970-01-01 00:05:00.000',-0.5210953054937474),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.5210953054937474),('1970-01-01 00:10:00.000',1.1752011936438014),('1970-01-01 00:11:40.000',3.626860407847019)]",
             ]
         ],
@@ -3052,7 +3074,7 @@ def test_math_functions():
         "cosh(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "1.5430806348152437"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 1.5430806348152437]],
+        [["{}", "1970-01-01 00:08:20.000", 1.5430806348152437]],
     )
 
     do_query_test(
@@ -3061,7 +3083,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "3.7621956910836314"], [200, "1.5430806348152437"], [300, "1.1276259652063807"], [400, "1"], [500, "1.1276259652063807"], [600, "1.5430806348152437"], [700, "3.7621956910836314"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',3.7621956910836314),('1970-01-01 00:03:20.000',1.5430806348152437),('1970-01-01 00:05:00.000',1.1276259652063807),('1970-01-01 00:06:40.000',1),('1970-01-01 00:08:20.000',1.1276259652063807),('1970-01-01 00:10:00.000',1.5430806348152437),('1970-01-01 00:11:40.000',3.7621956910836314)]",
             ]
         ],
@@ -3071,7 +3093,7 @@ def test_math_functions():
         "tanh(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "0.7615941559557649"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 0.7615946626193841]],
+        [["{}", "1970-01-01 00:08:20.000", 0.7615946626193841]],
         eps=1e-6,  # See https://github.com/ClickHouse/ClickHouse/issues/62390
     )
 
@@ -3081,7 +3103,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-0.9640275800758169"], [200, "-0.7615941559557649"], [300, "-0.46211715726000974"], [400, "0"], [500, "0.46211715726000974"], [600, "0.7615941559557649"], [700, "0.9640275800758169"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-0.964027555388663),('1970-01-01 00:03:20.000',-0.7615947917469623),('1970-01-01 00:05:00.000',-0.46211751165947257),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.46211811616870957),('1970-01-01 00:10:00.000',0.7615946626193841),('1970-01-01 00:11:40.000',0.9640275074014772)]",
             ]
         ],
@@ -3092,7 +3114,7 @@ def test_math_functions():
         "asinh(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "0.881373587019543"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 0.881373587019543]],
+        [["{}", "1970-01-01 00:08:20.000", 0.881373587019543]],
     )
 
     do_query_test(
@@ -3101,7 +3123,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-1.4436354751788103"], [200, "-0.881373587019543"], [300, "-0.48121182505960347"], [400, "0"], [500, "0.48121182505960347"], [600, "0.881373587019543"], [700, "1.4436354751788103"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-1.4436354751788103),('1970-01-01 00:03:20.000',-0.881373587019543),('1970-01-01 00:05:00.000',-0.48121182505960347),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.48121182505960347),('1970-01-01 00:10:00.000',0.881373587019543),('1970-01-01 00:11:40.000',1.4436354751788103)]",
             ]
         ],
@@ -3111,7 +3133,7 @@ def test_math_functions():
         "acosh(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "0"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 0]],
+        [["{}", "1970-01-01 00:08:20.000", 0]],
     )
 
     do_query_test(
@@ -3120,7 +3142,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "NaN"], [200, "NaN"], [300, "NaN"], [400, "NaN"], [500, "NaN"], [600, "0"], [700, "1.3169578969248166"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',nan),('1970-01-01 00:03:20.000',nan),('1970-01-01 00:05:00.000',nan),('1970-01-01 00:06:40.000',nan),('1970-01-01 00:08:20.000',nan),('1970-01-01 00:10:00.000',0),('1970-01-01 00:11:40.000',1.3169578969248166)]",
             ]
         ],
@@ -3130,7 +3152,7 @@ def test_math_functions():
         "atanh(vector(1))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "+Inf"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", "inf"]],
+        [["{}", "1970-01-01 00:08:20.000", "inf"]],
     )
 
     do_query_test(
@@ -3139,7 +3161,7 @@ def test_math_functions():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "NaN"], [200, "-Inf"], [300, "-0.5493061443340548"], [400, "0"], [500, "0.5493061443340548"], [600, "+Inf"], [700, "NaN"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',nan),('1970-01-01 00:03:20.000',-inf),('1970-01-01 00:05:00.000',-0.5493061443340548),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.5493061443340548),('1970-01-01 00:10:00.000',inf),('1970-01-01 00:11:40.000',nan)]",
             ]
         ],
@@ -3152,7 +3174,7 @@ def test_clamp():
         "clamp(vector(5), 0, 1)",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "1"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 1]],
+        [["{}", "1970-01-01 00:08:20.000", 1]],
     )
 
     do_query_test(
@@ -3161,7 +3183,7 @@ def test_clamp():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-1"], [200, "-1"], [300, "-0.5"], [400, "0"], [500, "0.5"], [600, "1"], [700, "1"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-1),('1970-01-01 00:03:20.000',-1),('1970-01-01 00:05:00.000',-0.5),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.5),('1970-01-01 00:10:00.000',1),('1970-01-01 00:11:40.000',1)]",
             ]
         ],
@@ -3182,7 +3204,7 @@ def test_clamp():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "1"], [200, "1"], [300, "1"], [400, "1"], [500, "1"], [600, "1"], [700, "1"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',1),('1970-01-01 00:03:20.000',1),('1970-01-01 00:05:00.000',1),('1970-01-01 00:06:40.000',1),('1970-01-01 00:08:20.000',1),('1970-01-01 00:10:00.000',1),('1970-01-01 00:11:40.000',1)]",
             ]
         ],
@@ -3195,7 +3217,7 @@ def test_clamp():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "NaN"], [200, "NaN"], [300, "NaN"], [400, "NaN"], [500, "NaN"], [600, "NaN"], [700, "NaN"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',nan),('1970-01-01 00:03:20.000',nan),('1970-01-01 00:05:00.000',nan),('1970-01-01 00:06:40.000',nan),('1970-01-01 00:08:20.000',nan),('1970-01-01 00:10:00.000',nan),('1970-01-01 00:11:40.000',nan)]",
             ]
         ],
@@ -3208,7 +3230,7 @@ def test_clamp():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "NaN"], [200, "NaN"], [300, "NaN"], [400, "NaN"], [500, "NaN"], [600, "NaN"], [700, "NaN"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',nan),('1970-01-01 00:03:20.000',nan),('1970-01-01 00:05:00.000',nan),('1970-01-01 00:06:40.000',nan),('1970-01-01 00:08:20.000',nan),('1970-01-01 00:10:00.000',nan),('1970-01-01 00:11:40.000',nan)]",
             ]
         ],
@@ -3221,7 +3243,7 @@ def test_clamp():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-1"], [200, "-1"], [300, "-0.5"], [400, "0"], [500, "0.5"], [600, "1"], [700, "1"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-1),('1970-01-01 00:03:20.000',-1),('1970-01-01 00:05:00.000',-0.5),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.5),('1970-01-01 00:10:00.000',1),('1970-01-01 00:11:40.000',1)]",
             ]
         ],
@@ -3247,7 +3269,7 @@ def test_clamp():
         "clamp(vector(5), time() * 0, time() * 0 + 10)",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "5"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", 5]],
+        [["{}", "1970-01-01 00:03:00.000", 5]],
     )
 
     # scalar() of an empty vector is NaN, so a bound evaluating to an empty scalar makes
@@ -3256,14 +3278,14 @@ def test_clamp():
         "clamp(vector(5), scalar(clamp(vector(1), 1, -1)), 10)",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "NaN"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", "nan"]],
+        [["{}", "1970-01-01 00:03:00.000", "nan"]],
     )
 
     do_query_test(
         "clamp(vector(5), 0, scalar(clamp(vector(1), 1, -1)))",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "NaN"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", "nan"]],
+        [["{}", "1970-01-01 00:03:00.000", "nan"]],
     )
 
     # An empty vector argument (as opposed to an empty scalar bound) still makes the result empty.
@@ -3280,7 +3302,7 @@ def test_clamp():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "0"], [200, "0"], [300, "0"], [400, "0"], [500, "0.5"], [600, "1"], [700, "2"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',0),('1970-01-01 00:03:20.000',0),('1970-01-01 00:05:00.000',0),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.5),('1970-01-01 00:10:00.000',1),('1970-01-01 00:11:40.000',2)]",
             ]
         ],
@@ -3292,7 +3314,7 @@ def test_clamp():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-2"], [200, "-1"], [300, "-0.5"], [400, "0"], [500, "0"], [600, "0"], [700, "0"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-2),('1970-01-01 00:03:20.000',-1),('1970-01-01 00:05:00.000',-0.5),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0),('1970-01-01 00:10:00.000',0),('1970-01-01 00:11:40.000',0)]",
             ]
         ],
@@ -3303,14 +3325,14 @@ def test_clamp():
         "clamp_min(vector(5), scalar(clamp(vector(1), 1, -1)))",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "NaN"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", "nan"]],
+        [["{}", "1970-01-01 00:03:00.000", "nan"]],
     )
 
     do_query_test(
         "clamp_max(vector(5), scalar(clamp(vector(1), 1, -1)))",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "NaN"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", "nan"]],
+        [["{}", "1970-01-01 00:03:00.000", "nan"]],
     )
 
 
@@ -3320,14 +3342,14 @@ def test_round():
         "round(vector(2.5))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "3"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", 3]],
+        [["{}", "1970-01-01 00:08:20.000", 3]],
     )
 
     do_query_test(
         "round(vector(-2.5))",
         500,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [500, "-2"]}]}',
-        [["[]", "1970-01-01 00:08:20.000", -2]],
+        [["{}", "1970-01-01 00:08:20.000", -2]],
     )
 
     do_query_test(
@@ -3336,7 +3358,7 @@ def test_round():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-2"], [200, "-1"], [300, "0"], [400, "0"], [500, "1"], [600, "1"], [700, "2"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-2),('1970-01-01 00:03:20.000',-1),('1970-01-01 00:05:00.000',0),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',1),('1970-01-01 00:10:00.000',1),('1970-01-01 00:11:40.000',2)]",
             ]
         ],
@@ -3348,7 +3370,7 @@ def test_round():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-2"], [200, "0"], [300, "0"], [400, "0"], [500, "0"], [600, "2"], [700, "2"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-2),('1970-01-01 00:03:20.000',0),('1970-01-01 00:05:00.000',0),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0),('1970-01-01 00:10:00.000',2),('1970-01-01 00:11:40.000',2)]",
             ]
         ],
@@ -3361,7 +3383,7 @@ def test_round():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-2"], [200, "-0.8"], [300, "-0.4"], [400, "0"], [500, "0.4"], [600, "1.2"], [700, "2"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-2),('1970-01-01 00:03:20.000',-0.8),('1970-01-01 00:05:00.000',-0.4),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.4),('1970-01-01 00:10:00.000',1.2),('1970-01-01 00:11:40.000',2)]",
             ]
         ],
@@ -3374,7 +3396,7 @@ def test_round():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "NaN"], [200, "NaN"], [300, "NaN"], [400, "NaN"], [500, "NaN"], [600, "NaN"], [700, "NaN"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',nan),('1970-01-01 00:03:20.000',nan),('1970-01-01 00:05:00.000',nan),('1970-01-01 00:06:40.000',nan),('1970-01-01 00:08:20.000',nan),('1970-01-01 00:10:00.000',nan),('1970-01-01 00:11:40.000',nan)]",
             ]
         ],
@@ -3386,7 +3408,7 @@ def test_round():
         "round(vector(5), scalar(clamp(vector(1), 1, -1)))",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "NaN"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", "nan"]],
+        [["{}", "1970-01-01 00:03:00.000", "nan"]],
     )
 
 
@@ -3399,7 +3421,7 @@ def test_range_query():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "test"}, "values": [[120, "1"], [135, "3"], [150, "4"], [165, "4"], [180, "4"], [195, "5"], [210, "8"]]}]}',
         [
             [
-                "[('__name__','test')]",
+                "{'__name__':'test'}",
                 "[('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:15.000',3),('1970-01-01 00:02:30.000',4),('1970-01-01 00:02:45.000',4),('1970-01-01 00:03:00.000',4),('1970-01-01 00:03:15.000',5),('1970-01-01 00:03:30.000',8)]",
             ]
         ],
@@ -3413,12 +3435,12 @@ def test_multiple_instant_vectors():
         '{"resultType": "vector", "result": [{"metric": {"__name__": "http_errors", "http_code": "401"}, "value": [200, "4"]}, {"metric": {"__name__": "http_errors", "http_code": "404"}, "value": [200, "5"]}]}',
         [
             [
-                "[('__name__','http_errors'),('http_code','401')]",
+                "{'__name__':'http_errors','http_code':'401'}",
                 "1970-01-01 00:03:20.000",
                 "4",
             ],
             [
-                "[('__name__','http_errors'),('http_code','404')]",
+                "{'__name__':'http_errors','http_code':'404'}",
                 "1970-01-01 00:03:20.000",
                 "5",
             ],
@@ -3484,11 +3506,11 @@ def test_multiple_series_in_same_resultset():
         '{"resultType": "matrix", "result": [{"metric": {"http_code": "401"}, "values": [[200, "0.04"]]}, {"metric": {"http_code": "404"}, "values": [[200, "0.07"]]}]}',
         [
             [
-                "[('http_code','401')]",
+                "{'http_code':'401'}",
                 "[('1970-01-01 00:03:20.000',0.04)]",
             ],
             [
-                "[('http_code','404')]",
+                "{'http_code':'404'}",
                 "[('1970-01-01 00:03:20.000',0.07)]",
             ],
         ],
@@ -3500,12 +3522,12 @@ def test_multiple_series_in_same_resultset():
         '{"resultType": "vector", "result": [{"metric": {"http_code": "401"}, "value": [200, "0.04"]}, {"metric": {"http_code": "404"}, "value": [200, "0.07"]}]}',
         [
             [
-                "[('http_code','401')]",
+                "{'http_code':'401'}",
                 "1970-01-01 00:03:20.000",
                 "0.04",
             ],
             [
-                "[('http_code','404')]",
+                "{'http_code':'404'}",
                 "1970-01-01 00:03:20.000",
                 "0.07",
             ],
@@ -3519,14 +3541,6 @@ def test_multiple_series_in_same_resultset():
         "Multiple series have the same tags {'http_code': '404'}",
     )
 
-    # FIXME: Function count_over_time() is not implemented yet.
-    # do_query_test_expect_error(
-    #     "count_over_time({http_code='404'}[10])[100:10]",
-    #     200,
-    #     "vector cannot contain metrics with the same labelset",
-    #     "Multiple series have the same tags {'http_code': '404'}",
-    # )
-
 
 def test_alignment_with_subquery_step():
     do_query_test(
@@ -3535,7 +3549,7 @@ def test_alignment_with_subquery_step():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[9920, "1"], [9940, "1"], [9960, "1"], [9980, "1"], [10000, "1"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 02:45:20.000',1),('1970-01-01 02:45:40.000',1),('1970-01-01 02:46:00.000',1),('1970-01-01 02:46:20.000',1),('1970-01-01 02:46:40.000',1)]",
             ]
         ],
@@ -3547,7 +3561,7 @@ def test_alignment_with_subquery_step():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[9900, "1"], [9920, "1"], [9940, "1"], [9960, "1"], [9980, "1"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 02:45:00.000',1),('1970-01-01 02:45:20.000',1),('1970-01-01 02:45:40.000',1),('1970-01-01 02:46:00.000',1),('1970-01-01 02:46:20.000',1)]",
             ]
         ],
@@ -3559,7 +3573,7 @@ def test_alignment_with_subquery_step():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[9900, "1"], [9920, "1"], [9940, "1"], [9960, "1"], [9980, "1"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 02:45:00.000',1),('1970-01-01 02:45:20.000',1),('1970-01-01 02:45:40.000',1),('1970-01-01 02:46:00.000',1),('1970-01-01 02:46:20.000',1)]",
             ]
         ],
@@ -3571,7 +3585,7 @@ def test_alignment_with_subquery_step():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[9880, "1"], [9900, "1"], [9920, "1"], [9940, "1"], [9960, "1"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 02:44:40.000',1),('1970-01-01 02:45:00.000',1),('1970-01-01 02:45:20.000',1),('1970-01-01 02:45:40.000',1),('1970-01-01 02:46:00.000',1)]",
             ]
         ],
@@ -3583,7 +3597,7 @@ def test_alignment_with_subquery_step():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[9960, "1"], [9967.5, "1"], [9975, "1"], [9982.5, "1"], [9990, "1"], [9997.5, "1"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 02:46:00.000',1),('1970-01-01 02:46:07.500',1),('1970-01-01 02:46:15.000',1),('1970-01-01 02:46:22.500',1),('1970-01-01 02:46:30.000',1),('1970-01-01 02:46:37.500',1)]",
             ]
         ],
@@ -3595,7 +3609,7 @@ def test_alignment_with_subquery_step():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[9967.5, "1"], [9975, "1"], [9982.5, "1"], [9990, "1"], [9997.5, "1"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 02:46:07.500',1),('1970-01-01 02:46:15.000',1),('1970-01-01 02:46:22.500',1),('1970-01-01 02:46:30.000',1),('1970-01-01 02:46:37.500',1)]",
             ]
         ],
@@ -3605,14 +3619,14 @@ def test_alignment_with_subquery_step():
         "vector(1)[20:20]",
         9999,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[9980, "1"]]}]}',
-        [["[]", "[('1970-01-01 02:46:20.000',1)]"]],
+        [["{}", "[('1970-01-01 02:46:20.000',1)]"]],
     )
 
     do_query_test(
         "vector(1)[19.001:20]",
         9999,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[9980, "1"]]}]}',
-        [["[]", "[('1970-01-01 02:46:20.000',1)]"]],
+        [["{}", "[('1970-01-01 02:46:20.000',1)]"]],
     )
 
     do_query_test(
@@ -3667,7 +3681,7 @@ def test_math_binary_operators():
         "vector(-5) % vector(-Inf)",
         100,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [100, "-5"]}]}',
-        [["[]", "1970-01-01 00:01:40.000", -5]],
+        [["{}", "1970-01-01 00:01:40.000", -5]],
     )
 
     do_query_test(
@@ -3690,7 +3704,7 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[120, "5"], [135, "5"], [195, "5"], [210, "5"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:00.000',5),('1970-01-01 00:02:15.000',5),('1970-01-01 00:03:15.000',5),('1970-01-01 00:03:30.000',5)]",
             ]
         ],
@@ -3714,21 +3728,21 @@ def test_math_binary_operators():
         "vector(4) + 7",
         100,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [100, "11"]}]}',
-        [["[]", "1970-01-01 00:01:40.000", 11]],
+        [["{}", "1970-01-01 00:01:40.000", 11]],
     )
 
     do_query_test(
         "vector(time()) + 7",
         100,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [100, "107"]}]}',
-        [["[]", "1970-01-01 00:01:40.000", 107]],
+        [["{}", "1970-01-01 00:01:40.000", 107]],
     )
 
     do_query_test(
         "deltas + 1",
         700,
         '{"resultType": "vector", "result": [{"metric": {"job": "test"}, "value": [700, "3"]}]}',
-        [["[('job','test')]", "1970-01-01 00:11:40.000", 3]],
+        [["{'job':'test'}", "1970-01-01 00:11:40.000", 3]],
     )
 
     do_query_test(
@@ -3737,7 +3751,7 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-1"], [200, "0"], [300, "0.5"], [400, "1"], [500, "1.5"], [600, "2"], [700, "3"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-1),('1970-01-01 00:03:20.000',0),('1970-01-01 00:05:00.000',0.5),('1970-01-01 00:06:40.000',1),('1970-01-01 00:08:20.000',1.5),('1970-01-01 00:10:00.000',2),('1970-01-01 00:11:40.000',3)]",
             ]
         ],
@@ -3749,7 +3763,7 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-4"], [200, "-2"], [300, "-1"], [400, "0"], [500, "1"], [600, "2"], [700, "4"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-4),('1970-01-01 00:03:20.000',-2),('1970-01-01 00:05:00.000',-1),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',1),('1970-01-01 00:10:00.000',2),('1970-01-01 00:11:40.000',4)]",
             ]
         ],
@@ -3761,7 +3775,7 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-1"], [200, "-0.5"], [300, "-0.25"], [400, "0"], [500, "0.25"], [600, "0.5"], [700, "1"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-1),('1970-01-01 00:03:20.000',-0.5),('1970-01-01 00:05:00.000',-0.25),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',0.25),('1970-01-01 00:10:00.000',0.5),('1970-01-01 00:11:40.000',1)]",
             ]
         ],
@@ -3771,7 +3785,7 @@ def test_math_binary_operators():
         "deltas + deltas",
         700,
         '{"resultType": "vector", "result": [{"metric": {"job": "test"}, "value": [700, "4"]}]}',
-        [["[('job','test')]", "1970-01-01 00:11:40.000", 4]],
+        [["{'job':'test'}", "1970-01-01 00:11:40.000", 4]],
     )
 
     do_query_test(
@@ -3780,7 +3794,7 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"job": "test"}, "values": [[100, "-4"], [200, "-2"], [300, "-1"], [400, "0"], [500, "1"], [600, "2"], [700, "4"]]}]}',
         [
             [
-                "[('job','test')]",
+                "{'job':'test'}",
                 "[('1970-01-01 00:01:40.000',-4),('1970-01-01 00:03:20.000',-2),('1970-01-01 00:05:00.000',-1),('1970-01-01 00:06:40.000',0),('1970-01-01 00:08:20.000',1),('1970-01-01 00:10:00.000',2),('1970-01-01 00:11:40.000',4)]",
             ]
         ],
@@ -3791,8 +3805,8 @@ def test_math_binary_operators():
         150,
         '{"resultType": "vector", "result": [{"metric": {"shape": "circle", "size": "l"}, "value": [150, "1016"]}, {"metric": {"shape": "square", "size": "s"}, "value": [150, "740"]}]}',
         [
-            ["[('shape','circle'),('size','l')]", "1970-01-01 00:02:30.000", 1016],
-            ["[('shape','square'),('size','s')]", "1970-01-01 00:02:30.000", 740],
+            ["{'shape':'circle','size':'l'}", "1970-01-01 00:02:30.000", 1016],
+            ["{'shape':'square','size':'s'}", "1970-01-01 00:02:30.000", 740],
         ],
     )
 
@@ -3802,11 +3816,11 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "26"], [120, "32"], [130, "66"], [140, "66"], [150, "1016"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "7"], [120, "44"], [130, "80"], [140, "740"], [150, "740"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',26),('1970-01-01 00:02:00.000',32),('1970-01-01 00:02:10.000',66),('1970-01-01 00:02:20.000',66),('1970-01-01 00:02:30.000',1016)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',7),('1970-01-01 00:02:00.000',44),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',740),('1970-01-01 00:02:30.000',740)]",
             ],
         ],
@@ -3818,11 +3832,11 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "26"], [120, "32"], [130, "66"], [140, "66"], [150, "1016"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "7"], [120, "44"], [130, "80"], [140, "740"], [150, "740"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',26),('1970-01-01 00:02:00.000',32),('1970-01-01 00:02:10.000',66),('1970-01-01 00:02:20.000',66),('1970-01-01 00:02:30.000',1016)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',7),('1970-01-01 00:02:00.000',44),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',740),('1970-01-01 00:02:30.000',740)]",
             ],
         ],
@@ -3834,10 +3848,10 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "26"], [130, "66"], [150, "1016"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "7"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',26),('1970-01-01 00:02:10.000',66),('1970-01-01 00:02:30.000',1016)]",
             ],
-            ["[('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',7)]"],
+            ["{'shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',7)]"],
         ],
     )
 
@@ -3846,9 +3860,9 @@ def test_math_binary_operators():
         150,
         '{"resultType": "vector", "result": [{"metric": {"shape": "circle"}, "value": [150, "1016"]}, {"metric": {"shape": "square"}, "value": [150, "740"]}, {"metric": {"shape": "triangle"}, "value": [150, "110"]}]}',
         [
-            ["[('shape','circle')]", "1970-01-01 00:02:30.000", 1016],
-            ["[('shape','square')]", "1970-01-01 00:02:30.000", 740],
-            ["[('shape','triangle')]", "1970-01-01 00:02:30.000", 110],
+            ["{'shape':'circle'}", "1970-01-01 00:02:30.000", 1016],
+            ["{'shape':'square'}", "1970-01-01 00:02:30.000", 740],
+            ["{'shape':'triangle'}", "1970-01-01 00:02:30.000", 110],
         ],
     )
 
@@ -3858,15 +3872,15 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle"}, "values": [[110, "26"], [120, "32"], [130, "66"], [140, "66"], [150, "1016"]]}, {"metric": {"shape": "square"}, "values": [[110, "7"], [120, "44"], [130, "80"], [140, "740"], [150, "740"]]}, {"metric": {"shape": "triangle"}, "values": [[110, "16"], [120, "88"], [130, "88"], [140, "88"], [150, "110"]]}]}',
         [
             [
-                "[('shape','circle')]",
+                "{'shape':'circle'}",
                 "[('1970-01-01 00:01:50.000',26),('1970-01-01 00:02:00.000',32),('1970-01-01 00:02:10.000',66),('1970-01-01 00:02:20.000',66),('1970-01-01 00:02:30.000',1016)]",
             ],
             [
-                "[('shape','square')]",
+                "{'shape':'square'}",
                 "[('1970-01-01 00:01:50.000',7),('1970-01-01 00:02:00.000',44),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',740),('1970-01-01 00:02:30.000',740)]",
             ],
             [
-                "[('shape','triangle')]",
+                "{'shape':'triangle'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:00.000',88),('1970-01-01 00:02:10.000',88),('1970-01-01 00:02:20.000',88),('1970-01-01 00:02:30.000',110)]",
             ],
         ],
@@ -3878,11 +3892,11 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle"}, "values": [[110, "26"], [130, "66"], [150, "1016"]]}, {"metric": {"shape": "square"}, "values": [[110, "7"]]}, {"metric": {"shape": "triangle"}, "values": [[110, "16"]]}]}',
         [
             [
-                "[('shape','circle')]",
+                "{'shape':'circle'}",
                 "[('1970-01-01 00:01:50.000',26),('1970-01-01 00:02:10.000',66),('1970-01-01 00:02:30.000',1016)]",
             ],
-            ["[('shape','square')]", "[('1970-01-01 00:01:50.000',7)]"],
-            ["[('shape','triangle')]", "[('1970-01-01 00:01:50.000',16)]"],
+            ["{'shape':'square'}", "[('1970-01-01 00:01:50.000',7)]"],
+            ["{'shape':'triangle'}", "[('1970-01-01 00:01:50.000',16)]"],
         ],
     )
 
@@ -3892,11 +3906,11 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle"}, "values": [[110, "26"], [130, "66"], [150, "1016"]]}, {"metric": {"shape": "square"}, "values": [[110, "7"]]}, {"metric": {"shape": "triangle"}, "values": [[110, "16"]]}]}',
         [
             [
-                "[('shape','circle')]",
+                "{'shape':'circle'}",
                 "[('1970-01-01 00:01:50.000',26),('1970-01-01 00:02:10.000',66),('1970-01-01 00:02:30.000',1016)]",
             ],
-            ["[('shape','square')]", "[('1970-01-01 00:01:50.000',7)]"],
-            ["[('shape','triangle')]", "[('1970-01-01 00:01:50.000',16)]"],
+            ["{'shape':'square'}", "[('1970-01-01 00:01:50.000',7)]"],
+            ["{'shape':'triangle'}", "[('1970-01-01 00:01:50.000',16)]"],
         ],
     )
 
@@ -3906,11 +3920,11 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "26"], [120, "32"], [130, "66"], [140, "66"], [150, "1016"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "7"], [120, "44"], [130, "80"], [140, "740"], [150, "740"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',26),('1970-01-01 00:02:00.000',32),('1970-01-01 00:02:10.000',66),('1970-01-01 00:02:20.000',66),('1970-01-01 00:02:30.000',1016)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',7),('1970-01-01 00:02:00.000',44),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',740),('1970-01-01 00:02:30.000',740)]",
             ],
         ],
@@ -3929,15 +3943,15 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "26"], [120, "32"], [130, "66"], [140, "66"], [150, "1016"]]}, {"metric": {"shape": "rectangle", "size": "l"}, "values": [[110, "25"], [120, "25"], [130, "106"], [140, "106"], [150, "106"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "7"], [120, "44"], [130, "80"], [140, "740"], [150, "740"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',26),('1970-01-01 00:02:00.000',32),('1970-01-01 00:02:10.000',66),('1970-01-01 00:02:20.000',66),('1970-01-01 00:02:30.000',1016)]",
             ],
             [
-                "[('shape','rectangle'),('size','l')]",
+                "{'shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',25),('1970-01-01 00:02:00.000',25),('1970-01-01 00:02:10.000',106),('1970-01-01 00:02:20.000',106),('1970-01-01 00:02:30.000',106)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',7),('1970-01-01 00:02:00.000',44),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',740),('1970-01-01 00:02:30.000',740)]",
             ],
         ],
@@ -3949,15 +3963,15 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "26"], [120, "32"], [130, "66"], [140, "66"], [150, "1016"]]}, {"metric": {"shape": "rectangle", "size": "l"}, "values": [[110, "25"], [120, "25"], [130, "106"], [140, "106"], [150, "106"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "7"], [120, "44"], [130, "80"], [140, "740"], [150, "740"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',26),('1970-01-01 00:02:00.000',32),('1970-01-01 00:02:10.000',66),('1970-01-01 00:02:20.000',66),('1970-01-01 00:02:30.000',1016)]",
             ],
             [
-                "[('shape','rectangle'),('size','l')]",
+                "{'shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',25),('1970-01-01 00:02:00.000',25),('1970-01-01 00:02:10.000',106),('1970-01-01 00:02:20.000',106),('1970-01-01 00:02:30.000',106)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',7),('1970-01-01 00:02:00.000',44),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',740),('1970-01-01 00:02:30.000',740)]",
             ],
         ],
@@ -3969,15 +3983,15 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "26"], [120, "32"], [130, "66"], [140, "66"], [150, "1016"]]}, {"metric": {"__name__": "foo", "shape": "rectangle", "size": "l"}, "values": [[110, "25"], [120, "25"], [130, "106"], [140, "106"], [150, "106"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "7"], [120, "44"], [130, "80"], [140, "740"], [150, "740"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',26),('1970-01-01 00:02:00.000',32),('1970-01-01 00:02:10.000',66),('1970-01-01 00:02:20.000',66),('1970-01-01 00:02:30.000',1016)]",
             ],
             [
-                "[('__name__','foo'),('shape','rectangle'),('size','l')]",
+                "{'__name__':'foo','shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',25),('1970-01-01 00:02:00.000',25),('1970-01-01 00:02:10.000',106),('1970-01-01 00:02:20.000',106),('1970-01-01 00:02:30.000',106)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',7),('1970-01-01 00:02:00.000',44),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',740),('1970-01-01 00:02:30.000',740)]",
             ],
         ],
@@ -3989,15 +4003,15 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "26"], [120, "32"], [130, "66"], [140, "66"], [150, "1016"]]}, {"metric": {"__name__": "foo", "shape": "rectangle", "size": "l"}, "values": [[110, "25"], [120, "25"], [130, "106"], [140, "106"], [150, "106"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "7"], [120, "44"], [130, "80"], [140, "740"], [150, "740"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',26),('1970-01-01 00:02:00.000',32),('1970-01-01 00:02:10.000',66),('1970-01-01 00:02:20.000',66),('1970-01-01 00:02:30.000',1016)]",
             ],
             [
-                "[('__name__','foo'),('shape','rectangle'),('size','l')]",
+                "{'__name__':'foo','shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',25),('1970-01-01 00:02:00.000',25),('1970-01-01 00:02:10.000',106),('1970-01-01 00:02:20.000',106),('1970-01-01 00:02:30.000',106)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',7),('1970-01-01 00:02:00.000',44),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',740),('1970-01-01 00:02:30.000',740)]",
             ],
         ],
@@ -4009,19 +4023,19 @@ def test_math_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle"}, "values": [[110, "20"], [120, "32"], [130, "100"], [140, "100"], [150, "2000"]]}, {"metric": {"shape": "rectangle"}, "values": [[110, "18"], [120, "18"], [130, "180"], [140, "180"], [150, "180"]]}, {"metric": {"shape": "square"}, "values": [[110, "6"], [120, "80"], [130, "80"], [140, "1400"], [150, "1400"]]}, {"metric": {"shape": "triangle"}, "values": [[110, "16"], [120, "16"], [130, "16"], [140, "16"], [150, "60"]]}]}',
         [
             [
-                "[('shape','circle')]",
+                "{'shape':'circle'}",
                 "[('1970-01-01 00:01:50.000',20),('1970-01-01 00:02:00.000',32),('1970-01-01 00:02:10.000',100),('1970-01-01 00:02:20.000',100),('1970-01-01 00:02:30.000',2000)]",
             ],
             [
-                "[('shape','rectangle')]",
+                "{'shape':'rectangle'}",
                 "[('1970-01-01 00:01:50.000',18),('1970-01-01 00:02:00.000',18),('1970-01-01 00:02:10.000',180),('1970-01-01 00:02:20.000',180),('1970-01-01 00:02:30.000',180)]",
             ],
             [
-                "[('shape','square')]",
+                "{'shape':'square'}",
                 "[('1970-01-01 00:01:50.000',6),('1970-01-01 00:02:00.000',80),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',1400),('1970-01-01 00:02:30.000',1400)]",
             ],
             [
-                "[('shape','triangle')]",
+                "{'shape':'triangle'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:20.000',16),('1970-01-01 00:02:30.000',60)]",
             ],
         ],
@@ -4048,14 +4062,14 @@ def test_comparison_operators_with_bool_modifier():
         "vector(5) == bool 5",
         100,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [100, "1"]}]}',
-        [["[]", "1970-01-01 00:01:40.000", 1]],
+        [["{}", "1970-01-01 00:01:40.000", 1]],
     )
 
     do_query_test(
         "vector(5) == bool 7",
         100,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [100, "0"]}]}',
-        [["[]", "1970-01-01 00:01:40.000", 0]],
+        [["{}", "1970-01-01 00:01:40.000", 0]],
     )
 
     # Compare two instant vectors.
@@ -4065,11 +4079,11 @@ def test_comparison_operators_with_bool_modifier():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "0"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "0"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
         ],
@@ -4081,11 +4095,11 @@ def test_comparison_operators_with_bool_modifier():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "1"], [150, "1"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "1"], [150, "1"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
         ],
@@ -4097,11 +4111,11 @@ def test_comparison_operators_with_bool_modifier():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "0"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "0"], [140, "0"], [150, "0"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
         ],
@@ -4113,11 +4127,11 @@ def test_comparison_operators_with_bool_modifier():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
         ],
@@ -4129,11 +4143,11 @@ def test_comparison_operators_with_bool_modifier():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "0"], [120, "0"], [130, "1"], [140, "1"], [150, "1"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "0"], [120, "1"], [130, "0"], [140, "1"], [150, "1"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
         ],
@@ -4145,11 +4159,11 @@ def test_comparison_operators_with_bool_modifier():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "0"], [120, "1"], [130, "1"], [140, "1"], [150, "1"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "0"], [120, "1"], [130, "1"], [140, "1"], [150, "1"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
         ],
@@ -4164,15 +4178,15 @@ def test_comparison_operators_with_bool_modifier():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle"}, "values": [[110, "1"], [120, "0"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "square"}, "values": [[110, "1"], [120, "0"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "triangle"}, "values": [[110, "0"], [120, "1"], [130, "1"], [140, "1"], [150, "1"]]}]}',
         [
             [
-                "[('shape','circle')]",
+                "{'shape':'circle'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','square')]",
+                "{'shape':'square'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','triangle')]",
+                "{'shape':'triangle'}",
                 "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
         ],
@@ -4183,9 +4197,9 @@ def test_comparison_operators_with_bool_modifier():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle"}, "values": [[110, "1"], [120, "0"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "square"}, "values": [[110, "1"], [120, "0"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "triangle"}, "values": [[110, "0"], [120, "1"], [130, "1"], [140, "1"], [150, "1"]]}]}',
         [
-            ["[('shape','circle')]", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]"],
-            ["[('shape','square')]", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]"],
-            ["[('shape','triangle')]", "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]"],
+            ["{'shape':'circle'}", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]"],
+            ["{'shape':'square'}", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]"],
+            ["{'shape':'triangle'}", "[('1970-01-01 00:01:50.000',0),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]"],
         ],
     )
 
@@ -4197,42 +4211,40 @@ def test_comparison_operators_with_bool_modifier():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "rectangle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','rectangle'),('size','l')]",
+                "{'shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
         ],
     )
 
-    # group_right(__name__) with bool copies __name__ from the one side (foo), like Prometheus 3.11+ does.
-    # Prometheus 3.7 drops it after copying, so the ClickHouse HTTP API result differs from the 3.7 reference.
+    # group_right(__name__) with bool: since Prometheus 3.11 (prometheus/prometheus#17159), `bool` drops `__name__` before
+    # `group_right(__name__)` copies it from the one side, so the result keeps `__name__="foo"`.
     do_query_test(
         "(foo >= bool on(size) group_right(__name__) bar)[50:10]",
         150,
-        '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "rectangle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
+        '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"__name__": "foo", "shape": "rectangle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('__name__','foo'),('shape','rectangle'),('size','l')]",
+                "{'__name__':'foo','shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',0),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',0),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',0)]",
             ],
         ],
-        clickhouse_http_api_result_is_same_as_prometheus=False,
-        clickhouse_http_api_result='{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"__name__": "foo", "shape": "rectangle", "size": "l"}, "values": [[110, "1"], [120, "1"], [130, "0"], [140, "0"], [150, "0"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "1"], [120, "0"], [130, "1"], [140, "0"], [150, "0"]]}]}',
     )
 
     # on(__name__, shape) uses __name__ as part of the join key.
@@ -4242,10 +4254,10 @@ def test_comparison_operators_with_bool_modifier():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle"}, "values": [[110, "1"], [120, "1"], [130, "1"], [140, "1"], [150, "1"]]}, {"metric": {"shape": "rectangle"}, "values": [[110, "1"], [120, "1"], [130, "1"], [140, "1"], [150, "1"]]}, {"metric": {"shape": "square"}, "values": [[110, "1"], [120, "1"], [130, "1"], [140, "1"], [150, "1"]]}, {"metric": {"shape": "triangle"}, "values": [[110, "1"], [120, "1"], [130, "1"], [140, "1"], [150, "1"]]}]}',
         [
-            ["[('shape','circle')]", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]"],
-            ["[('shape','rectangle')]", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]"],
-            ["[('shape','square')]", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]"],
-            ["[('shape','triangle')]", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]"],
+            ["{'shape':'circle'}", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]"],
+            ["{'shape':'rectangle'}", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]"],
+            ["{'shape':'square'}", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]"],
+            ["{'shape':'triangle'}", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:20.000',1),('1970-01-01 00:02:30.000',1)]"],
         ],
     )
 
@@ -4256,7 +4268,7 @@ def test_comparison_operators():
         "(foo == 4)[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [120, "4"]]}]}',
-        [["[('__name__','foo'),('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:00.000',4)]"]],
+        [["{'__name__':'foo','shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:00.000',4)]"]],
     )
 
     do_query_test(
@@ -4265,11 +4277,11 @@ def test_comparison_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [120, "4"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[110, "8"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:00.000',4)]",
             ],
             [
-                "[('__name__','foo'),('shape','triangle'),('size','m')]",
+                "{'__name__':'foo','shape':'triangle','size':'m'}",
                 "[('1970-01-01 00:01:50.000',8)]",
             ],
         ],
@@ -4282,11 +4294,11 @@ def test_comparison_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[110, "3"]]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "values": [[110, "8"], [120, "8"], [130, "8"], [140, "8"]]}]}',
         [
             [
-                "[('__name__','bar'),('shape','square'),('size','s')]",
+                "{'__name__':'bar','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',3)]",
             ],
             [
-                "[('__name__','bar'),('shape','triangle'),('size','xl')]",
+                "{'__name__':'bar','shape':'triangle','size':'xl'}",
                 "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',8),('1970-01-01 00:02:10.000',8),('1970-01-01 00:02:20.000',8)]",
             ],
         ],
@@ -4299,11 +4311,11 @@ def test_comparison_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[120, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[130, "40"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:02:00.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:02:10.000',40)]",
             ],
         ],
@@ -4315,11 +4327,11 @@ def test_comparison_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"], [130, "16"], [140, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [120, "4"], [140, "40"], [150, "40"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:20.000',16),('1970-01-01 00:02:30.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:00.000',4),('1970-01-01 00:02:20.000',40),('1970-01-01 00:02:30.000',40)]",
             ],
         ],
@@ -4331,11 +4343,11 @@ def test_comparison_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',4)]",
             ],
         ],
@@ -4347,11 +4359,11 @@ def test_comparison_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"], [120, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [130, "40"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:00.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]",
             ],
         ],
@@ -4363,11 +4375,11 @@ def test_comparison_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[130, "16"], [140, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[120, "4"], [140, "40"], [150, "40"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:20.000',16),('1970-01-01 00:02:30.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:02:00.000',4),('1970-01-01 00:02:20.000',40),('1970-01-01 00:02:30.000',40)]",
             ],
         ],
@@ -4379,11 +4391,11 @@ def test_comparison_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[120, "16"], [130, "16"], [140, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[120, "4"], [130, "40"], [140, "40"], [150, "40"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:20.000',16),('1970-01-01 00:02:30.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:02:00.000',4),('1970-01-01 00:02:10.000',40),('1970-01-01 00:02:20.000',40),('1970-01-01 00:02:30.000',40)]",
             ],
         ],
@@ -4397,9 +4409,9 @@ def test_comparison_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle"}, "values": [[110, "16"]]}, {"metric": {"shape": "square"}, "values": [[110, "4"]]}, {"metric": {"shape": "triangle"}, "values": [[120, "80"], [130, "80"], [140, "80"], [150, "80"]]}]}',
         [
-            ["[('shape','circle')]", "[('1970-01-01 00:01:50.000',16)]"],
-            ["[('shape','square')]", "[('1970-01-01 00:01:50.000',4)]"],
-            ["[('shape','triangle')]", "[('1970-01-01 00:02:00.000',80),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',80),('1970-01-01 00:02:30.000',80)]"],
+            ["{'shape':'circle'}", "[('1970-01-01 00:01:50.000',16)]"],
+            ["{'shape':'square'}", "[('1970-01-01 00:01:50.000',4)]"],
+            ["{'shape':'triangle'}", "[('1970-01-01 00:02:00.000',80),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',80),('1970-01-01 00:02:30.000',80)]"],
         ],
     )
 
@@ -4408,9 +4420,9 @@ def test_comparison_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle"}, "values": [[110, "16"]]}, {"metric": {"__name__": "foo", "shape": "square"}, "values": [[110, "4"]]}, {"metric": {"__name__": "foo", "shape": "triangle"}, "values": [[120, "80"], [130, "80"], [140, "80"], [150, "80"]]}]}',
         [
-            ["[('__name__','foo'),('shape','circle')]", "[('1970-01-01 00:01:50.000',16)]"],
-            ["[('__name__','foo'),('shape','square')]", "[('1970-01-01 00:01:50.000',4)]"],
-            ["[('__name__','foo'),('shape','triangle')]", "[('1970-01-01 00:02:00.000',80),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',80),('1970-01-01 00:02:30.000',80)]"],
+            ["{'__name__':'foo','shape':'circle'}", "[('1970-01-01 00:01:50.000',16)]"],
+            ["{'__name__':'foo','shape':'square'}", "[('1970-01-01 00:01:50.000',4)]"],
+            ["{'__name__':'foo','shape':'triangle'}", "[('1970-01-01 00:02:00.000',80),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',80),('1970-01-01 00:02:30.000',80)]"],
         ],
     )
 
@@ -4421,15 +4433,15 @@ def test_comparison_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "values": [[110, "16"], [120, "16"]]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "values": [[110, "16"], [120, "16"]]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[110, "4"], [130, "40"]]}]}',
         [
             [
-                "[('__name__','bar'),('shape','circle'),('size','l')]",
+                "{'__name__':'bar','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:00.000',16)]",
             ],
             [
-                "[('__name__','bar'),('shape','rectangle'),('size','l')]",
+                "{'__name__':'bar','shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:00.000',16)]",
             ],
             [
-                "[('__name__','bar'),('shape','square'),('size','s')]",
+                "{'__name__':'bar','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]",
             ],
         ],
@@ -4443,15 +4455,15 @@ def test_comparison_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"], [120, "16"]]}, {"metric": {"__name__": "foo", "shape": "rectangle", "size": "l"}, "values": [[110, "16"], [120, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [130, "40"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:00.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','rectangle'),('size','l')]",
+                "{'__name__':'foo','shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:00.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]",
             ],
         ],
@@ -4464,10 +4476,10 @@ def test_comparison_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "circle"}, "values": [[110, "10"], [120, "16"], [130, "50"], [140, "50"], [150, "1000"]]}, {"metric": {"__name__": "bar", "shape": "rectangle"}, "values": [[110, "9"], [120, "9"], [130, "90"], [140, "90"], [150, "90"]]}, {"metric": {"__name__": "bar", "shape": "square"}, "values": [[110, "3"], [120, "40"], [130, "40"], [140, "700"], [150, "700"]]}, {"metric": {"__name__": "bar", "shape": "triangle"}, "values": [[110, "8"], [120, "8"], [130, "8"], [140, "8"], [150, "30"]]}]}',
         [
-            ["[('__name__','bar'),('shape','circle')]", "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:20.000',50),('1970-01-01 00:02:30.000',1000)]"],
-            ["[('__name__','bar'),('shape','rectangle')]", "[('1970-01-01 00:01:50.000',9),('1970-01-01 00:02:00.000',9),('1970-01-01 00:02:10.000',90),('1970-01-01 00:02:20.000',90),('1970-01-01 00:02:30.000',90)]"],
-            ["[('__name__','bar'),('shape','square')]", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:10.000',40),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',700)]"],
-            ["[('__name__','bar'),('shape','triangle')]", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',8),('1970-01-01 00:02:10.000',8),('1970-01-01 00:02:20.000',8),('1970-01-01 00:02:30.000',30)]"],
+            ["{'__name__':'bar','shape':'circle'}", "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:20.000',50),('1970-01-01 00:02:30.000',1000)]"],
+            ["{'__name__':'bar','shape':'rectangle'}", "[('1970-01-01 00:01:50.000',9),('1970-01-01 00:02:00.000',9),('1970-01-01 00:02:10.000',90),('1970-01-01 00:02:20.000',90),('1970-01-01 00:02:30.000',90)]"],
+            ["{'__name__':'bar','shape':'square'}", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:10.000',40),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',700)]"],
+            ["{'__name__':'bar','shape':'triangle'}", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',8),('1970-01-01 00:02:10.000',8),('1970-01-01 00:02:20.000',8),('1970-01-01 00:02:30.000',30)]"],
         ],
     )
 
@@ -4479,11 +4491,11 @@ def test_set_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"], [130, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',4)]",
             ],
         ],
@@ -4495,11 +4507,11 @@ def test_set_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[130, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[110, "8"], [120, "80"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:02:10.000',40)]",
             ],
             [
-                "[('__name__','foo'),('shape','triangle'),('size','m')]",
+                "{'__name__':'foo','shape':'triangle','size':'m'}",
                 "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',80)]",
             ],
         ],
@@ -4511,31 +4523,31 @@ def test_set_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "values": [[120, "16"]]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "values": [[110, "9"], [130, "90"]]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[120, "40"], [140, "700"]]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "values": [[110, "8"], [150, "30"]]}, {"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"], [130, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [130, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[110, "8"], [120, "80"]]}]}',
         [
             [
-                "[('__name__','bar'),('shape','circle'),('size','l')]",
+                "{'__name__':'bar','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:02:00.000',16)]",
             ],
             [
-                "[('__name__','bar'),('shape','rectangle'),('size','l')]",
+                "{'__name__':'bar','shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',9),('1970-01-01 00:02:10.000',90)]",
             ],
             [
-                "[('__name__','bar'),('shape','square'),('size','s')]",
+                "{'__name__':'bar','shape':'square','size':'s'}",
                 "[('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]",
             ],
             [
-                "[('__name__','bar'),('shape','triangle'),('size','xl')]",
+                "{'__name__':'bar','shape':'triangle','size':'xl'}",
                 "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]",
             ],
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]",
             ],
             [
-                "[('__name__','foo'),('shape','triangle'),('size','m')]",
+                "{'__name__':'foo','shape':'triangle','size':'m'}",
                 "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',80)]",
             ],
         ],
@@ -4547,15 +4559,15 @@ def test_set_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"], [130, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[110, "8"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',4)]",
             ],
             [
-                "[('__name__','foo'),('shape','triangle'),('size','m')]",
+                "{'__name__':'foo','shape':'triangle','size':'m'}",
                 "[('1970-01-01 00:01:50.000',8)]",
             ],
         ],
@@ -4567,11 +4579,11 @@ def test_set_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[130, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[120, "80"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:02:10.000',40)]",
             ],
             [
-                "[('__name__','foo'),('shape','triangle'),('size','m')]",
+                "{'__name__':'foo','shape':'triangle','size':'m'}",
                 "[('1970-01-01 00:02:00.000',80)]",
             ],
         ],
@@ -4583,31 +4595,31 @@ def test_set_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "values": [[120, "16"]]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "values": [[110, "9"], [130, "90"]]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[120, "40"], [140, "700"]]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "values": [[150, "30"]]}, {"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"], [130, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [130, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[110, "8"], [120, "80"]]}]}',
         [
             [
-                "[('__name__','bar'),('shape','circle'),('size','l')]",
+                "{'__name__':'bar','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:02:00.000',16)]",
             ],
             [
-                "[('__name__','bar'),('shape','rectangle'),('size','l')]",
+                "{'__name__':'bar','shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',9),('1970-01-01 00:02:10.000',90)]",
             ],
             [
-                "[('__name__','bar'),('shape','square'),('size','s')]",
+                "{'__name__':'bar','shape':'square','size':'s'}",
                 "[('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]",
             ],
             [
-                "[('__name__','bar'),('shape','triangle'),('size','xl')]",
+                "{'__name__':'bar','shape':'triangle','size':'xl'}",
                 "[('1970-01-01 00:02:30.000',30)]",
             ],
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]",
             ],
             [
-                "[('__name__','foo'),('shape','triangle'),('size','m')]",
+                "{'__name__':'foo','shape':'triangle','size':'m'}",
                 "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',80)]",
             ],
         ],
@@ -4620,15 +4632,15 @@ def test_set_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"], [130, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [130, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[110, "8"], [120, "80"]]}]}',
         [
             [
-                "[('__name__','foo'),('shape','circle'),('size','l')]",
+                "{'__name__':'foo','shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]",
             ],
             [
-                "[('__name__','foo'),('shape','square'),('size','s')]",
+                "{'__name__':'foo','shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]",
             ],
             [
-                "[('__name__','foo'),('shape','triangle'),('size','m')]",
+                "{'__name__':'foo','shape':'triangle','size':'m'}",
                 "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',80)]",
             ],
         ],
@@ -4643,23 +4655,23 @@ def test_set_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "10"], [120, "16"], [130, "50"], [150, "1000"]]}, {"metric": {"shape": "rectangle", "size": "l"}, "values": [[110, "9"], [130, "90"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "3"], [120, "40"], [130, "40"], [140, "700"]]}, {"metric": {"shape": "triangle", "size": "m"}, "values": [[120, "80"]]}, {"metric": {"shape": "triangle", "size": "xl"}, "values": [[110, "8"], [150, "30"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:30.000',1000)]",
             ],
             [
-                "[('shape','rectangle'),('size','l')]",
+                "{'shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',9),('1970-01-01 00:02:10.000',90)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:10.000',40),('1970-01-01 00:02:20.000',700)]",
             ],
             [
-                "[('shape','triangle'),('size','m')]",
+                "{'shape':'triangle','size':'m'}",
                 "[('1970-01-01 00:02:00.000',80)]",
             ],
             [
-                "[('shape','triangle'),('size','xl')]",
+                "{'shape':'triangle','size':'xl'}",
                 "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]",
             ],
         ],
@@ -4674,19 +4686,19 @@ def test_set_binary_operators():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "circle", "size": "l"}, "values": [[110, "10"], [120, "16"], [150, "1000"]]}, {"metric": {"shape": "rectangle", "size": "l"}, "values": [[110, "9"], [130, "90"]]}, {"metric": {"shape": "square", "size": "s"}, "values": [[110, "3"], [120, "40"], [140, "700"]]}, {"metric": {"shape": "triangle", "size": "xl"}, "values": [[110, "8"], [150, "30"]]}]}',
         [
             [
-                "[('shape','circle'),('size','l')]",
+                "{'shape':'circle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:30.000',1000)]",
             ],
             [
-                "[('shape','rectangle'),('size','l')]",
+                "{'shape':'rectangle','size':'l'}",
                 "[('1970-01-01 00:01:50.000',9),('1970-01-01 00:02:10.000',90)]",
             ],
             [
-                "[('shape','square'),('size','s')]",
+                "{'shape':'square','size':'s'}",
                 "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]",
             ],
             [
-                "[('shape','triangle'),('size','xl')]",
+                "{'shape':'triangle','size':'xl'}",
                 "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]",
             ],
         ],
@@ -4715,21 +4727,21 @@ def test_binary_operators_on_vectors_without_tags():
         "vector(1) + vector(2)",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "3"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", 3]],
+        [["{}", "1970-01-01 00:03:00.000", 3]],
     )
 
     do_query_test(
         "vector(1) and vector(2)",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "1"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", 1]],
+        [["{}", "1970-01-01 00:03:00.000", 1]],
     )
 
     do_query_test(
         "vector(1) or vector(2)",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "1"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", 1]],
+        [["{}", "1970-01-01 00:03:00.000", 1]],
     )
 
     do_query_test(
@@ -4743,42 +4755,42 @@ def test_binary_operators_on_vectors_without_tags():
         "vector(1) + on() vector(2)",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "3"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", 3]],
+        [["{}", "1970-01-01 00:03:00.000", 3]],
     )
 
     do_query_test(
         "sum(vector(5)) + on() sum(vector(7))",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "12"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", 12]],
+        [["{}", "1970-01-01 00:03:00.000", 12]],
     )
 
     do_query_test(
         "hour(vector(time())) + minute(vector(time()))",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "3"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", 3]],
+        [["{}", "1970-01-01 00:03:00.000", 3]],
     )
 
     do_query_test(
         "topk(1, vector(1))",
         180,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [180, "1"]}]}',
-        [["[]", "1970-01-01 00:03:00.000", 1]],
+        [["{}", "1970-01-01 00:03:00.000", 1]],
     )
 
     do_query_test(
         'label_replace(vector(1), "a", "b", "", "")',
         180,
         '{"resultType": "vector", "result": [{"metric": {"a": "b"}, "value": [180, "1"]}]}',
-        [["[('a','b')]", "1970-01-01 00:03:00.000", 1]],
+        [["{'a':'b'}", "1970-01-01 00:03:00.000", 1]],
     )
 
     do_query_test(
         'label_join(vector(1), "a", "-", "b", "c")',
         180,
         '{"resultType": "vector", "result": [{"metric": {"a": "-"}, "value": [180, "1"]}]}',
-        [["[('a','-')]", "1970-01-01 00:03:00.000", 1]],
+        [["{'a':'-'}", "1970-01-01 00:03:00.000", 1]],
     )
 
     # Range queries evaluate time-dependent tag-less vectors as scalar grids,
@@ -4791,7 +4803,7 @@ def test_binary_operators_on_vectors_without_tags():
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[150, "151"], [160, "161"], [170, "171"], [180, "181"]]}]}',
         [
             [
-                "[]",
+                "{}",
                 "[('1970-01-01 00:02:30.000',151),('1970-01-01 00:02:40.000',161),('1970-01-01 00:02:50.000',171),('1970-01-01 00:03:00.000',181)]",
             ]
         ],
@@ -4805,7 +4817,7 @@ def test_binary_operators_on_vectors_without_tags():
         '{"resultType": "matrix", "result": [{"metric": {"a": "b"}, "values": [[150, "150"], [160, "160"], [170, "170"], [180, "180"]]}]}',
         [
             [
-                "[('a','b')]",
+                "{'a':'b'}",
                 "[('1970-01-01 00:02:30.000',150),('1970-01-01 00:02:40.000',160),('1970-01-01 00:02:50.000',170),('1970-01-01 00:03:00.000',180)]",
             ]
         ],
@@ -4819,7 +4831,7 @@ def test_binary_operators_on_vectors_without_tags():
         '{"resultType": "matrix", "result": [{"metric": {"a": "-"}, "values": [[150, "150"], [160, "160"], [170, "170"], [180, "180"]]}]}',
         [
             [
-                "[('a','-')]",
+                "{'a':'-'}",
                 "[('1970-01-01 00:02:30.000',150),('1970-01-01 00:02:40.000',160),('1970-01-01 00:02:50.000',170),('1970-01-01 00:03:00.000',180)]",
             ]
         ],
@@ -4835,12 +4847,12 @@ def test_aggregation_operator_count_values():
         '{"resultType": "matrix", "result": [{"metric": {"value": "0"}, "values": [[110, "4"], [120, "2"], [150, "1"]]}, {"metric": {"value": "100"}, "values": [[130, "2"]]}, {"metric": {"value": "1000"}, "values": [[150, "1"]]}, {"metric": {"value": "700"}, "values": [[140, "1"]]}]}',
         [
             [
-                "[('value','0')]",
+                "{'value':'0'}",
                 "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:00.000',2),('1970-01-01 00:02:30.000',1)]",
             ],
-            ["[('value','100')]", "[('1970-01-01 00:02:10.000',2)]"],
-            ["[('value','1000')]", "[('1970-01-01 00:02:30.000',1)]"],
-            ["[('value','700')]", "[('1970-01-01 00:02:20.000',1)]"],
+            ["{'value':'100'}", "[('1970-01-01 00:02:10.000',2)]"],
+            ["{'value':'1000'}", "[('1970-01-01 00:02:30.000',1)]"],
+            ["{'value':'700'}", "[('1970-01-01 00:02:20.000',1)]"],
         ],
     )
 
@@ -4852,12 +4864,12 @@ def test_aggregation_operator_count_values():
         '{"resultType": "matrix", "result": [{"metric": {"shape": "0"}, "values": [[110, "4"], [120, "2"], [150, "1"]]}, {"metric": {"shape": "100"}, "values": [[130, "2"]]}, {"metric": {"shape": "1000"}, "values": [[150, "1"]]}, {"metric": {"shape": "700"}, "values": [[140, "1"]]}]}',
         [
             [
-                "[('shape','0')]",
+                "{'shape':'0'}",
                 "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:00.000',2),('1970-01-01 00:02:30.000',1)]",
             ],
-            ["[('shape','100')]", "[('1970-01-01 00:02:10.000',2)]"],
-            ["[('shape','1000')]", "[('1970-01-01 00:02:30.000',1)]"],
-            ["[('shape','700')]", "[('1970-01-01 00:02:20.000',1)]"],
+            ["{'shape':'100'}", "[('1970-01-01 00:02:10.000',2)]"],
+            ["{'shape':'1000'}", "[('1970-01-01 00:02:30.000',1)]"],
+            ["{'shape':'700'}", "[('1970-01-01 00:02:20.000',1)]"],
         ],
     )
 
@@ -4868,27 +4880,27 @@ def test_aggregation_operator_count_values():
         '{"resultType": "matrix", "result": [{"metric": {"size": "l", "value": "0"}, "values": [[110, "2"], [120, "1"]]}, {"metric": {"size": "l", "value": "100"}, "values": [[130, "2"]]}, {"metric": {"size": "l", "value": "1000"}, "values": [[150, "1"]]}, {"metric": {"size": "s", "value": "0"}, "values": [[110, "1"], [120, "1"]]}, {"metric": {"size": "s", "value": "700"}, "values": [[140, "1"]]}, {"metric": {"size": "xl", "value": "0"}, "values": [[110, "1"], [150, "1"]]}]}',
         [
             [
-                "[('size','l'),('value','0')]",
+                "{'size':'l','value':'0'}",
                 "[('1970-01-01 00:01:50.000',2),('1970-01-01 00:02:00.000',1)]",
             ],
             [
-                "[('size','l'),('value','100')]",
+                "{'size':'l','value':'100'}",
                 "[('1970-01-01 00:02:10.000',2)]",
             ],
             [
-                "[('size','l'),('value','1000')]",
+                "{'size':'l','value':'1000'}",
                 "[('1970-01-01 00:02:30.000',1)]",
             ],
             [
-                "[('size','s'),('value','0')]",
+                "{'size':'s','value':'0'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1)]",
             ],
             [
-                "[('size','s'),('value','700')]",
+                "{'size':'s','value':'700'}",
                 "[('1970-01-01 00:02:20.000',1)]",
             ],
             [
-                "[('size','xl'),('value','0')]",
+                "{'size':'xl','value':'0'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
         ],
@@ -4902,15 +4914,15 @@ def test_aggregation_operator_count_values():
         '{"resultType": "matrix", "result": [{"metric": {"size": "l"}, "values": [[110, "2"], [120, "1"], [130, "2"], [150, "1"]]}, {"metric": {"size": "s"}, "values": [[110, "1"], [120, "1"], [140, "1"]]}, {"metric": {"size": "xl"}, "values": [[110, "1"], [150, "1"]]}]}',
         [
             [
-                "[('size','l')]",
+                "{'size':'l'}",
                 "[('1970-01-01 00:01:50.000',2),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',2),('1970-01-01 00:02:30.000',1)]",
             ],
             [
-                "[('size','s')]",
+                "{'size':'s'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:20.000',1)]",
             ],
             [
-                "[('size','xl')]",
+                "{'size':'xl'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
         ],
@@ -4924,27 +4936,27 @@ def test_aggregation_operator_count_values():
         '{"resultType": "matrix", "result": [{"metric": {"size": "l", "value": "0"}, "values": [[110, "2"], [120, "1"]]}, {"metric": {"size": "l", "value": "100"}, "values": [[130, "2"]]}, {"metric": {"size": "l", "value": "1000"}, "values": [[150, "1"]]}, {"metric": {"size": "s", "value": "0"}, "values": [[110, "1"], [120, "1"]]}, {"metric": {"size": "s", "value": "700"}, "values": [[140, "1"]]}, {"metric": {"size": "xl", "value": "0"}, "values": [[110, "1"], [150, "1"]]}]}',
         [
             [
-                "[('size','l'),('value','0')]",
+                "{'size':'l','value':'0'}",
                 "[('1970-01-01 00:01:50.000',2),('1970-01-01 00:02:00.000',1)]",
             ],
             [
-                "[('size','l'),('value','100')]",
+                "{'size':'l','value':'100'}",
                 "[('1970-01-01 00:02:10.000',2)]",
             ],
             [
-                "[('size','l'),('value','1000')]",
+                "{'size':'l','value':'1000'}",
                 "[('1970-01-01 00:02:30.000',1)]",
             ],
             [
-                "[('size','s'),('value','0')]",
+                "{'size':'s','value':'0'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1)]",
             ],
             [
-                "[('size','s'),('value','700')]",
+                "{'size':'s','value':'700'}",
                 "[('1970-01-01 00:02:20.000',1)]",
             ],
             [
-                "[('size','xl'),('value','0')]",
+                "{'size':'xl','value':'0'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
         ],
@@ -4962,7 +4974,7 @@ def test_aggregation_operator_count_values():
         'count_values("value", vector(0.00000001))',
         120,
         '{"resultType": "vector", "result": [{"metric": {"value": "0.00000001"}, "value": [120, "1"]}]}',
-        [["[('value','0.00000001')]", "1970-01-01 00:02:00.000", 1]],
+        [["{'value':'0.00000001'}", "1970-01-01 00:02:00.000", 1]],
     )
 
     do_query_test(
@@ -4971,7 +4983,7 @@ def test_aggregation_operator_count_values():
         '{"resultType": "vector", "result": [{"metric": {"value": "1000000000000000100"}, "value": [120, "1"]}]}',
         [
             [
-                "[('value','1000000000000000100')]",
+                "{'value':'1000000000000000100'}",
                 "1970-01-01 00:02:00.000",
                 1,
             ]
@@ -4982,21 +4994,21 @@ def test_aggregation_operator_count_values():
         'count_values("value", vector(-0))',
         120,
         '{"resultType": "vector", "result": [{"metric": {"value": "-0"}, "value": [120, "1"]}]}',
-        [["[('value','-0')]", "1970-01-01 00:02:00.000", 1]],
+        [["{'value':'-0'}", "1970-01-01 00:02:00.000", 1]],
     )
 
     do_query_test(
         'count_values("value", vector(NaN))',
         120,
         '{"resultType": "vector", "result": [{"metric": {"value": "NaN"}, "value": [120, "1"]}]}',
-        [["[('value','NaN')]", "1970-01-01 00:02:00.000", 1]],
+        [["{'value':'NaN'}", "1970-01-01 00:02:00.000", 1]],
     )
 
     do_query_test(
         'count_values("value", vector(+Inf))',
         120,
         '{"resultType": "vector", "result": [{"metric": {"value": "+Inf"}, "value": [120, "1"]}]}',
-        [["[('value','+Inf')]", "1970-01-01 00:02:00.000", 1]],
+        [["{'value':'+Inf'}", "1970-01-01 00:02:00.000", 1]],
     )
 
     # The metric name is a valid destination label and must survive finalization.
@@ -5004,7 +5016,7 @@ def test_aggregation_operator_count_values():
         'count_values("__name__", vector(5))',
         120,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "5"}, "value": [120, "1"]}]}',
-        [["[('__name__','5')]", "1970-01-01 00:02:00.000", 1]],
+        [["{'__name__':'5'}", "1970-01-01 00:02:00.000", 1]],
     )
 
     # `by` implicitly keeps the destination label, so `__name__` stays in the result
@@ -5015,27 +5027,27 @@ def test_aggregation_operator_count_values():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "0", "size": "l"}, "values": [[110, "2"], [120, "1"]]}, {"metric": {"__name__": "0", "size": "s"}, "values": [[110, "1"], [120, "1"]]}, {"metric": {"__name__": "0", "size": "xl"}, "values": [[110, "1"], [150, "1"]]}, {"metric": {"__name__": "100", "size": "l"}, "values": [[130, "2"]]}, {"metric": {"__name__": "1000", "size": "l"}, "values": [[150, "1"]]}, {"metric": {"__name__": "700", "size": "s"}, "values": [[140, "1"]]}]}',
         [
             [
-                "[('__name__','0'),('size','l')]",
+                "{'__name__':'0','size':'l'}",
                 "[('1970-01-01 00:01:50.000',2),('1970-01-01 00:02:00.000',1)]",
             ],
             [
-                "[('__name__','0'),('size','s')]",
+                "{'__name__':'0','size':'s'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1)]",
             ],
             [
-                "[('__name__','0'),('size','xl')]",
+                "{'__name__':'0','size':'xl'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
             [
-                "[('__name__','100'),('size','l')]",
+                "{'__name__':'100','size':'l'}",
                 "[('1970-01-01 00:02:10.000',2)]",
             ],
             [
-                "[('__name__','1000'),('size','l')]",
+                "{'__name__':'1000','size':'l'}",
                 "[('1970-01-01 00:02:30.000',1)]",
             ],
             [
-                "[('__name__','700'),('size','s')]",
+                "{'__name__':'700','size':'s'}",
                 "[('1970-01-01 00:02:20.000',1)]",
             ],
         ],
@@ -5049,15 +5061,15 @@ def test_aggregation_operator_count_values():
         '{"resultType": "matrix", "result": [{"metric": {"size": "l"}, "values": [[110, "2"], [120, "1"], [130, "2"], [150, "1"]]}, {"metric": {"size": "s"}, "values": [[110, "1"], [120, "1"], [140, "1"]]}, {"metric": {"size": "xl"}, "values": [[110, "1"], [150, "1"]]}]}',
         [
             [
-                "[('size','l')]",
+                "{'size':'l'}",
                 "[('1970-01-01 00:01:50.000',2),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',2),('1970-01-01 00:02:30.000',1)]",
             ],
             [
-                "[('size','s')]",
+                "{'size':'s'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:20.000',1)]",
             ],
             [
-                "[('size','xl')]",
+                "{'size':'xl'}",
                 "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:30.000',1)]",
             ],
         ],
@@ -5069,7 +5081,7 @@ def test_aggregation_operator_count_values():
         'count_values("value label", vector(5))',
         120,
         '{"resultType": "vector", "result": [{"metric": {"value label": "5"}, "value": [120, "1"]}]}',
-        [["[('value label','5')]", "1970-01-01 00:02:00.000", 1]],
+        [["{'value label':'5'}", "1970-01-01 00:02:00.000", 1]],
     )
 
     do_query_test_expect_error(
@@ -5085,14 +5097,14 @@ def test_aggregation_operators():
         "sum(bar)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "73"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", 73]],
+        [["{}", "1970-01-01 00:02:00.000", 73]],
     )
 
     do_query_test(
         "sum(last_over_time(bar[10]))[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "30"], [120, "56"], [130, "140"], [140, "700"], [150, "1030"]]}]}',
-        [["[]", "[('1970-01-01 00:01:50.000',30),('1970-01-01 00:02:00.000',56),('1970-01-01 00:02:10.000',140),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',1030)]"]],
+        [["{}", "[('1970-01-01 00:01:50.000',30),('1970-01-01 00:02:00.000',56),('1970-01-01 00:02:10.000',140),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',1030)]"]],
     )
 
     do_query_test(
@@ -5107,9 +5119,9 @@ def test_aggregation_operators():
         120,
         '{"resultType": "vector", "result": [{"metric": {"size": "l"}, "value": [120, "25"]}, {"metric": {"size": "s"}, "value": [120, "40"]}, {"metric": {"size": "xl"}, "value": [120, "8"]}]}',
         [
-            ["[('size','l')]", "1970-01-01 00:02:00.000", 25],
-            ["[('size','s')]", "1970-01-01 00:02:00.000", 40],
-            ["[('size','xl')]", "1970-01-01 00:02:00.000", 8],
+            ["{'size':'l'}", "1970-01-01 00:02:00.000", 25],
+            ["{'size':'s'}", "1970-01-01 00:02:00.000", 40],
+            ["{'size':'xl'}", "1970-01-01 00:02:00.000", 8],
         ],
     )
 
@@ -5118,9 +5130,9 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"size": "l"}, "values": [[110, "19"], [120, "16"], [130, "140"], [150, "1000"]]}, {"metric": {"size": "s"}, "values": [[110, "3"], [120, "40"], [140, "700"]]}, {"metric": {"size": "xl"}, "values": [[110, "8"], [150, "30"]]}]}',
         [
-            ["[('size','l')]", "[('1970-01-01 00:01:50.000',19),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',140),('1970-01-01 00:02:30.000',1000)]"],
-            ["[('size','s')]", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
-            ["[('size','xl')]", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]"],
+            ["{'size':'l'}", "[('1970-01-01 00:01:50.000',19),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',140),('1970-01-01 00:02:30.000',1000)]"],
+            ["{'size':'s'}", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
+            ["{'size':'xl'}", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]"],
         ],
     )
 
@@ -5129,9 +5141,9 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"size": "l"}, "values": [[110, "2"], [120, "1"], [130, "2"], [150, "1"]]}, {"metric": {"size": "s"}, "values": [[110, "1"], [120, "1"], [140, "1"]]}, {"metric": {"size": "xl"}, "values": [[110, "1"], [150, "1"]]}]}',
         [
-            ["[('size','l')]", "[('1970-01-01 00:01:50.000',2),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',2),('1970-01-01 00:02:30.000',1)]"],
-            ["[('size','s')]", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:20.000',1)]"],
-            ["[('size','xl')]", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:30.000',1)]"],
+            ["{'size':'l'}", "[('1970-01-01 00:01:50.000',2),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',2),('1970-01-01 00:02:30.000',1)]"],
+            ["{'size':'s'}", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:20.000',1)]"],
+            ["{'size':'xl'}", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:30.000',1)]"],
         ],
     )
 
@@ -5147,9 +5159,9 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"size": "l"}, "values": [[110, "9.5"], [120, "16"], [130, "70"], [150, "1000"]]}, {"metric": {"size": "s"}, "values": [[110, "3"], [120, "40"], [140, "700"]]}, {"metric": {"size": "xl"}, "values": [[110, "8"], [150, "30"]]}]}',
         [
-            ["[('size','l')]", "[('1970-01-01 00:01:50.000',9.5),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',70),('1970-01-01 00:02:30.000',1000)]"],
-            ["[('size','s')]", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
-            ["[('size','xl')]", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]"],
+            ["{'size':'l'}", "[('1970-01-01 00:01:50.000',9.5),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',70),('1970-01-01 00:02:30.000',1000)]"],
+            ["{'size':'s'}", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
+            ["{'size':'xl'}", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]"],
         ],
     )
 
@@ -5157,21 +5169,21 @@ def test_aggregation_operators():
         "min(last_over_time(bar[10]))[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "3"], [120, "16"], [130, "50"], [140, "700"], [150, "30"]]}]}',
-        [["[]", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',30)]"]],
+        [["{}", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',30)]"]],
     )
 
     do_query_test(
         "max(last_over_time(bar[10]))[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "10"], [120, "40"], [130, "90"], [140, "700"], [150, "1000"]]}]}',
-        [["[]", "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:10.000',90),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',1000)]"]],
+        [["{}", "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:10.000',90),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',1000)]"]],
     )
 
     do_query_test(
         "stddev(last_over_time(bar[10]))[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "2.692582403567252"], [120, "12"], [130, "20"], [140, "0"], [150, "485"]]}]}',
-        [["[]", "[('1970-01-01 00:01:50.000',2.692582403567252),('1970-01-01 00:02:00.000',12),('1970-01-01 00:02:10.000',20),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',485)]"]],
+        [["{}", "[('1970-01-01 00:01:50.000',2.692582403567252),('1970-01-01 00:02:00.000',12),('1970-01-01 00:02:10.000',20),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',485)]"]],
         eps=1e-9,
     )
 
@@ -5179,7 +5191,7 @@ def test_aggregation_operators():
         "stdvar(last_over_time(bar[10]))[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "7.25"], [120, "144"], [130, "400"], [140, "0"], [150, "235225"]]}]}',
-        [["[]", "[('1970-01-01 00:01:50.000',7.25),('1970-01-01 00:02:00.000',144),('1970-01-01 00:02:10.000',400),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',235225)]"]],
+        [["{}", "[('1970-01-01 00:01:50.000',7.25),('1970-01-01 00:02:00.000',144),('1970-01-01 00:02:10.000',400),('1970-01-01 00:02:20.000',0),('1970-01-01 00:02:30.000',235225)]"]],
         eps=1e-9,
     )
 
@@ -5188,14 +5200,14 @@ def test_aggregation_operators():
         "stddev(large_values)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "0"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", 0]],
+        [["{}", "1970-01-01 00:02:00.000", 0]],
     )
 
     do_query_test(
         "stdvar(large_values)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "0"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", 0]],
+        [["{}", "1970-01-01 00:02:00.000", 0]],
     )
 
     # A NaN or an infinite sample makes its group NaN. A group with one finite sample is 0.
@@ -5205,7 +5217,7 @@ def test_aggregation_operators():
                 f"{operator}({metric})",
                 120,
                 '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "NaN"]}]}',
-                [["[]", "1970-01-01 00:02:00.000", "nan"]],
+                [["{}", "1970-01-01 00:02:00.000", "nan"]],
             )
 
             # A range query, so both sides sort the groups by labels.
@@ -5216,9 +5228,9 @@ def test_aggregation_operators():
                 10,
                 '{"resultType": "matrix", "result": [{"metric": {"label": "a"}, "values": [[120, "0"]]}, {"metric": {"label": "b"}, "values": [[120, "0"]]}, {"metric": {"label": "c"}, "values": [[120, "NaN"]]}]}',
                 [
-                    ["[('label','a')]", "[('1970-01-01 00:02:00.000',0)]"],
-                    ["[('label','b')]", "[('1970-01-01 00:02:00.000',0)]"],
-                    ["[('label','c')]", "[('1970-01-01 00:02:00.000',nan)]"],
+                    ["{'label':'a'}", "[('1970-01-01 00:02:00.000',0)]"],
+                    ["{'label':'b'}", "[('1970-01-01 00:02:00.000',0)]"],
+                    ["{'label':'c'}", "[('1970-01-01 00:02:00.000',nan)]"],
                 ],
             )
 
@@ -5228,7 +5240,7 @@ def test_aggregation_operators():
                 f"{operator}({metric})",
                 120,
                 '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "NaN"]}]}',
-                [["[]", "1970-01-01 00:02:00.000", "nan"]],
+                [["{}", "1970-01-01 00:02:00.000", "nan"]],
             )
 
     # group replaces all values with 1.
@@ -5238,9 +5250,9 @@ def test_aggregation_operators():
         120,
         '{"resultType": "vector", "result": [{"metric": {"size": "l"}, "value": [120, "1"]}, {"metric": {"size": "s"}, "value": [120, "1"]}, {"metric": {"size": "xl"}, "value": [120, "1"]}]}',
         [
-            ["[('size','l')]", "1970-01-01 00:02:00.000", 1],
-            ["[('size','s')]", "1970-01-01 00:02:00.000", 1],
-            ["[('size','xl')]", "1970-01-01 00:02:00.000", 1],
+            ["{'size':'l'}", "1970-01-01 00:02:00.000", 1],
+            ["{'size':'s'}", "1970-01-01 00:02:00.000", 1],
+            ["{'size':'xl'}", "1970-01-01 00:02:00.000", 1],
         ],
     )
 
@@ -5249,9 +5261,9 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"size": "l"}, "values": [[110, "1"], [120, "1"], [130, "1"], [150, "1"]]}, {"metric": {"size": "s"}, "values": [[110, "1"], [120, "1"], [140, "1"]]}, {"metric": {"size": "xl"}, "values": [[110, "1"], [150, "1"]]}]}',
         [
-            ["[('size','l')]", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:30.000',1)]"],
-            ["[('size','s')]", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:20.000',1)]"],
-            ["[('size','xl')]", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:30.000',1)]"],
+            ["{'size':'l'}", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',1),('1970-01-01 00:02:30.000',1)]"],
+            ["{'size':'s'}", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:20.000',1)]"],
+            ["{'size':'xl'}", "[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:30.000',1)]"],
         ],
     )
 
@@ -5259,7 +5271,7 @@ def test_aggregation_operators():
         "quantile(0.5, last_over_time(bar[10]))[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "8.5"], [120, "28"], [130, "70"], [140, "700"], [150, "515"]]}]}',
-        [["[]", "[('1970-01-01 00:01:50.000',8.5),('1970-01-01 00:02:00.000',28),('1970-01-01 00:02:10.000',70),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',515)]"]],
+        [["{}", "[('1970-01-01 00:01:50.000',8.5),('1970-01-01 00:02:00.000',28),('1970-01-01 00:02:10.000',70),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',515)]"]],
     )
 
     do_query_test(
@@ -5275,14 +5287,14 @@ def test_aggregation_operators():
         "quantile(-0.5, bar)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "-Inf"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "-inf"]],
+        [["{}", "1970-01-01 00:02:00.000", "-inf"]],
     )
 
     do_query_test(
         "quantile(1.5, bar)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "+Inf"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "inf"]],
+        [["{}", "1970-01-01 00:02:00.000", "inf"]],
     )
 
     # phi NaN -> NaN for every group; the result must keep the input time grid.
@@ -5290,7 +5302,7 @@ def test_aggregation_operators():
         "quantile(NaN, last_over_time(bar[10]))[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "NaN"], [120, "NaN"], [130, "NaN"], [140, "NaN"], [150, "NaN"]]}]}',
-        [["[]", "[('1970-01-01 00:01:50.000',nan),('1970-01-01 00:02:00.000',nan),('1970-01-01 00:02:10.000',nan),('1970-01-01 00:02:20.000',nan),('1970-01-01 00:02:30.000',nan)]"]],
+        [["{}", "[('1970-01-01 00:01:50.000',nan),('1970-01-01 00:02:00.000',nan),('1970-01-01 00:02:10.000',nan),('1970-01-01 00:02:20.000',nan),('1970-01-01 00:02:30.000',nan)]"]],
     )
 
     # Out-of-range phi with grouping: every group gets the constant at exactly the
@@ -5301,9 +5313,9 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"size": "l"}, "values": [[110, "+Inf"], [120, "+Inf"], [130, "+Inf"], [150, "+Inf"]]}, {"metric": {"size": "s"}, "values": [[110, "+Inf"], [120, "+Inf"], [140, "+Inf"]]}, {"metric": {"size": "xl"}, "values": [[110, "+Inf"], [150, "+Inf"]]}]}',
         [
-            ["[('size','l')]", "[('1970-01-01 00:01:50.000',inf),('1970-01-01 00:02:00.000',inf),('1970-01-01 00:02:10.000',inf),('1970-01-01 00:02:30.000',inf)]"],
-            ["[('size','s')]", "[('1970-01-01 00:01:50.000',inf),('1970-01-01 00:02:00.000',inf),('1970-01-01 00:02:20.000',inf)]"],
-            ["[('size','xl')]", "[('1970-01-01 00:01:50.000',inf),('1970-01-01 00:02:30.000',inf)]"],
+            ["{'size':'l'}", "[('1970-01-01 00:01:50.000',inf),('1970-01-01 00:02:00.000',inf),('1970-01-01 00:02:10.000',inf),('1970-01-01 00:02:30.000',inf)]"],
+            ["{'size':'s'}", "[('1970-01-01 00:01:50.000',inf),('1970-01-01 00:02:00.000',inf),('1970-01-01 00:02:20.000',inf)]"],
+            ["{'size':'xl'}", "[('1970-01-01 00:01:50.000',inf),('1970-01-01 00:02:30.000',inf)]"],
         ],
     )
 
@@ -5312,9 +5324,9 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"size": "l"}, "values": [[110, "-Inf"], [120, "-Inf"], [130, "-Inf"], [150, "-Inf"]]}, {"metric": {"size": "s"}, "values": [[110, "-Inf"], [120, "-Inf"], [140, "-Inf"]]}, {"metric": {"size": "xl"}, "values": [[110, "-Inf"], [150, "-Inf"]]}]}',
         [
-            ["[('size','l')]", "[('1970-01-01 00:01:50.000',-inf),('1970-01-01 00:02:00.000',-inf),('1970-01-01 00:02:10.000',-inf),('1970-01-01 00:02:30.000',-inf)]"],
-            ["[('size','s')]", "[('1970-01-01 00:01:50.000',-inf),('1970-01-01 00:02:00.000',-inf),('1970-01-01 00:02:20.000',-inf)]"],
-            ["[('size','xl')]", "[('1970-01-01 00:01:50.000',-inf),('1970-01-01 00:02:30.000',-inf)]"],
+            ["{'size':'l'}", "[('1970-01-01 00:01:50.000',-inf),('1970-01-01 00:02:00.000',-inf),('1970-01-01 00:02:10.000',-inf),('1970-01-01 00:02:30.000',-inf)]"],
+            ["{'size':'s'}", "[('1970-01-01 00:01:50.000',-inf),('1970-01-01 00:02:00.000',-inf),('1970-01-01 00:02:20.000',-inf)]"],
+            ["{'size':'xl'}", "[('1970-01-01 00:01:50.000',-inf),('1970-01-01 00:02:30.000',-inf)]"],
         ],
     )
 
@@ -5333,14 +5345,14 @@ def test_aggregation_operators():
         "quantile(scalar(vector(-0.5)), bar)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "-Inf"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "-inf"]],
+        [["{}", "1970-01-01 00:02:00.000", "-inf"]],
     )
 
     do_query_test(
         "quantile(scalar(vector(1.5)), bar)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "+Inf"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "inf"]],
+        [["{}", "1970-01-01 00:02:00.000", "inf"]],
     )
 
     # An in-range runtime scalar phi must keep behaving exactly like the literal phi:
@@ -5349,14 +5361,14 @@ def test_aggregation_operators():
         "quantile(0.5, bar)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "12.5"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "12.5"]],
+        [["{}", "1970-01-01 00:02:00.000", "12.5"]],
     )
 
     do_query_test(
         "quantile(scalar(vector(0.5)), bar)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "12.5"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "12.5"]],
+        [["{}", "1970-01-01 00:02:00.000", "12.5"]],
     )
 
     # The `scalar(vector(<literal>))` phi above is converted to a constant before the
@@ -5369,28 +5381,28 @@ def test_aggregation_operators():
         "quantile(scalar(vector(time())) * 0 - 0.5, bar)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "-Inf"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "-inf"]],
+        [["{}", "1970-01-01 00:02:00.000", "-inf"]],
     )
 
     do_query_test(
         "quantile(scalar(vector(time())) * 0 + 1.5, bar)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "+Inf"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "inf"]],
+        [["{}", "1970-01-01 00:02:00.000", "inf"]],
     )
 
     do_query_test(
         "quantile(scalar(vector(time())) * 0 + NaN, bar)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "NaN"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "nan"]],
+        [["{}", "1970-01-01 00:02:00.000", "nan"]],
     )
 
     do_query_test(
         "quantile(scalar(vector(time())) * 0 + 0.5, bar)",
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "12.5"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "12.5"]],
+        [["{}", "1970-01-01 00:02:00.000", "12.5"]],
     )
 
     # A phi computed from stored data cannot be known before the query runs:
@@ -5400,14 +5412,14 @@ def test_aggregation_operators():
         'quantile(scalar(http_errors{http_code="404"}) - 5.5, bar)',
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "-Inf"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "-inf"]],
+        [["{}", "1970-01-01 00:02:00.000", "-inf"]],
     )
 
     do_query_test(
         'quantile(scalar(http_errors{http_code="404"}) / 10, bar)',
         120,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [120, "12.5"]}]}',
-        [["[]", "1970-01-01 00:02:00.000", "12.5"]],
+        [["{}", "1970-01-01 00:02:00.000", "12.5"]],
     )
 
     # The runtime out-of-range check must also keep the input time grid when the
@@ -5416,17 +5428,8 @@ def test_aggregation_operators():
         "quantile(0 - 0.5, last_over_time(bar[10]))[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "-Inf"], [120, "-Inf"], [130, "-Inf"], [140, "-Inf"], [150, "-Inf"]]}]}',
-        [["[]", "[('1970-01-01 00:01:50.000',-inf),('1970-01-01 00:02:00.000',-inf),('1970-01-01 00:02:10.000',-inf),('1970-01-01 00:02:20.000',-inf),('1970-01-01 00:02:30.000',-inf)]"]],
+        [["{}", "[('1970-01-01 00:01:50.000',-inf),('1970-01-01 00:02:00.000',-inf),('1970-01-01 00:02:10.000',-inf),('1970-01-01 00:02:20.000',-inf),('1970-01-01 00:02:30.000',-inf)]"]],
     )
-
-    # FIXME: quantile with phi depending on timestamp is not implemented yet.
-    # phi = scalar(time()) / 200 varies per subquery step: 0.55, 0.60, 0.65, 0.70, 0.75.
-    # do_query_test(
-    #     "quantile(time() / 200, last_over_time(bar[10]))[50:10]",
-    #     150,
-    #     '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "8.65"], [120, "30.4"], [130, "76"], [140, "700"], [150, "757.5"]]}]}',
-    #     [["[]", "[('1970-01-01 00:01:50.000',8.65),('1970-01-01 00:02:00.000',30.4),('1970-01-01 00:02:10.000',76),('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',757.5)]"]],
-    # )
 
     # topk keeps all tags.
     do_query_test(
@@ -5434,8 +5437,8 @@ def test_aggregation_operators():
         140,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "value": [140, "90"]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "value": [140, "700"]}]}',
         [
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "1970-01-01 00:02:20.000", 90],
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "1970-01-01 00:02:20.000", 700],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "1970-01-01 00:02:20.000", 90],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "1970-01-01 00:02:20.000", 700],
         ],
     )
 
@@ -5444,10 +5447,10 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "values": [[110, "10"], [120, "16"], [130, "50"], [150, "1000"]]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "values": [[110, "9"], [130, "90"]]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[120, "40"], [140, "700"]]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "values": [[150, "30"]]}]}',
         [
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:30.000',1000)]"],
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "[('1970-01-01 00:01:50.000',9),('1970-01-01 00:02:10.000',90)]"],
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "[('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "[('1970-01-01 00:02:30.000',30)]"],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:30.000',1000)]"],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "[('1970-01-01 00:01:50.000',9),('1970-01-01 00:02:10.000',90)]"],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "[('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "[('1970-01-01 00:02:30.000',30)]"],
         ],
     )
 
@@ -5456,10 +5459,10 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "values": [[110, "10"], [120, "16"], [150, "1000"]]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "values": [[130, "90"]]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[110, "3"], [120, "40"], [140, "700"]]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "values": [[110, "8"], [150, "30"]]}]}',
         [
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:30.000',1000)]"],
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "[('1970-01-01 00:02:10.000',90)]"],
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]"],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:30.000',1000)]"],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "[('1970-01-01 00:02:10.000',90)]"],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]"],
         ],
     )
 
@@ -5469,11 +5472,11 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "values": [[150, "1000"]]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "values": [[140, "90"]]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[140, "700"], [150, "700"]]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "values": [[140, "8"], [150, "30"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[140, "80"], [150, "80"]]}]}',
         [
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "[('1970-01-01 00:02:30.000',1000)]"],
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "[('1970-01-01 00:02:20.000',90)]"],
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "[('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',700)]"],
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "[('1970-01-01 00:02:20.000',8),('1970-01-01 00:02:30.000',30)]"],
-            ["[('__name__','foo'),('shape','triangle'),('size','m')]", "[('1970-01-01 00:02:20.000',80),('1970-01-01 00:02:30.000',80)]"],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "[('1970-01-01 00:02:30.000',1000)]"],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "[('1970-01-01 00:02:20.000',90)]"],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "[('1970-01-01 00:02:20.000',700),('1970-01-01 00:02:30.000',700)]"],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "[('1970-01-01 00:02:20.000',8),('1970-01-01 00:02:30.000',30)]"],
+            ["{'__name__':'foo','shape':'triangle','size':'m'}", "[('1970-01-01 00:02:20.000',80),('1970-01-01 00:02:30.000',80)]"],
         ],
     )
 
@@ -5482,11 +5485,11 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "values": [[110, "10"], [150, "1000"]]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "values": [[130, "90"]]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[120, "40"], [140, "700"]]}, {"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[120, "80"], [130, "80"], [140, "80"], [150, "80"]]}]}',
         [
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:30.000',1000)]"],
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "[('1970-01-01 00:02:10.000',90)]"],
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "[('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
-            ["[('__name__','foo'),('shape','circle'),('size','l')]", "[('1970-01-01 00:01:50.000',16)]"],
-            ["[('__name__','foo'),('shape','triangle'),('size','m')]", "[('1970-01-01 00:02:00.000',80),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',80),('1970-01-01 00:02:30.000',80)]"],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "[('1970-01-01 00:01:50.000',10),('1970-01-01 00:02:30.000',1000)]"],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "[('1970-01-01 00:02:10.000',90)]"],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "[('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
+            ["{'__name__':'foo','shape':'circle','size':'l'}", "[('1970-01-01 00:01:50.000',16)]"],
+            ["{'__name__':'foo','shape':'triangle','size':'m'}", "[('1970-01-01 00:02:00.000',80),('1970-01-01 00:02:10.000',80),('1970-01-01 00:02:20.000',80),('1970-01-01 00:02:30.000',80)]"],
         ],
     )
 
@@ -5511,13 +5514,13 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "values": [[130, "50"], [150, "1000"]]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "values": [[130, "90"]]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[120, "40"], [140, "700"]]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "values": [[150, "30"]]}, {"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[130, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[120, "80"]]}]}',
         [
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "[('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:30.000',1000)]"],
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "[('1970-01-01 00:02:10.000',90)]"],
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "[('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "[('1970-01-01 00:02:30.000',30)]"],
-            ["[('__name__','foo'),('shape','circle'),('size','l')]", "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:30.000',16)]"],
-            ["[('__name__','foo'),('shape','square'),('size','s')]", "[('1970-01-01 00:02:10.000',40)]"],
-            ["[('__name__','foo'),('shape','triangle'),('size','m')]", "[('1970-01-01 00:02:00.000',80)]"],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "[('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:30.000',1000)]"],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "[('1970-01-01 00:02:10.000',90)]"],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "[('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "[('1970-01-01 00:02:30.000',30)]"],
+            ["{'__name__':'foo','shape':'circle','size':'l'}", "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:30.000',16)]"],
+            ["{'__name__':'foo','shape':'square','size':'s'}", "[('1970-01-01 00:02:10.000',40)]"],
+            ["{'__name__':'foo','shape':'triangle','size':'m'}", "[('1970-01-01 00:02:00.000',80)]"],
         ],
     )
 
@@ -5533,8 +5536,8 @@ def test_aggregation_operators():
         140,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "value": [140, "50"]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "value": [140, "8"]}]}',
         [
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "1970-01-01 00:02:20.000", 50],
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "1970-01-01 00:02:20.000", 8],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "1970-01-01 00:02:20.000", 50],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "1970-01-01 00:02:20.000", 8],
         ],
     )
 
@@ -5543,10 +5546,10 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "values": [[120, "16"], [130, "50"], [150, "1000"]]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "values": [[130, "90"]]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[110, "3"], [120, "40"], [140, "700"]]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "values": [[110, "8"], [150, "30"]]}]}',
         [
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "[('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:30.000',1000)]"],
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "[('1970-01-01 00:02:10.000',90)]"],
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]"],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "[('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:30.000',1000)]"],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "[('1970-01-01 00:02:10.000',90)]"],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]"],
         ],
     )
 
@@ -5555,10 +5558,10 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "values": [[120, "16"], [130, "50"], [150, "1000"]]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "values": [[110, "9"]]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[110, "3"], [120, "40"], [140, "700"]]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "values": [[110, "8"], [150, "30"]]}]}',
         [
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "[('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:30.000',1000)]"],
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "[('1970-01-01 00:01:50.000',9)]"],
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]"],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "[('1970-01-01 00:02:00.000',16),('1970-01-01 00:02:10.000',50),('1970-01-01 00:02:30.000',1000)]"],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "[('1970-01-01 00:01:50.000',9)]"],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',3),('1970-01-01 00:02:00.000',40),('1970-01-01 00:02:20.000',700)]"],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:30.000',30)]"],
         ],
     )
 
@@ -5568,10 +5571,10 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "values": [[140, "8"], [150, "30"]]}, {"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[140, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[140, "40"], [150, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[140, "80"], [150, "80"]]}]}',
         [
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "[('1970-01-01 00:02:20.000',8),('1970-01-01 00:02:30.000',30)]"],
-            ["[('__name__','foo'),('shape','circle'),('size','l')]", "[('1970-01-01 00:02:20.000',16),('1970-01-01 00:02:30.000',16)]"],
-            ["[('__name__','foo'),('shape','square'),('size','s')]", "[('1970-01-01 00:02:20.000',40),('1970-01-01 00:02:30.000',40)]"],
-            ["[('__name__','foo'),('shape','triangle'),('size','m')]", "[('1970-01-01 00:02:20.000',80),('1970-01-01 00:02:30.000',80)]"],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "[('1970-01-01 00:02:20.000',8),('1970-01-01 00:02:30.000',30)]"],
+            ["{'__name__':'foo','shape':'circle','size':'l'}", "[('1970-01-01 00:02:20.000',16),('1970-01-01 00:02:30.000',16)]"],
+            ["{'__name__':'foo','shape':'square','size':'s'}", "[('1970-01-01 00:02:20.000',40),('1970-01-01 00:02:30.000',40)]"],
+            ["{'__name__':'foo','shape':'triangle','size':'m'}", "[('1970-01-01 00:02:20.000',80),('1970-01-01 00:02:30.000',80)]"],
         ],
     )
 
@@ -5580,10 +5583,10 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "values": [[110, "3"]]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "values": [[120, "8"], [130, "8"], [140, "8"], [150, "30"]]}, {"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[130, "16"], [140, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [120, "4"]]}]}',
         [
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',3)]"],
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "[('1970-01-01 00:02:00.000',8),('1970-01-01 00:02:10.000',8),('1970-01-01 00:02:20.000',8),('1970-01-01 00:02:30.000',30)]"],
-            ["[('__name__','foo'),('shape','circle'),('size','l')]", "[('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:20.000',16),('1970-01-01 00:02:30.000',16)]"],
-            ["[('__name__','foo'),('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:00.000',4)]"],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',3)]"],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "[('1970-01-01 00:02:00.000',8),('1970-01-01 00:02:10.000',8),('1970-01-01 00:02:20.000',8),('1970-01-01 00:02:30.000',30)]"],
+            ["{'__name__':'foo','shape':'circle','size':'l'}", "[('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:20.000',16),('1970-01-01 00:02:30.000',16)]"],
+            ["{'__name__':'foo','shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:00.000',4)]"],
         ],
     )
 
@@ -5603,9 +5606,9 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [130, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[120, "80"]]}]}',
         [
-            ["[('__name__','foo'),('shape','circle'),('size','l')]", "[('1970-01-01 00:02:30.000',16)]"],
-            ["[('__name__','foo'),('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]"],
-            ["[('__name__','foo'),('shape','triangle'),('size','m')]", "[('1970-01-01 00:02:00.000',80)]"],
+            ["{'__name__':'foo','shape':'circle','size':'l'}", "[('1970-01-01 00:02:30.000',16)]"],
+            ["{'__name__':'foo','shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]"],
+            ["{'__name__':'foo','shape':'triangle','size':'m'}", "[('1970-01-01 00:02:00.000',80)]"],
         ],
     )
 
@@ -5614,9 +5617,9 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[130, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [130, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[110, "8"], [120, "80"]]}]}',
         [
-            ["[('__name__','foo'),('shape','circle'),('size','l')]", "[('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]"],
-            ["[('__name__','foo'),('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]"],
-            ["[('__name__','foo'),('shape','triangle'),('size','m')]", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',80)]"],
+            ["{'__name__':'foo','shape':'circle','size':'l'}", "[('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]"],
+            ["{'__name__':'foo','shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]"],
+            ["{'__name__':'foo','shape':'triangle','size':'m'}", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',80)]"],
         ],
     )
 
@@ -5625,7 +5628,7 @@ def test_aggregation_operators():
         "(count(limitk(2, last_over_time(foo[10]))))[50:10]",
         150,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[110, "2"], [120, "1"], [130, "2"], [150, "1"]]}]}',
-        [["[]", "[('1970-01-01 00:01:50.000',2),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',2),('1970-01-01 00:02:30.000',1)]"]],
+        [["{}", "[('1970-01-01 00:01:50.000',2),('1970-01-01 00:02:00.000',1),('1970-01-01 00:02:10.000',2),('1970-01-01 00:02:30.000',1)]"]],
     )
 
     # limitk(3): returns all 3 series.
@@ -5634,9 +5637,9 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"], [130, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [130, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[110, "8"], [120, "80"]]}]}',
         [
-            ["[('__name__','foo'),('shape','circle'),('size','l')]", "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]"],
-            ["[('__name__','foo'),('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]"],
-            ["[('__name__','foo'),('shape','triangle'),('size','m')]", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',80)]"],
+            ["{'__name__':'foo','shape':'circle','size':'l'}", "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]"],
+            ["{'__name__':'foo','shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]"],
+            ["{'__name__':'foo','shape':'triangle','size':'m'}", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',80)]"],
         ],
     )
 
@@ -5646,9 +5649,9 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[110, "16"], [130, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [130, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[110, "8"], [120, "80"]]}]}',
         [
-            ["[('__name__','foo'),('shape','circle'),('size','l')]", "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]"],
-            ["[('__name__','foo'),('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]"],
-            ["[('__name__','foo'),('shape','triangle'),('size','m')]", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',80)]"],
+            ["{'__name__':'foo','shape':'circle','size':'l'}", "[('1970-01-01 00:01:50.000',16),('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]"],
+            ["{'__name__':'foo','shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]"],
+            ["{'__name__':'foo','shape':'triangle','size':'m'}", "[('1970-01-01 00:01:50.000',8),('1970-01-01 00:02:00.000',80)]"],
         ],
     )
 
@@ -5667,9 +5670,9 @@ def test_aggregation_operators():
         150,
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "foo", "shape": "circle", "size": "l"}, "values": [[130, "16"], [150, "16"]]}, {"metric": {"__name__": "foo", "shape": "square", "size": "s"}, "values": [[110, "4"], [130, "40"]]}, {"metric": {"__name__": "foo", "shape": "triangle", "size": "m"}, "values": [[120, "80"]]}]}',
         [
-            ["[('__name__','foo'),('shape','circle'),('size','l')]", "[('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]"],
-            ["[('__name__','foo'),('shape','square'),('size','s')]", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]"],
-            ["[('__name__','foo'),('shape','triangle'),('size','m')]", "[('1970-01-01 00:02:00.000',80)]"],
+            ["{'__name__':'foo','shape':'circle','size':'l'}", "[('1970-01-01 00:02:10.000',16),('1970-01-01 00:02:30.000',16)]"],
+            ["{'__name__':'foo','shape':'square','size':'s'}", "[('1970-01-01 00:01:50.000',4),('1970-01-01 00:02:10.000',40)]"],
+            ["{'__name__':'foo','shape':'triangle','size':'m'}", "[('1970-01-01 00:02:00.000',80)]"],
         ],
     )
 
@@ -5681,10 +5684,10 @@ def test_sort_functions():
         140,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "value": [140, "8"]}, {"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "value": [140, "50"]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "value": [140, "90"]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "value": [140, "700"]}]}',
         [
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "1970-01-01 00:02:20.000", 8],
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "1970-01-01 00:02:20.000", 50],
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "1970-01-01 00:02:20.000", 90],
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "1970-01-01 00:02:20.000", 700],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "1970-01-01 00:02:20.000", 8],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "1970-01-01 00:02:20.000", 50],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "1970-01-01 00:02:20.000", 90],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "1970-01-01 00:02:20.000", 700],
         ],
     )
 
@@ -5693,10 +5696,10 @@ def test_sort_functions():
         140,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "value": [140, "700"]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "value": [140, "90"]}, {"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "value": [140, "50"]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "value": [140, "8"]}]}',
         [
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "1970-01-01 00:02:20.000", 700],
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "1970-01-01 00:02:20.000", 90],
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "1970-01-01 00:02:20.000", 50],
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "1970-01-01 00:02:20.000", 8],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "1970-01-01 00:02:20.000", 700],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "1970-01-01 00:02:20.000", 90],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "1970-01-01 00:02:20.000", 50],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "1970-01-01 00:02:20.000", 8],
         ],
     )
 
@@ -5706,10 +5709,10 @@ def test_sort_functions():
         140,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "value": [140, "50"]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "value": [140, "90"]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "value": [140, "700"]}, {"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "value": [140, "8"]}]}',
         [
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "1970-01-01 00:02:20.000", 50],
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "1970-01-01 00:02:20.000", 90],
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "1970-01-01 00:02:20.000", 700],
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "1970-01-01 00:02:20.000", 8],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "1970-01-01 00:02:20.000", 50],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "1970-01-01 00:02:20.000", 90],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "1970-01-01 00:02:20.000", 700],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "1970-01-01 00:02:20.000", 8],
         ],
     )
 
@@ -5718,10 +5721,10 @@ def test_sort_functions():
         140,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "bar", "shape": "triangle", "size": "xl"}, "value": [140, "8"]}, {"metric": {"__name__": "bar", "shape": "square", "size": "s"}, "value": [140, "700"]}, {"metric": {"__name__": "bar", "shape": "rectangle", "size": "l"}, "value": [140, "90"]}, {"metric": {"__name__": "bar", "shape": "circle", "size": "l"}, "value": [140, "50"]}]}',
         [
-            ["[('__name__','bar'),('shape','triangle'),('size','xl')]", "1970-01-01 00:02:20.000", 8],
-            ["[('__name__','bar'),('shape','square'),('size','s')]", "1970-01-01 00:02:20.000", 700],
-            ["[('__name__','bar'),('shape','rectangle'),('size','l')]", "1970-01-01 00:02:20.000", 90],
-            ["[('__name__','bar'),('shape','circle'),('size','l')]", "1970-01-01 00:02:20.000", 50],
+            ["{'__name__':'bar','shape':'triangle','size':'xl'}", "1970-01-01 00:02:20.000", 8],
+            ["{'__name__':'bar','shape':'square','size':'s'}", "1970-01-01 00:02:20.000", 700],
+            ["{'__name__':'bar','shape':'rectangle','size':'l'}", "1970-01-01 00:02:20.000", 90],
+            ["{'__name__':'bar','shape':'circle','size':'l'}", "1970-01-01 00:02:20.000", 50],
         ],
     )
 
@@ -5738,7 +5741,7 @@ def test_histogram_quantile():
         "histogram_quantile(0.5, http_request_duration_seconds_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {"job": "api"}, "value": [300, "0.5"]}]}',
-        [["[('job','api')]", "1970-01-01 00:05:00.000", "0.5"]],
+        [["{'job':'api'}", "1970-01-01 00:05:00.000", "0.5"]],
     )
 
     # phi=0.25 -> target rank = 15, falls inside bucket (0.1, 0.5]. Linear interpolation:
@@ -5747,7 +5750,7 @@ def test_histogram_quantile():
         "histogram_quantile(0.25, http_request_duration_seconds_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {"job": "api"}, "value": [300, "0.2"]}]}',
-        [["[('job','api')]", "1970-01-01 00:05:00.000", "0.2"]],
+        [["{'job':'api'}", "1970-01-01 00:05:00.000", "0.2"]],
         eps=1e-12,
     )
 
@@ -5757,7 +5760,7 @@ def test_histogram_quantile():
         "histogram_quantile(0.9, http_request_duration_seconds_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {"job": "api"}, "value": [300, "1"]}]}',
-        [["[('job','api')]", "1970-01-01 00:05:00.000", "1"]],
+        [["{'job':'api'}", "1970-01-01 00:05:00.000", "1"]],
     )
 
     # phi=0.1 -> target rank = 6, falls inside the first bucket (0, 0.1] whose upper
@@ -5767,7 +5770,7 @@ def test_histogram_quantile():
         "histogram_quantile(0.1, http_request_duration_seconds_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {"job": "api"}, "value": [300, "0.06"]}]}',
-        [["[('job','api')]", "1970-01-01 00:05:00.000", "0.06"]],
+        [["{'job':'api'}", "1970-01-01 00:05:00.000", "0.06"]],
         eps=1e-12,
     )
 
@@ -5783,8 +5786,8 @@ def test_histogram_quantile():
         10,
         '{"resultType": "matrix", "result": [{"metric": {"job": "reader"}, "values": [[300, "2.5"]]}, {"metric": {"job": "writer"}, "values": [[300, "1.75"]]}]}',
         [
-            ["[('job','reader')]", "[('1970-01-01 00:05:00.000',2.5)]"],
-            ["[('job','writer')]", "[('1970-01-01 00:05:00.000',1.75)]"],
+            ["{'job':'reader'}", "[('1970-01-01 00:05:00.000',2.5)]"],
+            ["{'job':'writer'}", "[('1970-01-01 00:05:00.000',1.75)]"],
         ],
         eps=1e-12,
     )
@@ -5802,8 +5805,8 @@ def test_histogram_quantile():
         10,
         '{"resultType": "matrix", "result": [{"metric": {"env": "prod", "kind": "a"}, "values": [[300, "0.55"]]}, {"metric": {"env": "prod", "kind": "b"}, "values": [[300, "0.1"]]}]}',
         [
-            ["[('env','prod'),('kind','a')]", "[('1970-01-01 00:05:00.000',0.55)]"],
-            ["[('env','prod'),('kind','b')]", "[('1970-01-01 00:05:00.000',0.1)]"],
+            ["{'env':'prod','kind':'a'}", "[('1970-01-01 00:05:00.000',0.55)]"],
+            ["{'env':'prod','kind':'b'}", "[('1970-01-01 00:05:00.000',0.1)]"],
         ],
         eps=1e-12,
     )
@@ -5819,7 +5822,7 @@ def test_histogram_quantile():
         '{"resultType": "matrix", "result": [{"metric": {"job": "api"}, "values": [[300, "0.5"], [310, "0.5"], [320, "0.5"]]}]}',
         [
             [
-                "[('job','api')]",
+                "{'job':'api'}",
                 "[('1970-01-01 00:05:00.000',0.5),('1970-01-01 00:05:10.000',0.5),('1970-01-01 00:05:20.000',0.5)]",
             ]
         ],
@@ -5831,21 +5834,21 @@ def test_histogram_quantile():
         "histogram_quantile(0.5, only_inf_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [300, "NaN"]}]}',
-        [["[]", "1970-01-01 00:05:00.000", "nan"]],
+        [["{}", "1970-01-01 00:05:00.000", "nan"]],
     )
 
     do_query_test(
         "histogram_quantile(0.5, no_inf_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [300, "NaN"]}]}',
-        [["[]", "1970-01-01 00:05:00.000", "nan"]],
+        [["{}", "1970-01-01 00:05:00.000", "nan"]],
     )
 
     do_query_test(
         "histogram_quantile(0.5, zero_count_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [300, "NaN"]}]}',
-        [["[]", "1970-01-01 00:05:00.000", "nan"]],
+        [["{}", "1970-01-01 00:05:00.000", "nan"]],
     )
 
     # Negative `le` upper bounds: interpolation still works across the zero boundary.
@@ -5853,7 +5856,7 @@ def test_histogram_quantile():
         "histogram_quantile(0.5, negative_le_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [300, "-0.5"]}]}',
-        [["[]", "1970-01-01 00:05:00.000", "-0.5"]],
+        [["{}", "1970-01-01 00:05:00.000", "-0.5"]],
         eps=1e-12,
     )
 
@@ -5874,7 +5877,7 @@ def test_histogram_quantile():
         "histogram_quantile(0.5, bad_le_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [300, "0.55"]}]}',
-        [["[]", "1970-01-01 00:05:00.000", "0.55"]],
+        [["{}", "1970-01-01 00:05:00.000", "0.55"]],
         eps=1e-12,
     )
 
@@ -5883,7 +5886,7 @@ def test_histogram_quantile():
         "histogram_quantile(0.5, rate(rate_bucket[60s]))",
         360,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [360, "0.5"]}]}',
-        [["[]", "1970-01-01 00:06:00.000", "0.5"]],
+        [["{}", "1970-01-01 00:06:00.000", "0.5"]],
         eps=1e-12,
     )
 
@@ -5893,7 +5896,7 @@ def test_histogram_quantile():
         "histogram_quantile(-0.5, http_request_duration_seconds_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {"job": "api"}, "value": [300, "-Inf"]}]}',
-        [["[('job','api')]", "1970-01-01 00:05:00.000", "-inf"]],
+        [["{'job':'api'}", "1970-01-01 00:05:00.000", "-inf"]],
     )
 
     # phi > 1 -> +Inf at every time step.
@@ -5901,7 +5904,7 @@ def test_histogram_quantile():
         "histogram_quantile(1.5, http_request_duration_seconds_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {"job": "api"}, "value": [300, "+Inf"]}]}',
-        [["[('job','api')]", "1970-01-01 00:05:00.000", "inf"]],
+        [["{'job':'api'}", "1970-01-01 00:05:00.000", "inf"]],
     )
 
     # phi NaN -> NaN at every time step.
@@ -5909,7 +5912,7 @@ def test_histogram_quantile():
         "histogram_quantile(NaN, http_request_duration_seconds_bucket)",
         300,
         '{"resultType": "vector", "result": [{"metric": {"job": "api"}, "value": [300, "NaN"]}]}',
-        [["[('job','api')]", "1970-01-01 00:05:00.000", "nan"]],
+        [["{'job':'api'}", "1970-01-01 00:05:00.000", "nan"]],
     )
 
     # Input series without a parsable `le` label are silently dropped (matching
@@ -5935,7 +5938,7 @@ def test_histogram_quantile():
         'histogram_quantile(0.5, {__name__=~"http_request_duration_seconds_bucket|foo"})',
         300,
         '{"resultType": "vector", "result": [{"metric": {"job": "api"}, "value": [300, "0.5"]}]}',
-        [["[('job','api')]", "1970-01-01 00:05:00.000", "0.5"]],
+        [["{'job':'api'}", "1970-01-01 00:05:00.000", "0.5"]],
     )
 
     # Mixed input with an out-of-range phi: only the histogram part produces -Inf.
@@ -5943,7 +5946,7 @@ def test_histogram_quantile():
         'histogram_quantile(-0.5, {__name__=~"http_request_duration_seconds_bucket|foo"})',
         300,
         '{"resultType": "vector", "result": [{"metric": {"job": "api"}, "value": [300, "-Inf"]}]}',
-        [["[('job','api')]", "1970-01-01 00:05:00.000", "-inf"]],
+        [["{'job':'api'}", "1970-01-01 00:05:00.000", "-inf"]],
     )
 
     # Type validation: second argument must be an instant vector.
@@ -5969,7 +5972,7 @@ def test_label_manipulation_functions():
         'label_replace(up, "new_job", "renamed-$1", "job", "(.*)")',
         1753176757.89,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "up", "job": "prometheus", "new_job": "renamed-prometheus"}, "value": [1753176757.89, "1"]}]}',
-        [["[('__name__','up'),('job','prometheus'),('new_job','renamed-prometheus')]", "2025-07-22 09:32:37.890", "1"]],
+        [["{'__name__':'up','job':'prometheus','new_job':'renamed-prometheus'}", "2025-07-22 09:32:37.890", "1"]],
     )
 
     # Overwrite an existing label with a constant replacement.
@@ -5977,7 +5980,7 @@ def test_label_manipulation_functions():
         'label_replace(up, "job", "static", "job", ".*")',
         1753176757.89,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "up", "job": "static"}, "value": [1753176757.89, "1"]}]}',
-        [["[('__name__','up'),('job','static')]", "2025-07-22 09:32:37.890", "1"]],
+        [["{'__name__':'up','job':'static'}", "2025-07-22 09:32:37.890", "1"]],
     )
 
     # When the regex does not match, the series is returned unchanged.
@@ -5985,7 +5988,7 @@ def test_label_manipulation_functions():
         'label_replace(up, "new_label", "x", "job", "nomatch")',
         1753176757.89,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "up", "job": "prometheus"}, "value": [1753176757.89, "1"]}]}',
-        [["[('__name__','up'),('job','prometheus')]", "2025-07-22 09:32:37.890", "1"]],
+        [["{'__name__':'up','job':'prometheus'}", "2025-07-22 09:32:37.890", "1"]],
     )
 
     # Set __name__ to a constant: there is no tag "", so its value is treated as "" which always matches regex "",
@@ -5994,7 +5997,7 @@ def test_label_manipulation_functions():
         'label_replace(up, "__name__", "service_up", "", "")',
         1753176757.89,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "service_up", "job": "prometheus"}, "value": [1753176757.89, "1"]}]}',
-        [["[('__name__','service_up'),('job','prometheus')]", "2025-07-22 09:32:37.890", "1"]],
+        [["{'__name__':'service_up','job':'prometheus'}", "2025-07-22 09:32:37.890", "1"]],
     )
 
     # Multi-series: derive a new label per series; original labelsets remain distinct.
@@ -6004,11 +6007,11 @@ def test_label_manipulation_functions():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "http_errors", "code_class": "4xx", "http_code": "401"}, "values": [[200, "4"]]}, {"metric": {"__name__": "http_errors", "code_class": "4xx", "http_code": "404"}, "values": [[200, "5"]]}]}',
         [
             [
-                "[('__name__','http_errors'),('code_class','4xx'),('http_code','401')]",
+                "{'__name__':'http_errors','code_class':'4xx','http_code':'401'}",
                 "[('1970-01-01 00:03:20.000',4)]",
             ],
             [
-                "[('__name__','http_errors'),('code_class','4xx'),('http_code','404')]",
+                "{'__name__':'http_errors','code_class':'4xx','http_code':'404'}",
                 "[('1970-01-01 00:03:20.000',5)]",
             ],
         ],
@@ -6021,11 +6024,11 @@ def test_label_manipulation_functions():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "http_errors", "code_class": "4xx", "http_code": "401"}, "values": [[200, "4"]]}, {"metric": {"__name__": "http_errors", "code_class": "4xx", "http_code": "404"}, "values": [[200, "5"]]}]}',
         [
             [
-                "[('__name__','http_errors'),('code_class','4xx'),('http_code','401')]",
+                "{'__name__':'http_errors','code_class':'4xx','http_code':'401'}",
                 "[('1970-01-01 00:03:20.000',4)]",
             ],
             [
-                "[('__name__','http_errors'),('code_class','4xx'),('http_code','404')]",
+                "{'__name__':'http_errors','code_class':'4xx','http_code':'404'}",
                 "[('1970-01-01 00:03:20.000',5)]",
             ],
         ],
@@ -6060,7 +6063,7 @@ def test_label_manipulation_functions():
         'label_join(up, "combined", "-", "__name__", "job")',
         1753176757.89,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "up", "combined": "up-prometheus", "job": "prometheus"}, "value": [1753176757.89, "1"]}]}',
-        [["[('__name__','up'),('combined','up-prometheus'),('job','prometheus')]", "2025-07-22 09:32:37.890", "1"]],
+        [["{'__name__':'up','combined':'up-prometheus','job':'prometheus'}", "2025-07-22 09:32:37.890", "1"]],
     )
 
     # Join into __name__.
@@ -6068,7 +6071,7 @@ def test_label_manipulation_functions():
         'label_join(up, "__name__", "_", "__name__", "job")',
         1753176757.89,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "up_prometheus", "job": "prometheus"}, "value": [1753176757.89, "1"]}]}',
-        [["[('__name__','up_prometheus'),('job','prometheus')]", "2025-07-22 09:32:37.890", "1"]],
+        [["{'__name__':'up_prometheus','job':'prometheus'}", "2025-07-22 09:32:37.890", "1"]],
     )
 
     # A single source label effectively copies its value into the destination label.
@@ -6076,7 +6079,7 @@ def test_label_manipulation_functions():
         'label_join(up, "alias", "", "job")',
         1753176757.89,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "up", "alias": "prometheus", "job": "prometheus"}, "value": [1753176757.89, "1"]}]}',
-        [["[('__name__','up'),('alias','prometheus'),('job','prometheus')]", "2025-07-22 09:32:37.890", "1"]],
+        [["{'__name__':'up','alias':'prometheus','job':'prometheus'}", "2025-07-22 09:32:37.890", "1"]],
     )
 
     # Zero source labels: dst is set to "" which removes the label from each series.
@@ -6084,7 +6087,7 @@ def test_label_manipulation_functions():
         'label_join(up, "job", "_")',
         1753176757.89,
         '{"resultType": "vector", "result": [{"metric": {"__name__": "up"}, "value": [1753176757.89, "1"]}]}',
-        [["[('__name__','up')]", "2025-07-22 09:32:37.890", "1"]],
+        [["{'__name__':'up'}", "2025-07-22 09:32:37.890", "1"]],
     )
 
     # Multi-series: derive a unique destination value per series from existing labels.
@@ -6094,11 +6097,11 @@ def test_label_manipulation_functions():
         '{"resultType": "matrix", "result": [{"metric": {"__name__": "http_errors", "http_code": "401", "tag": "http_errors/401"}, "values": [[200, "4"]]}, {"metric": {"__name__": "http_errors", "http_code": "404", "tag": "http_errors/404"}, "values": [[200, "5"]]}]}',
         [
             [
-                "[('__name__','http_errors'),('http_code','401'),('tag','http_errors/401')]",
+                "{'__name__':'http_errors','http_code':'401','tag':'http_errors/401'}",
                 "[('1970-01-01 00:03:20.000',4)]",
             ],
             [
-                "[('__name__','http_errors'),('http_code','404'),('tag','http_errors/404')]",
+                "{'__name__':'http_errors','http_code':'404','tag':'http_errors/404'}",
                 "[('1970-01-01 00:03:20.000',5)]",
             ],
         ],
@@ -6122,13 +6125,11 @@ def test_label_manipulation_functions():
 
 
 def test_standalone_step_range_instant():
-    # Prometheus 3.7.3 does not support these functions, so compare with constant equivalents.
     do_query_test(
         "step() + range()",
         1000.125,
         '{"resultType": "scalar", "result": [1000.125, "0"]}',
         [["1970-01-01 00:16:40.125", 0]],
-        prometheus_query="0",
     )
 
     # Subquery steps and offsets must not change the outer query's step.
@@ -6136,8 +6137,7 @@ def test_standalone_step_range_instant():
         "last_over_time(last_over_time(vector(step())[10s:2s])[20s:5s] offset 7s)",
         1000.125,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1000.125, "0"]}]}',
-        [["[]", "1970-01-01 00:16:40.125", 0]],
-        prometheus_query="last_over_time(last_over_time(vector(0)[10s:2s])[20s:5s] offset 7s)",
+        [["{}", "1970-01-01 00:16:40.125", 0]],
     )
 
     # An explicit subquery timestamp must not change the outer query's range.
@@ -6145,8 +6145,7 @@ def test_standalone_step_range_instant():
         "last_over_time(vector(range())[20s:5s] @ 1005)",
         1750000000.125,
         '{"resultType": "vector", "result": [{"metric": {}, "value": [1750000000.125, "0"]}]}',
-        [["[]", "2025-06-15 15:06:40.125", 0]],
-        prometheus_query="last_over_time(vector(0)[20s:5s] @ 1005)",
+        [["{}", "2025-06-15 15:06:40.125", 0]],
     )
 
     data = json.loads(execute_query_in_clickhouse_http_api("step() + range()", None))
@@ -6162,19 +6161,17 @@ def test_standalone_step_range_range():
         1002.375,
         0.5,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1000.125, "7.25"], [1000.625, "7.25"], [1001.125, "7.25"], [1001.625, "7.25"], [1002.125, "7.25"]]}]}',
-        [["[]", "[('1970-01-01 00:16:40.125',7.25),('1970-01-01 00:16:40.625',7.25),('1970-01-01 00:16:41.125',7.25),('1970-01-01 00:16:41.625',7.25),('1970-01-01 00:16:42.125',7.25)]"]],
-        prometheus_query="vector(7.25)",
+        [["{}", "[('1970-01-01 00:16:40.125',7.25),('1970-01-01 00:16:40.625',7.25),('1970-01-01 00:16:41.125',7.25),('1970-01-01 00:16:41.625',7.25),('1970-01-01 00:16:42.125',7.25)]"]],
     )
 
-    # One-point range queries still have a nonzero requested step.
+    # A one-point range query: `step` returns 0 when the start equals the end.
     do_range_query_test(
         "vector(step() + range())",
         1000.125,
         1000.125,
         7.5,
-        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1000.125, "7.5"]]}]}',
-        [["[]", "[('1970-01-01 00:16:40.125',7.5)]"]],
-        prometheus_query="vector(7.5)",
+        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1000.125, "0"]]}]}',
+        [["{}", "[('1970-01-01 00:16:40.125',0)]"]],
     )
 
     # Subqueries and offsets must not replace the outer step.
@@ -6184,8 +6181,7 @@ def test_standalone_step_range_range():
         1002.375,
         0.5,
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1000.125, "0.5"], [1000.625, "0.5"], [1001.125, "0.5"], [1001.625, "0.5"], [1002.125, "0.5"]]}]}',
-        [["[]", "[('1970-01-01 00:16:40.125',0.5),('1970-01-01 00:16:40.625',0.5),('1970-01-01 00:16:41.125',0.5),('1970-01-01 00:16:41.625',0.5),('1970-01-01 00:16:42.125',0.5)]"]],
-        prometheus_query="last_over_time(vector(0.5)[20s:5s] offset 7s)",
+        [["{}", "[('1970-01-01 00:16:40.125',0.5),('1970-01-01 00:16:40.625',0.5),('1970-01-01 00:16:41.125',0.5),('1970-01-01 00:16:41.625',0.5),('1970-01-01 00:16:42.125',0.5)]"]],
     )
 
     # Subtract integer timestamp ticks before converting to seconds.
@@ -6195,6 +6191,5 @@ def test_standalone_step_range_range():
         "1750000000.003",
         "0.001",
         '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1750000000.001, "0.002"], [1750000000.002, "0.002"], [1750000000.003, "0.002"]]}]}',
-        [["[]", "[('2025-06-15 15:06:40.001',0.002),('2025-06-15 15:06:40.002',0.002),('2025-06-15 15:06:40.003',0.002)]"]],
-        prometheus_query="vector(0.002)",
+        [["{}", "[('2025-06-15 15:06:40.001',0.002),('2025-06-15 15:06:40.002',0.002),('2025-06-15 15:06:40.003',0.002)]"]],
     )
