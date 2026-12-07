@@ -161,8 +161,8 @@ private:
     bool startNextBucket(size_t num_streams);
 
     /// Split the bucket held in memory (see `rehashBuckets`), part of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
-    /// `by_threshold`: the bucket reached the spill threshold, not a request of the scheduler.
-    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context, bool by_threshold = true);
+    /// `prev_*`: the bucket before the block that took it to the spill threshold; `prev_rows` is 0 for a split the scheduler requests.
+    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context, size_t prev_rows, size_t prev_bytes);
     bool canForceRepartition() const;
 
     /// Check that join satisfies limits on rows/bytes in table_join.
@@ -177,8 +177,9 @@ private:
     ///
     /// NB: after @rehashBuckets there may be rows that are written to the buckets that they do not belong to.
     /// It is fine; these rows will be written to the corresponding buckets during the third stage.
-    /// `full_bucket` is the join of the bucket in memory if it reached the threshold, else null.
-    Buckets rehashBuckets(const HashJoin * full_bucket);
+    /// `full_bucket` is the join of the bucket in memory, `rows_before_block` and `bytes_before_block` its size before the block
+    /// that took it to the threshold, 0 rows for a split the scheduler requests.
+    Buckets rehashBuckets(const HashJoin & full_bucket, size_t rows_before_block, size_t bytes_before_block);
 
     /// Perform some bookkeeping after all calls to @joinBlock.
     void startReadingDelayedBlocks();

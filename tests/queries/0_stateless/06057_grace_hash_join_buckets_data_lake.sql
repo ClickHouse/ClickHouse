@@ -30,11 +30,11 @@ INSERT INTO t_ice SELECT number % 100000, toString(number) FROM numbers(200000);
 SELECT with_count.1 <= by_doubling.1 AND with_count.2 < by_doubling.2 FROM (SELECT
     (SELECT (toUInt32(extract(explain, 'buckets ([0-9]+)')), toUInt32(extract(explain, 'rehashes ([0-9]+)'))) FROM (EXPLAIN ANALYZE
         SELECT count() FROM numbers(100000) AS l JOIN t_ice AS r ON toInt64(l.number) = r.k
-        SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 8000000)
+        SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 12000000)
         WHERE explain LIKE '%rehashes%') AS with_count,
     (SELECT (toUInt32(extract(explain, 'buckets ([0-9]+)')), toUInt32(extract(explain, 'rehashes ([0-9]+)'))) FROM (EXPLAIN ANALYZE
         SELECT count() FROM numbers(100000) AS l JOIN t_ice AS r ON toInt64(l.number) = r.k
-        SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 8000000, collect_hash_table_stats_during_joins = 0)
+        SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 12000000, collect_hash_table_stats_during_joins = 0)
         WHERE explain LIKE '%rehashes%') AS by_doubling);
 
 DROP TABLE t_ice;

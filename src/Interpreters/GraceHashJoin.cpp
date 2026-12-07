@@ -481,7 +481,7 @@ bool GraceHashJoin::hasMemoryOverflow(size_t total_rows, size_t total_bytes) con
     return has_overflow;
 }
 
-GraceHashJoin::Buckets GraceHashJoin::rehashBuckets(const HashJoin * full_bucket)
+GraceHashJoin::Buckets GraceHashJoin::rehashBuckets(const HashJoin & full_bucket, size_t rows_before_block, size_t bytes_before_block)
 {
     std::unique_lock lock(rehash_mutex);
 
@@ -491,25 +491,26 @@ GraceHashJoin::Buckets GraceHashJoin::rehashBuckets(const HashJoin * full_bucket
     size_t to_size = buckets.size() * 2;
     size_t current_size = buckets.size();
 
-    /// At the bytes per row of the full bucket, the right side fills `right_rows_estimate * bytes / rows` bytes, in buckets of
-    /// half the threshold (see `hasMemoryOverflow`), rounded up to the power of two that doubling would reach. The first split
-    /// of one bucket goes there at once, but to no more buckets than it has keys, or than the write buffers of their two files
-    /// fit under the threshold next to the full bucket, which is freed only after they are created. The next splits double.
-    if (current_size == 1 && full_bucket && right_rows_estimate && external_join_threshold)
+    /// The right side fills `right_rows_estimate` rows at the bytes per row the full bucket had before the block that took it
+    /// to the threshold (its hash table is the fullest then), in buckets of half the threshold (see `hasMemoryOverflow`). The
+    /// first split of one bucket goes to that count at once if the bucket has as many keys and the write buffers of their two
+    /// files fit under the threshold next to the full bucket, which is freed only after they are created. Else it doubles.
+    if (current_size == 1 && rows_before_block && right_rows_estimate && external_join_threshold)
     {
-        const size_t rows = full_bucket->getRightTableRowCount();
-        const size_t keys = full_bucket->getTotalRowCount();
-        const size_t bytes = full_bucket->getTotalByteCount();
-        if (rows && keys >= 2)
+        const size_t bytes = full_bucket.getTotalByteCount();
+        const double right_bytes = static_cast<double>(*right_rows_estimate) * static_cast<double>(bytes_before_block) / static_cast<double>(rows_before_block);
+        const double num_buckets = right_bytes * 2 / static_cast<double>(external_join_threshold);
+        const size_t room = external_join_threshold > bytes ? external_join_threshold - bytes : 0;
+        const size_t buffered = current_size + room / (2 * getTemporaryFileWriteBuffersSize(tmp_data->getSettings().buffer_size));
+        const size_t bound = std::min({full_bucket.getTotalRowCount(), buffered, max_num_buckets});
+        if (num_buckets > 2 && num_buckets <= static_cast<double>(bound))
         {
-            const double right_bytes = static_cast<double>(*right_rows_estimate) * static_cast<double>(bytes) / static_cast<double>(rows);
-            const size_t max_size = std::bit_floor(max_num_buckets);
-            const double num_buckets = std::min(right_bytes * 2 / static_cast<double>(external_join_threshold), static_cast<double>(max_size));
             const size_t needed = std::bit_ceil(static_cast<size_t>(std::ceil(num_buckets)));
-            const size_t room = external_join_threshold > bytes ? external_join_threshold - bytes : 0;
-            const size_t buffered = current_size + room / (2 * getTemporaryFileWriteBuffersSize(tmp_data->getSettings().buffer_size));
-            to_size = std::max(to_size, std::min({needed, std::bit_floor(keys), std::bit_floor(buffered), max_size}));
-            num_skippable_splits = static_cast<size_t>(std::countr_zero(to_size) - 1);
+            if (needed <= bound)
+            {
+                to_size = needed;
+                num_skippable_splits = static_cast<size_t>(std::countr_zero(to_size) - 1);
+            }
         }
     }
 
@@ -1146,12 +1147,12 @@ bool GraceHashJoin::canForceRepartition() const
 
 /// Split the bucket held in memory: `rehashBuckets` multiplies the bucket count, so the rows of the new
 /// buckets move to disk. Caller holds `hash_join_mutex`; `leftover` is not in the table yet.
-void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context, bool by_threshold)
+void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context, size_t prev_rows, size_t prev_bytes)
 {
     const size_t bucket_index = current_bucket->idx;
     const size_t num_buckets_before = getNumBuckets();
     // Must use the latest buckets snapshot in case that it has been rehashed by other threads.
-    Buckets buckets_snapshot = rehashBuckets(by_threshold ? hash_join.get() : nullptr);
+    Buckets buckets_snapshot = rehashBuckets(*hash_join, prev_rows, prev_bytes);
     /// The replacement table reserves only ~half, so capture the peak before the rehash splits it away.
     stats.peak_in_memory_bytes = std::max(stats.peak_in_memory_bytes, hash_join->getPeakBuildBytes());
     /// `releaseJoinedBlocks` resets the join's data before it finishes allocating, so detach
@@ -1188,9 +1189,14 @@ void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftove
     /// `rehashBuckets` multiplies the bucket count by K (2, or more for the first split of one bucket). Of the
     /// `prev_keys_num` rows that were in this bucket, about 1/K stay here and the rest are flushed to disk. Reserving for the
     /// full `prev_keys_num` would allocate a power-of-two buffer for the pre-rehash size and
-    /// immediately blow past `max_bytes_before_external_join`.
-    hash_join = makeInMemoryJoin(
-        fmt::format("grace{}", bucket_index), prev_keys_num / (buckets_snapshot.size() / num_buckets_before), parallel_streams);
+    /// immediately blow past `max_bytes_before_external_join`. A first split to more than 2 buckets reserves for the share of
+    /// the estimated right keys that this bucket gets, so that it does not split again on the way there.
+    const size_t factor = buckets_snapshot.size() / num_buckets_before;
+    size_t reserve_num = prev_keys_num / factor;
+    if (factor > 2 && right_rows_estimate && prev_rows)
+        reserve_num = static_cast<size_t>(static_cast<double>(*right_rows_estimate) * static_cast<double>(prev_keys_num)
+            / static_cast<double>(prev_rows) / static_cast<double>(buckets_snapshot.size()));
+    hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), reserve_num, parallel_streams);
 
     if (leftover.rows() > 0)
         hash_join->addBlockToJoin(leftover, leftover.rows(), context.callerChecksLimits());
@@ -1223,7 +1229,7 @@ size_t GraceHashJoin::spill(size_t at_least_bytes)
     /// Let the scheduler check the remaining estimate before requesting another split.
     const size_t before = hash_join->getTotalByteCount();
     /// The bucket's inner `HashJoin` is exclusively held by `hash_join_mutex`.
-    repartitionCurrentBucket(hash_join->getTotalRowCount(), {}, JoinBuildContext::serial(), /*by_threshold=*/ false);
+    repartitionCurrentBucket(hash_join->getTotalRowCount(), {}, JoinBuildContext::serial(), /*prev_rows=*/ 0, /*prev_bytes=*/ 0);
     const size_t after = hash_join->getTotalByteCount();
     return before > after ? before - after : 0;
 }
@@ -1290,6 +1296,7 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
                 return;
         }
         auto prev_keys_num = hash_join->getTotalRowCount();
+        const size_t prev_rows = hash_join->getRightTableRowCount();
         size_t pre_total_bytes = hash_join->getTotalByteCount();
 
         /// Pre-check: rehash when the in-memory bucket alone is already past half of the
@@ -1338,7 +1345,7 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
             current_block = {};
         /// else: we did not add the block, so we must include it when re-scattering after rehash.
 
-        repartitionCurrentBucket(prev_keys_num, std::move(current_block), context);
+        repartitionCurrentBucket(prev_keys_num, std::move(current_block), context, prev_rows, pre_total_bytes);
 
         /// One split per block, so a bucket can end the build phase above the threshold - a single huge block,
         /// or one whose rows nearly all belong here. The threshold says when to start spilling, it is not a
