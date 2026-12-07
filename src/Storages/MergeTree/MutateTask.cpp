@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/TreeRewriter.h>
 
@@ -29,6 +30,7 @@
 #include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionAnalyzer.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -115,6 +117,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsLightweightMutationProjectionMode lightweight_mutation_projection_mode;
     extern const MergeTreeSettingsUInt64 packed_skip_index_max_bytes;
     extern const MergeTreeSettingsBool materialize_ttl_recalculate_only;
+    extern const MergeTreeSettingsBool persist_ttl_merge_times;
     extern const MergeTreeSettingsBool compute_exact_num_defaults_for_sparse_columns;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
     extern const MergeTreeSettingsBool ttl_only_drop_parts;
@@ -146,7 +149,6 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int ABORTED;
-    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -602,11 +604,14 @@ static bool mustRebuildProjection(
 
 static UInt64 getExistingRowsCount(const Block & block)
 {
-    const auto & column = block.getByName(RowExistsColumn::name).column;
+    auto column = block.getByName(RowExistsColumn::name).column;
     const ColumnUInt8 * row_exists_col = typeid_cast<const ColumnUInt8 *>(column.get());
 
     if (!row_exists_col)
-        throw Exception(ErrorCodes::CORRUPTED_DATA, "_row_exists column is not a plain ColumnUInt8");
+    {
+        LOG_WARNING(&Poco::Logger::get("MutationHelpers::getExistingRowsCount"), "_row_exists column type is not UInt8");
+        return block.rows();
+    }
 
     UInt64 existing_count = 0;
 
@@ -3805,9 +3810,7 @@ static void addIndicesRecalculationTransform(QueryPipelineBuilder & builder, con
     if (!ctx->indices_recalc_expr_list)
         return;
 
-    auto syntax_result
-        = TreeRewriter(ctx->context).analyze(ctx->indices_recalc_expr_list, builder.getHeader().getNamesAndTypesList());
-    auto expression = ExpressionAnalyzer(ctx->indices_recalc_expr_list, syntax_result, ctx->context).getActions(false);
+    auto expression = analyzeExpressionToActions(ctx->indices_recalc_expr_list, builder.getHeader().getNamesAndTypesList(), ctx->context);
 
     builder.addTransform(std::make_shared<ExpressionTransform>(builder.getSharedHeader(), expression));
     builder.addTransform(std::make_shared<MaterializingTransform>(builder.getSharedHeader()));
@@ -4061,7 +4064,7 @@ private:
                         *projection_data_part_storage_src, p_it->name(), p_it->name());
 
                     auto file_name_with_projection_prefix = fs::path(projection_data_part_storage_src->getPartDirectory()) / p_it->name();
-                    hardlinked_files.insert(file_name_with_projection_prefix);
+                    hardlinked_files.insert(pathToGenericString(file_name_with_projection_prefix));
                 }
 
                 ctx->new_data_part->getDataPartStorage().checkpointTransaction();
@@ -4405,7 +4408,7 @@ private:
                         projection_data_part_storage_dst->createHardLinkFrom(
                             *projection_data_part_storage_src, p_it->name(), p_it->name());
 
-                        hardlinked_files.insert(file_name_with_projection_prefix);
+                        hardlinked_files.insert(pathToGenericString(file_name_with_projection_prefix));
                     }
                 }
 
@@ -5790,6 +5793,14 @@ bool MutateTask::prepare()
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
 
+    /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.
+    /// A hardlinked `ttl.txt` keeps them, so the part in memory must keep them too.
+    if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times] && (rewrites_all_columns || ctx->execute_ttl_type != ExecuteTTLType::NONE))
+    {
+        ctx->new_data_part->ttl_infos.delete_ttl_applied_at = 0;
+        ctx->new_data_part->ttl_infos.recompression_ttl_applied_at = 0;
+    }
+
     if ((*ctx->data->getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge] && lightweight_delete_mode)
     {
         /// This mutation contains lightweight delete and we need to count the deleted rows,
@@ -5800,9 +5811,9 @@ bool MutateTask::prepare()
     {
         ctx->count_lightweight_deleted_rows = false;
 
-        /// Reuse the source count only if neither the deletion mask nor the storage type changes.
-        if (!lightweight_delete_mode && !ctx->changes_storage_type)
-            ctx->new_data_part->existing_rows_count = ctx->source_part->existing_rows_count;
+        /// Only if storage type does not change we can be sure that number of rows will not be changed.
+        if (!ctx->changes_storage_type)
+            ctx->new_data_part->existing_rows_count = ctx->source_part->existing_rows_count.value_or(ctx->source_part->rows_count);
     }
 
     /// All columns from part are changed and may be some more that were missing before in part
@@ -5810,10 +5821,6 @@ bool MutateTask::prepare()
     /// rewriting the whole part.
     if (rewrites_all_columns)
     {
-        /// A full rewrite can remove rows through a mutation or TTL. Do not reuse the source count.
-        if (!ctx->count_lightweight_deleted_rows)
-            ctx->new_data_part->existing_rows_count.reset();
-
         /// In case of replicated merge tree with zero copy replication
         /// Here ClickHouse claims that this new part can be deleted in temporary state without unlocking the blobs
         /// The blobs have to be removed along with the part, this temporary part owns them and does not share them yet.

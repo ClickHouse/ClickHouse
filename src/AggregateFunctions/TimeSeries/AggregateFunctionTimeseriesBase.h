@@ -214,7 +214,17 @@ public:
             {
                 derived().addExtraArguments(i, run_end, place + place_offset, extraArgumentColumns(columns), flags, /* flag_value_to_include = */ true);
 
-                addSamples<true>(place + place_offset, timestamp_data, value_data, flags, i, run_end);
+                /// A run of one row (the rows of a few series alternate) is added as a sample on its own:
+                /// the batch path looks for a range of samples of one bucket, which is slower for one sample.
+                if (run_end == i + 1)
+                {
+                    if (!flags || flags[i])
+                        add(place + place_offset, timestamp_data[i], value_data[i]);
+                }
+                else
+                {
+                    addSamples<true>(place + place_offset, timestamp_data, value_data, flags, i, run_end);
+                }
             }
 
             i = run_end;
