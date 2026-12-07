@@ -14,7 +14,6 @@
 #include <Interpreters/BloomFilter.h>
 #include <base/FnTraits.h>
 #include <base/types.h>
-#include <base/unaligned.h>
 #include <fmt/format.h>
 
 #if USE_JIEBA
@@ -53,22 +52,22 @@ public:
     explicit ITokenizer(Type type_) : type(type_) {}
     ITokenizer(const ITokenizer &) = default;
 
-    [[nodiscard]] Type getType() const { return type; }
+    Type getType() const { return type; }
 
     /// Mutable state across calls: callers must clone per thread rather than share.
-    [[nodiscard]] virtual bool isStateful() const { return false; }
+    virtual bool isStateful() const { return false; }
 
     virtual ~ITokenizer() = default;
-    [[nodiscard]] virtual std::unique_ptr<ITokenizer> clone() const = 0;
+    virtual std::unique_ptr<ITokenizer> clone() const = 0;
 
     /// Returns a formatted description of the tokenizer with arguments.
-    [[nodiscard]] virtual String getDescription() const = 0;
+    virtual String getDescription() const = 0;
 
     /// Renders a stored token for logs and `EXPLAIN`: double-quoted, with quotes, backslashes and control bytes escaped.
-    [[nodiscard]] virtual String formatTokenForLogs(std::string_view token) const;
+    virtual String formatTokenForLogs(std::string_view token) const;
 
-    [[nodiscard]] virtual const char * getTokenizerName() const = 0;
-    [[nodiscard]] virtual const char * getTokenizerExternalName() const = 0;
+    virtual const char * getTokenizerName() const = 0;
+    virtual const char * getTokenizerExternalName() const = 0;
 
     /// Fast inplace implementation for regular use.
     /// Gets string (data ptr and len) and start position for extracting next token (state of tokenizer).
@@ -84,7 +83,7 @@ public:
 
     /// Filters out tokens excessive for search.
     /// This method is inefficient and should be used only for constants.
-    [[nodiscard]] virtual VectorWithMemoryTracking<String> compactTokens(const VectorWithMemoryTracking<String> & tokens) const = 0;
+    virtual VectorWithMemoryTracking<String> compactTokens(const VectorWithMemoryTracking<String> & tokens) const = 0;
 
     /// Updates Bloom filter from substring-match string filter value.
     /// An `ITokenizer` implementation may decide to skip certain
@@ -113,7 +112,7 @@ public:
         bool is_suffix) const = 0;
 
     virtual void stringLikeToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens) const = 0;
-    [[nodiscard]] virtual bool supportsStringLike() const = 0;
+    virtual bool supportsStringLike() const = 0;
 
 private:
     const Type type;
@@ -127,10 +126,10 @@ class ITokenizerHelper : public ITokenizer
 protected:
     explicit ITokenizerHelper(Type type_) : ITokenizer(type_) {}
 
-    [[nodiscard]] const char * getTokenizerName() const override { return Derived::getName(); }
-    [[nodiscard]] const char * getTokenizerExternalName() const override { return Derived::getExternalName(); }
+    const char * getTokenizerName() const override { return Derived::getName(); }
+    const char * getTokenizerExternalName() const override { return Derived::getExternalName(); }
 
-    [[nodiscard]] std::unique_ptr<ITokenizer> clone() const override
+    std::unique_ptr<ITokenizer> clone() const override
     {
         return std::make_unique<Derived>(*static_cast<const Derived *>(this));
     }
@@ -173,7 +172,7 @@ protected:
             tokens.push_back(token);
     }
 
-    [[nodiscard]] VectorWithMemoryTracking<String> compactTokens(const VectorWithMemoryTracking<String> & tokens) const override
+    VectorWithMemoryTracking<String> compactTokens(const VectorWithMemoryTracking<String> & tokens) const override
     {
         std::unordered_set<String> unique_tokens(tokens.begin(), tokens.end());
         return VectorWithMemoryTracking<String>(unique_tokens.begin(), unique_tokens.end());
@@ -187,14 +186,14 @@ struct NgramsTokenizer final : public ITokenizerHelper<NgramsTokenizer>
 
     static const char * getName() { return "ngrambf_v1"; }
     static const char * getExternalName() { return "ngrams"; }
-    [[nodiscard]] String getDescription() const override { return fmt::format("ngrams({})", n); }
+    String getDescription() const override { return fmt::format("ngrams({})", n); }
 
     bool nextInString(const char * data, size_t length, size_t & __restrict pos, size_t & __restrict token_start, size_t & __restrict token_length) const override;
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
 
-    [[nodiscard]] size_t getN() const { return n; }
+    size_t getN() const { return n; }
 
-    [[nodiscard]] bool supportsStringLike() const override { return true; }
+    bool supportsStringLike() const override { return true; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
@@ -282,14 +281,14 @@ struct SplitByNonAlphaTokenizer final : public ITokenizerHelper<SplitByNonAlphaT
 
     static const char * getName() { return "tokenbf_v1"; }
     static const char * getExternalName() { return "splitByNonAlpha"; }
-    [[nodiscard]] String getDescription() const override { return "splitByNonAlpha"; }
+    String getDescription() const override { return "splitByNonAlpha"; }
 
     bool nextInString(const char * data, size_t length, size_t & __restrict pos, size_t & __restrict token_start, size_t & __restrict token_length) const override;
     bool nextInStringLike(const char * data, size_t length, size_t & __restrict pos, String & token) const override;
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
-    [[nodiscard]] bool supportsStringLike() const override { return true; }
+    bool supportsStringLike() const override { return true; }
 
     /// Non-alphanumeric ASCII bytes separate tokens.
     /// Every other byte, including all bytes of UTF-8 sequences, belongs to a token.
@@ -315,12 +314,12 @@ struct SplitByStringTokenizer final : public ITokenizerHelper<SplitByStringToken
 
     static const char * getName() { return "splitByString"; }
     static const char * getExternalName() { return getName(); }
-    [[nodiscard]] String getDescription() const override;
+    String getDescription() const override;
 
     bool nextInString(const char * data, size_t length, size_t & pos, size_t & token_start, size_t & token_length) const override;
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
 
-    [[nodiscard]] bool supportsStringLike() const override { return false; }
+    bool supportsStringLike() const override { return false; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
@@ -376,7 +375,7 @@ private:
                 if (candidate < resume)
                     continue;
 
-                const size_t separator_length = short_separators.empty() ? matchSeparator(data, length, candidate - data) : matchShortSeparator(candidate, end);
+                size_t separator_length = matchSeparator(data, length, candidate - data);
                 if (separator_length == 0)
                     continue;
 
@@ -394,32 +393,11 @@ private:
             callback(token_start, end - token_start);
     }
 
-    /// Reads 8 bytes at `pos`, which the padding of the data allows.
-    ALWAYS_INLINE size_t matchShortSeparator(const char * pos, const char * end) const
-    {
-        const UInt64 word = unalignedLoadLittleEndian<UInt64>(pos);
-        for (const auto & separator : short_separators)
-        {
-            if (separator.length <= static_cast<size_t>(end - pos) && (word & separator.mask) == separator.bytes)
-                return separator.length;
-        }
-        return 0;
-    }
-
     std::vector<String> separators;
     /// The first bytes of all separators. Only positions holding one of them can start a separator.
     ByteSetLookup separator_first_bytes;
     /// If every separator is a single byte, `separator_first_bytes` is exactly the set of separators.
     bool all_separators_single_byte = false;
-
-    struct ShortSeparator
-    {
-        UInt64 bytes;
-        UInt64 mask;
-        size_t length;
-    };
-    /// Filled only when every separator is at most 8 bytes and not all of them are single bytes.
-    std::vector<ShortSeparator> short_separators;
 };
 
 /// Parser extracting tokens separated by a regular expression, or - in `match_tokens` mode - tokens
@@ -433,12 +411,12 @@ struct SplitByRegexpTokenizer final : public ITokenizerHelper<SplitByRegexpToken
 
     static const char * getName() { return "splitByRegexp"; }
     static const char * getExternalName() { return getName(); }
-    [[nodiscard]] String getDescription() const override;
+    String getDescription() const override;
 
     bool nextInString(const char * data, size_t length, size_t & pos, size_t & token_start, size_t & token_length) const override;
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
 
-    [[nodiscard]] bool supportsStringLike() const override { return false; }
+    bool supportsStringLike() const override { return false; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
@@ -489,12 +467,12 @@ struct ArrayTokenizer final : public ITokenizerHelper<ArrayTokenizer>
 
     static const char * getName() { return "array"; }
     static const char * getExternalName() { return getName(); }
-    [[nodiscard]] String getDescription() const override { return getName(); }
+    String getDescription() const override { return getName(); }
 
     bool nextInString(const char * data, size_t length, size_t & pos, size_t & token_start, size_t & token_length) const override;
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
 
-    [[nodiscard]] bool supportsStringLike() const override { return false; }
+    bool supportsStringLike() const override { return false; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 };
@@ -518,7 +496,7 @@ struct KeyValuePairsTokenizer final : public ITokenizerHelper<KeyValuePairsToken
 
     static const char * getName() { return "keyValuePairs"; }
     static const char * getExternalName() { return getName(); }
-    [[nodiscard]] String getDescription() const override { return getName(); }
+    String getDescription() const override { return getName(); }
 
     /// `out` is cleared first, so a hot loop can reuse one buffer.
     static void encodeToken(std::string_view key, std::string_view value, bool is_duplicate, String & out);
@@ -537,12 +515,12 @@ struct KeyValuePairsTokenizer final : public ITokenizerHelper<KeyValuePairsToken
     static DecodedToken decodeToken(std::string_view token);
 
     /// A token is a `Map` entry: {"key": "value"}, both parts quoted and escaped like the base rendering.
-    [[nodiscard]] String formatTokenForLogs(std::string_view token) const override;
+    String formatTokenForLogs(std::string_view token) const override;
 
     bool nextInString(const char * data, size_t length, size_t & pos, size_t & token_start, size_t & token_length) const override;
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
 
-    [[nodiscard]] bool supportsStringLike() const override { return false; }
+    bool supportsStringLike() const override { return false; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 };
@@ -647,7 +625,7 @@ struct AsciiCJKTokenizer final : public ITokenizerHelper<AsciiCJKTokenizer>
 
     static const char * getName() { return "asciiCJK"; }
     static const char * getExternalName() { return getName(); }
-    [[nodiscard]] String getDescription() const override { return getName(); }
+    String getDescription() const override { return getName(); }
 
     bool nextInString(
         const char * data,
@@ -662,7 +640,7 @@ struct AsciiCJKTokenizer final : public ITokenizerHelper<AsciiCJKTokenizer>
 
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
-    [[nodiscard]] bool supportsStringLike() const override { return true; }
+    bool supportsStringLike() const override { return true; }
 };
 
 #if USE_JIEBA
@@ -680,14 +658,14 @@ struct ChineseTokenizer final : public ITokenizerHelper<ChineseTokenizer>
 
     static const char * getName() { return "chinese"; }
     static const char * getExternalName() { return getName(); }
-    [[nodiscard]] String getDescription() const override
+    String getDescription() const override
     {
         return fmt::format("{}({})", getName(), granularity == ChineseTokenizationGranularity::Fine ? "fine_grained" : "coarse_grained");
     }
 
     bool nextInString(const char * data, size_t length, size_t & __restrict pos, size_t & __restrict token_start, size_t & __restrict token_length) const override;
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
-    [[nodiscard]] bool supportsStringLike() const override { return false; }
+    bool supportsStringLike() const override { return false; }
     /// Hot-path methods bypass `nextInString` and invoke the segmenter directly with
     /// per-call local state. `MergeTreeIndexText` shares one `ChineseTokenizer` between
     /// concurrent aggregators and conditions, so the streaming `nextInString` iterator
@@ -697,7 +675,7 @@ struct ChineseTokenizer final : public ITokenizerHelper<ChineseTokenizer>
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
-    [[nodiscard]] ChineseTokenizationGranularity getGranularity() const { return granularity; }
+    ChineseTokenizationGranularity getGranularity() const { return granularity; }
 
 private:
     ChineseTokenizationGranularity granularity;
@@ -714,16 +692,16 @@ struct IcuTokenizer final : public ITokenizerHelper<IcuTokenizer>
 
     static const char * getName() { return "icu"; }
     static const char * getExternalName() { return getName(); }
-    [[nodiscard]] String getDescription() const override;
+    String getDescription() const override;
 
     bool nextInString(const char * data, size_t length, size_t & __restrict pos, size_t & __restrict token_start, size_t & __restrict token_length) const override;
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
 
-    [[nodiscard]] bool supportsStringLike() const override { return false; }
+    bool supportsStringLike() const override { return false; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
-    [[nodiscard]] const String & getLocale() const { return locale; }
+    const String & getLocale() const { return locale; }
 
 private:
     String locale;
@@ -848,13 +826,6 @@ void forEachToken(const ITokenizer & tokenizer, const char * __restrict data, si
 void forEachTokenToBloomFilter(const ITokenizer & tokenizer, const char * data, size_t length, BloomFilter & bloom_filter);
 
 /// Tokenizes `rows`-many rows of `input`, starting at offset `from`. Returns a ColumnArray(String) with one array per row, containing the tokens.
-/// For an Array `input`, `element_token_offsets`, if set, receives for each non-NULL element
-/// the offset in the returned data where its tokens end.
-ColumnPtr tokenizeToArray(
-    const ITokenizer & tokenizer,
-    const IColumn & input,
-    size_t from,
-    size_t rows,
-    PaddedPODArray<UInt64> * element_token_offsets = nullptr);
+ColumnPtr tokenizeToArray(const ITokenizer & tokenizer, const IColumn & input, size_t from, size_t rows);
 
 }
