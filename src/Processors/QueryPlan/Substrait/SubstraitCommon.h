@@ -47,6 +47,10 @@ inline std::unexpected<SubstraitBlockingReason> blocked(String text)
     return std::unexpected(SubstraitBlockingReason{.text = std::move(text), .expression = {}});
 }
 
+/// The value or why it has no Substrait representation.
+template <typename T>
+using SubstraitResult = std::expected<T, SubstraitBlockingReason>;
+
 namespace SubstraitExtensionURN
 {
 static constexpr std::string_view arithmetic = "extension:io.substrait:functions_arithmetic";

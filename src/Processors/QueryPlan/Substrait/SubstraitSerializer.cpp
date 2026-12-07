@@ -52,7 +52,7 @@ extern const int NOT_IMPLEMENTED;
 namespace
 {
 
-std::expected<SubstraitSchema, SubstraitBlockingReason> convertHeaderToSchema(const Block & header, SubstraitPlanExtensions & extensions)
+SubstraitResult<SubstraitSchema> convertHeaderToSchema(const Block & header, SubstraitPlanExtensions & extensions)
 {
     SubstraitSchema schema;
     for (const auto & column : header)
@@ -218,7 +218,7 @@ substrait::Type makeAggregateOutputType(std::string_view output_short, bool null
     return makeSimpleSubstraitType(output_short, nullable);
 }
 
-std::expected<ResolvedAggregate, SubstraitBlockingReason> mapAggregateFunction(
+SubstraitResult<ResolvedAggregate> mapAggregateFunction(
     const AggregateDescription & description,
     const VectorWithMemoryTracking<substrait::Type> & argument_types,
     bool has_grouping_keys,
@@ -427,7 +427,7 @@ substrait::Plan SubstraitPlanSerializer::takePlan(const QueryPlan::Node & root)
 }
 
 /// A converter builds its relation by moving parts out of its children's states.
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
+SubstraitResult<SubstraitPlanSerializer::NodeState>
 SubstraitPlanSerializer::convertStep(const QueryPlan::Node & node, VectorWithMemoryTracking<NodeState *> children)
 {
     const IQueryPlanStep * step = node.step.get();
@@ -466,8 +466,7 @@ SubstraitPlanSerializer::convertStep(const QueryPlan::Node & node, VectorWithMem
     return blocked("the step has no Substrait representation");
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read)
+SubstraitResult<SubstraitPlanSerializer::NodeState> SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read)
 {
     NodeState out;
 
@@ -535,7 +534,7 @@ SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason> SubstraitPlanSerializer::convertFilterOrExpression(
+SubstraitResult<SubstraitPlanSerializer::NodeState> SubstraitPlanSerializer::convertFilterOrExpression(
     const ActionsDAG & dag, const Block & output_header, const std::optional<String> & filter_column_name, NodeState & child)
 {
     NodeState out;
@@ -575,7 +574,7 @@ std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason> Subst
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
+SubstraitResult<SubstraitPlanSerializer::NodeState>
 SubstraitPlanSerializer::convertAggregation(const AggregatingStep & aggregating, NodeState & child)
 {
     NodeState out;
@@ -648,8 +647,7 @@ SubstraitPlanSerializer::convertAggregation(const AggregatingStep & aggregating,
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertSorting(const SortingStep & sorting, NodeState & child)
+SubstraitResult<SubstraitPlanSerializer::NodeState> SubstraitPlanSerializer::convertSorting(const SortingStep & sorting, NodeState & child)
 {
     NodeState out;
 
@@ -715,8 +713,7 @@ SubstraitPlanSerializer::convertSorting(const SortingStep & sorting, NodeState &
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertLimit(const LimitStep & limit, NodeState & child)
+SubstraitResult<SubstraitPlanSerializer::NodeState> SubstraitPlanSerializer::convertLimit(const LimitStep & limit, NodeState & child)
 {
     NodeState out;
 
@@ -730,8 +727,7 @@ SubstraitPlanSerializer::convertLimit(const LimitStep & limit, NodeState & child
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertOffset(const OffsetStep & offset, NodeState & child)
+SubstraitResult<SubstraitPlanSerializer::NodeState> SubstraitPlanSerializer::convertOffset(const OffsetStep & offset, NodeState & child)
 {
     NodeState out;
 
@@ -743,7 +739,7 @@ SubstraitPlanSerializer::convertOffset(const OffsetStep & offset, NodeState & ch
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
+SubstraitResult<SubstraitPlanSerializer::NodeState>
 SubstraitPlanSerializer::convertUnion(const VectorWithMemoryTracking<NodeState *> & children)
 {
     NodeState out;
@@ -769,7 +765,7 @@ SubstraitPlanSerializer::convertUnion(const VectorWithMemoryTracking<NodeState *
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
+SubstraitResult<SubstraitPlanSerializer::NodeState>
 SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, NodeState & child)
 {
     NodeState out;
@@ -804,7 +800,7 @@ SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, NodeStat
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
+SubstraitResult<SubstraitPlanSerializer::NodeState>
 SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, NodeState & left, NodeState & right)
 {
     NodeState out;
@@ -869,8 +865,7 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, NodeState & l
     SubstraitExpressionConverter converter(combined, extensions);
 
     /// Combines condition conjuncts into one boolean expression.
-    const auto combine_conjuncts
-        = [&](const VectorWithMemoryTracking<JoinActionRef> & conjuncts) -> std::expected<substrait::Expression, SubstraitBlockingReason>
+    const auto combine_conjuncts = [&](const VectorWithMemoryTracking<JoinActionRef> & conjuncts) -> SubstraitResult<substrait::Expression>
     {
         VectorWithMemoryTracking<SubstraitExpressionConverter::ConvertedExpression> converted_conjuncts;
         for (const auto & conjunct : conjuncts)

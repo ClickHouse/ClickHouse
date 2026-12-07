@@ -62,18 +62,17 @@ private:
         bool sort_reaches_output = false; /// Some ClickHouse steps preserve input order while the Substrait equivalents may not.
     };
 
-    std::expected<NodeState, SubstraitBlockingReason>
-    convertStep(const QueryPlan::Node & node, VectorWithMemoryTracking<NodeState *> children);
-    std::expected<NodeState, SubstraitBlockingReason> convertReadFromMergeTree(const ReadFromMergeTree & read);
-    std::expected<NodeState, SubstraitBlockingReason> convertFilterOrExpression(
+    SubstraitResult<NodeState> convertStep(const QueryPlan::Node & node, VectorWithMemoryTracking<NodeState *> children);
+    SubstraitResult<NodeState> convertReadFromMergeTree(const ReadFromMergeTree & read);
+    SubstraitResult<NodeState> convertFilterOrExpression(
         const ActionsDAG & dag, const Block & output_header, const std::optional<String> & filter_column_name, NodeState & child);
-    std::expected<NodeState, SubstraitBlockingReason> convertAggregation(const AggregatingStep & aggregating, NodeState & child);
-    std::expected<NodeState, SubstraitBlockingReason> convertSorting(const SortingStep & sorting, NodeState & child);
-    std::expected<NodeState, SubstraitBlockingReason> convertLimit(const LimitStep & limit, NodeState & child);
-    std::expected<NodeState, SubstraitBlockingReason> convertOffset(const OffsetStep & offset, NodeState & child);
-    std::expected<NodeState, SubstraitBlockingReason> convertUnion(const VectorWithMemoryTracking<NodeState *> & children);
-    std::expected<NodeState, SubstraitBlockingReason> convertDistinct(const DistinctStep & distinct, NodeState & child);
-    std::expected<NodeState, SubstraitBlockingReason> convertJoin(const JoinStepLogical & join, NodeState & left, NodeState & right);
+    SubstraitResult<NodeState> convertAggregation(const AggregatingStep & aggregating, NodeState & child);
+    SubstraitResult<NodeState> convertSorting(const SortingStep & sorting, NodeState & child);
+    SubstraitResult<NodeState> convertLimit(const LimitStep & limit, NodeState & child);
+    SubstraitResult<NodeState> convertOffset(const OffsetStep & offset, NodeState & child);
+    SubstraitResult<NodeState> convertUnion(const VectorWithMemoryTracking<NodeState *> & children);
+    SubstraitResult<NodeState> convertDistinct(const DistinctStep & distinct, NodeState & child);
+    SubstraitResult<NodeState> convertJoin(const JoinStepLogical & join, NodeState & left, NodeState & right);
 
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, NodeState> states;
     SubstraitPlanExtensions extensions;

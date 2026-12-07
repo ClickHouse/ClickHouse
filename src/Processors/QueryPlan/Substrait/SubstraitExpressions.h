@@ -4,7 +4,6 @@
 
 #if USE_SUBSTRAIT
 
-#include <expected>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/Substrait/SubstraitCommon.h>
 #include <substrait/algebra.pb.h>
@@ -53,18 +52,17 @@ public:
 
     /// Converts the DAG into a ProjectRel that computes `output_header`. The already converted subtree `child` nests inside it as the input.
     /// A DAG that changes nothing, for example a rename, needs no relation, and `child` comes back unchanged.
-    std::expected<ConvertedRelation, SubstraitBlockingReason>
-    convertProjection(const ActionsDAG & dag, const Block & output_header, substrait::Rel child);
-    std::expected<ConvertedExpression, SubstraitBlockingReason> convertCondition(const ActionsDAG::Node & node);
+    SubstraitResult<ConvertedRelation> convertProjection(const ActionsDAG & dag, const Block & output_header, substrait::Rel child);
+    SubstraitResult<ConvertedExpression> convertCondition(const ActionsDAG::Node & node);
 
 private:
-    std::expected<ConvertedExpression, SubstraitBlockingReason> convert(const ActionsDAG::Node & node);
-    std::expected<ConvertedExpression, SubstraitBlockingReason> convertNodeImpl(const ActionsDAG::Node & node);
-    std::expected<ConvertedExpression, SubstraitBlockingReason> convertFunction(const ActionsDAG::Node & node);
+    SubstraitResult<ConvertedExpression> convert(const ActionsDAG::Node & node);
+    SubstraitResult<ConvertedExpression> convertNodeImpl(const ActionsDAG::Node & node);
+    SubstraitResult<ConvertedExpression> convertFunction(const ActionsDAG::Node & node);
 
     /// Brings `arg` to the type named `desired_short_name`. A constant re-encodes as a literal of the target type when its value fits there.
     /// A non-constant gets a Cast, allowed only when lossless (signed int or float widening).
-    std::expected<void, SubstraitBlockingReason> coerceArgument(ConvertedExpression & arg, std::string_view desired_short_name);
+    SubstraitResult<void> coerceArgument(ConvertedExpression & arg, std::string_view desired_short_name);
 
     const SubstraitSchema & input_schema;
 

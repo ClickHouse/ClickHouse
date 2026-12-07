@@ -376,7 +376,7 @@ substrait::Expression makeScalarCall(
 
 /// Converts a constant into a Substrait literal. A non-empty `desired_short_name` encodes the value in that type instead when it fits exactly.
 /// For ClickHouse widening. `a + 1` over Int32 computes in Int64, so `1` re-encodes as i64.
-std::expected<ConvertedLiteral, SubstraitBlockingReason> convertFieldToLiteral(
+SubstraitResult<ConvertedLiteral> convertFieldToLiteral(
     const Field & field, const DataTypePtr & ch_type, std::string_view desired_short_name, SubstraitPlanExtensions & extensions)
 {
     ConvertedLiteral out;
@@ -487,7 +487,7 @@ std::expected<ConvertedLiteral, SubstraitBlockingReason> convertFieldToLiteral(
 
 }
 
-std::expected<ConvertedRelation, SubstraitBlockingReason>
+SubstraitResult<ConvertedRelation>
 SubstraitExpressionConverter::convertProjection(const ActionsDAG & dag, const Block & output_header, substrait::Rel child)
 {
     if (dag.hasArrayJoin())
@@ -580,7 +580,7 @@ SubstraitExpressionConverter::convertProjection(const ActionsDAG & dag, const Bl
     return out;
 }
 
-std::expected<SubstraitExpressionConverter::ConvertedExpression, SubstraitBlockingReason>
+SubstraitResult<SubstraitExpressionConverter::ConvertedExpression>
 SubstraitExpressionConverter::convertCondition(const ActionsDAG::Node & node)
 {
     auto converted = convert(node);
@@ -593,8 +593,7 @@ SubstraitExpressionConverter::convertCondition(const ActionsDAG::Node & node)
     return converted;
 }
 
-std::expected<SubstraitExpressionConverter::ConvertedExpression, SubstraitBlockingReason>
-SubstraitExpressionConverter::convert(const ActionsDAG::Node & node)
+SubstraitResult<SubstraitExpressionConverter::ConvertedExpression> SubstraitExpressionConverter::convert(const ActionsDAG::Node & node)
 {
     if (const auto it = converted_nodes.find(&node); it != converted_nodes.end())
         return it->second;
@@ -608,10 +607,10 @@ SubstraitExpressionConverter::convert(const ActionsDAG::Node & node)
     return converted;
 }
 
-std::expected<SubstraitExpressionConverter::ConvertedExpression, SubstraitBlockingReason>
+SubstraitResult<SubstraitExpressionConverter::ConvertedExpression>
 SubstraitExpressionConverter::convertNodeImpl(const ActionsDAG::Node & node)
 {
-    const auto constant_to_literal = [&]() -> std::expected<ConvertedExpression, SubstraitBlockingReason>
+    const auto constant_to_literal = [&]() -> SubstraitResult<ConvertedExpression>
     {
         auto literal = convertFieldToLiteral((*node.column)[0], node.result_type, {}, extensions);
         if (!literal)
@@ -647,8 +646,7 @@ SubstraitExpressionConverter::convertNodeImpl(const ActionsDAG::Node & node)
     }
 }
 
-std::expected<void, SubstraitBlockingReason>
-SubstraitExpressionConverter::coerceArgument(ConvertedExpression & arg, std::string_view desired_short_name)
+SubstraitResult<void> SubstraitExpressionConverter::coerceArgument(ConvertedExpression & arg, std::string_view desired_short_name)
 {
     const auto current_short = substraitTypeShortName(arg.type, extensions);
     if (current_short == desired_short_name)
@@ -685,7 +683,7 @@ SubstraitExpressionConverter::coerceArgument(ConvertedExpression & arg, std::str
     return {};
 }
 
-std::expected<SubstraitExpressionConverter::ConvertedExpression, SubstraitBlockingReason>
+SubstraitResult<SubstraitExpressionConverter::ConvertedExpression>
 SubstraitExpressionConverter::convertFunction(const ActionsDAG::Node & node)
 {
     const String & name = node.function_base->getName();
@@ -720,7 +718,7 @@ SubstraitExpressionConverter::convertFunction(const ActionsDAG::Node & node)
 
     std::optional<substrait::Type> ch_result_type;
     String ch_result_short;
-    const auto result_short = [&]() -> std::expected<std::string_view, SubstraitBlockingReason>
+    const auto result_short = [&]() -> SubstraitResult<std::string_view>
     {
         if (!ch_result_type)
         {
