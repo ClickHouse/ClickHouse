@@ -1963,6 +1963,77 @@ namespace
         source_ast->elements = make_intrusive<ASTExpressionList>();
         source_ast->children.push_back(source_ast->elements);
         dict.set(dict.source, source_ast);
+        /// The SQL security of a dictionary belongs to its `ClickHouse` source, which is gone.
+        create_query.reset(create_query.sql_security);
+    }
+
+    /// The SQL security of a dictionary says who runs the queries of its `ClickHouse` source when the source is
+    /// this server and names no credentials: then there is no user to authenticate as. It is like a refreshable
+    /// materialized view: the data is loaded in the background and is shared by everyone who reads the dictionary.
+    /// Refuses the clause where it cannot be applied, and writes the default one (the creator is the definer)
+    /// if `access_control_improvements.dictionaries_without_credentials_use_sql_security` is enabled.
+    /// A dictionary without the clause reads such a source as the `default` user with an empty password.
+    void prepareSQLSecurityOfDictionary(
+        ASTCreateQuery & create, const ContextPtr & context, const String & database_name, LoadingStrictnessLevel mode)
+    {
+        /// A replayed definition was checked where it was created, and it keeps what was written there.
+        if (!isFreshDefinition(mode))
+            return;
+
+        const bool without_credentials = isClickHouseDictionarySourceWithoutCredentials(create);
+
+        if (!create.sql_security)
+        {
+            /// Without a user there is nobody to be the definer (a query of the server itself, or a host of
+            /// an `ON CLUSTER` query that does not run as the initiator's user).
+            if (!without_credentials || !context->getUserID()
+                || !context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
+                return;
+
+            /// A source that is another server, or that takes credentials from its named collection,
+            /// authenticates there as before.
+            if (!getClickHouseDictionarySourceEndpoint(create, context, database_name).readsFromThisServerWithoutCredentials())
+                return;
+
+            create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
+        }
+        /// Not on `RESTORE`: the definition was checked where it was created, and the address of its source may not
+        /// resolve yet. The source refuses the clause that it cannot apply when it is created.
+        else if (mode != LoadingStrictnessLevel::RESTORE)
+        {
+            static constexpr auto what_it_does = "it sets the user who runs the queries of the source on this server";
+
+            if (!without_credentials)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "SQL SECURITY can be specified only for a dictionary with the ClickHouse source without `user` and `password`: {}",
+                    what_it_does);
+
+            const auto endpoint = getClickHouseDictionarySourceEndpoint(create, context, database_name);
+            if (endpoint.has_credentials)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "SQL SECURITY cannot be specified for a dictionary whose ClickHouse source takes `user` or `password` "
+                    "from a named collection: {}", what_it_does);
+            if (!endpoint.is_local)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "SQL SECURITY cannot be specified for a dictionary whose ClickHouse source is another server: {}",
+                    what_it_does);
+        }
+
+        auto & sql_security = create.sql_security->as<ASTSQLSecurity &>();
+        if (!sql_security.type)
+        {
+            sql_security.type = SQLSecurityType::DEFINER;
+            if (!sql_security.definer)
+                sql_security.is_definer_current_user = true;
+        }
+
+        if (sql_security.type == SQLSecurityType::INVOKER)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "SQL SECURITY INVOKER can't be specified for a dictionary: its data is loaded once for all users");
+
+        /// `processSQLSecurityOption` would turn it into `SQL SECURITY INVOKER`.
+        if (sql_security.is_definer_current_user && context->getUserName().empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot resolve DEFINER = CURRENT_USER of a dictionary without a current user");
     }
 
     ASTs * getEngineArgsFromCreateQuery(ASTCreateQuery & create_query)
@@ -2453,6 +2524,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (!create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
         create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
+
+    /// The initiator of an `ON CLUSTER` query does it too, before the query is sent to the hosts: they run it
+    /// without the user, so they could neither check the clause nor tell who the definer is.
+    if (create.is_dictionary)
+        prepareSQLSecurityOfDictionary(create, getContext(), database_name, mode);
 
     /// A `Null` table that replaces an external engine runs nothing as a definer.
     if (create.sql_security && !create.supportSQLSecurity() && create.storage
