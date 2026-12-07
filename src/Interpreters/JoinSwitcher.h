@@ -88,6 +88,11 @@ public:
         return join->getDelayedBlocks();
     }
 
+    DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override
+    {
+        return join->getDelayedBlocksBuild(num_streams);
+    }
+
     bool hasDelayedBlocks() const override
     {
         return join->hasDelayedBlocks();

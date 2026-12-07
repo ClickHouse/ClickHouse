@@ -8,6 +8,7 @@
 #include <Interpreters/BloomFilter.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/Set.h>
+#include <Interpreters/SplitBlockBloomFilter.h>
 #include <Processors/QueryPlan/RuntimeFilterGeometry.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/SharedMutex.h>
@@ -264,9 +265,17 @@ class ApproximateSetRuntimeFilter
 public:
     static constexpr bool is_prebuilt = false;
 
+    /// `Classic` is the layout of `BloomFilter`, the only one in the serialized state.
+    enum class Layout : UInt8
+    {
+        SplitBlock,
+        Classic,
+    };
+
     static bool isDataTypeSupported(const DataTypePtr & data_type);
 
-    ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UInt64 bloom_filter_hash_functions_);
+    /// `SplitBlock` ignores `bloom_filter_hash_functions_`: it sets `SplitBlockBloomFilter::BITS_PER_KEY` bits per key.
+    ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UInt64 bloom_filter_hash_functions_, Layout layout = Layout::SplitBlock);
 
     void insert(ColumnPtr values, size_t first_row = 0);
     /// Sets `rows_passed` to the number of rows that passed the filter: the bloom probe counts the
@@ -286,7 +295,7 @@ public:
 private:
     void insertIntoBloomFilter(const ColumnPtr & values, size_t first_row);
 
-    BloomFilter bloom_filter;
+    std::variant<SplitBlockBloomFilter, BloomFilter> bloom_filter;
 };
 
 /// Exact runtime filter for (U)Int8 and (U)Int16 keys: one bit per value of the key type.
@@ -341,7 +350,8 @@ public:
     void enableKeyRangeTracking() { key_range.enable(); }
 
     /// Makes a transported partial bound its exact set by the bytes of the stored keys, and switch to an
-    /// approximate set instead of a dense bitset, which the serialized state cannot carry. Transport raises
+    /// approximate set of the `Classic` layout instead of a dense bitset or a split block bloom filter, which the
+    /// serialized state cannot carry. Transport raises
     /// `exact_bytes_limit` to the estimated keys times the key width, and the hash table buffer would
     /// reach that bound long before the keys do. A local filter keeps the buffer bound. Call before inserts.
     void boundExactSetByKeyBytes();
@@ -384,6 +394,9 @@ private:
     void checkApproximateFilterWorthiness(
         RuntimeFilterEvaluationState & evaluation_state, const ApproximateSetRuntimeFilter & approximate_filter) const;
 
+    [[nodiscard]] UInt64 bitsSetPerKey() const;
+    [[nodiscard]] Float64 maxRatioOfSetBits() const;
+
     const DataTypePtr filter_column_target_type;
     /// Bloom size used after the exact set overflows. Every task that merges one filter must use the same
     /// size, so it does not follow `exact_bytes_limit`.
@@ -401,6 +414,7 @@ private:
     /// missing from the transported partial.
     bool state_serialized = false;
     bool dense_bitset_allowed = true;
+    bool split_block_bloom_allowed = true;
 };
 
 /// Runtime filter that delegates probe to a function captured at publication time.

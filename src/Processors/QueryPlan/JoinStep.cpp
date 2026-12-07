@@ -188,6 +188,15 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
     /// pipeline below is not a usable fallback, it accepts a single port per side and throws otherwise.
     bool use_sharding = !primary_key_sharding.empty() && pipelines[0]->getNumStreams() == pipelines[1]->getNumStreams();
 
+    /// The shards of several streams are groups of consecutive ports, the same in both pipelines.
+    if (use_sharding && !primary_key_sharding.shard_streams.empty())
+    {
+        size_t num_streams = 0;
+        for (size_t shard_streams : primary_key_sharding.shard_streams)
+            num_streams += shard_streams;
+        use_sharding = num_streams == pipelines[0]->getNumStreams();
+    }
+
     QueryExecutionCounters::addExecutedJoin(*join, getExecutedJoinAlgorithm(*join, use_sharding));
 
     if (auto joins_log_collector = JoinsLogCollector::getForCurrentQuery())
@@ -242,6 +251,9 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 join,
                 join_algorithm_header,
                 max_block_size,
+                min_block_size_rows,
+                min_block_size_bytes,
+                primary_key_sharding.shard_streams,
                 /*wait_for_all_shards=*/ has_runtime_filters,
                 this,
                 &processors);
@@ -324,7 +336,7 @@ UnorderedSetWithMemoryTracking<const IJoin *> collectExecutedJoins(StepProcessor
 /// A quantity is the sum over the shards which report it: what only some shards report, such as the
 /// buckets of the shards which spilled to disk, is none for the others. A quantity which a shard could
 /// not measure is not known for the join either: a sum without it would understate it. A name is kept
-/// if the shards agree on it.
+/// if the shards which report it agree on it.
 StepAnalysisReport buildShardedJoinReport(const UnorderedSetWithMemoryTracking<const IJoin *> & shard_joins)
 {
     StepAnalysisReport report;
@@ -560,6 +572,22 @@ void JoinStep::describeActions(FormatSettings & settings) const
         }
 
         settings.out << "]\n";
+
+        if (!primary_key_sharding.shard_streams.empty())
+        {
+            settings.out << prefix << "Streams of shards: [";
+            first = true;
+            for (size_t shard_streams : primary_key_sharding.shard_streams)
+            {
+                if (!first)
+                    settings.out << ", ";
+                first = false;
+
+                settings.out << shard_streams;
+            }
+
+            settings.out << "]\n";
+        }
     }
 
     if (settings.pretty && !settings.inside_explain_analyze)
@@ -586,6 +614,14 @@ void JoinStep::describeActions(JSONBuilder::JSONMap & map) const
             array->add(std::move(item));
         }
         map.add("Sharding", std::move(array));
+
+        if (!primary_key_sharding.shard_streams.empty())
+        {
+            auto streams = std::make_unique<JSONBuilder::JSONArray>();
+            for (size_t shard_streams : primary_key_sharding.shard_streams)
+                streams->add(shard_streams);
+            map.add("Streams of shards", std::move(streams));
+        }
     }
 }
 
