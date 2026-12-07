@@ -138,17 +138,20 @@ namespace
     /// into chunks of about a block at most (see `Aggregator::mergeAndConvertAdaptiveBucket`). For example,
     /// with `max_block_size` of 65,409 and narrow rows, a claim of 16 units of 24,000 rows gives 8 chunks of
     /// 48,000 rows. After a claim, the joined chunk goes out once it holds an output stream's share of a
-    /// block, in rows or in bytes. A smaller one waits for the chunks of the next claims: a claim is sized by
-    /// its records, so keys that repeat over many records, a top-K and a small result still give small
-    /// chunks, and a claim of 16 units of 10 rows leaves 160 rows waiting. The first chunk of a joined one is
-    /// not copied, so neither is a chunk that goes out alone.
+    /// block, in rows or in bytes, or of the claims (see `Aggregator::singleLevelPartitionChunkEndsForFanOut`
+    /// for the latter). A smaller one waits for the chunks of the next claims: a claim is sized by its
+    /// records, so keys that repeat over many records, a top-K and a small result still give small chunks,
+    /// and a claim of 16 units of 10 rows leaves 160 rows waiting. The first chunk of a joined one is not
+    /// copied, so neither is a chunk that goes out alone.
     class AdaptiveClaimChunkSquashing
     {
     public:
-        AdaptiveClaimChunkSquashing(size_t max_block_size_, size_t output_streams)
+        AdaptiveClaimChunkSquashing(size_t max_block_size_, size_t output_streams_, size_t claims_)
             : max_block_size(max_block_size_)
-            , share_rows(max_block_size_ / output_streams)
-            , share_bytes(adaptive_merge_block_bytes / output_streams)
+            , output_streams(output_streams_)
+            , claims(claims_)
+            , share_rows(max_block_size_ / output_streams_)
+            , share_bytes(adaptive_merge_block_bytes / output_streams_)
         {
         }
 
@@ -170,7 +173,9 @@ namespace
                 if (pending_rows >= max_block_size || pending_bytes >= adaptive_merge_block_bytes)
                     flush(ready);
             }
-            if (pending_rows >= share_rows || pending_bytes >= share_bytes)
+            ++pending_claims;
+            if (pending_rows >= share_rows || pending_bytes >= share_bytes
+                || Aggregator::singleLevelPartitionChunkEndsForFanOut(pending_rows, pending_claims, claims, output_streams))
                 flush(ready);
         }
 
@@ -182,15 +187,19 @@ namespace
             pending.clear();
             pending_rows = 0;
             pending_bytes = 0;
+            pending_claims = 0;
         }
 
     private:
         const size_t max_block_size;
+        const size_t output_streams;
+        const size_t claims;
         const size_t share_rows;
         const size_t share_bytes;
         Chunks pending;
         size_t pending_rows = 0;
         size_t pending_bytes = 0;
+        size_t pending_claims = 0;
     };
 
     const AggregatedChunkInfo * getInfoFromChunk(const Chunk & chunk)
@@ -536,7 +545,7 @@ public:
         parallel_merge.taken = &shared_data->next_bucket_to_merge;
         parallel_merge.total = claims;
         if (resultSquashesWithoutStates(*params))
-            squashing.emplace(params->params.max_block_size, output_streams);
+            squashing.emplace(params->params.max_block_size, output_streams, claims);
     }
 
     String getName() const override { return "AdaptiveBucketMergingSource"; }
