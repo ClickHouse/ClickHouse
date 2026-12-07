@@ -24,6 +24,7 @@ namespace ProfileEvents
 {
     extern const Event DistributedPlanQueryCancelRequests;
     extern const Event DistributedPlanQueryCleanupRequests;
+    extern const Event DistributedPlanQueryRenewRequests;
 }
 
 namespace DB
@@ -93,13 +94,62 @@ void RemoteTaskTracker::startPolling(const String & stage_name, const String & t
     enqueueGetStatus();
 }
 
-bool RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token)
+bool RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms)
 {
     std::lock_guard g(lock);
     if (cancel_started)
         return false;
-    worker_tokens[endpoint_uri] = token;
+    opened_workers[endpoint_uri] = OpenedWorker{.token = token, .lease_ms = lease_ms, .renewed_at = std::chrono::steady_clock::now()};
     return true;
+}
+
+String RemoteTaskTracker::workerToken(const String & endpoint_uri)
+{
+    std::lock_guard g(lock);
+    auto it = opened_workers.find(endpoint_uri);
+    return it == opened_workers.end() ? String{} : it->second.token;
+}
+
+void RemoteTaskTracker::markRenewed(const String & endpoint_uri)
+{
+    std::lock_guard g(lock);
+    if (auto it = opened_workers.find(endpoint_uri); it != opened_workers.end())
+        it->second.renewed_at = std::chrono::steady_clock::now();
+}
+
+/// TODO AI made this decision: idle workers are renewed from `waitForStage`, after a third of their lease without a request.
+void RemoteTaskTracker::renewIdleWorkers()
+{
+    VectorWithMemoryTracking<std::pair<String, String>> to_renew;
+    {
+        std::lock_guard g(lock);
+        if (cancel_started)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        for (const auto & [endpoint_uri, worker] : opened_workers)
+        {
+            if (worker.lease_ms != 0 && now - worker.renewed_at >= std::chrono::milliseconds(worker.lease_ms / 3))
+                to_renew.emplace_back(endpoint_uri, worker.token);
+        }
+    }
+    for (const auto & [endpoint_uri, token] : to_renew)
+    {
+        ProfileEvents::increment(ProfileEvents::DistributedPlanQueryRenewRequests);
+        bool known = true;
+        try
+        {
+            known = renewQuery(endpoint_uri, unique_query_id, token, context);
+            markRenewed(endpoint_uri);
+        }
+        catch (...)
+        {
+            /// The status polls and the next renewal tell whether the worker is gone.
+            tryLogCurrentException(logger, fmt::format("Renewing query {} on {}", unique_query_id, endpoint_uri), LogsLevel::warning);
+        }
+        if (!known)
+            recordFailure(std::make_exception_ptr(Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
+                "The stateless worker {} does not know query {} any more: it restarted, or the query expired", endpoint_uri, unique_query_id)));
+    }
 }
 
 bool RemoteTaskTracker::cancelStarted()
@@ -111,6 +161,7 @@ bool RemoteTaskTracker::cancelStarted()
 bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms)
 {
     LOG_TRACE(logger, "Waiting for stage {} to finish", stage_name);
+    renewIdleWorkers();
 
     std::shared_future<void> finished;
     {
@@ -149,20 +200,20 @@ bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UI
 void RemoteTaskTracker::cancel()
 {
     VectorWithMemoryTracking<RunningTaskInfo> tasks_to_cancel;
-    MapWithMemoryTracking<String, String> opened_workers;
+    MapWithMemoryTracking<String, String> worker_tokens;
     {
         std::lock_guard g(lock);
         if (cancel_started)
             return;
         /// Copied before `cancel_started` is set, so a failed allocation leaves the teardown to a later call.
-        for (const auto & [endpoint_uri, token] : worker_tokens)
-            opened_workers.emplace(endpoint_uri, token);
+        for (const auto & [endpoint_uri, worker] : opened_workers)
+            worker_tokens.emplace(endpoint_uri, worker.token);
         for (const auto & [stage_name, started_tasks] : stage_tasks)
         {
             for (const auto & [task_name, task_info] : started_tasks)
             {
                 /// A task of a worker the query was not opened on never reached it.
-                if (opened_workers.contains(task_info.endpoint_uri))
+                if (worker_tokens.contains(task_info.endpoint_uri))
                     tasks_to_cancel.push_back(task_info);
             }
         }
@@ -185,7 +236,7 @@ void RemoteTaskTracker::cancel()
         try
         {
             ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCancelRequests);
-            cancelQuery(endpoint_uri, unique_query_id, opened_workers.at(endpoint_uri), context);
+            cancelQuery(endpoint_uri, unique_query_id, worker_tokens.at(endpoint_uri), context);
         }
         catch (...)
         {
@@ -208,7 +259,7 @@ void RemoteTaskTracker::cancel()
                 "leaving it for the worker to reclaim", task.task_id, task.endpoint_uri);
     }
 
-    for (const auto & [endpoint_uri, token] : opened_workers)
+    for (const auto & [endpoint_uri, token] : worker_tokens)
     {
         try
         {
@@ -317,7 +368,9 @@ void RemoteTaskTracker::checkStatusFunc(const String & stage_name, const Running
 
     UInt32 wait_milliseconds = 300;
 
-    auto task_status = getTaskStatus(task.endpoint_uri, task.task_id, wait_milliseconds, context);
+    auto task_status = getTaskStatus(task.endpoint_uri, task.task_id, wait_milliseconds, context, /*for_cleanup=*/ false,
+        unique_query_id, workerToken(task.endpoint_uri));
+    markRenewed(task.endpoint_uri);
     if (!applyTaskUpdate(task.task_id, std::move(task_status)))
     {
         /// Add the task back to the end of the queue
@@ -386,7 +439,8 @@ std::optional<DistributedQueryTaskStatus> RemoteTaskTracker::waitForTaskTerminal
     {
         try
         {
-            auto task_status = getTaskStatus(task.endpoint_uri, task.task_id, poll_wait_ms, context, /*for_cleanup*/ true);
+            auto task_status = getTaskStatus(task.endpoint_uri, task.task_id, poll_wait_ms, context, /*for_cleanup*/ true,
+                unique_query_id, workerToken(task.endpoint_uri));
 
             /// A task cancelled early (e.g. LIMIT satisfied) still delivers its logs
             /// through the cleanup polls.

@@ -163,6 +163,11 @@ void cleanupQuery(const String & endpoint_uri, const String & unique_query_id, c
     sendQueryOperation(endpoint_uri, "cleanup_query", unique_query_id, token, /*timeout_seconds=*/ 5, /*max_tries=*/ 3, context);
 }
 
+bool renewQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context)
+{
+    return sendQueryOperation(endpoint_uri, "renew_query", unique_query_id, token, /*timeout_seconds=*/ 5, /*max_tries=*/ 1, context) == "Renewed";
+}
+
 String sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, const String & token, const DistributedQueryTaskBatch & batch,
     const String & unique_temp_file_path, const TaskCollectors & collectors, const ContextPtr & context)
 {
@@ -202,7 +207,8 @@ String sendTaskBatch(const String & endpoint_uri, const String & unique_query_id
 
 /// Get task status by its id.
 /// If wait_for_ms is set, the function will wait for the task to finish for the specified amount of time.
-DistributedQueryTaskStatus getTaskStatus(const String & endpoint_uri, const String & task_id, UInt32 wait_for_ms, const ContextPtr & context, bool for_cleanup)
+DistributedQueryTaskStatus getTaskStatus(const String & endpoint_uri, const String & task_id, UInt32 wait_for_ms, const ContextPtr & context,
+    bool for_cleanup, const String & unique_query_id, const String & token)
 {
     Poco::Net::HTTPBasicCredentials creds{};
     fillInterserverCredentials(creds, context);
@@ -233,6 +239,11 @@ DistributedQueryTaskStatus getTaskStatus(const String & endpoint_uri, const Stri
     uri.addQueryParameter("compress",    "false");
     uri.addQueryParameter("task_id",     task_id);
     uri.addQueryParameter("wait_for_ms", std::to_string(wait_for_ms));
+    if (!token.empty())
+    {
+        uri.addQueryParameter("query_id", unique_query_id);
+        uri.addQueryParameter("token",    token);
+    }
 
     auto builder = BuilderRWBufferFromHTTP(uri);
     builder.withConnectionGroup(HTTPConnectionGroupType::HTTP)

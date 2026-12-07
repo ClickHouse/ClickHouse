@@ -2333,7 +2333,9 @@ try
         stateless_worker_endpoint_ptr = std::make_shared<StatelessWorkerEndpoint>(
             stateless_worker_max_threads,
             config().getUInt64("stateless_worker_server.max_free_threads", 0),
-            config().getUInt64("stateless_worker_server.queue_size", 3000));
+            config().getUInt64("stateless_worker_server.queue_size", 3000),
+            /// TODO AI made this decision: a query not renewed for 120 s is cancelled and dropped; 0 turns it off.
+            config().getUInt64("stateless_worker_server.query_lease_seconds", 120) * 1000);
         stateless_worker_endpoint_name = stateless_worker_endpoint_ptr->getId(stateless_worker_endpoint);
         global_context->getInterserverIOHandler().addEndpoint(stateless_worker_endpoint_name, stateless_worker_endpoint_ptr);
         LOG_DEBUG(log, "Added stateless worker endpoint '{}'.", stateless_worker_endpoint_name);

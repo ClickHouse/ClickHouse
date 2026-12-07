@@ -15,6 +15,7 @@
 #include <base/types.h>
 
 #include <atomic>
+#include <chrono>
 #include <exception>
 #include <future>
 #include <memory>
@@ -48,9 +49,9 @@ public:
     /// Polls a registered task once its worker has replied to the start: before that the worker answers `Unknown task`.
     void startPolling(const String & stage_name, const String & task_name);
 
-    /// Records that the query is open under `token` on the worker; false once `cancel` started, and then the caller cleans the
-    /// query up there itself.
-    [[nodiscard]] bool addOpenedWorker(const String & endpoint_uri, const String & token);
+    /// Records that the query is open under `token` on the worker with a lease of `lease_ms` (0: it does not expire); false once
+    /// `cancel` started, and then the caller cleans the query up there itself.
+    [[nodiscard]] bool addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms);
 
     [[nodiscard]] bool cancelStarted();
 
@@ -93,6 +94,16 @@ private:
     void checkStatusFunc(const String & stage_name, const RunningTaskInfo & task);
 
     void tryForgetTask(const RunningTaskInfo & task) noexcept;
+
+    /// The token the query is open under on the worker, empty if it was not opened there.
+    String workerToken(const String & endpoint_uri);
+
+    /// A request under the token reached the worker, which renewed the query's lease.
+    void markRenewed(const String & endpoint_uri);
+
+    /// Renews the query on each worker not heard from for a third of its lease: a worker with no running task gets no status
+    /// polls. Fails the query when a worker no longer knows it.
+    void renewIdleWorkers();
 
     /// The task has ended on the worker. A `Failing` task has not: it still frees its resources.
     static bool isTerminalTaskStatus(const String & status);
@@ -143,8 +154,14 @@ private:
     /// Every registered task by its unique id, kept until the query ends, so `applyTaskUpdate` finds a task that already left
     /// `stage_tasks`.
     UnorderedMapWithMemoryTracking<String, RegisteredTask> registered_tasks TSA_GUARDED_BY(lock);
-    /// The token the query is open under, by worker endpoint.
-    UnorderedMapWithMemoryTracking<String, String> worker_tokens TSA_GUARDED_BY(lock);
+    struct OpenedWorker
+    {
+        String token;
+        UInt64 lease_ms = 0;
+        std::chrono::steady_clock::time_point renewed_at;
+    };
+    /// The workers the query is open on, by endpoint.
+    UnorderedMapWithMemoryTracking<String, OpenedWorker> opened_workers TSA_GUARDED_BY(lock);
     /// Per task: where the next batch should start and how many worker drops were already reported.
     /// Kept after the task ends, so a late poll reads as "nothing new".
     struct WorkerLogCursor

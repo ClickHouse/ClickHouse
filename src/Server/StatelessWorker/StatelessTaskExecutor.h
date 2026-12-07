@@ -11,6 +11,8 @@
 #include <base/defines.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -25,8 +27,9 @@ namespace DB
 class StatelessTaskExecutor
 {
 public:
-    StatelessTaskExecutor(size_t max_threads, size_t max_free_threads, size_t queue_size);
-    virtual ~StatelessTaskExecutor() = default;
+    /// A query not renewed within `query_lease_ms_` is cancelled and dropped; 0: queries do not expire.
+    StatelessTaskExecutor(size_t max_threads, size_t max_free_threads, size_t queue_size, UInt64 query_lease_ms_);
+    virtual ~StatelessTaskExecutor();
 
     enum Result
     {
@@ -69,9 +72,20 @@ public:
         UInt64 count TSA_GUARDED_BY(mutex) = 0;
     };
 
+    struct OpenedQuery
+    {
+        String token;
+        /// 0: the query does not expire.
+        UInt64 lease_ms = 0;
+    };
+
     /// Opens the query `unique_query_id` on this worker and returns the token its tasks start under: a new one on every call, so a
-    /// retried open leaves the earlier entry unused.
-    String openQuery(const String & unique_query_id);
+    /// retried open leaves the earlier entry unused until it expires.
+    OpenedQuery openQuery(const String & unique_query_id);
+
+    /// Extends the lease of the query open under `token`; false when the worker does not know the token: it restarted, or the
+    /// query expired or was cleaned up.
+    bool renewQuery(const String & unique_query_id, const String & token);
 
     enum class StartResult
     {
@@ -162,6 +176,9 @@ private:
     {
         String unique_query_id;
         bool open = true;
+        /// Renewed by every request under the token while it is open.
+        std::chrono::steady_clock::time_point expires_at = std::chrono::steady_clock::time_point::max();
+        UInt64 lease_ms = 0;
         /// Every task started under the token, kept until the cleanup, so a repeated start is ignored also after `forget`.
         UnorderedSetWithMemoryTracking<String> task_ids;
     };
@@ -169,10 +186,30 @@ private:
     /// The entry of `token` if it belongs to `unique_query_id`, nullptr otherwise.
     QueryEntry * findQueryLocked(const String & unique_query_id, const String & token) TSA_REQUIRES(tasks_mutex);
 
+    static void renewLocked(QueryEntry & query);
+
+    /// Closes the query to new starts and cancels its tasks: what `cancelQuery` and an expiry do. Returns the tasks cancelled.
+    size_t closeQueryLocked(QueryEntry & query) TSA_REQUIRES(tasks_mutex);
+
+    /// Drops the ended tasks of the query; returns how many are still running.
+    size_t dropEndedTasksLocked(const QueryEntry & query) TSA_REQUIRES(tasks_mutex);
+
+    /// Cancels the queries whose lease expired and drops the expired ones whose tasks have all ended.
+    void expireQueries();
+
+    const UInt64 query_lease_ms;
+
     std::unordered_map<String, TaskStatePtr> tasks TSA_GUARDED_BY(tasks_mutex);
     /// By token.
     UnorderedMapWithMemoryTracking<String, QueryEntry> queries TSA_GUARDED_BY(tasks_mutex);
     std::mutex tasks_mutex;
+
+    std::mutex expiry_mutex;
+    std::condition_variable expiry_wakeup;
+    /// Guarded by `expiry_mutex`.
+    bool expiry_stopped = false;
+    /// Runs `expireQueries` every half second; joined by `shutdown`.
+    std::optional<ThreadFromGlobalPool> expiry_thread;
 };
 
 }

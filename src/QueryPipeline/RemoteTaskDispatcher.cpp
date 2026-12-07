@@ -225,7 +225,7 @@ std::optional<String> RemoteTaskDispatcher::openOnWorker(WorkerIndex worker, Wor
     const String unique_query_id_string = toString(unique_query_id);
     ProfileEvents::increment(ProfileEvents::DistributedPlanQueryOpenRequests);
     auto opened = openQuery(endpoint_uri, unique_query_id_string, context);
-    if (!running_tasks.addOpenedWorker(endpoint_uri, opened.token))
+    if (!running_tasks.addOpenedWorker(endpoint_uri, opened.token, opened.lease_ms))
     {
         /// The teardown has already taken its list of workers, so this one is released here.
         try

@@ -19,7 +19,7 @@ struct OpenedQuery
     UInt64 lease_ms = 0;
 };
 
-/// Opens the query `unique_query_id` on the worker. Retried: each try opens it under a new token, and only the answered one is used.
+/// Opens the query `unique_query_id` on the worker. Retried: each try opens it under a new token, and the unused ones expire.
 OpenedQuery openQuery(const String & endpoint_uri, const String & unique_query_id, const ContextPtr & context);
 
 /// Sends `start_tasks` with the tasks of `batch`, all of the query `unique_query_id` open under `token` on this worker.
@@ -28,8 +28,13 @@ String sendTaskBatch(const String & endpoint_uri, const String & unique_query_id
     const String & unique_temp_file_path, const TaskCollectors & collectors, const ContextPtr & context);
 
 /// `for_cleanup` uses short HTTP timeouts and no retries so best-effort cleanup cannot block for the
-/// normal multi-minute request budget when a worker is slow or unreachable.
-DistributedQueryTaskStatus getTaskStatus(const String & endpoint_uri, const String & task_id, UInt32 wait_for_ms, const ContextPtr & context, bool for_cleanup = false);
+/// normal multi-minute request budget when a worker is slow or unreachable. With a `token` the poll renews the query, and the
+/// status is `Query lost` when the worker no longer knows it.
+DistributedQueryTaskStatus getTaskStatus(const String & endpoint_uri, const String & task_id, UInt32 wait_for_ms, const ContextPtr & context,
+    bool for_cleanup = false, const String & unique_query_id = {}, const String & token = {});
+
+/// Extends the lease of the query open under `token`; false when the worker no longer knows it.
+bool renewQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);
 
 /// Closes `token` to new starts and cancels its tasks on the worker.
 void cancelQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);

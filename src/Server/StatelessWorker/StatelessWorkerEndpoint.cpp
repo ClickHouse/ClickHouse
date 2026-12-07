@@ -32,10 +32,10 @@ namespace FailPoints
     extern const char stateless_worker_open_query_reply_lost[];
 }
 
-StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_threads, size_t max_free_threads, size_t queue_size)
+StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_threads, size_t max_free_threads, size_t queue_size, UInt64 query_lease_ms)
     : endpoint_name("stateless_worker/")
     , log(Poco::Logger::getShared("StatelessWorkerEndpoint"))
-    , task_runner(std::make_shared<StatelessTaskExecutor>(max_threads, max_free_threads, queue_size))
+    , task_runner(std::make_shared<StatelessTaskExecutor>(max_threads, max_free_threads, queue_size, query_lease_ms))
 {
 }
 
@@ -335,14 +335,22 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         auto unique_query_id = params.get("query_id");
         body->ignoreAll();
         body.reset();
-        const String token = task_runner->openQuery(unique_query_id);
+        const auto opened = task_runner->openQuery(unique_query_id);
         fiu_do_on(FailPoints::stateless_worker_open_query_reply_lost,
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of the reply to opening query {}", unique_query_id);
         });
-        writeStringBinary(token, out);
-        /// The lease in milliseconds; 0: the query does not expire.
-        writeVarUInt(0, out);
+        writeStringBinary(opened.token, out);
+        writeVarUInt(opened.lease_ms, out);
+        return;
+    }
+    if (operation == "renew_query")
+    {
+        auto unique_query_id = params.get("query_id");
+        auto token = params.get("token");
+        body->ignoreAll();
+        body.reset();
+        writeString(task_runner->renewQuery(unique_query_id, token) ? "Renewed" : "Unknown query", out);
         return;
     }
     if (operation == "cancel_query" || operation == "cleanup_query")
@@ -395,6 +403,16 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
 
         body->eof();
         body.reset();
+
+        /// A poll that names its query renews it, and learns when the worker lost it.
+        if (params.has("token") && !task_runner->renewQuery(params.get("query_id"), params.get("token")))
+        {
+            DistributedQueryTaskStatus task_status;
+            task_status.status = "Query lost";
+            task_status.error_message = "The stateless worker does not know the query any more: it restarted, or the query expired";
+            task_status.write(out, TaskCollectors{});
+            return;
+        }
 
         auto status = task_runner->getStatus(task_id, wait_milliseconds);
         DistributedQueryTaskStatus task_status;
