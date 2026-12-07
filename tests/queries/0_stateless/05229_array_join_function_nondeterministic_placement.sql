@@ -22,7 +22,7 @@ SELECT count() FROM (SELECT arrayJoin(range(rand() % 3 + 1)) AS e, rand() % 3 + 
 SELECT countIf(c NOT IN (0, 3)) > 0 FROM (SELECT number, count() AS c FROM (SELECT number, arrayJoin([1, 2, 3]) AS e, rand() % 2 = 0 AS keep FROM numbers(1000)) WHERE keep GROUP BY number);
 SELECT countIf(c NOT IN (0, 3)) > 0 FROM (SELECT number, count() AS c FROM (SELECT number, arrayJoin([1, 2, 3]) AS e, rand() % 2 = 0 AS keep FROM numbers(1000)) WHERE keep GROUP BY number) SETTINGS legacy_array_join_function_nondeterministic_evaluation = 1;
 
--- the setting keeps the function form next to a non-deterministic function
+-- the setting keeps the function inside the expression
 SELECT countIf(explain LIKE '%ArrayJoin (ARRAY JOIN)%') FROM (EXPLAIN SELECT arrayJoin([1, 2, 3]) AS e, rand64() AS r FROM numbers(2) SETTINGS serialize_query_plan = 0);
 SELECT countIf(explain LIKE '%ArrayJoin (ARRAY JOIN)%') FROM (EXPLAIN SELECT arrayJoin([1, 2, 3]) AS e, rand64() AS r FROM numbers(2) SETTINGS serialize_query_plan = 0, legacy_array_join_function_nondeterministic_evaluation = 1);
 
@@ -34,7 +34,7 @@ SELECT uniqExact(d), max(d) FROM (SELECT runningDifference(arrayJoin(range(50000
 SELECT countIf(explain LIKE '%ArrayJoin (ARRAY JOIN)%') FROM (EXPLAIN SELECT arrayJoin([1, 2, 3]) AS e, rowNumberInBlock() AS rn FROM numbers(2) SETTINGS serialize_query_plan = 0);
 SELECT countIf(explain LIKE '%ArrayJoin (ARRAY JOIN)%') FROM (EXPLAIN SELECT arrayJoin([1, 2, 3]) AS e, rowNumberInBlock() AS rn FROM numbers(2) SETTINGS serialize_query_plan = 0, legacy_array_join_function_nondeterministic_evaluation = 1);
 
--- two joins: a draw under the second join stays behind both, the order of the joins does not change
+-- two joins
 SELECT groupArray((a, b)), uniqExact(r), count() FROM (SELECT arrayJoin([1, 2]) AS a, arrayJoin([10, 20]) AS b, rand64(b) AS r) SETTINGS legacy_array_join_function_nondeterministic_evaluation = 1;
 SELECT uniqExact(r), count() FROM (SELECT arrayJoin([1, 2]) AS a, arrayJoin([10, 20]) AS b, rand64(a) AS r) SETTINGS legacy_array_join_function_nondeterministic_evaluation = 1;
 SELECT uniqExact(r), count() FROM (SELECT arrayJoin([1, 2]) AS a, arrayJoin([10, 20]) AS b, rand64() AS r) SETTINGS legacy_array_join_function_nondeterministic_evaluation = 1;
