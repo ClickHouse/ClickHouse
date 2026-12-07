@@ -66,13 +66,14 @@ constexpr size_t MAIN_LOOP_MARGIN = LAST_LITERALS + 8 + MIN_MATCH + (MAX_STEP_PO
 constexpr size_t MAX_LITERALS_IN_TOKEN = 14;
 
 /** The parameters. They were chosen by measurements on one machine (Graviton 4: 64 KiB of L1D).
-  * On a Xeon 8488C (48 KiB of L1D) the result was measured, and the size of the table.
+  * On a Xeon 8488C (48 KiB of L1D) and on an EPYC 7R13 (32 KiB of L1D) the result was measured, and the size of the table.
   */
 
 /// The table has at most `2^TABLE_BITS` values of two bytes: 16 KiB on the stack.
 /// 12 is faster and compresses worse; 14 compresses better and does not fit into L1D together with the data.
-/// On the Xeon, with 12, 13 and 14: the size is 0.957, 0.924 and 0.904 of what the lz4 library makes,
-/// and the speed is 1.22, 1.19 and 1.14 of the speed of the library (geometric means over five tables).
+/// With 12, 13 and 14: the size is 0.957, 0.924 and 0.904 of what the lz4 library makes, and the speed is
+/// 1.22, 1.19 and 1.14 of the speed of the library on the Xeon, and 1.17, 1.14 and 1.08 on the EPYC
+/// (geometric means over five tables).
 constexpr UInt32 TABLE_BITS = 13;
 
 /// For the data that needs less than the whole table: the table has `2^TABLE_EXTRA_BITS` times more
@@ -146,6 +147,46 @@ ALWAYS_INLINE UInt8 * emitLastLiterals(UInt8 * d, const UInt8 * literals, size_t
     return d + literals_size;
 }
 
+/** Returns the candidate `base + index`, where `index` is a value of the hash table, for the match at `position`.
+  * If it is at the offset of the last match, the result is calculated from `position` and does not depend on `index`.
+  *
+  * On numbers of a fixed width every match has the same offset, and the table gives exactly the address
+  * `position - last_offset`. But the table gives it late: after the hash and the load from the table, and then
+  * the load of the candidate and the comparison tell where the match ends, which is where the next position is.
+  * On such data this chain from one match to the next one is what the time is spent on. `position - last_offset`
+  * is known at once, and the comparison with `index` is only a branch, which the processor predicts.
+  *
+  * The first empty `asm` hides from the compiler that the result is the candidate (knowing that the two are equal
+  * in the branch, it is free to use the one from the table there). The second one keeps the branch a branch:
+  * a conditional move would wait for `index`. The comparison is on the values of the table and not on the addresses,
+  * so that the address of the candidate is not needed before it is known that there is a match (it is three more
+  * instructions in every step otherwise). MSan checks everything that is given to an `asm`, so it is not done under MSan.
+  *
+  * The result is the same address in both cases, so the output of the compressor does not depend on this.
+  * Measured on columns of sequential and of monotonic `UInt64` (the data of `tests/performance/codecs_int_insert.xml`):
+  * the compressor is 1.44 and 1.53 times faster on Graviton 4, and 1.19 and 1.14 times faster on an EPYC 7R13;
+  * on five tables its speed is the same within 0.7%. The candidate of the first position of a step is used
+  * as the table gives it: with it included, nothing was faster, and the tables were up to 1% slower.
+  */
+ALWAYS_INLINE const UInt8 * candidateOfMatch(const UInt8 * base, size_t index, const UInt8 * position, size_t last_offset)
+{
+#if !defined(MEMORY_SANITIZER)
+    const UInt8 * independent = position - last_offset;
+    __asm__("" : "+r"(independent));
+    /// Otherwise the result is checked for null where a step ends, and a step without a match gets longer.
+    __builtin_assume(independent != nullptr);
+    if (index == static_cast<size_t>(position - base) - last_offset)
+    {
+        __asm__ volatile("");
+        return independent;
+    }
+#else
+    static_cast<void>(position);
+    static_cast<void>(last_offset);
+#endif
+    return base + index;
+}
+
 /// The first position at or after `ip` where the data differs from the data at `candidate`, but at most `limit`.
 ALWAYS_INLINE const UInt8 * extendMatch(const UInt8 * ip, const UInt8 * candidate, const UInt8 * limit)
 {
@@ -183,9 +224,10 @@ ALWAYS_INLINE void moveWindow(UInt16 * table, size_t table_size, size_t delta)
   * The window starts at most 65535 bytes before the current position, and every position of the table is before
   * the current one, so every value is a position that an offset can reach. There is nothing to check,
   * and nothing to calculate between the load from the table and the load of the candidate: this is the chain
-  * of dependencies that limits the speed when a match follows a match. When the current position gets too far
-  * from the start of the window, the window is moved, and every value of the table is decreased.
-  * An empty value is the start of the window, which is as good a candidate as any other.
+  * of dependencies that limits the speed when a match follows a match (and when the matches have the same offset
+  * one after another, even the table is taken out of this chain: see `candidateOfMatch`).
+  * When the current position gets too far from the start of the window, the window is moved, and every value
+  * of the table is decreased. An empty value is the start of the window, which is as good a candidate as any other.
   *
   * Three positions are looked up from one load of eight bytes, and the fourth one is skipped. Only the first step
   * after a match looks up the fourth position as well: the skipped positions are then the ones whose distance
@@ -232,6 +274,8 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
     const UInt8 * anchor = src;
     const UInt8 * ip = src + 1;
     UInt8 * d = dst;
+    /// The offset of the last match. With zero, no value of the table is at this offset.
+    size_t last_offset = 0;
 
     while (true)
     {
@@ -249,32 +293,32 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
         const UInt32 position = static_cast<UInt32>(ip - base);
         const size_t hash0 = hash(value);
         const size_t hash1 = hash(value >> 8);
-        const UInt8 * const candidate0 = base + table[hash0];
-        const UInt8 * const candidate1 = base + table[hash1];
+        const size_t index0 = table[hash0];
+        const size_t index1 = table[hash1];
         /// In this order: if the hashes are equal, the first position stays in the table.
         table[hash1] = static_cast<UInt16>(position + 1);
         table[hash0] = static_cast<UInt16>(position);
 
         const UInt8 * candidate = nullptr;
-        if (static_cast<UInt32>(value) == load32(candidate0))
+        if (static_cast<UInt32>(value) == load32(base + index0))
         {
-            candidate = candidate0;
+            candidate = base + index0;
         }
         else
         {
             const size_t hash2 = hash(value >> 16);
-            const UInt8 * const candidate2 = base + table[hash2];
+            const size_t index2 = table[hash2];
             table[hash2] = static_cast<UInt16>(position + 2);
-            if (static_cast<UInt32>(value >> 8) == load32(candidate1))
+            if (static_cast<UInt32>(value >> 8) == load32(base + index1))
             {
                 /// Once more, in case the third position has the same hash.
                 table[hash1] = static_cast<UInt16>(position + 1);
-                candidate = candidate1;
+                candidate = candidateOfMatch(base, index1, ip + 1, last_offset);
                 ip += 1;
             }
-            else if (static_cast<UInt32>(value >> 16) == load32(candidate2))
+            else if (static_cast<UInt32>(value >> 16) == load32(base + index2))
             {
-                candidate = candidate2;
+                candidate = candidateOfMatch(base, index2, ip + 2, last_offset);
                 ip += 2;
             }
             else if (dense || ip == anchor)
@@ -283,11 +327,11 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
                 /// The eight bytes that are loaded have only five bytes of it.
                 const UInt64 value3 = dense ? value >> 24 : load64(ip + 3);
                 const size_t hash3 = hash(value3);
-                const UInt8 * const candidate3 = base + table[hash3];
+                const size_t index3 = table[hash3];
                 table[hash3] = static_cast<UInt16>(position + 3);
-                if (static_cast<UInt32>(value3) == load32(candidate3))
+                if (static_cast<UInt32>(value3) == load32(base + index3))
                 {
-                    candidate = candidate3;
+                    candidate = candidateOfMatch(base, index3, ip + 3, last_offset);
                     ip += 3;
                 }
             }
@@ -313,6 +357,7 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
                 end = extendMatch(ip + MIN_MATCH + 8, candidate + MIN_MATCH + 8, match_limit);
 
             const size_t offset = static_cast<size_t>(ip - candidate);
+            last_offset = offset;
 
             /// The number of the literals if the match is not extended backwards. It is known before the candidate
             /// is loaded, so the branch on it is resolved early.

@@ -46,9 +46,11 @@ namespace
   * There is one implementation for all data: it was faster than every one of the three variants
   * that were here before (and that were chosen by measurements at run time) on every data set it was compared on.
   * On the blocks made by the lz4 library from five tables (hits, amazon_reviews, ontime, noaa, bluesky) it takes
-  * 1.24 to 2.2 times less cycles than they did on Graviton 4, and 1.4 to 1.9 times less on a Xeon 8488C.
-  * Two of the choices were measured on the Xeon as well: with a branch instead of the byte shuffle (2) the decoder
-  * takes 9% more time on these blocks, and without the base that is ready in advance (1), 1% more.
+  * 1.24 to 2.2 times less cycles than they did on Graviton 4, 1.4 to 1.9 times less on a Xeon 8488C,
+  * and 1.4 to 2.2 times less time on an EPYC 7R13.
+  * Two of the choices were measured on x86-64 as well: with a branch instead of the byte shuffle (2) the decoder
+  * takes 9% more time on these blocks on the Xeon and 4% more on the EPYC, and without the base that is ready
+  * in advance (1), 1% more on the Xeon and 7% more on the EPYC.
   */
 
 /// The target has an instruction for a shuffle of 16 bytes by a mask from a register (`tbl` of NEON, `pshufb` of SSSE3).

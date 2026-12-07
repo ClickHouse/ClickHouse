@@ -148,7 +148,7 @@ size_t roundTrip(const UInt8 * data, size_t size, const std::string & what)
     return block_size;
 }
 
-constexpr int NUM_KINDS = 10;
+constexpr int NUM_KINDS = 11;
 
 void fill(UInt8 * data, size_t size, int kind, pcg64 & rng)
 {
@@ -249,6 +249,24 @@ void fill(UInt8 * data, size_t size, int kind, pcg64 & rng)
                         data[i + j] = data[i + j - back];
                     i += m;
                 }
+            }
+            break;
+        }
+        case 9: /// Numbers of eight bytes: a counter, or numbers whose one to three low bytes are random.
+        {
+            const size_t random_bytes = rng() % 4;
+            UInt64 value = rng();
+            for (size_t i = 0; i < size; i += 8)
+            {
+                if (random_bytes)
+                {
+                    const UInt64 mask = (UInt64(1) << (8 * random_bytes)) - 1;
+                    value = (value & ~mask) | (rng() & mask);
+                }
+                else
+                    value += 1 + rng() % 3;
+                for (size_t j = 0; j < 8 && i + j < size; ++j)
+                    data[i + j] = static_cast<UInt8>(value >> (8 * j));
             }
             break;
         }
@@ -493,6 +511,58 @@ TEST(LZ4Compress, PeriodicDataIsNotMuchLargerThanWithTheLibrary)
 
         EXPECT_LE(own_size, static_cast<size_t>(library_size) + static_cast<size_t>(library_size) / 10)
             << numbers << " numbers: " << own_size << " bytes, the library: " << library_size << " bytes";
+    }
+}
+
+/// Numbers of a fixed width whose low bytes change: every number is a few literals and a match with the previous number,
+/// always at the same offset. The compressor has a shortcut for such matches (it takes the address of the candidate
+/// from the offset of the previous match when the table gives the same address), and it must stay only a shortcut:
+/// a search that prefers the offset of the previous match to what the table gives makes these blocks up to 20% larger.
+TEST(LZ4Compress, NumbersOfFixedWidthAreNotLargerThanWithTheLibrary)
+{
+    pcg64 rng(8);
+    for (size_t width : {size_t(8), size_t(16)})
+    {
+        for (size_t changing : {size_t(0), size_t(1), size_t(2), size_t(3)})
+        {
+            /// The first size is for the search of small data, the second one is for the search of large data.
+            for (size_t numbers : {size_t(4000), size_t(100000)})
+            {
+                Bytes data(numbers * width);
+                Bytes value(width);
+                for (auto & byte : value)
+                    byte = static_cast<UInt8>(rng());
+                for (size_t i = 0; i < numbers; ++i)
+                {
+                    if (changing == 0)
+                    {
+                        /// A counter: mostly one byte changes, sometimes two.
+                        size_t j = 0;
+                        while (j < width && ++value[j] == 0)
+                            ++j;
+                    }
+                    else
+                    {
+                        for (size_t j = 0; j < changing; ++j)
+                            value[j] = static_cast<UInt8>(rng());
+                    }
+                    memcpy(data.data() + i * width, value.data(), width);
+                }
+
+                const std::string what = "numbers of " + std::to_string(width) + " bytes, " + std::to_string(changing)
+                    + " changing, " + std::to_string(numbers) + " numbers";
+                const size_t own_size = roundTrip(data.data(), data.size(), what);
+
+                Bytes block(LZ4_COMPRESSBOUND(data.size()));
+                const int library_size = LZ4_compress_default(
+                    reinterpret_cast<const char *>(data.data()), reinterpret_cast<char *>(block.data()),
+                    static_cast<int>(data.size()), static_cast<int>(block.size()));
+                ASSERT_GT(library_size, 0);
+
+                EXPECT_LE(own_size, static_cast<size_t>(library_size) + static_cast<size_t>(library_size) / 100)
+                    << what << ": " << own_size << " bytes, the library: " << library_size << " bytes";
+            }
+        }
     }
 }
 
