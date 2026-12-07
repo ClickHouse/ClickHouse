@@ -2,8 +2,14 @@
 
 #include <Columns/ColumnString.h>
 
+#include <Common/Exception.h>
 #include <Common/randomSeed.h>
 #include <Common/thread_local_rng.h>
+
+namespace DB::ErrorCodes
+{
+    extern const int TOO_LARGE_STRING_SIZE;
+}
 
 using namespace DB;
 
@@ -82,4 +88,21 @@ TEST(ColumnString, CompressibleCharsAndCompressibleOffsets)
     ASSERT_LE(compressed->allocatedBytes(), col->allocatedBytes());
     ASSERT_EQ(decompressed->size(), col->size());
     ASSERT_LE(decompressed->allocatedBytes(), col->allocatedBytes());
+}
+
+TEST(ColumnString, InsertManyFromRejectsSizeOverflow)
+{
+    auto source = ColumnString::create();
+    source->insertData("ab", 2);
+    auto destination = ColumnString::create();
+
+    try
+    {
+        destination->insertManyFrom(*source, 0, size_t{1} << 63);
+        FAIL() << "insertManyFrom did not detect the size overflow";
+    }
+    catch (const DB::Exception & e)
+    {
+        ASSERT_EQ(e.code(), DB::ErrorCodes::TOO_LARGE_STRING_SIZE);
+    }
 }
