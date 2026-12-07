@@ -6,9 +6,10 @@
 -- 128 claims of 2 buckets, 200000 `uniq` states in 64 claims of 4 buckets, and 40000 2000-byte keys in a
 -- claim per bucket. With 1 thread 200000 keys take 32 claims of 8 buckets. A partial result and a top-K keep
 -- a claim per bucket.
--- Without states, a source then squashes the chunks below 65409 / 8 = 8176 rows and 1 MiB / 8 across its
--- claims, never past 65409 rows: 200000 keys of 1000000 rows merge in 64 claims of 4 buckets into chunks of
--- about 3125 rows, squashed into 16 to 32 chunks, and one thread squashes its 32 chunks into 4.
+-- Without states, a source then joins its chunks into blocks of 65409 rows or 4 MiB, never past one, and
+-- after a claim sends on what holds 65409 / 8 = 8176 rows or 4 MiB / 8 = 512 KiB: 200000 keys of 1000000 rows
+-- merge in 64 claims of 4 buckets into chunks of about 3125 rows, joined into 16 to 32 chunks, and one thread
+-- joins its 32 chunks into 4.
 -- Each cell compares its result with the ordinary aggregation, and counts the chunks that reach the next
 -- step: every row adds the reciprocal of its block size.
 
@@ -83,25 +84,29 @@ FROM (SELECT number AS k, uniqState(number) AS s FROM numbers(200000) GROUP BY k
 WHERE finalizeAggregation(s) = 1
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'uniq states';
 
+-- The chunks of a claim, about 156 keys of 2000 bytes, hold about 315 KB, below 512 KiB, so they join in
+-- pairs: 256 claims over 8 sources give 128 chunks and one more for every two sources whose claims are odd in
+-- number.
 SELECT 'wide keys', count(), sum(cityHash64(*))
 FROM (SELECT concat(toString(number), repeat('x', 2000)) AS s FROM numbers(40000) GROUP BY s)
 SETTINGS enable_adaptive_aggregator = 0;
 SELECT 'wide keys', count(), sum(cityHash64(*))
 FROM (SELECT concat(toString(number), repeat('x', 2000)) AS s FROM numbers(40000) GROUP BY s)
 SETTINGS enable_adaptive_aggregator = 1;
-SELECT 'wide keys', round(sum(1 / blockSize()))
+SELECT 'wide keys', round(sum(1 / blockSize())) BETWEEN 128 AND 132
 FROM (SELECT concat(toString(number), repeat('x', 2000)) AS s FROM numbers(40000) GROUP BY s)
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'wide keys';
 
--- 16384 keys freeze with nothing staged, and a source cell counts with the bytes of its table's arena: 16384 keys of
--- 3000 bytes merge in 128 claims of 2 buckets.
+-- 16384 keys freeze with nothing staged, and a source cell counts with the bytes of its table's arena: 16384
+-- keys of 3000 bytes merge in 128 claims of 2 buckets, whose chunks of about 384 KB join in pairs into 64 to
+-- 68 chunks.
 SELECT 'frozen wide keys', count(), sum(cityHash64(*))
 FROM (SELECT concat(toString(number), repeat('x', 3000)) AS s FROM numbers(16384) GROUP BY s)
 SETTINGS enable_adaptive_aggregator = 0;
 SELECT 'frozen wide keys', count(), sum(cityHash64(*))
 FROM (SELECT concat(toString(number), repeat('x', 3000)) AS s FROM numbers(16384) GROUP BY s)
 SETTINGS enable_adaptive_aggregator = 1;
-SELECT 'frozen wide keys', round(sum(1 / blockSize()))
+SELECT 'frozen wide keys', round(sum(1 / blockSize())) BETWEEN 64 AND 68
 FROM (SELECT concat(toString(number), repeat('x', 3000)) AS s FROM numbers(16384) GROUP BY s)
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'frozen wide keys';
 
@@ -125,17 +130,58 @@ SELECT 'repeated keys', round(sum(1 / blockSize())) BETWEEN 16 AND 32
 FROM (SELECT number % 200000 AS k FROM numbers(1000000) GROUP BY k)
 SETTINGS enable_adaptive_aggregator = 1, log_comment = 'repeated keys';
 
--- 200000 keys of 400000 rows merge in a claim per bucket, whose chunks of about 780 rows of 200-byte keys pass
--- 1 MiB / 8 bytes: none is squashed.
-SELECT 'wide repeated keys', count(), sum(cityHash64(*))
-FROM (SELECT concat(toString(number % 200000), repeat('x', 200)) AS k, count() FROM numbers(400000) GROUP BY k)
-SETTINGS enable_adaptive_aggregator = 0;
-SELECT 'wide repeated keys', count(), sum(cityHash64(*))
-FROM (SELECT concat(toString(number % 200000), repeat('x', 200)) AS k, count() FROM numbers(400000) GROUP BY k)
-SETTINGS enable_adaptive_aggregator = 1;
-SELECT 'wide repeated keys', round(sum(1 / blockSize()))
-FROM (SELECT concat(toString(number % 200000), repeat('x', 200)) AS k FROM numbers(400000) GROUP BY k)
-SETTINGS enable_adaptive_aggregator = 1, log_comment = 'wide repeated keys';
+-- With 1 thread an output stream's share is a whole block, so the chunks join until the next one would pass 4
+-- MiB: 200000 keys of 200 bytes merge in claims of 2 buckets, whose chunks of about 1560 rows join into 11
+-- chunks of at most about 18800 rows, far below the 65409 rows of a block.
+SELECT 'one thread wide', count(), sum(cityHash64(*))
+FROM (SELECT concat(toString(number), repeat('x', 200)) AS k FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 0, max_threads = 1;
+SELECT 'one thread wide', count(), sum(cityHash64(*))
+FROM (SELECT concat(toString(number), repeat('x', 200)) AS k FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, max_threads = 1;
+SELECT 'one thread wide', round(sum(1 / blockSize())), max(blockSize()) < 20000
+FROM (SELECT concat(toString(number), repeat('x', 200)) AS k FROM numbers(200000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, max_threads = 1, log_comment = 'one thread wide';
+
+-- One input stream keeps a bucket in one partition, so a unit is a whole bucket: 1000000 keys give buckets of
+-- about 3906 rows, which convert into chunks of at most `max_block_size` rows, here 1000, and one more row by
+-- which the conversion ends a chunk.
+SELECT 'one stream', count(), sum(cityHash64(*))
+FROM (SELECT number AS k FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 0, max_block_size = 1000;
+SELECT 'one stream', count(), sum(cityHash64(*))
+FROM (SELECT number AS k FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, max_block_size = 1000;
+SELECT 'one stream', max(blockSize()) <= 1001
+FROM (SELECT number AS k FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, max_block_size = 1000, log_comment = 'one stream';
+
+-- A column of states that no `-State` function returns, here of `any` over states, keeps a chunk per claim as
+-- a result of states does: 200000 keys of 1000000 rows give 256 chunks.
+-- `optimize_aggregators_of_group_by_keys = 0` keeps `any` of a function of the key in the aggregation.
+SELECT 'state column', count(), sum(cityHash64(k, finalizeAggregation(s)))
+FROM (SELECT number % 200000 AS k, any(arrayReduce('sumState', [k])) AS s FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 0, optimize_aggregators_of_group_by_keys = 0;
+SELECT 'state column', count(), sum(cityHash64(k, finalizeAggregation(s)))
+FROM (SELECT number % 200000 AS k, any(arrayReduce('sumState', [k])) AS s FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, optimize_aggregators_of_group_by_keys = 0;
+SELECT 'state column', round(sum(1 / blockSize()))
+FROM (SELECT number % 200000 AS k, any(arrayReduce('sumState', [k])) AS s FROM numbers(1000000) GROUP BY k)
+WHERE finalizeAggregation(s) >= 0
+SETTINGS enable_adaptive_aggregator = 1, optimize_aggregators_of_group_by_keys = 0, log_comment = 'state column';
+
+-- So does a `Dynamic` column, which can hold states: its 64 chunks of about 3125 rows stay apart, where the
+-- repeated keys above join theirs into 16 to 32.
+SELECT 'dynamic', count(), sum(cityHash64(k, toString(d)))
+FROM (SELECT number % 200000 AS k, any(k::Dynamic) AS d FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 0, optimize_aggregators_of_group_by_keys = 0;
+SELECT 'dynamic', count(), sum(cityHash64(k, toString(d)))
+FROM (SELECT number % 200000 AS k, any(k::Dynamic) AS d FROM numbers(1000000) GROUP BY k)
+SETTINGS enable_adaptive_aggregator = 1, optimize_aggregators_of_group_by_keys = 0;
+SELECT 'dynamic', round(sum(1 / blockSize()))
+FROM (SELECT number % 200000 AS k, any(k::Dynamic) AS d FROM numbers(1000000) GROUP BY k)
+WHERE d IS NOT NULL
+SETTINGS enable_adaptive_aggregator = 1, optimize_aggregators_of_group_by_keys = 0, log_comment = 'dynamic';
 
 -- The shards merge their partial results by bucket: with 200000 and 30000 keys they would span different buckets.
 SELECT 'partial', count(), sum(cityHash64(*))
@@ -180,7 +226,7 @@ SELECT log_comment, ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 AS froz
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('unique keys', 'aggregates', 'string keys', 'states', 'wide states', 'uniq states', 'wide keys',
-        'frozen wide keys', 'one thread', 'repeated keys', 'wide repeated keys')
+        'frozen wide keys', 'one thread', 'repeated keys', 'one thread wide', 'one stream', 'state column', 'dynamic')
 ORDER BY log_comment;
 
 SELECT log_comment, ProfileEvents['AggregationBucketTopKConversions'] > 0 AS bucket_top_k
