@@ -344,7 +344,7 @@ struct Mapping
     ino_t inode = 0;
     std::string_view path;
 
-    bool isSameFile(const Mapping & other) const { return device == other.device && inode == other.inode; }
+    [[nodiscard]] bool isSameFile(const Mapping & other) const { return device == other.device && inode == other.inode; }
 };
 
 /// Parses a number in the given base at the beginning of `str` and removes it from `str`.
@@ -477,7 +477,14 @@ void checkHarmfulEnvironment(char ** argv)
         if (const char * value = getenv(var); value && value[0]) // NOLINT(concurrency-mt-unsafe)
         {
             /// NOTE: setenv() is used over unsetenv() since unsetenv() marked as harmful
+#if defined(OS_WINDOWS)
+            /// `_putenv_s` with an empty value is the Windows spelling; like `setenv` with an
+            /// empty string it leaves the variable defined but empty, which is what this wants -
+            /// `unsetenv` is deliberately not used, see the note above.
+            if (_putenv_s(var, ""))
+#else
             if (setenv(var, "", true)) // NOLINT(concurrency-mt-unsafe) // this is safe if not called concurrently
+#endif
                 printErrorAndExit("Cannot override {} environment variable", var);
             require_reexec = true;
         }

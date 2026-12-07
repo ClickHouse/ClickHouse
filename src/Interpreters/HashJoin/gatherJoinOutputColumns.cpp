@@ -23,6 +23,8 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <base/sanitizer_defs.h>
+#include <Common/Exception.h>
 
 namespace DB
 {
@@ -46,7 +48,7 @@ struct GatherRange
     UInt64 begin = 0;
     UInt64 length = 0;
 
-    constexpr bool isDefault() const { return block_no == default_rows; }
+    [[nodiscard]] constexpr bool isDefault() const { return block_no == default_rows; }
 };
 
 using GatherRanges = PaddedPODArray<GatherRange>;
@@ -315,7 +317,9 @@ const GatherRanges & rangesOf(const RefWordSelection & selection, EmitScratch & 
 
 /// Rebase a range's source offsets onto a destination ending at `cursor`; returns the run of the
 /// nested plane the range covers.
-GatherRange rebaseOffsets(const UInt64 * offsets, const GatherRange & range, UInt64 *& out_offsets, UInt64 cursor)
+/// `cursor - base` is a signed shift carried in unsigned, and adding it back to each offset
+/// undoes the wrap, so the result is correct modulo 2^64 whenever it is in range.
+GatherRange NO_SANITIZE_UNSIGNED_OVERFLOW rebaseOffsets(const UInt64 * offsets, const GatherRange & range, UInt64 *& out_offsets, UInt64 cursor)
 {
     const UInt64 base = offsets[static_cast<ssize_t>(range.begin) - 1];
     const UInt64 rebase = cursor - base;
@@ -464,11 +468,9 @@ void gatherNullableRows(
             });
         return;
     }
-    /// A row store `String` field is gathered through `string_refs`, so only a column-major node gets here.
-    chassert(!row_store_row_length);
     gatherFixedDispatch<false>(
-        dst.getNullMapColumn(), node.data_by_block.data(), 1, std::nullopt, words, words + count, count, &null_map_default);
-    gatherNodeRows(dst.getNestedColumn(), nested, words, count);
+        dst.getNullMapColumn(), node.data_by_block.data(), 1, row_store_row_length, words, words + count, count, &null_map_default);
+    gatherNodeRows(dst.getNestedColumn(), nested, words, count, row_store_row_length);
 }
 
 /// The characters of `gatherStringRows`, one copy per run of consecutive rows of one block. `row_no`
@@ -583,9 +585,9 @@ void gatherStringRows(ColumnString & dst, const GatherNode & node, const UInt64 
     gatherStringChars(out_chars, out_chars_end, words, count, offsets_by_block, chars_by_block);
 }
 
-/// A row store string column is gathered in two steps. While the batches run we copy only the
-/// 16-byte refs out of the rows, so we know the total size of the chars when the batches are done
-/// and can allocate them exactly once, instead of growing them batch by batch.
+/// A row store string column is gathered in two steps per batch: the 16-byte refs are copied out, then the chars.
+/// The chars are reserved once for every value at the largest inline length. A block that needs more stops
+/// copying, keeps the refs of its remaining rows, and copies at the end.
 struct RowStoreStringRefs
 {
     ColumnString * strings = nullptr;
@@ -596,9 +598,14 @@ struct RowStoreStringRefs
     PaddedPODArray<UnhashedPackedStringRef> values;
     UInt64 cursor = 0;
     size_t staged_rows = 0;
+    size_t total_rows = 0;
+    /// Set when the chars ran out: from then on the refs are kept in `tail`, and copied from `prefix_chars` at the end.
+    bool overflowed = false;
+    size_t prefix_chars = 0;
+    PaddedPODArray<UnhashedPackedStringRef> tail;
 };
 
-RowStoreStringRefs initRowStoreStringRefs(IColumn & column, const GatherNode & node, size_t rows, size_t row_length)
+RowStoreStringRefs initRowStoreStringRefs(IColumn & column, const GatherNode & node, size_t rows, size_t batch_rows, size_t row_length)
 {
     RowStoreStringRefs refs;
     refs.value_node = node.kind == GatherNode::Kind::Nullable ? &node.children.front() : &node;
@@ -614,8 +621,10 @@ RowStoreStringRefs initRowStoreStringRefs(IColumn & column, const GatherNode & n
     else
         refs.strings = &assert_cast<ColumnString &>(column);
 
-    refs.values.resize(rows);
+    refs.values.resize(std::min(rows, batch_rows));
+    refs.total_rows = rows;
     refs.cursor = refs.strings->getChars().size();
+    refs.strings->getChars().reserve_exact(refs.cursor + rows * UnhashedPackedStringRef::MAX_SMALL_LEN);
     return refs;
 }
 
@@ -659,22 +668,46 @@ void gatherColumnStringOffsetsAndRefs(RowStoreStringRefs & refs, const UInt64 * 
     refs.staged_rows += count;
 }
 
-void gatherColumnStringChars(RowStoreStringRefs & refs)
+void gatherColumnStringChars(RowStoreStringRefs & refs, size_t rows_before)
 {
     ColumnString::Chars & chars = refs.strings->getChars();
     const size_t old_chars = chars.size();
-    if (refs.cursor == old_chars)
+    const size_t batch_rows = refs.staged_rows;
+    refs.staged_rows = 0;
+    if (!refs.overflowed && refs.cursor > chars.capacity())
     {
-        refs.values = {};
+        refs.overflowed = true;
+        refs.prefix_chars = old_chars;
+        refs.tail.reserve_exact(refs.total_rows - rows_before);
+    }
+    if (refs.overflowed)
+    {
+        refs.tail.insert(refs.values.begin(), refs.values.begin() + batch_rows);
         return;
     }
-    chars.resize_exact(refs.cursor);
+    if (refs.cursor == old_chars)
+        return;
+    chars.resize(refs.cursor);
     UInt8 * out_chars = chars.data() + old_chars;
-    for (size_t i = 0; i < refs.staged_rows; ++i)
+    for (size_t i = 0; i < batch_rows; ++i)
         out_chars = refs.values[i].copyTo(out_chars);
     chassert(out_chars == chars.data() + chars.size());
-    /// Free the refs right away, the next column still has its own.
-    refs.values = {};
+}
+
+/// After the last batch: an overflowed column is resized once to its exact size.
+void finishColumnStringChars(RowStoreStringRefs & refs)
+{
+    ColumnString::Chars & chars = refs.strings->getChars();
+    if (refs.overflowed)
+    {
+        chars.resize_exact(refs.cursor);
+        UInt8 * out_chars = chars.data() + refs.prefix_chars;
+        for (const auto & value : refs.tail)
+            out_chars = value.copyTo(out_chars);
+        chassert(out_chars == chars.data() + chars.size());
+    }
+    else if (chars.capacity() > chars.size())
+        chars.shrink_to_fit();
 }
 
 void gatherArrayRows(ColumnArray & dst, const GatherNode & node, const UInt64 * words, size_t count)
@@ -717,10 +750,10 @@ void gatherArrayRows(ColumnArray & dst, const GatherNode & node, const UInt64 * 
     gatherNodeRanges(dst.getData(), node.children[0], child_ranges, child_rows);
 }
 
-void gatherTupleRows(ColumnTuple & dst, const GatherNode & node, const UInt64 * words, size_t count)
+void gatherTupleRows(ColumnTuple & dst, const GatherNode & node, const UInt64 * words, size_t count, std::optional<size_t> row_store_row_length)
 {
     for (size_t i = 0; i < node.children.size(); ++i)
-        gatherNodeRows(dst.getColumn(i), node.children[i], words, count);
+        gatherNodeRows(dst.getColumn(i), node.children[i], words, count, row_store_row_length);
 }
 
 void gatherVariantRows(ColumnVariant & dst, const GatherNode & node, const UInt64 * words, size_t count)
@@ -967,7 +1000,7 @@ void gatherNodeRows(IColumn & dst, const GatherNode & node, const UInt64 * words
         case Nullable: gatherNullableRows(assert_cast<ColumnNullable &>(dst), node, words, count, row_store_row_length); break;
         case String: gatherStringRows(assert_cast<ColumnString &>(dst), node, words, count); break;
         case Array: gatherArrayRows(assert_cast<ColumnArray &>(dst), node, words, count); break;
-        case Tuple: gatherTupleRows(assert_cast<ColumnTuple &>(dst), node, words, count); break;
+        case Tuple: gatherTupleRows(assert_cast<ColumnTuple &>(dst), node, words, count, row_store_row_length); break;
         case Variant: gatherVariantRows(assert_cast<ColumnVariant &>(dst), node, words, count); break;
         case Map: gatherNodeRows(assert_cast<ColumnMap &>(dst).getNestedColumn(), node.children[0], words, count); break;
         case Rows: gatherRowsByRuns(dst, node, words, count); break;
@@ -1095,7 +1128,7 @@ void resolveGatherNode(
         /// The emit writes into the type's own column class, so the stored class has to be it.
         const MutableColumnPtr emit_column = type->createColumn();
         const IColumn & emit_column_ref = *emit_column;
-        if (typeid(emit_column_ref) != typeid(column))
+        if (!typeidEquals(typeid(emit_column_ref), typeid(column)))
             throwTypeDisagrees(*type, column);
         node.column_type = &typeid(column);
     }
@@ -1121,7 +1154,7 @@ void resolveGatherNode(
                 break;
             case String: node.aux_by_block.resize(num_blocks); break;
             case Variant:
-                if (planes.children.empty() || planes.children.size() >= ColumnVariant::NULL_DISCRIMINATOR)
+                if (planes.children.empty() || planes.children.size() > ColumnVariant::MAX_NESTED_COLUMNS)
                     throwNoGatherKernel(*type, column, "the local discriminator does not fit beside the NULL one");
                 node.aux_by_block.resize(num_blocks);
                 node.local_to_global_by_block.resize(num_blocks * planes.children.size());
@@ -1160,75 +1193,88 @@ void resolveRowStoreGatherNode(
     GatherNode & node,
     const DataTypePtr & type,
     const RowDataStore & row_store,
-    const ColumnAccessIndex & access,
+    const RowDataStore::FieldLayout & field,
     size_t block_no,
-    size_t num_blocks)
+    size_t num_blocks,
+    bool default_from_type)
 {
     using enum GatherNode::Kind;
+    using FieldShape = RowDataStore::FieldPlanes::Shape;
 
-    const char * const field = row_store.size() ? row_store.getRowAt(0) + access.field_offset : nullptr;
-    /// A nullable field spends its first byte on the null flag and the rest on the value.
-    const size_t value_size = access.is_nullable ? access.field_size - 1 : access.field_size;
+    const RowDataStore::FieldPlanes planes = row_store.getPlanes(field);
 
-    const bool first = !node.column_type;
-    if (first)
+    GatherNode * value_node = &node;
+    DataTypePtr value_type = type;
+    bool value_default_from_type = default_from_type;
+    if (planes.null_map.has_value())
     {
-        const MutableColumnPtr emit_column = type->createColumn();
-        const IColumn & emit_column_ref = *emit_column;
-        const auto * emit_nullable = typeid_cast<const ColumnNullable *>(&emit_column_ref);
-        if (static_cast<bool>(emit_nullable) != access.is_nullable)
-            throwTypeDisagrees(*type, emit_column_ref);
-        const IColumn & value_column = emit_nullable ? emit_nullable->getNestedColumn() : emit_column_ref;
-        if (access.is_string)
+        if (!node.column_type)
         {
-            if (!typeid_cast<const ColumnString *>(&value_column) || value_size != sizeof(UnhashedPackedStringRef))
-                throwNoGatherKernel(*type, emit_column_ref, "the row store holds it as an `UnhashedPackedStringRef`");
-        }
-        else if (!value_column.isFixedAndContiguous() || value_column.sizeOfValueIfFixed() != value_size)
-            throwNoGatherKernel(*type, emit_column_ref, "the row store holds it at another width");
+            const MutableColumnPtr emit_column = type->createColumn();
+            const IColumn & emit_column_ref = *emit_column;
+            if (!typeid_cast<const ColumnNullable *>(&emit_column_ref))
+                throwTypeDisagrees(*type, emit_column_ref);
 
-        node.column_type = &typeid(emit_column_ref);
-        node.data_by_block.resize(num_blocks);
-        if (access.is_nullable)
-        {
+            node.column_type = &typeid(emit_column_ref);
             node.kind = Nullable;
             node.children.resize(1);
-            GatherNode & nested = node.children[0];
-            nested.column_type = &typeid(value_column);
-            nested.kind = access.is_string ? String : Fixed;
-            nested.stride = value_size;
-            nested.data_by_block.resize(num_blocks);
-            if (!access.is_string)
-            {
-                nested.default_pattern = fixedDefaultPattern(value_column, /*type=*/ nullptr);
-                chassert(nested.default_pattern.size() == nested.stride);
-            }
+            node.data_by_block.resize(num_blocks);
         }
-        else
-        {
-            node.kind = access.is_string ? String : Fixed;
-            node.stride = value_size;
-            if (!access.is_string)
-            {
-                node.default_pattern = fixedDefaultPattern(value_column, type.get());
-                chassert(node.default_pattern.size() == node.stride);
-            }
-        }
-    }
-    else
-    {
-        const GatherNode & value_node = access.is_nullable ? node.children[0] : node;
-        if (value_node.stride != value_size)
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Join emit cannot read a right column of type {} from the row store: the stored blocks keep it as a {}-byte value and "
-                "as a {}-byte value",
-                type->getName(), value_node.stride, value_size);
+        node.data_by_block[block_no] = *planes.null_map;
+
+        value_node = &node.children.front();
+        value_type = removeNullable(type);
+        value_default_from_type = false;
     }
 
-    node.data_by_block[block_no] = field;
-    if (access.is_nullable)
-        node.children[0].data_by_block[block_no] = field ? field + 1 : nullptr;
+    const bool first = !value_node->column_type;
+    if (first)
+    {
+        const MutableColumnPtr emit_column = value_type->createColumn();
+        const IColumn & emit_column_ref = *emit_column;
+        if (typeid_cast<const ColumnNullable *>(&emit_column_ref))
+            throwTypeDisagrees(*value_type, emit_column_ref);
+
+        switch (planes.shape)
+        {
+            case FieldShape::Fixed:
+                if (!emit_column_ref.isFixedAndContiguous() || emit_column_ref.sizeOfValueIfFixed() != planes.stride)
+                    throwNoGatherKernel(*value_type, emit_column_ref, "the row store holds it at another width");
+                value_node->kind = Fixed;
+                value_node->default_pattern = fixedDefaultPattern(emit_column_ref, value_default_from_type ? value_type.get() : nullptr);
+                chassert(value_node->default_pattern.size() == planes.stride);
+                break;
+            case FieldShape::String:
+                if (!typeid_cast<const ColumnString *>(&emit_column_ref) || planes.stride != sizeof(UnhashedPackedStringRef))
+                    throwNoGatherKernel(*value_type, emit_column_ref, "the row store holds it as an `UnhashedPackedStringRef`");
+                value_node->kind = String;
+                break;
+            case FieldShape::Tuple:
+            {
+                const auto * emit_tuple = typeid_cast<const ColumnTuple *>(&emit_column_ref);
+                if (!emit_tuple || emit_tuple->tupleSize() != planes.children.size())
+                    throwTypeDisagrees(*value_type, emit_column_ref);
+                value_node->kind = Tuple;
+                break;
+            }
+        }
+
+        value_node->column_type = &typeid(emit_column_ref);
+        value_node->stride = planes.stride;
+        value_node->children.resize(planes.children.size());
+        value_node->data_by_block.resize(num_blocks);
+    }
+    else if (value_node->stride != planes.stride || value_node->children.size() != planes.children.size())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Join emit cannot read a right column of type {} from the row store: the stored blocks lay it out differently",
+            type->getName());
+
+    value_node->data_by_block[block_no] = planes.data;
+
+    const DataTypes child_types = childTypes(value_node->kind, *value_type);
+    for (size_t i = 0; i < planes.children.size(); ++i)
+        resolveRowStoreGatherNode(value_node->children[i], child_types[i], row_store, *planes.children[i], block_no, num_blocks, value_default_from_type);
 }
 
 void gatherJoinOutputColumns(
@@ -1292,11 +1338,15 @@ void gatherJoinOutputColumns(
             {
                 columns[dst_idx]->reserve(columns[dst_idx]->size() + selection.rows);
                 if (is_string_node(*gather[dst_idx].node))
-                    string_refs[dst_idx] = initRowStoreStringRefs(*columns[dst_idx], *gather[dst_idx].node, selection.rows, *row_store_row_length);
+                    string_refs[dst_idx] = initRowStoreStringRefs(
+                        *columns[dst_idx], *gather[dst_idx].node, selection.rows, batch_rows, *row_store_row_length);
             }
 
             if (string_refs[dst_idx])
+            {
                 gatherColumnStringOffsetsAndRefs(*string_refs[dst_idx], words, rows);
+                gatherColumnStringChars(*string_refs[dst_idx], batch_begin);
+            }
             else
                 gatherColumn(*columns[dst_idx], gather[dst_idx], batch, batch_scratch, row_store_row_length);
         }
@@ -1304,7 +1354,10 @@ void gatherJoinOutputColumns(
 
     for (auto & refs : string_refs)
         if (refs)
-            gatherColumnStringChars(*refs);
+        {
+            finishColumnStringChars(*refs);
+            refs.reset();
+        }
 }
 
 }

@@ -31,6 +31,8 @@
 #include <DataTypes/DataTypeCustom.h>
 #include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <Processors/Formats/Impl/Parquet/VariantEncoding.h>
+#include <base/sanitizer_defs.h>
 
 /// This file deals with schema conversion and with repetition and definition levels.
 
@@ -86,7 +88,8 @@ void assertNoDefOverflow(ColumnChunkWriteState & s)
             "really need this for some reason).");
 }
 
-void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, const NullMap & null_map)
+NO_SANITIZE_UNSIGNED_OVERFLOW
+void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, NullMapView null_map)
 {
     /// Increment definition levels for non-nulls.
     /// Filter the column to contain only non-null values.
@@ -153,7 +156,7 @@ void updateDefLevelsForAlwaysPresentOptionalGroup(ColumnChunkWriteState & s)
         ++x;
 }
 
-void updateRepDefLevelsForArray(ColumnChunkWriteState & s, const IColumn::Offsets & offsets)
+void updateRepDefLevelsForArray(ColumnChunkWriteState & s, IColumn::OffsetsView offsets)
 {
     /// Increment all definition levels.
     /// For non-first elements of arrays, increment repetition levels.
@@ -264,6 +267,16 @@ void prepareColumnRecursive(
     ColumnChunkWriteStates & states, SchemaElements & schemas, const std::optional<ColumnNameToFieldId> & column_field_ids,
     const String & column_path, const IcebergOptionality & iceberg_optionality);
 
+void prepareColumnVariant(
+    ColumnPtr column, DataTypePtr type, const std::string & name, const WriteOptions & options,
+    ColumnChunkWriteStates & states, SchemaElements & schemas, const std::optional<ColumnNameToFieldId> & column_field_ids,
+    const String & column_path, const IcebergOptionality & iceberg_optionality, bool force_required);
+
+bool isVariantGroupType(const DataTypePtr & type)
+{
+    return isDynamic(type) || (isVariant(type) && !type->getCustomName());
+}
+
 void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::string & name,
     const WriteOptions & options, ColumnChunkWriteStates & states, SchemaElements & schemas, std::optional<Int64> field_id,
     const String & column_path, const IcebergOptionality & iceberg_optionality)
@@ -323,13 +336,8 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
             schema.__set_logicalType(*logical);
     };
 
-    auto decimal = [&](Int32 bytes, UInt32 precision, UInt32 scale)
+    auto decimal_annotation = [&](UInt32 precision, UInt32 scale)
     {
-        /// Currently we encode all decimals as byte arrays, even though Decimal32 and Decimal64
-        /// could be INT32 and INT64 instead. There doesn't seem to be much difference.
-        state.column_chunk.meta_data.__set_type(parq::Type::FIXED_LEN_BYTE_ARRAY);
-        schema.__set_type(parq::Type::FIXED_LEN_BYTE_ARRAY);
-        schema.__set_type_length(bytes);
         schema.__set_scale(static_cast<Int32>(scale));
         schema.__set_precision(static_cast<Int32>(precision));
         schema.__set_converted_type(parq::ConvertedType::DECIMAL);
@@ -339,6 +347,14 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
         parq::LogicalType t;
         t.__set_DECIMAL(d);
         schema.__set_logicalType(t);
+    };
+
+    auto decimal = [&](Int32 bytes, UInt32 precision, UInt32 scale)
+    {
+        state.column_chunk.meta_data.__set_type(parq::Type::FIXED_LEN_BYTE_ARRAY);
+        schema.__set_type(parq::Type::FIXED_LEN_BYTE_ARRAY);
+        schema.__set_type_length(bytes);
+        decimal_annotation(precision, scale);
     };
 
     switch (type->getTypeId())
@@ -528,10 +544,25 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
         /// Parquet doesn't have a logical type for `IPv6`.
         case TypeIndex::IPv6:    fixed_string(16); break;
 
-        case TypeIndex::Decimal32:  decimal(4, getDecimalPrecision(*type), getDecimalScale(*type)); break;
-        case TypeIndex::Decimal64:  decimal(8, getDecimalPrecision(*type), getDecimalScale(*type)); break;
-        case TypeIndex::Decimal128: decimal(16, getDecimalPrecision(*type), getDecimalScale(*type)); break;
-        case TypeIndex::Decimal256: decimal(32, getDecimalPrecision(*type), getDecimalScale(*type)); break;
+        case TypeIndex::Decimal32:
+        case TypeIndex::Decimal64:
+        case TypeIndex::Decimal128:
+        case TypeIndex::Decimal256:
+        {
+            const UInt32 precision = getDecimalPrecision(*type);
+            const UInt32 scale = getDecimalScale(*type);
+            const TypeIndex type_id = type->getTypeId();
+            if (!options.output_decimal_minimal_physical_type)
+                decimal(static_cast<Int32>(type->getSizeOfValueInMemory()), precision, scale);
+            else if (type_id == TypeIndex::Decimal32 || type_id == TypeIndex::Decimal64)
+            {
+                types(type_id == TypeIndex::Decimal32 ? T::INT32 : T::INT64);
+                decimal_annotation(precision, scale);
+            }
+            else
+                decimal(static_cast<Int32>(getDecimalMinimalByteSize(precision)), precision, scale);
+            break;
+        }
 
         default:
             throw Exception(ErrorCodes::UNKNOWN_TYPE, "Internal type '{}' of column '{}' is not supported for conversion into Parquet data format.", type->getFamilyName(), name);
@@ -850,9 +881,15 @@ void prepareColumnMap(
     /// always required per the Iceberg spec, and the producer forces that, so the lookup declines it.
     IcebergOptionality child_optionality = iceberg_optionality;
     child_optionality.owned_by_enclosing_nullable = false;
-    prepareColumnRecursive(
-        column_tuple_typed->getColumnPtr(0), map_type->getKeyType(), "key", options, states, schemas, child_field_ids,
-        Nested::concatenateName(column_path, "key"), child_optionality);
+    if (isVariantGroupType(map_type->getKeyType()))
+        prepareColumnVariant(
+            removeSpecialRepresentations(column_tuple_typed->getColumnPtr(0))->convertToFullColumnIfConst(), map_type->getKeyType(),
+            "key", options, states, schemas, child_field_ids, Nested::concatenateName(column_path, "key"), child_optionality,
+            /*force_required=*/ true);
+    else
+        prepareColumnRecursive(
+            column_tuple_typed->getColumnPtr(0), map_type->getKeyType(), "key", options, states, schemas, child_field_ids,
+            Nested::concatenateName(column_path, "key"), child_optionality);
     prepareColumnRecursive(
         column_tuple_typed->getColumnPtr(1), map_type->getValueType(), "value", options, states, schemas, child_field_ids,
         Nested::concatenateName(column_path, "value"), child_optionality);
@@ -886,6 +923,54 @@ std::optional<Int64> lookupLeafFieldId(
     return it->second;
 }
 
+void prepareColumnVariant(
+    ColumnPtr column, DataTypePtr type, const std::string & name, const WriteOptions & options,
+    ColumnChunkWriteStates & states, SchemaElements & schemas, const std::optional<ColumnNameToFieldId> & column_field_ids,
+    const String & column_path, const IcebergOptionality & iceberg_optionality, bool force_required)
+{
+    const bool required = force_required
+        || (iceberg_optionality.mapper && iceberg_optionality.mapper->hasIcebergRequiredInfo()
+            && !iceberg_optionality.isOptional(column_path));
+
+    auto metadata = ColumnString::create();
+    auto value = ColumnString::create();
+    NullMap null_map;
+    encodeVariantColumn(
+        *column, type, name, options.variant_settings, *metadata, *value,
+        required ? nullptr : &null_map);
+
+    auto & variant_schema = schemas.emplace_back();
+    variant_schema.__set_repetition_type(required ? parq::FieldRepetitionType::REQUIRED : parq::FieldRepetitionType::OPTIONAL);
+    variant_schema.__set_name(name);
+    variant_schema.__set_num_children(2);
+    parq::VariantType variant_type;
+    variant_type.__set_specification_version(1);
+    parq::LogicalType logical_type;
+    logical_type.__set_VARIANT(variant_type);
+    variant_schema.__set_logicalType(logical_type);
+    if (auto field_id = lookupLeafFieldId(column_field_ids, name))
+        variant_schema.__set_field_id(static_cast<Int32>(*field_id));
+
+    WriteOptions blob_options = options;
+    blob_options.output_string_as_string = false;
+    blob_options.output_fixed_string_as_fixed_byte_array = false;
+
+    const size_t child_states_begin = states.size();
+    preparePrimitiveColumn(
+        std::move(metadata), std::make_shared<DataTypeString>(), "metadata", blob_options, states, schemas, std::nullopt,
+        Nested::concatenateName(column_path, "metadata"), iceberg_optionality);
+    preparePrimitiveColumn(
+        std::move(value), std::make_shared<DataTypeString>(), "value", blob_options, states, schemas, std::nullopt,
+        Nested::concatenateName(column_path, "value"), iceberg_optionality);
+
+    for (size_t i = child_states_begin; i < states.size(); ++i)
+    {
+        states[i].column_chunk.meta_data.path_in_schema.insert(states[i].column_chunk.meta_data.path_in_schema.begin(), name);
+        if (!required)
+            updateRepDefLevelsAndFilterColumnForNullable(states[i], null_map);
+    }
+}
+
 void prepareColumnRecursive(
     ColumnPtr column, DataTypePtr type, const std::string & name, const WriteOptions & options,
     ColumnChunkWriteStates & states, SchemaElements & schemas, const std::optional<ColumnNameToFieldId> & column_field_ids,
@@ -901,6 +986,17 @@ void prepareColumnRecursive(
         case TypeIndex::Array: prepareColumnArray(column, type, name, options, states, schemas, column_field_ids, column_path, iceberg_optionality); break;
         case TypeIndex::Tuple: prepareColumnTuple(column, type, name, options, states, schemas, column_field_ids, column_path, iceberg_optionality); break;
         case TypeIndex::Map: prepareColumnMap(column, type, name, options, states, schemas, column_field_ids, column_path, iceberg_optionality); break;
+        case TypeIndex::Dynamic:
+            prepareColumnVariant(column, type, name, options, states, schemas, column_field_ids, column_path, iceberg_optionality, false);
+            break;
+        case TypeIndex::Variant:
+            if (type->getCustomName())
+                preparePrimitiveColumn(
+                    column, type, name, options, states, schemas, lookupLeafFieldId(column_field_ids, name), column_path,
+                    iceberg_optionality);
+            else
+                prepareColumnVariant(column, type, name, options, states, schemas, column_field_ids, column_path, iceberg_optionality, false);
+            break;
         case TypeIndex::LowCardinality:
         {
             auto nested_type = assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType();

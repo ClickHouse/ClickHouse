@@ -7,6 +7,7 @@
 #include <Common/NaNUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/findExtreme.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/TypeTree.h>
 
 #if USE_EMBEDDED_COMPILER
@@ -481,6 +482,29 @@ void SingleValueDataFixed<T>::setGreatestNotNullIf(
     }
 }
 
+/// Fallback for types without a `findExtreme*Index` implementation (128/256-bit integers and decimals): a scalar scan
+/// that updates the index behind a branch. The index is kept behind an opaque pointer (hence NO_INLINE) so that the
+/// compiler does not turn the branch into a chain of selects: clang 23 on AArch64 does that for the inlined loop, and
+/// on monotonic input, where the branch is perfectly predictable, the select chain makes every iteration wait for the
+/// previous one and the scan gets 3x slower.
+template <typename T, bool is_min>
+static NO_INLINE void findExtremeIndexScalarImpl(const T * __restrict ptr, size_t i, size_t row_end, size_t * __restrict index)
+{
+    for (; i < row_end; i++)
+    {
+        if constexpr (is_min)
+        {
+            if (ptr[i] < ptr[*index])
+                *index = i;
+        }
+        else
+        {
+            if (ptr[i] > ptr[*index])
+                *index = i;
+        }
+    }
+}
+
 template <typename T>
 std::optional<size_t> SingleValueDataFixed<T>::getSmallestIndex(const IColumn & column, size_t row_begin, size_t row_end) const
 {
@@ -508,9 +532,7 @@ std::optional<size_t> SingleValueDataFixed<T>::getSmallestIndex(const IColumn & 
         }
         else
         {
-            for (size_t i = index + 1; i < row_end; i++)
-                if (vec.getData()[i] < vec.getData()[index])
-                    index = i;
+            findExtremeIndexScalarImpl<T, true>(vec.getData().data(), index + 1, row_end, &index);
         }
         return index;
     }
@@ -541,9 +563,7 @@ std::optional<size_t> SingleValueDataFixed<T>::getGreatestIndex(const IColumn & 
         }
         else
         {
-            for (size_t i = index + 1; i < row_end; i++)
-                if (vec.getData()[i] > vec.getData()[index])
-                    index = i;
+            findExtremeIndexScalarImpl<T, false>(vec.getData().data(), index + 1, row_end, &index);
         }
         return index;
     }
@@ -1386,6 +1406,14 @@ void SingleValueDataString::read(ReadBuffer & buf, const ISerialization & /*seri
         }
         else
         {
+            /// The buffer was allocated for `size - 1` bytes above, so it may have no room for the appended byte.
+            if (capacity < size)
+            {
+                /// Arena allocations remain valid until the Arena is destroyed.
+                const char * old_data = large_data;
+                allocateLargeDataIfNeeded(size, arena);
+                memcpy(large_data, old_data, size - 1);
+            }
             large_data[size - 1] = last_char;
         }
         ++size;
@@ -1485,7 +1513,7 @@ void SingleValueDataGeneric::write(WriteBuffer & buf, const ISerialization & ser
     if (!value.isNull())
     {
         writeBinary(true, buf);
-        serialization.serializeBinary(value, buf, {});
+        serialization.serializeBinary(value, buf, getDefaultFormatSettings());
     }
     else
         writeBinary(false, buf);
@@ -1497,7 +1525,7 @@ void SingleValueDataGeneric::read(ReadBuffer & buf, const ISerialization & seria
     readBinary(is_not_null, buf);
 
     if (is_not_null)
-        serialization.deserializeBinary(value, buf, {});
+        serialization.deserializeBinary(value, buf, getDefaultFormatSettings());
 }
 
 bool SingleValueDataGeneric::isEqualTo(const IColumn & column, size_t row_num) const
@@ -1608,7 +1636,7 @@ void SingleValueDataGenericWithColumn::write(WriteBuffer & buf, const ISerializa
     if (value)
     {
         writeBinary(true, buf);
-        serialization.serializeBinary(*value, 0, buf, {});
+        serialization.serializeBinary(*value, 0, buf, getDefaultFormatSettings());
     }
     else
         writeBinary(false, buf);
@@ -1623,7 +1651,7 @@ void SingleValueDataGenericWithColumn::read(ReadBuffer & buf, const ISerializati
     {
         auto new_value = type->createColumn();
         new_value->reserve(1);
-        serialization.deserializeBinary(*new_value, buf, {});
+        serialization.deserializeBinary(*new_value, buf, getDefaultFormatSettings());
         value = std::move(new_value);
     }
 }
@@ -1861,6 +1889,13 @@ void generateSingleValueFromType(const DataTypePtr & type, SingleValueDataBaseMe
     static_assert(sizeof(SingleValueDataGenericWithColumn) <= sizeof(SingleValueDataBaseMemoryBlock::memory));
     static_assert(alignof(SingleValueDataGenericWithColumn) <= alignof(SingleValueDataBaseMemoryBlock));
     new (&data.memory) SingleValueDataGenericWithColumn;
+}
+
+bool singleValueTypeIsTotallyOrdered(const DataTypePtr & type)
+{
+    const auto value_type = removeLowCardinality(type);
+    const WhichDataType which(value_type);
+    return !which.isFloat() && (value_type->isValueRepresentedByNumber() || which.isStringOrFixedString());
 }
 
 bool singleValueTypeAllocatesMemoryInArena(TypeIndex idx)
