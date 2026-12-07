@@ -50,7 +50,10 @@ void disableParallelReplicasForMultipleTablesQueryIfNeeded(const QueryTreeNodePt
 
 /// The column to read when a query needs no column of `storage`, only its row count.
 NameAndTypePair chooseSmallestColumnToReadFromStorage(
-    const StoragePtr & storage, const StorageSnapshotPtr & storage_snapshot, const NameSet & column_names_allowed_to_select);
+    const StoragePtr & storage,
+    const StorageSnapshotPtr & storage_snapshot,
+    const NameSet & column_names_allowed_to_select,
+    const ContextPtr & query_context);
 
 /// Build JOIN TREE query plan for query node
 JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
