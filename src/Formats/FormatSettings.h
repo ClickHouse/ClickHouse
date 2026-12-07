@@ -609,6 +609,19 @@ struct FormatSettings : FormatSettingsEnums
 
     struct
     {
+        ChartType type = ChartType::Auto;
+        ChartOutput output = ChartOutput::Auto;
+        String x;
+        String y;
+        String series;
+        String title;
+        UInt64 width = 0;
+        UInt64 height = 0;
+        UInt64 max_rows = 1000000;
+    } chart{};
+
+    struct
+    {
         UInt64 max_batch_size = DEFAULT_BLOCK_SIZE;
         String table_name = "table";
         bool include_column_names = true;

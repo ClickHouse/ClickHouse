@@ -4626,6 +4626,15 @@ std::pair<ASTPtr, BlockIO> executeQuery(
 namespace
 {
 
+/// The content type of some formats depends on the settings: for example, `JSONEachRow` is a JSON document
+/// with `output_format_json_array_of_rows`, and `Chart` is either text or an image.
+String getContentTypeOfOutputFormat(
+    const String & format_name, const ContextPtr & context, const std::optional<FormatSettings> & output_format_settings)
+{
+    return FormatFactory::instance().getContentType(
+        format_name, output_format_settings ? *output_format_settings : getFormatSettings(context));
+}
+
 /// Framing formats (see IFramingFormat.h) multiplex data, totals, extremes, progress, logs,
 /// and profile events packets in a single output stream. They are currently implemented
 /// for the HTTP protocol only and are ignored for other interfaces.
@@ -5108,7 +5117,7 @@ void executeQuery(
                     /// Force an update of the headers before we start writing
                     result_details.content_type = framing
                         ? framing->getContentType()
-                        : FormatFactory::instance().getContentType(format_name, output_format_settings);
+                        : getContentTypeOfOutputFormat(format_name, context, output_format_settings);
                     result_details.framed = framing != nullptr;
                     result_details.format = format_name;
 
@@ -5345,7 +5354,7 @@ void executeQuery(
 
             result_details.content_type = output_format->getFraming()
                 ? output_format->getFraming()->getContentType()
-                : FormatFactory::instance().getContentType(format_name, output_format_settings);
+                : getContentTypeOfOutputFormat(format_name, context, output_format_settings);
             result_details.framed = output_format->getFraming() != nullptr;
             result_details.format = format_name;
 

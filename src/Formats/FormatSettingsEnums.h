@@ -123,6 +123,23 @@ struct FormatSettingsEnums
     };
 
     enum class UnsupportedGeometryHandling { Throw, Null };
+
+    /// The kind of a chart, for the `Chart` output format.
+    enum class ChartType : uint8_t
+    {
+        Auto, /// Chosen by the type of the X column and the order of its values.
+        Line,
+        Bar,
+        Scatter,
+    };
+
+    /// The representation of a chart written by the `Chart` output format.
+    enum class ChartOutput : uint8_t
+    {
+        Auto, /// `Unicode` if the output is a terminal, `SVG` otherwise.
+        Unicode, /// Text made of Unicode block and Braille characters, colored with ANSI escape sequences if enabled.
+        SVG, /// A standalone SVG document.
+    };
 };
 
 }

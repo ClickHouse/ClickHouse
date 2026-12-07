@@ -478,6 +478,15 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.image.time_multiplier_seconds = settings[Setting::output_format_image_time_multiplier_seconds];
     format_settings.image.time_divisor_seconds = settings[Setting::output_format_image_time_divisor_seconds];
     format_settings.image.streaming_animation = settings[Setting::output_format_image_streaming_animation];
+    format_settings.chart.type = settings[Setting::chart_type];
+    format_settings.chart.output = settings[Setting::chart_output];
+    format_settings.chart.x = settings[Setting::chart_x];
+    format_settings.chart.y = settings[Setting::chart_y];
+    format_settings.chart.series = settings[Setting::chart_series];
+    format_settings.chart.title = settings[Setting::chart_title];
+    format_settings.chart.width = settings[Setting::chart_width];
+    format_settings.chart.height = settings[Setting::chart_height];
+    format_settings.chart.max_rows = settings[Setting::chart_max_rows];
     format_settings.client_protocol_version = context->getClientProtocolVersion();
     format_settings.allow_special_bool_values_inside_variant = settings[Setting::allow_special_bool_values_inside_variant];
     format_settings.max_block_size_bytes = settings[Setting::input_format_max_block_size_bytes];

@@ -23,6 +23,8 @@ class SettingsChanges;
     M(CLASS_NAME, Bool) \
     M(CLASS_NAME, CapnProtoEnumComparingMode) \
     M(CLASS_NAME, Char) \
+    M(CLASS_NAME, ChartOutput) \
+    M(CLASS_NAME, ChartType) \
     M(CLASS_NAME, DateTimeInputFormat) \
     M(CLASS_NAME, DateTimeOutputFormat) \
     M(CLASS_NAME, DateTimeOverflowBehavior) \

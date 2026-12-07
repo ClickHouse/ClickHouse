@@ -1310,7 +1310,7 @@ Output the pending block in pretty formats if more than the specified number of 
 )", 0, \
         {"25.1", 0, 1000, "Add new setting"}) \
     DECLARE(UInt64Auto, output_format_pretty_color, "auto", R"(
-Use ANSI escape sequences in Pretty formats. 0 - disabled, 1 - enabled, 'auto' - enabled if a terminal.
+Use ANSI escape sequences in Pretty formats and in the `unicode` output of the `Chart` format. 0 - disabled, 1 - enabled, 'auto' - enabled if a terminal.
 )", 0, \
         {"24.1", true, "auto", "Setting is changed to allow also for auto value, disabling ANSI escapes if output is not a tty"}) \
     DECLARE(UInt64Auto, output_format_pretty_glue_chunks, "auto", R"(
@@ -2016,6 +2016,55 @@ Only one frame is kept in memory, and the frames reach the output while the quer
 Default value: `false`.
 )", 0, \
         {"26.8", false, false, "New setting controlling whether image output formats such as `PNG` write each frame of an animation as soon as the next value of `t` is seen, instead of buffering all the frames in memory."}) \
+    DECLARE(ChartType, chart_type, "auto", R"(
+The kind of the chart drawn by the [`Chart`](/reference/formats/Chart) output format.
+
+Possible values:
+- `auto` — chosen by the column of the X axis: `line` for dates and times, `bar` for strings and other types that are neither numbers nor dates, and for numbers `line` if the values go in ascending order and `scatter` otherwise.
+- `line` — a line per series.
+- `bar` — bars. They are horizontal if the X column is neither a number nor a date or time, and vertical otherwise.
+- `scatter` — a point per row.
+
+The `chart_*` settings describe a chart independently of the way it is drawn. An application that draws charts by itself can request the data in another format and read the same settings.
+)", 0, \
+        {"26.12", "auto", "auto", "New setting: the kind of the chart for the `Chart` output format."}) \
+    DECLARE(ChartOutput, chart_output, "auto", R"(
+The representation of the chart written by the [`Chart`](/reference/formats/Chart) output format.
+
+Possible values:
+- `auto` — `unicode` if the output is a terminal, `svg` otherwise.
+- `unicode` — text made of Unicode block and Braille characters. It is colored with ANSI escape sequences according to the setting [`output_format_pretty_color`](#output_format_pretty_color).
+- `svg` — a standalone SVG document.
+)", 0, \
+        {"26.12", "auto", "auto", "New setting: the representation of the chart written by the `Chart` output format."}) \
+    DECLARE(String, chart_x, "", R"(
+The name of the column for the X axis of the [`Chart`](/reference/formats/Chart) output format. If empty, the first column of the result is used, and if the result has a single column, the row number is.
+)", 0, \
+        {"26.12", "", "", "New setting: the column for the X axis of the `Chart` output format."}) \
+    DECLARE(String, chart_y, "", R"(
+A comma-separated list of the names of the columns to draw along the Y axis by the [`Chart`](/reference/formats/Chart) output format, each as a separate series. The names are written as identifiers, so a name with special characters is quoted with backticks. If empty, all numeric columns that have no other role are used.
+)", 0, \
+        {"26.12", "", "", "New setting: the columns for the Y axis of the `Chart` output format."}) \
+    DECLARE(String, chart_series, "", R"(
+The name of the column whose values split the rows into separate series in the [`Chart`](/reference/formats/Chart) output format. If empty, the only column that is neither the X column nor a numeric one is used, if there is one.
+)", 0, \
+        {"26.12", "", "", "New setting: the column that splits the rows into series in the `Chart` output format."}) \
+    DECLARE(String, chart_title, "", R"(
+The title of the chart drawn by the [`Chart`](/reference/formats/Chart) output format.
+)", 0, \
+        {"26.12", "", "", "New setting: the title of the chart drawn by the `Chart` output format."}) \
+    DECLARE(UInt64, chart_width, 0, R"(
+The width of the chart drawn by the [`Chart`](/reference/formats/Chart) output format: in characters for the `unicode` output, in pixels for the `svg` output. 0 means the width of the terminal (80 characters if the output is not a terminal) or 800 pixels.
+)", 0, \
+        {"26.12", 0, 0, "New setting: the width of the chart drawn by the `Chart` output format."}) \
+    DECLARE(UInt64, chart_height, 0, R"(
+The height of the chart drawn by the [`Chart`](/reference/formats/Chart) output format: in lines for the `unicode` output, in pixels for the `svg` output. 0 means a height chosen by the width. A chart of horizontal bars is as high as the number of its bars requires.
+)", 0, \
+        {"26.12", 0, 0, "New setting: the height of the chart drawn by the `Chart` output format."}) \
+    DECLARE(UInt64, chart_max_rows, 1000000, R"(
+The maximum number of rows in the result that the [`Chart`](/reference/formats/Chart) output format accepts. The format keeps the whole result in memory until the end of the query. If the result has more rows, an exception is thrown: a chart of a part of the data would be misleading. Aggregate the data in the query instead. 0 means no limit.
+)", 0, \
+        {"26.12", 1000000, 1000000, "New setting: the maximum number of rows that the `Chart` output format accepts."}) \
     DECLARE(UInt64, input_format_max_block_size_bytes, 0, R"(
 Limits the size of the blocks formed during data parsing in input formats in bytes. Used in row based input formats when block is formed on ClickHouse side.
 0 means no limit in bytes.
