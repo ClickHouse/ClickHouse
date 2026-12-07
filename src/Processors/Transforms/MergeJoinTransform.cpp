@@ -198,7 +198,7 @@ int ALWAYS_INLINE totallyCompare(FullMergeJoinCursor & lhs, FullMergeJoinCursor 
     return 0;
 }
 
-ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, const PaddedPODArray<UInt64> & indices)
+ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, PaddedSpan<const UInt64> indices)
 {
     auto new_col = column->cloneEmpty();
     new_col->reserve(indices.size());
@@ -216,7 +216,7 @@ ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, const 
     return new_col;
 }
 
-Columns indexColumns(const Columns & columns, const DataTypes & types, const PaddedPODArray<UInt64> & indices)
+Columns indexColumns(const Columns & columns, const DataTypes & types, PaddedSpan<const UInt64> indices)
 {
     Columns new_columns;
     new_columns.reserve(columns.size());
@@ -1592,10 +1592,10 @@ struct MultiwayMergeJoinAlgorithm::RangeState
     /// last input is advanced by the caller. Returns false after the last row.
     bool advance()
     {
-        for (size_t i = inputs.size(); i-- > 0;)
+        for (size_t i = inputs.size(); i > 0; --i)
         {
-            auto & input = inputs[i];
-            if (i + 1 != inputs.size())
+            auto & input = inputs[i - 1];
+            if (i != inputs.size())
                 ++input.row;
             if (input.row < input.ranges[input.range].length)
                 return true;
