@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <filesystem>
 #include <optional>
 #include <vector>
@@ -219,7 +220,7 @@ void SetOrJoinSink::consume(Chunk & chunk)
             /// table fails as early as it did when blocks were inserted one by one.
             table.checkInsertIsPossible(getContext());
 
-            backup_buf = table.disk->writeFile(fs::path(backup_tmp_path) / backup_file_name);
+            backup_buf = table.disk->writeFile(pathToGenericString(fs::path(backup_tmp_path) / backup_file_name));
             compressed_backup_buf.emplace(*backup_buf);
             backup_stream.emplace(*compressed_backup_buf, 0, std::make_shared<const Block>(metadata_snapshot->getSampleBlock()));
         }
@@ -259,7 +260,7 @@ void SetOrJoinSink::onFinish()
         /// inserts can finish in any order, so take a new number here, in the publish critical
         /// section. It is greater than the number of every committed backup.
         promoted_file_name = toString(++table.increment) + ".bin";
-        table.disk->replaceFile(fs::path(backup_tmp_path) / backup_file_name, fs::path(backup_path) / promoted_file_name);
+        table.disk->replaceFile(pathToGenericString(fs::path(backup_tmp_path) / backup_file_name), pathToGenericString(fs::path(backup_path) / promoted_file_name));
         backup_promoted = true;
 
         /// From here on, any exception (a lock timeout, a failed rebuild of a lost state, a failed
@@ -306,7 +307,7 @@ SinkToStoragePtr StorageSetOrJoinBase::write(const ASTPtr & /*query*/, const Sto
 
     UInt64 id = ++increment;
     return std::make_shared<SetOrJoinSink>(
-        context, *this, metadata_snapshot, path, fs::path(path) / "tmp/", toString(id) + ".bin", persistent);
+        context, *this, metadata_snapshot, path, pathToGenericString(fs::path(path) / "tmp/"), toString(id) + ".bin", persistent);
 }
 
 
@@ -549,7 +550,7 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
         LOG_INFO(getLogger("StorageSet"), "Path {} is already removed from disk {}", path, disk->getName());
 
     disk->createDirectories(path);
-    disk->createDirectories(fs::path(path) / "tmp/");
+    disk->createDirectories(pathToGenericString(fs::path(path) / "tmp/"));
     markTableDirectoryCreated();
 
     Block header = metadata_snapshot->getSampleBlock();
@@ -576,7 +577,7 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
 void StorageSetOrJoinBase::restore()
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSetOrJoinBase::restore");
-    if (!disk->existsDirectory(fs::path(path) / "tmp"))
+    if (!disk->existsDirectory(pathToGenericString(fs::path(path) / "tmp")))
     {
         /// Not every disk keeps its metadata across restarts: with a non-persistent metadata type
         /// (such as `memory`, used by the `borrow_from_cache` object storage) the table directory is
@@ -590,7 +591,7 @@ void StorageSetOrJoinBase::restore()
             table_directory_is_missing = true;
             return;
         }
-        disk->createDirectories(fs::path(path) / "tmp");
+        disk->createDirectories(pathToGenericString(fs::path(path) / "tmp"));
         return;
     }
 
