@@ -569,7 +569,7 @@ Thread Fuzzer(Thread Sanitizer와 혼동하지 마십시오)는 thread의 실행
 
 또한 할당 후 읽기 전용이어야 하는 메모리 영역을 수동으로 보호합니다.
 
-디버그 빌드에서는 &quot;유해한&quot;(obsolete, insecure, not thread-safe) 함수가 호출되지 않도록 libc를 사용자 지정합니다.
+또한 모든 빌드에서 &quot;유해한&quot;(obsolete, insecure, not thread-safe) 함수가 호출되지 않도록 libc를 사용자 지정하여 적용합니다. 이러한 함수를 호출하면 프로그램이 종료됩니다. Linux에서 정적으로 링크하는 libc(musl)에는 이러한 함수가 아예 없습니다.
 
 디버그 어설션을 광범위하게 사용합니다.
 

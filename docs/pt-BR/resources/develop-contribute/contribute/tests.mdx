@@ -571,7 +571,7 @@ Na compilação de depuração, usamos um allocator personalizado que aplica ASL
 
 Também protegemos manualmente regiões de memória que devem permanecer somente leitura após a alocação.
 
-Na compilação de depuração, também incluímos uma customização da libc que garante que nenhuma função &quot;prejudicial&quot; (obsoleta, insegura, não segura para threads) seja chamada.
+Em todas as compilações, também incluímos uma customização da libc que garante que nenhuma função &quot;prejudicial&quot; (obsoleta, insegura, não segura para threads) seja chamada: qualquer chamada a uma dessas funções encerra o programa. A libc que vinculamos estaticamente no Linux (musl) nem sequer possui essas funções.
 
 Asserções de depuração são amplamente usadas.
 
