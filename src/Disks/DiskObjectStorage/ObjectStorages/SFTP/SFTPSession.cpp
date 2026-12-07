@@ -213,6 +213,11 @@ std::optional<VectorWithMemoryTracking<SFTPFileInfo>> SFTPSession::tryListDirect
         if (name.empty() || name == "." || name == "..")
             continue;
 
+        /// A name with a slash would point outside of the directory (e.g. `/` would list the root again and again).
+        if (name.contains('/'))
+            throw Exception(ErrorCodes::SSH_EXCEPTION, "Cannot list directory {} on SFTP server {}: the server returned an invalid name '{}'",
+                path, parameters.getDescription(), name);
+
         if (attributes->type == SSH_FILEXFER_TYPE_SYMLINK)
         {
             /// A link that points nowhere is skipped, like `ls -L` does not list it as a file.
@@ -220,6 +225,7 @@ std::optional<VectorWithMemoryTracking<SFTPFileInfo>> SFTPSession::tryListDirect
             if (!target)
                 continue;
             target->name = name;
+            target->is_symlink = true;
             result.push_back(std::move(*target));
         }
         else

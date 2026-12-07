@@ -9,6 +9,7 @@
 #include <Common/RemoteHostFilter.h>
 #include <Common/logger_useful.h>
 
+#include <algorithm>
 #include <filesystem>
 
 
@@ -80,24 +81,39 @@ void SFTPObjectStorage::listObjects(const std::string & path, RelativePathsWithM
 
 void SFTPObjectStorage::listDirectory(SFTPSession & session, const String & path, RelativePathsWithMetadata & children, size_t max_keys) const
 {
-    LOG_TEST(log, "Listing directory {}", path);
-
-    /// A directory that does not exist has no files.
-    auto entries = session.tryListDirectory(path);
-    if (!entries)
-        return;
-
-    for (const auto & entry : *entries)
+    /// The directories are traversed with an explicit stack rather than a recursion, so a deep tree does not exhaust the thread stack.
+    /// Like `find` without `-L`, the symbolic links to directories are not traversed, because they may form a cycle.
+    VectorWithMemoryTracking<String> directories{path};
+    while (!directories.empty())
     {
-        if (max_keys && children.size() >= max_keys)
-            return;
+        String directory = std::move(directories.back());
+        directories.pop_back();
 
-        String entry_path = std::filesystem::path(path) / entry.name;
-        if (entry.is_directory)
-            listDirectory(session, entry_path + "/", children, max_keys);
-        else
-            children.emplace_back(std::make_shared<RelativePathWithMetadata>(
-                entry_path, makeObjectMetadata(entry.modification_time, entry.size)));
+        LOG_TEST(log, "Listing directory {}", directory);
+
+        /// A directory that does not exist has no files.
+        auto entries = session.tryListDirectory(directory);
+        if (!entries)
+            continue;
+
+        /// The subdirectories are pushed in the reverse order, so they are listed in the order of the server.
+        size_t first_subdirectory = directories.size();
+        for (const auto & entry : *entries)
+        {
+            if (max_keys && children.size() >= max_keys)
+                return;
+
+            String entry_path = std::filesystem::path(directory) / entry.name;
+            if (entry.is_directory)
+            {
+                if (!entry.is_symlink)
+                    directories.push_back(entry_path + "/");
+            }
+            else
+                children.emplace_back(std::make_shared<RelativePathWithMetadata>(
+                    entry_path, makeObjectMetadata(entry.modification_time, entry.size)));
+        }
+        std::reverse(directories.begin() + first_subdirectory, directories.end());
     }
 }
 
@@ -118,7 +134,8 @@ std::unique_ptr<ReadBufferFromFileBase> SFTPObjectStorage::readObject( /// NOLIN
         getPath(object.remote_path),
         patchSettings(read_settings).remote_fs_settings.buffer_size,
         use_external_buffer,
-        file_size);
+        file_size,
+        read_settings.remote_throttler);
 }
 
 void SFTPObjectStorage::throwReadOnly(const String & operation) const

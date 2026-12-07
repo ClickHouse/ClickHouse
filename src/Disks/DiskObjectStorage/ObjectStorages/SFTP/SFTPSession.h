@@ -41,6 +41,8 @@ struct SFTPFileInfo
     /// The name of the file inside its directory (only for the results of `listDirectory`).
     String name;
     bool is_directory = false;
+    /// The entry of `listDirectory` is a symbolic link (its other fields describe the target).
+    bool is_symlink = false;
     UInt64 size = 0;
     time_t modification_time = 0;
 };
@@ -60,7 +62,7 @@ public:
     std::optional<SFTPFileInfo> tryStat(const String & path);
 
     /// Returns `std::nullopt` if the directory does not exist. The entries `.` and `..` are skipped.
-    /// Symbolic links are followed.
+    /// Symbolic links are followed. Throws if the server returns a name with a slash.
     std::optional<VectorWithMemoryTracking<SFTPFileInfo>> tryListDirectory(const String & path);
 
     /// A session that got an error is not reused, because its state is not known.
