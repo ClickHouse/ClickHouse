@@ -190,6 +190,7 @@ public:
         size_t max_block_size,
         size_t min_block_size_rows,
         size_t min_block_size_bytes,
+        bool grow_left_squashing,
         const VectorWithMemoryTracking<size_t> & shard_streams,
         bool wait_for_all_shards,
         IQueryPlanStep * join_step,

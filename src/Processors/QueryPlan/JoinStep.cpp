@@ -225,6 +225,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 max_block_size,
                 min_block_size_rows,
                 min_block_size_bytes,
+                limit_above,
                 primary_key_sharding.shard_streams,
                 /*wait_for_all_shards=*/ has_runtime_filters,
                 this,

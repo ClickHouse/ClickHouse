@@ -1061,6 +1061,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
     size_t max_block_size,
     size_t min_block_size_rows,
     size_t min_block_size_bytes,
+    bool grow_left_squashing,
     const VectorWithMemoryTracking<size_t> & shard_streams,
     bool wait_for_all_shards,
     IQueryPlanStep * join_step,
@@ -1242,7 +1243,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
 
         if (addJoiningTransforms(
                 ports, build_ports[shard], left_header, output_header, joins[shard],
-                max_block_size, min_block_size_rows, min_block_size_bytes, /*grow_left_squashing=*/ false, /*default_totals=*/ false, add_to_left_pipe))
+                max_block_size, min_block_size_rows, min_block_size_bytes, grow_left_squashing, /*default_totals=*/ false, add_to_left_pipe))
             ports = resizePorts(ports, shard_num_streams, add_to_left_pipe);
 
         joined_ports.insert(joined_ports.end(), ports.begin(), ports.end());
