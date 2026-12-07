@@ -185,6 +185,10 @@ public:
     /// is computed before the aggregation.
     ASTPtr columnForAggregation(const QValue & column, QScope * scope);
 
+    /// The null that stands for a missing item of a list of atoms (an index out of the bounds, a key not in a dictionary):
+    /// the null of a symbol is an empty string, not a `NULL`, and a string has no null other than the empty one.
+    static ASTPtr missingItem(const QValue & list);
+
     /// Converts a value to a scalar: a table with one column becomes the list of its values.
     QValue toScalar(const QValue & value, size_t offset);
 

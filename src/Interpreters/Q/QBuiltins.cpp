@@ -368,6 +368,45 @@ QValue simpleAggregate(Call & call, const String & function, std::optional<QType
         false, qtype);
 }
 
+/// The identity of `min` (positive infinity) or `max` (negative infinity) of q: the result for nothing but nulls, which
+/// ClickHouse gives as a `NULL`. Only for the types where the infinity is known: the floating point numbers, and the
+/// integers of an exact q type (an integer column of ClickHouse can be unsigned, and has no negative infinity of q).
+ASTPtr extremumIdentity(const QValue & value, bool minimum)
+{
+    if (!value.qtype)
+        return nullptr;
+    auto integer = [&](Int64 max, const char * cast) -> ASTPtr
+    {
+        if (!value.qtype_is_exact)
+            return nullptr;
+        ASTPtr literal = lit(Field(minimum ? max : -max));
+        return cast ? fn(cast, std::move(literal)) : literal;
+    };
+    const Float64 infinity = minimum ? std::numeric_limits<Float64>::infinity() : -std::numeric_limits<Float64>::infinity();
+    switch (*value.qtype)
+    {
+        case QType::Float: return lit(Field(infinity));
+        case QType::Real: return fn("toFloat32", lit(Field(infinity)));
+        case QType::Long: return integer(std::numeric_limits<Int64>::max(), nullptr);
+        case QType::Int: return integer(std::numeric_limits<Int32>::max(), "toInt32");
+        case QType::Short: return integer(std::numeric_limits<Int16>::max(), "toInt16");
+        default: return nullptr;
+    }
+}
+
+/// `min` and `max`: the nulls are skipped, and nothing but nulls gives the identity of the function.
+QValue extremum(Call & call, bool minimum)
+{
+    call.expectArgs(1);
+    const QValue & arg = call.arg(0);
+    bool folded = arg.kind == QValueKind::Column || (arg.kind == QValueKind::Scalar && arg.depth > 0);
+    QValue result = simpleAggregate(call, minimum ? "min" : "max");
+    if (folded && result.depth == 0)
+        if (ASTPtr identity = extremumIdentity(arg, minimum))
+            result.ast = fn("ifNull", result.ast, std::move(identity));
+    return result;
+}
+
 /// The items of a list without the nulls, with the type of the items not nullable.
 ASTPtr withoutNulls(QCompiler & compiler, ASTPtr list)
 {
@@ -828,6 +867,22 @@ bool hasColumn(const QTable & table, const String & name)
     return false;
 }
 
+/// Whether a column of a table holds symbols: strings that are not lists of chars.
+bool isSymbolColumn(const QTable & table, const String & name)
+{
+    auto column = table.columns.tryGetByName(name);
+    bool is_string = false;
+    return column && arrayDepth(column->type, is_string) == 0 && is_string
+        && !(table.qtypes.contains(name) && table.qtypes.at(name) == QType::Char);
+}
+
+/// The null of a column of a table for a row that has no value in it (a row of a join without a match): the null of
+/// a symbol is an empty string, not a `NULL`.
+ASTPtr nullOfColumn(const QTable & table, const String & name)
+{
+    return isSymbolColumn(table, name) ? lit(Field(String())) : lit(Field());
+}
+
 /// The first `count` rows of a table (or the last ones, if `count` is negative).
 QValue takeRows(Call & call, const QValue & count, const QTable & table)
 {
@@ -1054,10 +1109,7 @@ QSelectBuilder buildJoin(Call & call, QJoinKind kind, const QTable & left, const
             if (fill)
             {
                 /// A null of the right table does not replace the value: an empty string is the null of a symbol.
-                auto right_column = right.columns.tryGetByName(column.name);
-                bool is_string = false;
-                bool symbol = right_column && arrayDepth(right_column->type, is_string) == 0 && is_string
-                    && !(right.qtypes.contains(column.name) && right.qtypes.at(column.name) == QType::Char);
+                bool symbol = isSymbolColumn(right, column.name);
                 replace = fn("and", replace, fn("not", isQNull(qualified(right_alias, column.name), symbol)));
             }
             builder.select.push_back(withAlias(fn("if", replace, qualified(right_alias, column.name), qualified(left_alias, column.name)), column.name));
@@ -1070,7 +1122,7 @@ QSelectBuilder buildJoin(Call & call, QJoinKind kind, const QTable & left, const
         if (hasColumn(left, column.name))
             continue;
         if (kind == QJoinKind::Left || kind == QJoinKind::AsOf)
-            builder.select.push_back(withAlias(fn("if", matched, qualified(right_alias, column.name), lit(Field())), column.name));
+            builder.select.push_back(withAlias(fn("if", matched, qualified(right_alias, column.name), nullOfColumn(right, column.name)), column.name));
         else
             builder.select.push_back(withAlias(qualified(right_alias, column.name), column.name));
     }
@@ -1129,7 +1181,7 @@ QSelectBuilder rowsWithNewKeys(const QTable & left, const QTable & right, const 
     /// The flag of a row without a match is the default or a null, depending on `join_use_nulls`.
     builder.where = fn("notEquals", fn("ifNull", qualified(left_alias, match), lit(Field(static_cast<UInt64>(0)))), one());
     for (const auto & name : names)
-        builder.select.push_back(withAlias(hasColumn(right, name) ? qualified(right_alias, name) : lit(Field()), name));
+        builder.select.push_back(withAlias(hasColumn(right, name) ? qualified(right_alias, name) : nullOfColumn(left, name), name));
     builder.select.push_back(withAlias(qualified(right_alias, "__qrow"), "__qrow"));
     return builder;
 }
@@ -1173,7 +1225,10 @@ QValue metaTable(Call & call, const QTable & table)
         names.push_back(lit(Field(column.name)));
         bool is_string = false;
         size_t depth = arrayDepth(column.type, is_string);
+        /// A month is a `Date32` like a date, and a minute is a `Time` like a second: the table keeps their q types.
         auto qtype = dataTypeToQType(column.type);
+        if (auto it = table.qtypes.find(column.name); it != table.qtypes.end())
+            qtype = it->second;
         char code = qtype ? qTypeChar(*qtype) : ' ';
         if (is_string && depth == 0 && qtype == QType::Symbol)
             code = 's';
@@ -1228,7 +1283,8 @@ QValue firstOrLast(Call & call, bool first)
         call.scope->uses_row_number = true;
     /// The first item of nothing is the null of the type of the items in q. A string or a list has no null in q
     /// other than the empty one, and that is what the default value is.
-    bool null_if_empty = !value.is_string && (value.kind == QValueKind::Column ? value.depth == 0 : value.depth == 1);
+    /// The null of a symbol is an empty string, which is the default value as well.
+    bool null_if_empty = !value.is_string && !isSymbol(value) && (value.kind == QValueKind::Column ? value.depth == 0 : value.depth == 1);
     QValue result = aggregate(call,
         [&](ASTPtr column)
         {
@@ -1437,20 +1493,32 @@ QValue dropValue(Call & call)
         call.unsupported("This form of drop");
     auto n = constantInt(count);
     QValue result = value;
-    if (value.is_string && value.depth == 0)
-    {
-        if (n && *n < 0)
-            result.ast = fn("substring", value.ast, one(), fn("greatest", fn("minus", fn("length", value.ast), lit(Field(-*n))), lit(Field(static_cast<Int64>(0)))));
-        else
-            result.ast = fn("substring", value.ast, fn("plus", count.ast, one()));
-        return result;
-    }
-    if (value.depth == 0)
+    if (value.depth == 0 && !value.is_string)
         call.unsupported("Dropping from an atom");
-    if (n && *n < 0)
-        result.ast = fn("arraySlice", value.ast, one(), fn("greatest", fn("minus", fn("length", value.ast), lit(Field(-*n))), lit(Field(static_cast<Int64>(0)))));
+
+    /// A string and a list are sliced alike: `substring` and `arraySlice` take the same arguments.
+    const String slice = value.depth == 0 ? "substring" : "arraySlice";
+    /// A negative count drops the trailing items: the leading `length + count` ones are kept.
+    auto drop_trailing = [&](ASTPtr length_kept)
+    {
+        return fn(slice, value.ast, one(), fn("greatest", std::move(length_kept), lit(Field(static_cast<Int64>(0)))));
+    };
+    auto drop_leading = [&] { return fn(slice, value.ast, fn("plus", count.ast, one())); };
+
+    if (n)
+    {
+        if (*n < 0)
+            result.ast = drop_trailing(fn("minus", fn("length", value.ast), lit(Field(-*n))));
+        else
+            result.ast = drop_leading();
+    }
     else
-        result.ast = fn("arraySlice", value.ast, fn("plus", count.ast, one()));
+    {
+        /// The count is known only when the query runs, like `n _ x` with `n:0-1`.
+        result.ast = fn("if", fn("less", count.ast, lit(Field(static_cast<Int64>(0)))),
+            drop_trailing(fn("plus", fn("toInt64", fn("length", value.ast)), count.ast)),
+            drop_leading());
+    }
     return result;
 }
 
@@ -2220,8 +2288,10 @@ const std::unordered_map<String, Handler> & handlers()
             QValue result = c.compiler.atomic(c.name, {c.scalarArg(1)},
                 [&](const ASTs & asts)
                 {
+                    /// The items are compared by the rules of q: a null is less than every other value, so the nulls at the
+                    /// start of the list are counted too.
                     String item = c.compiler.newLambdaParameter();
-                    return fn("minus", fn("arrayCount", makeLambda({item}, fn("lessOrEquals", ident(item), asts[0])), list.ast), one());
+                    return fn("minus", fn("arrayCount", makeLambda({item}, compare("lessOrEquals", ident(item), asts[0], false)), list.ast), one());
                 },
                 c.scope);
             result.qtype = QType::Long;
@@ -2277,8 +2347,8 @@ const std::unordered_map<String, Handler> & handlers()
         /// Aggregates.
         h["sum"] = [](Call & c) { return simpleAggregate(c, "sum"); };
         h["avg"] = [](Call & c) { return simpleAggregate(c, "avg", QType::Float); };
-        h["min"] = [](Call & c) { return simpleAggregate(c, "min"); };
-        h["max"] = [](Call & c) { return simpleAggregate(c, "max"); };
+        h["min"] = [](Call & c) { return extremum(c, true); };
+        h["max"] = [](Call & c) { return extremum(c, false); };
         h["med"] = [](Call & c)
         {
             /// The median of q is the mean of the two middle values when the count of the values is even.
@@ -2530,11 +2600,21 @@ const std::unordered_map<String, Handler> & handlers()
             return [function](Call & c)
             {
                 c.expectArgs(1);
+                /// The running minimum or maximum of the nulls at the start is the identity of `min` or `max`.
+                ASTPtr identity = c.arg(0).depth <= 1 ? extremumIdentity(c.arg(0), function == "min") : nullptr;
                 return uniform(c,
-                    [&](ASTPtr column) { return c.compiler.makeWindowFunction(function, {column}, c.scope, std::nullopt, 0); },
+                    [&](ASTPtr column)
+                    {
+                        ASTPtr result = c.compiler.makeWindowFunction(function, {column}, c.scope, std::nullopt, 0);
+                        return identity ? fn("ifNull", std::move(result), identity) : result;
+                    },
                     [&](ASTPtr list)
                     {
-                        return reduceInRanges(c.compiler, function, list, [](ASTPtr index) { return fn("tuple", one(), std::move(index)); });
+                        ASTPtr result = reduceInRanges(c.compiler, function, list, [](ASTPtr index) { return fn("tuple", one(), std::move(index)); });
+                        if (!identity)
+                            return result;
+                        String item = c.compiler.newLambdaParameter();
+                        return fn("arrayMap", makeLambda({item}, fn("ifNull", ident(item), identity)), std::move(result));
                     });
             };
         };
@@ -2550,44 +2630,57 @@ const std::unordered_map<String, Handler> & handlers()
                 },
                 [&](ASTPtr list) { return runningProducts(c.compiler, std::move(list)); });
         };
-        auto lag = [](Call & c, ASTPtr column, UInt64 n)
+        /// A shift (`prev`, `next`, `xprev`) brings a null in place of an item that is missing. The null of a symbol
+        /// is an empty string, not a `NULL`, and so is the empty string of a list of strings.
+        auto shifted_null = [](const QValue & value) { return isSymbol(value) || value.is_string ? lit(Field(String())) : lit(Field()); };
+        auto shift_in_frame = [](Call & c, const String & function, ASTPtr column, UInt64 n, ASTPtr null, UInt64 preceding, UInt64 following)
         {
-            return c.compiler.makeWindowFunction("lagInFrame", {fn("toNullable", column), lit(Field(n))}, c.scope, n, 0);
+            const auto * literal = null->as<ASTLiteral>();
+            if (literal && literal->value.isNull())
+                return c.compiler.makeWindowFunction(function, {fn("toNullable", column), lit(Field(n))}, c.scope, preceding, following);
+            return c.compiler.makeWindowFunction(function, {column, lit(Field(n)), null}, c.scope, preceding, following);
         };
-        h["prev"] = [lag](Call & c)
+        auto lag = [shift_in_frame](Call & c, ASTPtr column, UInt64 n, ASTPtr null)
+        {
+            return shift_in_frame(c, "lagInFrame", std::move(column), n, std::move(null), n, 0);
+        };
+        h["prev"] = [lag, shifted_null](Call & c)
         {
             c.expectArgs(1);
-            return uniform(c, [&](ASTPtr column) { return lag(c, column, 1); },
-                [&](ASTPtr list) { return mapWithIndex(c.compiler, list, [&](ASTPtr, ASTPtr index) { return previousItem(list, index); }); });
+            ASTPtr null = shifted_null(c.arg(0));
+            return uniform(c, [&](ASTPtr column) { return lag(c, column, 1, null); },
+                [&](ASTPtr list) { return mapWithIndex(c.compiler, list, [&](ASTPtr, ASTPtr index) { return previousItem(list, index, null); }); });
         };
-        h["next"] = [](Call & c)
+        h["next"] = [shift_in_frame, shifted_null](Call & c)
         {
             c.expectArgs(1);
+            ASTPtr null = shifted_null(c.arg(0));
             return uniform(c,
-                [&](ASTPtr column) { return c.compiler.makeWindowFunction("leadInFrame", {fn("toNullable", column), one()}, c.scope, 0, 1); },
+                [&](ASTPtr column) { return shift_in_frame(c, "leadInFrame", column, 1, null, 0, 1); },
                 [&](ASTPtr list)
                 {
                     return mapWithIndex(c.compiler, list,
                         [&](ASTPtr, ASTPtr index)
                         {
-                            return fn("if", fn("equals", index, fn("length", list)), lit(Field()), fn("arrayElement", list, fn("plus", index, one())));
+                            return fn("if", fn("equals", index, fn("length", list)), null, fn("arrayElement", list, fn("plus", index, one())));
                         });
                 });
         };
-        h["xprev"] = [lag](Call & c)
+        h["xprev"] = [lag, shifted_null](Call & c)
         {
             c.expectArgs(2);
             auto n = constantInt(c.arg(0));
             if (!n || *n < 0)
                 c.fail(ErrorCodes::BAD_ARGUMENTS, "the shift must be a non-negative integer literal");
             UInt64 shift = static_cast<UInt64>(*n);
-            return uniform(c, [&](ASTPtr column) { return lag(c, column, shift); },
+            ASTPtr null = shifted_null(c.arg(1));
+            return uniform(c, [&](ASTPtr column) { return lag(c, column, shift, null); },
                 [&](ASTPtr list)
                 {
                     return mapWithIndex(c.compiler, list,
                         [&](ASTPtr, ASTPtr index)
                         {
-                            return fn("if", fn("lessOrEquals", index, lit(Field(shift))), lit(Field()),
+                            return fn("if", fn("lessOrEquals", index, lit(Field(shift))), null,
                                 fn("arrayElement", list, fn("minus", index, lit(Field(shift)))));
                         });
                 });
@@ -2597,7 +2690,7 @@ const std::unordered_map<String, Handler> & handlers()
         auto predecessor = [lag](Call & c, ASTPtr column, ASTPtr first)
         {
             ASTPtr position = c.compiler.makeWindowFunction("count", {}, c.scope, std::nullopt, 0);
-            return fn("if", fn("equals", std::move(position), one()), std::move(first), lag(c, column, 1));
+            return fn("if", fn("equals", std::move(position), one()), std::move(first), lag(c, column, 1, lit(Field())));
         };
         h["deltas"] = [predecessor](Call & c)
         {
@@ -2629,7 +2722,7 @@ const std::unordered_map<String, Handler> & handlers()
                 [&](ASTPtr column)
                 {
                     ASTPtr position = c.compiler.makeWindowFunction("count", {}, c.scope, std::nullopt, 0);
-                    return fn("if", fn("equals", std::move(position), one()), one(), compare("notEquals", column, lag(c, column, 1), false));
+                    return fn("if", fn("equals", std::move(position), one()), one(), compare("notEquals", column, lag(c, column, 1, lit(Field())), false));
                 },
                 [&](ASTPtr list)
                 {

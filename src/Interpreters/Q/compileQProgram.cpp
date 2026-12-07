@@ -849,6 +849,13 @@ ASTPtr QCompiler::pickFromColumn(const String & aggregate, ASTPtr column, ASTPtr
     return makeASTFunction("tupleElement", std::move(picked), makeLiteral(Field(static_cast<UInt64>(1))));
 }
 
+ASTPtr QCompiler::missingItem(const QValue & list)
+{
+    if (list.qtype == QType::Symbol || list.is_string)
+        return makeLiteral(Field(String()));
+    return makeLiteral(Field());
+}
+
 QValue QCompiler::toScalar(const QValue & value, size_t offset)
 {
     if (value.kind == QValueKind::Scalar || value.kind == QValueKind::Column)
@@ -1542,11 +1549,12 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
                 /// A key that is not in the dictionary gives a null, not the default value of `arrayElement`.
                 /// A value that is a list cannot be a null of ClickHouse, so it is empty then.
                 ASTPtr position = makeASTFunction("indexOf", keys.ast, asts[0]);
+                /// The null of a symbol is an empty string, not a `NULL`, and so is the empty string of a list of strings.
                 ASTPtr element = makeASTFunction("arrayElement", values.ast, position);
                 if (values.depth > 1)
                     return element;
                 return makeASTFunction("if", makeASTFunction("equals", position, makeLiteral(Field(static_cast<UInt64>(0)))),
-                    makeLiteral(Field()), element);
+                    missingItem(values), element);
             },
             scope);
         result.depth += values.depth - 1;
@@ -1584,7 +1592,7 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
                 if (list.depth > 1)
                     return makeASTFunction("arrayElement", list.ast,
                         makeASTFunction("if", in_bounds, position, makeLiteral(Field(static_cast<UInt64>(0)))));
-                return makeASTFunction("if", in_bounds, makeASTFunction("arrayElement", list.ast, position), makeLiteral(Field()));
+                return makeASTFunction("if", in_bounds, makeASTFunction("arrayElement", list.ast, position), missingItem(list));
             },
             scope);
         if (target.kind == QValueKind::Column)
@@ -1648,6 +1656,69 @@ QValue QCompiler::compileApply(const QNodePtr & node, QEnvironment & env, QScope
                 return makeASTFunction("and", compare("greaterOrEquals", asts[0], asts[1], plain), compare("lessOrEquals", asts[0], asts[2], plain));
             },
             scope);
+    }
+
+    /// `$[c;a;b]`, `$[c1;a1;c2;a2;else]`: a conditional evaluates its conditions from the left, and only the branch
+    /// that is selected. It matters when a branch assigns a variable: `a:0; b:$[0b;a:1;a:2]; a` is 2. A condition that
+    /// is a constant selects its branch while compiling. After a condition that is not a constant, the rest is compiled
+    /// into `multiIf`, which computes every branch, so there the branches must not assign variables.
+    if (function_node->kind == QNodeKind::Verb && function_node->name == "$" && node->children.size() >= 4
+        && std::all_of(node->children.begin() + 1, node->children.end(), [](const QNodePtr & child) { return child != nullptr; }))
+    {
+        auto constant_truth = [](const QValue & value) -> std::optional<bool>
+        {
+            if (value.kind != QValueKind::Scalar || value.depth != 0 || value.aggregated || !value.ast)
+                return std::nullopt;
+            const IAST * ast = value.ast.get();
+            if (const auto * cast = ast->as<ASTFunction>(); cast && cast->arguments && cast->arguments->children.size() == 1
+                && (cast->name == "toUInt8" || cast->name == "toInt16" || cast->name == "toInt32"))
+                ast = cast->arguments->children[0].get();
+            const auto * literal = ast->as<ASTLiteral>();
+            if (!literal)
+                return std::nullopt;
+            switch (literal->value.getType())
+            {
+                case Field::Types::Bool: return literal->value.safeGet<bool>();
+                case Field::Types::UInt64: return literal->value.safeGet<UInt64>() != 0;
+                case Field::Types::Int64: return literal->value.safeGet<Int64>() != 0;
+                default: return std::nullopt;
+            }
+        };
+
+        const size_t count = node->children.size() - 1;
+        /// An even number of arguments has no branch for the case when all the conditions are false.
+        if (count % 2 == 0)
+            throwQError(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, node->offset, "A conditional needs an odd number of arguments");
+        size_t next = 1;
+        while (next + 1 < node->children.size())
+        {
+            QValue condition = compile(node->children[next], env, scope);
+            auto truth = constant_truth(condition);
+            if (!truth)
+            {
+                std::map<String, QValue> names_before = env.names;
+                QValues rest{std::move(condition)};
+                for (size_t i = next + 1; i <= count; ++i)
+                    rest.push_back(compile(node->children[i], env, scope));
+                bool assigned = env.names.size() != names_before.size()
+                    || !std::equal(env.names.begin(), env.names.end(), names_before.begin(),
+                        [](const auto & a, const auto & b)
+                        {
+                            return a.first == b.first && a.second.kind == b.second.kind && a.second.ast == b.second.ast
+                                && a.second.table == b.second.table && a.second.function == b.second.function
+                                && a.second.dictionary == b.second.dictionary;
+                        });
+                if (assigned)
+                    throwQError(ErrorCodes::NOT_IMPLEMENTED, node->offset,
+                        "Assigning a variable in a branch of a conditional whose condition is not a constant is not supported");
+                return callBuiltin("$", std::move(rest), env, scope, node->offset);
+            }
+            if (*truth)
+                return compile(node->children[next + 1], env, scope);
+            next += 2;
+        }
+        /// All the conditions are false: the last argument.
+        return compile(node->children[count], env, scope);
     }
 
     /// q evaluates from right to left: the arguments from the last one to the first one, and then the function.
@@ -1845,8 +1916,19 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             /// Row by row: the function is applied to the value of each row.
             QValues row_args;
             bool windowed = false;
-            for (auto & arg : args)
+            for (size_t i = 0; i < args.size(); ++i)
             {
+                QValue arg = args[i];
+                /// The argument that is not mapped is taken as a whole: `x +\: y` adds the whole column `y` to each item
+                /// of `x`. A column is a list, so it is collected into the list of the partition and given to every row.
+                if (!mapped[i] && arg.kind == QValueKind::Column)
+                {
+                    QValue list = scalar(collectColumn(columnForAggregation(arg, scope)), arg.depth + 1);
+                    list.aggregated = true;
+                    list.qtype = arg.qtype;
+                    list.is_string = arg.is_string;
+                    arg = std::move(list);
+                }
                 QValue row = arg.kind == QValueKind::Scalar && arg.aggregated ? broadcast(arg, scope) : arg;
                 windowed |= row.windowed;
                 row.kind = QValueKind::Scalar;
@@ -1990,6 +2072,10 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
                 throwQError(ErrorCodes::NOT_IMPLEMENTED, offset, "Over and scan with a function that returns a function or a table are not supported");
         };
 
+        /// The result has the aggregates of the list and of the seed, like `{x+y}/[sum x;1 2]`: then it is one value per
+        /// group, and it is broadcast when it is combined with a column.
+        const bool aggregated = list.aggregated || seed_value.aggregated;
+
         QValue acc = seed_value;
         acc.aggregated = false;
         if (over)
@@ -2000,7 +2086,7 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             if (step.depth == 0)
                 step.ast = widened(step.ast);
             QValue result = scalar(makeASTFunction("arrayFold", makeLambda({accumulator, item}, step.ast), items, initial), step.depth);
-            result.aggregated = list.aggregated;
+            result.aggregated = aggregated;
             result.qtype = step.qtype;
             return result;
         }
@@ -2019,7 +2105,7 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             /// has as many items as the list.
             result_ast = makeASTFunction("arraySlice", result_ast, makeLiteral(Field(static_cast<UInt64>(1))), makeASTFunction("length", list.ast));
         QValue result = scalar(result_ast, step.depth + 1);
-        result.aggregated = list.aggregated;
+        result.aggregated = aggregated;
         result.qtype = step.qtype;
         return result;
     }
