@@ -424,24 +424,6 @@ StatelessTaskExecutor::TaskStatus StatelessTaskExecutor::currentStatus(
     return TaskStatus{Result::TaskFailed, failure->message, std::move(progress_delta), failure->code, std::move(logs), task_state.collectors};
 }
 
-StatelessTaskExecutor::TaskStatus StatelessTaskExecutor::getStatus(const String & task_id, UInt64 wait_milliseconds)
-{
-    TaskStatePtr task_state;
-    std::shared_future<std::optional<TaskFailure>> completion_future;
-    {
-        std::lock_guard lock(tasks_mutex);
-        auto it = tasks.find(task_id);
-        if (it == tasks.end())
-            return TaskStatus{Result::UnknownTaskId, "", {}, 0, std::nullopt, {}};
-        task_state = it->second;
-        completion_future = task_state->completion_future;
-    }
-
-    if (completion_future.valid())
-        completion_future.wait_for(std::chrono::milliseconds(wait_milliseconds));
-    return currentStatus(*task_state, completion_future);
-}
-
 std::vector<StatelessTaskExecutor::TaskStatus> StatelessTaskExecutor::getStatuses(const Strings & task_ids, UInt64 wait_milliseconds)
 {
     struct Polled
@@ -461,7 +443,7 @@ std::vector<StatelessTaskExecutor::TaskStatus> StatelessTaskExecutor::getStatuse
             }
         }
     }
-    /// As `getStatus`, a task that ends or is unknown ends the wait; a failing task is reported when the wait ends.
+    /// A task that ends or is unknown ends the wait; a failing task is reported when the wait ends.
     auto changed = [&polled]
     {
         for (const auto & task : polled)
@@ -489,34 +471,6 @@ std::vector<StatelessTaskExecutor::TaskStatus> StatelessTaskExecutor::getStatuse
     return statuses;
 }
 
-StatelessTaskExecutor::Result StatelessTaskExecutor::cancelTask(const String & task_id)
-{
-    std::shared_ptr<TaskCancellation> cancellation;
-    {
-        std::lock_guard lock(tasks_mutex);
-        auto it = tasks.find(task_id);
-        if (it == tasks.end())
-        {
-            if (cancelled_before_start.insert(task_id).second)
-            {
-                LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Remembering cancelled unknown task {}, so a late start is ignored", task_id);
-                cancelled_before_start_order.push_back(task_id);
-                if (cancelled_before_start_order.size() > MAX_CANCELLED_BEFORE_START)
-                {
-                    cancelled_before_start.erase(cancelled_before_start_order.front());
-                    cancelled_before_start_order.pop_front();
-                }
-            }
-            return Result::UnknownTaskId;
-        }
-        cancellation = it->second->cancellation;
-    }
-    /// Outside the lock: cancelling the task's query runs its processors' `onCancel`, which can block.
-    cancellation->cancel();
-
-    return Result::Ok;
-}
-
 void StatelessTaskExecutor::cancelQuery(const String & unique_query_id)
 {
     std::vector<std::shared_ptr<TaskCancellation>> cancellations;
@@ -536,31 +490,24 @@ void StatelessTaskExecutor::cancelQuery(const String & unique_query_id)
                 cancellations.push_back(tasks.at(unique_task_id)->cancellation);
     }
     LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelling the {} tasks of {}", cancellations.size(), unique_query_id);
-    /// Outside the lock, as in `cancelTask`.
+    /// Outside the lock: cancelling a task's query runs its processors' `onCancel`, which can block.
     for (const auto & cancellation : cancellations)
         cancellation->cancel();
 }
 
-StatelessTaskExecutor::Result StatelessTaskExecutor::forgetTask(const String & task_id)
-{
-    std::lock_guard lock(tasks_mutex);
-    return forgetTaskLocked(task_id);
-}
-
-StatelessTaskExecutor::Result StatelessTaskExecutor::forgetTaskLocked(const String & task_id)
+void StatelessTaskExecutor::forgetTaskLocked(const String & task_id)
 {
     auto it = tasks.find(task_id);
     if (it == tasks.end())
-        return Result::UnknownTaskId;
+        return;
     /// A running task stays registered until it ends, so it is never orphaned and keeps its query's slot until then.
     if (it->second->completion_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
     {
         it->second->forget_when_ended = true;
         LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Task {} is forgotten while running, so it is dropped when it ends", task_id);
-        return Result::Ok;
+        return;
     }
     eraseTaskLocked(task_id);
-    return Result::Ok;
 }
 
 void StatelessTaskExecutor::onTaskEnded(const String & unique_task_id) noexcept
@@ -591,12 +538,6 @@ void StatelessTaskExecutor::forgetQuery(const String & unique_query_id)
 
 bool StatelessTaskExecutor::tryRegisterTaskLocked(const String & unique_task_id, const TaskStatePtr & task_state)
 {
-    /// A start comes once, so its id is dropped here.
-    if (cancelled_before_start.erase(unique_task_id))
-    {
-        LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Ignoring the start of task {}: it was cancelled before the start arrived", unique_task_id);
-        return false;
-    }
     /// A repeated start is ignored: a second run would be orphaned from `cancel` and `forget`.
     if (!tasks.try_emplace(unique_task_id, task_state).second)
     {

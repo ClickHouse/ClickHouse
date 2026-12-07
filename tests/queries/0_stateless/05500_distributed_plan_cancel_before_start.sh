@@ -35,8 +35,7 @@ $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT stateless_worker_pause_before_
 $CLICKHOUSE_CLIENT --query "KILL QUERY WHERE query_id = '$QUERY_ID' ASYNC" > /dev/null
 
 UNIQUE_ID=$(unique_id_of "$QUERY_ID")
-TASK_LINES="SELECT countIf(message LIKE 'Remembering cancelled unknown task %') AS remembered,
-    countIf(message LIKE 'Request URI:%operation=start_tasks%') AS batches_sent, countIf(message LIKE 'Cancelling the % tasks of %') AS cancels,
+TASK_LINES="SELECT countIf(message LIKE 'Request URI:%operation=start_tasks%') AS batches_sent, countIf(message LIKE 'Cancelling the % tasks of %') AS cancels,
     sumIf(toUInt64OrZero(extract(message, 'batch of (\\d+) tasks')), message LIKE 'Starting a batch of %') AS arrived,
     countIf(message LIKE 'Ignoring task % its query was cancelled') AS ignored
     FROM $TEXT_LOG AND position(message, '$UNIQUE_ID') > 0"
@@ -53,11 +52,10 @@ wait_for "SELECT arrived > 0 AND ignored = arrived FROM ($TASK_LINES)"
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
 RECENT="event_date >= yesterday() AND event_time >= now() - INTERVAL 300 SECOND"
 echo "-- The query is killed while the worker holds its first batches (one or two of them, so only that some arrived is shown):"
-echo "-- each worker that got one gets one cancel for the query and ignores every task of its batch, no task id is remembered, and"
-echo "-- no task runs. initial_query_logged shows that the lookup of the tasks finds the query."
+echo "-- each worker that got one gets one cancel for the query and ignores every task of its batch, and no task runs."
+echo "-- initial_query_logged shows that the lookup of the tasks finds the query."
 $CLICKHOUSE_CLIENT --query "
     SELECT arrived > 0 AS batches_arrived, cancels = batches_sent AS one_cancel_per_worker, ignored = arrived AS all_arrived_ignored,
-        remembered,
         (SELECT count() > 0 FROM system.query_log
             WHERE $RECENT AND current_database = currentDatabase() AND query_id = '$QUERY_ID') AS initial_query_logged,
         (SELECT count() FROM system.query_log WHERE $RECENT AND query_id != '$QUERY_ID' AND initial_query_id = '$QUERY_ID') AS ran

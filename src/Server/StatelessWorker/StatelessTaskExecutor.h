@@ -76,17 +76,12 @@ public:
     /// already started. A task that cannot be scheduled fails the call; the tasks scheduled before it keep running.
     /// Returns false for a query with no task on this worker when `max_queries` queries have tasks here.
     bool startTasks(const String & unique_query_id, DistributedQueryTaskBatch batch, const String & unique_temp_file_path, const TaskCollectors & collectors);
-    TaskStatus getStatus(const String & task_id, UInt64 wait_milliseconds);
     /// Waits up to `wait_milliseconds` until one of the tasks is unknown or ends, then returns the status of
     /// each, in order.
     std::vector<TaskStatus> getStatuses(const Strings & task_ids, UInt64 wait_milliseconds);
-    /// Remembers an unknown id, so its start, still on the wire, is ignored when it arrives.
-    Result cancelTask(const String & task_id);
     /// Cancels every task of the query `unique_query_id` and ignores its tasks that arrive later.
     void cancelQuery(const String & unique_query_id);
-    /// Drops a task that has ended; a running one is dropped when it ends.
-    Result forgetTask(const String & task_id);
-    /// Forgets every task of the query `unique_query_id`, each as `forgetTask` does.
+    /// Forgets every task of the query `unique_query_id`: drops those that have ended, and a running one when it ends.
     void forgetQuery(const String & unique_query_id);
 
     void shutdown();
@@ -173,11 +168,11 @@ private:
     static TaskSetup setupTask(const String & unique_task_id, const DistributedQueryTaskDescription & task_description,
         const String & unique_temp_file_path, const TaskCollectors & collectors, const OpenTelemetry::TracingContext & trace_context);
 
-    /// Adds a task to `tasks`; false, and nothing added, for a task cancelled before its start or already started.
+    /// Adds a task to `tasks`; false, and nothing added, for a task already started.
     bool tryRegisterTaskLocked(const String & unique_task_id, const TaskStatePtr & task_state) TSA_REQUIRES(tasks_mutex);
     /// Removes a task from `tasks`; false for an unknown one.
     bool eraseTaskLocked(const String & unique_task_id) TSA_REQUIRES(tasks_mutex);
-    Result forgetTaskLocked(const String & task_id) TSA_REQUIRES(tasks_mutex);
+    void forgetTaskLocked(const String & task_id) TSA_REQUIRES(tasks_mutex);
     /// Removes the task if it was forgotten while running; called by its thread after its promise is set.
     void onTaskEnded(const String & unique_task_id) noexcept;
 
@@ -191,10 +186,6 @@ private:
     ThreadPool thread_pool;
 
     std::unordered_map<String, TaskStatePtr> tasks TSA_GUARDED_BY(tasks_mutex);
-    /// Ids cancelled before their start arrived. Bounded: past the cap the oldest is dropped.
-    static constexpr size_t MAX_CANCELLED_BEFORE_START = 1000;
-    std::unordered_set<String> cancelled_before_start TSA_GUARDED_BY(tasks_mutex);
-    std::deque<String> cancelled_before_start_order TSA_GUARDED_BY(tasks_mutex);
     std::unordered_map<String, WorkerQueryControllerPtr> query_controllers TSA_GUARDED_BY(tasks_mutex);
     /// Queries cancelled by `cancelQuery`. Bounded: past the cap the oldest is dropped.
     /// TODO: a start still on the wire after the cap is not ignored. The coordinator could tear down from a background job that

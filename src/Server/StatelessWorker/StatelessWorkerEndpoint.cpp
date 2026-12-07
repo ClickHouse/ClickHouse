@@ -430,82 +430,11 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         return;
     }
 
-    auto task_id = params.get("task_id");
-
-    if (operation == "get_status")
-    {
-        UInt64 wait_milliseconds = 0;
-        if (params.has("wait_for_ms"))
-            wait_milliseconds = parse<UInt64>(params.get("wait_for_ms"));
-
-        body->eof();
-        body.reset();
-
-        auto status = task_runner->getStatus(task_id, wait_milliseconds);
-        const TaskCollectors collectors = status.collectors;
-        DistributedQueryTaskStatus task_status;
-        response.setStatus(makeTaskStatusReply(std::move(status), task_status)
-            ? Poco::Net::HTTPResponse::HTTP_OK : Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
-        task_status.write(out, collectors);
-    }
-    else if (operation == "cancel")
-    {
-        body->eof();
-        body.reset();
-        auto result = task_runner->cancelTask(task_id);
-        switch (result)
-        {
-            case StatelessTaskExecutor::Ok:
-            case StatelessTaskExecutor::TaskCancelled:
-            {
-                response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
-                writeString("Cancelled\n", out);
-                break;
-            }
-            case StatelessTaskExecutor::UnknownTaskId:
-            {
-                /// For idempotency: a gone task is already not running, so cancellation succeeded.
-                response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
-                writeString("Unknown task\n", out);
-                break;
-            }
-            default:
-            {
-                response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
-                writeString(fmt::format("Unexpected task status: {}\n", static_cast<int>(result)), out);
-                break;
-            }
-        }
-    }
-    else if (operation == "forget")
-    {
-        body->eof();
-        body.reset();
-        auto result = task_runner->forgetTask(task_id);
-        switch (result)
-        {
-            case StatelessTaskExecutor::Ok:
-            case StatelessTaskExecutor::UnknownTaskId: /// For idempotency
-            {
-                response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
-                break;
-            }
-            default:
-            {
-                response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
-                writeString(fmt::format("Unexpected task status: {}\n", static_cast<int>(result)), out);
-                break;
-            }
-        }
-    }
-    else
-    {
-        body->eof();
-        body.reset();
-        LOG_WARNING(log, "Unsupported operation '{}'", operation);
-        response.setStatus(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST);
-        writeString("Unknown operation type\n", out);
-    }
+    body->eof();
+    body.reset();
+    LOG_WARNING(log, "Unsupported operation '{}'", operation);
+    response.setStatus(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST);
+    writeString("Unknown operation type\n", out);
 }
 
 void StatelessWorkerEndpoint::shutdown()
