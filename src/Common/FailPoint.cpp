@@ -19,6 +19,7 @@ namespace DB
     ONCE(ldap_access_storage_fail_role_reconciliation) \
     ONCE(nats_fail_resubscribe_within_query) \
     ONCE(reverse_index_build_index_throw) \
+    ONCE(sql_defined_handlers_snapshot_fail) \
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
     REGULAR(executing_graph_add_node_fail) \

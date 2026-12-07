@@ -5,6 +5,7 @@
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTDropHandlerQuery.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -27,6 +28,12 @@ namespace ErrorCodes
     extern const int HANDLER_DOESNT_EXIST;
     extern const int AMBIGUOUS_HANDLER;
     extern const int KEEPER_EXCEPTION;
+    extern const int FAULT_INJECTED;
+}
+
+namespace FailPoints
+{
+    extern const char sql_defined_handlers_snapshot_fail[];
 }
 
 SQLDefinedHandlersFactory & SQLDefinedHandlersFactory::instance()
@@ -89,6 +96,16 @@ void reconcileDefiners(const SQLDefinedHandlers & handlers)
         if (handler->sql_security_type == SQLSecurityType::DEFINER && handler->definer)
             handler_definers.emplace(name, *handler->definer);
     DefinerDependencies::instance().setHandlerDefiners(handler_definers);
+}
+
+/// Builds the snapshot that a DDL query publishes after its write. The failpoint stands for an allocation failure here.
+SQLDefinedHandlersPtr makeSnapshot(const SQLDefinedHandlers & handlers)
+{
+    fiu_do_on(FailPoints::sql_defined_handlers_snapshot_fail,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while building the snapshot of handlers");
+    });
+    return std::make_shared<const SQLDefinedHandlers>(handlers);
 }
 
 }
@@ -250,7 +267,7 @@ void SQLDefinedHandlersFactory::createFromSQL(const ASTCreateHandlerQuery & quer
     SQLDefinedHandlersPtr new_snapshot;
     try
     {
-        new_snapshot = std::make_shared<const SQLDefinedHandlers>(loaded_handlers);
+        new_snapshot = makeSnapshot(loaded_handlers);
         metadata_storage->store(query.handler_name, handler->create_statement, /* replace */ false);
     }
     catch (...)
@@ -357,7 +374,7 @@ void SQLDefinedHandlersFactory::removeFromSQL(const ASTDropHandlerQuery & query)
     SQLDefinedHandlersPtr new_snapshot;
     try
     {
-        new_snapshot = std::make_shared<const SQLDefinedHandlers>(loaded_handlers);
+        new_snapshot = makeSnapshot(loaded_handlers);
         metadata_storage->remove(query.handler_name);
     }
     catch (...)
@@ -505,7 +522,7 @@ bool SQLDefinedHandlersFactory::updateFromSQL(
     try
     {
         checkAmbiguity(*updated, loaded_handlers);
-        new_snapshot = std::make_shared<const SQLDefinedHandlers>(loaded_handlers);
+        new_snapshot = makeSnapshot(loaded_handlers);
         metadata_storage->store(alter_query.handler_name, updated->create_statement, true);
     }
     catch (...)

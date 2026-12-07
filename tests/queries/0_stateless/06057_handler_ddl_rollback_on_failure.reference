@@ -1,0 +1,33 @@
+-- initial
+h_DB	SELECT 1 FORMAT TSV
+a: 200 1
+b: 404
+FAULT_INJECTED
+-- failed alter
+h_DB	SELECT 1 FORMAT TSV
+a: 200 1
+b: 404
+FAULT_INJECTED
+-- failed drop
+h_DB	SELECT 1 FORMAT TSV
+a: 200 1
+b: 404
+FAULT_INJECTED
+-- failed create
+h_DB	SELECT 1 FORMAT TSV
+a: 200 1
+b: 404
+-- created
+h2_DB	SELECT 3 FORMAT TSV
+h_DB	SELECT 1 FORMAT TSV
+a: 200 1
+b: 200 3
+-- altered
+h2_DB	SELECT 3 FORMAT TSV
+h_DB	SELECT 2 FORMAT TSV
+a: 200 2
+b: 200 3
+-- dropped
+h2_DB	SELECT 3 FORMAT TSV
+a: 404
+b: 200 3
