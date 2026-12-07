@@ -563,10 +563,10 @@ template <typename Op>
 struct StringReduceOperationImpl
 {
     static void vectorVector(
-        const ColumnString::Chars & a,
-        const ColumnString::Offsets & offsets_a,
-        const ColumnString::Chars & b,
-        const ColumnString::Offsets & offsets_b,
+        ColumnString::CharsView a,
+        ColumnString::OffsetsView offsets_a,
+        ColumnString::CharsView b,
+        ColumnString::OffsetsView offsets_b,
         PaddedPODArray<UInt64> & res)
     {
         size_t size = res.size();
@@ -581,7 +581,7 @@ struct StringReduceOperationImpl
     }
 
     static void
-    vectorConstant(const ColumnString::Chars & a, const ColumnString::Offsets & offsets_a, std::string_view b, PaddedPODArray<UInt64> & res)
+    vectorConstant(ColumnString::CharsView a, ColumnString::OffsetsView offsets_a, std::string_view b, PaddedPODArray<UInt64> & res)
     {
         size_t size = res.size();
         for (size_t i = 0; i < size; ++i)

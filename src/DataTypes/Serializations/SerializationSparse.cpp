@@ -69,7 +69,7 @@ struct DeserializeStateSparse : public ISerialization::DeserializeBinaryBulkStat
     }
 };
 
-void serializeOffsets(const IColumn::Offsets & offsets, WriteBuffer & ostr, size_t start, size_t end)
+void serializeOffsets(IColumn::OffsetsView offsets, WriteBuffer & ostr, size_t start, size_t end)
 {
     size_t size = offsets.size();
     for (size_t i = 0; i < size; ++i)
