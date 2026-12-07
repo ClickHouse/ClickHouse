@@ -4,7 +4,6 @@
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
 #include <Common/Hex.h>
-#include <Common/maskURIPassword.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>

@@ -105,7 +105,6 @@
 
 #include <Common/ProfileEvents.h>
 #include <Common/SharedLockGuard.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
 #include <IO/WriteHelpers.h>
