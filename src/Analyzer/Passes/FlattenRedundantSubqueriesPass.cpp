@@ -96,14 +96,14 @@ createReplacement(const ColumnNode & column_node, const ProjectionColumnToColumn
 }
 
 static void applyReplacements(
-    VectorWithMemoryTracking<std::pair<QueryTreeNodePtr, QueryTreeNodePtr>> & replacements,
+    VectorWithMemoryTracking<std::pair<QueryTreeNodePtr *, QueryTreeNodePtr>> & replacements,
     VectorWithMemoryTracking<std::pair<ConstantNode *, QueryTreeNodePtr>> & source_expressions)
 {
     for (auto & [node_place, replacement] : replacements)
-        node_place.swap(replacement);
+        * node_place = std::move(replacement);
 
     for (auto & [constant_node, source_expression] : source_expressions)
-        constant_node->getSourceExpression().swap(source_expression);
+        constant_node->getSourceExpression() = std::move(source_expression);
 }
 /// Replaces the columns that the outer query reads from a flattened subquery with the columns of its table expression.
 /// The replacements are collected first and made only if every column can be replaced, so that the query tree
@@ -112,35 +112,34 @@ static bool collectReplacements(
     QueryTreeNodePtr & root,
     const IQueryTreeNode * subquery,
     const ProjectionColumnToColumnNode & projection_column_to_column_node,
-    VectorWithMemoryTracking<std::pair<QueryTreeNodePtr, QueryTreeNodePtr>> & replacements,
+    VectorWithMemoryTracking<std::pair<QueryTreeNodePtr *, QueryTreeNodePtr>> & replacements,
     VectorWithMemoryTracking<std::pair<ConstantNode *, QueryTreeNodePtr>> & source_expressions)
 {
     checkStackSize();
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
 
-    VectorWithMemoryTracking nodes_to_visit{root};
+    VectorWithMemoryTracking nodes_to_visit{&root};
 
     while (!nodes_to_visit.empty())
     {
-        auto node_place = nodes_to_visit.back();
+        QueryTreeNodePtr * node_place = nodes_to_visit.back();
         nodes_to_visit.pop_back();
-        const auto node = node_place;
 
         /// A column node may be shared by several parents, so it is replaced in each of them.
-        if (const auto * column_node = node->as<ColumnNode>(); column_node && isColumnOfSubquery(*column_node, subquery))
+        if (const auto * column_node = node_place->get()->as<ColumnNode>(); column_node && isColumnOfSubquery(*column_node, subquery))
         {
             auto replacement = createReplacement(*column_node, projection_column_to_column_node);
             if (!replacement)
                 return false;
 
-            replacements.emplace_back(node_place, replacement);
+            replacements.emplace_back(node_place, std::move(replacement));
             continue;
         }
 
-        if (!visited_nodes.emplace(node.get()).second)
+        if (!visited_nodes.emplace(node_place->get()).second)
             continue;
 
-        if (auto * constant_node = node->as<ConstantNode>();
+        if (auto * constant_node = node_place->get()->as<ConstantNode>();
             constant_node && constant_node->hasSourceExpression() && hasColumnOfSubquery(constant_node->getSourceExpression(), subquery))
         {
             /// The source expression of a constant is not its child, and it may be shared with the clones of the constant,
@@ -155,12 +154,12 @@ static bool collectReplacements(
         }
 
         /// The arguments of a table function are not expressions of the query.
-        if (node->getNodeType() == QueryTreeNodeType::TABLE_FUNCTION)
+        if (node_place->get()->getNodeType() == QueryTreeNodeType::TABLE_FUNCTION)
             continue;
 
-        for (auto & child : node->getChildren())
+        for (auto & child : node_place->get()->getChildren())
             if (child)
-                nodes_to_visit.push_back(child);
+                nodes_to_visit.push_back(&child);
     }
 
     return true;
@@ -312,7 +311,7 @@ void flattenJoinTreeIfRedundantSubquery(QueryNode & query_node)
     if (!projection_column_to_column_node)
         return;
 
-    VectorWithMemoryTracking<std::pair<QueryTreeNodePtr, QueryTreeNodePtr>> replacements;
+    VectorWithMemoryTracking<std::pair<QueryTreeNodePtr *, QueryTreeNodePtr>> replacements;
     VectorWithMemoryTracking<std::pair<ConstantNode *, QueryTreeNodePtr>> source_expressions;
     for (auto & child : query_node.getChildren())
     {
