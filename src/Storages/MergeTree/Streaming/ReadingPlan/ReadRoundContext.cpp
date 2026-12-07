@@ -7,8 +7,13 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/Streaming/Utils.h>
 
+#include <QueryPipeline/StreamLocalLimits.h>
+
+
 #include <algorithm>
+#include <memory>
 #include <optional>
+#include <utility>
 
 namespace DB
 {
@@ -20,13 +25,12 @@ ContextPtr makeStreamingContext(ContextPtr context_, const ProjectionDescription
 {
     auto copy = Context::createCopy(context_);
     copy->makeQueryContext();
-    /// Every read round is a part of the streaming query: plan it from the same snapshot.
     copy->shareQueryMaxThreadsSnapshot(*context_);
     copy->setQueryMetadataCache(nullptr);
-
-    /// The stream applies these limits per read round, so the round reads must not check them against whole partitions.
     copy->setSetting("max_rows_to_read", Field(UInt64(0)));
     copy->setSetting("max_bytes_to_read", Field(UInt64(0)));
+    copy->setSetting("max_rows_to_read_leaf", Field(UInt64(0)));
+    copy->setSetting("max_bytes_to_read_leaf", Field(UInt64(0)));
 
     if (projection)
     {
@@ -35,6 +39,23 @@ ContextPtr makeStreamingContext(ContextPtr context_, const ProjectionDescription
     }
 
     return copy;
+}
+
+std::shared_ptr<const StorageLimitsList> makeReadRoundSizeLimits(const std::shared_ptr<const StorageLimitsList> & storage_limits)
+{
+    if (!storage_limits)
+        return nullptr;
+
+    auto result = std::make_shared<StorageLimitsList>(*storage_limits);
+    for (auto & limits : *result)
+    {
+        limits.local_limits.size_limits.max_rows = 0;
+        limits.local_limits.size_limits.max_bytes = 0;
+        limits.leaf_limits.max_rows = 0;
+        limits.leaf_limits.max_bytes = 0;
+    }
+
+    return result;
 }
 
 SelectQueryInfo makeStreamingSelectQueryInfo(SelectQueryInfo info)
@@ -51,17 +72,7 @@ SelectQueryInfo makeStreamingSelectQueryInfo(SelectQueryInfo info)
 
     info.input_order_info.reset();
 
-    /// Same as in `makeStreamingContext`.
-    if (info.storage_limits)
-    {
-        auto storage_limits = std::make_shared<StorageLimitsList>(*info.storage_limits);
-        for (auto & limits : *storage_limits)
-        {
-            limits.local_limits.size_limits.max_rows = 0;
-            limits.local_limits.size_limits.max_bytes = 0;
-        }
-        info.storage_limits = std::move(storage_limits);
-    }
+    info.storage_limits = makeReadRoundSizeLimits(info.storage_limits);
 
     info.trivial_limit = 0;
     info.optimize_trivial_count = false;
@@ -185,28 +196,7 @@ ReadRoundContext makeReadRoundContext(
         .requested_num_streams = requested_num_streams,
         .max_block_size = max_block_size,
         .output_header = std::move(output_header),
-        .storage_limits = query_info.storage_limits};
-}
-
-ReadRoundLimits getReadRoundLimits(const StorageLimitsList * storage_limits)
-{
-    ReadRoundLimits result;
-    if (!storage_limits)
-        return result;
-
-    const auto tighten = [](UInt64 & current, UInt64 limit)
-    {
-        if (limit && (!current || limit < current))
-            current = limit;
     };
-
-    for (const auto & limits : *storage_limits)
-    {
-        tighten(result.max_rows, limits.local_limits.size_limits.max_rows);
-        tighten(result.max_bytes, limits.local_limits.size_limits.max_bytes);
-    }
-
-    return result;
 }
 
 }

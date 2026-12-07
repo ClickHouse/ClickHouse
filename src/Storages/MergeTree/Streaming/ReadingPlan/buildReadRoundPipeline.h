@@ -24,7 +24,7 @@ struct ReadRoundPipeline
 std::optional<ReadRoundPipeline> buildReadRoundPipeline(
     const ReadRoundContext & reading_context,
     const ReadState & state,
-    const std::map<String, Int64> & safe_block_numbers,
-    const ClassifiedPartitions & classification);
+    const ClassifiedPartitions & partitions,
+    const std::map<String, Int64> & end_block_numbers);
 
 }
