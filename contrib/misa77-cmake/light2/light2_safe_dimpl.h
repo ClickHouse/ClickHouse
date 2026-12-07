@@ -316,81 +316,119 @@ namespace misa77
         // branch. If they are frequent (`dense_ext`), the branch would be mispredicted all the time, so the
         // extension is read for every sequence and selected without a branch, and only a run of literals that
         // is longer than what is copied unconditionally takes a branch. It costs a few instructions per sequence.
-        auto groups = [&](const bool check_dis, const bool dense_ext, const uint64_t count, uint8_t* const limit)
+        //
+        // The loop retires about five instructions per cycle on x86-64, so its speed is the number of instructions
+        // per sequence: with 28 of them instead of 24, text was decompressed 11% slower. That is why a record is
+        // read as a byte and a word, the cursor of the records moves once per group, the streams are compared once
+        // per many groups, and the rare cases of the loop without `dense_ext` are two branches with nothing computed
+        // before them.
+        auto groups =[&](const bool check_dis, const bool dense_ext, const uint64_t count, uint8_t* const limit)
             __attribute__((always_inline)) -> bool
         {
-            while (out < limit and uint64_t(literals - control) >= count * sequence_gap) [[likely]]
+            while (out < limit)
             {
-#pragma GCC unroll 4
-                for (uint64_t i = 0; i < count; ++i)
+                // A sequence of a group takes at most `sequence_gap` bytes between the ends of the two streams, so
+                // this many groups have their records and their literals for sure, and the streams are not looked
+                // at in between.
+                uint64_t safe = uint64_t(literals - control) / (count * sequence_gap);
+                if (safe == 0)
+                    break;
+
+                do
                 {
-                    // One byte of the next record comes along
-                    const uint32_t record = loadu4(control);
-                    const uint64_t match_len = record & 0x1F;
-                    const uint64_t lit_field = (record >> 5) & 0x7;
-                    const uint64_t field = (record >> 8) & 0xFFFF;
-
-                    uint64_t lit_len = lit_field;
-                    if (dense_ext)
+#pragma GCC unroll 4
+                    for (uint64_t i = 0; i < count; ++i)
                     {
-                        const uint64_t extension = ext[-1];
-                        const bool extended = lit_field == lit_lim;
-                        lit_len = extended ? extension : lit_field;
+                        // The records of a group are at fixed places from its first one, and `control` moves
+                        // once per group. A sequence that leaves the loop sets it.
+                        const uint8_t* const record = control + control_size * i;
+                        const uint64_t token = record[0];
+                        const uint64_t field = loadu2(record + 1);
+                        const uint64_t match_len = token & 0x1F;
+                        const uint64_t lit_field = token >> 5;
 
-                        // The rare cases: a long match, and a run of literals that is longer than what is copied
-                        // unconditionally
-                        if (match_len == 0 or lit_len > dec_literal_copy) [[unlikely]]
+                        uint64_t lit_len = lit_field;
+                        if (dense_ext)
                         {
-                            if (lit_len > max_group_lit) [[unlikely]]
-                                return true;
-                            if (match_len == 0)
-                            {
-                                if (!long_step(lit_len, extended, field, check_dis)) [[unlikely]]
-                                    return true;
+                            const uint64_t extension = ext[-1];
+                            const bool extended = lit_field == lit_lim;
+                            lit_len = extended ? extension : lit_field;
 
-                                // It may have been long: the limits of the group have to be looked at again
+                            // The rare cases: a long match, and a run of literals that is longer than what is
+                            // copied unconditionally
+                            if (match_len == 0 or lit_len > dec_literal_copy) [[unlikely]]
+                            {
+                                if (lit_len > max_group_lit) [[unlikely]]
+                                {
+                                    control = record;
+                                    return true;
+                                }
+                                if (match_len == 0)
+                                {
+                                    control = record;
+                                    if (!long_step(lit_len, extended, field, check_dis)) [[unlikely]]
+                                        return true;
+
+                                    // It may have been long: the limit of the output has to be looked at again
+                                    break;
+                                }
+                                memcpy(out + dec_literal_copy, literals - lit_len + dec_literal_copy, dec_literal_copy);
+                                memcpy(out + 2 * dec_literal_copy,
+                                       literals - lit_len + 2 * dec_literal_copy,
+                                       2 * dec_literal_copy);
+                            }
+                            ext -= extended;
+                        }
+                        else
+                        {
+                            // Two rare branches, each with what it needs inside, so that the sequences that take
+                            // neither of them compute nothing for them
+                            if (match_len == 0) [[unlikely]]
+                            {
+                                const bool extended = lit_field == lit_lim;
+                                if (extended)
+                                    lit_len = ext[-1];
+                                control = record;
+                                if (lit_len > max_group_lit or !long_step(lit_len, extended, field, check_dis))
+                                    [[unlikely]]
+                                    return true;
                                 break;
                             }
-                            memcpy(out + dec_literal_copy, literals - lit_len + dec_literal_copy, dec_literal_copy);
-                            memcpy(out + 2 * dec_literal_copy,
-                                   literals - lit_len + 2 * dec_literal_copy,
-                                   2 * dec_literal_copy);
+                            if (lit_field == lit_lim) [[unlikely]]
+                            {
+                                lit_len = ext[-1];
+                                if (lit_len > max_group_lit) [[unlikely]]
+                                {
+                                    control = record;
+                                    return true;
+                                }
+                                --ext;
+                                memcpy(out + dec_literal_copy, literals - lit_len + dec_literal_copy, dec_literal_copy);
+                                memcpy(out + 2 * dec_literal_copy,
+                                       literals - lit_len + 2 * dec_literal_copy,
+                                       2 * dec_literal_copy);
+                            }
                         }
-                        ext -= extended;
+
+                        // As a subtraction of integers: a pointer less a number is compiled as a negation and
+                        // an addition
+                        literals = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(literals) - lit_len);
+                        memcpy(out, literals, dec_literal_copy);
+
+                        uint8_t* const match_out = out + lit_len;
+
+                        // `dis > match_out - dst`
+                        if (check_dis and match_out - field < dst_min) [[unlikely]]
+                            return false;
+
+                        match32_field(match_out, field);
+                        out = match_out + match_len;
+
+                        if (i + 1 == count)
+                            control += control_size * count;
                     }
-                    else if (match_len == 0 or lit_field == lit_lim) [[unlikely]]
-                    {
-                        const bool extended = lit_field == lit_lim;
-                        if (extended)
-                            lit_len = ext[-1];
-                        if (lit_len > max_group_lit) [[unlikely]]
-                            return true;
-                        if (match_len == 0)
-                        {
-                            if (!long_step(lit_len, extended, field, check_dis)) [[unlikely]]
-                                return true;
-                            break;
-                        }
-                        ext -= extended;
-                        memcpy(out + dec_literal_copy, literals - lit_len + dec_literal_copy, dec_literal_copy);
-                        memcpy(out + 2 * dec_literal_copy,
-                               literals - lit_len + 2 * dec_literal_copy,
-                               2 * dec_literal_copy);
-                    }
-
-                    control += control_size;
-                    literals -= lit_len;
-                    memcpy(out, literals, dec_literal_copy);
-
-                    uint8_t* const match_out = out + lit_len;
-
-                    // `dis > match_out - dst`
-                    if (check_dis and match_out - field < dst_min) [[unlikely]]
-                        return false;
-
-                    match32_field(match_out, field);
-                    out = match_out + match_len;
-                }
+                    --safe;
+                } while (safe != 0 and out < limit);
             }
             return true;
         };
