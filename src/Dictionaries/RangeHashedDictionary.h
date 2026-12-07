@@ -280,7 +280,7 @@ private:
     NO_INLINE void getItemsImpl(
         const Attribute & attribute,
         const AttributeContainerType<ValueType> & attribute_container,
-        const PaddedPODArray<UInt64> & value_indexes,
+        PaddedSpan<const UInt64> value_indexes,
         size_t keys_found,
         ValueSetterFunc<ValueType> && set_value,
         DefaultValueExtractor & default_value_extractor) const;
@@ -289,7 +289,7 @@ private:
     NO_INLINE void getItemsShortCircuitImpl(
         const Attribute & attribute,
         const AttributeContainerType<ValueType> & attribute_container,
-        const PaddedPODArray<UInt64> & value_indexes,
+        PaddedSpan<const UInt64> value_indexes,
         size_t keys_found,
         ValueSetterFunc<ValueType> && set_value,
         IColumn::Filter & default_mask) const;
@@ -302,7 +302,7 @@ private:
     ColumnPtr getColumnInternal(
         const std::string & attribute_name,
         const DataTypePtr & result_type,
-        const PaddedPODArray<UInt64> & key_to_index) const;
+        PaddedSpan<const UInt64> key_to_index) const;
 
     /// Not in the loop of `getItemsInternalImpl`, because the message needs a temporary string, see above.
     [[noreturn]] NO_INLINE void throwContainerIndexOutOfBounds(UInt64 container_index, size_t container_size) const;
@@ -311,7 +311,7 @@ private:
     NO_INLINE void getItemsInternalImpl(
         const Attribute & attribute,
         const AttributeContainerType<AttributeType> & container,
-        const PaddedPODArray<UInt64> & key_to_index,
+        PaddedSpan<const UInt64> key_to_index,
         ValueSetter && set_value) const;
 
     void updateData();
@@ -364,7 +364,7 @@ template <DictionaryKeyType dictionary_key_type>
 ColumnPtr RangeHashedDictionary<dictionary_key_type>::getColumnInternal(
     const std::string & attribute_name,
     const DataTypePtr & result_type,
-    const PaddedPODArray<UInt64> & key_to_index) const
+    PaddedSpan<const UInt64> key_to_index) const
 {
     ColumnPtr result;
 
@@ -760,7 +760,7 @@ template <typename AttributeType, bool is_nullable, typename ValueSetter>
 void RangeHashedDictionary<dictionary_key_type>::getItemsInternalImpl(
         const Attribute & attribute,
         const AttributeContainerType<AttributeType> & container,
-        const PaddedPODArray<UInt64> & key_to_index,
+        PaddedSpan<const UInt64> key_to_index,
         ValueSetter && set_value) const
 {
     size_t keys_size = key_to_index.size();
