@@ -839,7 +839,7 @@ static void gridFindArguments(benchmark::internal::Benchmark * benchmark)
             for (const int64_t bytes : {512 * 1024, 4 * 1024 * 1024})
                 for (const auto hit_ratio : {HitRatio::Zero, HitRatio::One, HitRatio::Half, HitRatio::All})
                     benchmark->Args({static_cast<int64_t>(key_type), key_count, bytes, static_cast<int64_t>(hit_ratio)});
-    /// Reference only: production uses `ExactSetRuntimeFilter` for nullable join keys.
+    /// Production uses the Bloom filter for a nullable join key past the exact values limit.
     for (const int64_t bytes : {512 * 1024, 4 * 1024 * 1024})
         benchmark->Args({static_cast<int64_t>(GridKeyType::NullableUInt64), 1024 * 1024, bytes, static_cast<int64_t>(HitRatio::One)});
 }
