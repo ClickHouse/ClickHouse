@@ -46,6 +46,8 @@ namespace FailPoints
 {
     extern const char plain_object_storage_write_fail_on_directory_create[];
     extern const char plain_object_storage_write_fail_on_directory_move[];
+    extern const char plain_object_storage_write_fail_on_shared_directory_move_after_first[];
+    extern const char plain_object_storage_fail_after_shared_directory_rename[];
     extern const char plain_object_storage_copy_fail_on_file_move[];
     extern const char plain_object_storage_copy_temp_source_file_fail_on_file_move[];
     extern const char plain_object_storage_copy_temp_target_file_fail_on_file_move[];
@@ -606,6 +608,8 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
     /// request fails. Only the request that renames the directory itself is the one after which the transaction
     /// is not reversed (see `UndoFence::onDirectoryRename`). A directory that is virtual itself has no object with its
     /// name, so there every request gives a part of it the new name.
+    /// A request after which the transaction is not reversed must not be left unfinished either, or the directory
+    /// would keep its old name while everything inside it has the new paths: see `finishWithRetries` below.
     VectorWithMemoryTracking<std::string> subdirs_in_order;
     subdirs_in_order.reserve(from_tree_info.size());
     for (const auto & [subdir, _] : from_tree_info)
@@ -649,27 +653,86 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
                 ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", sub_path_from, sub_path_to);
         });
 
-        /// After the fault above, which fails before anything is sent: see `setUndoFence`.
-        if (undo_fence && (subdir.empty() || root_is_virtual))
+        /// The same for a rename under a path that this server shares with other servers, but only after a directory
+        /// of the subtree has got its new path: the rename stops in the middle.
+        if (rename_attempted && conditional_on_stored_state)
+        {
+            fiu_do_on(FailPoints::plain_object_storage_write_fail_on_shared_directory_move_after_first,
+            {
+                throw Exception(
+                    ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}' after a part of the subtree was moved",
+                    sub_path_from, sub_path_to);
+            });
+        }
+
+        /// After the faults above, which fail before anything is sent: see `setUndoFence`.
+        const bool gives_directory_its_new_name = subdir.empty() || root_is_virtual;
+        if (undo_fence && gives_directory_its_new_name)
             undo_fence->onDirectoryRename();
         rename_attempted = true;
         attempted_subdirs.push_back(subdir);
 
         const auto file_list_to_write = file_lists_to_write.find(subdir);
+        const auto & info_to_write = file_list_to_write == file_lists_to_write.end() ? remote_info.value() : file_list_to_write->second;
+
+        /// Under a path that this server shares with other servers the transaction is not reversed from here.
+        const bool is_not_reversed_anymore = conditional_on_stored_state && undo_fence && gives_directory_its_new_name;
+
+        bool request_failed = false;
         try
         {
-            rewriteSingleDirectory(
-                sub_path_from, sub_path_to, file_list_to_write == file_lists_to_write.end() ? remote_info.value() : file_list_to_write->second, *write_buf);
+            try
+            {
+                rewriteSingleDirectory(sub_path_from, sub_path_to, info_to_write, *write_buf);
+
+                /// The request has reached the object storage, and this server does not know it.
+                if (is_not_reversed_anymore)
+                {
+                    fiu_do_on(FailPoints::plain_object_storage_fail_after_shared_directory_rename,
+                    {
+                        throw Exception(
+                            ErrorCodes::FAULT_INJECTED, "Injecting fault after the directory '{}' was renamed to '{}'", sub_path_from, sub_path_to);
+                    });
+                }
+            }
+            catch (Exception & e)
+            {
+                if (conditional_on_stored_state)
+                    e.addMessage(
+                        "While renaming the directory '{}' to '{}' under a path shared with other servers: "
+                        "the object storage refuses the rename if another server has changed the directory meanwhile",
+                        pathToGenericString(sub_path_from),
+                        pathToGenericString(sub_path_to));
+                throw;
+            }
         }
-        catch (Exception & e)
+        catch (...)
         {
-            if (conditional_on_stored_state)
-                e.addMessage(
-                    "While renaming the directory '{}' to '{}' under a path shared with other servers: "
-                    "the object storage refuses the rename if another server has changed the directory meanwhile",
-                    pathToGenericString(sub_path_from),
-                    pathToGenericString(sub_path_to));
-            throw;
+            if (!is_not_reversed_anymore || getCurrentExceptionCode() == ErrorCodes::LOGICAL_ERROR)
+                throw;
+
+            tryLogCurrentException(
+                getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation"),
+                fmt::format("The request that renames the directory '{}' to '{}' has failed, and the rename is going to be finished",
+                    pathToGenericString(sub_path_from), pathToGenericString(sub_path_to)));
+
+            /// The request is made anew, so nothing more is written to the buffer of the failed one. It does nothing
+            /// if the buffer is finalized (the failure was after the write) or canceled (the write has failed).
+            write_buf->cancel();
+            request_failed = true;
+        }
+
+        /// The failed request may have reached the object storage, or may reach it later, and the rename is not going
+        /// to be reversed. Leaving it here would leave the directory without its new name while everything inside it
+        /// has the new paths, so the request is repeated for as long as this server is the writer of the path, unless
+        /// the object has the new name already. If another server has changed the object, it is that server that
+        /// reads the object storage as it is.
+        if (request_failed)
+        {
+            finishWithRetries(
+                getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation"),
+                fmt::format("finish the rename of the directory '{}' to '{}'", pathToGenericString(sub_path_from), pathToGenericString(sub_path_to)),
+                [&] { moveSingleDirectoryIfStoredAs(sub_path_from, remote_info.value(), sub_path_to, info_to_write); });
         }
     }
 
@@ -705,10 +768,65 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::undo()
 
         undoWithRetries(log, fmt::format("restore the metadata of the directory '{}'", sub_path_from), [&]
         {
+            if (conditional_on_stored_state)
+            {
+                /// For the same reason a marker that `execute` has started to rewrite is written back only if it is
+                /// what `execute` has written, and only over the object that was read. If the request of `execute`
+                /// has not reached the object storage, the marker has the old logical path, and nothing is written.
+                const auto file_list_written = file_lists_to_write.find(subdir);
+                moveSingleDirectoryIfStoredAs(
+                    sub_path_to, file_list_written == file_lists_to_write.end() ? remote_info.value() : file_list_written->second,
+                    sub_path_from, remote_info.value());
+                return;
+            }
+
             auto write_buf = createWriteBuf(remote_info.value(), /*expected_logical_path*/std::nullopt);
             rewriteSingleDirectory(sub_path_to, sub_path_from, remote_info.value(), *write_buf);
         });
     }
+}
+
+void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::moveSingleDirectoryIfStoredAs(
+    const std::filesystem::path & current_path, const DirectoryRemoteInfo & current_info,
+    const std::filesystem::path & target_path, const DirectoryRemoteInfo & target_info)
+{
+    const auto metadata_object_key = layout->constructDirectoryObjectKey(current_info.remote_path);
+    const auto stored = readDirectoryMetadataWithETag(*object_storage, metadata_object_key);
+
+    /// The directory is as it has to be: no request has changed it, or an earlier request for the same has reached
+    /// the object storage.
+    if (hasDirectoryAsKnown(stored.contents, pathToGenericString(target_path), target_info))
+        return;
+
+    if (!hasDirectoryAsKnown(stored.contents, pathToGenericString(current_path), current_info))
+    {
+        /// Neither what this server expects nor what it is going to write: it has to read the object storage again.
+        if (undo_fence)
+            undo_fence->onStoredStateDiffers();
+
+        throw Exception(
+            ErrorCodes::ABORTED,
+            "Not going to give the directory '{}' the path '{}': the object '{}' has it as '{}' ({}), or with other files, "
+            "so another server has changed it under a path that this server shares with other servers",
+            pathToGenericString(current_path),
+            pathToGenericString(target_path),
+            metadata_object_key,
+            stored.contents.logical_path,
+            describeFileList(stored.contents.has_explicit_file_list, stored.contents.files.size()));
+    }
+
+    /// Only the object that was checked is replaced, like in `execute`.
+    auto write_settings = getWriteSettings();
+    write_settings.object_storage_write_if_match = stored.etag;
+
+    auto write_buf = object_storage->writeObject(
+        StoredObject(metadata_object_key),
+        WriteMode::Rewrite,
+        /*object_attributes*/ std::nullopt,
+        /*buf_size*/ 128,
+        /*settings*/ write_settings);
+
+    rewriteSingleDirectory(current_path, target_path, target_info, *write_buf);
 }
 
 MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation(

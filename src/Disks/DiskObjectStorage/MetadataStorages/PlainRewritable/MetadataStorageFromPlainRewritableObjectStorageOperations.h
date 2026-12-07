@@ -9,6 +9,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/Preconditions.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/UndoWithRetries.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <filesystem>
 #include <memory>
@@ -119,6 +120,16 @@ private:
 
     std::unique_ptr<WriteBufferFromFileBase> createWriteBuf(const DirectoryRemoteInfo & remote_info, std::optional<std::string> expected_logical_path);
     void rewriteSingleDirectory(const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer);
+    /// Under a path that this server shares with other servers (see `setConditionalOnStoredState`), for a request
+    /// that may have been sent before: gives a directory of the subtree the path `target_path` with the files of
+    /// `target_info`, if its object has it under `current_path` with the files of `current_info`. The write replaces
+    /// only the object that was read, as the rename does. Does nothing if the object has the directory as it has to
+    /// be, and refuses if it has anything else.
+    /// `undo` gives the directories that `execute` has reached their old paths back with it, and `execute` finishes
+    /// with it a rename whose last request has failed.
+    void moveSingleDirectoryIfStoredAs(
+        const std::filesystem::path & current_path, const DirectoryRemoteInfo & current_info,
+        const std::filesystem::path & target_path, const DirectoryRemoteInfo & target_info);
 
 public:
     MetadataStorageFromPlainObjectStorageMoveDirectoryOperation(
@@ -136,7 +147,8 @@ public:
     void setFileListsToWrite(UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write_);
 
     /// The fence of the transaction is told before the request that gives the directory itself its new name, which
-    /// `execute` sends after the ones for its subdirectories (see `UndoFence::onDirectoryRename`). Not for the move
+    /// `execute` sends after the ones for its subdirectories (see `UndoFence::onDirectoryRename`). If that request
+    /// fails, it is repeated until the directory has its new name (see `finishWithRetries`). Not for the move
     /// that a removal makes: it gives a reserved name, under which no server takes a directory.
     void setUndoFence(UndoFence & undo_fence_) { undo_fence = &undo_fence_; }
 

@@ -32,6 +32,20 @@ namespace DB
   */
 void undoWithRetries(const LoggerPtr & log, std::string_view description, const std::function<void()> & stage);
 
+/** Repeats a stage that finishes a change which is not going to be reversed, until object storage accepts it.
+  *
+  * A transaction that has sent the request that gives a directory its new name under a path shared with other
+  * servers is not reversed (see `UndoFence`). If that request fails, it is not known whether it has reached object
+  * storage, and the directories inside the renamed one have their new paths already. So the stage reads what is
+  * stored and sends the request again if it has to.
+  *
+  * A stage is not started, and `ABORTED` is thrown instead, once this server is not the writer of the paths of the
+  * transaction in the epoch that the `UndoFence` of the thread remembers: object storage is then left as after a
+  * server that has stopped in the middle of the rename. `LOGICAL_ERROR`, `CORRUPTED_DATA`, `READONLY` and `ABORTED`
+  * are not repeated; a stage throws `ABORTED` when another server has changed what it has to write over.
+  */
+void finishWithRetries(const LoggerPtr & log, std::string_view description, const std::function<void()> & stage);
+
 /** Tells the stages of an `undo` whether they may still change the object storage.
   *
   * Under a path that this server shares with other servers, a reversal is a write that may land on what another
@@ -46,6 +60,11 @@ void undoWithRetries(const LoggerPtr & log, std::string_view description, const 
   * final name, the result of a merge, after which that server removes the parts that the merge replaced. A late
   * reversal would take away the only copy of their rows. So a transaction that has renamed a directory under such
   * a path is never reversed, whoever the writer is (see `onDirectoryRename`).
+  *
+  * A directory has its new name when its own `prefix.path` object has it. The directories inside it have objects of
+  * their own, and a rename gives them their new paths before that (see
+  * `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute`): alone they are not a directory that another
+  * server takes, so a rename that fails among them is reversed like any other change.
   */
 class UndoFence : private boost::noncopyable
 {
@@ -63,7 +82,8 @@ public:
     /// `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setConditionalOnStoredState`).
     static UndoFence * getOfCurrentTransactionForSharedDirectory(std::string_view normalized_directory);
 
-    /// The transaction is about to send the first request that gives a directory another name.
+    /// The transaction is about to send the request that gives a directory another name: the one for the directory
+    /// itself, after the directories inside it have got their new paths.
     /// Does nothing if the transaction changes no path that is shared with other servers.
     void onDirectoryRename();
 
@@ -79,6 +99,10 @@ public:
     /// not the writer of one of the paths in the remembered epoch. The writers are told then that the transaction is
     /// not reversed (see `ISharedPathWriter::onRollbackAbandoned`).
     bool mayUndo();
+
+    /// Whether this server is the writer of every path of the transaction in the remembered epoch. Unlike `mayUndo`,
+    /// it does not depend on what the transaction has done: it is for `finishWithRetries`.
+    [[nodiscard]] bool isWriterOfSharedPaths() const;
 
     /// Whether `mayUndo` returned false, so a part of the failed transaction was left in the object storage.
     [[nodiscard]] bool hasRefused() const { return refused; }
