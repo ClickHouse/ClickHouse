@@ -803,7 +803,13 @@ StoragePtr tryGetDistributedLocalTarget(const StorageDistributed & distributed, 
     return DatabaseCatalog::instance().tryGetTable(StorageID(local_database, distributed.getRemoteTableName()), context);
 }
 
-bool canInsertIntoAnyColumn(const IStorage & storage, const ContextPtr & context)
+/// Whether `context` may insert into `storage` the columns a nested INSERT writes into it: `insert_columns` (those
+/// of them the table has, see `StorageBuffer::writeBlockToDestination`), or every insertable column of the table if
+/// null - a write that lists no columns writes all of them, and a materialized view checks all of them as well, see
+/// `InsertDependenciesBuilder::observePath`. Every one of these columns must be granted, as the nested INSERT checks
+/// them (see `InterpreterInsertQuery::buildInsertPipeline` and `StorageMaterializedView::write`): a grant on some
+/// other column of the table does not let the write through, so it must not let the check through either.
+bool canInsertIntoColumns(const IStorage & storage, const ContextPtr & context, const Names * insert_columns)
 {
     const auto storage_id = storage.getStorageID();
     const auto access = context->getAccess();
@@ -811,10 +817,26 @@ bool canInsertIntoAnyColumn(const IStorage & storage, const ContextPtr & context
         return true;
 
     const auto metadata = storage.getInMemoryMetadataPtr(context, false);
-    for (const auto & column : metadata->getColumns().getInsertable())
-        if (access->isGranted(AccessType::INSERT, storage_id.getDatabaseName(), storage_id.getTableName(), column.name))
-            return true;
-    return false;
+    const auto & columns = metadata->getColumns();
+    Names required;
+    if (insert_columns)
+    {
+        for (const auto & name : *insert_columns)
+            if (columns.has(name))
+                required.push_back(name);
+    }
+    else
+    {
+        for (const auto & column : columns.getInsertable())
+            required.push_back(column.name);
+    }
+
+    if (required.empty())
+        return false;
+    for (const auto & name : required)
+        if (!access->isGranted(AccessType::INSERT, storage_id.getDatabaseName(), storage_id.getTableName(), name))
+            return false;
+    return true;
 }
 
 /// Where a deferred pre-write check registered by `registerHiddenPreWriteChecks` comes from.
@@ -942,7 +964,7 @@ void registerHiddenDependentViewsPreWriteChecks(
                 continue;
             }
 
-            if (!target || !canInsertIntoAnyColumn(*target, view_context))
+            if (!target || !canInsertIntoColumns(*target, view_context, /* insert_columns= */ nullptr))
                 continue;
 
             if (const auto * merge_tree = castStorage<MergeTreeData>(target, DeferredTable::Load).get())
@@ -1001,10 +1023,10 @@ void registerHiddenPreWriteChecksImpl(
     /// and the sizes of the parts of the table. So every insertion boundary on the way is authorized with the
     /// context the write arrives with, before the dependent views of the storage are followed or the walk
     /// switches to the `SQL SECURITY` context of a view: nothing is registered behind a storage the context
-    /// may not insert into (into any of its columns - the same failure is observable then by a direct INSERT).
-    /// The nested INSERT into such a storage fails with `ACCESS_DENIED` before writing anything. The nested
-    /// storage of a proxy is not an insertion boundary of its own: the proxy has been authorized already.
-    if (follow_dependent_views && !canInsertIntoAnyColumn(*storage, context))
+    /// may not insert the written columns into, see `canInsertIntoColumns`. The nested INSERT into such a
+    /// storage fails with `ACCESS_DENIED` before writing anything. The nested storage of a proxy is not an
+    /// insertion boundary of its own: the proxy has been authorized already.
+    if (follow_dependent_views && !canInsertIntoColumns(*storage, context, insert_columns))
         return;
 
     /// A storage that does not push the inserted rows to its dependent views (`Kafka`, `NATS`, `RabbitMQ`) runs
