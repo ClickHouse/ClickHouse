@@ -347,12 +347,12 @@ private:
         {
             llvm::Value * moved = nullptr;
             unsigned offset = 0;
-            for (size_t j = windows.size(); j-- > 0;)
+            for (size_t j = windows.size(); j > 0; --j)
             {
-                const unsigned width = 1u << j;
+                const unsigned width = 1u << (j - 1);
                 if (amount - offset < width)
                     continue;
-                auto * part = offset ? b.CreateShl(windows[j], offset) : windows[j];
+                auto * part = offset ? b.CreateShl(windows[j - 1], offset) : windows[j - 1];
                 moved = moved ? b.CreateOr(moved, part) : part;
                 offset += width;
             }
