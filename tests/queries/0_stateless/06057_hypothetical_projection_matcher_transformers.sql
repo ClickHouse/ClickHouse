@@ -26,6 +26,20 @@ WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reas
 ALTER TABLE t_except ADD PROJECTION p_real (SELECT COLUMNS('^(a|b)$') EXCEPT b ORDER BY a);
 DROP TABLE t_except;
 
+SELECT 'a column that is also read stays bound';
+DROP TABLE IF EXISTS t_read;
+CREATE TABLE t_read (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_read SELECT number, number FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_replace_reads ON t_read (SELECT * REPLACE (b + 1 AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_except_reads ON t_read (SELECT * EXCEPT b, toString(b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_apply_except ON t_read (SELECT * APPLY (toString) EXCEPT b ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_except_apply ON t_read (SELECT * EXCEPT b APPLY (x -> x + b) ORDER BY a);
+ALTER TABLE t_read MODIFY COLUMN b Float64 SETTINGS mutations_sync = 2;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_read ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+DROP TABLE t_read;
+
 SELECT 'EXCEPT STRICT needs the removed column, as ADD PROJECTION does';
 DROP TABLE IF EXISTS t_strict;
 CREATE TABLE t_strict (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY tuple()
