@@ -524,6 +524,11 @@ void DatabaseMaterializedPostgreSQL::attachTable(ContextPtr context_, const Stri
     }
 }
 
+void DatabaseMaterializedPostgreSQL::exchangeDatabase(ContextPtr query_context, IDatabase & other_database)
+{
+    IDatabase::exchangeDatabase(query_context, other_database);
+}
+
 StoragePtr DatabaseMaterializedPostgreSQL::detachTable(ContextPtr, const String &)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DETACH TABLE not allowed, use DETACH PERMANENTLY");

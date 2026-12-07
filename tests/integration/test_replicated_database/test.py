@@ -2727,3 +2727,57 @@ def test_attach_mv_replays_on_replica_without_source(started_cluster):
     for node in [main_node, dummy_node]:
         node.query("DROP DATABASE attach_mv_db SYNC")
     main_node.query("DROP DATABASE attach_mv_src SYNC")
+
+
+def test_exchange_databases_and_replication_log(started_cluster):
+    # A replica applies the entries of the replication log by the name of the database, so `EXCHANGE DATABASES`
+    # is refused while it applies one, and the entries that follow are applied to the same database.
+    main_node.query("DROP DATABASE IF EXISTS exchange_db SYNC")
+    dummy_node.query("DROP DATABASE IF EXISTS exchange_db SYNC")
+    dummy_node.query("DROP DATABASE IF EXISTS exchange_other SYNC")
+    for i, node in enumerate([main_node, dummy_node]):
+        node.query(
+            f"CREATE DATABASE exchange_db ENGINE = Replicated('/test/exchange_db', 'shard1', 'replica{i + 1}')"
+        )
+    dummy_node.query(
+        "CREATE DATABASE exchange_other ENGINE = Replicated('/test/exchange_other', 'shard1', 'replica2')"
+    )
+    main_node.query(
+        "CREATE TABLE exchange_db.t (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY k"
+    )
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA exchange_db")
+    # Not replicated, so only this replica has something to mutate, and it cannot start.
+    dummy_node.query("INSERT INTO exchange_db.t VALUES (1, 0)")
+    dummy_node.query("SYSTEM STOP MERGES exchange_db.t")
+
+    main_node.query(
+        "ALTER TABLE exchange_db.t UPDATE x = x + 1 WHERE 1",
+        settings={"mutations_sync": 1, "distributed_ddl_task_timeout": 0},
+    )
+    assert_eq_with_retry(
+        dummy_node,
+        "SELECT count() FROM system.mutations WHERE database = 'exchange_db' AND NOT is_done",
+        "1",
+    )
+    assert "UNFINISHED" in dummy_node.query_and_get_error(
+        "EXCHANGE DATABASES exchange_db AND exchange_other"
+    )
+
+    dummy_node.query("SYSTEM START MERGES exchange_db.t")
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA exchange_db")
+    dummy_node.query_with_retry("EXCHANGE DATABASES exchange_db AND exchange_other")
+    assert dummy_node.query("SELECT * FROM exchange_other.t") == "1\t1\n"
+
+    main_node.query("ALTER TABLE exchange_db.t ADD COLUMN y UInt8")
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA exchange_other")
+    assert dummy_node.query("SELECT * FROM exchange_other.t") == "1\t1\t0\n"
+    assert (
+        dummy_node.query(
+            "SELECT count() FROM system.tables WHERE database = 'exchange_db'"
+        )
+        == "0\n"
+    )
+
+    main_node.query("DROP DATABASE exchange_db SYNC")
+    dummy_node.query("DROP DATABASE exchange_db SYNC")
+    dummy_node.query("DROP DATABASE exchange_other SYNC")
