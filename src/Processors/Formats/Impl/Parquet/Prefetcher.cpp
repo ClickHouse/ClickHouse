@@ -9,7 +9,6 @@
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Stopwatch.h>
 
 #include <shared_mutex>
 #include <base/arithmeticOverflow.h>
@@ -60,7 +59,7 @@ void Prefetcher::init(
     determineReadModeAndFileSize(reader_, options, is_cancelled);
     /// A page cache miss fetches whole cells, so the time of a read does not describe the requested bytes.
     const bool adapt_gap = options.is_remote_fs && options.format.parquet.adaptive_remote_min_bytes_for_seek && remote_read_cost_model_
-        && read_mode == ReadMode::RandomRead && !is_local_file && !reader->readsThroughPageCache();
+        && read_mode == ReadMode::RandomRead && !is_local_file && !readsThroughPageCache();
     remote_read_cost_model = adapt_gap ? remote_read_cost_model_ : nullptr;
     range_sets.resize(1);
 }
