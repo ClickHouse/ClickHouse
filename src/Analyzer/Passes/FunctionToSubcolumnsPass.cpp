@@ -129,6 +129,16 @@ bool columnSourceHasFinal(const QueryTreeNodePtr & column_source)
     return false;
 }
 
+/// FINAL blocks the rewrite unless the engine reports it safe (see supportsSubcolumnOptimizationWithFinal);
+/// an unknown storage is treated as unsafe.
+bool columnSourceFinalBlocksOptimization(const QueryTreeNodePtr & column_source)
+{
+    if (!columnSourceHasFinal(column_source))
+        return false;
+    auto storage = getStorageForColumnSource(column_source);
+    return !storage || !storage->supportsSubcolumnOptimizationWithFinal();
+}
+
 /// Keyed on the source NODE, not the StorageID: every `file()`/`s3()`/`url()` resolves to
 /// `_table_function.<name>`, so two such sources in one query would otherwise share a key.
 struct ColumnInSource
@@ -247,41 +257,6 @@ bool sourceHasColumnCaseInsensitive(const QueryTreeNodePtr & column_source, cons
     return false;
 }
 
-/// Two substreams are the same step only if they are the same kind AND name the same element: `type`
-/// alone cannot tell ``TupleElement(j)`` from ``TupleElement(`j.m`)``, nor one JSON path from another.
-bool isSameSubstream(const ISerialization::Substream & lhs, const ISerialization::Substream & rhs)
-{
-    return lhs.type == rhs.type && lhs.name_of_substream == rhs.name_of_substream
-        && lhs.variant_element_name == rhs.variant_element_name
-        && lhs.object_path_name == rhs.object_path_name && lhs.bucket == rhs.bucket;
-}
-
-/// A rewrite descends into the column it started from, so that column's substream path must be a proper
-/// prefix of the rewritten subcolumn's: inside ``Tuple(`j.m` Map(..), j JSON(m Map(..)))`` the element and
-/// the JSON path both answer to `c.j.m` and only the paths differ. A non-subcolumn sits at the root.
-bool subcolumnDescendsFromColumn(
-    const StorageSnapshotPtr & storage_snapshot,
-    const String & source_column_name,
-    const NameAndTypePair & target,
-    const ISerialization::SubstreamPath & target_path)
-{
-    auto source = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), source_column_name);
-    if (!source || source->getNameInStorage() != target.getNameInStorage())
-        return false;
-
-    ISerialization::SubstreamPath source_path;
-    if (source->isSubcolumn())
-    {
-        auto source_info = source->getTypeInStorage()->tryGetSubcolumnInfo(source->getSubcolumnName());
-        if (!source_info)
-            return false;
-        source_path = source_info->substreams_path;
-    }
-
-    return target_path.size() > source_path.size()
-        && std::equal(source_path.begin(), source_path.end(), target_path.begin(), isSameSubstream);
-}
-
 using SubcolumnPredicate = std::function<bool(const ISerialization::SubstreamPath &)>;
 
 /// A rewrite means one specific subcolumn of the column - its array sizes, its null map, its Map
@@ -310,18 +285,8 @@ bool canOptimizeToExpectedSubcolumn(
     if (!storage_snapshot)
         return false;
 
-    auto resolved = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), subcolumn_name);
-    if (!resolved || !resolved->isSubcolumn())
-        return false;
-
-    if (!resolved->type->equals(*expected_type))
-        return false;
-
-    auto info = resolved->getTypeInStorage()->tryGetSubcolumnInfo(resolved->getSubcolumnName());
-    if (!info || !is_expected_subcolumn(info->substreams_path))
-        return false;
-
-    return subcolumnDescendsFromColumn(storage_snapshot, ctx.column.name, *resolved, info->substreams_path);
+    const auto path = tryGetPathOfSubcolumnOfColumn(storage_snapshot, ctx.column.name, subcolumn_name, expected_type);
+    return path && is_expected_subcolumn(*path);
 }
 
 /// The type of the `size` subcolumn of a String or Nullable(String) column.
@@ -440,7 +405,7 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
     /// Serialize the key to its text representation to construct the subcolumn name,
     /// e.g. the string key "foo" becomes the subcolumn suffix "key_foo".
     WriteBufferFromOwnString buf;
-    key_type->getDefaultSerialization()->serializeText(*tmp_key_column, 0, buf, FormatSettings());
+    key_type->getDefaultSerialization()->serializeText(*tmp_key_column, 0, buf, getDefaultFormatSettings());
     String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + buf.str();
 
     /// The resulting subcolumn has the map's value type, e.g. `m.key_foo : V` for `Map(K, V)`.
@@ -1238,7 +1203,7 @@ bool canOptimizeDistinctJSONPaths(
     const QueryTreeNodePtr & column_source,
     const ContextPtr & context)
 {
-    if (!function_node.isAggregateFunction())
+    if (!function_node.isAggregationCall())
         return false;
 
     const auto & query = query_node->as<const QueryNode &>();
@@ -1727,7 +1692,7 @@ private:
     {
         /// For queries with FINAL converting function to subcolumn may alter
         /// special merging algorithms and produce wrong result of query.
-        if (columnSourceHasFinal(column_source))
+        if (columnSourceFinalBlocksOptimization(column_source))
             return;
 
         const auto & column = first_argument_column_node.getColumn();
@@ -1765,7 +1730,7 @@ private:
         const FunctionNode & function_node, const ColumnNode & first_argument_column_node,
         const QueryTreeNodePtr & column_source, std::vector<FunctionNode *> & intermediates)
     {
-        if (columnSourceHasFinal(column_source))
+        if (columnSourceFinalBlocksOptimization(column_source))
             return;
 
         const auto & column = first_argument_column_node.getColumn();
