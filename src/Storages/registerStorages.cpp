@@ -30,6 +30,7 @@ void registerStorageLoop(StorageFactory & factory);
 void registerStorageFuzzQuery(StorageFactory & factory);
 void registerStorageTimeSeries(StorageFactory & factory);
 void registerStorageElasticsearch(StorageFactory & factory);
+void registerStorageMSSQL(StorageFactory & factory);
 void registerStorageAlias(StorageFactory & factory);
 
 #if USE_ARROWFLIGHT
@@ -85,6 +86,10 @@ void registerStorageBigQuery(StorageFactory & factory);
 
 #if USE_RDKAFKA
 void registerStorageKafka(StorageFactory & factory);
+#endif
+
+#if USE_PULSAR
+void registerStoragePulsar(StorageFactory & factory);
 #endif
 
 #if USE_RABBITMQ
@@ -144,6 +149,7 @@ void registerStorages()
     registerStorageFuzzQuery(factory);
     registerStorageTimeSeries(factory);
     registerStorageElasticsearch(factory);
+    registerStorageMSSQL(factory);
     registerStorageAlias(factory);
 
 #if USE_ARROWFLIGHT
@@ -195,6 +201,10 @@ void registerStorages()
 
 #if USE_RDKAFKA
     registerStorageKafka(factory);
+#endif
+
+#if USE_PULSAR
+    registerStoragePulsar(factory);
 #endif
 
 #if USE_FILELOG
