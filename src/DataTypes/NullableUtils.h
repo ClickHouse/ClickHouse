@@ -57,7 +57,7 @@ DataTypePtr makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(const Da
   */
 void applyParentNullMapToExtractedSubcolumn(
     IColumn & column,
-    const NullMap & parent_null_map,
+    NullMapView parent_null_map,
     size_t column_offset,
     size_t parent_null_map_offset);
 
