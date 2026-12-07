@@ -4011,32 +4011,23 @@ FunctionCast::WrapperType FunctionCast::createWrapperIfCanConvert(const DataType
         /// Second, check if we can perform a conversion on column with default value.
         /// (we cannot just check empty column as we do some checks only during iteration over rows).
         auto test_col = from->createColumn();
-        test_col->insertDefault();
-        ColumnsWithTypeAndName column_from = {{test_col->getPtr(), from, "" }};
-        try
+        /// An Enum is converted to a string by the name of each value, and 0 is not a value of an Enum
+        /// without a 0 element, so such a conversion is checked on every value of the Enum.
+        auto insert_enum_values = [&]<typename T>(const DataTypeEnum<T> * enum_type)
         {
-            wrapper(column_from, to, nullptr, 1);
-        }
-        catch (const Exception &)
-        {
-            /// 0 is not a value of an Enum without a 0 element, so every value of it is probed instead.
-            ColumnPtr enum_values;
-            auto collect_enum_values = [&]<typename T>(const DataTypeEnum<T> * enum_type)
-            {
-                if (!enum_type || enum_type->hasValue(0))
-                    return;
-                auto column = ColumnVector<T>::create();
+            if (enum_type && !enum_type->hasValue(0))
                 for (const auto & [_, value] : enum_type->getValues())
-                    column->getData().push_back(value);
-                enum_values = std::move(column);
-            };
-            collect_enum_values(typeid_cast<const DataTypeEnum8 *>(from.get()));
-            collect_enum_values(typeid_cast<const DataTypeEnum16 *>(from.get()));
-            if (!enum_values)
-                throw;
-            column_from = {{enum_values, from, ""}};
-            wrapper(column_from, to, nullptr, enum_values->size());
+                    assert_cast<ColumnVector<T> &>(*test_col).getData().push_back(value);
+        };
+        if (isStringOrFixedString(removeLowCardinalityAndNullable(to)))
+        {
+            insert_enum_values(typeid_cast<const DataTypeEnum8 *>(from.get()));
+            insert_enum_values(typeid_cast<const DataTypeEnum16 *>(from.get()));
         }
+        if (test_col->empty())
+            test_col->insertDefault();
+        ColumnsWithTypeAndName column_from = {{test_col->getPtr(), from, "" }};
+        wrapper(column_from, to, nullptr, test_col->size());
         return wrapper;
     }
     catch (const Exception &)
