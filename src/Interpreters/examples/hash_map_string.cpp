@@ -4,8 +4,7 @@
 
 #include <unordered_map>
 
-#include <sparsehash/dense_hash_map>
-#include <sparsehash/sparse_hash_map>
+#include <absl/container/flat_hash_map.h>
 
 #include <Common/Stopwatch.h>
 #include <Examples/clickhouse_examples.h>
@@ -472,30 +471,13 @@ int mainEntryExampleHashMapString(int argc, char ** argv)
     {
         Stopwatch watch;
 
-        google::dense_hash_map<Key, Value, DefaultHash<Key>> map;
-        map.set_empty_key(Key("\0", 1));
-        for (size_t i = 0; i < n; ++i)
-              ++map[data[i]];
-
-        watch.stop();
-        std::cerr << std::fixed << std::setprecision(2)
-            << "google::dense_hash_map. Size: " << map.size()
-            << ", elapsed: " << watch.elapsedSeconds()
-            << " (" << static_cast<double>(n) / watch.elapsedSeconds() << " elem/sec.)"
-            << std::endl;
-    }
-
-    if (!m || m == 7)
-    {
-        Stopwatch watch;
-
-        google::sparse_hash_map<Key, Value, DefaultHash<Key>> map;
+        absl::flat_hash_map<Key, Value, DefaultHash<Key>> map;
         for (size_t i = 0; i < n; ++i)
             ++map[data[i]];
 
         watch.stop();
         std::cerr << std::fixed << std::setprecision(2)
-            << "google::sparse_hash_map. Size: " << map.size()
+            << "absl::flat_hash_map. Size: " << map.size()
             << ", elapsed: " << watch.elapsedSeconds()
             << " (" << static_cast<double>(n) / watch.elapsedSeconds() << " elem/sec.)"
             << std::endl;

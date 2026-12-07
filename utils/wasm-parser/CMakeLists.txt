@@ -228,7 +228,6 @@ target_include_directories (parser SYSTEM PRIVATE
     "${CH}/contrib/double-conversion"
     "${CH}/contrib/fast_float/include"
     "${CH}/contrib/re2"
-    "${CH}/contrib/sparsehash-c11"
     "${CH}/contrib/croaring/include"
     "${CH}/contrib/libmetrohash/src"
     "${CH}/contrib/murmurhash/include"

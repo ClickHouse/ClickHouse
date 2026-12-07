@@ -149,4 +149,4 @@ if (TARGET ch_contrib::librseq)
     target_link_libraries(clickhouse-examples PRIVATE ch_contrib::librseq)
 endif()
 
-target_link_libraries(clickhouse-examples PRIVATE ch_contrib::abseil_swiss_tables ch_contrib::cityhash ch_contrib::farmhash ch_contrib::lz4 ch_contrib::metrohash ch_contrib::pdqsort ch_contrib::sparsehash ch_contrib::zlib)
+target_link_libraries(clickhouse-examples PRIVATE ch_contrib::abseil_swiss_tables ch_contrib::cityhash ch_contrib::farmhash ch_contrib::lz4 ch_contrib::metrohash ch_contrib::pdqsort ch_contrib::zlib)

@@ -4,9 +4,6 @@
 
 #include <unordered_map>
 
-#include <sparsehash/dense_hash_map>
-#include <sparsehash/sparse_hash_map>
-
 #include <Common/Stopwatch.h>
 #include <Examples/clickhouse_examples.h>
 

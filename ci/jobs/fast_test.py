@@ -51,7 +51,6 @@ def clone_submodules():
         "contrib/zxc",
         "contrib/gdeflate",
         "contrib/re2",
-        "contrib/sparsehash-c11",
         "contrib/croaring",
         "contrib/miniselect",
         "contrib/zmij",

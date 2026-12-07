@@ -2,7 +2,7 @@
 #include <fstream>
 #include <iomanip>
 #include <unordered_map>
-#include <sparsehash/dense_hash_map>
+#include <absl/container/flat_hash_map.h>
 
 #include <Common/Stopwatch.h>
 
@@ -33,8 +33,8 @@ int mainEntryExampleStringPool(int argc, char ** argv)
     using Vec = std::vector<std::string>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
     using Set = std::unordered_map<std::string, int>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
     using RefsSet = std::unordered_map<std::string_view, int, StringViewHash>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    using DenseSet = ::google::dense_hash_map<std::string, int>;
-    using RefsDenseSet = ::google::dense_hash_map<std::string_view, int, StringViewHash>;
+    using FlatSet = ::absl::flat_hash_map<std::string, int>;
+    using RefsFlatSet = ::absl::flat_hash_map<std::string_view, int, StringViewHash>;
     using RefsHashMap = HashMap<std::string_view, int, StringViewHash>;
     Vec vec;
 
@@ -140,20 +140,19 @@ int mainEntryExampleStringPool(int argc, char ** argv)
     }
 
     {
-        DenseSet set;
-        set.set_empty_key(DenseSet::key_type());
+        FlatSet set;
         Stopwatch watch;
 
         for (const auto & elem : vec)
             set[elem] = 0;
 
-        std::cerr << "Inserted into google::dense_hash_map in " << watch.elapsedSeconds() << " sec, "
+        std::cerr << "Inserted into absl::flat_hash_map in " << watch.elapsedSeconds() << " sec, "
             << static_cast<double>(vec.size()) / watch.elapsedSeconds() << " rows/sec., "
             << static_cast<double>(in.count()) / watch.elapsedSeconds() / 1000000 << " MB/sec."
             << std::endl;
 
         size_t i = 0;
-        for (DenseSet::const_iterator it = set.begin(); i < elems_show && it != set.end(); ++it, ++i)
+        for (FlatSet::const_iterator it = set.begin(); i < elems_show && it != set.end(); ++it, ++i)
         {
             devnull << it->first;
             devnull << std::endl;
@@ -161,20 +160,19 @@ int mainEntryExampleStringPool(int argc, char ** argv)
     }
 
     {
-        RefsDenseSet set;
-        set.set_empty_key(RefsDenseSet::key_type());
+        RefsFlatSet set;
         Stopwatch watch;
 
         for (const auto & elem : vec)
             set[std::string_view(elem.data(), elem.size())] = 0;
 
-        std::cerr << "Inserted refs into google::dense_hash_map in " << watch.elapsedSeconds() << " sec, "
+        std::cerr << "Inserted refs into absl::flat_hash_map in " << watch.elapsedSeconds() << " sec, "
             << static_cast<double>(vec.size()) / watch.elapsedSeconds() << " rows/sec., "
             << static_cast<double>(in.count()) / watch.elapsedSeconds() / 1000000 << " MB/sec."
             << std::endl;
 
         size_t i = 0;
-        for (RefsDenseSet::const_iterator it = set.begin(); i < elems_show && it != set.end(); ++it, ++i)
+        for (RefsFlatSet::const_iterator it = set.begin(); i < elems_show && it != set.end(); ++it, ++i)
         {
             devnull.write(it->first.data(), it->first.size());
             devnull << std::endl;
@@ -183,20 +181,19 @@ int mainEntryExampleStringPool(int argc, char ** argv)
 
     {
         DB::Arena pool;
-        RefsDenseSet set;
-        set.set_empty_key(RefsDenseSet::key_type());
+        RefsFlatSet set;
         Stopwatch watch;
 
         for (const auto & elem : vec)
             set[std::string_view(pool.insert(elem.data(), elem.size()), elem.size())] = 0;
 
-        std::cerr << "Inserted into pool and refs into google::dense_hash_map in " << watch.elapsedSeconds() << " sec, "
+        std::cerr << "Inserted into pool and refs into absl::flat_hash_map in " << watch.elapsedSeconds() << " sec, "
             << static_cast<double>(vec.size()) / watch.elapsedSeconds() << " rows/sec., "
             << static_cast<double>(in.count()) / watch.elapsedSeconds() / 1000000 << " MB/sec."
             << std::endl;
 
         size_t i = 0;
-        for (RefsDenseSet::const_iterator it = set.begin(); i < elems_show && it != set.end(); ++it, ++i)
+        for (RefsFlatSet::const_iterator it = set.begin(); i < elems_show && it != set.end(); ++it, ++i)
         {
             devnull.write(it->first.data(), it->first.size());
             devnull << std::endl;

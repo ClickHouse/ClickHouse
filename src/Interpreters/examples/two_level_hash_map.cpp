@@ -4,9 +4,6 @@
 
 #include <unordered_map>
 
-#include <sparsehash/dense_hash_map>
-#include <sparsehash/sparse_hash_map>
-
 //#define DBMS_HASH_MAP_DEBUG_RESIZES
 
 #include <Common/Stopwatch.h>

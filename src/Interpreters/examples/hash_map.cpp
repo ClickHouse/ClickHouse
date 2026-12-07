@@ -4,8 +4,7 @@
 
 #include <unordered_map>
 
-#include <sparsehash/dense_hash_map>
-#include <sparsehash/sparse_hash_map>
+#include <absl/container/flat_hash_map.h>
 
 #include <Common/Stopwatch.h>
 #include <Examples/clickhouse_examples.h>
@@ -23,11 +22,11 @@
 
 /** The test checks the speed of hash tables, simulating their use for aggregation.
   * The first argument specifies the number of elements to be inserted.
-  * The second argument can be a number from 1 to 4 - the number of the data structure being tested.
+  * The second argument can be a number from 1 to 5 - the number of the data structure being tested.
   * This is important, because if you run all the tests one by one, the results will be incorrect.
   * (Due to the peculiarities of the work of the allocator, the first test takes advantage.)
   *
-  * HashMap, unlike google::dense_hash_map, much more depends on the quality of the hash function.
+  * HashMap depends on the quality of the hash function much more than the hash tables of the libraries do.
   *
   * PS. Measure everything yourself, otherwise I'm almost confused.
   *
@@ -246,9 +245,8 @@ int mainEntryExampleHashMap(int argc, char ** argv)
     {
         Stopwatch watch;
 
-        ::google::dense_hash_map<Key, Value, DefaultHash<Key>> map;
-        ::google::dense_hash_map<Key, Value, DefaultHash<Key>>::iterator it;
-        map.set_empty_key(-1ULL);
+        ::absl::flat_hash_map<Key, Value, DefaultHash<Key>> map;
+        ::absl::flat_hash_map<Key, Value, DefaultHash<Key>>::iterator it;
         for (size_t i = 0; i < n; ++i)
         {
             it = map.insert(std::make_pair(data[i], value)).first;
@@ -257,27 +255,7 @@ int mainEntryExampleHashMap(int argc, char ** argv)
 
         watch.stop();
         std::cerr << std::fixed << std::setprecision(2)
-            << "google::dense_hash_map. Size: " << map.size()
-            << ", elapsed: " << watch.elapsedSeconds()
-            << " (" << static_cast<double>(n) / watch.elapsedSeconds() << " elem/sec.)"
-            << std::endl;
-    }
-
-    if (argc < 3 || std::stol(argv[2]) == 6)
-    {
-        Stopwatch watch;
-
-        ::google::sparse_hash_map<Key, Value, DefaultHash<Key>> map;
-        ::google::sparse_hash_map<Key, Value, DefaultHash<Key>>::iterator it;
-        for (size_t i = 0; i < n; ++i)
-        {
-            map.insert(std::make_pair(data[i], value));
-            INIT
-        }
-
-        watch.stop();
-        std::cerr << std::fixed << std::setprecision(2)
-            << "google::sparse_hash_map. Size: " << map.size()
+            << "absl::flat_hash_map. Size: " << map.size()
             << ", elapsed: " << watch.elapsedSeconds()
             << " (" << static_cast<double>(n) / watch.elapsedSeconds() << " elem/sec.)"
             << std::endl;
