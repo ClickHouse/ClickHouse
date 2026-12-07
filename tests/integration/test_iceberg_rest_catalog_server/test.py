@@ -2560,7 +2560,8 @@ def test_vended_credentials(started_cluster):
     assert_vended_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS, location=custom).json())
 
     # A stage at the location of another table is refused, so no credentials cover that table.
-    outer = load_table(ns, "events")["metadata"]["location"]
+    outer = f"{BASE_LOCATION}/outer/{ns}"
+    create_table(ns, "outer", location=outer)
     response = stage_create_table(ns, "inner", headers=VENDING_HEADERS, location=f"{outer}/data", expected_code=400)
     assert_error_shape(response, "BadRequestException")
     assert f"overlaps location {outer}" in response.json()["error"]["message"]
