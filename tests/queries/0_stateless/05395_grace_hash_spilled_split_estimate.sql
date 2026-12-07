@@ -63,7 +63,7 @@ SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 0, join_any_t
 -- Late calibration with several initial buckets: the spilled buckets stay below the threshold in raw bytes until the
 -- in-memory bucket first splits. Then one large block of duplicate keys arrives, and `ANY` drops the duplicates
 -- from the in-memory bucket, so it does not split again. The spilled buckets are estimated several times over the
--- threshold and split once during input, and the halves are planned again after the build.
+-- threshold, but splitting them only observes one bit. Their children need fresh input before they can split again.
 CREATE TABLE late_right (k UInt64, rv UInt64) ENGINE = Memory;
 INSERT INTO late_right SELECT number, number + 1 FROM numbers(80000)
 SETTINGS max_block_size = 80000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;

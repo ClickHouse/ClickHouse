@@ -33,7 +33,8 @@ class HashJoin;
  * Each input block is split into multiple buckets based on the hash of the row join keys.
  * The first bucket is added to the in-memory `HashJoin`, and the remaining buckets are written to disk.
  * A bucket that reaches the spill threshold splits locally using its next hash bit.
- * The in-memory bucket is rebuilt immediately. A spilled bucket retains its old files and routes new rows to its children.
+ * The in-memory bucket is rebuilt immediately. A spilled bucket splits only if both values of the next bit were observed.
+ * It retains its old files and routes new rows to its children.
  * A spilled bucket has no hash table yet, so its size is estimated from its logical bytes, scaled by the ratio of
  * hash-table memory to logical bytes measured on the in-memory bucket.
  * There can be multiple threads calling `addBlockToJoin`, just like `HashJoin`.
@@ -171,8 +172,8 @@ private:
     /// Caller holds `rehash_mutex` exclusively. Each split adds one leaf.
     BucketPtr splitBucket(size_t bucket_index, bool spilled);
     bool canSplitBucket(size_t bucket_index) const;
-    /// After the build (`build_finished`), the halves of each split are planned again until every leaf fits.
-    void splitSpilledBuckets(std::vector<size_t> candidates, bool build_finished);
+    /// Consider each candidate once, using observations at its current depth.
+    void splitSpilledBuckets(const std::vector<size_t> & candidates, bool build_finished);
     /// `rows` and `logical_bytes` (`Block::bytes`) are the planned size of a leaf, including its inherited estimate.
     /// The bytes are compared as the estimated hash-table size.
     bool hasSpilledBucketOverflow(size_t rows, size_t logical_bytes) const;

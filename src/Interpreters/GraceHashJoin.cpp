@@ -192,17 +192,22 @@ public:
         nodes[leaf].first_child = first_child;
     }
 
-    [[nodiscard]] Blocks scatter(const Names & keys, const Block & block) const
+    [[nodiscard]] Blocks scatter(const Names & keys, const Block & block, VectorWithMemoryTracking<size_t> * next_bit_ones = nullptr) const
     {
+        if (next_bit_ones)
+            next_bit_ones->assign(leaves.size(), 0);
         auto hashes = JoinCommon::computeJoinKeyHashes(keys, block);
         auto selector = JoinCommon::hashToSelector(
             hashes,
-            [this](size_t hash)
+            [this, next_bit_ones](size_t hash)
             {
                 size_t node = hash & initial_mask;
                 while (nodes[node].first_child != NO_CHILD)
                     node = nodes[node].first_child + ((hash >> nodes[node].depth) & 1);
-                return nodes[node].bucket_index;
+                const auto & leaf = nodes[node];
+                if (next_bit_ones && leaf.depth < std::numeric_limits<UInt32>::digits)
+                    (*next_bit_ones)[leaf.bucket_index] += (hash >> leaf.depth) & 1;
+                return leaf.bucket_index;
             });
         return JoinCommon::scatterBlockBySelector(block, leaves.size(), selector);
     }
@@ -259,42 +264,55 @@ public:
         return addBlockImpl(block, left_file, lock);
     }
 
-    bool tryAddRightBlock(const Block & block, bool inherited = false)
+    bool tryAddRightBlock(const Block & block, bool inherited, size_t ones)
     {
         std::unique_lock<std::mutex> lock(right_file_mutex, std::try_to_lock);
         if (!lock.owns_lock())
             return false;
-        addRightBlockLocked(block, inherited, lock);
+        addRightBlockLocked(block, inherited, ones, lock);
         return true;
     }
 
-    void addRightBlock(const Block & block, bool inherited)
+    void addRightBlock(const Block & block, bool inherited, size_t ones)
     {
         BucketLock lock(right_file_mutex);
-        addRightBlockLocked(block, inherited, lock);
+        addRightBlockLocked(block, inherited, ones, lock);
     }
 
-    /// Returns the planning estimate (rows, logical bytes) that the new sibling inherits, see `inherited_rows_estimate`.
+    bool hasSplitEvidence() const
+    {
+        const size_t ones = next_bit_ones.load();
+        return ones > 0 && ones < right_rows.load();
+    }
+
+    /// Returns the sibling's planning estimates. Caller holds `rehash_mutex` exclusively.
     std::pair<size_t, size_t> sealRightPartition()
     {
         std::lock_guard lock(right_file_mutex);
         ensureState(State::WRITING_BLOCKS);
-        /// Nothing was written since the last seal, so there is nothing to keep apart from the children's rows.
-        if (right_rows.load() > 0)
-        {
-            TemporaryBlockStreamHolder new_file(std::make_shared<const Block>(right_file.getHeader()), tmp_data);
-            right_files.reserve(right_files.size() + 1);
-            right_file.finishWriting();
-            right_files.push_back({std::move(right_file), right_rows.load(), right_bytes.load()});
-            right_file = std::move(new_file);
-        }
-        const std::pair<size_t, size_t> child_estimate{
-            (right_rows.load() + inherited_rows_estimate.load()) / 2, (right_bytes.load() + inherited_bytes_estimate.load()) / 2};
+        chassert(hasSplitEvidence());
+        const size_t rows = right_rows.load();
+        const size_t bytes = right_bytes.load();
+        TemporaryBlockStreamHolder new_file(std::make_shared<const Block>(right_file.getHeader()), tmp_data);
+        right_files.reserve(right_files.size() + 1);
+        right_file.finishWriting();
+        right_files.push_back({std::move(right_file), rows, bytes});
+        right_file = std::move(new_file);
+
+        const size_t ones = next_bit_ones.load();
+        const auto [total_rows, total_bytes] = plannedRightSize();
+        /// Applying the observed fraction to total rows gives the sibling exactly `ones` direct rows
+        /// plus a proportional estimate of older rows. Both rounding remainders stay in the retained child.
+        auto sibling_share = [ones, rows](size_t total) { return static_cast<size_t>(static_cast<__uint128_t>(total) * ones / rows); };
+        const size_t sibling_rows = sibling_share(total_rows);
+        const size_t sibling_bytes = sibling_share(total_bytes);
+        LOG_TRACE(log, "Sealed bucket {}: {} of {} directly written rows have the next bit set", idx, ones, rows);
+        next_bit_ones = 0;
         right_rows = 0;
         right_bytes = 0;
-        inherited_rows_estimate = child_estimate.first;
-        inherited_bytes_estimate = child_estimate.second;
-        return child_estimate;
+        inherited_rows_estimate = total_rows - sibling_rows;
+        inherited_bytes_estimate = total_bytes - sibling_bytes;
+        return {sibling_rows, sibling_bytes};
     }
 
     void setInheritedEstimate(std::pair<size_t, size_t> estimate)
@@ -306,7 +324,11 @@ public:
     /// Rows and logical bytes estimated for this leaf: written directly since the last seal plus inherited. For split planning only.
     std::pair<size_t, size_t> plannedRightSize() const
     {
-        return {right_rows.load() + inherited_rows_estimate.load(), right_bytes.load() + inherited_bytes_estimate.load()};
+        auto add_estimate
+            = [](size_t direct, size_t inherited) { return direct + std::min(inherited, std::numeric_limits<size_t>::max() - direct); };
+        return {
+            add_estimate(right_rows.load(), inherited_rows_estimate.load()),
+            add_estimate(right_bytes.load(), inherited_bytes_estimate.load())};
     }
 
     bool empty() const { return is_empty.load(); }
@@ -383,7 +405,7 @@ public:
     const size_t idx;
 
 private:
-    void addRightBlockLocked(const Block & block, bool inherited, BucketLock & lock)
+    void addRightBlockLocked(const Block & block, bool inherited, size_t ones, BucketLock & lock)
     {
         if (inherited)
         {
@@ -396,6 +418,8 @@ private:
         addToRightPart(block, file, inherited ? 0 : right_files.size() + 1);
         right_rows += block.rows();
         right_bytes += block.bytes();
+        if (ones)
+            next_bit_ones += ones;
     }
 
     bool addBlockImpl(const Block & block, TemporaryBlockStreamHolder & writer, std::unique_lock<std::mutex> & lock)
@@ -452,9 +476,9 @@ private:
     std::optional<TemporaryBlockStreamHolder> right_prefix_file;
     std::atomic<size_t> right_rows = 0;
     std::atomic<size_t> right_bytes = 0;
-    /// Rows and logical bytes of sealed ancestor files assumed to belong to this leaf: each split gives both children
-    /// half of the parent's estimate. Historical rows need not divide evenly; this only plans splits of spilled buckets,
-    /// and the hash-table checks when the leaf is loaded remain authoritative. Not part of any other row or byte accounting.
+    std::atomic<size_t> next_bit_ones = 0;
+    /// For split planning only: use the observed next-bit fraction to apportion older row estimates and all logical bytes.
+    /// Neither estimate is evidence about the child's next bit.
     std::atomic<size_t> inherited_rows_estimate = 0;
     std::atomic<size_t> inherited_bytes_estimate = 0;
     mutable std::mutex left_file_mutex;
@@ -474,9 +498,15 @@ namespace
 {
 
 template <JoinTableSide table_side>
-void flushBlocksToBuckets(Blocks & blocks, const GraceHashJoin::Buckets & buckets, size_t except_index = 0, bool inherited_right = false)
+void flushBlocksToBuckets(
+    Blocks & blocks,
+    const GraceHashJoin::Buckets & buckets,
+    size_t except_index = 0,
+    bool inherited_right = false,
+    std::span<const size_t> next_bit_ones = {})
 {
     chassert(blocks.size() == buckets.size());
+    chassert(next_bit_ones.empty() || next_bit_ones.size() == blocks.size());
 
     /// The buckets whose file was being written by another thread when we tried them.
     std::vector<size_t> busy_buckets;
@@ -496,7 +526,7 @@ void flushBlocksToBuckets(Blocks & blocks, const GraceHashJoin::Buckets & bucket
         {
             if (inherited_right)
                 chassert(i > except_index);
-            flushed = buckets[i]->tryAddRightBlock(blocks[i], inherited_right);
+            flushed = buckets[i]->tryAddRightBlock(blocks[i], inherited_right, next_bit_ones.empty() ? 0 : next_bit_ones[i]);
         }
 
         if (flushed)
@@ -513,7 +543,7 @@ void flushBlocksToBuckets(Blocks & blocks, const GraceHashJoin::Buckets & bucket
         if constexpr (table_side == JoinTableSide::Left)
             buckets[i]->addLeftBlock(blocks[i]);
         if constexpr (table_side == JoinTableSide::Right)
-            buckets[i]->addRightBlock(blocks[i], inherited_right);
+            buckets[i]->addRightBlock(blocks[i], inherited_right, next_bit_ones.empty() ? 0 : next_bit_ones[i]);
 
         blocks[i].clear();
     }
@@ -757,7 +787,7 @@ bool GraceHashJoin::hasSpilledBucketOverflow(size_t rows, size_t logical_bytes) 
     return table_join->legacyJoinSizeLimitsTriggerSpilling() && !table_join->sizeLimits().softCheck(rows, estimated_bytes);
 }
 
-void GraceHashJoin::splitSpilledBuckets(std::vector<size_t> candidates, bool build_finished)
+void GraceHashJoin::splitSpilledBuckets(const std::vector<size_t> & candidates, bool build_finished)
 {
     if (candidates.empty())
         return;
@@ -770,38 +800,23 @@ void GraceHashJoin::splitSpilledBuckets(std::vector<size_t> candidates, bool bui
     if (stop_after_current_bucket)
         return;
 
-    /// During input each candidate splits at most once: its children are checked when later blocks reach them.
-    /// After the build no rows arrive, so both halves of every split are checked again, until all leaves fit.
-    /// This ends: nothing is added to a leaf any more, so a split leaves each half at most half of the parent's
-    /// estimated rows and bytes, and the `rows < 2` guard ends every chain of splits. `canSplitBucket` also bounds
-    /// the leaf count and the hash depth, and the loop stops after a round that splits nothing.
-    while (!candidates.empty())
+    /// Children need new input to observe their next bit, including when this is the final pass.
+    for (size_t bucket_index : candidates)
     {
-        std::vector<size_t> split_halves;
-        for (size_t bucket_index : candidates)
-        {
-            if (bucket_index == current_bucket->idx || !canSplitBucket(bucket_index))
-                continue;
-            const auto [rows, logical_bytes] = buckets[bucket_index]->plannedRightSize();
-            /// A size estimate is a hint; the actual hash-table limits are checked when this leaf is loaded.
-            if (!hasSpilledBucketOverflow(rows, logical_bytes))
-                continue;
-            LOG_TRACE(
-                log,
-                "Splitting spilled bucket {} {} with an estimated {} rows and {} logical bytes, estimated build size {}",
-                bucket_index,
-                build_finished ? "after the build" : "during input",
-                rows,
-                logical_bytes,
-                ReadableSize(estimateBuildBytes(logical_bytes)));
-            const auto sibling = splitBucket(bucket_index, true);
-            if (build_finished)
-            {
-                split_halves.push_back(bucket_index);
-                split_halves.push_back(sibling->idx);
-            }
-        }
-        candidates = std::move(split_halves);
+        if (bucket_index == current_bucket->idx || !canSplitBucket(bucket_index) || !buckets[bucket_index]->hasSplitEvidence())
+            continue;
+        const auto [rows, logical_bytes] = buckets[bucket_index]->plannedRightSize();
+        if (!hasSpilledBucketOverflow(rows, logical_bytes))
+            continue;
+        LOG_TRACE(
+            log,
+            "Splitting spilled bucket {} {} with an estimated {} rows and {} logical bytes, estimated build size {}",
+            bucket_index,
+            build_finished ? "after the build" : "during input",
+            rows,
+            logical_bytes,
+            ReadableSize(estimateBuildBytes(logical_bytes)));
+        splitBucket(bucket_index, true);
     }
 }
 
@@ -1329,12 +1344,22 @@ void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftove
         if (!right_block.rows())
             return;
         auto hashes = JoinCommon::computeJoinKeyHashes(right_key_names, right_block);
-        auto selector = JoinCommon::hashToSelector(hashes, [split_bit](size_t hash) { return (hash >> split_bit) & 1; });
+        size_t next_bit_ones = 0;
+        const bool observe = !reading_delayed_buckets && split_bit + 1 < std::numeric_limits<UInt32>::digits;
+        auto selector = JoinCommon::hashToSelector(
+            hashes,
+            [&](size_t hash)
+            {
+                const size_t child = (hash >> split_bit) & 1;
+                if (observe && child)
+                    next_bit_ones += (hash >> (split_bit + 1)) & 1;
+                return child;
+            });
         auto parts = JoinCommon::scatterBlockBySelector(right_block, 2, selector);
         if (parts[1].rows())
         {
             /// Exclusive routing access excludes writers to the newly created sibling.
-            const bool written = sibling->tryAddRightBlock(parts[1], reading_delayed_buckets);
+            const bool written = sibling->tryAddRightBlock(parts[1], reading_delayed_buckets, next_bit_ones);
             chassert(written);
         }
         retained_rows += parts[0].rows();
@@ -1402,30 +1427,37 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
     std::shared_ptr<const BucketRouting> previous_routing;
     std::vector<size_t> split_candidates;
 
+    /// Caller holds `rehash_mutex` through scatter and flush, so the counts and the rows use the same routing.
+    auto scatter_and_flush = [&](const Block & right_block, bool collect_candidates)
     {
-        /// Keep routing stable through the writes: a split cannot seal a file underneath an old selector.
-        std::shared_lock routing_lock(rehash_mutex);
-        previous_routing = bucket_routing;
-        Blocks blocks = bucket_routing->scatter(right_key_names, block);
-        if (!reading_delayed_buckets)
+        VectorWithMemoryTracking<size_t> ones;
+        auto blocks
+            = bucket_routing->scatter(right_key_names, right_block, reading_delayed_buckets || buckets.size() == 1 ? nullptr : &ones);
+        if (collect_candidates && !ones.empty())
         {
             for (size_t i = 0; i < blocks.size(); ++i)
                 if (i != bucket_index && blocks[i].rows())
                     split_candidates.push_back(i);
         }
-        flushBlocksToBuckets<JoinTableSide::Right>(blocks, buckets, bucket_index, reading_delayed_buckets);
+        flushBlocksToBuckets<JoinTableSide::Right>(blocks, buckets, bucket_index, reading_delayed_buckets, ones);
+        return std::move(blocks[bucket_index]);
+    };
+
+    {
+        std::shared_lock routing_lock(rehash_mutex);
+        previous_routing = bucket_routing;
+        current_block = scatter_and_flush(block, /*collect_candidates=*/true);
         /// Ordinary spill writes keep their parallelism; only likely splits need exclusive routing access.
         std::erase_if(
             split_candidates,
             [&](size_t index)
             {
                 const auto [rows, logical_bytes] = buckets[index]->plannedRightSize();
-                return !hasSpilledBucketOverflow(rows, logical_bytes);
+                return !buckets[index]->hasSplitEvidence() || !hasSpilledBucketOverflow(rows, logical_bytes);
             });
-        current_block = std::move(blocks[bucket_index]);
     }
     block.clear();
-    splitSpilledBuckets(std::move(split_candidates), /*build_finished=*/false);
+    splitSpilledBuckets(split_candidates, /*build_finished=*/false);
 
     if (current_block.rows() == 0)
         return;
@@ -1464,9 +1496,7 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
                 /// A concurrent split already redistributed this block if the parallel insert succeeded.
                 if (block_added)
                     return;
-                Blocks blocks = bucket_routing->scatter(right_key_names, current_block);
-                flushBlocksToBuckets<JoinTableSide::Right>(blocks, buckets, bucket_index, reading_delayed_buckets);
-                current_block = std::move(blocks[bucket_index]);
+                current_block = scatter_and_flush(current_block, /*collect_candidates=*/false);
                 if (!current_block.rows())
                     return;
             }
@@ -1533,7 +1563,7 @@ void GraceHashJoin::onBuildPhaseFinish()
     /// Also consider the sibling written by the last in-memory split, which may receive no more input.
     std::vector<size_t> candidates(getNumBuckets());
     std::iota(candidates.begin(), candidates.end(), 0);
-    splitSpilledBuckets(std::move(candidates), /*build_finished=*/true);
+    splitSpilledBuckets(candidates, /*build_finished=*/true);
 
     std::lock_guard hash_join_lock(hash_join_mutex);
     hash_join->onBuildPhaseFinish();
