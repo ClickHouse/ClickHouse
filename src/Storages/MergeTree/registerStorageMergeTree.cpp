@@ -7,6 +7,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/SubcolumnCodecs.h>
 #include <Storages/TableZnodeInfo.h>
 
 #include <Compression/CompressionFactory.h>
@@ -730,7 +731,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
     /// Like the check above: a replayed definition with such a column stays loadable.
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
-        MergeTreeData::checkLossyCodecOnLowCardinality(columns);
+        checkLossyCodecOnLowCardinality(columns);
 
     const auto & initial_storage_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
     std::unique_ptr<MergeTreeSettings> storage_settings = std::make_unique<MergeTreeSettings>(initial_storage_settings);
