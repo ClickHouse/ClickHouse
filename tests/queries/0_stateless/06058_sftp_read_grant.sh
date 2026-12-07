@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-replicated-database
 # no-fasttest: SFTP requires libssh, which is not in the fast test build.
+# no-replicated-database: that mode installs a replicated access storage, which widens `GRANT READ ON SFTP`
+# to `READ` and `WRITE` (https://github.com/ClickHouse/ClickHouse/issues/111402), so the user would get
+# the grant for the `SFTP` engine one step earlier than the test expects.
 
 # The files of an SFTP server are read only with the `READ ON SFTP` grant, whatever the way to them is:
 # the `sftp` and `sftpCluster` table functions and the `url` table function with an `sftp://` URL.
