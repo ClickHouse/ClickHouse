@@ -84,6 +84,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool async_insert;
     extern const SettingsBool async_insert_select_as_async_insert;
@@ -250,7 +251,14 @@ Block InterpreterInsertQuery::getSampleBlock(
     if (!query.columns)
     {
         if (no_destination)
-            return metadata_snapshot->getSampleBlockWithVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+        {
+            /// A physical column overrides a virtual column with the same name (possibly of another type),
+            /// so do not add such a virtual column: it would make the block ambiguous.
+            auto res = metadata_snapshot->getSampleBlock();
+            for (const auto & column : metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::All))
+                res.insertUnique(column);
+            return res;
+        }
         return metadata_snapshot->getSampleBlockNonMaterialized();
     }
 
@@ -1381,6 +1389,9 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     if (!(dst_storage->isMergeTree() || dst_storage->isDataLake()) || !dst_storage->supportsReplication())
         return {};
 
+    if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
+        return {};
+
     auto & select = query.select->as<ASTSelectWithUnionQuery &>();
     StoragePtr src_storage;
     const ASTSelectQuery * select_query = nullptr;
@@ -1404,9 +1415,6 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
 
     auto src_storage_cluster = std::dynamic_pointer_cast<IStorageCluster>(src_storage);
     if (!src_storage_cluster)
-        return {};
-
-    if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
         return {};
 
     /// Do not enable parallel distributed INSERT SELECT in case when query probably comes from another server
@@ -1473,6 +1481,8 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
     query_context->setSetting("skip_unavailable_shards", true);
+    /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
+    query_context->setSetting("allow_archive_path_syntax", settings[Setting::allow_archive_path_syntax].value);
     /// Same contract as the other remote paths: the inter-server settings packet must not carry the
     /// initiator-only settings either.
     {

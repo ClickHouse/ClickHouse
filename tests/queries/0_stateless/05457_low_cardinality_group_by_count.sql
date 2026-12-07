@@ -1,6 +1,7 @@
 -- GROUP BY a LowCardinality key with count() alone keeps the count in the hash table and counts the rows of every
 -- dictionary position of a block. Every result is compared with the same aggregation over the key cast to its nested
 -- type, under settings that change the blocks, the table layout and the conversion.
+-- Without aggregate functions, only the first row of each dictionary position in a block reaches the hash table.
 
 SET max_threads = 4;
 SET allow_suspicious_low_cardinality_types = 1;
@@ -113,5 +114,62 @@ SELECT 'top_k_heap_plan', count() > 0 FROM (EXPLAIN actions = 1
     SELECT s, count() AS c FROM t_lc_count GROUP BY s ORDER BY s LIMIT 10
     SETTINGS enable_group_by_top_k_optimization = 1, max_rows_to_group_by = 0, query_plan_max_limit_for_top_k_optimization = 1000, serialize_query_plan = 0, enable_parallel_replicas = 0)
 WHERE explain LIKE '%Top-K%';
+
+SELECT 'no_aggregates_string',
+    (SELECT count(), sum(cityHash64(s)) FROM (SELECT s FROM t_lc_count GROUP BY s))
+    = (SELECT count(), sum(cityHash64(s)) FROM (SELECT CAST(s AS String) AS s FROM t_lc_count GROUP BY s));
+
+SELECT 'no_aggregates_nullable',
+    (SELECT count(), sum(cityHash64(isNull(sn), ifNull(sn, ''))) FROM (SELECT sn FROM t_lc_count GROUP BY sn))
+    = (SELECT count(), sum(cityHash64(isNull(sn), ifNull(sn, ''))) FROM (SELECT CAST(sn AS Nullable(String)) AS sn FROM t_lc_count GROUP BY sn));
+
+SELECT 'no_aggregates_number',
+    (SELECT count(), sum(cityHash64(u)) FROM (SELECT u FROM t_lc_count GROUP BY u))
+    = (SELECT count(), sum(cityHash64(u)) FROM (SELECT CAST(u AS UInt32) AS u FROM t_lc_count GROUP BY u));
+
+SELECT 'no_aggregates_fixed_string',
+    (SELECT count(), sum(cityHash64(f)) FROM (SELECT f FROM t_lc_count GROUP BY f))
+    = (SELECT count(), sum(cityHash64(f)) FROM (SELECT CAST(f AS FixedString(4)) AS f FROM t_lc_count GROUP BY f));
+
+SELECT 'no_aggregates_small_dictionary',
+    (SELECT count(), sum(cityHash64(isNull(k), ifNull(k, ''))) FROM (SELECT toLowCardinality(if(number % 7 = 0, NULL, toString(number % 100))) AS k FROM numbers(100000) GROUP BY k))
+    = (SELECT count(), sum(cityHash64(isNull(k), ifNull(k, ''))) FROM (SELECT if(number % 7 = 0, NULL, toString(number % 100)) AS k FROM numbers(100000) GROUP BY k));
+
+SELECT 'no_aggregates_uint8_key',
+    (SELECT count(), sum(cityHash64(k)) FROM (SELECT toLowCardinality(toUInt8(number % 200)) AS k FROM numbers(100000) GROUP BY k))
+    = (SELECT count(), sum(cityHash64(k)) FROM (SELECT toUInt8(number % 200) AS k FROM numbers(100000) GROUP BY k));
+
+SELECT 'no_aggregates_small_blocks',
+    (SELECT count(), sum(cityHash64(s)) FROM (SELECT s FROM t_lc_count GROUP BY s) SETTINGS max_block_size = 1000)
+    = (SELECT count(), sum(cityHash64(s)) FROM (SELECT CAST(s AS String) AS s FROM t_lc_count GROUP BY s));
+
+SELECT 'no_aggregates_two_level',
+    (SELECT count(), sum(cityHash64(isNull(sn), ifNull(sn, ''))) FROM (SELECT sn FROM t_lc_count GROUP BY sn)
+        SETTINGS group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 1)
+    = (SELECT count(), sum(cityHash64(isNull(sn), ifNull(sn, ''))) FROM (SELECT CAST(sn AS Nullable(String)) AS sn FROM t_lc_count GROUP BY sn));
+
+SELECT 'no_aggregates_external',
+    (SELECT count(), sum(cityHash64(s)) FROM (SELECT s FROM t_lc_count GROUP BY s)
+        SETTINGS max_bytes_before_external_group_by = 1, max_bytes_ratio_before_external_group_by = 0, group_by_two_level_threshold = 1)
+    = (SELECT count(), sum(cityHash64(s)) FROM (SELECT CAST(s AS String) AS s FROM t_lc_count GROUP BY s));
+
+SELECT 'no_aggregates_function_key',
+    (SELECT count(), sum(cityHash64(k)) FROM (SELECT toLowCardinality(toString(number % 70000)) AS k FROM numbers(100000) GROUP BY k)
+        SETTINGS max_block_size = 100000, enable_software_prefetch_in_aggregation = 0)
+    = (SELECT count(), sum(cityHash64(k)) FROM (SELECT toString(number % 70000) AS k FROM numbers(100000) GROUP BY k));
+
+SELECT 'no_aggregates_prefetch',
+    (SELECT count(), sum(cityHash64(k)) FROM (SELECT toLowCardinality(toString(intDiv(number, 2) % 50000)) AS k FROM numbers(200000) GROUP BY k)
+        SETTINGS max_block_size = 1000, max_threads = 1, enable_software_prefetch_in_aggregation = 1)
+    = (SELECT count(), sum(cityHash64(k)) FROM (SELECT toString(intDiv(number, 2) % 50000) AS k FROM numbers(200000) GROUP BY k));
+
+-- With one thread and no spill, both sides read the same blocks, so they keep the same keys.
+SELECT 'no_aggregates_overflow_any',
+    (SELECT count(), sum(cityHash64(s)) FROM (SELECT s FROM t_lc_count GROUP BY s
+        SETTINGS max_rows_to_group_by = 1000, group_by_overflow_mode = 'any', max_threads = 1,
+            max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, enable_parallel_replicas = 0))
+    = (SELECT count(), sum(cityHash64(s)) FROM (SELECT CAST(s AS String) AS s FROM t_lc_count GROUP BY s
+        SETTINGS max_rows_to_group_by = 1000, group_by_overflow_mode = 'any', max_threads = 1,
+            max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, enable_parallel_replicas = 0));
 
 DROP TABLE t_lc_count;
