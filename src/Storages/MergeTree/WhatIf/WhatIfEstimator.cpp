@@ -1,12 +1,13 @@
 #include <Storages/MergeTree/WhatIf/WhatIfEstimator.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/TableNode.h>
+#include <Analyzer/Utils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/JoinedTables.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Interpreters/PreparedSets.h>
@@ -14,6 +15,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/ReadFromRecursiveCTEStep.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeIndexAnalyzerNames.h>
@@ -56,12 +58,13 @@ namespace ErrorCodes
 namespace
 {
 
-void collectReadSteps(const QueryPlan::Node * node, std::vector<ReadFromMergeTree *> & steps, bool skip_sets)
+template <typename Step>
+void collectReadSteps(const QueryPlan::Node * node, std::vector<Step *> & steps, bool skip_sets)
 {
     if (!node || (skip_sets && typeid_cast<const CreatingSetStep *>(node->step.get())))
         return;
 
-    if (auto * read_step = dynamic_cast<ReadFromMergeTree *>(node->step.get()))
+    if (auto * read_step = dynamic_cast<Step *>(node->step.get()))
         steps.push_back(read_step);
 
     /// before optimization, the plans of the sets are inside `DelayedCreatingSetsStep`
@@ -97,19 +100,27 @@ void optimizeSharingSets(QueryPlan & plan, const ContextPtr & context, const Bui
             built_sets->sets.emplace(hash, set_and_key);
 }
 
-/// Resolve the source table from the query
-StoragePtr tryResolveSingleTable(const ASTPtr & query, const ContextPtr & context)
+/// the one `MergeTree` table in the `FROM` clauses of the query, as the plan has one read step
+std::shared_ptr<MergeTreeData> tryResolveSingleMergeTree(const QueryTreeNodePtr & query_tree)
 {
-    const auto * union_query = query->as<ASTSelectWithUnionQuery>();
-    if (!union_query || !union_query->list_of_selects || union_query->list_of_selects->children.size() != 1)
-        return nullptr;
-    const auto * select = union_query->list_of_selects->children.front()->as<ASTSelectQuery>();
-    if (!select)
-        return nullptr;
-    JoinedTables joined_tables(context, *select);
-    if (joined_tables.tablesCount() != 1)
-        return nullptr;
-    return joined_tables.getLeftTableStorage();
+    std::shared_ptr<MergeTreeData> result;
+    const auto root = std::static_pointer_cast<ITableExpressionNode>(query_tree);
+    for (const auto & node : extractTableExpressions(root, /* add_array_join = */ false, /* recursive = */ true))
+    {
+        StoragePtr storage;
+        if (const auto * table = node->as<TableNode>())
+            storage = table->getStorage();
+        else if (const auto * table_function = node->as<TableFunctionNode>())
+            storage = table_function->getStorage();
+
+        auto data = castStorage<MergeTreeData>(storage, DeferredTable::Load);
+        if (!data)
+            continue;
+        if (result)
+            return nullptr;
+        result = std::move(data);
+    }
+    return result;
 }
 
 /// only when the store held nothing for this table
@@ -383,9 +394,15 @@ WhatIfResult estimateHypotheticalObjects(
 
     if (read_steps.empty())
     {
-        auto storage = tryResolveSingleTable(select_query, local_context);
+        /// a recursive CTE plans its reads at execution, so a plan with no read step does not show that the query reads no parts
+        std::vector<ReadFromRecursiveCTEStep *> recursive_cte_steps;
+        collectReadSteps(plan.getRootNode(), recursive_cte_steps, /* skip_sets */ false);
+        if (!recursive_cte_steps.empty())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "EXPLAIN WHATIF does not support a recursive CTE in a query whose plan reads no MergeTree family table");
+
         const auto & store = local_context->getHypotheticalObjectStore();
-        if (const auto * mt = castStorage<MergeTreeData>(storage, DeferredTable::Load).get())
+        if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
         {
             /// Empty table -> ReadNothing, report a zero baseline
             if (mt->getActivePartsCount() == 0)

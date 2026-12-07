@@ -59,8 +59,8 @@ void MergeTreeIndexGranuleMinMax::serializeBinary(WriteBuffer & ostr) const
 
     for (size_t i = 0; i < index_sample_block.columns(); ++i)
     {
-        serializations[i]->serializeBinary(hyperrectangle[i].left, ostr, {});
-        serializations[i]->serializeBinary(hyperrectangle[i].right, ostr, {});
+        serializations[i]->serializeBinary(hyperrectangle[i].left, ostr, getDefaultFormatSettings());
+        serializations[i]->serializeBinary(hyperrectangle[i].right, ostr, getDefaultFormatSettings());
     }
 }
 
@@ -514,9 +514,9 @@ MergeTreeIndexPtr minmaxIndexCreator(
     return std::make_shared<MergeTreeIndexMinMax>(std::move(metadata_snapshot), index);
 }
 
-void minmaxIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & /*settings*/)
+void minmaxIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & /*settings*/)
 {
-    if (attach)
+    if (is_stored_definition)
         return;
 
     for (const auto & column : index.sample_block)
