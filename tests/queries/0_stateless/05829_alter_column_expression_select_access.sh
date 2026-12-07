@@ -28,7 +28,7 @@ ALTER TABLE $db.records MODIFY COLUMN public String TTL d + INTERVAL 1 DAY; -- {
 ALTER TABLE $db.records ADD COLUMN c1 String ALIAS secret; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.records ADD COLUMN c2 String DEFAULT arrayStringConcat(arrayMap(x -> concat(x, secret), [public])); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.records ADD COLUMN c3 String ALIAS t.a; -- { serverError ACCESS_DENIED }
-SELECT groupArray(public) FROM $db.records;
+SELECT groupArray(public) FROM (SELECT public FROM $db.records ORDER BY id);
 EOF
 
 echo "-- metadata unchanged"
@@ -48,7 +48,7 @@ echo "-- allowed after GRANT SELECT(secret)"
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT(secret) ON $db.records TO $user"
 ${CLICKHOUSE_CLIENT} --user "$user" <<EOF
 ALTER TABLE $db.records MODIFY COLUMN public String ALIAS secret;
-SELECT groupArray(public) FROM $db.records;
+SELECT groupArray(public) FROM (SELECT public FROM $db.records ORDER BY id);
 EOF
 
 ${CLICKHOUSE_CLIENT} --query "SELECT name, default_kind, default_expression FROM system.columns WHERE database = '$db' AND table = 'records' ORDER BY position"
