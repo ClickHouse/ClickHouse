@@ -11,6 +11,12 @@ TEMP = "/tmp"
 
 LLVM_VERSION = "23"
 
+# The compiler and the linker are built from ClickHouse's fork of LLVM: the release branch of LLVM
+# with the fixes that are not in a release of LLVM. The first one is for the crash of the
+# `MergeFunctions` pass with `-mergefunc-use-aliases`
+# (https://github.com/ClickHouse/ClickHouse/issues/137457).
+LLVM_REPO = "https://github.com/ClickHouse/llvm-project.git"
+LLVM_BRANCH = f"ClickHouse/toolchain-{LLVM_VERSION}.x"
 LLVM_SOURCE_DIR = f"{TEMP}/llvm-project"
 NINJA_SOURCE_DIR = f"{TEMP}/ninja-src"
 NINJA_BUILD_DIR = f"{TEMP}/ninja-build"
@@ -287,10 +293,10 @@ def main():
         results.append(
             Result.from_commands_run(
                 name="Clone LLVM",
-                command=(
-                    f"git clone --depth 1 --branch release/{LLVM_VERSION}.x"
-                    f" https://github.com/llvm/llvm-project.git {LLVM_SOURCE_DIR}"
-                ),
+                command=[
+                    f"git clone --depth 1 --branch {LLVM_BRANCH} {LLVM_REPO} {LLVM_SOURCE_DIR}",
+                    f"git -C {LLVM_SOURCE_DIR} log -1 --format='LLVM commit %H'",
+                ],
                 retries=3,
             )
         )

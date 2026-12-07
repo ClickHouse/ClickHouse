@@ -77,6 +77,20 @@ protected:
     /// See `setRangesReadSink`. Maintained by the buffers that read from a file.
     CompressedBlockRanges * ranges_read = nullptr;
 
+    /// A block that touches the last range extends it instead of taking a range of its own: one that follows it,
+    /// from reading on, one that precedes it, from reading backwards, or one inside it, from loading a block again.
+    void recordBlockRead(size_t begin, size_t end)
+    {
+        if (!ranges_read->empty() && begin <= ranges_read->back().second && ranges_read->back().first <= end)
+        {
+            auto & last = ranges_read->back();
+            last.first = std::min(last.first, begin);
+            last.second = std::max(last.second, end);
+        }
+        else
+            ranges_read->emplace_back(begin, end);
+    }
+
 public:
     /// 'compressed_in' could be initialized lazily, but before first call of 'readCompressedData'.
     explicit CompressedReadBufferBase(ReadBuffer * in = nullptr, bool allow_different_codecs_ = false, bool external_data_ = false);
@@ -92,7 +106,7 @@ public:
     }
 
     /// Makes the buffer append the range in the file, [offset, offset + compressed size with the header and the checksum),
-    /// of every block it decompresses or takes decompressed from a cache, every time it loads it.
+    /// of every block it decompresses or takes decompressed from a cache, every time it loads it. `nullptr` stops it.
     void setRangesReadSink(CompressedBlockRanges * ranges_read_) { ranges_read = ranges_read_; }
 
     /// Identifies the column this buffer reads, see LZ4StatisticsHint.h.

@@ -70,7 +70,9 @@ inline bool isInsideFiber()
 class [[nodiscard]] ThreadModeScope
 {
 public:
-    ThreadModeScope() noexcept {}
+    /// Not `= default`: the constructor is provided by the user, so that a variable of this type, which nothing reads,
+    /// is not reported as unused when Silk is not available.
+    ThreadModeScope() noexcept {} /// NOLINT(modernize-use-equals-default, hicpp-use-equals-default)
 };
 
 }

@@ -51,7 +51,7 @@ namespace
         {
             if (left.hasProperty(left_key))
             {
-                return right.hasProperty(right_key) && (left.getRawString(left_key) == right.getRawString(right_key));
+                return right.hasProperty(right_key) && (left.getString(left_key) == right.getString(right_key));
             }
 
             return !right.hasProperty(right_key);
