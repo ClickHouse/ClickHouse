@@ -170,6 +170,9 @@ public:
     static KindStack stringToKindStack(const String & str);
     /// Check if provided kind stack contains specific kind.
     static bool hasKind(const KindStack & kind_stack, Kind kind);
+    /// Throws INCORRECT_DATA if the stack does not start with Default, is not in the canonical order
+    /// (repeats are not in this order), or has a kind that is not in `allowed_kinds`.
+    static void checkKindStack(const KindStack & kind_stack, KindSet allowed_kinds);
 
     /** Binary serialization for range of values in column - for writing to disk/network, etc.
       *

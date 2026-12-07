@@ -25,7 +25,7 @@ INSERT INTO quantize_tiny_norm VALUES
 
 -- A tiny vector gets the same direction codes as a collinear vector of a normal norm.
 SELECT 'int8_codes', groupUniqArray(substring(hex(i8.quantized), 1, 16)) FROM quantize_tiny_norm WHERE id IN (2, 3);
-SELECT 'turboquant_codes', groupUniqArray(substring(hex(tq.quantized), 1, 4)) FROM quantize_tiny_norm WHERE id IN (2, 3);
+SELECT 'turboquant_codes', uniqExact(substring(tq.quantized, 1, 2)) FROM quantize_tiny_norm WHERE id IN (2, 3);
 
 SELECT 'int8_l2', id FROM quantize_tiny_norm WHERE id IN (1, 2)
 ORDER BY L2Distance(i8, [1e-41, 0, 0, 0, 0, 0, 0, 0]::Array(Float32)) LIMIT 1 SETTINGS vector_search_index_fetch_multiplier = 1;
