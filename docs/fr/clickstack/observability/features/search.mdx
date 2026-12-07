@@ -68,6 +68,14 @@ Pour ventiler ce volume, utilisez le contrôle **Regrouper Par** situé au-dessu
 
 Cliquez sur **Appliquer** pour mettre à jour l&#39;histogramme. Pour supprimer le regroupement, cliquez sur **Clear**, puis sur **Appliquer**. **Reset to default** rétablit le regroupement par défaut de la source.
 
+### Barre latérale des filtres {#filter-sidebar}
+
+La barre latérale des filtres répertorie les champs et leurs valeurs. Sélectionnez une valeur pour filtrer sur celle-ci.
+
+* Par défaut, la barre latérale suggère des valeurs sans tenir compte de la recherche ni des filtres en cours ; une valeur sélectionnée peut donc ne renvoyer aucun résultat. Pour que les suggestions en tiennent compte, ouvrez **Filter Settings** (l&#39;icône en forme d&#39;engrenage) et décochez **Show All Values**.
+* Les colonnes `Map`, telles que `LogAttributes` et `ResourceAttributes`, sont regroupées sous leur nom de colonne. Les groupes volumineux disposent de leur propre champ **Search keys...**.
+* Chaque colonne `Map` récupère ses propres clés, de sorte qu&#39;une colonne volumineuse n&#39;empiète pas sur les autres. Pour afficher davantage de clés par colonne, augmentez **Filter Keys Fetch Limit** dans les [paramètres de requête](/fr/clickstack/observability/managing/config#query-settings).
+
 ### Syntaxe de recherche SQL {#sql-syntax}
 
 Vous pouvez, si vous le souhaitez, basculer les champs de recherche en mode SQL. Ce mode accepte toute
@@ -79,6 +87,12 @@ d&#39;exprimer avec la syntaxe Lucene.
 Pour définir les colonnes à afficher dans les résultats de recherche, vous pouvez utiliser le champ
 `SELECT`. Il s&#39;agit d&#39;une expression SQL `SELECT` qui indique les colonnes à sélectionner dans la page de recherche.
 Les alias ne sont pas pris en charge pour le moment (par ex., vous ne pouvez pas utiliser `column as "alias"`).
+
+### Copier et exporter des lignes {#copy-export-rows}
+
+Sélectionnez des lignes dans le tableau des résultats à l&#39;aide des cases à cocher qui apparaissent au survol d&#39;une ligne, et cliquez sur une case à cocher en maintenant la touche `Shift` enfoncée pour sélectionner une plage. Ouvrez ensuite le menu de sélection au-dessus du tableau (par exemple **3 selected**) et choisissez **Download CSV**, **Copy as CSV**, **Copy as JSON** ou **Clear selection**.
+
+L&#39;exportation ne contient que les lignes sélectionnées et les colonnes actuellement affichées. La sélection de lignes désactive le suivi en temps réel. Effectuez l&#39;exportation avant de relancer la recherche ou de modifier l&#39;intervalle de temps ou l&#39;ordre de tri, car ces actions peuvent effacer la sélection.
 
 ## Recherches enregistrées {#saved-searches}
 

@@ -96,14 +96,14 @@ Ouvrez **Paramètres de l’équipe → Intégrations** pour gérer les webhooks
 
 Ouvrez **Paramètres de l’équipe → Paramètres de requête** pour ajuster la façon dont l’application interroge ClickHouse. Sélectionnez **Modifier** à côté d’un paramètre pour le modifier. L’onglet est signalé comme **Expérimental** dans l’UI.
 
-| Paramètre                             | Rôle                                                                                                                         |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| **Search Row Limit**                  | Limite le nombre de lignes renvoyées par requête sur la page Recherche et dans les tuiles de tableau de bord de recherche.   |
-| **Query Timeout (seconds)**           | Définit le temps d’exécution maximal d’une requête.                                                                          |
-| **Max Rows to Read (METADATA ONLY)**  | Limite le nombre de lignes de table parcourues par les requêtes de métadonnées.                                              |
-| **Filter Keys Fetch Limit**           | Détermine le nombre de clés de filtre récupérées lorsque vous sélectionnez **More filters** sur la page Recherche.           |
-| **Field Metadata Queries**            | Détermine si l’application récupère les métadonnées des champs depuis ClickHouse.                                            |
-| **Parallelize Queries When Possible** | Permet aux requêtes fenêtrées éligibles de s’exécuter en parallèle, ce qui peut augmenter la charge maximale sur ClickHouse. |
+| Paramètre                             | Rôle                                                                                                                                              |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Search Row Limit**                  | Limite le nombre de lignes renvoyées par requête sur la page Recherche et dans les vignettes de tableau de bord de recherche.                        |
+| **Query Timeout (seconds)**           | Définit le temps d’exécution maximal d’une requête.                                                                                               |
+| **Max Rows to Read (METADATA ONLY)**  | Limite le nombre de lignes de table parcourues par les requêtes de métadonnées.                                                                   |
+| **Filter Keys Fetch Limit**           | Définit le nombre de clés que la barre latérale de filtres de la page Recherche récupère pour chaque colonne `Map`. La valeur par défaut est 100. |
+| **Field Metadata Queries**            | Détermine si l’application récupère les métadonnées des champs depuis ClickHouse.                                                                 |
+| **Parallelize Queries When Possible** | Permet aux requêtes fenêtrées éligibles de s’exécuter en parallèle, ce qui peut augmenter la charge maximale sur ClickHouse.                      |
 
 L’onglet propose également des réglages pour le seuil de blocage souple de l’histogramme de recherche et pour les durées des fenêtres de recherche. Utilisez **Reset to default** pour rétablir les valeurs par défaut des paramètres de requête.
 
