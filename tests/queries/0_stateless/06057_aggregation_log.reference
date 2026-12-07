@@ -21,6 +21,10 @@ key64	1	1	1	1	1	1000
 Aggregating	0	0	0	1	100000	1000
 Aggregating	0	0	0	1	100000	1000
 MergingAggregated	1	1	1	1	2000	1000
+-- in subquery
+2	2	['key64','without_key']	[1,100000]
+-- scalar subquery
+without_key	[]	['sum']	100000	1
 -- exception
 ExceptionWhileProcessing	158	
 -- disabled

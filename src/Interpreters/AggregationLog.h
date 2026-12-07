@@ -8,12 +8,17 @@
 #include <Storages/ColumnsDescription.h>
 #include <base/types.h>
 
+#include <base/defines.h>
+
 #include <chrono>
+#include <mutex>
 #include <optional>
 
 
 namespace DB
 {
+
+class QueryPipeline;
 
 /// One aggregation a query executed: an `AggregatingStep`, a `MergingAggregatedStep` or another step that runs
 /// the processors of an aggregation, on this server.
@@ -95,6 +100,30 @@ public:
         UInt64 normalized_query_hash,
         Int32 exception_code,
         std::chrono::system_clock::time_point time);
+};
+
+/// The rows of `system.aggregation_log` of one query, owned by the query context while the query runs.
+///
+/// The aggregations of the main pipeline are collected when the query finishes. A query also runs pipelines apart from
+/// it, which finish earlier: the sets of `IN` subqueries built in place for index analysis and the scalar subqueries.
+/// Their rows are collected when they finish (see `collectPipeline`) and kept here until the rows of the query are
+/// written.
+class AggregationLogCollector
+{
+public:
+    /// Collects the aggregations of a pipeline that the query ran apart from its main one, while its processors exist.
+    /// Does nothing for a query that writes no `system.aggregation_log` rows.
+    static void collectPipeline(const QueryPipeline & pipeline, const ContextPtr & context);
+
+    /// The rows collected so far, followed by `last`, the rows of the main pipeline.
+    AggregationLogElements take(AggregationLogElements last);
+
+private:
+    /// A query that runs many pipelines apart, as one with many scalar subqueries, keeps the first rows only.
+    static constexpr size_t max_elements = 1024;
+
+    std::mutex mutex;
+    AggregationLogElements elements TSA_GUARDED_BY(mutex);
 };
 
 }

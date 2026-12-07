@@ -1670,7 +1670,7 @@ The statistics come from counters that are updated once per hash table when its 
 
 The times are the times the pipeline executor measures for the processors of the aggregation step, so they are filled only when [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) is enabled (the default). They are summed over the threads, so they can be larger than the duration of the query.
 
-An aggregation that ran in a pipeline which finished before the query, such as the one of a scalar subquery, is not logged.
+The aggregations of the pipelines that a query runs apart from its main one, the scalar subqueries and the `IN` subqueries whose sets are built for index analysis, are logged with the query too. Their `plan_step` is unique within the query as well.
 
 ## Key names {#key-names}
 

@@ -803,8 +803,9 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
 
     /// The aggregators and the processors that ran them are gone once the pipeline is reset.
     std::shared_ptr<const AggregationLogElements> aggregation_log_elements;
-    if (context->isAggregationLogEnabled())
-        aggregation_log_elements = std::make_shared<const AggregationLogElements>(AggregationLog::collect(query_pipeline.getProcessors(), context));
+    if (auto aggregation_log_collector = context->getAggregationLogCollector())
+        aggregation_log_elements = std::make_shared<const AggregationLogElements>(
+            aggregation_log_collector->take(AggregationLog::collect(query_pipeline.getProcessors(), context)));
 
     /// Reset pipeline before fetching profile counters
     query_pipeline.reset();
@@ -4085,14 +4086,15 @@ static BlockIO executeQueryImpl(
 
                     /// Written where the `system.query_log` row of the exception is, see `logQueryException`.
                     const auto & query_settings = context->getSettingsRef();
-                    if (context->isAggregationLogEnabled() && elem.type >= query_settings[Setting::log_queries_min_type]
+                    if (auto aggregation_log_collector = context->getAggregationLogCollector(); aggregation_log_collector
+                        && elem.type >= query_settings[Setting::log_queries_min_type]
                         && static_cast<Int64>(elem.query_duration_ms) >= query_settings[Setting::log_queries_min_query_duration_ms].totalMilliseconds())
                     {
                         try
                         {
                             AggregationLog::addElements(
                                 context,
-                                AggregationLog::collect(query_pipeline.getProcessors(), context),
+                                aggregation_log_collector->take(AggregationLog::collect(query_pipeline.getProcessors(), context)),
                                 normalized_query_hash,
                                 elem.exception_code,
                                 std::chrono::system_clock::now());

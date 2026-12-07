@@ -25,6 +25,7 @@
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
 #include <Processors/Transforms/MergingAggregatedTransform.h>
 #include <Processors/Transforms/RadixUniqExactTransform.h>
+#include <QueryPipeline/QueryPipeline.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
@@ -532,6 +533,39 @@ void AggregationLog::addElements(
             e.exception_code = exception_code;
         });
     }
+}
+
+void AggregationLogCollector::collectPipeline(const QueryPipeline & pipeline, const ContextPtr & context)
+{
+    auto collector = context->getAggregationLogCollector();
+    if (!collector)
+        return;
+
+    auto collected = AggregationLog::collect(pipeline.getProcessors(), context);
+    if (collected.empty())
+        return;
+
+    std::lock_guard lock(collector->mutex);
+    for (auto & element : collected)
+    {
+        if (collector->elements.size() >= max_elements)
+            break;
+        collector->elements.push_back(std::move(element));
+    }
+}
+
+AggregationLogElements AggregationLogCollector::take(AggregationLogElements last)
+{
+    AggregationLogElements result;
+    {
+        std::lock_guard lock(mutex);
+        result = std::move(elements);
+        elements.clear();
+    }
+    result.reserve(result.size() + last.size());
+    for (auto & element : last)
+        result.push_back(std::move(element));
+    return result;
 }
 
 }

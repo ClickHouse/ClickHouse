@@ -812,8 +812,8 @@ protected:
 
     QueryMetadataCacheWeakPtr query_metadata_cache;
     QueryPlanLogCapturePtr query_plan_log_capture;
-    /// The query writes the rows of its aggregations to `system.aggregation_log`.
-    bool aggregation_log_enabled = false;
+    /// The rows of the aggregations of the query for `system.aggregation_log`, set when the query writes them.
+    AggregationLogCollectorPtr aggregation_log_collector;
 
     NameToNameMap query_parameters;   /// Dictionary with query parameters for prepared statements.
                                                      /// (key=name, value)
@@ -996,9 +996,9 @@ public:
     QueryPlanLogCapturePtr getPlanLogCapture() const;
 
     /// Makes the query write a row to `system.aggregation_log` for every aggregation it executed. Call on the query context.
-    void enableAggregationLog() { aggregation_log_enabled = true; }
-    /// Whether the query this context belongs to writes `system.aggregation_log` rows.
-    bool isAggregationLogEnabled() const;
+    void enableAggregationLog();
+    /// The collector of the query this context belongs to, or nullptr when the query writes no `system.aggregation_log` rows.
+    AggregationLogCollectorPtr getAggregationLogCollector() const;
 
     /// With `fallback_policy_name`, the temporary data that the cache has no space for is written to the volume of that policy.
     void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name = {});

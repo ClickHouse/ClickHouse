@@ -10952,11 +10952,16 @@ QueryPlanLogCapturePtr Context::getPlanLogCapture() const
     return getQueryContext()->query_plan_log_capture;
 }
 
-bool Context::isAggregationLogEnabled() const
+void Context::enableAggregationLog()
+{
+    aggregation_log_collector = std::make_shared<AggregationLogCollector>();
+}
+
+AggregationLogCollectorPtr Context::getAggregationLogCollector() const
 {
     if (!hasQueryContext())
-        return false;
-    return getQueryContext()->aggregation_log_enabled;
+        return nullptr;
+    return getQueryContext()->aggregation_log_collector;
 }
 
 ServerSettings Context::getServerSettingsCopy() const
