@@ -251,7 +251,7 @@ TTLTransform::TTLTransform(
         algorithms.emplace_back(std::make_unique<TTLAggregationAlgorithm>(
                 getExpressions(group_by_ttl, subqueries_for_sets, context), group_by_ttl,
                 old_ttl_infos.group_by_ttl[group_by_ttl.result_column], current_time_, force_,
-                getOutputPort().getHeader(), storage_, metadata_snapshot_));
+                getOutputPort().getHeader(), data_part->getColumns(), storage_, metadata_snapshot_));
 
     const auto column_ttls = metadata_snapshot_->getColumnTTLs();
 
