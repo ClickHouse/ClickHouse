@@ -27,7 +27,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE DATABASE \`$DB\` ENGINE = Atomic SETTINGS lazy_load_tables = 1;
     CREATE TABLE \`$DB\`.ref (x UInt64) ENGINE = MergeTree ORDER BY x;
     CREATE TABLE \`$DB\`.a_log (x UInt64) ENGINE = Log;
-    CREATE TABLE \`$DB\`.broken (x UInt64, CONSTRAINT c CHECK x < (SELECT max(x) FROM \`$DB\`.ref)) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE \`$DB\`.broken (x UInt64, CONSTRAINT c CHECK x NOT IN (SELECT x FROM \`$DB\`.ref)) ENGINE = MergeTree ORDER BY x;
     CREATE TABLE \`$DB\`.valid (x UInt64) ENGINE = MergeTree ORDER BY x;
     INSERT INTO \`$DB\`.valid VALUES (1);
     GRANT SHOW DATABASES ON *.* TO \`$USER\`;

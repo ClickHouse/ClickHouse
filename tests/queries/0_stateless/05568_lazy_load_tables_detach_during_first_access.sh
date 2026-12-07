@@ -4,7 +4,7 @@
 # no-shared-merge-tree: the table engine is replaced.
 
 # The first access to a table that is not loaded yet races with `DETACH TABLE`. Loading the table analyzes a
-# constraint with a scalar subquery, which looks up a table in the same database and takes the database mutex,
+# constraint with a subquery, which looks up a table in the same database and takes the database mutex,
 # while `DETACH` holds the database mutex and asks the table for its engine name to update the metrics.
 # Asking for the name must not wait for the load, otherwise both queries hang.
 
@@ -18,7 +18,7 @@ $CLICKHOUSE_CLIENT -m -q "
     DROP DATABASE IF EXISTS ${DB};
     CREATE DATABASE ${DB} ENGINE = Atomic SETTINGS lazy_load_tables = 1;
     CREATE TABLE ${DB}.ref (x UInt64) ENGINE = Memory;
-    CREATE TABLE ${DB}.t (id UInt64, CONSTRAINT c CHECK id < (SELECT count() + 100 FROM ${DB}.ref)) ENGINE = MergeTree ORDER BY id;
+    CREATE TABLE ${DB}.t (id UInt64, CONSTRAINT c CHECK id NOT IN (SELECT x FROM ${DB}.ref)) ENGINE = MergeTree ORDER BY id;
 "
 
 for _ in {1..30}
