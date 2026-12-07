@@ -52,12 +52,12 @@ def test_string_aggregation_compatibility(started_cluster):
     # serializes the strings inside such a key without a zero byte at the end, and the older ones with
     # it: the 25.6 node keeps the byte after every value of a `String` column, and the 26.11 node adds
     # it because of its `serialize_string_in_memory_with_zero_byte` setting. The hash of the serialized
-    # key numbers the two-level buckets, so servers below revision 54499 are fenced off by
+    # key numbers the two-level buckets, so servers below revision 54500 are fenced off by
     # `DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD`: the initiator zeroes the
     # two-level thresholds for them, and a current shard answering an older initiator disables
     # two-level aggregation itself. Without the fence, the same key lands in different buckets on the
     # two servers and comes back twice (20000 instead of 10000). The 26.11 node is at revision 54497,
-    # the previous boundary, so revision 54499 alone fences it off. The 25.6 node is below the previous
+    # the previous boundary, so revision 54500 alone fences it off. The 25.6 node is below the previous
     # boundaries as well, so it would pass without that revision.
     def create_tables(table, node, other_node_name):
         node.query(
