@@ -2089,6 +2089,65 @@ TEST(MinLZTest, ScratchIsUnderMemoryLimit)
     EXPECT_GE(scratch.allocatedBytes(), 4096 + 8192);
 }
 
+/// The memory limit applies to the working memory of the codec the same way whether a context is new or from a pool:
+/// what happens to a query that has no memory for it does not depend on what other queries left in the pools.
+TEST(MinLZTest, PooledContextIsUnderMemoryLimit)
+{
+    MainThreadStatus::getInstance();
+    auto & thread_tracker = CurrentThread::get().memory_tracker;
+
+    const auto codec = CompressionCodecFactory::instance().get("MinLZ", 6);
+    const auto data = generateDataForMinLZ(0, 1 << 20, 1);
+    const char * const source = reinterpret_cast<const char *>(data.data());
+    const UInt32 source_size = static_cast<UInt32>(data.size());
+    PaddedPODArray<char> first(codec->getCompressedReserveSize(source_size));
+    PaddedPODArray<char> second(first.size());
+
+    /// The encoder of the level 6 needs megabytes for this much data: the context of this call goes to a pool.
+    const UInt32 first_size = codec->compress(source, source_size, first.data());
+
+    const Int64 saved_untracked_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_hard_limit = thread_tracker.getHardLimit();
+    auto lift_limit = [&]
+    {
+        thread_tracker.setHardLimit(saved_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_limit;
+    };
+    SCOPE_EXIT_SAFE(lift_limit());
+
+    /// Every charge reaches the tracker at once.
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    thread_tracker.resetCounters();
+    thread_tracker.setHardLimit(1 << 20);
+
+    bool thrown = false;
+    int code = 0;
+    try
+    {
+        codec->compress(source, source_size, second.data());
+    }
+    catch (const Exception & e)
+    {
+        thrown = true;
+        code = e.code();
+    }
+    const Int64 charged_after_refusal = thread_tracker.get();
+
+    /// Lift the limit before anything else: the assertions allocate.
+    lift_limit();
+
+    ASSERT_TRUE(thrown) << "the compression was expected to fail under the memory limit";
+    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+    /// The charge for the context that the call did not get is not left behind.
+    EXPECT_LT(charged_after_refusal, 1 << 20);
+
+    /// The context is where it was, and the codec writes the same data as before.
+    const UInt32 second_size = codec->compress(source, source_size, second.data());
+    ASSERT_EQ(first_size, second_size);
+    EXPECT_EQ(0, memcmp(first.data(), second.data(), first_size));
+}
+
 #if USE_X86_64_MULTITARGET_CODE
 
 /// The kernels with AVX-512 of `MinLZ` are chosen at run time, and the machines of CI have AVX-512, so the kernels

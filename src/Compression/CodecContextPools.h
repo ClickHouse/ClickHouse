@@ -164,4 +164,28 @@ inline void chargeQueryForPooledContext(Int64 bytes)
     total_memory_tracker.adjustWithUntrackedMemory(-bytes);
 }
 
+/// Charges the query for a context that it took out of a pool the way an allocation of the same size is charged:
+/// the memory limits are checked, and if one is exceeded, `MEMORY_LIMIT_EXCEEDED` is thrown and nothing is charged.
+/// So whether a query that has no memory for the context fails does not depend on what was in the pools.
+inline void chargeQueryForTakenContextWithLimits(Int64 bytes)
+{
+    /// The global tracker counts the context already. It is taken from there first, so that the context
+    /// is not counted twice when the limits are checked.
+    {
+        MemoryTrackerBlockerInThread blocker(VariableContext::Global);
+        total_memory_tracker.adjustWithUntrackedMemory(-bytes);
+    }
+
+    try
+    {
+        std::ignore = CurrentMemoryTracker::alloc(bytes);
+    }
+    catch (...)
+    {
+        MemoryTrackerBlockerInThread blocker(VariableContext::Global);
+        total_memory_tracker.adjustWithUntrackedMemory(bytes);
+        throw;
+    }
+}
+
 }

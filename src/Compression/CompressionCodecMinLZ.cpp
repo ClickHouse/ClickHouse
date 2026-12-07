@@ -89,8 +89,9 @@ using DecompressionContext = Context<Direction::Decompression, 2_MiB, 1>;
 
 /// A context for the time of compressing data: from a pool, or a new one. It goes back to a pool afterwards.
 /// A pooled context is charged to the query while the query uses it; a new one is charged by its own allocations,
-/// as is what a context grows by. The working memory is from `Allocator`, so the memory limit of the query applies
-/// to it: an encoder that needs more memory than the query may have throws `MEMORY_LIMIT_EXCEEDED`.
+/// as is what a context grows by. The memory limits apply the same way in both cases: the working memory is from
+/// `Allocator`, and the charge for a context from a pool is checked as an allocation of its size is. So an encoder
+/// that needs more memory than the query may have throws `MEMORY_LIMIT_EXCEEDED`, whatever is in the pools.
 /// Taking a context from a pool and returning it allocate nothing.
 class CompressionContextHolder
 {
@@ -98,10 +99,27 @@ public:
     explicit CompressionContextHolder(int level)
         : context(Pools::take(poolIndexFor(level)))
     {
-        if (context)
-            chargeQueryForPooledContext(context->trackedSize());
-        else
+        if (!context)
+        {
             context = std::make_unique<CompressionContext>(poolIndexFor(level));
+            return;
+        }
+
+        try
+        {
+            chargeQueryForTakenContextWithLimits(context->trackedSize());
+        }
+        catch (...)
+        {
+            /// The query has no memory for the context and is not charged for it: the context goes back
+            /// as it was taken, or is freed as the memory of the server that it is.
+            if (!Pools::tryPut(context))
+            {
+                ServerOwnedMemoryScope server_owned;
+                context.reset();
+            }
+            throw;
+        }
     }
 
     ~CompressionContextHolder()
