@@ -1,3 +1,4 @@
+#include <IO/PlatformFileIO.h>
 #include <Client/AI/AIAgentDisplay.h>
 #include <Client/ClientBaseHelpers.h>
 #include <Client/ClientSlashCommands.h>
@@ -5,6 +6,7 @@
 #include <Client/ReplxxLineReader.h>
 #include <Parsers/Lexer.h>
 #include <base/errnoToString.h>
+#include <base/pathToString.h>
 
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>
@@ -18,17 +20,18 @@
 #include <chrono>
 #include <cerrno>
 #include <cstring>
+#include <functional>
+#include <limits>
+#include <csignal>
+#include <sys/types.h>
+#if !defined(OS_WINDOWS)
 #include <unistd.h>
-
+#include <sys/file.h>
+#include <sys/wait.h>
+#endif
 #if defined(OS_DARWIN)
 #    include <dlfcn.h>
 #endif
-#include <functional>
-#include <limits>
-#include <sys/file.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <csignal>
 #include <fcntl.h>
 #include <fstream>
 #include <filesystem>
@@ -37,11 +40,19 @@
 #include <Common/quoteString.h>
 #include "config.h" // USE_CLIENT_AI
 
+#if defined(OS_WINDOWS)
+#include <Poco/UnWindows.h>
+#include <io.h>
+#endif
+
 namespace
 {
 
 /// How many as-you-type hint rows to show at once (mirrors the Web UI completion window).
 constexpr size_t HINTS_MAX_ROWS = 5;
+
+/// The command of the AI-chat mode that chooses the AI provider (see `Options::suggest_ai_login`).
+constexpr std::string_view AI_LOGIN_COMMAND = "login";
 
 /// Extract identifier-like words from a query so they can be prioritized in completions/hints
 /// (column names, aliases, etc. typed elsewhere in the same query). Uses the SQL lexer so that
@@ -125,6 +136,12 @@ std::string getEditor()
 /// See comments in ShellCommand::executeImpl()
 int executeCommand(char * const argv[])
 {
+#if defined(OS_WINDOWS)
+    /// Spawning a child is `vfork` plus `execvp` plus `waitpid` here, none of which Windows has -
+    /// it has `CreateProcess`, which is a different shape. This is only reached by the feature
+    /// that hands the buffer to another program: `EDITOR`.
+    throw std::runtime_error(fmt::format("Running '{}' is not implemented on Windows", argv[0]));
+#else
 #if defined(OS_DARWIN)
     /// x86_64 macOS binds library symbols lazily (there is no `-z now` there), and binding `vfork` in the call itself
     /// can deadlock in a multithreaded program. So resolve it before the call. Elsewhere everything is bound at startup.
@@ -175,6 +192,7 @@ int executeCommand(char * const argv[])
         throw std::runtime_error(fmt::format("Child process was stopped by signal {}", WSTOPSIG(status)));
 
     throw std::runtime_error("Child process was not exited normally by unknown reason");
+#endif
 }
 
 void writeRetry(int fd, const std::string & data)
@@ -185,7 +203,7 @@ void writeRetry(int fd, const std::string & data)
 
     while (bytes_written != offset)
     {
-        ssize_t res = ::write(fd, begin + bytes_written, offset - bytes_written);
+        Int64 res = DB::platformWrite(fd, begin + bytes_written, offset - bytes_written);
         if ((-1 == res || 0 == res) && errno != EINTR)
             throw std::runtime_error(fmt::format("Cannot write to {}: {}", fd, errnoToString()));
         bytes_written += res;
@@ -211,14 +229,23 @@ public:
     explicit TemporaryFile(const char * pattern)
         : path(pattern)
     {
+#if defined(OS_WINDOWS)
+        /// The Windows CRT has neither `mkstemp` nor `mkstemps`; `_mktemp_s` only produces a name.
+        /// Only the features that hand the buffer to another program need a temporary file, and
+        /// those cannot start one on Windows anyway - see `executeCommand`.
+        throw std::runtime_error("Creating a temporary file for an external editor is not implemented on Windows");
+#else
         size_t dot_pos = path.rfind('.');
         if (dot_pos != std::string::npos)
             fd = ::mkstemps(path.data(), static_cast<int>(path.size() - dot_pos));
         else
             fd = ::mkstemp(path.data());
+#endif
 
+#if !defined(OS_WINDOWS)
         if (-1 == fd)
             throw std::runtime_error(fmt::format("Cannot create temporary file {}: {}", path, errnoToString()));
+#endif
     }
     ~TemporaryFile()
     {
@@ -300,9 +327,13 @@ std::string replxx_now_ms_str()
 /// will take lots of time (getline() + tons of reallocations).
 ///
 /// NOTE: this code uses std::ifstream/std::ofstream like original replxx code.
+///
+/// The streams are opened by `std::filesystem::path` rather than by the string: the path is
+/// UTF-8, and on Windows a narrow string given to a stream constructor is interpreted through
+/// the active code page, so a profile directory outside it would silently lose its history.
 void convertHistoryFile(const std::string & path, replxx::Replxx & rx)
 {
-    std::ifstream in(path);
+    std::ifstream in(pathFromString(path));
     if (!in)
     {
         rx.print("Cannot open %s reading (for conversion): %s\n",
@@ -339,7 +370,7 @@ void convertHistoryFile(const std::string & path, replxx::Replxx & rx)
     rx.print("The history file (%s) is in old format. %zu lines, %zu unique lines.\n",
         path.c_str(), lines_size, lines.size());
 
-    std::ofstream out(path);
+    std::ofstream out(pathFromString(path));
     if (!out)
     {
         rx.print("Cannot open %s for writing (for conversion): %s\n",
@@ -359,6 +390,17 @@ void convertHistoryFile(const std::string & path, replxx::Replxx & rx)
 
 namespace DB
 {
+
+bool ReplxxLineReader::canRenderTo([[maybe_unused]] int out_fd)
+{
+#if defined(OS_WINDOWS)
+    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(out_fd));
+    DWORD mode = 0;
+    return handle != INVALID_HANDLE_VALUE && GetConsoleMode(handle, &mode);
+#else
+    return true;
+#endif
+}
 
 ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
     : LineReader
@@ -380,6 +422,7 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
     , enable_ai_chat(options.enable_ai_chat)
     , enable_suggestion_hints(options.enable_suggestion_hints)
     , editor(getEditor())
+    , ai_login_hint_pending(options.suggest_ai_login && options.enable_ai_chat && options.enable_hints && highlighter)
 {
     using Replxx = replxx::Replxx;
 
@@ -387,7 +430,8 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
 
     if (!history_file_path.empty())
     {
-        history_file_fd = open(history_file_path.c_str(), O_RDWR | O_CREAT, 0666);
+        /// Through `platformOpenFile`, so that on Windows the UTF-8 name is not decoded in the ANSI code page.
+        history_file_fd = DB::platformOpenFile(history_file_path, O_RDWR | O_CREAT, 0666);
         if (history_file_fd < 0)
         {
             rx.print("Open of history file failed: %s\n", errnoToString().c_str());
@@ -396,18 +440,30 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         {
             convertHistoryFile(history_file_path, rx);
 
-            if (flock(history_file_fd, LOCK_SH))
+            if (DB::platformLockFileShared(history_file_fd, /*blocking*/ true))
             {
                 rx.print("Shared lock of history file failed: %s\n", errnoToString().c_str());
             }
             else
             {
+#if defined(OS_WINDOWS)
+                /// replxx's `history_load(std::string)` opens the file by the narrow path, which
+                /// the CRT interprets through the active code page; the path is UTF-8. Open the
+                /// stream by `std::filesystem::path` - wide on Windows - and hand replxx the
+                /// stream instead.
+                std::ifstream history_in(pathFromString(history_file_path));
+                if (history_in)
+                    rx.history_load(history_in);
+                else
+                    rx.print("Loading history failed: %s\n", errnoToString().c_str());
+#else
                 if (!rx.history_load(history_file_path))
                 {
                     rx.print("Loading history failed: %s\n", errnoToString().c_str());
                 }
+#endif
 
-                if (flock(history_file_fd, LOCK_UN))
+                if (DB::platformUnlockFile(history_file_fd))
                 {
                     rx.print("Unlock of history file failed: %s\n", errnoToString().c_str());
                 }
@@ -510,6 +566,10 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
             hint_completions_context.clear();
             hint_completions_context_size = 0;
 
+            /// Decided before anything else: an input that is not the beginning of `login` ends
+            /// the hint of the AI-chat mode, also when it is displayed without hints below.
+            const bool show_ai_login_hint = updateAILoginHint();
+
             /// A line that was just displayed programmatically (recalled from history, found by a
             /// history search, pasted, brought back from the editor) must not pop hints by itself:
             /// with hints visible, the next Up/Down press would navigate the hints instead of the
@@ -540,6 +600,14 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
                 }
                 return hints_to_show;
             };
+
+            /// The command that chooses the AI provider, on the line the AI-chat mode was first
+            /// entered on. The hint replaces whatever of the command is typed already.
+            if (show_ai_login_hint)
+            {
+                context_size = static_cast<int>(context.size());
+                return show(replxx::Replxx::hints_t{String(AI_LOGIN_COMMAND)}, context_size);
+            }
 
             /// The `/`-commands of the client are hinted at the beginning of the input, in both the
             /// SQL and the AI-chat mode (they run as commands in both), as soon as the `/` is typed.
@@ -842,10 +910,25 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         /// it never triggers the old-style completion list. Otherwise it just moves the cursor.
         rx.bind_key(Replxx::KEY::RIGHT, [this](char32_t code)
         {
+            if (acceptAILoginHint())
+                return Replxx::ACTION_RESULT::CONTINUE;
             if (hintChosen())
                 return rx.invoke(Replxx::ACTION::COMPLETE_LINE, code);
             return rx.invoke(Replxx::ACTION::MOVE_CURSOR_RIGHT, code);
         });
+
+        /// Tab accepts the `login` hint of the AI-chat mode as well. It is not left to the
+        /// completion of replxx: on an empty line Tab does not complete (`set_complete_on_empty`),
+        /// and the AI-chat mode has no completion source to ask.
+        if (ai_login_hint_pending)
+        {
+            rx.bind_key(Replxx::KEY::TAB, [this](char32_t code)
+            {
+                if (acceptAILoginHint())
+                    return Replxx::ACTION_RESULT::CONTINUE;
+                return rx.invoke(Replxx::ACTION::COMPLETE_LINE, code);
+            });
+        }
     }
     else
     {
@@ -856,11 +939,14 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
     }
 
     /// We don't want to allow opening EDITOR in the embedded mode.
+    /// On Windows `openEditor` cannot start the editor (see `executeCommand`), so the shortcuts are not bound at all.
+#if !defined(OS_WINDOWS)
     if (!options.embedded_mode)
     {
         rx.bind_key(Replxx::KEY::meta('E'), [this](char32_t) { openEditor(/*format_query=*/ false); return Replxx::ACTION_RESULT::CONTINUE; });
         rx.bind_key(Replxx::KEY::meta('F'), [this](char32_t) { openEditor(/*format_query=*/ true); return Replxx::ACTION_RESULT::CONTINUE; });
     }
+#endif
 
     /// readline insert-comment
     auto insert_comment_action = [this](char32_t code)
@@ -906,6 +992,15 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         if (enable_ai_chat && !ai_mode && !reading_continuation_line && rx.get_state().text()[0] == '\0')
         {
             ai_mode = true;
+            if (ai_login_hint_pending)
+            {
+                ai_login_hint_pending = false;
+                ai_login_hint_active = true;
+                /// The line stays empty, and replxx asks for the hints of a line only when its
+                /// text changes. Setting the state again makes it ask, so the repaint of the new
+                /// prompt shows the hint.
+                rx.set_state(rx.get_state());
+            }
             rx.set_prompt(aiModePrompt());
             return Replxx::ACTION_RESULT::CONTINUE;
         }
@@ -920,6 +1015,13 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         if (ai_mode && !reading_continuation_line && rx.get_state().text()[0] == '\0')
         {
             ai_mode = false;
+            if (ai_login_hint_active)
+            {
+                ai_login_hint_active = false;
+                /// Ask for the hints of the empty line again (see the binding of `?`): the one
+                /// of the AI-chat mode must not stay on the SQL prompt.
+                rx.set_state(rx.get_state());
+            }
             rx.set_prompt(sql_prompt);
             return Replxx::ACTION_RESULT::CONTINUE;
         }
@@ -931,6 +1033,9 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
     if (options.interactive_history_legacy_keymap)
         std::swap(key_fuzzy, key_regular);
 
+#if !defined(OS_WINDOWS)
+    /// The picker reads the terminal as a stream of bytes with escape sequences and expects it in raw mode.
+    /// The Windows console is read as input records instead, so there Ctrl-R stays the incremental search of `replxx`.
     if (!options.embedded_mode)
     {
         auto interactive_history_search = [this, key_regular, in_fd = options.in_fd, out_fd = options.out_fd](char32_t code)
@@ -990,6 +1095,7 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
 
         bind_non_editing_key(Replxx::KEY::control(key_fuzzy), interactive_history_search);
     }
+#endif
 
     /// Rebind regular incremental search.
     ///
@@ -1049,6 +1155,32 @@ bool ReplxxLineReader::hintChosen()
     /// one by navigating. In both cases accepting it inserts text rather than popping the
     /// old-style completion list.
     return hintPopupActive() && (hint_selection >= 0 || hint_count == 1);
+}
+
+bool ReplxxLineReader::updateAILoginHint()
+{
+    if (!ai_login_hint_active)
+        return false;
+
+    /// A copy: the text of the state is a buffer of replxx that the next query of the state rewrites.
+    const std::string text = rx.get_state().text();
+    if (!ai_mode || reading_continuation_line || !AI_LOGIN_COMMAND.starts_with(text))
+    {
+        ai_login_hint_active = false;
+        return false;
+    }
+
+    /// The whole command needs no hint, but deleting a character of it brings the hint back.
+    return text.size() < AI_LOGIN_COMMAND.size() && isCursorAtEndOfInput();
+}
+
+bool ReplxxLineReader::acceptAILoginHint()
+{
+    if (!ai_login_hint_active || !hintPopupActive() || !updateAILoginHint())
+        return false;
+
+    rx.set_state(replxx::Replxx::State(AI_LOGIN_COMMAND.data(), static_cast<int>(AI_LOGIN_COMMAND.size())));
+    return true;
 }
 
 ReplxxLineReader::~ReplxxLineReader()
@@ -1208,6 +1340,9 @@ LineReader::InputStatus ReplxxLineReader::readOneLine(const String & prompt)
     /// question also gets the `:?` prompt.
     sql_prompt = ai_mode ? first_line_prompt : prompt;
 
+    /// The `login` hint belongs to the line the AI-chat mode was entered on, which is read by now.
+    ai_login_hint_active = false;
+
     const char* cinput = rx.input(ai_mode ? aiModePrompt() : prompt);
     if (cinput == nullptr)
         return (errno != EAGAIN) ? ABORT : RESET_LINE;
@@ -1239,10 +1374,25 @@ void ReplxxLineReader::appendHistoryEntry(const String & entry, bool is_sql)
     // but replxx::Replxx::history_load() does not
     // and that is why flock() is added here.
     bool locked = false;
-    if (history_file_fd >= 0 && flock(history_file_fd, LOCK_EX))
+    if (history_file_fd >= 0 && DB::platformLockFileExclusive(history_file_fd, /*blocking*/ true))
         rx.print("Lock of history file failed: %s\n", errnoToString().c_str());
     else
         locked = true;
+
+#if defined(OS_WINDOWS)
+    /// replxx's `history_save(std::string)` opens the file by the narrow path, which the CRT
+    /// interprets through the active code page; the path is UTF-8. Reproduce what that overload
+    /// does - merge the file's current contents (another client may have appended; every entry
+    /// of this session is already there from the previous save), then write everything back -
+    /// with streams opened by `std::filesystem::path`, which is wide on Windows. We hold the
+    /// exclusive lock across both halves.
+    if (history_file_fd >= 0)
+    {
+        std::ifstream history_in(pathFromString(history_file_path));
+        if (history_in)
+            rx.history_load(history_in);
+    }
+#endif
 
     rx.history_add(entry);
 
@@ -1253,10 +1403,24 @@ void ReplxxLineReader::appendHistoryEntry(const String & entry, bool is_sql)
         suggest.addUsedWords(extractIdentifiers(entry.c_str()));
 
     // flush changes to the disk
+#if defined(OS_WINDOWS)
+    if (history_file_fd >= 0)
+    {
+        std::ofstream history_out(pathFromString(history_file_path));
+        if (history_out)
+        {
+            rx.history_save(history_out);
+            history_out.flush();
+        }
+        if (!history_out)
+            rx.print("Saving history failed: %s\n", errnoToString().c_str());
+    }
+#else
     if (history_file_fd >= 0 && !rx.history_save(history_file_path))
         rx.print("Saving history failed: %s\n", errnoToString().c_str());
+#endif
 
-    if (history_file_fd >= 0 && locked && 0 != flock(history_file_fd, LOCK_UN))
+    if (history_file_fd >= 0 && locked && 0 != DB::platformUnlockFile(history_file_fd))
         rx.print("Unlock of history file failed: %s\n", errnoToString().c_str());
 }
 

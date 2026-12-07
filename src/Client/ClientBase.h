@@ -12,12 +12,14 @@
 #include <Common/QueryFuzzer.h>
 #include <Common/ShellCommand.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/ExternalTable.h>
 #include <Core/Field.h>
 #include <Interpreters/Context.h>
 
 #if USE_CLIENT_AI
 #include <Client/AI/AIAgent.h>
+#include <Client/AI/AIConfiguration.h>
 #include <Client/AI/AIQueryValidation.h>
 #include <Client/AI/QueryContextBuffer.h>
 #endif
@@ -293,6 +295,38 @@ protected:
     /// Returns false if user declined, true otherwise
     bool checkAIProviderAcknowledgment();
 
+    /// Let the user choose an AI provider interactively: `? login`, and the first `?` of a
+    /// session in which no provider is configured anywhere. Returns whether a provider was set up.
+    bool setUpAIProvider(std::string_view header);
+
+    /// `? logout`: forget the provider that was set up with `? login`, and the model that was
+    /// chosen with `? model`.
+    void forgetAIProvider();
+
+    /// Whether the `?` command has an AI provider to use without one being set up first: the
+    /// agent of this session exists already, or a provider is set in the client configuration,
+    /// was chosen with `? login` (in this session, or in an earlier one and saved), or has its
+    /// credential in the environment. The server is not asked whether its `aiGenerate` function
+    /// can be used, so that one counts only once the agent uses it.
+    bool aiProviderIsSetUp();
+
+    /// Called after an input of the SQL mode was processed: when it has failed, tell how to have
+    /// the AI agent fix it (`? fix`), and how to set the agent up first when it has no provider
+    /// to use (`? login`). `context_seqno_before_input` is `QueryContextBuffer::latestSeqno` as it
+    /// was before the input: the hint is shown only for a failure that the context of the agent
+    /// holds as the last query of the user, which is the query that `? fix` is about.
+    void suggestAIFix(UInt64 context_seqno_before_input);
+
+    /// `? model`: let the user choose the model of the AI agent among the ones the provider lists
+    /// for the credential. With `name_part` (`? model <name>`), the model of that name is set, or
+    /// the choice is among the models with it in their names; when the models cannot be listed,
+    /// the name is taken as it is. `reason` is said first when the choice is offered because the
+    /// model in use turned out to be unavailable. Returns whether another model was set.
+    bool chooseAIModel(const String & name_part, const String & reason = {});
+
+    /// Let `model` answer from now on, and keep the choice where the provider it belongs to is kept.
+    void setAIModel(const String & model);
+
     /// Execute a query internally for the AI agent (not displayed to the user) and return
     /// the result as tab-separated text with a header line. Throws on error.
     String executeInternalQueryForAI(const String & query, const NameToNameMap & params);
@@ -453,6 +487,9 @@ protected:
 
     /// Used to check certain things that are considered unsafe for the embedded client
     virtual bool isEmbeeddedClient() const = 0;
+
+    /// Throws if `pager_command` is not empty on a platform where a pager cannot be started.
+    static void checkPagerIsSupported(const String & pager_command);
 
     /// The setting that the `--format` option and the `format` config key are mirrored into.
     /// In `clickhouse-local`, `--format` has always set both the default input and the default output
@@ -831,9 +868,46 @@ protected:
     bool ai_query_context_entry_is_running = false;
     /// The AI provider name (e.g., "openai", "anthropic")
     std::string ai_provider_name;
-    /// The environment variable of another provider whose API key is also set but not used
-    /// (e.g. "ANTHROPIC_API_KEY" when both it and OPENAI_API_KEY are present)
-    std::string ai_unused_environment_key;
+    /// The environment variable the credential of the AI provider was taken from
+    std::string ai_environment_variable;
+    /// Where the requests to the AI provider go, when it is not its default endpoint
+    std::string ai_base_url;
+    /// The AWS Region of the AI provider, when it is Amazon Bedrock
+    std::string ai_aws_region;
+    /// The provider chosen with `? login` in this session, whether it was saved or not. Like a
+    /// saved one, it is used when the client configuration does not select a provider.
+    std::optional<AIConfiguration> ai_session_provider;
+    /// Whether `ai_session_provider` was saved for the future sessions.
+    bool ai_session_provider_saved = false;
+    /// The saved provider that `ai_agent` uses, as this session has read it from its file or
+    /// written it there: another session can change the file at any time.
+    std::optional<AIConfiguration> ai_saved_provider;
+    /// Where the provider of `ai_agent` comes from, which is also where a model chosen with
+    /// `? model` belongs: the client configuration is not written by the client, a provider of
+    /// `? login` is kept with its model, and for a credential of the environment the user is asked.
+    enum class AIProviderOrigin : uint8_t
+    {
+        /// `ai.provider` of the client configuration.
+        Configuration,
+        /// `? login` in this session.
+        Login,
+        /// The file that `? login` or `? model` of an earlier session saved.
+        Saved,
+        /// A credential in the environment.
+        Environment,
+        /// The `aiGenerate` function of the server.
+        Server,
+    };
+    AIProviderOrigin ai_provider_origin = AIProviderOrigin::Server;
+    /// The model chosen with `? model` in this session. It outlives the agent, which is created
+    /// anew when the client connects again.
+    std::optional<String> ai_session_model;
+    /// The interactive setup was offered in this session because no provider is configured.
+    /// It is offered by itself once: after that, `? login` runs it.
+    bool ai_provider_setup_offered = false;
+    /// The environment variables of the other providers whose credentials are also set but
+    /// not used (e.g. "ANTHROPIC_API_KEY" when both it and OPENAI_API_KEY are present)
+    VectorWithMemoryTracking<std::string> ai_unused_environment_keys;
     /// Set while the AI agent runs a query through the normal query path, so the
     /// query context buffer can attribute the entry to the agent
     bool ai_running_query = false;

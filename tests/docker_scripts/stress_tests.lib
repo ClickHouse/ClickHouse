@@ -193,6 +193,14 @@ function configure()
     <core_path>/cores</core_path>
 </clickhouse>
 EOL
+
+    # The OOM killer must take the server, which can be restarted, not azurite-rs: it keeps its blobs in memory
+    # and nothing restarts it, so the server could not start again. 1000 is the maximum: the server always goes first.
+    cat > /etc/clickhouse-server/config.d/oom_score.xml <<EOL
+<clickhouse>
+    <oom_score>1000</oom_score>
+</clickhouse>
+EOL
 }
 
 function configure_limits()
