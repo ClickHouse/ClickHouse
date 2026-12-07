@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Analyzer/Utils.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/BoolMask.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -6,6 +7,7 @@
 #include <Core/AccurateComparison.h>
 #include <Core/PlainRanges.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeTime64.h>
@@ -71,8 +73,10 @@
 
 #include <absl/container/inlined_vector.h>
 
-#include <boost/geometry.hpp>
-#include <boost/geometry/geometries/polygon.hpp>
+#include <Common/Geometry/BoxPredicates.h>
+#include <Common/Geometry/Envelope.h>
+#include <Common/Geometry/Measures.h>
+#include <Common/Geometry/Validity.h>
 #include <boost/smart_ptr/make_shared_object.hpp>
 
 
@@ -3716,8 +3720,9 @@ std::optional<KeyCondition::SetIndexAnalysisResult> KeyCondition::tryAnalyzePred
     return result;
 }
 
-/// Whether the chain ends by rendering a native integer (or a `Date`) as text that the cast into `element_type` parses back to the
-/// same value, as an element renders. A custom serialization (`Bool`, also in `SimpleAggregateFunction`) breaks that.
+/// Whether the chain ends by rendering a native integer, `Date`, or a supported `DateTime` as text that the cast into
+/// `element_type` parses back to the same value, as an element renders. A custom serialization (`Bool`, also in
+/// `SimpleAggregateFunction`) breaks that.
 static bool isTextOfElementValues(const std::vector<FunctionBasePtr> & chain, const DataTypePtr & element_type)
 {
     if (chain.empty())
@@ -3734,7 +3739,21 @@ static bool isTextOfElementValues(const std::vector<FunctionBasePtr> & chain, co
     if (source_type->getCustomSerialization() || element_type->getCustomSerialization())
         return false;
 
-    return (isNativeInteger(source_type) && isNativeInteger(element_type)) || (isDate(source_type) && isDate(element_type));
+    if ((isNativeInteger(source_type) && isNativeInteger(element_type)) || (isDate(source_type) && isDate(element_type)))
+        return true;
+
+    if (name != "toString")
+        return false;
+
+    /// For a plain `DateTime`, both `toString` and the index-side cast use `writeDateTimeText` regardless of
+    /// `date_time_output_format`. Require matching explicit fixed-offset zones for an unambiguous round trip,
+    /// since `DataTypeDateTime::equals` ignores the time zone.
+    const auto * source_date_time = typeid_cast<const DataTypeDateTime *>(source_type.get());
+    const auto * element_date_time = typeid_cast<const DataTypeDateTime *>(element_type.get());
+    return source_date_time && element_date_time
+        && source_date_time->hasExplicitTimeZone() && element_date_time->hasExplicitTimeZone()
+        && source_date_time->getTimeZone().getTimeZone() == element_date_time->getTimeZone().getTimeZone()
+        && source_date_time->getTimeZone().hasFixedOffset();
 }
 
 bool KeyCondition::tryPrepareSetColumnsForIndex(
@@ -3824,7 +3843,6 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// `JSON` accepts only objects, a `Variant` infers an alternative from the spelling (`CAST('42',
         /// 'Variant(Date)')` throws), and a `Dynamic` does so under `cast_string_to_dynamic_use_inference` -
         /// so the full scan may match another spelling or raise a conversion error that pruning would hide.
-        /// A string the key chain computes as the text of an integer (or a `Date`) holds no other spelling, so such a set keeps the index.
         if (membership_compares_carriers)
         {
             const DataTypePtr predicate_column_type
@@ -5082,9 +5100,9 @@ std::optional<KeyCondition::DeterministicKeyDag> KeyCondition::tryGetDeterminist
 
 struct KeyCondition::RPNElement::Polygon
 {
-    using PointT = boost::geometry::model::d2::point_xy<Float64>;
-    using RingT = boost::geometry::model::ring<PointT>;
-    using BoxT = boost::geometry::model::box<PointT>;
+    using PointT = Geo::Point;
+    using RingT = Geo::Ring;
+    using BoxT = Geo::Box;
 
     /// Outer ring of the polygon. We do not store holes; index analysis only
     /// uses the outer boundary
@@ -5128,8 +5146,8 @@ KeyCondition::RPNElement::RPNElement(Function function_, std::vector<size_t> key
 static bool holesAreValidForShell(
     const RPNBuilderFunctionTreeNode & func, size_t num_args, const KeyCondition::RPNElement::Polygon::RingT & shell)
 {
-    boost::geometry::model::polygon<KeyCondition::RPNElement::Polygon::PointT> polygon;
-    polygon.outer().assign(shell.begin(), shell.end());
+    Geo::Polygon polygon;
+    polygon.outer.assign(shell.begin(), shell.end());
 
     for (size_t i = 2; i < num_args; ++i)
     {
@@ -5138,7 +5156,7 @@ static bool holesAreValidForShell(
         if (!func.getArgumentAt(i).tryGetConstant(hole_value, hole_type) || !WhichDataType(hole_type).isArray())
             return false;
 
-        auto & hole = polygon.inners().emplace_back();
+        auto & hole = polygon.inners.emplace_back();
         for (const auto & elem : hole_value.safeGet<Array>())
         {
             if (elem.getType() != Field::Types::Tuple)
@@ -5154,8 +5172,8 @@ static bool holesAreValidForShell(
         }
     }
 
-    boost::geometry::correct(polygon);
-    return boost::geometry::is_valid(polygon);
+    Geo::correct<Geo::Cartesian>(polygon);
+    return Geo::isValid(Geo::GeometryParts(polygon), Geo::RingOrder::Clockwise);
 }
 
 
@@ -5493,6 +5511,10 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
     if (node.isFunction())
     {
         extractAtomsFromFunction(node, info, group);
+
+        if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName())
+            && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
+            extractBareColumnAtoms(node, info, group);
     }
     else
     {
@@ -5790,11 +5812,11 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
         element.polygon->ring.emplace_back(x, y);
     }
 
-    boost::geometry::correct(element.polygon->ring);
+    Geo::correct<Geo::Cartesian>(element.polygon->ring);
 
     /// `correct` does not make a ring valid, and `intersects` at evaluation time only agrees with
     /// the algorithm the function evaluates for a ring that is. Prune only from a valid one.
-    if (!boost::geometry::is_valid(element.polygon->ring))
+    if (!Geo::isValid(Geo::GeometryParts(element.polygon->ring), Geo::RingOrder::Clockwise))
         return;
 
     /// Holes are not stored, so the evaluation tests the shell alone. That over-approximates the
@@ -5805,7 +5827,7 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
 
     /// Store bounding box of the polygon so that we can quickly reject blocks/parts and avoid
     /// costly `intersects` checks
-    boost::geometry::envelope(element.polygon->ring, element.polygon->bbox);
+    element.polygon->bbox = Geo::envelope(Geo::PointsView(element.polygon->ring));
 
     group.atoms.emplace_back(std::move(element));
 }
@@ -6488,10 +6510,9 @@ void KeyCondition::extractAtomsFromConstant(const RPNBuilderTreeNode & node, Ato
 
 void KeyCondition::extractBareColumnAtoms(const RPNBuilderTreeNode & node, const BuildInfo & info, AtomGroup & group)
 {
-    /// A bare numeric column used directly as a boolean condition, for example `WHERE id` or
-    /// `WHERE flag`. We only reach this point for a non-function, non-constant node (functions and
-    /// constants are handled by `extractAtomsFromFunction` and `extractAtomsFromConstant`), so this
-    /// matches exactly the boolean-predicate positions that `RPNBuilder::traverseTree` descends to
+    /// A bare numeric column, or a 0/1 function that is itself a key expression, used directly as a boolean condition, for
+    /// example `WHERE flag`, or `WHERE has(arr, 'x')` with `ORDER BY has(arr, 'x')`. We reach this point only for a leaf of
+    /// the predicate tree, so this matches exactly the boolean-predicate positions that `RPNBuilder::traverseTree` descends to
     /// through `and` / `or` / `not` / `indexHint`. Treat the column as `key != 0` and hand it to the
     /// shared comparison machinery, so that every key column the column can constrain produces an
     /// atom, exactly as the explicit predicate `flag != 0` would (including multiple atoms per leaf).
@@ -7735,6 +7756,9 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
 
             if (!integer_cast)
             {
+                ColumnsWithTypeAndName * left_input_columns = nullptr;
+                size_t left_input_column_idx = 0;
+
                 /// If we apply function to open interval, we can get empty intervals in result.
                 /// E.g. for ('2020-01-03', '2020-01-20') after applying 'toYYYYMM' we will get ('202001', '202001').
                 /// To avoid this we make range left and right included.
@@ -7742,6 +7766,8 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
                 /// argument leaves a bound with no position in the `Range` order, so the range cannot be analyzed.
                 if (!key_range.left.isNull())
                 {
+                    left_input_columns = key_range.left.columns;
+                    left_input_column_idx = key_range.left.column_idx;
                     auto transformed = applyFunction(func, function_number, *current_type, key_range.left);
                     if (!transformed || transformed->isNull())
                     {
@@ -7754,7 +7780,13 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
 
                 if (!key_range.right.isNull())
                 {
-                    auto transformed = applyFunction(func, function_number, *current_type, key_range.right);
+                    /// A bound in the same index column as the left one has its result in the column just found for the left one.
+                    std::optional<FieldRef> transformed;
+                    if (left_input_columns && key_range.right.columns == left_input_columns
+                        && key_range.right.column_idx == left_input_column_idx)
+                        transformed.emplace(key_range.left.columns, key_range.right.row_idx, key_range.left.column_idx);
+                    else
+                        transformed = applyFunction(func, function_number, *current_type, key_range.right);
                     if (!transformed || transformed->isNull())
                     {
                         ++num_unevaluable_chain_applications;
@@ -8720,29 +8752,29 @@ BoolMask KeyCondition::checkInHyperrectangle(
             }
 
             using Point = KeyCondition::RPNElement::Polygon::PointT;
-            using Box   = boost::geometry::model::box<Point>;
+            using Box   = Geo::Box;
 
             Box index_box(Point(x_min, y_min), Point(x_max, y_max));
 
             // Very cheap bbox vs bbox check
             const auto & poly_bbox = element.polygon->bbox;
-            const auto & poly_min = poly_bbox.min_corner();
-            const auto & poly_max = poly_bbox.max_corner();
-            const auto & index_min = index_box.min_corner();
-            const auto & index_max = index_box.max_corner();
+            const auto & poly_min = poly_bbox.min_corner;
+            const auto & poly_max = poly_bbox.max_corner;
+            const auto & index_min = index_box.min_corner;
+            const auto & index_max = index_box.max_corner;
 
             bool disjoint
-                = index_max.x() < poly_min.x() || index_min.x() > poly_max.x() || index_max.y() < poly_min.y() || index_min.y() > poly_max.y();
+                = index_max.x < poly_min.x || index_min.x > poly_max.x || index_max.y < poly_min.y || index_min.y > poly_max.y;
 
             if (disjoint)
             {
-                // Indices box does not overlap with polygon bbox. So we can skip expensive `boost::geometry::intersects` call
+                // Indices box does not overlap with polygon bbox. So we can skip the expensive `intersects` call
                 rpn_stack.emplace_back(false, true);
                 return true;
             }
 
             /// Because the polygon may have a hole so the "can_be_false" should always be true.
-            bool intersects = boost::geometry::intersects(index_box, element.polygon->ring);
+            bool intersects = Geo::intersects(index_box, element.polygon->ring);
             rpn_stack.emplace_back(intersects, true);
         }
         else if (
@@ -9230,29 +9262,29 @@ BoolMask KeyCondition::checkInHyperrectangle(
             }
 
             using Point = KeyCondition::RPNElement::Polygon::PointT;
-            using Box   = boost::geometry::model::box<Point>;
+            using Box   = Geo::Box;
 
             Box index_box(Point(x_min, y_min), Point(x_max, y_max));
 
             // Very cheap bbox vs bbox check
             const auto & poly_bbox = element.polygon->bbox;
-            const auto & poly_min = poly_bbox.min_corner();
-            const auto & poly_max = poly_bbox.max_corner();
-            const auto & index_min = index_box.min_corner();
-            const auto & index_max = index_box.max_corner();
+            const auto & poly_min = poly_bbox.min_corner;
+            const auto & poly_max = poly_bbox.max_corner;
+            const auto & index_min = index_box.min_corner;
+            const auto & index_max = index_box.max_corner;
 
             bool disjoint
-                = index_max.x() < poly_min.x() || index_min.x() > poly_max.x() || index_max.y() < poly_min.y() || index_min.y() > poly_max.y();
+                = index_max.x < poly_min.x || index_min.x > poly_max.x || index_max.y < poly_min.y || index_min.y > poly_max.y;
 
             if (disjoint)
             {
-                // Index box does not overlap with polygon bbox. So we can skip expensive `boost::geometry::intersects` call
+                // Index box does not overlap with polygon bbox. So we can skip the expensive `intersects` call
                 rpn_stack.emplace_back(false, true);
                 return;
             }
 
             /// Because the polygon may have a hole so the "can_be_false" should always be true.
-            bool intersects = boost::geometry::intersects(index_box, element.polygon->ring);
+            bool intersects = Geo::intersects(index_box, element.polygon->ring);
             rpn_stack.emplace_back(intersects, true);
         }
         else if (element.function == RPNElement::FUNCTION_IS_NULL
@@ -9639,7 +9671,7 @@ String KeyCondition::RPNElement::toString(const std::vector<String> & key_names)
             {
                 if (i != 0)
                     buf << ", ";
-                buf << "(" << ring[i].x() << ", " << ring[i].y() << ")";
+                buf << "(" << ring[i].x << ", " << ring[i].y << ")";
             }
             buf << "]";
             buf << ")";

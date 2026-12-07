@@ -186,6 +186,16 @@ ColumnsWithTypeAndName mapWidenedEnumColumnsToTargetTypes(const Block & input, c
     }
     return result;
 }
+
+/// Dependent views are bound to the name of their source: keep the name the insert resolved its table by.
+StorageID getInsertTableID(const StoragePtr & table, const ASTPtr & query)
+{
+    auto table_id = table->getStorageID();
+    const auto * insert = query ? query->as<ASTInsertQuery>() : nullptr;
+    if (!insert || insert->table_function || insert->table_id.database_name.empty() || insert->table_id.table_name.empty())
+        return table_id;
+    return StorageID(insert->table_id.database_name, insert->table_id.table_name, table_id.uuid);
+}
 }
 
 
@@ -1199,7 +1209,7 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
     StoragePtr table, ASTPtr query, SharedHeader insert_header,
     bool async_insert_, bool skip_destination_table_, size_t max_insert_threads,
     ContextPtr context, bool preserve_input_order)
-    : init_table_id(table->getStorageID())
+    : init_table_id(getInsertTableID(table, query))
     , init_storage(table)
     , init_query(query)
     , init_header(std::move(insert_header))
@@ -1819,10 +1829,13 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
 
     auto set_defaults_for_root_view = [&] (const StorageIDMaybeEmpty & root_view_, const StorageIDMaybeEmpty & inner_table_)
     {
-        const auto select_context = metadata->getSQLSecurityOverriddenContext(init_context);
-        const auto insert_context = metadata->getSQLSecurityOverriddenContext(init_context);
+        /// A streaming table's SQL SECURITY covers only its engine's own background queries, not what it feeds or what is written to it.
+        const bool apply_root_sql_security = !storages.at(current)->isStreamingStorage();
+        const auto select_context = apply_root_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
+        const auto insert_context = apply_root_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
 
-        if ((metadata->sql_security_type == SQLSecurityType::DEFINER || metadata->sql_security_type == SQLSecurityType::NONE)
+        if (apply_root_sql_security
+            && (metadata->sql_security_type == SQLSecurityType::DEFINER || metadata->sql_security_type == SQLSecurityType::NONE)
             && init_context->hasQueryContext())
         {
             auto insert_query = make_intrusive<ASTInsertQuery>();

@@ -50,6 +50,7 @@
 #include <Common/Macros.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ZooKeeper/IKeeper.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
@@ -57,12 +58,9 @@
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 
-#include <filesystem>
 #include <Poco/Event.h>
 
 #include <fmt/ranges.h>
-
-namespace fs = std::filesystem;
 
 namespace ProfileEvents
 {
@@ -401,7 +399,8 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         throw Exception(ErrorCodes::BAD_QUERY_PARAMETER, "ObjectStorageQueue url must either end with '/' or contain globs");
     }
 
-    const bool is_attach = mode > LoadingStrictnessLevel::CREATE;
+    /// A stored definition is not validated again.
+    const bool is_attach = !isFreshDefinition(mode);
     validateSettings(*queue_settings_, type, context_->getRemoteHostFilter(), is_attach, isLoadingFromExistingMetadata(mode));
 
     /// The object storage S3 client is built once here and reused by background threads, so the effective
@@ -491,7 +490,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         &macro_info);
     if (macro_info.expanded_database)
         keeper_path_database_name = table_id_.database_name;
-    LOG_INFO(log, "Using zookeeper path: {}", zk_path.string());
+    LOG_INFO(log, "Using zookeeper path: {}", zk_path);
 
     if (strict_metadata_check && source.empty())
         throw Exception(
@@ -1984,7 +1983,7 @@ void StorageObjectStorageQueue::alter(
         {
             String metadata_in_keeper;
             ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop(
-                [&] { metadata_in_keeper = getZooKeeper()->get(zk_path / "metadata"); });
+                [&] { metadata_in_keeper = getZooKeeper()->get(zkutil::joinZooKeeperPath(zk_path, "metadata")); });
             const auto table_metadata_in_keeper = ObjectStorageQueueTableMetadata::parse(metadata_in_keeper);
             return getSettings(&table_metadata_in_keeper);
         };
@@ -2207,9 +2206,9 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     settings[ObjectStorageQueueSetting::mode] = table_metadata.mode;
     settings[ObjectStorageQueueSetting::after_processing] = table_metadata.after_processing;
     if (zookeeper_name == zkutil::DEFAULT_ZOOKEEPER_NAME)
-        settings[ObjectStorageQueueSetting::keeper_path] = zk_path.string();
+        settings[ObjectStorageQueueSetting::keeper_path] = zk_path;
     else
-        settings[ObjectStorageQueueSetting::keeper_path] = fmt::format("{}:{}", zookeeper_name, zk_path.string());
+        settings[ObjectStorageQueueSetting::keeper_path] = fmt::format("{}:{}", zookeeper_name, zk_path);
     settings[ObjectStorageQueueSetting::loading_retries] = table_metadata.loading_retries;
     settings[ObjectStorageQueueSetting::processing_threads_num] = table_metadata.processing_threads_num;
     settings[ObjectStorageQueueSetting::parallel_inserts] = parallel_inserts;
@@ -2334,7 +2333,7 @@ String StorageObjectStorageQueue::chooseZooKeeperPath(
             result_zk_path = configured_path;
         else
         {
-            const auto prefixed_path = (fs::path(zk_path_prefix) / keeper_path).string();
+            const auto prefixed_path = zkutil::joinZooKeeperPath(zk_path_prefix, keeper_path);
             if (has_keeper_prefix)
                 result_zk_path = keeper_name + ":" + prefixed_path;
             else
@@ -2346,7 +2345,7 @@ String StorageObjectStorageQueue::chooseZooKeeperPath(
         if (database_uuid == UUIDHelpers::Nil)
             database_uuid = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getUUID();
 
-        result_zk_path = fs::path(zk_path_prefix) / toString(database_uuid) / toString(table_id.uuid);
+        result_zk_path = zkutil::joinZooKeeperPath(zk_path_prefix, toString(database_uuid), toString(table_id.uuid));
     }
 
     if (context_ && result_zk_path.contains('{'))
