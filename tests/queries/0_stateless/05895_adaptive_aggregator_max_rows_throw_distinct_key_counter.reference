@@ -6,6 +6,8 @@ Keys of a thawed table, count: estimated
 thaws	1
 Keys of a thawed table, sum: estimated
 thaws	1
+Keys of a thawed table in runs, count: estimated
+thaws	1
 Keys of a thawed table, an array key: estimated
 thaws	1
 Keys of a thawed table, long keys: estimated
