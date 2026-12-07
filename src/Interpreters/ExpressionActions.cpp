@@ -1037,7 +1037,12 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
 }
 
 void ExpressionActions::execute(
-    Block & block, size_t & num_rows, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled) const
+    Block & block,
+    size_t & num_rows,
+    bool dry_run,
+    bool allow_duplicates_in_input,
+    const std::atomic<bool> * is_cancelled,
+    bool check_query_cancellation) const
 {
     ExecutionContext execution_context
     {
@@ -1080,7 +1085,8 @@ void ExpressionActions::execute(
             throw;
         }
 
-        CurrentThread::checkIfNotCancelled();
+        if (check_query_cancellation)
+            CurrentThread::checkIfNotCancelled();
 
         if (is_cancelled && is_cancelled->load(std::memory_order_acquire))
         {
@@ -1235,11 +1241,12 @@ Columns ExpressionActions::executeOnColumns(
     return res;
 }
 
-void ExpressionActions::execute(Block & block, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled) const
+void ExpressionActions::execute(
+    Block & block, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled, bool check_query_cancellation) const
 {
     size_t num_rows = block.rows();
 
-    execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled);
+    execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled, check_query_cancellation);
 
     if (block.empty())
         block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), std::make_shared<DataTypeUInt8>(), "_dummy"});
