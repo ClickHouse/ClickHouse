@@ -30,10 +30,6 @@ protected:
 };
 
 template <typename Derived>
-class ValueSourceVisitorImpl : public VisitorImpl<Derived, ValueSourceVisitor>
-{
-protected:
-    ~ValueSourceVisitorImpl() = default;
-};
+using ValueSourceVisitorImpl = VisitorImpl<Derived, ValueSourceVisitor>;
 
 }

@@ -1,7 +1,11 @@
 #include <Client/AI/AIAgentTransport.h>
 
+#include <Client/AI/AIAgentDisplay.h>
+#include <Client/AI/AIClientFactory.h>
+
 #include <Client/AI/AITextTruncation.h>
 
+#include <Common/Exception.h>
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
@@ -12,24 +16,181 @@
 #include <ai/logger.h>
 
 #include <algorithm>
+#include <optional>
+#include <variant>
 #include <vector>
 
 namespace DB
 {
 
+namespace ErrorCodes
+{
+extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
+extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace
+{
+
+constexpr size_t MAX_MODEL_NAME_BYTES = 200;
+
+/// `toLowerIfAlphaASCII` is for letters only: it would turn the `_` of a marker into another character.
+String toLowerASCII(std::string_view text)
+{
+    String result(text);
+    std::ranges::transform(result, result.begin(), [](char c) { return isAlphaASCII(c) ? toLowerIfAlphaASCII(c) : c; });
+    return result;
+}
+
+}
+
 /// AIClientTransport
 
-AIClientTransport::AIClientTransport(ai::Client client_, const AIConfiguration & config_)
+AIClientTransport::AIClientTransport(ai::Client client_, const AIConfiguration & config_, String base_url_, ClientRefresher refresh_client_)
     : client(std::move(client_))
     , config(config_)
     , model(config_.model.empty() ? client.default_model() : config_.model)
+    , base_url(std::move(base_url_))
+    , refresh_client(std::move(refresh_client_))
 {
     /// The SDK's default `ConsoleLogger` prints INFO lines (e.g. "Text generation successful")
     /// to stdout, which would corrupt the client's terminal output. Silence it.
     ai::logger::install_logger(std::make_shared<ai::logger::NullLogger>());
 }
 
+bool AIClientTransport::isAuthenticationError(std::string_view error)
+{
+    /// Anthropic answers `{"type":"error","error":{"type":"authentication_error",...}}`, OpenAI
+    /// `{"error":{...,"code":"invalid_api_key"}}`, and a gateway in front of them may say no more
+    /// than `Unauthorized`. The SDK may also format the status code into the message itself.
+    ///
+    /// The Gemini API of Google answers a key that it does not know with the status code 400 and
+    /// `{"error":{"message":"API key not valid. Please pass a valid API key.","status":
+    /// "INVALID_ARGUMENT",...}}`: only the message tells it from another invalid request. The
+    /// status of a request without a credential that it accepts is `UNAUTHENTICATED`.
+    static constexpr std::string_view markers[]
+        = {"authentication_error", "authentication error", "invalid_api_key", "api key not valid", "unauthenticated",
+           "unauthorized", "(401)", "http 401"};
+
+    const String lowercase_error = toLowerASCII(error);
+    return std::ranges::any_of(markers, [&](std::string_view marker) { return lowercase_error.contains(marker); });
+}
+
+String AIClientTransport::withoutStackTrace(String error)
+{
+    /// What `getExceptionMessage` puts between the message and the stack trace.
+    static constexpr std::string_view stack_trace_marker = ", Stack trace";
+    if (const auto pos = error.find(stack_trace_marker); pos != String::npos)
+        error.resize(pos);
+    return error;
+}
+
+bool AIClientTransport::isModelUnavailableError(std::string_view error)
+{
+    /// OpenAI answers `{"error":{"message":"The model `x` does not exist or you do not have access
+    /// to it.","code":"model_not_found"}}`, or `Project ... does not have access to model `x``
+    /// with the same code. Anthropic answers `{"type":"error","error":{"type":"not_found_error",
+    /// "message":"model: x"}}`. A local model server says `model "x" not found`. The Gemini API
+    /// answers `models/x is not found for API version v1beta, or is not supported for
+    /// generateContent`. Amazon Bedrock answers a model ID or an inference profile that it does
+    /// not have with `ResourceNotFoundException`, and the SDK puts the name of the exception
+    /// before its message.
+    static constexpr std::string_view markers[]
+        = {"model_not_found", "not_found_error", "does not have access to model", "no such model", "unknown model",
+           "resourcenotfoundexception"};
+
+    const String lowercase_error = toLowerASCII(error);
+    if (std::ranges::any_of(markers, [&](std::string_view marker) { return lowercase_error.contains(marker); }))
+        return true;
+
+    /// What is said about the model, after it is named.
+    const auto model_pos = lowercase_error.find("model");
+    if (model_pos == String::npos)
+        return false;
+
+    static constexpr std::string_view complaints[] = {"not found", "does not exist", "not available", "not supported"};
+    return std::ranges::any_of(complaints, [&](std::string_view complaint) { return lowercase_error.find(complaint, model_pos) != String::npos; });
+}
+
+bool AIClientTransport::isPresentableModelName(std::string_view name)
+{
+    return !name.empty() && name.size() <= MAX_MODEL_NAME_BYTES
+        && std::ranges::none_of(name, [](char c) { return isControlOrDeleteASCII(c) || isWhitespaceASCII(c); })
+        && AIAgentDisplay::isSafeForTerminal(String(name));
+}
+
+AIModelList AIClientTransport::listModels()
+{
+    auto listed = client.list_models();
+
+    /// As for a model call: a credential that a command prints is asked for again when the
+    /// provider does not accept it.
+    if (!listed.is_success() && refresh_client && isAuthenticationError(listed.error_message()))
+    {
+        client = refresh_client();
+        credential_may_be_stale = false;
+        listed = client.list_models();
+    }
+
+    if (!listed.is_success())
+        throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER, "{}", withoutStackTrace(listed.error_message()));
+
+    AIModelList models;
+    models.reserve(listed.models.size());
+    for (const auto & name : listed.models)
+    {
+        if (isPresentableModelName(name) && std::ranges::find(models, name) == models.end())
+            models.push_back(name);
+    }
+    return models;
+}
+
 AIAgentStep AIClientTransport::step(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools)
+{
+    if (!refresh_client)
+        return generate(system_prompt, messages, tools);
+
+    /// The credential is printed by a command, so a short-lived one (an OAuth access token) can
+    /// be renewed: the command is run again when the provider rejects the credential, and the
+    /// call is repeated once. The command itself may fail - when the sign-in behind it has ended,
+    /// for example - and then its error is the error of the step.
+    auto refresh = [&]() -> std::optional<AIAgentStep>
+    {
+        try
+        {
+            client = refresh_client();
+            credential_may_be_stale = false;
+            return {};
+        }
+        catch (...)
+        {
+            credential_may_be_stale = true;
+
+            AIAgentStep failed;
+            failed.error = getCurrentExceptionMessage(false);
+            return failed;
+        }
+    };
+
+    if (credential_may_be_stale)
+    {
+        if (auto failed = refresh())
+            return *failed;
+    }
+
+    AIAgentStep step = generate(system_prompt, messages, tools);
+    if (!step.ok() && isAuthenticationError(step.error))
+    {
+        if (auto failed = refresh())
+            return *failed;
+        step = generate(system_prompt, messages, tools);
+    }
+
+    credential_may_be_stale = !step.ok();
+    return step;
+}
+
+AIAgentStep AIClientTransport::generate(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools)
 {
     ai::GenerateOptions options;
     options.model = model;
@@ -37,6 +198,9 @@ AIAgentStep AIClientTransport::step(const String & system_prompt, const ai::Mess
     options.messages = messages;
     options.max_tokens = static_cast<int>(config.max_tokens);
     options.temperature = config.temperature;
+    /// The whole conversation goes with every request, so the provider has nothing to keep.
+    if (AIClientFactory::asksNotToStore(client.provider_name(), base_url))
+        options.store = false;
 
     /// The agent runs the tool loop itself (one model call per step), so the tools are passed
     /// as schemas only: the SDK sends their definitions to the provider but does not execute them.
@@ -49,7 +213,7 @@ AIAgentStep AIClientTransport::step(const String & system_prompt, const ai::Mess
     AIAgentStep step;
     if (!result.is_success())
     {
-        step.error = result.error_message();
+        step.error = withoutStackTrace(result.error_message());
         if (step.error.empty())
             step.error = "AI generation failed";
         return step;
@@ -58,12 +222,34 @@ AIAgentStep AIClientTransport::step(const String & system_prompt, const ai::Mess
     step.text = result.text;
     step.tool_calls = result.tool_calls;
     step.usage = result.usage;
+
+    /// One model call makes one turn of the assistant.
+    if (result.response_messages.size() == 1 && result.response_messages.front().role == ai::kMessageRoleAssistant)
+    {
+        auto & content = result.response_messages.front().content;
+        if (std::ranges::any_of(content, [](const ai::ContentPart & part) { return std::holds_alternative<ai::ProviderContentPart>(part); }))
+            step.provider_turn = std::move(content);
+    }
+
     return step;
+}
+
+bool AIClientTransport::bindsReasoningToConversation() const
+{
+    return AIClientFactory::bindsReasoningToConversation(client.provider_name());
 }
 
 String AIClientTransport::description() const
 {
-    return client.provider_name() + " (" + model + ")";
+    /// With a custom endpoint the name of the provider says only which API is spoken, so the
+    /// endpoint is named too: a local model server, a gateway.
+    String result = client.provider_name() + " (" + model + ")";
+    /// Amazon Bedrock is another set of models, and another place, in every Region.
+    if (!config.aws_region.empty())
+        result += " in " + config.aws_region;
+    if (!base_url.empty())
+        result += " at " + base_url;
+    return result;
 }
 
 /// AIServerFunctionTransport
@@ -920,7 +1106,17 @@ AIAgentStep AIServerFunctionTransport::step(const String & system_prompt, const 
 
 String AIServerFunctionTransport::description() const
 {
-    return "server-side aiGenerate function";
+    String result = "server-side aiGenerate function";
+    if (!config.model.empty())
+        result += " (" + config.model + ")";
+    return result;
+}
+
+AIModelList AIServerFunctionTransport::listModels()
+{
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "The models of the server-side `aiGenerate` function cannot be listed: the function answers with the model of its "
+        "default credentials on the server, unless it is asked for another one by name");
 }
 
 }
