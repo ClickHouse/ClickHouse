@@ -23,6 +23,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <fmt/format.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -712,13 +713,17 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
     if (!read_step && !object_storage_read_step)
         return;
 
+    /// The index must not skip the rows that a stateful function sees before the filter.
+    if (hasRowDependentFilters(*static_cast<const SourceStepWithFilterBase *>(frame.node->step.get())))
+        return;
+
     auto register_filter = [delivered_filter_ids, read_step, object_storage_read_step](const RuntimeFilterIndexAnalysisDescriptor & descr)
     {
         if (delivered_filter_ids && !delivered_filter_ids->contains(descr.filter_id))
             return;
         if (read_step)
             read_step->addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
-        else if (object_storage_read_step && !descr.is_global_row_index)
+        else if (object_storage_read_step && descr.tryGetKeyColumn())
             object_storage_read_step->addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
     };
 
@@ -741,6 +746,8 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
     {
         if (const auto * filter_step = typeid_cast<FilterStep *>(iter->node->step.get()))
         {
+            if (hasRowDependentFunctions(filter_step->getExpression()))
+                break;
             auto filter_dag = filter_step->getExpression().clone();
             for (auto it = expression_dags.rbegin(); it != expression_dags.rend(); ++it)
                 filter_dag = ActionsDAG::merge((*it)->clone(), std::move(filter_dag));
@@ -751,7 +758,7 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
         else if (const auto * expression_step = typeid_cast<ExpressionStep *>(iter->node->step.get()))
         {
             /// Composing filters through `arrayJoin` is unsound (see optimizePrimaryKeyConditionAndLimit).
-            if (expression_step->getExpression().hasArrayJoin())
+            if (expression_step->getExpression().hasArrayJoin() || hasRowDependentFunctions(expression_step->getExpression()))
                 break;
             expression_dags.push_back(&expression_step->getExpression());
         }

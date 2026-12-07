@@ -79,17 +79,12 @@ struct WorkloadResources
             last_renew_ns = clock_gettime_ns();
         }
 
-        // Publish own lease, or hide the outer executor's lease from a nested executor
-        // that does not park (it may have no lease at all)
-        prev_cpu_lease = getCurrentCPULease();
-        if (lease && lease->isParkingEnabled())
+        // Publish own lease. Without one, a nested executor runs on the lease of the outer executor's thread (if any),
+        // which stays published, so a non-CPU wait in the nested pipeline parks it.
+        prev_cpu_lease = getCurrentCPUSlot();
+        if (lease)
         {
-            setCurrentCPULease(lease);
-            publishes_lease = true;
-        }
-        else if (prev_cpu_lease)
-        {
-            setCurrentCPULease(nullptr);
+            setCurrentCPUSlot(lease);
             publishes_lease = true;
         }
     }
@@ -108,7 +103,7 @@ struct WorkloadResources
     ~WorkloadResources()
     {
         if (publishes_lease)
-            setCurrentCPULease(prev_cpu_lease);
+            setCurrentCPUSlot(prev_cpu_lease);
     }
 
     bool isCPULeaseRenewNeeded()
@@ -250,6 +245,10 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
 
     num_threads = std::max<size_t>(num_threads, 1);
 
+    /// The only thread is the calling one: it runs on the CPU lease that it already has, as in `executeUntil`.
+    if (num_threads == 1 && getCurrentCPUSlot())
+        concurrency_control = false;
+
     OpenTelemetry::SpanHolder span("PipelineExecutor::execute()");
     span.addAttribute("clickhouse.thread_num", num_threads);
 
@@ -280,7 +279,9 @@ bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
     });
     if (!is_execution_initialized)
     {
-        initializeExecution(1, true);
+        /// In a processor of an outer executor, the thread already runs on a CPU lease, and so does every step here.
+        /// A slot of its own would be a second slot for the same thread: it could wait for the slot that it holds.
+        initializeExecution(1, /*concurrency_control=*/ !getCurrentCPUSlot());
 
         // Acquire slot until we are done
         single_thread_cpu_slot = cpu_slots->acquire();
@@ -312,6 +313,11 @@ void PipelineExecutor::setReadProgressCallback(ReadProgressCallbackPtr callback)
 void PipelineExecutor::setStepProfiler(StepProfilerPtr step_profiler_)
 {
     step_profiler = std::move(step_profiler_);
+}
+
+void PipelineExecutor::setRemovedProcessorProfiles(RemovedProcessorProfilesPtr profiles)
+{
+    graph->setRemovedProcessorProfiles(std::move(profiles));
 }
 
 void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
@@ -670,10 +676,8 @@ void PipelineExecutor::spawnThreads(AcquiredSlotPtr slot)
         const size_t remaining_capacity = tasks.upscale(thread_num);
 
         /// Start new thread
-        pool->scheduleOrThrowOnError([this, thread_num, thread_group = CurrentThread::getGroup(), my_slot = std::move(slot)]
+        pool->scheduleOrThrowOnError(attachedJob(ThreadName::QUERY_ASYNC_EXECUTOR, [this, thread_num, my_slot = std::move(slot)]
         {
-            ThreadGroupSwitcher switcher(thread_group, ThreadName::QUERY_ASYNC_EXECUTOR);
-
             try
             {
                 executeSingleThread(thread_num, WorkloadResources(my_slot.get(), process_list_element));
@@ -684,7 +688,7 @@ void PipelineExecutor::spawnThreads(AcquiredSlotPtr slot)
                 tasks.getThreadContext(thread_num).setException(std::current_exception());
                 cancelWithException(std::current_exception());
             }
-        });
+        }));
 
         slot.reset(); // To make tidy build happy (bugprone-use-after-move)
 
