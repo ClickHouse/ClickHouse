@@ -8,6 +8,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
 #include <Core/Block.h>
 #include <Common/Exception.h>
+#include <Core/UUID.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/FailPoint.h>
 #include <Common/SipHash.h>
@@ -157,13 +158,35 @@ StatelessTaskExecutor::TaskSetup StatelessTaskExecutor::setupTask(const String &
     return setup;
 }
 
-void StatelessTaskExecutor::startTasks(const String & unique_query_id, DistributedQueryTaskBatch batch, const String & unique_temp_file_path, const TaskCollectors & collectors)
+String StatelessTaskExecutor::openQuery(const String & unique_query_id)
+{
+    const String token = toString(UUIDHelpers::generateV4());
+    {
+        std::lock_guard lock(tasks_mutex);
+        queries[token].unique_query_id = unique_query_id;
+    }
+    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Opened query {} under token {}", unique_query_id, token);
+    return token;
+}
+
+StatelessTaskExecutor::QueryEntry * StatelessTaskExecutor::findQueryLocked(const String & unique_query_id, const String & token)
+{
+    auto it = queries.find(token);
+    if (it == queries.end() || it->second.unique_query_id != unique_query_id)
+        return nullptr;
+    return &it->second;
+}
+
+StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const String & unique_query_id, const String & token,
+    DistributedQueryTaskBatch batch, const String & unique_temp_file_path, const TaskCollectors & collectors)
 {
     const OpenTelemetry::TracingContext & trace_context = OpenTelemetry::CurrentContext();
     size_t task_count = 0;
     for (const auto & stage : batch.stages)
         task_count += stage.tasks.size();
     LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Starting a batch of {} tasks of {}", task_count, unique_query_id);
+
+    size_t registered = 0;
 
     for (auto & stage : batch.stages)
     {
@@ -186,13 +209,40 @@ void StatelessTaskExecutor::startTasks(const String & unique_query_id, Distribut
 
             {
                 std::lock_guard lock(tasks_mutex);
-                if (!tryRegisterTaskLocked(unique_task_id, task_state))
+                /// Checked with the registration under one lock, so a task is either registered before `cancelQuery` closes the
+                /// token, and cancelled by it, or refused.
+                auto * query = findQueryLocked(unique_query_id, token);
+                if (!query || !query->open)
+                {
+                    LOG_INFO(getLogger("StatelessTaskExecutor"), "Refusing {} of the {} tasks of {}: the query is not open under token {}",
+                        task_count - registered, task_count, unique_query_id, token);
+                    return registered == 0 ? StartResult::QueryNotOpen : StartResult::Started;
+                }
+                if (!query->task_ids.insert(unique_task_id).second)
+                {
+                    LOG_WARNING(getLogger("StatelessTaskExecutor"), "Ignoring a repeated start of task {}", unique_task_id);
                     continue;
+                }
+                try
+                {
+                    if (!tryRegisterTaskLocked(unique_task_id, task_state))
+                    {
+                        query->task_ids.erase(unique_task_id);
+                        continue;
+                    }
+                }
+                catch (...)
+                {
+                    query->task_ids.erase(unique_task_id);
+                    throw;
+                }
+                ++registered;
             }
 
             scheduleTask(unique_task_id, std::move(task_state), std::move(task_promise), std::move(task_description), unique_temp_file_path, trace_context);
         }
     }
+    return StartResult::Started;
 }
 
 void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStatePtr task_state, TaskPromisePtr task_promise,
@@ -367,27 +417,56 @@ StatelessTaskExecutor::TaskStatus StatelessTaskExecutor::getStatus(const String 
         return TaskStatus{Result::TaskFailed, failure->message, std::move(progress_delta), failure->code, std::move(logs), collectors};
 }
 
-StatelessTaskExecutor::Result StatelessTaskExecutor::cancelTask(const String & task_id)
+void StatelessTaskExecutor::cancelQuery(const String & unique_query_id, const String & token)
 {
     std::lock_guard lock(tasks_mutex);
-    auto it = tasks.find(task_id);
-    if (it == tasks.end())
+    auto * query = findQueryLocked(unique_query_id, token);
+    if (!query)
     {
-        if (cancelled_before_start.insert(task_id).second)
-        {
-            LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Remembering cancelled unknown task {}, so a late start is ignored", task_id);
-            cancelled_before_start_order.push_back(task_id);
-            if (cancelled_before_start_order.size() > MAX_CANCELLED_BEFORE_START)
-            {
-                cancelled_before_start.erase(cancelled_before_start_order.front());
-                cancelled_before_start_order.pop_front();
-            }
-        }
-        return Result::UnknownTaskId;
+        LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelling query {}: token {} is unknown", unique_query_id, token);
+        return;
     }
-    *it->second->cancelled = true;
+    query->open = false;
+    size_t cancelled = 0;
+    for (const auto & task_id : query->task_ids)
+    {
+        if (auto it = tasks.find(task_id); it != tasks.end())
+        {
+            *it->second->cancelled = true;
+            ++cancelled;
+        }
+    }
+    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelled the {} tasks of query {} under token {}", cancelled, unique_query_id, token);
+}
 
-    return Result::Ok;
+/// TODO AI made this decision: a task still running at the cleanup stays in `tasks` until it is forgotten or the worker shuts down.
+void StatelessTaskExecutor::cleanupQuery(const String & unique_query_id, const String & token)
+{
+    std::lock_guard lock(tasks_mutex);
+    auto * query = findQueryLocked(unique_query_id, token);
+    if (!query)
+    {
+        LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaning up query {}: token {} is unknown", unique_query_id, token);
+        return;
+    }
+    size_t dropped = 0;
+    size_t running = 0;
+    for (const auto & task_id : query->task_ids)
+    {
+        auto it = tasks.find(task_id);
+        if (it == tasks.end())
+            continue;
+        if (it->second->completion_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        {
+            ++running;
+            continue;
+        }
+        tasks.erase(it);
+        ++dropped;
+    }
+    queries.erase(token);
+    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaned up query {} under token {}: {} ended tasks dropped, {} still running",
+        unique_query_id, token, dropped, running);
 }
 
 StatelessTaskExecutor::Result StatelessTaskExecutor::forgetTask(const String & task_id)
@@ -398,12 +477,6 @@ StatelessTaskExecutor::Result StatelessTaskExecutor::forgetTask(const String & t
 
 bool StatelessTaskExecutor::tryRegisterTaskLocked(const String & unique_task_id, const TaskStatePtr & task_state)
 {
-    /// A start comes once, so its id is dropped here.
-    if (cancelled_before_start.erase(unique_task_id))
-    {
-        LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Ignoring the start of task {}: it was cancelled before the start arrived", unique_task_id);
-        return false;
-    }
     /// A repeated start is ignored: a second run would be orphaned from `cancel` and `forget`.
     if (!tasks.try_emplace(unique_task_id, task_state).second)
     {

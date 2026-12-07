@@ -3,13 +3,14 @@
 #include <Server/StatelessWorker/StatelessWorkerProtocol.h>
 #include <IO/Progress.h>
 #include <Common/ThreadPool.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/OpenTelemetryTracingContext.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <base/types.h>
 #include <base/defines.h>
 
 #include <atomic>
-#include <deque>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -68,12 +69,26 @@ public:
         UInt64 count TSA_GUARDED_BY(mutex) = 0;
     };
 
-    /// Starts the tasks of a `start_tasks` batch of the query `unique_query_id`, skipping those cancelled before their start or
-    /// already started. A task that cannot be scheduled fails the call; the tasks scheduled before it keep running.
-    void startTasks(const String & unique_query_id, DistributedQueryTaskBatch batch, const String & unique_temp_file_path, const TaskCollectors & collectors);
+    /// Opens the query `unique_query_id` on this worker and returns the token its tasks start under: a new one on every call, so a
+    /// retried open leaves the earlier entry unused.
+    String openQuery(const String & unique_query_id);
+
+    enum class StartResult
+    {
+        Started,
+        /// The token is unknown or closed, so nothing was started.
+        QueryNotOpen,
+    };
+
+    /// Starts the tasks of a `start_tasks` batch of the query open under `token`, skipping those already started under it. A
+    /// task that cannot be scheduled fails the call; the tasks scheduled before it keep running.
+    StartResult startTasks(const String & unique_query_id, const String & token, DistributedQueryTaskBatch batch,
+        const String & unique_temp_file_path, const TaskCollectors & collectors);
     TaskStatus getStatus(const String & task_id, UInt64 wait_milliseconds);
-    /// Remembers an unknown id, so its start, still on the wire, is ignored when it arrives.
-    Result cancelTask(const String & task_id);
+    /// Closes the token to new starts and cancels its tasks; an unknown token is ignored.
+    void cancelQuery(const String & unique_query_id, const String & token);
+    /// Drops the token with its ended tasks; a task still running stays until shutdown. An unknown token is ignored.
+    void cleanupQuery(const String & unique_query_id, const String & token);
     Result forgetTask(const String & task_id);
 
     void shutdown();
@@ -130,7 +145,7 @@ private:
     static TaskSetup setupTask(const String & unique_task_id, const DistributedQueryTaskDescription & task_description,
         const String & unique_temp_file_path, const TaskCollectors & collectors, const OpenTelemetry::TracingContext & trace_context);
 
-    /// Adds a task to `tasks`; false, and nothing added, for a task cancelled before its start or already started.
+    /// Adds a task to `tasks`; false, and nothing added, for a task already started.
     bool tryRegisterTaskLocked(const String & unique_task_id, const TaskStatePtr & task_state) TSA_REQUIRES(tasks_mutex);
     /// Removes a task from `tasks`; false for an unknown one.
     bool eraseTaskLocked(const String & unique_task_id) TSA_REQUIRES(tasks_mutex);
@@ -141,11 +156,22 @@ private:
 
     ThreadPool thread_pool;
 
+    /// A query open on this worker under one token. Only `openQuery` creates one, so a start under an unknown token is refused
+    /// however late it arrives.
+    struct QueryEntry
+    {
+        String unique_query_id;
+        bool open = true;
+        /// Every task started under the token, kept until the cleanup, so a repeated start is ignored also after `forget`.
+        UnorderedSetWithMemoryTracking<String> task_ids;
+    };
+
+    /// The entry of `token` if it belongs to `unique_query_id`, nullptr otherwise.
+    QueryEntry * findQueryLocked(const String & unique_query_id, const String & token) TSA_REQUIRES(tasks_mutex);
+
     std::unordered_map<String, TaskStatePtr> tasks TSA_GUARDED_BY(tasks_mutex);
-    /// Ids cancelled before their start arrived. Bounded: past the cap the oldest is dropped.
-    static constexpr size_t MAX_CANCELLED_BEFORE_START = 1000;
-    std::unordered_set<String> cancelled_before_start TSA_GUARDED_BY(tasks_mutex);
-    std::deque<String> cancelled_before_start_order TSA_GUARDED_BY(tasks_mutex);
+    /// By token.
+    UnorderedMapWithMemoryTracking<String, QueryEntry> queries TSA_GUARDED_BY(tasks_mutex);
     std::mutex tasks_mutex;
 };
 

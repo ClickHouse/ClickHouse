@@ -23,11 +23,13 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int FAULT_INJECTED;
 }
 
 namespace FailPoints
 {
     extern const char stateless_worker_pause_before_start_task[];
+    extern const char stateless_worker_open_query_reply_lost[];
 }
 
 StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_threads, size_t max_free_threads, size_t queue_size)
@@ -328,9 +330,37 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
 void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
 {
     auto operation = params.get("operation");
+    if (operation == "open_query")
+    {
+        auto unique_query_id = params.get("query_id");
+        body->ignoreAll();
+        body.reset();
+        const String token = task_runner->openQuery(unique_query_id);
+        fiu_do_on(FailPoints::stateless_worker_open_query_reply_lost,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of the reply to opening query {}", unique_query_id);
+        });
+        writeStringBinary(token, out);
+        /// The lease in milliseconds; 0: the query does not expire.
+        writeVarUInt(0, out);
+        return;
+    }
+    if (operation == "cancel_query" || operation == "cleanup_query")
+    {
+        auto unique_query_id = params.get("query_id");
+        auto token = params.get("token");
+        body->ignoreAll();
+        body.reset();
+        if (operation == "cancel_query")
+            task_runner->cancelQuery(unique_query_id, token);
+        else
+            task_runner->cleanupQuery(unique_query_id, token);
+        return;
+    }
     if (operation == "start_tasks")
     {
         auto unique_query_id = params.get("query_id");
+        auto token = params.get("token");
         auto unique_temp_file_path = params.get("temp_path");
         TaskCollectors collectors;
         if (params.has("collect"))
@@ -345,7 +375,13 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         /// Holds a start that is on the wire, so a cancel can overtake it.
         FailPointInjection::pauseFailPoint(FailPoints::stateless_worker_pause_before_start_task);
 
-        task_runner->startTasks(unique_query_id, std::move(batch), unique_temp_file_path, collectors);
+        /// TODO AI made this decision: a start under an unknown or closed token is answered with 409.
+        if (task_runner->startTasks(unique_query_id, token, std::move(batch), unique_temp_file_path, collectors)
+            == StatelessTaskExecutor::StartResult::QueryNotOpen)
+        {
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT);
+            writeString(fmt::format("The query {} is not open on this stateless worker", unique_query_id), out);
+        }
         return;
     }
 
@@ -418,35 +454,6 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
             }
         }
         task_status.write(out, status.collectors);
-    }
-    else if (operation == "cancel")
-    {
-        body->eof();
-        body.reset();
-        auto result = task_runner->cancelTask(task_id);
-        switch (result)
-        {
-            case StatelessTaskExecutor::Ok:
-            case StatelessTaskExecutor::TaskCancelled:
-            {
-                response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
-                writeString("Cancelled\n", out);
-                break;
-            }
-            case StatelessTaskExecutor::UnknownTaskId:
-            {
-                /// For idempotency: a gone task is already not running, so cancellation succeeded.
-                response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
-                writeString("Unknown task\n", out);
-                break;
-            }
-            default:
-            {
-                response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
-                writeString(fmt::format("Unexpected task status: {}\n", static_cast<int>(result)), out);
-                break;
-            }
-        }
     }
     else if (operation == "forget")
     {

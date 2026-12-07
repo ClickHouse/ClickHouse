@@ -11,6 +11,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
+#include <IO/HTTPCommon.h>
 
 #include <algorithm>
 #include <utility>
@@ -27,6 +28,8 @@ namespace ProfileEvents
     extern const Event DistributedPlanRemoteTasks;
     extern const Event DistributedPlanTaskBatches;
     extern const Event DistributedPlanRemoteTasksSent;
+    extern const Event DistributedPlanQueryOpenRequests;
+    extern const Event DistributedPlanQueryCleanupRequests;
 }
 
 namespace DB
@@ -61,7 +64,7 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
     , context(std::move(context_))
     , cancellation(std::move(cancellation_))
     , logger(std::move(logger_))
-    , running_tasks(8, context, cancellation, std::move(stage_wakeup_), logger)
+    , running_tasks(toString(unique_query_id), 8, context, cancellation, std::move(stage_wakeup_), logger)
     , batch_dispatch(context->getSettingsRef()[Setting::distributed_plan_task_dispatch_batching])
     , stages_per_flush(stagesPerFlush(context))
 {
@@ -203,6 +206,44 @@ std::optional<DistributedQueryTaskBatch> RemoteTaskDispatcher::takeNextBatch(Wor
     return batch;
 }
 
+void RemoteTaskDispatcher::stopSending(WorkerSendQueue & queue)
+{
+    std::lock_guard lock(queue.mutex);
+    queue.batches.clear();
+    queue.send_in_flight = false;
+}
+
+/// TODO AI made this decision: each worker is opened by its sender just before its first batch, not all workers up front.
+std::optional<String> RemoteTaskDispatcher::openOnWorker(WorkerIndex worker, WorkerSendQueue & queue)
+{
+    {
+        std::lock_guard lock(queue.mutex);
+        if (queue.token)
+            return queue.token;
+    }
+    const String & endpoint_uri = worker_endpoint_uris[worker];
+    const String unique_query_id_string = toString(unique_query_id);
+    ProfileEvents::increment(ProfileEvents::DistributedPlanQueryOpenRequests);
+    auto opened = openQuery(endpoint_uri, unique_query_id_string, context);
+    if (!running_tasks.addOpenedWorker(endpoint_uri, opened.token))
+    {
+        /// The teardown has already taken its list of workers, so this one is released here.
+        try
+        {
+            ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCleanupRequests);
+            cleanupQuery(endpoint_uri, unique_query_id_string, opened.token, context);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(logger, fmt::format("cleanupQuery on {}", endpoint_uri));
+        }
+        return std::nullopt;
+    }
+    std::lock_guard lock(queue.mutex);
+    queue.token = opened.token;
+    return queue.token;
+}
+
 void RemoteTaskDispatcher::sendQueuedBatches(const WorkerIndex worker, const std::shared_ptr<WorkerSendQueue> & queue)
 {
     TaskCollectors collectors;
@@ -212,11 +253,31 @@ void RemoteTaskDispatcher::sendQueuedBatches(const WorkerIndex worker, const std
     {
         while (auto batch = takeNextBatch(*queue))
         {
+            const auto token = openOnWorker(worker, *queue);
+            if (!token || running_tasks.cancelStarted())
+            {
+                stopSending(*queue);
+                return;
+            }
             size_t task_count = 0;
             for (const auto & batch_stage : batch->stages)
                 task_count += batch_stage.tasks.size();
             LOG_DEBUG(logger, "Sending a batch of {} tasks of {} stages to {}", task_count, batch->stages.size(), worker_endpoint_uris[worker]);
-            sendTaskBatch(worker_endpoint_uris[worker], unique_query_id_string, *batch, unique_query_id_string, collectors, context);
+            try
+            {
+                sendTaskBatch(worker_endpoint_uris[worker], unique_query_id_string, *token, *batch, unique_query_id_string, collectors, context);
+            }
+            catch (const HTTPException & e)
+            {
+                /// The teardown closed the query on the worker while the batch was on the wire, and the worker refused it.
+                if (e.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_CONFLICT && running_tasks.cancelStarted())
+                {
+                    LOG_DEBUG(logger, "{} refused a batch of a query that is torn down", worker_endpoint_uris[worker]);
+                    stopSending(*queue);
+                    return;
+                }
+                throw;
+            }
             ProfileEvents::increment(ProfileEvents::DistributedPlanTaskBatches);
             ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasksSent, task_count);
             for (const auto & batch_stage : batch->stages)
@@ -226,9 +287,7 @@ void RemoteTaskDispatcher::sendQueuedBatches(const WorkerIndex worker, const std
     }
     catch (...)
     {
-        std::lock_guard lock(queue->mutex);
-        queue->batches.clear();
-        queue->send_in_flight = false;
+        stopSending(*queue);
         throw;
     }
 }

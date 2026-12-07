@@ -1,0 +1,8 @@
+-- Every worker the query was opened on is cleaned up (cleanups = opens) and no cancel is sent when every task finished.
+-- open_reply_lost: the first open's reply is lost after the worker made its entry, so the retry makes a second entry
+-- (worker_entries = opens + 1) and the query runs under the second token. The results equal local. A cancel is shown
+-- by 05500_distributed_plan_cancel_before_start.
+┌─case────────────┬─opens─┬─cancelled─┬─cleanups─┬─worker_entries─┬─worker_cleaned_up─┬─result_same─┐
+│ open_reply_lost │     2 │         0 │        2 │              3 │                 2 │           1 │
+│ plain           │     2 │         0 │        2 │              2 │                 2 │           1 │
+└─────────────────┴───────┴───────────┴──────────┴────────────────┴───────────────────┴─────────────┘

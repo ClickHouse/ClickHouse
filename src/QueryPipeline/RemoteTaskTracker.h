@@ -34,7 +34,8 @@ public:
         String task_id;
     };
 
-    RemoteTaskTracker(Int64 max_in_flight_requests_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
+    RemoteTaskTracker(String unique_query_id_, Int64 max_in_flight_requests_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_,
+        StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
     ~RemoteTaskTracker();
 
     /// Whether forwarded worker logs have somewhere to go: the initiator's `send_logs_level` queue.
@@ -47,12 +48,19 @@ public:
     /// Polls a registered task once its worker has replied to the start: before that the worker answers `Unknown task`.
     void startPolling(const String & stage_name, const String & task_name);
 
+    /// Records that the query is open under `token` on the worker; false once `cancel` started, and then the caller cleans the
+    /// query up there itself.
+    [[nodiscard]] bool addOpenedWorker(const String & endpoint_uri, const String & token);
+
+    [[nodiscard]] bool cancelStarted();
+
     /// Wait for all tasks of the stage to finish
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
 
-    /// Cancels the tasks still tracked, once: they leave `stage_tasks` here. Collects them under the lock and sends the
-    /// requests without it, so that the `checkStatusFunc` threads can exit. It can run on the killed query's own thread, so
-    /// its requests skip the query cancellation check.
+    /// Tears the query down on its workers, once: `cancel_query` to each worker with tasks still tracked (they leave
+    /// `stage_tasks` here), a bounded wait for their final statuses, then `cleanup_query` to every worker the query was opened on.
+    /// Collects them under the lock and sends the requests without it, so that the `checkStatusFunc` threads can exit. It can
+    /// run on the killed query's own thread, so its requests skip the query cancellation check.
     void cancel();
 
     /// Applies a status of the task: forwards its progress and logs, records its failure, and counts it finished, which wakes
@@ -118,6 +126,7 @@ private:
 
     using StageInfoPtr = std::shared_ptr<StageInfo>;
 
+    const String unique_query_id;
     ContextPtr context;
     QueryStatusPtr query_status;
 
@@ -134,6 +143,8 @@ private:
     /// Every registered task by its unique id, kept until the query ends, so `applyTaskUpdate` finds a task that already left
     /// `stage_tasks`.
     UnorderedMapWithMemoryTracking<String, RegisteredTask> registered_tasks TSA_GUARDED_BY(lock);
+    /// The token the query is open under, by worker endpoint.
+    UnorderedMapWithMemoryTracking<String, String> worker_tokens TSA_GUARDED_BY(lock);
     /// Per task: where the next batch should start and how many worker drops were already reported.
     /// Kept after the task ends, so a late poll reads as "nothing new".
     struct WorkerLogCursor

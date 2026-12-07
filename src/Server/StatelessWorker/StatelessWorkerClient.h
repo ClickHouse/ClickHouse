@@ -12,16 +12,30 @@ struct DistributedQueryTaskBatch;
 /// The stateless worker endpoint of the worker at `host` and `port`, which the requests below go to.
 String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, const ContextPtr & context);
 
-/// Sends `start_tasks` with the tasks of `batch`, all of the query `unique_query_id` and for this worker. `collectors` names
-/// what the worker collects for them (the `collect` URL parameter); status replies carry only those payloads.
-String sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, const DistributedQueryTaskBatch & batch,
+/// A query opened on a worker: the token its requests carry, and the lease in milliseconds (0: it does not expire).
+struct OpenedQuery
+{
+    String token;
+    UInt64 lease_ms = 0;
+};
+
+/// Opens the query `unique_query_id` on the worker. Retried: each try opens it under a new token, and only the answered one is used.
+OpenedQuery openQuery(const String & endpoint_uri, const String & unique_query_id, const ContextPtr & context);
+
+/// Sends `start_tasks` with the tasks of `batch`, all of the query `unique_query_id` open under `token` on this worker.
+/// `collectors` names what the worker collects for them (the `collect` URL parameter); status replies carry only those payloads.
+String sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, const String & token, const DistributedQueryTaskBatch & batch,
     const String & unique_temp_file_path, const TaskCollectors & collectors, const ContextPtr & context);
 
 /// `for_cleanup` uses short HTTP timeouts and no retries so best-effort cleanup cannot block for the
 /// normal multi-minute request budget when a worker is slow or unreachable.
 DistributedQueryTaskStatus getTaskStatus(const String & endpoint_uri, const String & task_id, UInt32 wait_for_ms, const ContextPtr & context, bool for_cleanup = false);
 
-void cancelTask(const String & endpoint_uri, const String & task_id, const ContextPtr & context);
+/// Closes `token` to new starts and cancels its tasks on the worker.
+void cancelQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);
+
+/// Drops `token` and its ended tasks on the worker.
+void cleanupQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);
 
 void forgetTask(const String & endpoint_uri, const String & task_id, const ContextPtr & context);
 

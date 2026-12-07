@@ -6,6 +6,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Poco/Exception.h>
 #include <Poco/Message.h>
@@ -17,6 +18,12 @@ namespace CurrentMetrics
     extern const Metric TaskTrackerThreads;
     extern const Metric TaskTrackerThreadsActive;
     extern const Metric TaskTrackerThreadsScheduled;
+}
+
+namespace ProfileEvents
+{
+    extern const Event DistributedPlanQueryCancelRequests;
+    extern const Event DistributedPlanQueryCleanupRequests;
 }
 
 namespace DB
@@ -34,8 +41,10 @@ namespace FailPoints
     extern const char distributed_plan_status_check_reenqueue_fault[];
 }
 
-RemoteTaskTracker::RemoteTaskTracker(Int64 max_in_flight_requests_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
-    : context(std::move(context_))
+RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, Int64 max_in_flight_requests_, ContextPtr context_,
+    DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
+    : unique_query_id(std::move(unique_query_id_))
+    , context(std::move(context_))
     , query_status(context->getProcessListElement())
     , max_in_flight_requests(max_in_flight_requests_)
     , cancellation(std::move(cancellation_))
@@ -84,6 +93,21 @@ void RemoteTaskTracker::startPolling(const String & stage_name, const String & t
     enqueueGetStatus();
 }
 
+bool RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token)
+{
+    std::lock_guard g(lock);
+    if (cancel_started)
+        return false;
+    worker_tokens[endpoint_uri] = token;
+    return true;
+}
+
+bool RemoteTaskTracker::cancelStarted()
+{
+    std::lock_guard g(lock);
+    return cancel_started;
+}
+
 bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms)
 {
     LOG_TRACE(logger, "Waiting for stage {} to finish", stage_name);
@@ -125,15 +149,26 @@ bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UI
 void RemoteTaskTracker::cancel()
 {
     VectorWithMemoryTracking<RunningTaskInfo> tasks_to_cancel;
+    MapWithMemoryTracking<String, String> opened_workers;
     {
         std::lock_guard g(lock);
-        cancel_started = true;
-        for (auto & [stage_name, started_tasks] : stage_tasks)
+        if (cancel_started)
+            return;
+        /// Copied before `cancel_started` is set, so a failed allocation leaves the teardown to a later call.
+        for (const auto & [endpoint_uri, token] : worker_tokens)
+            opened_workers.emplace(endpoint_uri, token);
+        for (const auto & [stage_name, started_tasks] : stage_tasks)
         {
-            for (auto & [task_name, task_info] : started_tasks)
-                tasks_to_cancel.push_back(task_info);
-            started_tasks.clear();
+            for (const auto & [task_name, task_info] : started_tasks)
+            {
+                /// A task of a worker the query was not opened on never reached it.
+                if (opened_workers.contains(task_info.endpoint_uri))
+                    tasks_to_cancel.push_back(task_info);
+            }
         }
+        cancel_started = true;
+        for (auto & [_, started_tasks] : stage_tasks)
+            started_tasks.clear();
         /// Clear queues so that `enqueueGetStatus` doesn't pick up
         /// stale task names after `stage_tasks` has been emptied.
         stages_to_check.clear();
@@ -141,23 +176,24 @@ void RemoteTaskTracker::cancel()
             stage->tasks_to_check.clear();
     }
 
-    for (auto & task : tasks_to_cancel)
+    UnorderedSetWithMemoryTracking<String> workers_to_cancel;
+    for (const auto & task : tasks_to_cancel)
+        workers_to_cancel.insert(task.endpoint_uri);
+    for (const auto & endpoint_uri : workers_to_cancel)
     {
-        LOG_TRACE(logger, "Cancelling task {} on host {}", task.task_id, task.endpoint_uri);
+        LOG_TRACE(logger, "Cancelling query {} on {}", unique_query_id, endpoint_uri);
         try
         {
-            cancelTask(task.endpoint_uri, task.task_id, context);
+            ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCancelRequests);
+            cancelQuery(endpoint_uri, unique_query_id, opened_workers.at(endpoint_uri), context);
         }
         catch (...)
         {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
+            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("cancelQuery on {}", endpoint_uri));
         }
     }
 
-    /// `forget` drops the worker's only handle to a task, so forgetting one that is still
-    /// running would orphan a fragment that keeps writing exchange and temporary outputs.
-    /// `cancel` only requests termination, so wait for the terminal state before forgetting,
-    /// and leave a task that does not settle for the worker to reclaim on shutdown.
+    /// The final statuses carry the root-cause failure and the last worker logs.
     for (auto & task : tasks_to_cancel)
     {
         if (auto terminal_status = waitForTaskTerminal(task))
@@ -166,11 +202,23 @@ void RemoteTaskTracker::cancel()
             /// effect first, e.g. the result reader's socket closing.
             if (terminal_status->status != "Finished" && terminal_status->status != "Unknown task")
                 recordTaskFailureOnce(task, *terminal_status);
-            tryForgetTask(task);
         }
         else
             LOG_WARNING(logger, "Task {} on {} did not reach a terminal state after cancellation; "
                 "leaving it for the worker to reclaim", task.task_id, task.endpoint_uri);
+    }
+
+    for (const auto & [endpoint_uri, token] : opened_workers)
+    {
+        try
+        {
+            ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCleanupRequests);
+            cleanupQuery(endpoint_uri, unique_query_id, token, context);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("cleanupQuery on {}", endpoint_uri));
+        }
     }
 }
 
