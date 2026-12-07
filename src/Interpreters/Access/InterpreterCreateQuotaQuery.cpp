@@ -107,7 +107,6 @@ namespace
                 auto quota_type_i = static_cast<size_t>(quota_type);
                 quota_limits.max[quota_type_i] = query_limits.max[quota_type_i];
             }
-            quota_limits.profile_events_max = query_limits.profile_events_max;
         }
 
         if (override_to_roles)
@@ -143,11 +142,7 @@ BlockIO InterpreterCreateQuotaQuery::execute()
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)
-    {
         roles_from_query = RolesOrUsersSet{*query.roles, access_control, getContext()->getUserID()};
-        if (access_control.doesForbidSQLAccessEntitiesTargetingUsersConfig())
-            roles_from_query->throwIfTargetingUsersFromUsersConfig(access_control);
-    }
 
     IAccessStorage * storage = &access_control;
     MultipleAccessStorage::StoragePtr storage_ptr;
@@ -169,10 +164,12 @@ BlockIO InterpreterCreateQuotaQuery::execute()
         if (query.if_exists)
         {
             auto ids = storage->find<Quota>(query.names);
-            storage->tryUpdate(ids, update_func);
+            /// The IDs are resolved in the requested storage, but the update goes through `AccessControl`,
+            /// so a rename is checked against the names in the other storages too.
+            access_control.tryUpdate(ids, update_func);
         }
         else
-            storage->update(storage->getIDs<Quota>(query.names), update_func);
+            access_control.update(storage->getIDs<Quota>(query.names), update_func);
     }
     else
     {
