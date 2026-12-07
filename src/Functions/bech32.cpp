@@ -230,7 +230,7 @@ public:
     }
 
 private:
-    ColumnPtr chooseCol1AndExecute(
+    [[nodiscard]] ColumnPtr chooseCol1AndExecute(
         ColumnString::CharsView col0_vec,
         std::optional<ColumnString::OffsetsView> col0_offsets,
         const ColumnPtr & col1,

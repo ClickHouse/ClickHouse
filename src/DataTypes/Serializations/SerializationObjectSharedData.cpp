@@ -255,7 +255,9 @@ struct ChunkBucketSerializationMetadata
 };
 
 /// Decompose a shared data column (Array(Tuple(String, String))) into its parts.
-struct SharedDataColumns
+/// It is an aggregate with references and a span, so it cannot be created without its members,
+/// while the check proposes to initialize the span with `{}`.
+struct SharedDataColumns /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 {
     const IColumn & keys_column;
     const IColumn & values_column;
