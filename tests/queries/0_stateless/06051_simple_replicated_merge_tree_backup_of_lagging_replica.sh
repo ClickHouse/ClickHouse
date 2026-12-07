@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-fasttest, no-parallel, no-shared-merge-tree, no-replicated-database
 # no-fasttest: the test needs the disk for backups.
+# no-parallel: the test enables a fail point, which is server-global state.
 # no-shared-merge-tree: the test is about another table engine.
 # no-replicated-database: the definition of a table in a `Replicated` database is taken from the database.
 
