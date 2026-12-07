@@ -1894,6 +1894,7 @@ bool ParserCreateDictionaryQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
     ASTPtr name;
     ASTPtr attributes;
     ASTPtr dictionary;
+    ASTPtr sql_security;
     String cluster_str;
 
     bool attach = false;
@@ -1945,6 +1946,9 @@ bool ParserCreateDictionaryQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
 
         if (!dictionary_p.parse(pos, dictionary, expected))
             return false;
+
+        /// [DEFINER = user] [SQL SECURITY DEFINER | NONE]: who reads the source when it is this server and has no credentials.
+        ParserSQLSecurity().parse(pos, sql_security, expected);
     }
 
     auto comment = parseComment(pos, expected);
@@ -1973,6 +1977,9 @@ bool ParserCreateDictionaryQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
     query->set(query->dictionary_attributes_list, attributes);
     query->set(query->dictionary, dictionary);
     query->cluster = cluster_str;
+
+    if (sql_security)
+        query->set(query->sql_security, sql_security);
 
     if (comment)
         query->set(query->comment, comment);
@@ -3996,6 +4003,7 @@ SOURCE(SOURCE_NAME([param1 value1 ... paramN valueN]))
 LAYOUT(LAYOUT_NAME([param_name param_value]))
 LIFETIME({MIN min_val MAX max_val | max_val})
 SETTINGS(setting_name = setting_value, setting_name = setting_value, ...)
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | NONE }]
 COMMENT 'Comment'
 ```
 
@@ -4008,6 +4016,7 @@ COMMENT 'Comment'
 | [`LIFETIME`](/reference/statements/create/dictionary/lifetime) | Sets the refresh interval for the dictionary. |
 | [`ON CLUSTER`](/reference/statements/distributed-ddl) | Creates the dictionary on a cluster. Optional. |
 | `SETTINGS` | Additional dictionary settings. Optional. |
+| `DEFINER`, `SQL SECURITY` | Sets the user whose privileges are used to read the source, for a [ClickHouse source](/reference/statements/create/dictionary/sources/clickhouse#sql-security) on the same server without `user` and `password`. Optional. |
 | `COMMENT` | Adds a text comment to the dictionary. Optional. |
 
 ## Creating a dictionary with a configuration file {#creating-a-dictionary-with-a-configuration-file}
