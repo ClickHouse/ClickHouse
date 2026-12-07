@@ -1,5 +1,7 @@
 #include <Storages/MergeTree/MergeTreeReadPoolParallelReplicasInOrder.h>
 
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 #include <base/arithmeticOverflow.h>
 
 namespace ProfileEvents
@@ -9,6 +11,11 @@ extern const Event ParallelReplicasReadMarks;
 
 namespace DB
 {
+
+namespace Setting
+{
+extern const SettingsNonZeroUInt64 merge_tree_min_read_task_size;
+}
 
 namespace ErrorCodes
 {
@@ -56,6 +63,14 @@ MergeTreeReadPoolParallelReplicasInOrder::MergeTreeReadPoolParallelReplicasInOrd
 {
     for (const auto & info : per_part_infos)
         min_marks_per_task = std::max(min_marks_per_task, info->min_marks_per_task);
+
+    /// A request takes a task from every part of the pool at once, so the parts share the bound of a task.
+    if (pool_settings.max_min_marks_per_task && !per_part_infos.empty())
+    {
+        const size_t min_read_task_size = context_->getSettingsRef()[Setting::merge_tree_min_read_task_size];
+        min_marks_per_task = std::min(
+            min_marks_per_task, std::max(pool_settings.max_min_marks_per_task / per_part_infos.size(), min_read_task_size));
+    }
 
     if (min_marks_per_task == 0)
         throw Exception(
