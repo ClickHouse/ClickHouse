@@ -1,19 +1,29 @@
 #include <gtest/gtest.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
+#include <IO/WriteBufferFromString.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
+#include <base/scope_guard.h>
 #include <base/unit.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/HashTable/Hash.h>
+#include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
+#include <Common/assert_cast.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
+
+#include <fmt/format.h>
 
 #include <array>
 #include <barrier>
@@ -33,7 +43,9 @@ namespace DB
 
 namespace ErrorCodes
 {
+extern const int INCORRECT_DATA;
 extern const int LOGICAL_ERROR;
+extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 namespace
@@ -90,6 +102,33 @@ RuntimeFilterGeometry makeGeometry(
         .blocks_to_skip_before_reenabling = 30,
         .max_ratio_of_set_bits_in_bloom_filter = max_ratio_of_set_bits_in_bloom_filter,
     };
+}
+
+/// Runs `action` with the memory limit of the current thread just above its usage, as when a query reaches its limit,
+/// and returns whether it threw MEMORY_LIMIT_EXCEEDED. Allocations below `max_untracked_memory` (4 MiB) are not checked.
+template <typename Action>
+bool throwsAtMemoryLimit(Action && action)
+{
+    MainThreadStatus::getInstance();
+    auto & thread_tracker = CurrentThread::get().memory_tracker;
+    const Int64 previous_hard_limit = thread_tracker.getHardLimit();
+    CurrentThread::flushUntrackedMemory();
+    thread_tracker.setHardLimit(thread_tracker.get() + 64 * 1024);
+    SCOPE_EXIT({
+        thread_tracker.setHardLimit(previous_hard_limit);
+        CurrentThread::flushUntrackedMemory();
+    });
+    try
+    {
+        action();
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+            throw;
+        return true;
+    }
+    return false;
 }
 
 }
@@ -171,7 +210,7 @@ TEST(RuntimeFilterLookup, PredictedBloomSaturationDropsKeySetAndPreservesMergedR
         makeRuntimeFilterConfig(),
         RuntimeFilter::Adaptive(
             type,
-            makeGeometry(1_KiB, 1, 3, 0.05),
+            makeGeometry(1_KiB, 1, 3, 0.005),
             /*distinct_keys_hint_=*/2'000'000,
             /*distinct_keys_hint_matches_filter_key_=*/true));
     destination.enableIndexAnalysis();
@@ -182,7 +221,7 @@ TEST(RuntimeFilterLookup, PredictedBloomSaturationDropsKeySetAndPreservesMergedR
         makeRuntimeFilterConfig(),
         RuntimeFilter::Adaptive(
             type,
-            makeGeometry(1_KiB, 1, 3, 0.05),
+            makeGeometry(1_KiB, 1, 3, 0.005),
             /*distinct_keys_hint_=*/2'000'000,
             /*distinct_keys_hint_matches_filter_key_=*/true));
     source.enableIndexAnalysis();
@@ -200,6 +239,24 @@ TEST(RuntimeFilterLookup, PredictedBloomSaturationDropsKeySetAndPreservesMergedR
     expectMask(destination.find(makeUInt64ColumnWithType({2, 4}, type)), {1, 1});
     EXPECT_EQ(destination.getStats().rows_checked.load(), 0);
     EXPECT_EQ(destination.getStats().rows_skipped.load(), 2);
+}
+
+TEST(RuntimeFilterLookup, SplitBlockIsNotPredictedSaturatedBelowTheEquivalentRatio)
+{
+    const auto type = makeUInt64Type();
+    RuntimeFilter filter(
+        /*filters_to_merge_=*/0,
+        makeRuntimeFilterConfig(),
+        RuntimeFilter::Adaptive(
+            type,
+            makeGeometry(1_KiB, 1, 3, 0.05),
+            /*distinct_keys_hint_=*/2'000'000,
+            /*distinct_keys_hint_matches_filter_key_=*/true));
+    filter.insert(makeUInt64Column({3, 5}));
+    filter.finishInsert();
+
+    EXPECT_EQ(filter.describe().kind, RuntimeFilterKind::BloomFilter);
+    expectMask(filter.find(makeUInt64ColumnWithType({3, 5}, type)), {1, 1});
 }
 
 template <typename T>
@@ -240,6 +297,14 @@ void checkDenseBitsetFindsExactlyTheKeys()
     destination->finishInsert();
     EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::RuntimeFilterDenseBitsetsBuilt] - bitsets_before, 3);
 
+    const auto description = destination->describe();
+    EXPECT_EQ(description.kind, RuntimeFilterKind::DenseBitset);
+    ASSERT_TRUE(description.keys.has_value());
+    /// For an unsigned type, `min + 1` is the key 1.
+    EXPECT_EQ(*description.keys, std::is_signed_v<T> ? 8 : 7);
+    ASSERT_TRUE(description.bytes.has_value());
+    EXPECT_EQ(*description.bytes, (1ULL << (8 * sizeof(T))) / 8);
+
     auto probe = ColumnVector<T>::create();
     for (Int64 key = min; key <= max; ++key)
         probe->insertValue(static_cast<T>(key));
@@ -256,6 +321,175 @@ TEST(RuntimeFilterLookup, DenseBitsetFindsExactlyTheKeys)
     checkDenseBitsetFindsExactlyTheKeys<Int8>();
     checkDenseBitsetFindsExactlyTheKeys<UInt16>();
     checkDenseBitsetFindsExactlyTheKeys<Int16>();
+}
+
+TEST(RuntimeFilterLookup, AdaptiveFilterSwitchesAtTheFirstNewKeyPastTheLimit)
+{
+    /// Duplicates at the limit stay in the exact set. The first new key switches it to a dense bitset, which takes the
+    /// rows after that key.
+    tryRegisterFunctions();
+    const auto type = std::make_shared<DataTypeUInt16>();
+    auto make_keys = [](std::initializer_list<UInt16> keys)
+    {
+        auto column = ColumnUInt16::create();
+        for (const UInt16 key : keys)
+            column->insertValue(key);
+        return column;
+    };
+    RuntimeFilter filter(
+        /*filters_to_merge_=*/0,
+        makeRuntimeFilterConfig(),
+        RuntimeFilter::Adaptive(type, makeGeometry(1_MiB, /*exact_values_limit=*/2, 3, 1.0), std::nullopt, false));
+    const ProfileEvents::Count bitsets_before = ProfileEvents::global_counters[ProfileEvents::RuntimeFilterDenseBitsetsBuilt];
+
+    filter.insert(make_keys({0}));
+    filter.insert(make_keys({0, 5, 0, 5}));
+    EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::RuntimeFilterDenseBitsetsBuilt] - bitsets_before, 0);
+    filter.insert(make_keys({5, 0, 7, 8, 5, 0}));
+    EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::RuntimeFilterDenseBitsetsBuilt] - bitsets_before, 1);
+    filter.finishInsert();
+
+    const auto description = filter.describe();
+    EXPECT_EQ(description.kind, RuntimeFilterKind::DenseBitset);
+    ASSERT_TRUE(description.keys.has_value());
+    EXPECT_EQ(*description.keys, 4);
+    expectMask(filter.find(ColumnWithTypeAndName(make_keys({0, 1, 5, 7, 8, 9}), type, "k")), {1, 0, 1, 1, 1, 0});
+}
+
+TEST(RuntimeFilterLookup, AdaptiveFilterRetriesTheSwitchFromTheExactSetAfterItThrew)
+{
+    /// The full exact set switches to an 8 MiB Bloom filter, which the memory limit refuses. The set keeps its keys, and
+    /// the next block retries the switch, as after `ISimpleTransform` passed the exception downstream.
+    const auto type = makeUInt64Type();
+    RuntimeFilter filter(
+        /*filters_to_merge_=*/0,
+        makeRuntimeFilterConfig(),
+        RuntimeFilter::Adaptive(type, makeGeometry(8_MiB, /*exact_values_limit=*/2, 3, 1.0), std::nullopt, false));
+    filter.insert(makeUInt64Column({0, 5}));
+
+    ColumnPtr block = makeUInt64Column({7});
+    ASSERT_TRUE(throwsAtMemoryLimit([&] { filter.insert(block); }));
+
+    filter.insert(makeUInt64Column({6}));
+    filter.finishInsert();
+    /// No key is lost, and the probe is checked rather than skipped as for a dropped key set. Other values may pass
+    /// the Bloom filter.
+    expectMask(filter.find(makeUInt64ColumnWithType({0, 5, 6, 7}, type)), {1, 1, 1, 1});
+    EXPECT_EQ(filter.getStats().rows_checked.load(), 4);
+    EXPECT_EQ(filter.getStats().rows_skipped.load(), 0);
+}
+
+TEST(RuntimeFilterLookup, AdaptiveFilterKeepsTheRowsUpToTheFirstNewKeyWhenItsSwitchThrows)
+{
+    /// The exact set reaches its limit at key 5 and takes the duplicate 0 after it. The new key 7 fills it, and its switch
+    /// to an 8 MiB Bloom filter is refused by the memory limit, so the set keeps the rows up to 7 and 8 is in no filter.
+    const auto type = makeUInt64Type();
+    RuntimeFilter filter(
+        /*filters_to_merge_=*/0,
+        makeRuntimeFilterConfig(),
+        RuntimeFilter::Adaptive(type, makeGeometry(8_MiB, /*exact_values_limit=*/2, 3, 1.0), std::nullopt, false));
+    filter.enableIndexAnalysis();
+    filter.insert(makeUInt64Column({0}));
+
+    ColumnPtr block = makeUInt64Column({0, 5, 0, 7, 5, 8});
+    ASSERT_TRUE(throwsAtMemoryLimit([&] { filter.insert(block); }));
+    filter.finishInsert();
+
+    /// A full set gives index analysis nothing.
+    EXPECT_FALSE(filter.getRecordedKeyValues());
+    expectMask(filter.find(makeUInt64ColumnWithType({0, 5, 7, 8}, type)), {1, 1, 1, 0});
+    EXPECT_EQ(filter.getStats().rows_checked.load(), 4);
+    EXPECT_EQ(filter.getStats().rows_skipped.load(), 0);
+}
+
+TEST(RuntimeFilterLookup, AdaptiveFilterSwitchesToABloomFilterAtTheFirstNewKeyPastTheLimit)
+{
+    /// The new key 7 fills the exact set, and the Bloom filter that replaces it takes the rows after 7.
+    const auto type = makeUInt64Type();
+    RuntimeFilter filter(
+        /*filters_to_merge_=*/0,
+        makeRuntimeFilterConfig(),
+        RuntimeFilter::Adaptive(type, makeGeometry(1_MiB, /*exact_values_limit=*/2, 3, 1.0), std::nullopt, false));
+    filter.insert(makeUInt64Column({0}));
+    filter.insert(makeUInt64Column({0, 5, 0, 7, 8, 5}));
+    filter.finishInsert();
+
+    EXPECT_EQ(filter.describe().kind, RuntimeFilterKind::BloomFilter);
+    expectMask(filter.find(makeUInt64ColumnWithType({0, 5, 7, 8}, type)), {1, 1, 1, 1});
+}
+
+TEST(RuntimeFilterLookup, ReplacementFiltersTakeTheRowsFromFirstRow)
+{
+    /// The rows before `first_row` are in the exact set that seeds the replacement, so they are not inserted again.
+    tryRegisterFunctions();
+    const auto type = std::make_shared<DataTypeUInt16>();
+    auto column = ColumnUInt16::create();
+    for (UInt16 key = 1; key <= 4; ++key)
+        column->insertValue(key);
+    const ColumnPtr keys = std::move(column);
+    const ColumnWithTypeAndName probe(keys, type, "k");
+    std::optional<size_t> rows_passed;
+
+    DenseBitsetRuntimeFilter bitset_filter(type);
+    bitset_filter.insert(keys, /*first_row=*/2);
+    expectMask(bitset_filter.find(probe, rows_passed), {0, 0, 1, 1});
+
+    ApproximateSetRuntimeFilter bloom_filter(1_MiB, 3);
+    bloom_filter.insert(keys, /*first_row=*/2);
+    expectMask(bloom_filter.find(probe, rows_passed), {0, 0, 1, 1});
+}
+
+TEST(RuntimeFilterLookup, ExactSetReportsTheRowsItTookUntilItIsFull)
+{
+    /// With a limit of 2 keys, the second block is taken up to the new key 7, which fills the set.
+    const auto type = makeUInt64Type();
+    ExactSetRuntimeFilter<false> filter(type, /*bytes_limit_=*/1_MiB, /*exact_values_limit_=*/2);
+    EXPECT_EQ(filter.insert(makeUInt64Column({0, 5, 0})), 3);
+    EXPECT_FALSE(filter.isFull());
+    EXPECT_EQ(filter.insert(makeUInt64Column({5, 7, 8, 0})), 2);
+    EXPECT_TRUE(filter.isFull());
+    EXPECT_EQ(filter.getValuesColumn()->size(), 3);
+}
+
+TEST(RuntimeFilterLookup, ExactNotContainsTakesTheWholeBlockPastTheLimit)
+{
+    /// `NOT IN` filters by every key of a full set, so it does not stop at the limit.
+    const auto type = makeUInt64Type();
+    ExactSetRuntimeFilter<true> filter(type, /*bytes_limit_=*/1_MiB, /*exact_values_limit_=*/2);
+    EXPECT_EQ(filter.insert(makeUInt64Column({0, 5, 7, 8, 0})), 5);
+    EXPECT_TRUE(filter.isFull());
+    EXPECT_EQ(filter.getValuesColumn()->size(), 4);
+}
+
+TEST(RuntimeFilterLookup, AdaptiveFilterKeepsItsExactSetWhenMergingABloomFilterThrows)
+{
+    /// Merging a Bloom filter into the exact set allocates an 8 MiB Bloom filter, which the memory limit refuses. The
+    /// destination keeps its keys and still takes the partials of the other build streams.
+    const auto type = makeUInt64Type();
+    const auto make_filter = [&](size_t filters_to_merge)
+    {
+        return std::make_unique<RuntimeFilter>(
+            filters_to_merge,
+            makeRuntimeFilterConfig(),
+            RuntimeFilter::Adaptive(type, makeGeometry(8_MiB, /*exact_values_limit=*/2, 3, 1.0), std::nullopt, false));
+    };
+    auto destination = make_filter(1);
+    destination->insert(makeUInt64Column({0, 5}));
+    auto approximate_source = make_filter(0);
+    approximate_source->insert(makeUInt64Column({1, 2, 3}));
+    approximate_source->finishInsert();
+
+    ASSERT_TRUE(throwsAtMemoryLimit([&] { destination->merge(*approximate_source); }));
+
+    auto exact_source = make_filter(0);
+    exact_source->insert(makeUInt64Column({6}));
+    exact_source->finishInsert();
+    destination->merge(*exact_source);
+    destination->finishInsert();
+    ASSERT_TRUE(destination->isReady());
+    expectMask(destination->find(makeUInt64ColumnWithType({0, 5, 6}, type)), {1, 1, 1});
+    EXPECT_EQ(destination->getStats().rows_checked.load(), 3);
+    EXPECT_EQ(destination->getStats().rows_skipped.load(), 0);
 }
 
 TEST(RuntimeFilterLookup, LookupMergesExactContainsFilters)
@@ -295,6 +529,8 @@ TEST(RuntimeFilterLookup, LookupMergesExactContainsFilters)
     EXPECT_FALSE(pending_filter->isReady());
     expectMask(apply_filter->execute(arguments, apply_filter->getResultType(), 3, false), {1, 1, 1});
     EXPECT_EQ(pending_filter->getStats().blocks_processed.load(), 0);
+    EXPECT_EQ(pending_filter->getStats().rows_before_ready.load(), 3);
+    EXPECT_EQ(pending_filter->describe().kind, RuntimeFilterKind::Incomplete);
 
     auto second_filter = std::make_unique<RuntimeFilter>(
         /*filters_to_merge_=*/0,
@@ -697,6 +933,236 @@ TEST(RuntimeFilterLookup, SharedFixedHashTableRuntimeFilterDelegatesProbe)
     expectMask(filter.find(makeUInt64ColumnWithType({1, 3, 5, 7, 42}, type)), {0, 1, 0, 1, 0});
     EXPECT_EQ(filter.getStats().rows_checked.load(), 5);
     EXPECT_EQ(filter.getStats().rows_passed.load(), 2);
+}
+
+TEST(RuntimeFilterLookup, DescribeKeepsThePredictedBloomSaturationAcrossMerges)
+{
+    const auto type = makeUInt64Type();
+    auto make_filter = [&](size_t filters_to_merge)
+    {
+        return RuntimeFilter(
+            filters_to_merge,
+            makeRuntimeFilterConfig(),
+            RuntimeFilter::Adaptive(
+                type,
+                makeGeometry(1_KiB, 1, 3, 0.005),
+                /*distinct_keys_hint_=*/2'000'000,
+                /*distinct_keys_hint_matches_filter_key_=*/true));
+    };
+
+    /// Only the source overflows its exact set; the destination learns of the dropped key set by the merge.
+    auto destination = make_filter(/*filters_to_merge=*/1);
+    destination.insert(makeUInt64Column({1}));
+    auto source = make_filter(/*filters_to_merge=*/0);
+    source.insert(makeUInt64Column({3, 5}));
+    source.finishInsert();
+    EXPECT_EQ(source.describe().disabled_reason, RuntimeFilterDisabledReason::BloomFilterPredictedSaturated);
+
+    destination.merge(source);
+    destination.finishInsert();
+
+    const auto description = destination.describe();
+    EXPECT_EQ(description.kind, RuntimeFilterKind::Disabled);
+    EXPECT_EQ(description.disabled_reason, RuntimeFilterDisabledReason::BloomFilterPredictedSaturated);
+    EXPECT_FALSE(description.bytes);
+    EXPECT_FALSE(description.set_bits_ratio);
+}
+
+TEST(RuntimeFilterLookup, ReplacementKeepsStatsAndNamesTheReplacedFilter)
+{
+    const auto type = makeUInt64Type();
+    auto lookup = createRuntimeFilterLookup();
+
+    auto built_filter = std::make_unique<RuntimeFilter>(
+        /*filters_to_merge_=*/0,
+        makeRuntimeFilterConfig(),
+        RuntimeFilter::ExactContains(type, /*bytes_limit_=*/1_MiB, /*exact_values_limit_=*/100));
+    built_filter->insert(makeUInt64Column({3, 7}));
+    lookup->add("runtime_filter", "runtime_filter", std::move(built_filter));
+
+    auto existing = lookup->find("runtime_filter");
+    ASSERT_TRUE(existing);
+    expectMask(existing->find(makeUInt64ColumnWithType({1, 3}, type)), {0, 1});
+
+    auto replacement = std::make_unique<RuntimeFilter>(
+        /*filters_to_merge_=*/0,
+        existing->getConfig(),
+        RuntimeFilter::SharedFixedHashTable(
+            type,
+            [](const ColumnWithTypeAndName & values)
+            {
+                auto result = ColumnUInt8::create();
+                auto & result_data = result->getData();
+                result_data.resize(values.column->size());
+                for (size_t row = 0; row < values.column->size(); ++row)
+                    result_data[row] = values.column->getUInt(row) == 3 || values.column->getUInt(row) == 7;
+                return result;
+            }));
+    lookup->replace("runtime_filter", std::move(replacement));
+
+    auto filter = lookup->find("runtime_filter");
+    ASSERT_TRUE(filter);
+    expectMask(filter->find(makeUInt64ColumnWithType({5, 7, 9}, type)), {0, 1, 0});
+
+    const auto description = filter->describe();
+    EXPECT_EQ(description.kind, RuntimeFilterKind::SharedFixedHashMap);
+    ASSERT_TRUE(description.replaced_kind);
+    EXPECT_EQ(*description.replaced_kind, RuntimeFilterKind::ExactSet);
+
+    EXPECT_EQ(&filter->getStats(), &existing->getStats());
+    EXPECT_EQ(filter->getStats().blocks_processed.load(), 2);
+    EXPECT_EQ(filter->getStats().rows_checked.load(), 5);
+    EXPECT_EQ(filter->getStats().rows_passed.load(), 2);
+}
+
+namespace
+{
+
+/// `count` distinct keys of `type` made from the numbers starting at `from`; `UInt8` keys wrap around.
+ColumnPtr makeKeysOfType(const DataTypePtr & type, UInt64 from, size_t count)
+{
+    const WhichDataType which(removeLowCardinality(type));
+    auto column = type->createColumn();
+    for (UInt64 number = from; number < from + count; ++number)
+    {
+        if (which.isString())
+            column->insert(Field(fmt::format("key_{}", number)));
+        else if (which.isFixedString())
+            column->insert(Field(String{static_cast<char>(number), static_cast<char>(number >> 8), static_cast<char>(number >> 16)}));
+        else if (which.isUInt128())
+            column->insert(Field((UInt128(number) << 64) | UInt128(number)));
+        else
+            column->insert(Field(number));
+    }
+    return column;
+}
+
+}
+
+TEST(RuntimeFilterLookup, SplitBlockBloomFilterFindsEveryInsertedKey)
+{
+    /// The probe blocks are larger than the hash batch, so a key is found across a batch boundary too.
+    tryRegisterFunctions();
+    const DataTypes types{
+        std::make_shared<DataTypeUInt8>(),
+        std::make_shared<DataTypeUInt32>(),
+        std::make_shared<DataTypeUInt64>(),
+        std::make_shared<DataTypeUInt128>(),
+        std::make_shared<DataTypeString>(),
+        std::make_shared<DataTypeFixedString>(3),
+        std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
+    for (const auto & type : types)
+    {
+        ApproximateSetRuntimeFilter filter(64_KiB, 3);
+        for (UInt64 from = 0; from < 3000; from += 1000)
+            filter.insert(makeKeysOfType(type, from, 1000));
+        for (UInt64 from = 0; from < 3000; from += 1500)
+        {
+            std::optional<size_t> rows_passed;
+            const auto mask = filter.find(ColumnWithTypeAndName(makeKeysOfType(type, from, 1500), type, "k"), rows_passed);
+            EXPECT_EQ(rows_passed, 1500) << type->getName();
+            EXPECT_EQ(countBytesInFilter(assert_cast<const ColumnUInt8 &>(*mask).getData()), 1500) << type->getName();
+        }
+    }
+}
+
+TEST(RuntimeFilterLookup, SplitBlockBloomFilterFalsePositiveRate)
+{
+    /// 100000 keys: 200 KiB is 16 bits per key, a false positive rate of 0.13% in theory, and 52500 bytes is 4.2 bits per
+    /// key, 29% in theory.
+    const auto type = makeUInt64Type();
+    for (const bool spread : {false, true})
+    {
+        const auto key = [&](UInt64 number) { return spread ? intHash64(number) : number; };
+        auto build = ColumnUInt64::create();
+        for (UInt64 number = 0; number < 100'000; ++number)
+            build->insertValue(key(number));
+        auto probe = ColumnUInt64::create();
+        for (UInt64 number = 100'000; number < 1'100'000; ++number)
+            probe->insertValue(key(number));
+        const ColumnPtr build_column = std::move(build);
+        const ColumnWithTypeAndName probe_column(std::move(probe), type, "k");
+
+        for (const auto & [bytes, max_false_positive_rate] : {std::pair<UInt64, double>{200_KiB, 0.005}, std::pair<UInt64, double>{52'500, 0.4}})
+        {
+            ApproximateSetRuntimeFilter filter(bytes, 3);
+            filter.insert(build_column);
+            std::optional<size_t> rows_passed;
+            filter.find(probe_column, rows_passed);
+            ASSERT_TRUE(rows_passed);
+            EXPECT_LT(static_cast<double>(*rows_passed) / 1'000'000, max_false_positive_rate) << bytes << " bytes, spread " << spread;
+        }
+    }
+}
+
+#ifdef DEBUG_OR_SANITIZER_BUILD
+TEST(RuntimeFilterLookupDeathTest, SplitBlockBloomFilterMerge)
+#else
+TEST(RuntimeFilterLookup, SplitBlockBloomFilterMerge)
+#endif
+{
+    const auto type = makeUInt64Type();
+    ApproximateSetRuntimeFilter destination(64_KiB, 3);
+    destination.insert(makeKeysOfType(type, 0, 1000));
+    ApproximateSetRuntimeFilter source(64_KiB, 3);
+    source.insert(makeKeysOfType(type, 1000, 1000));
+    destination.mergeFrom(source);
+    std::optional<size_t> rows_passed;
+    destination.find(ColumnWithTypeAndName(makeKeysOfType(type, 0, 2000), type, "k"), rows_passed);
+    EXPECT_EQ(rows_passed, 2000);
+
+    ApproximateSetRuntimeFilter smaller(32_KiB, 3);
+    try
+    {
+        destination.mergeFrom(smaller);
+        FAIL() << "Expected INCORRECT_DATA when merging Bloom filters of different sizes";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
+    }
+
+    const ApproximateSetRuntimeFilter classic(64_KiB, 3, ApproximateSetRuntimeFilter::Layout::Classic);
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_DEATH(destination.mergeFrom(classic), "Cannot merge runtime Bloom filters of different layouts");
+#else
+    try
+    {
+        destination.mergeFrom(classic);
+        FAIL() << "Expected LOGICAL_ERROR when merging Bloom filters of different layouts";
+    }
+    catch (Exception & e)
+    {
+        e.markAsLogged();
+        EXPECT_EQ(e.code(), ErrorCodes::LOGICAL_ERROR);
+    }
+#endif
+}
+
+TEST(RuntimeFilterLookup, OnlyAFilterThatIsNotTransportedUsesTheSplitBlockLayout)
+{
+    /// The split block layout rounds the size down to whole 32-byte blocks, the classic one keeps it.
+    const auto type = makeUInt64Type();
+    const auto make = [&](bool transported)
+    {
+        AdaptiveSetRuntimeFilter filter(type, makeGeometry(1000, /*exact_values_limit=*/1, 3, 1.0), std::nullopt, false);
+        if (transported)
+            filter.boundExactSetByKeyBytes();
+        filter.insert(makeUInt64Column({1, 2, 3}));
+        return filter;
+    };
+
+    const auto local = make(/*transported=*/false).describe();
+    EXPECT_EQ(local.kind, RuntimeFilterKind::BloomFilter);
+    EXPECT_EQ(local.bytes, 992);
+
+    auto transported = make(/*transported=*/true);
+    const auto transported_description = transported.describe();
+    EXPECT_EQ(transported_description.kind, RuntimeFilterKind::BloomFilter);
+    EXPECT_EQ(transported_description.bytes, 1000);
+    WriteBufferFromOwnString out;
+    EXPECT_NO_THROW(transported.serialize(out));
 }
 
 }

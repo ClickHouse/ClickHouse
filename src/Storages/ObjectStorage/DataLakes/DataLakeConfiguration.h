@@ -17,6 +17,9 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+#include <Storages/ObjectStorage/GCS/Configuration.h>
+#endif
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/ColumnsDescription.h>
@@ -31,6 +34,7 @@
 
 #include <Common/ErrorCodes.h>
 #include <Common/filesystemHelpers.h>
+#include <base/pathToString.h>
 #include <Disks/DiskType.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
@@ -59,16 +63,16 @@ namespace DataLakeStorageSetting
     extern const DataLakeStorageSettingsDatabaseDataLakeCatalogType storage_catalog_type;
     extern const DataLakeStorageSettingsString object_storage_endpoint;
     extern const DataLakeStorageSettingsString storage_aws_access_key_id;
-    extern const DataLakeStorageSettingsString storage_aws_secret_access_key;
+    extern const DataLakeStorageSettingsSecretString storage_aws_secret_access_key;
     extern const DataLakeStorageSettingsString storage_region;
     extern const DataLakeStorageSettingsString storage_aws_role_arn;
     extern const DataLakeStorageSettingsString storage_aws_role_session_name;
     extern const DataLakeStorageSettingsString storage_catalog_url;
     extern const DataLakeStorageSettingsString storage_warehouse;
-    extern const DataLakeStorageSettingsString storage_catalog_credential;
+    extern const DataLakeStorageSettingsSecretString storage_catalog_credential;
 
     extern const DataLakeStorageSettingsString storage_auth_scope;
-    extern const DataLakeStorageSettingsString storage_auth_header;
+    extern const DataLakeStorageSettingsSecretString storage_auth_header;
     extern const DataLakeStorageSettingsString storage_oauth_server_uri;
     extern const DataLakeStorageSettingsBool storage_oauth_server_use_request_body;
 }
@@ -218,6 +222,11 @@ public:
     bool supportsDelete() const override
     {
         return getMetadata()->supportsDelete();
+    }
+
+    bool supportsTruncate() const override
+    {
+        return DataLakeMetadata::supportsTruncate();
     }
 
     bool supportsParallelInsert() const override
@@ -411,6 +420,7 @@ public:
 
     SinkToStoragePtr write(
         SharedHeader sample_block,
+        StorageMetadataPtr metadata_snapshot,
         const StorageID & table_id,
         ObjectStoragePtr object_storage,
         const std::optional<FormatSettings> & format_settings,
@@ -425,6 +435,29 @@ public:
         /// external Iceberg readers such as Spark.
         return getMetadata()->write(
             sample_block,
+            metadata_snapshot,
+            table_id,
+            object_storage,
+            shared_from_this(),
+            format_settings.has_value() ? *format_settings : getFormatSettings(context),
+            context,
+            catalog);
+    }
+
+    StorageWriteSessionPtr beginWrite(
+        SharedHeader sample_block,
+        StorageMetadataPtr metadata_snapshot,
+        const StorageID & table_id,
+        ObjectStoragePtr object_storage,
+        const std::optional<FormatSettings> & format_settings,
+        ContextPtr context,
+        std::shared_ptr<DataLake::ICatalog> catalog) override
+    {
+        lazyInitializeIfNeeded(object_storage, context);
+        /// The same format settings as in `write`.
+        return getMetadata()->beginWrite(
+            sample_block,
+            metadata_snapshot,
             table_id,
             object_storage,
             shared_from_this(),
@@ -559,8 +592,8 @@ private:
             /// A relative path is resolved the same way the local object storage resolves the keys of data files:
             /// relative to `user_files_path` in the server and to the current directory in `clickhouse-local`.
             String table_path = this->getPathForRead().path;
-            if (std::filesystem::path(table_path).is_relative())
-                table_path = resolvePathRelativelyToBase(table_path, object_storage->getCommonKeyPrefix());
+            if (pathFromString(table_path).is_relative())
+                table_path = pathToString(resolvePathRelativelyToBase(table_path, object_storage->getCommonKeyPrefix()));
             if (!fileOrSymlinkPathStartsWith(table_path, user_files_path) || !pathStartsWith(table_path, user_files_path))
                 throw Exception(
                     ErrorCodes::PATH_ACCESS_DENIED, "File path {} is not inside {}", table_path, user_files_path);
@@ -615,6 +648,13 @@ private:
 #    if USE_AWS_S3
 using StorageS3IcebergConfiguration = DataLakeConfiguration<StorageS3Configuration, IcebergMetadata>;
 using StorageS3PaimonConfiguration = DataLakeConfiguration<StorageS3Configuration, PaimonMetadata>;
+#endif
+
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+/// Iceberg on a native GCS backend. Reaching it requires a `gcs` disk, which can only be created with the
+/// experimental `use_native_gcs` setting, so the feature gate is the disk's. An Iceberg table on GCS remains
+/// reachable through `icebergS3` and the S3-compatibility API without the native backend.
+using StorageGCSIcebergConfiguration = DataLakeConfiguration<StorageGCSConfiguration, IcebergMetadata>;
 #endif
 
 #if USE_AZURE_BLOB_STORAGE

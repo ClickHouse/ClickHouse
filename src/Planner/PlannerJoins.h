@@ -262,6 +262,8 @@ struct JoinAlgorithmParams
     UInt64 max_bytes_before_external_join = 0;
 
     bool enable_hash_join_row_store = true;
+    /// Both inputs are stored sorted by one of the equality keys.
+    bool inputs_sorted_by_join_key = false;
     Float64 min_rows_ratio_for_hash_join_row_store = 0;
     UInt64 min_rows_for_packed_string_keys_in_hash_join = 0;
     UInt64 min_string_column_bytes_for_hash_join_row_store = 0;
@@ -270,7 +272,17 @@ struct JoinAlgorithmParams
     std::chrono::milliseconds lock_acquire_timeout{};
 
     std::optional<UInt64> rhs_size_estimation;
+    bool keep_probe_width = false;
     std::optional<UInt64> result_rows_estimation;
+
+    /// The rows of the right side from this host's own estimate of its read, for the choice of packed `String` keys when
+    /// `rhs_size_estimation` is unknown, with or without statistics of the key.
+    std::optional<UInt64> local_rhs_rows_estimation;
+    /// The sender of the plan estimated the right side below `min_rows_for_packed_string_keys_in_hash_join`. A host with no
+    /// row estimate of its own follows it.
+    bool sender_estimated_small_right_side = false;
+    /// This host added a runtime filter that passes mostly the left rows which match. See `tryAddJoinRuntimeFilter`.
+    bool runtime_filter_keeps_matching_rows = false;
 
     explicit JoinAlgorithmParams(const Context & context);
 
@@ -305,7 +317,5 @@ std::set<JoinTableSide> extractJoinTableSidesFromExpression(
     const JoinNode & join_node);
 
 QueryTreeNodePtr getJoinExpressionFromNode(const JoinNode & join_node);
-
-void trySetStorageInTableJoin(const QueryTreeNodePtr & table_expression, std::shared_ptr<TableJoin> & table_join);
 
 }
