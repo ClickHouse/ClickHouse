@@ -7,3 +7,10 @@
 \N
 (1,2)
 [1]
+1	LowCardinality(Nullable(String))
+\N	1	LowCardinality(Nullable(String))
+a	0	LowCardinality(Nullable(String))
+\N	1	LowCardinality(Nullable(String))
+1
+1
+\N	1	LowCardinality(Nullable(String))

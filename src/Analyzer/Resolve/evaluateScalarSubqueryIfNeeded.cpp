@@ -238,10 +238,10 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 /// Here we wrap type to nullable if we can.
                 /// It is needed cause if subquery return no rows, it's result will be Null.
                 /// In case of many columns, do not check it cause tuple can't be nullable.
-                if (!column.type->isNullable() && column.type->canBeInsideNullable())
+                if (!isNullableOrLowCardinalityNullable(column.type) && removeLowCardinality(column.type)->canBeInsideNullable())
                 {
-                    column.type = makeNullable(column.type);
-                    column.column = makeNullable(column.column);
+                    column.type = makeNullableOrLowCardinalityNullable(column.type);
+                    column.column = makeNullableOrLowCardinalityNullable(column.column);
                 }
             } else
             {
@@ -354,14 +354,14 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                         types = {std::make_shared<DataTypeTuple>(types)};
 
                     type = types[0];
-                    if (!type->isNullable())
+                    if (!isNullableOrLowCardinalityNullable(type))
                     {
-                        if (!type->canBeInsideNullable())
+                        if (!removeLowCardinality(type)->canBeInsideNullable())
                             throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY,
                                 "Scalar subquery returned empty result of type {} which cannot be Nullable",
                                 type->getName());
 
-                        type = makeNullable(type);
+                        type = makeNullableOrLowCardinalityNullable(type);
                     }
                 }
 

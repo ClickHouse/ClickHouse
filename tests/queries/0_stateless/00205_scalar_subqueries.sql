@@ -19,3 +19,17 @@ SELECT (SELECT 1, 2);
 SELECT (SELECT [1]);
 -- Several rows
 SELECT (SELECT number FROM numbers(2)); -- { serverError INCORRECT_RESULT_OF_SCALAR_SUBQUERY }
+
+-- LowCardinality(T) is wrapped as LowCardinality(Nullable(T)), so an empty result is NULL
+CREATE TABLE t_lc (s LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple();
+SELECT isNull((SELECT s FROM t_lc)), toTypeName((SELECT s FROM t_lc));
+SELECT (SELECT toLowCardinality(toNullable('a')) WHERE 0) AS x, isNull(x), toTypeName(x);
+SELECT (SELECT toLowCardinality('a')) AS x, isNull(x), toTypeName(x);
+SELECT (SELECT toLowCardinality('a') WHERE 0) AS x, isNull(x), toTypeName(x) SETTINGS enable_scalar_subquery_optimization = 0;
+SELECT isNull((SELECT toLowCardinality('a') WHERE 0)) FROM remote('127.0.0.{1,2}', system.one);
+-- The analyze-only type of a view column must be the type of the executed empty result
+CREATE VIEW v_lc AS SELECT (SELECT s FROM t_lc) AS x;
+SELECT x, isNull(x), toTypeName(x) FROM v_lc;
+SELECT (SELECT [toLowCardinality('a')] WHERE 0); -- { serverError INCORRECT_RESULT_OF_SCALAR_SUBQUERY }
+DROP VIEW v_lc;
+DROP TABLE t_lc;

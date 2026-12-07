@@ -134,3 +134,24 @@ ORDER BY command;
 SELECT id, d FROM t_mutations_nondeterministic ORDER BY id;
 
 DROP TABLE t_mutations_nondeterministic SYNC;
+
+-- SELECT of a LowCardinality column from an empty table
+
+CREATE TABLE t_mutations_nondeterministic (id UInt64, v LowCardinality(Nullable(String)))
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/02842_mutations_replace', '1')
+ORDER BY id;
+
+CREATE TABLE t_mutations_lc_empty (s LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO t_mutations_nondeterministic VALUES (10, 'a');
+
+ALTER TABLE t_mutations_nondeterministic UPDATE v = (SELECT s FROM t_mutations_lc_empty) WHERE 1;
+
+SELECT id, v FROM t_mutations_nondeterministic ORDER BY id;
+
+SELECT command FROM system.mutations
+WHERE database = currentDatabase() AND table = 't_mutations_nondeterministic' AND is_done
+ORDER BY command;
+
+DROP TABLE t_mutations_nondeterministic SYNC;
+DROP TABLE t_mutations_lc_empty;
