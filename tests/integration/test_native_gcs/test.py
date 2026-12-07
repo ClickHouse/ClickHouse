@@ -40,6 +40,9 @@ ADC_TOKEN_PORT = 8965
 
 # A stub whose first exchange returns an access token with a line break in it, and ordinary ones after.
 LINE_BREAK_TOKEN_PORT = 8966
+
+# An Iceberg REST catalog serving tables located in the emulator's bucket.
+REST_CATALOG_PORT = 8967
 ADC_CREDENTIALS_PATH = "/var/lib/clickhouse/google_application_credentials.json"
 
 cluster = ClickHouseCluster(__file__)
@@ -96,6 +99,12 @@ def started_cluster():
                     "node",
                     LINE_BREAK_TOKEN_PORT,
                     ["30", "line-break-first"],
+                ),
+                (
+                    "rest_catalog_mock.py",
+                    "node",
+                    REST_CATALOG_PORT,
+                    [cluster.gcs_bucket],
                 ),
             ],
         )
@@ -837,6 +846,89 @@ def test_iceberg_on_a_native_gcs_disk_keeps_the_access_token(started_cluster):
 
     node.query("DROP TABLE gcs_iceberg_adc SYNC")
     node.exec_in_container(["rm", "-f", disk_config_path])
+
+
+def test_rest_catalog_table_on_a_native_gcs_disk(started_cluster):
+    """A `DataLakeCatalog` table on a native GCS disk is read through the native GCS configuration.
+
+    An Iceberg REST catalog reports its table format through the catalog, not in the table metadata,
+    and a `gs://` location as S3 storage, which a native GCS disk is not. A table the native GCS
+    configuration cannot read, here one located in Azure, is rejected.
+    """
+    node = started_cluster.instances["node"]
+    disk_endpoint = (
+        f"http://{cluster.gcs_host}:{cluster.gcs_port}/{cluster.gcs_bucket}/catalog/"
+    )
+
+    node.query("DROP DATABASE IF EXISTS gcs_catalog")
+    node.query("DROP TABLE IF EXISTS gcs_catalog_disk_holder SYNC")
+    node.query(
+        "CREATE TABLE gcs_catalog_disk_holder (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
+        "SETTINGS disk = disk("
+        "  name = 'gcs_catalog_disk',"
+        "  type = object_storage,"
+        "  object_storage_type = gcs,"
+        "  metadata_type = local,"
+        f"  endpoint = '{disk_endpoint}',"
+        "  no_sign_request = true"
+        ")",
+        settings={"use_native_gcs": 1},
+    )
+
+    try:
+        # The table has no snapshot, so the metadata file the catalog points at is the whole table.
+        load_table = json.loads(
+            node.exec_in_container(
+                [
+                    "curl",
+                    "-s",
+                    f"http://localhost:{REST_CATALOG_PORT}/v1/namespaces/ns/tables/t",
+                ]
+            )
+        )
+        metadata_url = gcs_url(
+            load_table["metadata-location"].removeprefix(f"gs://{cluster.gcs_bucket}/")
+        )
+        metadata = json.dumps(load_table["metadata"])
+        node.query(
+            f"INSERT INTO FUNCTION gcs('{metadata_url}', NOSIGN, 'RawBLOB', 'data String') "
+            f"SELECT '{metadata}' SETTINGS use_native_gcs = 1, s3_truncate_on_insert = 1"
+        )
+        assert (
+            node.query(
+                f"SELECT * FROM gcs('{metadata_url}', NOSIGN, 'RawBLOB', 'data String') "
+                "FORMAT RawBLOB SETTINGS use_native_gcs = 1"
+            )
+            == metadata
+        )
+
+        # The key pair stands in for credentials, which the disk supplies instead.
+        node.query(
+            "CREATE DATABASE gcs_catalog ENGINE = DataLakeCatalog("
+            f"'http://localhost:{REST_CATALOG_PORT}/v1', 'unused-key', 'unused-secret') "
+            "SETTINGS catalog_type = 'rest', warehouse = 'warehouse', disk = 'gcs_catalog_disk'"
+        )
+
+        assert (
+            node.query(
+                "DESCRIBE gcs_catalog.`ns.t` FORMAT TSVRaw SETTINGS describe_compact_output = 1"
+            )
+            == "x\tInt32\n"
+        )
+        assert node.query("SELECT count() FROM gcs_catalog.`ns.t`") == "0\n"
+
+        error = node.query_and_get_error(
+            "SELECT count() FROM gcs_catalog.`ns.on_azure`"
+        )
+        assert "BAD_ARGUMENTS" in error, error
+        assert (
+            "Disk 'gcs_catalog_disk' is a native Google Cloud Storage disk, "
+            "which only Iceberg tables in Google Cloud Storage can use" in error
+        ), error
+        assert node.query("SELECT 1") == "1\n"
+    finally:
+        node.query("DROP DATABASE IF EXISTS gcs_catalog")
+        node.query("DROP TABLE IF EXISTS gcs_catalog_disk_holder SYNC")
 
 
 def test_schema_inference_cache(started_cluster):
