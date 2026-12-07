@@ -116,7 +116,8 @@ INSERT INTO t_mutation_param_time64 VALUES ('10:00:00', 1, 0), ('11:00:00', 2, 0
 
 SET param_t2 = '11:00:00', param_t3 = '12:00:00.5';
 ALTER TABLE t_mutation_param_time64 DROP PARTITION {t2:Time64(3)};
-ALTER TABLE t_mutation_param_time64 UPDATE v = 1 IN PARTITION {t3:Time64(3)} WHERE 1 SETTINGS mutations_sync = 2;
+-- On 26.8 a stored `Time64` query parameter is not parsed back without https://github.com/ClickHouse/ClickHouse/pull/131998,
+-- so only the partition commands that are not stored are checked here.
 SELECT k, v FROM t_mutation_param_time64 ORDER BY k;
 DETACH TABLE t_mutation_param_time64;
 ATTACH TABLE t_mutation_param_time64;

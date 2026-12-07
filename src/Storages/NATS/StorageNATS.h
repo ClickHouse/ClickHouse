@@ -2,10 +2,12 @@
 
 #include <atomic>
 #include <mutex>
+#include <uv.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/StreamingHandleErrorMode.h>
 #include <Storages/IStorage.h>
 #include <Storages/NATS/NATSConnection.h>
+#include <Storages/NATS/NATSHandler.h>
 #include <Storages/NATS/NATSSettings.h>
 #include <Storages/NATS/NATS_fwd.h>
 #include <Poco/Semaphore.h>
@@ -33,8 +35,7 @@ public:
         const String & comment,
         std::unique_ptr<NATSSettings> nats_settings_,
         LoadingStrictnessLevel mode,
-        bool authentication_determined_by_table_,
-        bool fresh_definition_);
+        bool authentication_determined_by_table_);
 
     ~StorageNATS() override;
 
@@ -75,9 +76,6 @@ public:
     INATSConsumerPtr popConsumer();
     INATSConsumerPtr popConsumer(std::chrono::milliseconds timeout);
 
-    /// Makes the streaming task subscribe the consumers again before its next cycle.
-    void markConsumersNotReady() { consumers_ready.store(false); }
-
     const String & getFormatName() const { return format_name; }
 
 private:
@@ -95,33 +93,24 @@ private:
 
     LoggerPtr log;
 
-    /// Serializes `createConsumers`, which both background tasks call.
-    std::mutex consumers_setup_mutex;
+    NATSHandler event_handler;
+    std::unique_ptr<ThreadFromGlobalPool> event_loop_thread;
+
+    NATSConnectionPtr consumers_connection; /// Connection for all consumers
     NATSConfiguration configuration;
 
     std::atomic<size_t> num_created_consumers = 0;
     Poco::Semaphore semaphore;
     std::mutex consumers_mutex;
     std::vector<INATSConsumerPtr> consumers; /// available NATS consumers
-    /// All the consumers, also those that sources hold, for the tasks that keep their connections alive. Only appended to.
-    std::mutex created_consumers_mutex;
-    std::vector<INATSConsumerPtr> created_consumers TSA_GUARDED_BY(created_consumers_mutex);
-    std::vector<INATSConsumerPtr> getCreatedConsumers();
 
-    /// Whether the consumers in the pool were connected when they were checked last, see `maintainIdleConsumers`.
-    std::atomic<bool> consumers_connected{false};
-
-    /// Only used by `initializeConsumersFunc`.
-    String last_initialize_error;
+    /// maximum number of messages in NATS queue (x-max-length). Also used
+    /// to setup size of inner consumer for received messages
+    uint32_t queue_size;
 
     std::mutex task_mutex;
     BackgroundSchedulePoolTaskHolder streaming_task;
     BackgroundSchedulePoolTaskHolder initialize_consumers_task;
-    /// Keep the connections of all consumers alive (`INATSConsumer::keepAlive`), and connect again the lost ones
-    /// (`INATSConsumer::reconnectIfNeeded`), also while the streaming task or a source is busy. Separate, so that a slow
-    /// reconnect does not hold back the keepalive of the other connections.
-    BackgroundSchedulePoolTaskHolder idle_consumers_task;
-    BackgroundSchedulePoolTaskHolder reconnect_consumers_task;
 
     /// True if consumers have subscribed to all subjects
     std::atomic<bool> consumers_ready{false};
@@ -135,11 +124,10 @@ private:
 
     mutable bool drop_table = false;
     bool throw_on_startup_failure;
-    bool fresh_definition;
 
     void scheduleStreamingTasksImpl() override;
 
-    INATSConsumerPtr createConsumer() TSA_REQUIRES(consumers_setup_mutex);
+    INATSConsumerPtr createConsumer();
     INATSProducerPtr createProducer(String subject);
 
     bool isSubjectInSubscriptions(const std::string & subject);
@@ -147,24 +135,16 @@ private:
     /// Functions working in the background
     void initializeConsumersFunc();
     void threadFunc();
-    void idleConsumersFunc();
-    void reconnectConsumersFunc();
 
-    /// Connects (with `nats_startup_connect_tries` attempts). Throws `CANNOT_CONNECT_NATS`.
-    void connectWithRetries(NATSConnection & connection) const;
-    String connectionInfoForLog() const;
-
+    void createConsumersConnection();
     void createConsumers();
+    void dropConsumers();
 
     bool subscribeConsumers();
-    /// Answers the `PING` of the server on the connections of the consumers in the pool, and connects again (and
-    /// subscribes again) the ones that lost their connection. Returns the error of the first consumer that cannot
-    /// connect, empty if all of them are connected.
-    String maintainIdleConsumers();
-    /// With `discard_unread`, the core NATS messages that were received but not read are dropped (a deliberate unsubscribe).
-    void unsubscribeConsumers(bool discard_unread);
-    /// Unsubscribes the consumers in the pool which are still subscribed, without touching `consumers_ready`.
-    void unsubscribeHandedBackConsumers();
+    bool consumersNeedResubscribe();
+    void unsubscribeConsumers();
+
+    void stopEventLoop();
 
     static Names parseList(const String & list, char delim);
     static String getTableBasedName(String name, const StorageID & table_id);
