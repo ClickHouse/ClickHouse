@@ -1907,7 +1907,7 @@ std::optional<std::string> MetadataStorageFromPlainRewritableObjectStorage::getP
 
     std::lock_guard lock(shared_paths_mutex);
 
-    const auto * res = findInnermostSharedPath(path.native());
+    const auto * res = findInnermostSharedPath(pathToGenericString(path));
     if (!res)
         return std::nullopt;
     return res->path;

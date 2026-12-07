@@ -286,7 +286,7 @@ public:
     /// never calls `rename`, so a no-op here would let a rename bypass the `leader_election` rejection in
     /// `StorageMergeTree::checkTableCanBeRenamed` for a lazily loaded table. The table is not materialized
     /// to ask, though: `DatabaseAtomic::renameTable` calls this while holding the database mutex, and
-    /// loading a table can run arbitrary initialization - for example, a scalar subquery in a `CONSTRAINT`
+    /// loading a table can run arbitrary initialization - for example, the analysis of a subquery in a `TTL`
     /// that resolves another table of the same database, which needs that mutex again. A stand-in answers
     /// from its `CREATE` query instead: `StorageMergeTree` rejects every rename under `leader_election`, and
     /// `may_use_leader_election` tells whether this table is such a one. The other overrides of the hook

@@ -1306,7 +1306,7 @@ MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::MetadataStorageFr
 UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo>
 MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::getFileListsWithoutKeptBlobs() const
 {
-    const auto subtree = fs_tree->getSubtreeRemoteInfo(path);
+    const auto subtree = fs_tree->getSubtreeRemoteInfo(pathToGenericString(path));
 
     /// A blob stays if it has more links than there are in the subtree. It is the same decision as `execute` makes
     /// for every file after the move, when it takes the links of the subtree away one by one.

@@ -4102,7 +4102,7 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
 
                     if (record_shared_storage_incarnation)
                         disk_listed_incarnations[it->name()] = getPartDirectorySharedStorageIncarnation(
-                            disk_ptr->getName(), fs::path(relative_data_path) / it->name());
+                            disk_ptr->getName(), pathToGenericString(pathFromString(relative_data_path) / pathFromString(it->name())));
                 }
             }
         }, Priority{0});
@@ -17142,8 +17142,9 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
 
             assertWritableLeaderAtEpoch(admission_epoch);
 
-            const String marker_path = fs::path(backup_path) / relative_data_path / LEADER_ELECTION_SNAPSHOT_MARKER_FILE_NAME;
-            disk->createDirectories(fs::path(marker_path).parent_path());
+            const String marker_path = pathToGenericString(
+                pathFromString(backup_path) / pathFromString(relative_data_path) / LEADER_ELECTION_SNAPSHOT_MARKER_FILE_NAME);
+            disk->createDirectories(pathToGenericString(pathFromString(marker_path).parent_path()));
             auto out = disk->writeFile(marker_path, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, local_context->getWriteSettings());
             writeString(getStorageID().getNameForLogs(), *out);
             writeChar('\n', *out);

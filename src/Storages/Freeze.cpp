@@ -225,7 +225,7 @@ BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
                     /// storage request per directory, so keep it behind the failed cast (or a table
                     /// resolved by name that cannot fence it).
                     if ((!merge_tree || cannot_fence_by_name())
-                        && disk->existsFile(table_directory / MergeTreeData::LEADER_ELECTION_SNAPSHOT_MARKER_FILE_NAME))
+                        && disk->existsFile(pathToGenericString(table_directory / MergeTreeData::LEADER_ELECTION_SNAPSHOT_MARKER_FILE_NAME)))
                     {
                         /// A lazily loaded table (`lazy_load_tables = 1`) is attached, but the
                         /// catalog hands out a `StorageTableProxy` until something touches it; the
@@ -381,11 +381,11 @@ PartitionCommandsResultInfo Unfreezer::unfreezePartitionsFromTableDirectory(
         /// The leader-election marker is not a part directory, so the loop above never removes it.
         /// Drop it once the snapshot of this table holds no parts any more, so that an emptied
         /// snapshot directory does not keep blocking a later `SYSTEM UNFREEZE`.
-        const auto marker_path = table_directory / MergeTreeData::LEADER_ELECTION_SNAPSHOT_MARKER_FILE_NAME;
+        const auto marker_path = pathToGenericString(table_directory / MergeTreeData::LEADER_ELECTION_SNAPSHOT_MARKER_FILE_NAME);
         if (disk->existsFile(marker_path))
         {
             bool has_parts = false;
-            for (auto it = disk->iterateDirectory(table_directory); it->isValid() && !has_parts; it->next())
+            for (auto it = disk->iterateDirectory(pathToGenericString(table_directory)); it->isValid() && !has_parts; it->next())
                 has_parts = it->name().contains('_');
 
             if (!has_parts)

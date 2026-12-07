@@ -1192,16 +1192,16 @@ std::optional<String> DataPartStorageOnDiskBase::getSharedStorageIdentity(const 
     /// A part that can be read has at least one file, so it always has an identity.
     auto identity_by_file = [&](const String & file_name) -> std::optional<String>
     {
-        auto objects = disk.getStorageObjectsIfExist(fs::path(directory) / file_name);
+        auto objects = disk.getStorageObjectsIfExist(pathToGenericString(pathFromString(directory) / pathFromString(file_name)));
         if (!objects || objects->empty())
             return std::nullopt;
 
-        const fs::path key(objects->front().remote_path);
+        const fs::path key = pathFromString(objects->front().remote_path);
         /// A storage that does not keep the files of a directory under a common prefix: the key of the file itself
         /// still tells the directory from another one created later under the same name.
-        if (key.filename() != file_name)
-            return key.string();
-        return key.parent_path().string();
+        if (key.filename() != pathFromString(file_name))
+            return pathToGenericString(key);
+        return pathToGenericString(key.parent_path());
     };
 
     /// The files that almost every part has are probed first, which takes no listing of the directory.
@@ -1221,7 +1221,7 @@ std::optional<String> DataPartStorageOnDiskBase::getSharedStorageIdentity(const 
 
 std::optional<String> DataPartStorageOnDiskBase::getSharedStorageIdentity() const
 {
-    return getSharedStorageIdentity(*volume->getDisk(), fs::path(root_path) / part_dir);
+    return getSharedStorageIdentity(*volume->getDisk(), pathToGenericString(pathFromString(root_path) / pathFromString(part_dir)));
 }
 
 DataPartStorageOnDiskBase::~DataPartStorageOnDiskBase()
@@ -1266,7 +1266,7 @@ std::optional<DataPartStorageOnDiskBase::SharedStorageIdentityCheck> DataPartSto
 
     return SharedStorageIdentityCheck{
         .disk = volume->getDisk(),
-        .directory = fs::path(root_path) / part_dir,
+        .directory = pathToGenericString(pathFromString(root_path) / pathFromString(part_dir)),
         .identity = pinned->identity};
 }
 

@@ -5655,8 +5655,8 @@ void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, Conte
         /// directory, and this node sees the rename only after it refreshes its view of the disk). The removal of a
         /// failed copy is fenced as well (see `MergeTreeData::getRemovalGuardOfFailedCopy`), but the fence is a check
         /// followed by an action, while such a name cannot refer to a directory of another command at all.
-        const String clone_path = fs::path(DETACHED_DIR_NAME)
-            / fmt::format("clone_{}{}{}", fs::path(part_dir).filename().string(), DetachedPartInfo::TRY_N_SUFFIX, thread_local_rng());
+        const String clone_path = pathToGenericString(fs::path(DETACHED_DIR_NAME)
+            / fmt::format("clone_{}{}{}", pathToGenericString(fs::path(part_dir).filename()), DetachedPartInfo::TRY_N_SUFFIX, thread_local_rng()));
         auto clone_holder = getTemporaryPartDirectoryHolder(clone_path);
         part->makeCloneAt(clone_path, /*disk_transaction*/ {});
 
@@ -5675,7 +5675,9 @@ void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, Conte
         const auto detached_path = part->getRelativePathForDetachedPart("", /* broken= */ false);
         chassert(detached_path);
         auto disk = getStoragePolicy()->getDiskByName(part->getDataPartStorage().getDiskName());
-        disk->moveDirectory(fs::path(relative_data_path) / clone_path, fs::path(relative_data_path) / *detached_path);
+        disk->moveDirectory(
+            pathToGenericString(fs::path(relative_data_path) / clone_path),
+            pathToGenericString(fs::path(relative_data_path) / *detached_path));
     }
 }
 

@@ -318,7 +318,7 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     };
 
     /// Asking a lazily loaded table for its data paths loads it, and loading a table can resolve other tables of
-    /// the same database (e.g. a scalar subquery in a `CONSTRAINT`), which needs the database mutex again.
+    /// the same database (e.g. a subquery in a `TTL` expression), which needs the database mutex again.
     auto create_symlink = [](DatabaseAtomic & db, const String & table_data_path_, const StoragePtr & table_)
     {
         if (!table_data_path_.empty() && table_->storesDataOnDisk())
