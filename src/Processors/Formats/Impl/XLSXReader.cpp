@@ -1,7 +1,5 @@
 #include <Processors/Formats/Impl/XLSXReader.h>
 
-#if USE_MINIZIP
-
 #include <IO/Archives/ZipArchiveReader.h>
 #include <IO/ConcatReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
@@ -782,5 +780,3 @@ std::unique_ptr<ISheetReader> openXLSXSheet(std::string_view data, const String 
 }
 
 }
-
-#endif

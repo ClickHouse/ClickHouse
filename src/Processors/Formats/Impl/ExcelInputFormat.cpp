@@ -1,5 +1,3 @@
-#include "config.h"
-
 #include <Formats/FormatFactory.h>
 #include <IO/ReadHelpers.h>
 #include <Processors/Formats/IInputFormat.h>
@@ -35,10 +33,8 @@ const char * formatName(ExcelFileFormat file_format)
 std::unique_ptr<Excel::RangeReader> openRange(ExcelFileFormat file_format, std::string_view data, const FormatSettings & settings)
 {
     std::unique_ptr<Excel::ISheetReader> sheet_reader;
-#if USE_MINIZIP
     if (file_format == ExcelFileFormat::XLSX)
         sheet_reader = Excel::openXLSXSheet(data, settings.excel.sheet);
-#endif
     if (file_format == ExcelFileFormat::XLS)
         sheet_reader = Excel::openXLSSheet(data, settings.excel.sheet);
     chassert(sheet_reader);
@@ -313,9 +309,7 @@ When the table structure is specified explicitly, numbers are converted to the r
 void registerInputFormatExcel(FormatFactory & factory);
 void registerInputFormatExcel(FormatFactory & factory)
 {
-#if USE_MINIZIP
     registerExcelInputFormat(factory, ExcelFileFormat::XLSX);
-#endif
     factory.setDocumentation("XLSX", Documentation{
         .description = String(R"DOCS_MD(
 | Input | Output | Alias |
@@ -376,9 +370,7 @@ clickhouse-local --query "SELECT * FROM file('data.xls') SETTINGS input_format_e
 void registerExcelSchemaReaders(FormatFactory & factory);
 void registerExcelSchemaReaders(FormatFactory & factory)
 {
-#if USE_MINIZIP
     registerExcelSchemaReader(factory, ExcelFileFormat::XLSX);
-#endif
     registerExcelSchemaReader(factory, ExcelFileFormat::XLS);
 }
 

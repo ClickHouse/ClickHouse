@@ -1,9 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_MINIZIP
-
 #include <Processors/Formats/Impl/ExcelCommon.h>
 
 #include <memory>
@@ -19,5 +15,3 @@ namespace DB::Excel
 std::unique_ptr<ISheetReader> openXLSXSheet(std::string_view data, const String & sheet);
 
 }
-
-#endif
