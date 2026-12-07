@@ -103,6 +103,7 @@ as_user "CREATE TABLE t_05564_m2 ${TABLE} SETTINGS disk = disk(name = '05564_m2_
 as_user "CREATE TABLE t_05564_m3 ${TABLE} SETTINGS disk = disk(name = '05564_m3_${DB}', type = object_storage,
     object_storage_type = local_blob_storage, path = '${CLICKHOUSE_DISKS_FILES}/05564_m3_${DB}/')"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.disks WHERE name IN ('05564_m1_${DB}', '05564_m2_${DB}')"
+$CLICKHOUSE_CLIENT -q "EXISTS TABLE t_05564_m3"
 
 echo "L: Replicated database"
 $CLICKHOUSE_CLIENT -m -q "
