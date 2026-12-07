@@ -1609,6 +1609,35 @@ Pipe ReadFromMergeTree::readByLayers(
     if (0 == info.sum_marks)
         return {};
 
+    if (!split_parts.streams.empty())
+    {
+        /// Layers of whole partitions, each read by several streams (see `optimizeJoinByPartitions`).
+        /// The join above takes exactly `streams[i]` ports of the layer `i`, also if the layer is empty.
+        if (reader_settings.read_in_order || !split_parts.borders.empty() || split_parts.streams.size() != split_parts.layers.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Only layers of whole partitions which are not read in order can have several streams");
+
+        Pipes pipes;
+        pipes.reserve(split_parts.layers.size());
+        for (size_t i = 0; i < split_parts.layers.size(); ++i)
+        {
+            auto pipe = read(
+                std::move(split_parts.layers[i]),
+                index_build_context,
+                column_names,
+                ReadType::Default,
+                split_parts.streams[i],
+                info.min_marks_for_concurrent_read,
+                info.use_uncompressed_cache);
+
+            if (pipe.numOutputPorts() != split_parts.streams[i])
+                pipe.resize(split_parts.streams[i]);
+
+            pipes.emplace_back(std::move(pipe));
+        }
+
+        return Pipe::unitePipes(std::move(pipes));
+    }
+
     ReadingInOrderStepGetter reading_step_getter;
     Names in_order_column_names_to_read;
     SortDescription sort_description;
@@ -6102,7 +6131,7 @@ size_t ReadFromMergeTree::getNumStreamsWhenNothingToRead(const AnalysisResult & 
     if (result.split_parts.layers.empty() || is_parallel_reading_from_replicas)
         return 1;
 
-    return result.split_parts.layers.size();
+    return result.split_parts.numStreams();
 }
 
 void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[maybe_unused]] const BuildQueryPipelineSettings & settings)

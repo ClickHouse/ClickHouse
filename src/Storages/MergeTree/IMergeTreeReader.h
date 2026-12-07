@@ -193,6 +193,10 @@ protected:
     /// See `setReadRangesRegistry`.
     ReadRangesRegistryPtr read_ranges_registry;
 
+    /// The hash of the path of the part, which the keys of its files in `read_ranges_registry` are made of.
+    [[nodiscard]] UInt64 getReadRangesPartHash();
+    std::optional<UInt64> read_ranges_part_hash;
+
     [[nodiscard]] String getMessageForDiagnosticOfBrokenPart(size_t from_mark, size_t max_rows_to_read) const;
 
     /// avg_value_size_hints are used to reduce the number of reallocations when creating columns of variable size.
