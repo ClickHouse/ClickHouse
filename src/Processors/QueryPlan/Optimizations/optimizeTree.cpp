@@ -125,13 +125,13 @@ static String describeProjectionRejections(const UnorderedMapWithMemoryTracking<
     return fmt::format("{}", fmt::join(formatted_reasons, "; "));
 }
 
-/// No row of a node below such a `LIMIT` is ever read.
+/// No row of a node below such a `LIMIT` is ever read, unless its input produces totals, which are computed over every row.
 static bool isBelowLimitTakingNoRows(const Stack & stack)
 {
     return std::any_of(stack.rbegin() + 1, stack.rend(), [](const Frame & frame)
     {
         const auto * limit = typeid_cast<const LimitStep *>(frame.node->step.get());
-        return limit && limit->takesNoRows();
+        return limit && limit->takesNoRows() && !canProduceTotals(*frame.node->children.front());
     });
 }
 

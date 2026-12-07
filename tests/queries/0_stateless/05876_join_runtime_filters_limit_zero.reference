@@ -12,6 +12,7 @@ g: LIMIT 0 in one UNION ALL branch
 BuildRuntimeFilter (Build runtime join filter on __table6.k)
 i: GROUP BY LIMIT 0
 j: WITH TOTALS ORDER BY LIMIT 0
+BuildRuntimeFilter (Build runtime join filter on __table3.k)
 k: LIMIT 0, extremes
 h: results
 0
