@@ -19,6 +19,7 @@
 #include <Dictionaries/IDictionarySource.h>
 #include <Dictionaries/DictionaryHelpers.h>
 #include <Dictionaries/CacheDictionaryUpdateQueue.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -158,17 +159,17 @@ private:
     using FetchResult = std::conditional_t<dictionary_key_type == DictionaryKeyType::Simple, SimpleKeysStorageFetchResult, ComplexKeysStorageFetchResult>;
 
     MutableColumns aggregateColumnsInOrderOfKeys(
-        const PaddedPODArray<KeyType> & keys,
+        PaddedSpan<const KeyType> keys,
         const DictionaryStorageFetchRequest & request,
         const MutableColumns & fetched_columns,
-        const PaddedPODArray<KeyState> & key_index_to_state,
+        PaddedSpan<const KeyState> key_index_to_state,
         IColumn::Filter * default_mask = nullptr) const;
 
     MutableColumns aggregateColumns(
-        const PaddedPODArray<KeyType> & keys,
+        PaddedSpan<const KeyType> keys,
         const DictionaryStorageFetchRequest & request,
         const MutableColumns & fetched_columns_from_storage,
-        const PaddedPODArray<KeyState> & key_index_to_fetched_columns_from_storage_result,
+        PaddedSpan<const KeyState> key_index_to_fetched_columns_from_storage_result,
         const MutableColumns & fetched_columns_during_update,
         const HashMap<KeyType, size_t> & found_keys_to_fetched_columns_during_update_index,
         IColumn::Filter * default_mask = nullptr) const;
