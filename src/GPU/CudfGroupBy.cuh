@@ -1,48 +1,48 @@
 #pragma once
 
 #include <GPU/GPUTypes.cuh>
+#include <GPU/IGroupByStrategy.cuh>
 
 #include <cuda/stream_ref>
 
 #include <cuda_runtime_api.h>
 
+#include <memory>
+
 namespace DB::GPU
 {
 
-namespace cudf_group_by
-{
-class GroupBy;
-class RowFilter;
-}
-
-/// A device `GROUP BY` split by a hash of the keys into parts; of plain types, as both ClickHouse and the cuDF island include it.
-class CudfGroupBy
+/** A device `GROUP BY` through cuDF: each lane aggregates its batches into groups of its own, split by a hash of the keys
+  * into `num_buckets` buckets, and a bucket of the groups of every lane is merged on its own, as the buckets of a two-level
+  * aggregation are: its parts are the buckets. Of plain types, as both ClickHouse and the cuDF island include it.
+  */
+class CudfGroupBy final : public IGroupByStrategy
 {
 public:
     __host__ CudfGroupBy(
         GPUSpan<GPUElementType> keys,
         GPUSpan<GPUElementType> values,
         GPUSpan<GPUGroupByAggregate> aggregates,
-        size_t num_parts,
-        cuda::stream_ref stream);
-    __host__ ~CudfGroupBy();
+        size_t num_lanes,
+        size_t num_buckets);
+    __host__ ~CudfGroupBy() override;
 
     CudfGroupBy(const CudfGroupBy &) = delete;
     CudfGroupBy & operator=(const CudfGroupBy &) = delete;
 
-    /// Leaves out the rows that `kept` leaves out. The columns and the mask must stay alive in the order of the stream.
-    __host__ void addBatch(GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept = {});
-
-    /// Takes part `part` of `other`, which takes no more batches; several may absorb parts of one `other` at once.
-    __host__ void absorbPart(const CudfGroupBy & other, size_t part);
-
-    __host__ size_t finalize();
-
-    __host__ DeviceColumnView key(size_t index) const;
-    __host__ DeviceColumnView value(size_t index) const;
+    __host__ void addBatch(
+        size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
+        override;
+    __host__ void finishLane(size_t lane) override;
+    /// The buckets: `num_buckets`.
+    __host__ size_t finalize() override;
+    __host__ size_t finalizePart(size_t part, cuda::stream_ref stream) override;
+    __host__ DeviceColumnView key(size_t part, size_t index) const override;
+    __host__ DeviceColumnView value(size_t part, size_t index) const override;
 
 private:
-    cudf_group_by::GroupBy * impl = nullptr;
+    class Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 /// The rows of a batch that a mask keeps, compacted.
@@ -62,7 +62,8 @@ public:
     __host__ DeviceColumnView value(size_t index) const;
 
 private:
-    cudf_group_by::RowFilter * impl = nullptr;
+    class Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 }
