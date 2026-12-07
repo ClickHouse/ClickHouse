@@ -1636,7 +1636,7 @@ size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
 
     /// For a part on a remote disk a pool makes the tasks bigger while every stream of every replica still gets two of
     /// them over the whole read (see `calculateMinMarksPerTask`). Out of order that leaves enough tasks whatever the
-    /// pool does. A read in order is counted in the marks of its biggest part only (see
+    /// pool does. A read in order is counted in a part of its marks only (see
     /// `getMarksInTasksForParallelReplicas`), which such a task can exceed, so it is counted in the biggest tasks.
     if (query_info.input_order_info
         && std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
@@ -1645,15 +1645,54 @@ size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
     return std::min(info.min_marks_for_concurrent_read, bound);
 }
 
-size_t ReadFromMergeTree::getMarksInTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges) const
+size_t ReadFromMergeTree::getMarksInTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams) const
 {
     if (!query_info.input_order_info)
         return parts_with_ranges.getMarksCountAllParts();
 
+    /// Without the local plan one pool reads all the parts.
+    if (!ClusterProxy::canUseLocalPlanForParallelReplicas(context))
+    {
+        size_t marks = 0;
+        for (const auto & part : parts_with_ranges)
+            marks = std::max(marks, part.getMarksCount());
+        return marks;
+    }
+
+    /// With it every stream has a pool of its own, for the marks `spreadMarkRangesAmongStreamsWithOrder` gives it:
+    /// the parts in turn from the last one, cut where a stream has its share.
+    const PartRangesReadInfo info(parts_with_ranges, context->getSettingsRef(), *data_settings);
+    if (info.sum_marks == 0)
+        return 0;
+
+    streams = std::max<size_t>(streams, 1);
+    if (info.sum_marks / info.min_marks_for_concurrent_read < streams && parts_with_ranges.size() < streams)
+        streams = std::max(
+            info.sum_marks / info.min_marks_for_concurrent_read + (info.sum_marks % info.min_marks_for_concurrent_read != 0),
+            parts_with_ranges.size());
+    const size_t marks_of_stream = (info.sum_marks - 1) / streams + 1;
+
     size_t marks = 0;
-    for (const auto & part : parts_with_ranges)
-        marks = std::max(marks, part.getMarksCount());
-    return marks;
+    size_t biggest_piece = 0;
+    size_t left_for_stream = marks_of_stream;
+    for (auto part = parts_with_ranges.rbegin(); part != parts_with_ranges.rend(); ++part)
+    {
+        size_t marks_in_part = part->getMarksCount();
+        while (marks_in_part)
+        {
+            const size_t piece = std::min(marks_in_part, left_for_stream);
+            biggest_piece = std::max(biggest_piece, piece);
+            marks_in_part -= piece;
+            left_for_stream -= piece;
+            if (left_for_stream == 0)
+            {
+                marks += biggest_piece;
+                biggest_piece = 0;
+                left_for_stream = marks_of_stream;
+            }
+        }
+    }
+    return marks + biggest_piece;
 }
 
 /// The expression of the first `prefix_size` sorting key columns. It keeps its input columns.

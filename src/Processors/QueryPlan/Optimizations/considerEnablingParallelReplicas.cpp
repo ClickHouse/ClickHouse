@@ -1466,7 +1466,7 @@ static bool decideAtBoundary(
             const size_t streams = std::max<size_t>(source_reading_step->getNumStreams(), 1);
             const size_t min_marks_per_task = std::max<size_t>(
                 source_reading_step->getMinMarksPerTaskForParallelReplicas(analysis->parts_with_ranges, streams, num_replicas), 1);
-            const size_t marks_in_tasks = source_reading_step->getMarksInTasksForParallelReplicas(analysis->parts_with_ranges);
+            const size_t marks_in_tasks = source_reading_step->getMarksInTasksForParallelReplicas(analysis->parts_with_ranges, streams);
             const size_t tasks = marks_in_tasks / min_marks_per_task;
             const bool enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
                 || !optimization_settings.automatic_parallel_replicas_require_read_task_per_thread

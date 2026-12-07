@@ -474,10 +474,11 @@ public:
     /// `parallel_replicas_bound_read_task_size` a read in order has no such limit, and the size is the biggest its
     /// pool can choose.
     size_t getMinMarksPerTaskForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t threads, size_t replicas) const;
-    /// The marks of the given parts that are sure to be split into such tasks. Out of order it is all of them. In order
-    /// a request takes a task from every part at once (see `InOrderCoordinator::handleRequest`), so parts read together
-    /// add nothing to the number of tasks: it is the marks of the biggest part.
-    size_t getMarksInTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges) const;
+    /// The marks of the given parts, read with `streams` streams, that are sure to be split into such tasks. Out of
+    /// order it is all of them. In order a request to a pool takes a task from every part of the pool at once (see
+    /// `InOrderCoordinator::handleRequest`), so parts read together add nothing to the number of tasks: a pool counts
+    /// with the marks of its biggest piece of a part.
+    size_t getMarksInTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams) const;
 
     /// Adopt from another read of the same table, for the same query, everything that
     /// `optimizePrimaryKeyConditionAndLimit` and `applyFilters` would have produced. A plan optimized
