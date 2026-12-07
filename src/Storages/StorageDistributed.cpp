@@ -4,6 +4,8 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRolesInfo.h>
+#include <Access/SettingsProfilesInfo.h>
 #include <Access/User.h>
 
 #include <Databases/IDatabase.h>
@@ -822,9 +824,21 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     {
         if (serialized_plan)
             return local_context->getCurrentDatabase();
+        const auto & access_control = local_context->getAccessControl();
         const String & user_name = replica.cluster_secret.empty() ? replica.user : local_context->getClientInfo().initial_user;
-        if (auto user = local_context->getAccessControl().tryRead<User>(user_name); user && !user->default_database.empty())
-            return user->default_database;
+        auto user_id = access_control.find<User>(user_name);
+        if (auto user = user_id ? access_control.tryRead<User>(*user_id) : nullptr)
+        {
+            if (!user->default_database.empty())
+                return user->default_database;
+            /// `executeQuery` applies a `database` setting from the user's profiles when the user has no default database.
+            auto enabled_roles = access_control.getEnabledRolesInfo(user->granted_roles.findGranted(user->default_roles), {});
+            auto enabled_profiles = access_control.getEnabledSettingsInfo(
+                *user_id, user->settings, enabled_roles->enabled_roles, enabled_roles->settings_from_enabled_roles);
+            for (const auto & change : enabled_profiles->settings)
+                if (change.name == "database" && !change.value.safeGet<String>().empty())
+                    return change.value.safeGet<String>();
+        }
         return local_context->getGlobalContext()->getCurrentDatabase();
     };
 
