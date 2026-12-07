@@ -84,10 +84,11 @@ SQLQueryPiece applyHistogramQuantile(
     auto & phi_arg = arguments[0];
     auto & expression = arguments[1];
 
-    expression = toVectorGrid(std::move(expression), context);
-
+    /// An empty argument has no time grid for the conversion below, and the result is empty for it anyway.
     if (phi_arg.store_method == StoreMethod::EMPTY || expression.store_method == StoreMethod::EMPTY)
         return SQLQueryPiece{function_node, function_node->result_type, StoreMethod::EMPTY};
+
+    expression = toVectorGrid(std::move(expression), context);
 
     bool const_phi = (phi_arg.store_method == StoreMethod::CONST_SCALAR);
     bool per_step_phi = (phi_arg.store_method == StoreMethod::SCALAR_GRID);

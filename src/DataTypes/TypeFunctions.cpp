@@ -500,8 +500,8 @@ public:
 /// `arrayCumSumNonNegative` over an array of `T`. Mirrors
 /// `ArrayAggregateResultImpl<T, sum>` in `arrayAggregation.cpp`: native unsigned → `UInt64`,
 /// native signed → `Int64`, big integers keep their width, floating (incl. `BFloat16`) → `Float64`,
-/// `Decimal32`/`64`/`128` → `Decimal128` and `Decimal256` → `Decimal256` (each at maximum precision,
-/// preserving the input scale). Anything else raises a clean `ILLEGAL_TYPE_OF_ARGUMENT`.
+/// `Decimal32`/`64`/`128` → `Decimal128`, `Decimal256` → `Decimal256` and `Decimal512` → `Decimal512`
+/// (each at maximum precision, preserving the input scale). Anything else raises a clean `ILLEGAL_TYPE_OF_ARGUMENT`.
 class TypeFunctionArraySumResult : public ITypeFunction
 {
 public:
@@ -526,8 +526,14 @@ public:
             res = std::make_shared<DataTypeUInt256>();
         else if (which.isInt256())
             res = std::make_shared<DataTypeInt256>();
+        else if (which.isUInt512())
+            res = std::make_shared<DataTypeUInt512>();
+        else if (which.isInt512())
+            res = std::make_shared<DataTypeInt512>();
         else if (which.isFloat())
             res = std::make_shared<DataTypeFloat64>();
+        else if (which.isDecimal512())
+            res = std::make_shared<DataTypeDecimal<Decimal512>>(DecimalUtils::max_precision<Decimal512>, getDecimalScale(*type));
         else if (which.isDecimal256())
             res = std::make_shared<DataTypeDecimal<Decimal256>>(DecimalUtils::max_precision<Decimal256>, getDecimalScale(*type));
         else if (which.isDecimal())
@@ -545,7 +551,7 @@ public:
 /// `arrayDifferenceResult(T)` — the element type of `arrayDifference` over an array of `T`.
 /// Mirrors `ArrayDifferenceImpl::getReturnType` in `arrayDifference.cpp`: the type widens to hold a
 /// signed difference (`UInt8`/`Int8` → `Int16`, `UInt16`/`Int16`/`Date` → `Int32`,
-/// `UInt32`/`UInt64`/`Int32`/`Int64`/`Date32`/`DateTime` → `Int64`, big integers → `Int128`/`Int256`),
+/// `UInt32`/`UInt64`/`Int32`/`Int64`/`Date32`/`DateTime` → `Int64`, big integers → `Int128`/`Int256`/`Int512`),
 /// native floating types → `Float64`, `Decimal` keeps its type, and `DateTime64` becomes a signed
 /// `Decimal64` of the same precision and scale. Anything else raises `ILLEGAL_TYPE_OF_ARGUMENT`.
 class TypeFunctionArrayDifferenceResult : public ITypeFunction
@@ -570,6 +576,8 @@ public:
             res = std::make_shared<DataTypeInt128>();
         else if (which.isUInt256() || which.isInt256())
             res = std::make_shared<DataTypeInt256>();
+        else if (which.isUInt512() || which.isInt512())
+            res = std::make_shared<DataTypeInt512>();
         else if (which.isFloat32() || which.isFloat64())
             res = std::make_shared<DataTypeFloat64>();
         else if (which.isDecimal())
@@ -625,9 +633,9 @@ public:
 };
 
 /// `Decimal(precision, scale)` — builds a Decimal type from two const values, choosing
-/// `Decimal32`/`64`/`128`/`256` by precision (exactly like `DataTypeFactory` for `Decimal(P, S)`).
+/// `Decimal32`/`64`/`128`/`256`/`512` by precision (exactly like `DataTypeFactory` for `Decimal(P, S)`).
 /// Used by the `toDecimalNN` conversion signatures, where the precision is the fixed maximum for the
-/// width (9 / 18 / 38 / 76) and the scale comes from the const scale argument, e.g.
+/// width (9 / 18 / 38 / 76 / 153) and the scale comes from the const scale argument, e.g.
 /// `toDecimal64(Any, const S UInt8) -> Decimal(18, S)`.
 class TypeFunctionDecimal : public ITypeFunction
 {
@@ -838,7 +846,7 @@ public:
 
 
 /// Helpers used by the arithmetic-promotion type functions below.
-/// Native number sizes are expressed in *bits* throughout (8, 16, 32, 64, 128, 256).
+/// Native number sizes are expressed in *bits* throughout (8, 16, 32, 64, 128, 256, 512).
 namespace
 {
 
@@ -852,6 +860,7 @@ namespace
         if (w.isUInt64() || w.isInt64() || w.isFloat64()) return 64;
         if (w.isUInt128() || w.isInt128()) return 128;
         if (w.isUInt256() || w.isInt256()) return 256;
+        if (w.isUInt512() || w.isInt512()) return 512;
         if (w.isBFloat16()) return 16;
         return 0;
     }
@@ -879,7 +888,7 @@ namespace
     }
 
     /// Build a native number type from (bits, is_signed, is_floating).
-    /// Sizes are 8, 16, 32, 64, 128, 256 — `Construct<is_signed, is_floating, bits/8>`
+    /// Sizes are 8, 16, 32, 64, 128, 256, 512 — `Construct<is_signed, is_floating, bits/8>`
     /// from `NumberTraits.h` expressed in bits.
     DataTypePtr constructNativeNumber(size_t bits, bool is_signed, bool is_floating)
     {
@@ -905,6 +914,7 @@ namespace
                 case 64:  return std::make_shared<DataTypeInt64>();
                 case 128: return std::make_shared<DataTypeInt128>();
                 case 256: return std::make_shared<DataTypeInt256>();
+                case 512: return std::make_shared<DataTypeInt512>();
                 default:
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
                         "Cannot construct a signed integer of {} bit(s)", bits);
@@ -918,6 +928,7 @@ namespace
             case 64:  return std::make_shared<DataTypeUInt64>();
             case 128: return std::make_shared<DataTypeUInt128>();
             case 256: return std::make_shared<DataTypeUInt256>();
+            case 512: return std::make_shared<DataTypeUInt512>();
             default:
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Cannot construct an unsigned integer of {} bit(s)", bits);
@@ -929,7 +940,7 @@ namespace
 
 /// `nativeNumber(bits, signed_flag, floating_flag)` — the runtime analogue of
 /// `NumberTraits::Construct<signed_flag, floating_flag, bits/8>::Type`. `bits` is
-/// 8, 16, 32, 64, 128, or 256 (floating only supports 8, 16, 32, 64 — 8 and 16
+/// 8, 16, 32, 64, 128, 256, or 512 (floating only supports 8, 16, 32, 64 — 8 and 16
 /// collapse to `BFloat16`). `signed_flag` and `floating_flag` are 0/1 integer literals.
 /// Example: `nativeNumber(64, 1, 0)` → `Int64`.
 class TypeFunctionNativeNumber : public ITypeFunction
@@ -951,7 +962,7 @@ public:
 
 
 /// `makeSigned(T)` — signed counterpart of a native number type. UInt8→Int8,
-/// UInt16→Int16, …, UInt256→Int256. Signed integers and floats pass through.
+/// UInt16→Int16, …, UInt512→Int512. Signed integers and floats pass through.
 class TypeFunctionMakeSigned : public ITypeFunction
 {
 public:
@@ -972,7 +983,7 @@ public:
 
 
 /// `makeUnsigned(T)` — unsigned counterpart of a native integer type. Int8→UInt8,
-/// …, Int256→UInt256. Unsigned integers pass through. Floating-point types are
+/// …, Int512→UInt512. Unsigned integers pass through. Floating-point types are
 /// rejected (no unsigned float makes sense).
 class TypeFunctionMakeUnsigned : public ITypeFunction
 {
