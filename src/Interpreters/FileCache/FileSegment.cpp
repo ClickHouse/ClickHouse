@@ -1712,9 +1712,11 @@ void FileSegment::addReservedSize(Int64 delta)
 
 void FileSegment::accountReservedSize(const FileSegmentGuard::Lock &)
 {
-    /// Temporary data and a removed file segment are not counted.
-    if (is_unbound || download_state == State::DETACHED)
+    /// Temporary data is not counted.
+    if (is_unbound)
         return;
+    /// Every caller works on a file segment in the cache, and only its last holder removes it.
+    chassert(download_state != State::DETACHED);
     chassert(cache);
     const size_t reserved = reserved_size.load();
     if (counted_in_segment_sizes ? reserved == reserved_size_accounted : reserved == 0)
@@ -1729,8 +1731,9 @@ void FileSegment::accountReservedSize(const FileSegmentGuard::Lock &)
 
 void FileSegment::accountReads(const FileSegmentGuard::Lock & lock)
 {
-    if (is_unbound || download_state == State::DETACHED)
+    if (is_unbound)
         return;
+    chassert(download_state != State::DETACHED);
     auto * segment_efficiency = efficiency.get();
     if (!segment_efficiency)
         return;
