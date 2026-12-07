@@ -98,12 +98,30 @@ ASTPtr toDateTime(const ASTPtr & argument)
 /// named after the function for `defaultAggregateName` and `defaultGroupKeyName`.
 ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & moment, bool next_period)
 {
+    /// A small argument without columns is repeated in the tree instead: a lambda is not a constant for
+    /// `take`, `top` and the other places that need one, and a repeat of a small tree costs nothing.
+    size_t moment_size = 0;
+    bool moment_is_constant = true;
+    std::function<void(const IAST &)> inspect = [&](const IAST & node)
+    {
+        ++moment_size;
+        if (node.as<ASTIdentifier>())
+            moment_is_constant = false;
+        for (const auto & child : node.children)
+            inspect(*child);
+    };
+    inspect(*moment);
+    const bool inline_moment = moment_is_constant && moment_size <= 12 && name != "toStartOfDay";
+
     if (name == "toStartOfDay")
     {
         ASTPtr start = makeASTFunction(name, moment);
         return next_period ? ASTPtr(makeASTFunction("plus", start, makeASTFunction(interval, litI(1)))) : start;
     }
-    const auto x = [&] { return ASTPtr(make_intrusive<ASTIdentifier>("kql_" + name)); };
+    const auto x = [&]
+    {
+        return inline_moment ? moment->clone() : ASTPtr(make_intrusive<ASTIdentifier>("kql_" + name));
+    };
     const auto date = [&]
     {
         ASTPtr start = name == "toStartOfWeek" ? makeASTFunction(name, x(), lit(static_cast<UInt64>(0))) : makeASTFunction(name, x());
@@ -134,6 +152,8 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
         lit(Field()),
         makeASTFunction(
             "toDateTime64", makeASTFunction("toStartOfInterval", checked, makeASTFunction("toIntervalDay", litI(1))), lit(static_cast<UInt64>(7))));
+    if (inline_moment)
+        return body;
     ASTPtr map = makeASTFunction(
         "arrayMap",
         makeASTFunction("lambda", makeASTFunction("tuple", x()), body),
