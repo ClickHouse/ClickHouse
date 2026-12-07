@@ -25,8 +25,6 @@ class BuildSlots
 public:
     /// 256 cells, the initial size of a `TwoLevelHashTableGrower<>` bucket.
     static constexpr size_t min_keys_per_bucket = 128;
-    /// A bucket that a round sized grows only once it is filled above this, see `HashJoinTable::roundMaxFillPercent`.
-    static constexpr size_t round_max_fill_percent = 75;
 
     explicit BuildSlots(size_t num_slots)
         : slots(num_slots)
@@ -70,8 +68,7 @@ public:
         }
     }
 
-    /// Call under the lock of `slot`. On the first insert of `slot` into `map` in an unsized round, reserves `min_keys_per_bucket`
-    /// keys in each bucket of the slot, so that the buckets grow from the size of a `TwoLevelHashTableGrower<>` bucket.
+    /// Call under the lock of `slot`. At the first call for `slot`, reserves `min_keys_per_bucket` keys in each of its buckets.
     template <typename Map>
     void reserveOnFirstInsert(Map & map, size_t slot)
     {
@@ -85,9 +82,9 @@ public:
         }
     }
 
-    /// The buckets of the next round get at least `cells` cells, in the Robin Hood mode if `robin_hood`, and grow only once
-    /// filled above `max_fill_percent`, or never unless `may_grow`. Each slot applies the size under its lock at its first insert
-    /// of the round, so that the thread that inserts into the buckets also allocates and zeroes them. Call while no insert runs.
+    /// The buckets of the next round get at least `cells` cells, in the Robin Hood mode if `robin_hood`. They grow only if
+    /// `may_grow`, once filled above `max_fill_percent`. Each slot applies the size under its lock at its first insert of the
+    /// round, so that the thread that inserts into the buckets also allocates and zeroes them. Call while no insert runs.
     void setRoundSize(size_t cells, size_t max_fill_percent, bool robin_hood, bool may_grow)
     {
         round_cells = cells;

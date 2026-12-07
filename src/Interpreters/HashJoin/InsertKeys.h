@@ -213,7 +213,7 @@ NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter, const Insert
         map,
         key_getter,
         args,
-        [&]([[maybe_unused]] size_t ind, auto && emplace_result) __attribute__((always_inline))
+        [&]([[maybe_unused]] size_t ind, auto & emplace_result) __attribute__((always_inline))
         {
             new_keys += emplace_result.isInserted();
 
@@ -362,12 +362,11 @@ BuildResult HashJoinTable::insertTyped(
     if constexpr (!SetJoinMaps<Maps>)
         result.is_inserted = !std::is_same_v<Maps, HashJoin::MapsOne>;
 
-    /// What a row can add to the arena: a row-list node, see `RowRefList::insert`, aligned after a string. A new string key is
-    /// copied whole, and the rows of a slot take their share of the key columns. A `LowCardinality` column counts no shared
-    /// dictionary in its bytes, so its rows take the average value of the dictionary instead.
+    /// What a row can add to the arena: a row-list node, see `RowRefList::insert`, aligned after a string, and its new string
+    /// key, copied whole. Each row counts the average bytes per row of the key columns. A `LowCardinality` column leaves a
+    /// shared dictionary out of its bytes, so its rows count the average value of its dictionary instead.
     constexpr size_t node_bytes = std::is_same_v<Maps, HashJoin::MapsAll> ? sizeof(RowRefList::Batch) + alignof(RowRefList::Batch) - 1 : 0;
-    constexpr bool copies_keys
-        = savesMapHash(TYPE) || TYPE == Type::low_cardinality_key_string || TYPE == Type::low_cardinality_key_fixed_string;
+    constexpr bool copies_keys = copiesKeysToArena(TYPE);
     double key_bytes_per_row = 0;
     if constexpr (copies_keys)
     {
@@ -430,8 +429,8 @@ BuildResult HashJoinTable::insertTyped(
             return insert_rows.template operator()</*row_list=*/true>();
         };
 
-        /// The rows go in only once the spill budget holds what the arena may grow by. A part that fits in the current chunk needs
-        /// nothing more, so if the whole slot does not fit, the rows go in by smaller parts and only the next chunk is reserved.
+        /// While the spill budget cannot hold what the arena may grow by, the part shrinks to half its rows, or to the rows that
+        /// still fit in the current chunk if they are fewer: those need no new chunk.
         const size_t slot_rows = selector.size();
         size_t begin = 0;
         while (begin < slot_rows && !result.full)
@@ -439,9 +438,9 @@ BuildResult HashJoinTable::insertTyped(
             size_t part_rows = slot_rows - begin;
             if (arena_bytes_of(1))
             {
-                const auto may_grow
+                const auto max_growth
                     = [&] { return arena.allocatedBytes() - arena_bytes_before + arenaGrowthBound(arena, arena_bytes_of(part_rows)); };
-                while (!reserve_arena(may_grow()))
+                while (!reserve_arena(max_growth()))
                 {
                     if (part_rows == 1)
                     {

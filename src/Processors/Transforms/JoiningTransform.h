@@ -215,8 +215,8 @@ private:
     bool completed_the_build = false;
 };
 
-/// Coordinates multi-stream build waves (`IJoin::hasBuildWaves`). One output port per build stream connects
-/// to that stream's `FillingRightJoinSideTransform`, gating wave transitions until all active streams finish.
+/// Drives the build waves of a join with several build streams (see `IJoin::hasBuildWaves`). Each output feeds the
+/// `FillingRightJoinSideTransform` of one stream, and a wave begins only when every stream waits for one.
 class JoinBuildCoordinatorTransform final : public IProcessor
 {
 public:

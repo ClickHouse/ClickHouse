@@ -25,8 +25,8 @@ public:
     size_t getLimit() const { return limit; }
     size_t getUsed() const { return used.load(std::memory_order_acquire); }
 
-    /// Acquires `bytes` if `used + bytes + also_fits < limit`. `also_fits` is checked without adding to `used` so concurrent
-    /// blocks do not count the upcoming round's hash tables more than once.
+    /// Acquires `bytes` if `used + bytes + also_fits < limit`. `also_fits` is checked but not acquired, so that concurrent
+    /// blocks do not each count the tables of the next round.
     bool tryAcquire(size_t bytes, size_t also_fits = 0)
     {
         if (add(bytes, also_fits) >= limit)

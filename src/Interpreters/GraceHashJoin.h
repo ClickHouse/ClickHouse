@@ -165,7 +165,6 @@ private:
     std::optional<UInt32> scatterHashOf(const Block & block) const;
     /// Records a block with `block_hash` that went into `hash_join`; `stored` says whether the join kept it.
     void addInMemoryHash(std::optional<UInt32> block_hash, bool stored);
-    /// Whether a split can separate the rows of `hash_join`.
     bool inMemoryRowsCanSplit() const;
 
     /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
@@ -188,7 +187,7 @@ private:
     /// the bucket is sealed.
     size_t beginNextBucketWave();
     void runBucketWave(size_t stream);
-    /// Records the active exception under `hash_join_mutex` so subsequent calls fail deterministically.
+    /// Saves the current exception, unless one is saved already, for `throwIfFailed` to throw. Caller holds `hash_join_mutex`.
     void recordFailureFromCurrentException();
     void throwIfFailed() const;
 
@@ -197,7 +196,7 @@ private:
     bool canForceRepartition() const;
 
     /// Whether the bucket in memory must split: the spill budget is exhausted, or in legacy mode the size limits are crossed.
-    /// Caller holds `hash_join_mutex`.
+    /// Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
     bool hasMemoryOverflow(size_t total_rows, size_t total_bytes) const;
 
     /// Add bucket_count new buckets

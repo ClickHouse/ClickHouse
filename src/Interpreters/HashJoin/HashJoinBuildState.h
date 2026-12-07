@@ -50,7 +50,6 @@ struct HashJoinPreparedBlock
 {
     HashJoinWaitingBlock waiting;
     ColumnRawPtrs key_columns;
-    ColumnPtr null_map_holder;
     ConstNullMapPtr null_map = nullptr;
 };
 
@@ -59,7 +58,7 @@ struct HashJoinBuildState
 {
     struct alignas(CH_CACHE_LINE_SIZE) Stream
     {
-        /// Only the stream appends under shared `round_mutex`. A round takes the blocks under exclusive `round_mutex`.
+        /// Only the stream appends, under shared `round_mutex`. A round takes the blocks under it exclusively, or after the streams end.
         VectorWithMemoryTracking<HashJoinWaitingBlock> blocks;
         /// Written only by the stream. Created at its first block, and then published for the refresh.
         std::unique_ptr<JoinKeySketch> sketch;
@@ -113,7 +112,7 @@ struct HashJoinBuildState
             std::rethrow_exception(failure);
     }
 
-    /// Shared while blocks are added; exclusive across an early round.
+    /// Shared while blocks are added. An early round holds it exclusively, a concurrent one only while it opens.
     SharedMutex round_mutex;
 
     /// Coordinates the build streams that help an active multi-worker early round.
@@ -146,8 +145,8 @@ struct HashJoinBuildState
     std::atomic<size_t> waiting_key_bytes{0};
     std::atomic<bool> refreshing{false};
 
-    /// Published by the refresh: what the next round would reserve and its arena would take, for the memory stats of a bucket of
-    /// `GraceHashJoin`.
+    /// Published by the refresh: what the next round would reserve, its arenas included, for the memory checks of `GraceHashJoin`
+    /// and `JoinSwitcher`.
     std::atomic<size_t> next_round_bytes{0};
     /// The same for the smallest tables that the next round would accept, for the spill check of each block.
     std::atomic<size_t> next_round_min_bytes{0};
@@ -193,7 +192,7 @@ struct HashJoinBuildState
     static constexpr size_t direct_insert_max_fill_percent = 60;
     std::atomic<bool> inserts_directly{false};
     /// The sketches do not count the keys that the direct inserts added. A round adds them up under the exclusive lock:
-    /// `direct_keys` are those added before the last round, and the tables held `keys_after_round` after it.
+    /// `direct_keys` are those added before the latest round, and the tables held `keys_after_round` after it.
     size_t direct_keys = 0;
     std::atomic<size_t> keys_after_round{0};
     /// An early round that dropped no block turns the keys-stopped test off for the rest of the build.

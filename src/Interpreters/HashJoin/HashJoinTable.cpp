@@ -10,6 +10,7 @@
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <numeric>
 
@@ -74,7 +75,7 @@ HashJoinTable::HashJoinTable(
 
 void HashJoinTable::setArenaChunkBytes(size_t bytes)
 {
-    arena_chunk_bytes = std::clamp(bytes, min_arena_chunk_bytes, max_arena_chunk_bytes);
+    arena_chunk_bytes = std::clamp(std::bit_floor(bytes), min_arena_chunk_bytes, max_arena_chunk_bytes);
     for (auto & arena : arenas)
     {
         if (arena && arena->allocatedBytes())
@@ -88,7 +89,8 @@ size_t HashJoinTable::arenaGrowthBound(const Arena & arena, size_t bytes) const
     const size_t remaining = arena.remainingSpaceInCurrentMemoryChunk();
     if (bytes <= remaining)
         return 0;
-    /// The chunks before the last hold the rest of the bytes. The last is at most the chunk size, and while the chunks double it
+    /// The chunks before the last hold the rest of the bytes. Each is used up to a tail smaller than one allocation, plus its
+    /// padding, so they take at most 1/16 more than the bytes. The last is at most the chunk size, and while the chunks double it
     /// is at most twice all the chunks before it. Chunks are whole pages.
     const size_t more = bytes - remaining;
     const size_t before_last = more + more / 16;

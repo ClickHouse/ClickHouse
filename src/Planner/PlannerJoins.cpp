@@ -1253,7 +1253,7 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     }
 
     /// `SpillingHashJoin` inserts the stored right blocks on all build streams, a `HashJoin` alone on one thread.
-    auto make_hash_join = [&]
+    const auto make_spilling_hash_join = [&]
     {
         return std::make_shared<SpillingHashJoin>(
             table_join,
@@ -1271,7 +1271,7 @@ static std::shared_ptr<IJoin> tryCreateJoin(
         /// partial_merge is preferred, but can't be used for specified kind of join, fallback to hash
         algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE ||
         algorithm == JoinAlgorithm::DEFAULT)
-        return make_hash_join();
+        return make_spilling_hash_join();
 
     /// `parallel_full_sorting_merge` uses the same `FullSortingMergeJoin`; the optimizer turns it into a
     /// hash-sharded set of independent per-shard merge joins (see `optimizeJoinByShards`).
@@ -1317,12 +1317,12 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     if (algorithm == JoinAlgorithm::AUTO)
     {
         if (params.max_bytes_before_external_join > 0 && table_join->getTempDataOnDisk() && GraceHashJoin::isSupported(table_join))
-            return make_hash_join();
+            return make_spilling_hash_join();
 
         if (MergeJoin::isSupported(table_join))
             return std::make_shared<JoinSwitcher>(
                 table_join, right_table_expression_header, params.join_any_take_last_row, stats_collecting_params);
-        return make_hash_join();
+        return make_spilling_hash_join();
     }
 
     return nullptr;

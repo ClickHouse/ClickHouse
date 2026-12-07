@@ -64,9 +64,7 @@ void JoinSwitcher::runPostBuildPhase()
             /// The estimate that `addBlockToJoin` checks may miss the tables that the last round built.
             if (!limits.softCheck(join->getTotalRowCount(), join->getTotalByteCount()))
                 switchJoin(JoinBuildContext::serial());
-            /// The switch to `MergeJoin` happens no later than here: if it did not happen, nothing will take the
-            /// right blocks now, so a join that stores only the keys can drop them.
-            else
+            else /// No switch comes after this check, so nothing takes the right blocks any more.
                 assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
         }
     }
@@ -98,7 +96,7 @@ bool JoinSwitcher::switchJoin(JoinBuildContext context)
     auto merge_join = std::make_shared<MergeJoin>(table_join, std::make_shared<const Block>(right_sample_block));
     if (keep_left_block_order)
         merge_join->keepLeftPipelineInOrder();
-    /// A switch after the build phase comes after the totals of the right side.
+    /// After the build phase, the totals of the right side are already in the `HashJoin`.
     if (const Block & totals = hash_join->getTotals(); !totals.empty())
         merge_join->setTotals(totals);
     join = std::move(merge_join);

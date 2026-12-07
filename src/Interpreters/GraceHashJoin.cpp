@@ -455,7 +455,7 @@ bool GraceHashJoin::checkSizeLimits() const
 
 bool GraceHashJoin::hasMemoryOverflow(size_t total_rows, size_t total_bytes) const
 {
-    /// One row (or one scatter hash) can't be split, avoid loop.
+    /// A split that cannot separate the rows would repeat on every block.
     if (!inMemoryRowsCanSplit())
         return false;
     /// Only the threshold decides when to spill, the size limits are caps (see `checkSizeLimits`).
@@ -931,16 +931,15 @@ private:
 class GraceHashJoin::BucketWave final : public IDelayedBlocksBuild
 {
 public:
-    BucketWave(GraceHashJoin & join_, size_t num_workers_, size_t num_streams)
+    BucketWave(GraceHashJoin & join_, size_t num_workers, size_t num_streams)
         : join(join_)
-        , num_workers(num_workers_)
-        , done(num_streams, 0)
+        , done(std::min(num_workers, num_streams), 0)
     {
     }
 
     bool step(size_t stream_index) override
     {
-        if (stream_index >= std::min(num_workers, done.size()) || std::exchange(done[stream_index], 1))
+        if (stream_index >= done.size() || std::exchange(done[stream_index], 1))
             return false;
         join.runBucketWave(stream_index);
         return true;
@@ -948,7 +947,6 @@ public:
 
 private:
     GraceHashJoin & join;
-    const size_t num_workers;
     /// Only the stream itself reads and writes its entry.
     VectorWithMemoryTracking<UInt8> done;
 };
@@ -1043,7 +1041,6 @@ DelayedBlocksBuildPtr GraceHashJoin::getDelayedBlocksBuild(size_t num_streams)
     if (!bucket_load)
         return nullptr;
 
-    /// Asked again after the load: the same streams run the last round of the bucket.
     checkBucketLoaded(*bucket_load);
     if (const size_t workers = beginNextBucketWave())
         return std::make_shared<BucketWave>(*this, workers, num_streams);
@@ -1100,7 +1097,7 @@ GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bu
 
 void GraceHashJoin::startInMemoryJoin(size_t bucket_index, size_t parallel_streams)
 {
-    /// The empty tables of the new join count against the spill budget, so the join it replaces goes first.
+    /// The empty tables of the new join count against the spill budget, so release the old join first.
     hash_join.reset();
     hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), parallel_streams);
     in_memory_hash.store(no_in_memory_rows, std::memory_order_relaxed);
@@ -1133,7 +1130,7 @@ bool GraceHashJoin::addToInMemoryJoin(const Block & block, JoinBuildContext cont
     const size_t raw_before = hash_join->getRawByteCount();
     const size_t rows_before = hash_join->getTotalRowCount();
     /// Bucket 0 checks the limits in its rounds, before they can be crossed. A bucket loaded after the probe is kept whole, and
-    /// `finishBucketBuild` checks the limits after it. In legacy mode the limits spill instead.
+    /// `beginNextBucketWave` checks the limits when it seals the bucket. In legacy mode the limits spill instead.
     const bool bucket_checks_limits
         = current_bucket->idx == 0 && table_join->sizeLimits().hasLimits() && !table_join->legacyJoinSizeLimitsTriggerSpilling();
     const JoinBuildContext join_context = bucket_checks_limits ? context : context.callerChecksLimits();

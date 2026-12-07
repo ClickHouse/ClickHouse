@@ -104,7 +104,7 @@ public:
 
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override { join->onProbePhaseFinish(matched_right_rows); }
 
-    /// Checks the built join against the limits, and switches it if it is over them.
+    /// Checks the built `HashJoin` against the limits and switches to `MergeJoin` if it is over them.
     bool hasPostBuildPhase() const override { return true; }
 
     void runPostBuildPhase() override;

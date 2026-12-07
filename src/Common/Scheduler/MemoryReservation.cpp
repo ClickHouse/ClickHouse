@@ -222,6 +222,8 @@ void MemoryReservation::syncWithMemoryTracker(const MemoryTracker * memory_track
 
 bool MemoryReservation::tryReserveGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes)
 {
+    if (bytes == 0)
+        return true;
     std::lock_guard growth_lock(growth_mutex);
     std::unique_lock lock(mutex);
     /// At most one increase is in flight, as in `syncWithMemoryTracker`.
@@ -309,6 +311,8 @@ void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, const Mem
                         while (root->parent)
                             root = root->parent;
                         auto * space_root = static_cast<ISpaceSharedNode *>(root);
+                        /// The decreases go first: `AllocationLimit::checkSoftLimit` asks for no spill while one is pending,
+                        /// and the scheduler thread would approve them only after this event.
                         while (space_root->decrease)
                             space_root->approveDecrease();
                     }

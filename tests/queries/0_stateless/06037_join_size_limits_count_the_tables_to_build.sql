@@ -1,6 +1,6 @@
 -- The right blocks of a hash join wait for the round that builds its tables. `join_algorithm = 'auto'` and the legacy size
--- limits of `grace_hash` check the limits themselves, so they have to count the tables of the waiting keys too: the join
--- switches to `MergeJoin` or splits its bucket, as it did when every block went straight into the tables.
+-- limits of `grace_hash` check the limits themselves, so they count the tables of the waiting keys too: the join switches
+-- to `MergeJoin` or splits its bucket once the built tables and those of the waiting keys are over the limits together.
 
 SET log_queries = 1;
 SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, collect_hash_table_stats_during_joins = 0;

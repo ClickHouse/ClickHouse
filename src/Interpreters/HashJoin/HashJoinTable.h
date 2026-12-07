@@ -49,6 +49,13 @@ constexpr bool savesMapHash(HashJoin::Type type)
     }
 }
 
+/// Whether a map copies a new key of this type into its arena: an unpacked `String` or `FixedString` key, plain or `LowCardinality`.
+constexpr bool copiesKeysToArena(HashJoin::Type type)
+{
+    return savesMapHash(type) || type == HashJoin::Type::low_cardinality_key_string
+        || type == HashJoin::Type::low_cardinality_key_fixed_string;
+}
+
 /// Check if the hash table type supports the prefetch interface.
 template <typename Map, typename KeyHolder>
 concept HasPrefetchMemberFunc = requires
@@ -231,13 +238,7 @@ public:
     /// The arena of build stream `stream`. No other call may use it at the same time.
     Arena & arena(size_t stream) { return *arenas[stream]; }
     size_t arenaBytes() const;
-    /// The arena chunks double from `initial_arena_chunk_bytes` up to the chunk size, `max_arena_chunk_bytes` unless
-    /// `setArenaChunkBytes` sets it. A chunk that a build stream has started holds memory that only its later rows fill, so smaller
-    /// chunks leave more of a small spill budget to the join. An arena frees its chunks by recursion, so a chunk is at least
-    /// `min_arena_chunk_bytes`, also when an unchecked round grows an arena far past the budget. Call it before the first insert.
-    static constexpr size_t initial_arena_chunk_bytes = 4096;
-    static constexpr size_t min_arena_chunk_bytes = 64 * 1024;
-    static constexpr size_t max_arena_chunk_bytes = 4 * 1024 * 1024;
+    /// Sets the size up to which the arena chunks double, see `arena_chunk_bytes`. Call it before the first insert.
     void setArenaChunkBytes(size_t bytes);
     /// Moves out the arenas that hold memory. They are freed when the caller drops the result.
     std::vector<std::unique_ptr<Arena>> releaseArenas();
@@ -267,12 +268,12 @@ public:
 
     /// Routes `rows` over the slots and inserts the rows of each slot under its lock. Keys and row lists go to the arena of
     /// build stream `stream`, which no other call uses at the same time. Calls `add_bytes(bytes, true)` under the lock with
-    /// the growth of the slot's buffers, and `add_bytes(bytes, false)` after the insert with the growth of the arena. Before the
-    /// rows of a slot that can allocate in the arena, it calls `reserve_arena(bytes)` with the most the arena can have grown by
-    /// during this insert once they are in; if that returns false, the insert stops before them and sets `BuildResult::full`.
-    /// `saved_keys` is what `saveKeys` prepared for these rows. Unless `setRoundSize` or `leaveRoundUnsized` let the buckets grow, the
-    /// insert stops after the row whose key fills a bucket to its limit, and sets `BuildResult::full`. Defined in `InsertKeys.h`
-    /// and instantiated in `InsertKeysMaps*.cpp`, one file per map.
+    /// the growth of the slot's buffers, and `add_bytes(bytes, false)` after the insert with the growth of the arena. Before it
+    /// inserts rows that can allocate in the arena, it calls `reserve_arena(bytes)` with the most the arena can have grown by
+    /// during this insert once they are in. If that returns false, it tries fewer rows, and stops before a row that does not fit.
+    /// `saved_keys` is what `saveKeys` prepared for these rows. Unless `setRoundSize` or `leaveRoundUnsized` let the buckets
+    /// grow, the insert stops after the row whose key fills a bucket to its limit. Either stop sets `BuildResult::full`.
+    /// Defined in `InsertKeys.h` and instantiated in `InsertKeysMaps*.cpp`, one file per map.
     template <typename Maps>
     BuildResult insert(
         const InsertSettings & settings,
@@ -282,9 +283,9 @@ public:
         absl::FunctionRef<bool(size_t)> reserve_arena,
         const SavedKeys & saved_keys);
 
-    /// Fills `saved_keys` where the key type keeps prebuilt keys or hashes for a later `insert` or
-    /// `hasNewKeys`, if they take at most `max_saved_bytes`, and prebuilt keys only if `keep_keys`. If `sketch` is set, adds to
-    /// it the keys of the rows that `insert` takes, skipping those with a `NULL` key or filtered out by the `ON` mask.
+    /// Fills `saved_keys` for a later `insert` or `hasNewKeys`: the prebuilt keys of a key type that builds them, if `keep_keys`,
+    /// or the hashes of a key type that keeps them. It keeps only what takes at most `max_saved_bytes`. If `sketch` is set, adds
+    /// to it the keys of the rows that `insert` takes, skipping those with a `NULL` key or filtered out by the `ON` mask.
     template <typename Maps>
     void saveKeys(const InsertRows & rows, SavedKeys & saved_keys, JoinKeySketch * sketch, size_t max_saved_bytes, bool keep_keys) const
     {
@@ -343,11 +344,14 @@ public:
     /// `enable_robin_hood_hash_under_memory_pressure`.
     bool robinHoodOnMemoryPressure() const { return robin_hood_buckets == RobinHoodMode::OnMemoryPressure; }
 
+    /// A bucket that a round sized grows only once it is filled above this, unless it is in the Robin Hood mode.
+    static constexpr size_t round_max_fill_percent = 75;
+
     /// The fill above which an insert of a round grows a bucket of `cells` cells, in the Robin Hood mode if `robin_hood`.
     size_t roundMaxFillPercent(size_t cells, bool robin_hood) const
     {
         return robin_hood || robinHoodBucket(cells) ? HashJoin::JoinTwoLevelHashTableGrower::robin_hood_max_fill_percent
-                                      : BuildSlots::round_max_fill_percent;
+                                                    : round_max_fill_percent;
     }
 
     /// Scans for the non-joined rows of a join with a used flag per cell. Walks the buckets `b` with `b % num_shares == share`
@@ -507,8 +511,7 @@ private:
         absl::FunctionRef<bool(size_t)> reserve_arena,
         const SavedKeys & saved_keys);
 
-    /// The most that `arena` grows by while allocations of `bytes` in total are made in it, each at most 1/32 of its smallest
-    /// chunk or larger than a chunk: every chunk but the last is used up to a tail smaller than one allocation.
+    /// The most that `arena` grows by for allocations of `bytes` in total, each at most 1/32 of its smallest chunk or larger than a chunk.
     size_t arenaGrowthBound(const Arena & arena, size_t bytes) const;
 
     /// Whether each bucket of `slot` takes its new keys without growing: `bucket_rows[b]` of them in bucket `b`, or `slot_rows`
@@ -538,17 +541,16 @@ private:
     }
 
     template <Type TYPE, typename Maps>
-    NO_INLINE bool hasNewKeysTyped(const InsertRows & rows, const SavedKeys & saved_keys, [[maybe_unused]] size_t max_built_bytes) const
+    NO_INLINE bool hasNewKeysTyped(const InsertRows & rows, const SavedKeys & saved_keys, size_t max_built_bytes) const
     {
         using HashMap = JoinMapOf<TYPE, Maps>;
         using KeyGetter = typename KeyGetterForType<TYPE, HashMap>::Type;
-        constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
         constexpr bool keeps_hash = savesMapHash(TYPE);
 
         if (!rows.selector.size())
             return false;
         const HashMap & map = typedMap<TYPE, Maps>(*this);
-        KeyGetter key_getter = makeKeyGetter<KeyGetter, is_asof_join>(rows);
+        KeyGetter key_getter = makeKeyGetter<KeyGetter, /*is_asof_join=*/false>(rows);
         IColumn::Filter skip_buffer;
         const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer);
         [[maybe_unused]] const UInt64 * map_hashes = bindSavedKeys<TYPE>(rows, saved_keys, key_getter);
@@ -580,7 +582,7 @@ private:
                 else
                     scattered = scatterBySlot<false>(map, key_getter, rows.selector, nullptr, /*bucket_rows=*/nullptr);
                 per_slot = scattered;
-                /// The chunks of the scatter are behind, so the lookups of the slots build each key where they read it.
+                /// The slot lookups read rows behind the last chunk that the scatter prepared, so they build each key where they read it.
                 if constexpr (PreparedKeyGetter<KeyGetter>)
                     if (built_in_chunks)
                         key_getter.prepareRange({0, 0}, nullptr);
@@ -885,7 +887,12 @@ private:
     /// and calls of one stream never overlap. Neither kind of allocation needs contiguity or rollback, so a key and its list can
     /// be in different arenas. The arenas are behind pointers so that `releaseArenas` can move them out and free them alone.
     std::vector<std::unique_ptr<Arena>> arenas;
-    /// The size of the arena chunks once they stop doubling.
+    /// The arena chunks double from `initial_arena_chunk_bytes` up to `arena_chunk_bytes`, a power of two so that the doubling
+    /// stops at it, as `arenaGrowthBound` assumes. An arena frees its chunks by recursion, and an unchecked round can grow it far
+    /// past the budget, so `arena_chunk_bytes` is at least `min_arena_chunk_bytes`.
+    static constexpr size_t initial_arena_chunk_bytes = 4096;
+    static constexpr size_t min_arena_chunk_bytes = 64 * 1024;
+    static constexpr size_t max_arena_chunk_bytes = 4 * 1024 * 1024;
     size_t arena_chunk_bytes = 0;
     BuildSlots slots;
     /// Whether the current round leaves the buckets unsized, see `leaveRoundUnsized`, and whether it refuses their growth, see

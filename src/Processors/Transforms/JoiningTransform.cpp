@@ -494,8 +494,7 @@ IProcessor::Status FillingRightJoinSideTransform::prepareBuildWave()
 {
     if (build_wave_input->hasData())
     {
-        /// Keep the port marked not-needed until `runBuildWave` finishes in `work`, so the coordinator
-        /// observes `canPush` again only after every participating stream completes the wave.
+        /// Not needed until `runBuildWave` returns: the coordinator begins the next wave only when every port is needed.
         build_wave_input->pull(/*set_not_needed=*/true);
         run_build_wave = true;
         return Status::Ready;

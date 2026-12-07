@@ -119,9 +119,8 @@ struct JoinGrowthStop
     bool refused = false;
 };
 
-/// The grower of a bucket of a join map. While `growth_stop` refuses the growth, an insert that fills the bucket above its limit
-/// keeps the key and leaves the bucket as it is, and the insert loop stops after that row. The bucket has free cells still,
-/// because its limit is below the limit of its buffer.
+/// While `growth_stop` refuses the growth, an insert that fills a bucket above its limit keeps the key and leaves the bucket
+/// as it is, and the insert loop stops after that row. The bucket still has free cells: its fill limit is below its size.
 template <typename Base>
 class JoinHashTableGrower : public Base
 {
@@ -142,7 +141,8 @@ struct BuildResult
 {
     bool is_inserted = false;
     bool all_values_unique = true;
-    /// A new key filled its bucket to the limit, and the insert stopped after its row.
+    /// The insert stopped early: after the row whose new key filled its bucket to the limit, or before a row whose arena growth
+    /// `reserve_arena` refused.
     bool full = false;
     /// The highest fill of a bucket that the insert added to, in percent.
     size_t max_fill_percent = 0;
@@ -329,7 +329,7 @@ public:
     void setSpillBudget(JoinSpillBudgetPtr budget, bool limit_stops_each_stream);
     /// `addBlockToJoin` that may refuse the block. With `checked`, a block that does not fit in the spill budget or the
     /// memory limits sets `refused`, and the join does not take it. Without `checked`, the budget only counts the block.
-    bool tryAddBlockToJoin(const Block & source_block_, JoinBuildContext context, bool & refused, bool checked = true);
+    bool tryAddBlockToJoin(const Block & source_block_, JoinBuildContext context, bool & refused, bool checked);
     void onStreamInputFinished(size_t stream);
 
     /// Opens the last round after all right inputs ended and reserves its tables, returning the worker count (`0` when nothing
@@ -355,6 +355,7 @@ public:
     /// `hasWaitingBlocks` while the streams may add blocks.
     bool hasWaitingRows() const;
     bool limitReached() const;
+    /// Marks build stream `stream` stopped and returns whether it was stopped already.
     bool stopStream(size_t stream);
     size_t getKeyCountEstimate() const;
     size_t getNextRoundBytes() const;
@@ -1030,8 +1031,8 @@ private:
         JoinBuildContext context,
         bool & refused);
     /// The waiting block of `stored`: where its insert takes the key columns from, its null map, `ON` mask and saved keys,
-    /// and their bytes. It reads only the block and the sketch of `stream`, so it needs no
-    /// round lock. `key_columns` are the prepared key columns of the only clause, and `key_sources` where its insert takes them.
+    /// and their bytes. It reads only the block and the sketch of `stream`, so it needs no round lock. `key_columns` are the
+    /// prepared key columns, with `OR` those of all clauses one after another.
     HashJoinPreparedBlock prepareWaitingBlock(
         const StoredBlock & stored,
         const Block & block,
@@ -1040,8 +1041,8 @@ private:
         size_t stream);
     /// Merges the sketches and publishes what the next round would reserve. Only one thread runs it at a time.
     void refreshEstimate();
-    /// Drops a block whose keys are all in the table, unstored, as an insert would drop it, and returns whether it did. Not for
-    /// a `RIGHT` or `FULL` join, whose insert keeps the rows with a `NULL` key or filtered out by `ON`, which this check skips.
+    /// Drops a block whose keys are all in the table, unstored, as an insert would drop it, and returns whether it did. It never
+    /// drops the block of a `RIGHT` or `FULL` join, whose insert keeps the rows with a `NULL` key or filtered out by `ON`.
     bool dropBlockWithoutNewKeys(
         const ColumnRawPtrs & key_columns,
         const ScatteredBlock::Selector & selector,
@@ -1063,7 +1064,7 @@ private:
         size_t total_cell_flags = 0;
         /// Permanent growth of hash table buffers, used flags, and not-joined maps.
         size_t reserved_bytes = 0;
-        /// The old buffers that the bucket resizes of the inserts hold for a while, checked on admission only.
+        /// The old buffers that the inserts hold while they resize a bucket, checked on admission only.
         size_t transient_bytes = 0;
         /// The arena growth: the row-list nodes of the repeated keys and the copies of new string keys. Held from admission, so
         /// that the inserts take it before they reserve more, see `reserveArenaBytes`.
@@ -1152,7 +1153,7 @@ private:
     bool right_blocks_may_be_taken = false;
     bool canRemoveColumnsFromLeftBlock() const;
 
-    /// Closes the last round, drops the waiting blocks and returns what the maps hold in `spill_budget`. The maps stay.
+    /// Closes the last round, drops the waiting blocks and releases what the maps hold in `spill_budget`. The maps stay.
     void releaseBuildState();
 
     bool shouldShrinkStoredBlocks(size_t total_bytes_in_join) const;

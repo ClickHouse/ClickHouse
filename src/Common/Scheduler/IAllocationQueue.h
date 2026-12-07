@@ -77,7 +77,7 @@ public:
         scheduleActivation();
     }
 
-    /// `min_max_allocated` for readers outside the scheduler thread: the lowest `max_memory` of the workloads above.
+    /// `min_max_allocated`, the lowest `max_memory` of the workloads above, for readers that do not lock the queue.
     std::atomic<ResourceCost> published_hard_limit{std::numeric_limits<ResourceCost>::max()};
 };
 

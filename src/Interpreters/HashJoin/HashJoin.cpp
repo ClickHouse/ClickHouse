@@ -475,9 +475,7 @@ HashJoin::HashJoin(
     const HashJoinTable & table = *data->tables.front();
     build_state->drops_blocks = table_join->oneDisjunct() && !needUsedFlagsForPerRightTableRow(table_join)
         && (table.holds<MapsSet>() || (table.holds<MapsOne>() && !any_take_last_row));
-    const Type type = keyType();
-    build_state->string_keys
-        = savesMapHash(type) || type == Type::low_cardinality_key_string || type == Type::low_cardinality_key_fixed_string;
+    build_state->string_keys = copiesKeysToArena(keyType());
     if (table_join->oneDisjunct())
         build_state->right_condition_column = table_join->getOnlyClause().condColumnNames().second;
     /// A join that can spill sets its own budget, see `SpillingHashJoin` and `GraceHashJoin`.
@@ -695,7 +693,7 @@ bool HashJoin::canUseSetMaps() const
 }
 
 /// A set map holds no reference into a right block, so the blocks it was built from are not needed - but
-/// the algorithm wrapping this join may still take them back out with `releaseJoinedBlocks`, and then
+/// the algorithm wrapping this join may still take them back out, and then
 /// they have to be there. Only the wrapper knows, and it says so; `join_algorithm` does not, because it
 /// lists what may be chosen rather than what was.
 bool HashJoin::mustKeepRightBlocks() const
@@ -704,9 +702,8 @@ bool HashJoin::mustKeepRightBlocks() const
 }
 
 /// The blocks a set map keeps only for another algorithm are needed while that algorithm can still
-/// take them - which is until the build phase ends: `JoinSwitcher` and `SpillingHashJoin` both take
-/// them out of `addBlockToJoin`, and `GraceHashJoin` while it rebuckets one. Once the wrapper has
-/// settled on this join, they are dead weight for the whole probe phase, so it says so and they go.
+/// take them. Once the wrapper has settled on this join, they are dead weight for the whole probe
+/// phase, so it says so and they go.
 void HashJoin::dropRightBlocksKeptForAnotherAlgorithm()
 {
     if (!data || getMapsKind() != JoinMapsKind::Set)
@@ -1011,7 +1008,7 @@ size_t HashJoin::getRawByteCount() const
 bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */, JoinBuildContext context)
 {
     bool refused = false;
-    /// A caller of this overload does not look at `refused`, so the budget only counts the block.
+    /// A caller of this overload does not look at `refused`, so the join must not refuse the block.
     return tryAddBlockToJoin(source_block, context, refused, /*checked=*/false);
 }
 
@@ -1123,9 +1120,9 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
             columns = block_to_save.getColumns();
 
         doDebugAsserts();
-        /// Register the block and account for it while a local list still owns it: `splice` cannot throw,
-        /// so the build stream's list, `data->allocated_size` and `data->rows_to_join` always describe the same set
-        /// of stored blocks. Same ordering as `tryRerangeRightTableDataImpl`; a list node keeps its address.
+        /// `addWaitingBlock` and `insertDirectly` register and count the block while this local list still owns it: `splice`
+        /// cannot throw, so the build stream's list, `data->allocated_size` and `data->rows_to_join` always describe the same
+        /// set of stored blocks. A list node keeps its address.
         StoredBlocksList new_block;
         new_block.emplace_back(std::move(columns), std::move(selector), std::move(row_store));
 
@@ -1628,8 +1625,8 @@ HashJoin::~HashJoin()
     /// A join of `StorageJoin` reads the maps of the storage.
     if (!from_storage_join)
     {
-        /// Closing the last round logs, and an exception must not leave a destructor. `~RightTableData` frees the maps, in
-        /// parallel when they are large.
+        /// Closing the last round logs, and an exception must not leave a destructor. The maps stay for `~RightTableData`,
+        /// which frees them in parallel when they are large.
         LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         releaseBuildState();
         spill_budget->release(data->allocated_size.exchange(0, std::memory_order_relaxed));
@@ -2101,9 +2098,7 @@ HashJoin::TakenStoredBlock HashJoin::takeStoredBlock(size_t & next_stream)
         taken.splice(taken.end(), build_stream.columns, build_stream.columns.begin());
         const size_t bytes = taken.front().allocatedBytes();
         data->subBytes(data->allocated_size, bytes);
-        TakenStoredBlock taken_block{.source = this, .node = std::move(taken), .budget_share = {}};
-        taken_block.budget_share = [budget = spill_budget, bytes] { budget->release(bytes); };
-        return taken_block;
+        return {.source = this, .node = std::move(taken), .budget_share = [budget = spill_budget, bytes] { budget->release(bytes); }};
     }
     return {};
 }
@@ -2524,7 +2519,6 @@ bool HashJoin::recordsRowRefsForStats() const
 
 void HashJoin::onBuildPhaseFinish()
 {
-    /// The blocks that no last round inserted still wait.
     insertWaitingBlocks();
 
     freezeMapsForProbing();

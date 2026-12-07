@@ -30,7 +30,7 @@ class MergeJoin;
 ///
 /// Blocks are fed into a HashJoin, possibly from multiple threads concurrently.
 /// A SharedMutex protects the COLLECTING -> GRACE_HASH_JOIN / MERGE_JOIN transition: addBlockToJoin takes a shared lock, while
-/// switchToExternalJoin, spill and beginNextBuildWave take an exclusive lock.
+/// the switch, spill and beginNextBuildWave take an exclusive lock.
 /// If the data exceeds max_bytes_before_external_join, the external join is created and the HashJoin build streams are converted via
 /// addBlockToJoin calls possibly from multiple threads. Inserts into a MergeJoin target are serialized
 /// by merge_join_insert_mutex, so its build stays single-threaded; GraceHashJoin inserts stay concurrent.
@@ -170,8 +170,7 @@ private:
         Sealed,
     };
 
-    void switchToExternalJoin(JoinBuildContext context);
-    void switchUnderLock(JoinBuildContext context, bool spill_immediately);
+    void switchUnderLock(bool spill_immediately);
     bool addBlockToExternalJoin(const Block & block, size_t num_rows, JoinBuildContext context);
     bool addBlockAfterSwitch(const Block & block, size_t num_rows, JoinBuildContext context);
     void tryConvertBuildStreams(JoinBuildContext context);
@@ -190,8 +189,8 @@ private:
     size_t max_num_buckets;
     bool any_take_last_row;
     size_t max_bytes_before_external_join;
-    /// Without a threshold, a temporary disk or a join that `GraceHashJoin` can run, the join stays in memory, as `HashJoin`
-    /// alone would.
+    /// False without a threshold, without a temporary disk, or for a join that `GraceHashJoin` cannot run. The join then stays
+    /// in memory, as `HashJoin` alone would.
     bool can_spill;
 
     /// Lock hierarchy when both are taken: `wave_mutex` before `switch_mutex`.
