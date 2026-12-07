@@ -171,9 +171,11 @@ private:
     /// Old behaviour of `max_rows_in_join` / `max_bytes_in_join`: they spill instead of capping the right side.
     const bool legacy_join_size_limits_trigger_spilling = false;
     const size_t max_bytes_before_external_join = 0;
+    const HashJoinLayout hash_join_layout = HashJoinLayout::AUTO;
     const bool enable_join_fixed_hash_table_conversion = false;
     const bool enable_join_key_only_hash_tables = false;
     const bool enable_robin_hood_hash_for_joins = false;
+    const bool enable_robin_hood_hash_under_memory_pressure = false;
     const bool join_runtime_filter_from_fixed_hash_table = false;
     /// The planner turns it off for a join that is faster with exact keys, see `shouldPackStringJoinKeys` in `PlannerJoins.cpp`.
     bool enable_packed_string_keys_in_hash_join = false;
@@ -358,9 +360,11 @@ public:
     bool enableSoftwarePrefetchInJoin() const { return enable_software_prefetch_in_join; }
     bool legacyJoinSizeLimitsTriggerSpilling() const { return legacy_join_size_limits_trigger_spilling; }
     size_t maxBytesBeforeExternalJoin() const { return max_bytes_before_external_join; }
+    HashJoinLayout hashJoinLayout() const { return hash_join_layout; }
     bool enableJoinFixedHashTableConversion() const { return enable_join_fixed_hash_table_conversion; }
     bool enableJoinKeyOnlyHashTables() const { return enable_join_key_only_hash_tables; }
     bool enableRobinHoodHashForJoins() const { return enable_robin_hood_hash_for_joins; }
+    bool enableRobinHoodHashUnderMemoryPressure() const { return enable_robin_hood_hash_under_memory_pressure; }
     bool joinRuntimeFilterFromFixedHashTable() const { return join_runtime_filter_from_fixed_hash_table; }
     bool enablePackedStringKeysInHashJoin() const { return enable_packed_string_keys_in_hash_join; }
     void setPackedStringKeysInHashJoinEnabled(bool value) { enable_packed_string_keys_in_hash_join = value; }
@@ -383,6 +387,13 @@ public:
     {
         static const VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> empty;
         return join_operator ? join_operator->shared_runtime_filter_descriptors : empty;
+    }
+    /// For a join whose hash table holds only a part of the right side, which must not replace the
+    /// runtime filter of the whole right side.
+    void clearSharedRuntimeFilterDescriptors()
+    {
+        if (join_operator)
+            join_operator->shared_runtime_filter_descriptors.clear();
     }
 
     bool oneDisjunct() const;
