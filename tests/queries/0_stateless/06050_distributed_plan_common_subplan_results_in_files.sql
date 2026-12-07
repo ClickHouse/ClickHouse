@@ -102,7 +102,8 @@ SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_p
 
 SELECT 'Fragments';
 -- Pinned (randomized in CI): these settings change the plan shape. The hash table sizes of the earlier queries of this
--- test and the column statistics of the randomized table settings would change the join order.
+-- test and the column statistics of the randomized table settings would change the join order. In ClickHouse Cloud a
+-- scan on shared storage becomes `ReadFromMergeTreeAtWorker` unless replicas are preferred over workers.
 EXPLAIN fragments = 1, description = 0
 SELECT count(), sum(v) FROM t_outer o
 WHERE EXISTS (SELECT 1 FROM t_inner i WHERE i.k = o.k AND i.g <> o.g)
@@ -111,7 +112,8 @@ SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_p
     query_plan_optimize_join_order_randomize = 0, query_plan_convert_any_join_to_semi_or_anti_join = 1,
     query_plan_optimize_join_order_limit = 10, use_hash_table_stats_for_join_reordering = 0,
     enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 1000, use_statistics = 0,
-    query_plan_merge_filter_into_join_condition = 1, query_plan_remove_unused_columns = 1;
+    query_plan_merge_filter_into_join_condition = 1, query_plan_remove_unused_columns = 1,
+    distributed_plan_prefer_replicas_over_workers = 1;
 
 SYSTEM FLUSH LOGS query_log;
 
