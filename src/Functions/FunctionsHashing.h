@@ -451,6 +451,46 @@ struct MurmurHash2Impl64
         return MurmurHash64A(data, size, 0);
     }
 
+#if defined(__aarch64__)
+    /// AArch64 only: on x86-64 this is not faster than the inlined `MurmurHash64A` on every CPU.
+    static UInt64 applyPadded(const char * data, const size_t size)
+    {
+        return murmurHash64APadded(data, size, 0);
+    }
+
+    /// The same as `MurmurHash64A`, for data that is followed by at least 7 readable bytes, such as a value of a padded
+    /// column: the last partial block is read with one load and a mask.
+    static UInt64 murmurHash64APadded(const char * data, const size_t size, const UInt64 seed)
+    {
+        constexpr UInt64 m = 0xc6a4a7935bd1e995ULL;
+        constexpr int r = 47;
+
+        UInt64 h = seed ^ (size * m);
+
+        const char * end = data + (size & ~static_cast<size_t>(7));
+        for (; data != end; data += 8)
+        {
+            UInt64 k = unalignedLoadLittleEndian<UInt64>(data);
+            k *= m;
+            k ^= k >> r;
+            k *= m;
+            h ^= k;
+            h *= m;
+        }
+
+        if (const size_t remaining = size & 7)
+        {
+            h ^= unalignedLoadLittleEndian<UInt64>(data) & ((1ULL << (remaining * 8)) - 1);
+            h *= m;
+        }
+
+        h ^= h >> r;
+        h *= m;
+        h ^= h >> r;
+        return h;
+    }
+#endif
+
     static UInt64 combineHashes(UInt64 h1, UInt64 h2)
     {
         return IntHash64Impl::apply(h1) ^ h2;
@@ -470,6 +510,13 @@ struct GccMurmurHashImpl
     {
         return MurmurHash64A(data, size, 0xc70f6907UL);
     }
+
+#if defined(__aarch64__)
+    static UInt64 applyPadded(const char * data, const size_t size)
+    {
+        return MurmurHash2Impl64::murmurHash64APadded(data, size, 0xc70f6907UL);
+    }
+#endif
 
     static UInt64 combineHashes(UInt64 h1, UInt64 h2)
     {
@@ -544,6 +591,75 @@ struct MurmurHash3Impl64
         return h[0] ^ h[1];
     }
 
+    static UInt64 applyPadded(const char * data, const size_t size)
+    {
+        const auto [h1, h2] = murmurHash3_x64_128Padded(data, size, 0);
+        return h1 ^ h2;
+    }
+
+    /// The same as `MurmurHash3_x64_128`, for data that is followed by at least 7 readable bytes, such as a value of a
+    /// padded column (`PaddedPODArray`). Returns the two 64-bit halves of the hash, the low one first.
+    static std::pair<UInt64, UInt64> murmurHash3_x64_128Padded(const char * data, const size_t size, const UInt32 seed)
+    {
+        constexpr UInt64 c1 = 0x87c37b91114253d5ULL;
+        constexpr UInt64 c2 = 0x4cf5ad432745937fULL;
+
+        UInt64 h1 = seed;
+        UInt64 h2 = seed;
+
+        const char * end = data + (size & ~static_cast<size_t>(15));
+        for (; data != end; data += 16)
+        {
+            UInt64 k1 = unalignedLoadLittleEndian<UInt64>(data);
+            UInt64 k2 = unalignedLoadLittleEndian<UInt64>(data + 8);
+
+            k1 *= c1;
+            k1 = std::rotl(k1, 31);
+            k1 *= c2;
+            h1 ^= k1;
+            h1 = std::rotl(h1, 27);
+            h1 += h2;
+            h1 = h1 * 5 + 0x52dce729;
+
+            k2 *= c2;
+            k2 = std::rotl(k2, 33);
+            k2 *= c1;
+            h2 ^= k2;
+            h2 = std::rotl(h2, 31);
+            h2 += h1;
+            h2 = h2 * 5 + 0x38495ab5;
+        }
+
+        if (const size_t remaining = size & 15)
+        {
+            /// Bytes 9-15 of the block, if any: the load reads at most 7 bytes past the end.
+            if (remaining > 8)
+            {
+                UInt64 k2 = unalignedLoadLittleEndian<UInt64>(data + 8) & (~0ULL >> ((16 - remaining) * 8));
+                k2 *= c2;
+                k2 = std::rotl(k2, 33);
+                k2 *= c1;
+                h2 ^= k2;
+            }
+
+            UInt64 k1 = unalignedLoadLittleEndian<UInt64>(data) & (~0ULL >> ((8 - std::min<size_t>(remaining, 8)) * 8));
+            k1 *= c1;
+            k1 = std::rotl(k1, 31);
+            k1 *= c2;
+            h1 ^= k1;
+        }
+
+        h1 ^= size;
+        h2 ^= size;
+        h1 += h2;
+        h2 += h1;
+        h1 = intHash64(h1); /// The finalization mix `fmix64` of MurmurHash3.
+        h2 = intHash64(h2);
+        h1 += h2;
+        h2 += h1;
+        return {h1, h2};
+    }
+
     static UInt64 combineHashes(UInt64 h1, UInt64 h2) { return IntHash64Impl::apply(h1) ^ h2; }
 
     static constexpr bool use_int_hash_for_pods = false;
@@ -561,6 +677,15 @@ struct MurmurHash3Impl128
         char bytes[16];
         MurmurHash3_x64_128(data, size, 0, bytes);
         return *reinterpret_cast<UInt128 *>(bytes);
+    }
+
+    static UInt128 applyPadded(const char * data, const size_t size)
+    {
+        const auto [h1, h2] = MurmurHash3Impl64::murmurHash3_x64_128Padded(data, size, 0);
+        UInt128 res;
+        res.items[UInt128::_impl::little(0)] = h1;
+        res.items[UInt128::_impl::little(1)] = h2;
+        return res;
     }
 
     static UInt128 combineHashes(UInt128 h1, UInt128 h2) { return combineHashesFunc<UInt128, MurmurHash3Impl128>(h1, h2); }
