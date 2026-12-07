@@ -130,9 +130,8 @@ private:
     std::unique_ptr<State> state;
 
     /// The ranges of the column chunks loaded from the data file since the last `registerReadRanges`.
-    CompressedBlockRanges ranges_read;
-    /// Of `read_ranges_registry`, looked up at the first flush.
-    ReadRangesRegistry::ReadRanges * read_ranges = nullptr;
+    /// Its file key is set at the first flush.
+    ReadRangesRegistry::FileRanges ranges_read;
 
     /// The invalidation generation of the columns cache, captured when the first state is created. The state is
     /// created anew for the next task or a backward seek, and the writes of all states are checked against this

@@ -529,14 +529,15 @@ void MergeTreeReaderParquet::initState()
 
 void MergeTreeReaderParquet::registerReadRanges()
 {
-    if (!read_ranges_registry || ranges_read.empty())
+    if (!read_ranges_registry || ranges_read.ranges.empty())
         return;
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
-    if (!read_ranges)
-        read_ranges = &read_ranges_registry->getReadRanges(
-            data_part_info_for_read->getDataPartStorage()->getFullPath() + "/" + MergeTreeDataPartParquet::DATA_FILE_NAME_WITH_EXTENSION);
-    read_ranges_registry->registerRanges(*read_ranges, ranges_read);
+    if (!ranges_read.file)
+        ranges_read.file = ReadRangesRegistry::getFileKey(
+            getReadRangesPartHash(), MergeTreeDataPartParquet::DATA_FILE_NAME_WITH_EXTENSION);
+    ReadRangesRegistry::FileRanges * const files[] = {&ranges_read};
+    read_ranges_registry->registerRanges(files);
 }
 
 void MergeTreeReaderParquet::finishRowGroup(size_t row_group)
@@ -683,7 +684,7 @@ Columns MergeTreeReaderParquet::decodeRows(size_t row_group, size_t start_row, s
                 /// A column chunk begins with its dictionary page, if it has one.
                 const size_t column_chunk_begin = static_cast<size_t>(
                     column_chunk.__isset.dictionary_page_offset ? column_chunk.dictionary_page_offset : column_chunk.data_page_offset);
-                ranges_read.emplace_back(column_chunk_begin, column_chunk_begin + column_chunk_bytes);
+                ranges_read.ranges.emplace_back(column_chunk_begin, column_chunk_begin + column_chunk_bytes);
             }
         }
         ProfileEvents::increment(ProfileEvents::ReadCompressedBytes, compressed_bytes);
