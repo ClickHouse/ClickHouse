@@ -769,6 +769,7 @@ void AlterDropPartitionExecutor::run()
 
     const auto & partition_ast = command.partition->as<ASTPartition &>();
     validateDropPartitionAST(partition_ast, command);
+    const auto partition_value = partition_ast.getValueWithResolvedNumbers();
 
     TargetFilePaths targets;
 
@@ -782,7 +783,7 @@ void AlterDropPartitionExecutor::run()
         }
         SnapshotState & state = *state_opt;
 
-        const auto target_partition = parsePartitionTuple(*partition_ast.value, state.partition_types, context);
+        const auto target_partition = parsePartitionTuple(*partition_value, state.partition_types, context);
 
         if (attempt == 0)
         {
