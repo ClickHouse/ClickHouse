@@ -58,6 +58,10 @@ print startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmo
 print startofweek(null), startofmonth(null), startofyear(null), endofweek(null), endofmonth(null), endofyear(null);
 print startofmonth(datetime(2024-01-13), null);
 
+-- default column names
+print dt = datetime(2024-01-13) | summarize count() by startofmonth(dt) | project dt;
+print dt = datetime(2024-01-13) | summarize startofmonth(max(dt)), startofyear(max(dt)) | project toStartOfMonth_, toStartOfYear_;
+
 SET dialect = 'clickhouse';
 
 DROP TABLE t_kql_start_end_of_dst;

@@ -71,10 +71,36 @@ ASTPtr asteriskExcept(const std::vector<String> & names)
     return asterisk;
 }
 
+/// `startofweek`, `startofmonth` and `startofyear` keep their argument once in the tree, as
+/// `arrayElement(arrayMap(lambda(tuple(kql_toStartOfMonth), ...), array(argument)), 1)`. For default names,
+/// returns the `toStartOfMonth(argument)` this stands for.
+ASTPtr unwrapPeriodFunction(const ASTPtr & expression)
+{
+    const auto * element = expression->as<ASTFunction>();
+    if (!element || element->name != "arrayElement" || !element->arguments || element->arguments->children.size() != 2)
+        return expression;
+    const auto * map = element->arguments->children[0]->as<ASTFunction>();
+    if (!map || map->name != "arrayMap" || !map->arguments || map->arguments->children.size() != 2)
+        return expression;
+    const auto * lambda = map->arguments->children[0]->as<ASTFunction>();
+    const auto * array = map->arguments->children[1]->as<ASTFunction>();
+    if (!lambda || lambda->name != "lambda" || !lambda->arguments || lambda->arguments->children.size() != 2 || !array || array->name != "array" || !array->arguments
+        || array->arguments->children.size() != 1)
+        return expression;
+    const auto * parameters = lambda->arguments->children[0]->as<ASTFunction>();
+    if (!parameters || !parameters->arguments || parameters->arguments->children.size() != 1)
+        return expression;
+    const auto * parameter = parameters->arguments->children[0]->as<ASTIdentifier>();
+    if (!parameter || !parameter->name().starts_with("kql_toStartOf"))
+        return expression;
+    return makeASTFunction(parameter->name().substr(4), array->arguments->children[0]);
+}
+
 /// Kusto's default name for an aggregate result: `count()` becomes `count_`,
 /// `sum(Damage)` becomes `sum_Damage`.
-String defaultAggregateName(const ASTPtr & expression)
+String defaultAggregateName(const ASTPtr & original)
 {
+    const ASTPtr expression = unwrapPeriodFunction(original);
     const auto * function = expression->as<ASTFunction>();
     if (!function)
         return {};
@@ -103,8 +129,9 @@ String defaultAggregateName(const ASTPtr & expression)
 
 /// Kusto names a `by` key after the column it is derived from: `bin(Timestamp, 1d)` stays
 /// `Timestamp`.
-String defaultGroupKeyName(const ASTPtr & expression, size_t ordinal)
+String defaultGroupKeyName(const ASTPtr & original, size_t ordinal)
 {
+    const ASTPtr expression = unwrapPeriodFunction(original);
     if (const auto * identifier = expression->as<ASTIdentifier>())
         return identifier->shortName();
 

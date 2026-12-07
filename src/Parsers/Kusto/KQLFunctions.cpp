@@ -89,9 +89,11 @@ ASTPtr toDateTime(const ASTPtr & argument)
 }
 
 /// The start of the period containing `moment`, or of the one after it. `toStartOfWeek`, `toStartOfMonth`
-/// and `toStartOfYear` return a `Date`, so the period is stepped as a date and only then widened back to a
-/// datetime in the time zone of the argument: a period that starts in a midnight DST gap has no local
-/// midnight to step from. The lambda keeps `moment` in the tree once, however deeply calls are nested.
+/// and `toStartOfYear` return a `Date`, so the period is stepped as a date, and the start of that day is
+/// then found by moving from noon of the day of `moment`: this keeps the time zone of the argument, also
+/// one carried inside a `Dynamic` or `Variant` value, and never lands in a midnight DST gap. The lambda
+/// keeps `moment` in the tree once, however deeply calls are nested; its parameter is named after the
+/// function for `defaultAggregateName` and `defaultGroupKeyName`.
 ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & moment, bool next_period)
 {
     if (name == "toStartOfDay")
@@ -99,22 +101,18 @@ ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & m
         ASTPtr start = makeASTFunction(name, moment);
         return next_period ? ASTPtr(makeASTFunction("plus", start, makeASTFunction(interval, litI(1)))) : start;
     }
-    const auto x = [] { return ASTPtr(make_intrusive<ASTIdentifier>("kql_moment")); };
-    const auto converted = [&] { return ASTPtr(makeASTFunction("toDateTime64", x(), lit(static_cast<UInt64>(7)))); };
-    ASTPtr date = name == "toStartOfWeek" ? makeASTFunction(name, converted(), lit(static_cast<UInt64>(0))) : makeASTFunction(name, converted());
+    const auto x = [&] { return ASTPtr(make_intrusive<ASTIdentifier>("kql_" + name)); };
+    const auto start_of_day = [](ASTPtr value) { return ASTPtr(makeASTFunction("toStartOfInterval", value, makeASTFunction("toIntervalDay", litI(1)))); };
+    ASTPtr date = name == "toStartOfWeek" ? makeASTFunction(name, x(), lit(static_cast<UInt64>(0))) : makeASTFunction(name, x());
     if (next_period)
         date = makeASTFunction("plus", date, makeASTFunction(interval, litI(1)));
-    ASTPtr time_zone = makeASTFunction(
-        "timeZoneOf",
-        makeASTFunction(
-            "ifNull",
-            converted(),
-            makeASTFunction("toDateTime64", lit(static_cast<UInt64>(0)), lit(static_cast<UInt64>(7)), litS("UTC"))));
+    ASTPtr noon = makeASTFunction("plus", start_of_day(x()), makeASTFunction("toIntervalHour", litI(12)));
+    ASTPtr days = makeASTFunction("toIntervalDay", makeASTFunction("minus", date, makeASTFunction("toDate", x())));
     ASTPtr body = makeASTFunction(
         "if",
         makeASTFunction("isNull", x()),
         lit(Field()),
-        makeASTFunction("toDateTime64", date, lit(static_cast<UInt64>(7)), time_zone));
+        makeASTFunction("toDateTime64", start_of_day(makeASTFunction("plus", noon, days)), lit(static_cast<UInt64>(7))));
     ASTPtr map = makeASTFunction(
         "arrayMap",
         makeASTFunction("lambda", makeASTFunction("tuple", x()), body),
