@@ -60,16 +60,18 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getNextTask(size_t numb
 {
     LOG_TRACE(log, "Received request from replica {} looking for a file", number_of_current_replica);
 
-    // 1. Check pre-queued files first
+    if (auto file = getOwnTask(number_of_current_replica))
+        return file;
+
+    return getAnyUnprocessedFile(number_of_current_replica, stop_waiting);
+}
+
+ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getOwnTask(size_t number_of_current_replica)
+{
     if (auto file = getPreQueuedFile(number_of_current_replica))
         return file;
 
-    // 2. Try to find a matching file from the iterator
-    if (auto file = getMatchingFileFromIterator(number_of_current_replica))
-        return file;
-
-    // 3. Process unprocessed files if iterator is exhausted
-    return getAnyUnprocessedFile(number_of_current_replica, stop_waiting);
+    return getMatchingFileFromIterator(number_of_current_replica);
 }
 
 ObjectInfos StorageObjectStorageStableTaskDistributor::getNextTasks(
@@ -86,9 +88,7 @@ ObjectInfos StorageObjectStorageStableTaskDistributor::getNextTasks(
         if (stop_waiting || (query_status && !query_status->checkTimeLimit()))
             break;
 
-        auto task = getPreQueuedFile(number_of_current_replica);
-        if (!task)
-            task = getMatchingFileFromIterator(number_of_current_replica);
+        auto task = getOwnTask(number_of_current_replica);
         if (!task)
             break;
         tasks.push_back(std::move(task));

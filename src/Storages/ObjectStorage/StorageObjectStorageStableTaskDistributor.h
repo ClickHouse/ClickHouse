@@ -38,6 +38,7 @@ public:
 
 private:
     size_t getReplicaForFile(const String & file_path);
+    ObjectInfoPtr getOwnTask(size_t number_of_current_replica);
     ObjectInfoPtr getPreQueuedFile(size_t number_of_current_replica);
     ObjectInfoPtr getMatchingFileFromIterator(size_t number_of_current_replica);
     ObjectInfoPtr getAnyUnprocessedFile(size_t number_of_current_replica, const std::atomic_bool & stop_waiting);
