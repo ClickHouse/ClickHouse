@@ -7,42 +7,42 @@
       "versionId": "0eec7c7447848988c0199a96db7a629f1a0b3a67b41472281057aa9e984a0286",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-07T15:33:04.901Z",
+          "updatedAt": "2026-12-07T15:49:37.540Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-07T15:33:04.799Z",
+          "updatedAt": "2026-12-07T15:49:37.425Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ja": {
-          "updatedAt": "2026-12-07T15:33:04.689Z",
+          "updatedAt": "2026-12-07T15:49:37.305Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "fr": {
-          "updatedAt": "2026-12-07T15:33:05.002Z",
+          "updatedAt": "2026-12-07T15:49:37.653Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "es": {
-          "updatedAt": "2026-12-07T15:33:04.632Z",
+          "updatedAt": "2026-12-07T15:49:37.242Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ar": {
-          "updatedAt": "2026-12-07T15:33:04.951Z",
+          "updatedAt": "2026-12-07T15:49:37.598Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ru": {
-          "updatedAt": "2026-12-07T15:33:04.850Z",
+          "updatedAt": "2026-12-07T15:49:37.482Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         },
         "ko": {
-          "updatedAt": "2026-12-07T15:33:04.745Z",
+          "updatedAt": "2026-12-07T15:49:37.368Z",
           "fileName": "docs.json",
           "postProcessHash": "ad44934a233099ebefaf07d993bc1156b0b962c2658d2b4ca699ee34554305bd"
         }
@@ -76288,47 +76288,47 @@
     },
     {
       "fileId": "43f8558cfd8d565e8e5bd8167e1e1419063e41057608ad589c93dc6bf69af306",
-      "versionId": "9ddecd209dadee2046c162eb0265c62b2677455850dcbf344a1cf745cc21b188",
+      "versionId": "81b6d1b9f53b4629d3937002af61ffd32c3b6690e64549aadf46434c3e8b98eb",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-04T18:13:52.395Z",
-          "fileName": "es/guides/use-cases/data-warehousing/getting-started/overview.mdx",
-          "postProcessHash": "76c11bf2ab70ddaaa6c4721916170cc011e72df0c7dc4b327bd13756515f3a0a"
-        },
-        "zh": {
-          "updatedAt": "2026-12-04T18:13:52.403Z",
-          "fileName": "zh/guides/use-cases/data-warehousing/getting-started/overview.mdx",
-          "postProcessHash": "8b59b49eb6929648a96213d33ca200ee6b4735cfd8786d3eaa47fc4cf03fd115"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-04T18:13:52.403Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/getting-started/overview.mdx",
-          "postProcessHash": "14c6beebabeec423bbf9f6691f30447e3cdd0ca64b2e5a29181a0ce65ce80c4b"
-        },
-        "ru": {
-          "updatedAt": "2026-12-04T18:13:52.405Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/getting-started/overview.mdx",
-          "postProcessHash": "3ac5ec16929a6f76691108111c8f105f4fe7c06d8ee1153a5736448008fb3e16"
-        },
-        "ar": {
-          "updatedAt": "2026-12-04T18:13:52.407Z",
-          "fileName": "ar/guides/use-cases/data-warehousing/getting-started/overview.mdx",
-          "postProcessHash": "b52f35dca47059595b474746e45b475df937c563bdc043f4dad2d91ff91b5b8f"
-        },
-        "ja": {
-          "updatedAt": "2026-12-04T18:13:52.412Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/getting-started/overview.mdx",
-          "postProcessHash": "280c4150e776f298d2209bf84d9461987365c546ce6fba8366e937dfc035c12b"
+        "fr": {
+          "updatedAt": "2026-12-07T15:49:41.112Z",
+          "fileName": "fr/guides/use-cases/data-warehousing/getting-started/overview.mdx",
+          "postProcessHash": "5a6cf8622f3d03ee8410847d44ccb46fcba63027bb2974bb2807c6206f179667"
         },
         "ko": {
-          "updatedAt": "2026-12-04T18:13:52.413Z",
+          "updatedAt": "2026-12-07T15:49:41.113Z",
           "fileName": "ko/guides/use-cases/data-warehousing/getting-started/overview.mdx",
-          "postProcessHash": "4b0fa3265dfd1a9dcde1fadc78d9fb5b7d96e30b7e4fd084525c520880f58539"
+          "postProcessHash": "d6fc426925238bfe9e89b15f07bba110881f76f9249ae4bf12d5eafbeb42cb69"
         },
-        "fr": {
-          "updatedAt": "2026-12-04T18:13:52.416Z",
-          "fileName": "fr/guides/use-cases/data-warehousing/getting-started/overview.mdx",
-          "postProcessHash": "0c63f30240140b71f00b63fd128a6b6cb98ce6373f49aacbf67dcfba308578d4"
+        "ru": {
+          "updatedAt": "2026-12-07T15:49:41.113Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/getting-started/overview.mdx",
+          "postProcessHash": "e9045979951724b67d77a466b11e348144e3f6c2a2219ce53c7c5f2c1a76959d"
+        },
+        "zh": {
+          "updatedAt": "2026-12-07T15:49:41.113Z",
+          "fileName": "zh/guides/use-cases/data-warehousing/getting-started/overview.mdx",
+          "postProcessHash": "f236126250b7aa439e3a974b5c02c3f9ded56ec319c0fe9d4f4ab7d16579f9b1"
+        },
+        "es": {
+          "updatedAt": "2026-12-07T15:49:41.114Z",
+          "fileName": "es/guides/use-cases/data-warehousing/getting-started/overview.mdx",
+          "postProcessHash": "85582abc30c0ba05d875b696e15fe27ebd93ef0120ac413c8218349f25b87265"
+        },
+        "ar": {
+          "updatedAt": "2026-12-07T15:49:41.114Z",
+          "fileName": "ar/guides/use-cases/data-warehousing/getting-started/overview.mdx",
+          "postProcessHash": "ce1e3d1b6d8057e662c6fa97d70231d547c6d82b892a1e421b5374cdf23948fa"
+        },
+        "ja": {
+          "updatedAt": "2026-12-07T15:49:41.114Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/getting-started/overview.mdx",
+          "postProcessHash": "638dcdc2f5d884c38726119a8e797d75476791d847d338858524c1c1bfe1dc6f"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-07T15:49:41.115Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/getting-started/overview.mdx",
+          "postProcessHash": "2d970800a7a8d82bfc0eb591277a11a7caa158f94470a047409e6e7404d7fc31"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/getting-started/overview.mdx"
