@@ -777,57 +777,65 @@ void KeeperDispatcher::clusterUpdateThread()
             return;
         const auto & action = update.action;
 
-        const auto * priority = std::get_if<UpdateRaftServerPriority>(&action);
-        std::optional<int> current_priority;
-        if (priority && !update.accepted)
+        try
         {
-            const auto config = server->getKeeperStateMachine()->getClusterConfig();
-            const auto target_config = config ? config->get_server(priority->id) : nullptr;
-            if (target_config == nullptr
-                || (update.priority_when_requested && target_config->get_priority() != *update.priority_when_requested))
+            const auto * priority = std::get_if<UpdateRaftServerPriority>(&action);
+            std::optional<int> current_priority;
+            if (priority && !update.accepted)
             {
-                LOG_DEBUG(log, "Processing config update {}: done", action);
-                continue;
+                const auto config = server->getKeeperStateMachine()->getClusterConfig();
+                const auto target_config = config ? config->get_server(priority->id) : nullptr;
+                if (target_config == nullptr
+                    || (update.priority_when_requested && target_config->get_priority() != *update.priority_when_requested))
+                {
+                    LOG_DEBUG(log, "Processing config update {}: done", action);
+                    continue;
+                }
+                current_priority = target_config->get_priority();
             }
-            current_priority = target_config->get_priority();
+
+            /// `rcfg` waits for the configuration and queues the action again by itself
+            if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
+                res == Accepted || (res == ChangeRequested && update.accepted))
+            {
+                LOG_DEBUG(log, "Processing config update {}: accepted", action);
+                if (update.accepted)
+                    update.accepted->store(true);
+            }
+            else
+            {
+                last_command_was_leader_change = res == WaitBeforeChangingLeader;
+                if (res == ChangeRequested)
+                {
+                    ++update.changes_requested;
+                    if (!update.priority_when_requested)
+                        update.priority_when_requested = current_priority;
+                }
+
+                retried = update;
+                LOG_DEBUG(log, "Processing config update {}: {}, backoff", action, res == ChangeRequested ? "requested" : "declined");
+
+                const auto & settings = keeper_context->getCoordinationSettings();
+                auto backoff = std::chrono::milliseconds(50);
+                if (last_command_was_leader_change)
+                    backoff = std::chrono::milliseconds(settings[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds());
+                else if (res == ChangeRequested)
+                {
+                    backoff = std::min(
+                        std::max(backoff, std::chrono::milliseconds(settings[CoordinationSetting::heart_beat_interval_ms].totalMilliseconds()))
+                            * static_cast<Int64>(update.changes_requested),
+                        std::chrono::milliseconds(5000));
+                    /// Random, so that two members asking opposite values do not keep undoing each other in turn
+                    backoff = std::chrono::milliseconds(
+                        std::uniform_int_distribution<std::chrono::milliseconds::rep>(backoff.count() / 2, backoff.count())(thread_local_rng));
+                }
+                std::this_thread::sleep_for(backoff);
+            }
         }
-
-        /// `rcfg` waits for the configuration and queues the action again by itself
-        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
-            res == Accepted || (res == ChangeRequested && update.accepted))
+        catch (...)
         {
-            LOG_DEBUG(log, "Processing config update {}: accepted", action);
-            if (update.accepted)
-                update.accepted->store(true);
-        }
-        else
-        {
-            last_command_was_leader_change = res == WaitBeforeChangingLeader;
-            if (res == ChangeRequested)
-            {
-                ++update.changes_requested;
-                if (!update.priority_when_requested)
-                    update.priority_when_requested = current_priority;
-            }
-
-            retried = update;
-            LOG_DEBUG(log, "Processing config update {}: {}, backoff", action, res == ChangeRequested ? "requested" : "declined");
-
-            const auto & settings = keeper_context->getCoordinationSettings();
-            auto backoff = std::chrono::milliseconds(50);
-            if (last_command_was_leader_change)
-                backoff = std::chrono::milliseconds(settings[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds());
-            else if (res == ChangeRequested)
-            {
-                backoff = std::min(
-                    std::max(backoff, std::chrono::milliseconds(settings[CoordinationSetting::heart_beat_interval_ms].totalMilliseconds()))
-                        * static_cast<Int64>(update.changes_requested),
-                    std::chrono::milliseconds(5000));
-                /// Random, so that two members asking opposite values do not keep undoing each other in turn
-                backoff = std::chrono::milliseconds(
-                    std::uniform_int_distribution<std::chrono::milliseconds::rep>(backoff.count() / 2, backoff.count())(thread_local_rng));
-            }
-            std::this_thread::sleep_for(backoff);
+            last_command_was_leader_change = false;
+            tryLogCurrentException(log, fmt::format("Dropping config update {}", action));
         }
     }
 }

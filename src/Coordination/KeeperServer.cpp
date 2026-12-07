@@ -1584,8 +1584,12 @@ KeeperServer::ConfigUpdateState KeeperServer::applyConfigUpdate(
     {
         auto ptr = raft_instance->get_srv_config(update->id);
 
+        /// Removed after this update was validated
         if (ptr == nullptr)
-            throw Exception(ErrorCodes::RAFT_ERROR, "Attempt to apply {} but server is not present in Raft", action);
+        {
+            LOG_INFO(log, "Skipping {}: the server is not in the Raft configuration anymore", action);
+            return Accepted;
+        }
         if (ptr->get_priority() == update->priority)
             return Accepted;
 
