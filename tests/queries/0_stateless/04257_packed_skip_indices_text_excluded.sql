@@ -18,7 +18,8 @@ ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0,
          packed_skip_index_max_bytes = '1M',
          auto_statistics_types = '',
-         index_granularity = 1024;
+         index_granularity = 1024,
+         add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO t_text_no_pack SELECT number,     toString(number * 7919)  FROM numbers(2000);
 INSERT INTO t_text_no_pack SELECT number+2000, toString(number * 31337) FROM numbers(2000);
@@ -31,12 +32,12 @@ SELECT 'after_merge_count', count() FROM t_text_no_pack;
 SELECT 'after_merge_active_parts', count() FROM system.parts
 WHERE database = currentDatabase() AND table = 't_text_no_pack' AND active;
 SELECT 'after_merge_text_filtered_lookup',
-    count() FROM t_text_no_pack WHERE s = '7919' SETTINGS allow_experimental_analyzer = 1;
+    count() FROM t_text_no_pack WHERE s = '7919';
 SELECT 'after_merge_text_filters_granules', countIf(
     splitByChar('/', trim(replaceAll(explain, 'Granules:', '')))[1]::UInt64
     < splitByChar('/', trim(replaceAll(explain, 'Granules:', '')))[2]::UInt64)
 FROM (EXPLAIN indexes = 1 SELECT * FROM t_text_no_pack WHERE s = '7919') AS s
-WHERE explain LIKE '%Granules:%' AND explain NOT LIKE '%PrimaryKey%' SETTINGS allow_experimental_analyzer = 1;
+WHERE explain LIKE '%Granules:%' AND explain NOT LIKE '%PrimaryKey%';
 
 CHECK TABLE t_text_no_pack SETTINGS check_query_single_value_result = 1;
 

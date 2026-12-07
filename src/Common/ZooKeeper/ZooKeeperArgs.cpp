@@ -123,6 +123,10 @@ void ZooKeeperArgs::initFromKeeperServerSection(const Poco::Util::AbstractConfig
             config.has(use_xid_64_key))
             use_xid_64 = config.getBool(use_xid_64_key);
 
+        /// Co-located client: mirror the server's own limit from `coordination_settings`.
+        if (auto max_request_size_key = coordination_key + ".max_request_size";
+            config.has(max_request_size_key))
+            max_request_size = config.getUInt64(max_request_size_key);
     }
 
     Poco::Util::AbstractConfiguration::Keys keys;
@@ -154,7 +158,8 @@ void ZooKeeperArgs::initFromKeeperServerSection(const Poco::Util::AbstractConfig
             auto load_balancing = magic_enum::enum_cast<DB::LoadBalancing>(Poco::toUpper(load_balancing_str));
             if (!load_balancing)
                 throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Unknown load balancing: {}", load_balancing_str);
-            get_priority_load_balancing = DB::GetPriorityForLoadBalancing(*load_balancing, thread_local_rng() % hosts.size());
+            get_priority_load_balancing
+                = DB::GetPriorityForLoadBalancing(*load_balancing, hosts.empty() ? 0 : thread_local_rng() % hosts.size());
             break;
         }
     }
@@ -190,6 +195,10 @@ void ZooKeeperArgs::initFromKeeperSection(const Poco::Util::AbstractConfiguratio
         else if (key == "operation_timeout_ms")
         {
             operation_timeout_ms = config.getInt(config_name + "." + key);
+        }
+        else if (key == "max_request_size")
+        {
+            max_request_size = config.getUInt64(config_name + "." + key);
         }
         else if (key == "connection_timeout_ms")
         {
@@ -337,7 +346,8 @@ void ZooKeeperArgs::initFromKeeperSection(const Poco::Util::AbstractConfiguratio
     }
 
     if (load_balancing)
-        get_priority_load_balancing = DB::GetPriorityForLoadBalancing(*load_balancing, thread_local_rng() % hosts.size());
+        get_priority_load_balancing
+            = DB::GetPriorityForLoadBalancing(*load_balancing, hosts.empty() ? 0 : thread_local_rng() % hosts.size());
 
     if (prefer_local_availability_zone)
         client_availability_zone = DB::PlacementInfo::PlacementInfo::instance().getAvailabilityZone();

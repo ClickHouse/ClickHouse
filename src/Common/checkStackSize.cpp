@@ -1,17 +1,35 @@
-#include <base/getThreadId.h>
+#include <Common/checkStackSize.h>
+
 #include <base/defines.h> /// THREAD_SANITIZER
 #include <base/scope_guard.h>
-#include <Common/checkStackSize.h>
+#include <Common/CoroutineStack.h>
 #include <Common/Exception.h>
+#include <Common/Silk/FiberScheduler.h>
+#include <Common/StackfulCoroutine.h>
+#include <cstdint>
+
+#include "config.h"
+
+#if USE_SILK
+#include <silk/fibers/fiber.h>
+#endif
+
+#if defined(OS_WINDOWS)
+
+#include <Poco/UnWindows.h>
+
+#else
+
+#include <base/getThreadId.h>
 #include <Common/ErrnoException.h>
-#include <Common/Fiber.h>
 #include <sys/resource.h>
 #include <pthread.h>
 #include <unistd.h>
-#include <cstdint>
 
 #if defined(OS_FREEBSD)
 #   include <pthread_np.h>
+#endif
+
 #endif
 
 
@@ -39,6 +57,9 @@ struct StackBounds
 };
 
 constinit thread_local StackBounds stack_bounds;
+
+/// Thread stacks use `STACK_SIZE_FREE_RATIO`, which leaves too little room on a 320 KiB coroutine stack.
+constexpr size_t COROUTINE_STACK_RESERVE = 64 * 1024;
 }
 
 /**
@@ -52,7 +73,18 @@ static NO_INLINE size_t getStackSize(void ** out_address)
     size_t size = 0;
     void * address = nullptr;
 
-#if defined(OS_DARWIN)
+#if defined(OS_WINDOWS)
+    /// Reports the full stack reservation of the current thread (the reserve size from the PE
+    /// header for the main thread - see cmake/windows/default_libs.cmake - or the size passed to
+    /// `CreateThread`), not just the currently committed part, so it is the same "maximum stack"
+    /// the POSIX branches below compute. Guard pages live inside the reservation; the free-ratio
+    /// margin in `checkStackSize` keeps the check far away from them.
+    ULONG_PTR low_limit = 0;
+    ULONG_PTR high_limit = 0;
+    GetCurrentThreadStackLimits(&low_limit, &high_limit);
+    address = reinterpret_cast<void *>(low_limit);
+    size = high_limit - low_limit;
+#elif defined(OS_DARWIN)
     // pthread_get_stacksize_np() returns a value too low for the main thread on
     // OSX 10.9, http://mail.openjdk.java.net/pipermail/hotspot-dev/2013-October/011369.html
     //
@@ -123,18 +155,44 @@ static NO_INLINE size_t getStackSize(void ** out_address)
     throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Frame address is greater than stack begin address");
 }
 
-[[noreturn]] [[gnu::cold]] NO_INLINE static void throwTooDeepRecursion(const void * stack_begin, const void * frame, size_t used_stack_size, size_t total_stack_size)
+/// The message is sent to the client, so it does not contain the addresses of the stack and the frame,
+/// to not disclose the layout of the address space of the server.
+[[noreturn]] [[gnu::cold]] NO_INLINE static void throwTooDeepRecursion(size_t used_stack_size, size_t total_stack_size)
 {
     throw DB::Exception(DB::ErrorCodes::TOO_DEEP_RECURSION,
-                        "Stack size too large. Stack address: {}, frame address: {}, stack size: {}, maximum stack size: {}",
-                        stack_begin, frame, used_stack_size, total_stack_size);
+                        "Stack size too large. Stack size: {}, maximum stack size: {}",
+                        used_stack_size, total_stack_size);
 }
 
 void checkStackSize()
 {
-    /// Not implemented for coroutines.
-    if (Fiber::getCurrentFiber())
+    const void * frame_address = __builtin_frame_address(0);
+
+    if (const StackfulCoroutine * coroutine = StackfulCoroutine::getCurrentCoroutine())
+    {
+        const CoroutineStack::Bounds bounds = coroutine->getStackBounds();
+
+        if (bounds.size <= COROUTINE_STACK_RESERVE)
+            return;
+
+        uintptr_t frame = reinterpret_cast<uintptr_t>(frame_address);
+        uintptr_t lowest = reinterpret_cast<uintptr_t>(bounds.lowest);
+
+        /// `resume` marks the coroutine current before switching stacks, so the frame may be on the parent stack.
+        if (frame < lowest || frame - lowest >= bounds.size)
+            return;
+
+        if (unlikely(frame - lowest < COROUTINE_STACK_RESERVE))
+            throwTooDeepRecursion(lowest + bounds.size - frame, bounds.size);
+
         return;
+    }
+
+#if USE_SILK
+    /// Not implemented for Silk fibers: they expose no stack bounds.
+    if (Silk::isInsideFiber())
+        return;
+#endif
 
     if (unlikely(!stack_bounds.address))
         stack_bounds.max_size = getStackSize(&stack_bounds.address);
@@ -143,7 +201,6 @@ void checkStackSize()
     if (unlikely(!stack_bounds.max_size))
         return;
 
-    const void * frame_address = __builtin_frame_address(0);
     uintptr_t int_frame_address = reinterpret_cast<uintptr_t>(frame_address);
     uintptr_t int_stack_address = reinterpret_cast<uintptr_t>(stack_bounds.address);
 
@@ -165,5 +222,5 @@ void checkStackSize()
 
     /// Just check if we have eat more than a STACK_SIZE_FREE_RATIO of stack size already.
     if (unlikely(stack_size > max_stack_size_allowed))
-        throwTooDeepRecursion(stack_bounds.address, frame_address, stack_size, stack_bounds.max_size);
+        throwTooDeepRecursion(stack_size, stack_bounds.max_size);
 }

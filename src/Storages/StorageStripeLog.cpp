@@ -1,11 +1,16 @@
+#include <base/pathToString.h>
+#include <Formats/FormatSettings.h>
 #include <sys/types.h>
 
 #include <optional>
 
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/FailPoint.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
+#include <Common/saturatedDuration.h>
 
 #include <Core/Settings.h>
 
@@ -35,6 +40,7 @@
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/Pipe.h>
 
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromAppendOnlyFile.h>
 #include <Backups/BackupEntryFromMemory.h>
@@ -114,6 +120,7 @@ public:
 protected:
     Chunk generate() override
     {
+        auto component_guard = Coordination::setCurrentComponent("StripeLogSource::generate");
         Columns result_columns;
         result_columns.reserve(getPort().getHeader().columns());
         fillPhysicalColumns(result_columns);
@@ -151,7 +158,11 @@ private:
             started = true;
 
             String data_file_path = storage->table_path + "data.bin";
-            data_in.emplace(storage->disk->readFile(data_file_path, read_settings.adjustBufferSize(file_size)));
+            /// `allow_different_codecs = true`: the data file is append-only, so blocks written by
+            /// different inserts may use different codecs - in particular after a server upgrade that
+            /// changes the default compression codec (e.g. `LZ4` -> `ZSTD`). Each compressed block is
+            /// self-describing (the codec method byte is in its header), so a mixed-codec stream is valid.
+            data_in.emplace(storage->disk->readFile(data_file_path, read_settings.adjustBufferSize(file_size)), /* allow_different_codecs = */ true);
 
             /// Limit reads to the file size that was snapshotted under the read lock.
             /// The file may have grown since (due to concurrent inserts after lock release),
@@ -224,11 +235,18 @@ public:
 
     ~StripeLogSink() override
     {
+        auto component_guard = Coordination::setCurrentComponent("StripeLogSink::~StripeLogSink");
         try
         {
             if (!done)
             {
                 /// Rollback partial writes.
+                /// It must not be interrupted by the memory limit: otherwise the table is left with
+                /// unsaved indices in memory, which are written by the next `INSERT`.
+                LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+                /// Remove excessive indices first: it cannot fail, unlike the truncation of files below.
+                storage.removeUnsavedIndices(lock);
 
                 /// No more writing.
                 data_out->cancel();
@@ -239,9 +257,6 @@ public:
 
                 /// Truncate files to the older sizes.
                 storage.file_checker.repair();
-
-                /// Remove excessive indices.
-                storage.removeUnsavedIndices(lock);
             }
         }
         catch (...)
@@ -257,22 +272,14 @@ public:
 
     void onFinish() override
     {
+        auto component_guard = Coordination::setCurrentComponent("StripeLogSink::onFinish");
         if (done)
             return;
 
         data_out->finalize();
         data_out_compressed->finalize();
 
-        /// Save the new indices.
-        storage.saveIndices(lock);
-
-        // While executing save file sizes the exception might occurs. S3::TooManyRequests for example.
-        fiu_do_on(FailPoints::stripe_log_sink_write_fallpoint,
-        {
-            throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault for inserting into StipeLog table");
-        });
-        /// Save the new file sizes.
-        storage.saveFileSizes(lock);
+        storage.saveIndicesAndFileSizes(lock);
 
         storage.updateTotalRows(lock);
 
@@ -333,7 +340,7 @@ StorageStripeLog::StorageStripeLog(
         file_checker.setEmpty(index_file_path);
     }
 
-    if (mode < LoadingStrictnessLevel::ATTACH)
+    if (!expectsExistingState(mode))
     {
         /// create directories if they do not exist
         disk->createDirectories(table_path);
@@ -379,7 +386,20 @@ static std::chrono::seconds getLockTimeout(ContextPtr local_context)
     Int64 lock_timeout = settings[Setting::lock_acquire_timeout].totalSeconds();
     if (settings[Setting::max_execution_time].totalSeconds() != 0 && settings[Setting::max_execution_time].totalSeconds() < lock_timeout)
         lock_timeout = settings[Setting::max_execution_time].totalSeconds();
-    return std::chrono::seconds{lock_timeout};
+    return saturatedSeconds(lock_timeout);
+}
+
+size_t StorageStripeLog::getMaxReadStreams(size_t num_streams, ContextPtr local_context)
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::getMaxReadStreams");
+    const auto lock_timeout = getLockTimeout(local_context);
+    loadIndices(lock_timeout);
+
+    ReadLock lock{rwlock, lock_timeout};
+    if (!lock)
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
+
+    return std::min(num_streams, std::max(1uz, indices.blocks.size()));
 }
 
 VirtualColumnsDescription StorageStripeLog::createVirtuals()
@@ -399,6 +419,7 @@ Pipe StorageStripeLog::read(
     const size_t /*max_block_size*/,
     size_t num_streams)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::read");
     storage_snapshot->check(column_names);
 
     auto lock_timeout = getLockTimeout(local_context);
@@ -447,6 +468,7 @@ Pipe StorageStripeLog::read(
 
 SinkToStoragePtr StorageStripeLog::write(const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::write");
     WriteLock lock{rwlock, getLockTimeout(local_context)};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -468,11 +490,13 @@ IStorage::DataValidationTasksPtr StorageStripeLog::getCheckTaskList(
 
 std::optional<CheckResult> StorageStripeLog::checkDataNext(DataValidationTasksPtr & check_task_list)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::checkDataNext");
     return file_checker.checkNextEntry(assert_cast<DataValidationTasks *>(check_task_list.get())->file_checker_tasks);
 }
 
 void StorageStripeLog::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::truncate");
     WriteLock lock{rwlock, getLockTimeout(local_context)};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -518,7 +542,9 @@ void StorageStripeLog::loadIndices(const WriteLock & lock /* already locked excl
 
     if (disk->existsFile(index_file_path))
     {
-        CompressedReadBufferFromFile index_in(disk->readFile(index_file_path, getContext()->getReadSettings().adjustBufferSize(4096)));
+        /// `allow_different_codecs = true`: the index file is append-only and may mix codecs across
+        /// inserts (e.g. after a server upgrade that changes the default compression codec).
+        CompressedReadBufferFromFile index_in(disk->readFile(index_file_path, getContext()->getReadSettings().adjustBufferSize(4096)), /* allow_different_codecs = */ true);
         indices.read(index_in);
     }
 
@@ -559,10 +585,33 @@ void StorageStripeLog::removeUnsavedIndices(const WriteLock & /* already locked 
 
 void StorageStripeLog::saveFileSizes(const WriteLock & /* already locked for writing */)
 {
-    file_checker.update(data_file_path);
-    file_checker.update(index_file_path);
-    file_checker.save();
+    file_checker.updateAndSave({data_file_path, index_file_path});
     total_bytes = file_checker.getTotalSize();
+}
+
+
+void StorageStripeLog::saveIndicesAndFileSizes(const WriteLock & lock)
+{
+    /// The index file is itself one of the files whose size is recorded, so the count of saved indices
+    /// is only valid while those sizes are: repair() truncates the file back to the recorded size.
+    size_t num_indices_saved_before = num_indices_saved;
+    try
+    {
+        saveIndices(lock);
+
+        // While executing save file sizes the exception might occurs. S3::TooManyRequests for example.
+        fiu_do_on(FailPoints::stripe_log_sink_write_fallpoint,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault for inserting into StipeLog table");
+        });
+
+        saveFileSizes(lock);
+    }
+    catch (...)
+    {
+        num_indices_saved = num_indices_saved_before;
+        throw;
+    }
 }
 
 
@@ -596,6 +645,7 @@ std::optional<UInt64> StorageStripeLog::totalBytes(ContextPtr) const
 
 void StorageStripeLog::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::backupData");
     auto lock_timeout = getLockTimeout(backup_entries_collector.getContext());
 
     loadIndices(lock_timeout);
@@ -607,10 +657,9 @@ void StorageStripeLog::backupData(BackupEntriesCollector & backup_entries_collec
     if (!file_checker.getFileSize(data_file_path))
         return;
 
-    fs::path data_path_in_backup_fs = data_path_in_backup;
     auto temp_dir_owner = std::make_shared<TemporaryFileOnDisk>(disk, "tmp/");
     fs::path temp_dir = temp_dir_owner->getRelativePath();
-    disk->createDirectories(temp_dir);
+    disk->createDirectories(pathToGenericString(temp_dir));
 
     const auto & read_settings = backup_entries_collector.getReadSettings();
     const auto & backup_settings = backup_entries_collector.getBackupSettings();
@@ -621,35 +670,35 @@ void StorageStripeLog::backupData(BackupEntriesCollector & backup_entries_collec
     {
         /// We make a copy of the data file because it can be changed later in write() or in truncate().
         String data_file_name = fileName(data_file_path);
-        String hardlink_file_path = temp_dir / data_file_name;
+        String hardlink_file_path = pathToGenericString(temp_dir / data_file_name);
         disk->createHardLink(data_file_path, hardlink_file_path);
         BackupEntryPtr backup_entry = std::make_unique<BackupEntryFromAppendOnlyFile>(
             disk, hardlink_file_path, copy_encrypted, file_checker.getFileSize(data_file_path), allow_checksums_from_remote_paths);
         backup_entry = wrapBackupEntryWith(std::move(backup_entry), temp_dir_owner);
-        backup_entries_collector.addBackupEntry(data_path_in_backup_fs / data_file_name, std::move(backup_entry));
+        backup_entries_collector.addBackupEntry(joinBackupPath(data_path_in_backup, data_file_name), std::move(backup_entry));
     }
 
     /// index.mrk
     {
         /// We make a copy of the data file because it can be changed later in write() or in truncate().
         String index_file_name = fileName(index_file_path);
-        String hardlink_file_path = temp_dir / index_file_name;
+        String hardlink_file_path = pathToGenericString(temp_dir / index_file_name);
         disk->createHardLink(index_file_path, hardlink_file_path);
         BackupEntryPtr backup_entry = std::make_unique<BackupEntryFromAppendOnlyFile>(
             disk, hardlink_file_path, copy_encrypted, file_checker.getFileSize(index_file_path), allow_checksums_from_remote_paths);
         backup_entry = wrapBackupEntryWith(std::move(backup_entry), temp_dir_owner);
-        backup_entries_collector.addBackupEntry(data_path_in_backup_fs / index_file_name, std::move(backup_entry));
+        backup_entries_collector.addBackupEntry(joinBackupPath(data_path_in_backup, index_file_name), std::move(backup_entry));
     }
 
     /// sizes.json
     String files_info_path = file_checker.getPath();
     backup_entries_collector.addBackupEntry(
-        data_path_in_backup_fs / fileName(files_info_path), std::make_unique<BackupEntryFromSmallFile>(disk, files_info_path, read_settings, copy_encrypted));
+        joinBackupPath(data_path_in_backup, fileName(files_info_path)), std::make_unique<BackupEntryFromSmallFile>(disk, files_info_path, read_settings, copy_encrypted));
 
     /// columns.txt
     auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
     backup_entries_collector.addBackupEntry(
-        data_path_in_backup_fs / "columns.txt",
+        joinBackupPath(data_path_in_backup, "columns.txt"),
         std::make_unique<BackupEntryFromMemory>(metadata_snapshot->getColumns().getAllPhysical().toString()));
 
     /// count.txt
@@ -657,7 +706,7 @@ void StorageStripeLog::backupData(BackupEntriesCollector & backup_entries_collec
     for (const auto & block : indices.blocks)
         num_rows += block.num_rows;
     backup_entries_collector.addBackupEntry(
-        data_path_in_backup_fs / "count.txt", std::make_unique<BackupEntryFromMemory>(toString(num_rows)));
+        joinBackupPath(data_path_in_backup, "count.txt"), std::make_unique<BackupEntryFromMemory>(toString(num_rows)));
 }
 
 void StorageStripeLog::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
@@ -677,6 +726,7 @@ void StorageStripeLog::restoreDataFromBackup(RestorerFromBackup & restorer, cons
 
 void StorageStripeLog::restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::restoreDataImpl");
     WriteLock lock{rwlock, lock_timeout};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -689,27 +739,28 @@ void StorageStripeLog::restoreDataImpl(const BackupPtr & backup, const String & 
 
     try
     {
-        fs::path data_path_in_backup_fs = data_path_in_backup;
 
         /// Append the data file.
         auto old_data_size = file_checker.getFileSize(data_file_path);
         {
-            String file_path_in_backup = data_path_in_backup_fs / fileName(data_file_path);
+            String file_path_in_backup = joinBackupPath(data_path_in_backup, fileName(data_file_path));
             if (!backup->fileExists(file_path_in_backup))
                 throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", file_path_in_backup);
 
-            backup->copyFileToDisk(file_path_in_backup, disk, data_file_path, WriteMode::Append);
+            backup->copyFileToDisk(file_path_in_backup, disk, data_file_path, WriteMode::Append, /* sync= */ false);
         }
 
         /// Append the index.
         {
-            String index_path_in_backup = data_path_in_backup_fs / fileName(index_file_path);
+            String index_path_in_backup = joinBackupPath(data_path_in_backup, fileName(index_file_path));
             IndexForNativeFormat extra_indices;
             if (!backup->fileExists(index_path_in_backup))
                 throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", index_path_in_backup);
 
             auto index_in = backup->readFile(index_path_in_backup);
-            CompressedReadBuffer index_compressed_in{*index_in};
+            /// `allow_different_codecs = true`: the backed-up index may mix codecs across inserts
+            /// (e.g. if it was written across a server upgrade that changed the default codec).
+            CompressedReadBuffer index_compressed_in{*index_in, /* allow_different_codecs = */ true};
             extra_indices.read(index_compressed_in);
 
             /// Adjust the offsets.
@@ -723,8 +774,7 @@ void StorageStripeLog::restoreDataImpl(const BackupPtr & backup, const String & 
         }
 
         /// Finish writing.
-        saveIndices(lock);
-        saveFileSizes(lock);
+        saveIndicesAndFileSizes(lock);
         updateTotalRows(lock);
     }
     catch (...)
@@ -743,16 +793,21 @@ void registerStorageStripeLog(StorageFactory & factory)
     StorageFactory::StorageFeatures features{
         .supports_settings = true,
         .has_builtin_setting_fn = StorageLogSettings::hasBuiltin,
+        .stores_data_on_disk = true,
+        .supports_temporary = true,
     };
 
     factory.registerStorage("StripeLog", [](const StorageFactory::Arguments & args)
     {
+        auto component_guard = Coordination::setCurrentComponent("registerStorageStripeLog");
+        checkStorageSettingNames(args);
+
         if (!args.engine_args.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Engine {} doesn't support any arguments ({} given)",
                 args.engine_name, args.engine_args.size());
 
         String disk_name = getDiskName(*args.storage_def, args.getContext());
-        DiskPtr disk = args.getContext()->getDisk(disk_name);
+        DiskPtr disk = args.getDisk(disk_name);
 
         return std::make_shared<StorageStripeLog>(
             disk,
@@ -763,17 +818,15 @@ void registerStorageStripeLog(StorageFactory & factory)
             args.comment,
             args.mode,
             args.getContext());
-    }, features, Documentation{
+    }, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # StripeLog table engine
 
 <CloudNotSupportedBadge/>
 
-This engine belongs to the family of log engines. See the common properties of log engines and their differences in the [Log Engine Family](../../../engines/table-engines/log-family/index.md) article.
+This engine belongs to the family of log engines. See the common properties of log engines and their differences in the [Log Engine Family](/reference/engines/table-engines/log-family/index) article.
 
-Use this engine in scenarios when you need to write many tables with a small amount of data (less than 1 million rows). For example, this table can be used to store incoming data batches for transformation where atomic processing of them is required. 100k instances of this table type are viable for a ClickHouse server. This table engine should be preferred over [Log](./log.md) when a high number of tables are required. This is at the expense of read efficiency.
+Use this engine in scenarios when you need to write many tables with a small amount of data (less than 1 million rows). For example, this table can be used to store incoming data batches for transformation where atomic processing of them is required. 100k instances of this table type are viable for a ClickHouse server. This table engine should be preferred over [Log](/reference/engines/table-engines/log-family/log) when a high number of tables are required. This is at the expense of read efficiency.
 
 ## Creating a table {#table_engines-stripelog-creating-a-table}
 
@@ -786,7 +839,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 ) ENGINE = StripeLog
 ```
 
-See the detailed description of the [CREATE TABLE](/sql-reference/statements/create/table) query.
+See the detailed description of the [CREATE TABLE](/reference/statements/create/table) query.
 
 ## Writing the data {#table_engines-stripelog-writing-the-data}
 

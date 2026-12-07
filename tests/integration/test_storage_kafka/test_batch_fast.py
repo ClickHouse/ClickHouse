@@ -7,13 +7,12 @@ import random
 import threading
 import time
 
-from kafka import KafkaAdminClient, KafkaProducer
+from kafka import KafkaProducer
 import kafka.errors
 import pytest
 
 from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
-from helpers.network import PartitionManager
 from helpers.test_tools import TSV, assert_eq_with_retry
 from google.protobuf.internal.encoder import _VarintBytes
 from helpers.kafka import message_with_repeated_pb2
@@ -53,6 +52,7 @@ instance = cluster.add_instance(
     },
     clickhouse_path_dir="clickhouse_path",
     cpu_limit=5,
+    stay_alive=True,
 )
 
 
@@ -75,6 +75,37 @@ def kafka_setup_teardown():
 
 
 # Tests
+def test_kafka_no_kerberos_kinit_warning(kafka_cluster):
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+
+    instance.rotate_logs()
+    instance.query(f"""
+        CREATE TABLE test.{kafka_table} (key UInt64)
+            ENGINE = Kafka()
+            SETTINGS kafka_broker_list = 'kafka1:19092',
+                     kafka_topic_list = 'no_kerberos_kinit_warning_{suffix}',
+                     kafka_group_name = 'no_kerberos_kinit_warning_{suffix}',
+                     kafka_format = 'JSONEachRow';
+    """)
+
+    instance.query(f"""
+        CREATE MATERIALIZED VIEW test.{kafka_table}_view
+        ENGINE = MergeTree
+        ORDER BY tuple()
+        AS SELECT * FROM test.{kafka_table}
+    """)
+    instance.wait_for_log_line(f"{kafka_table}.*Created #0 consumer")
+
+    instance.query(f"DROP TABLE test.{kafka_table}_view")
+    instance.query(f"INSERT INTO test.{kafka_table} VALUES (1)")
+
+    assert instance.contains_in_log(f"{kafka_table}.*Kafka producer created")
+    assert not instance.contains_in_log(
+        f"{kafka_table}.*sasl.kerberos.kinit.cmd configuration parameter is ignored."
+    )
+
+
 @pytest.mark.parametrize(
     "create_query_generator",
     [
@@ -443,8 +474,6 @@ def test_kafka_consumer_hang(kafka_cluster):
     # logging.debug("Attempt to drop")
     instance.query(f"DROP TABLE test.{kafka_table}")
 
-    # kafka_cluster.open_bash_shell('instance')
-
     instance.query(f"""
         DROP TABLE test.{kafka_table}_consumer;
         DROP TABLE test.{kafka_table}_view;
@@ -512,9 +541,6 @@ def test_kafka_consumer_hang2(kafka_cluster):
     # second consumer do the same leading to rebalance in the first
     # consumer, try to poll some data
     instance.query(f"SELECT * FROM test.{kafka_table}_2")
-
-    # echo 'SELECT * FROM test.{kafka_table}; SELECT * FROM test.{kafka_table}2; DROP TABLE test.{kafka_table};' | clickhouse client -mn &
-    #    kafka_cluster.open_bash_shell('instance')
 
     # first consumer has pending rebalance callback unprocessed (no poll after select)
     # one of those queries was failing because of
@@ -1227,6 +1253,8 @@ def test_kafka_many_materialized_views(kafka_cluster, create_query_generator):
         consumer_group=f"{topic_name}-group",
     )
 
+    # A streaming loop keeps the materialized views it started with, so one that began before the
+    # second view existed commits without it; detaching and re-attaching joins it before producing.
     instance.query(f"""
         DROP TABLE IF EXISTS test.{kafka_table}_view1;
         DROP TABLE IF EXISTS test.{kafka_table}_view2;
@@ -1243,11 +1271,10 @@ def test_kafka_many_materialized_views(kafka_cluster, create_query_generator):
             SELECT * FROM test.{kafka_table};
         CREATE MATERIALIZED VIEW test.{kafka_table}_consumer2 TO test.{kafka_table}_view2 AS
             SELECT * FROM test.{kafka_table};
-    """)
 
-    # we have to wait > kafka_poll_timeout_ms before producing data,
-    #  otherwise it is expected that data might go via the first MV only
-    time.sleep(3)
+        DETACH TABLE test.{kafka_table} SYNC;
+        ATTACH TABLE test.{kafka_table};
+    """)
 
     messages = []
     for i in range(50):
@@ -1278,8 +1305,8 @@ def test_kafka_many_materialized_views(kafka_cluster, create_query_generator):
             DROP TABLE test.{kafka_table}_view2;
         """)
 
-        k.kafka_check_result(result1, True)
-        k.kafka_check_result(result2, True)
+        assert k.kafka_check_result(result1), f"view1 got: {result1!r}"
+        assert k.kafka_check_result(result2), f"view2 got: {result2!r}"
 
 @pytest.mark.parametrize(
     "create_query_generator",
@@ -1418,11 +1445,11 @@ def test_kafka_virtual_columns_with_materialized_view(
             DROP TABLE IF EXISTS test.{kafka_table}_view;
             DROP TABLE IF EXISTS test.{kafka_table}_consumer;
             {create_query};
-            CREATE TABLE test.{kafka_table}_view (key UInt64, value UInt64, kafka_key String, topic String, offset UInt64, partition UInt64, timestamp Nullable(DateTime('UTC')))
+            CREATE TABLE test.{kafka_table}_view (key UInt64, value UInt64, kafka_key String, topic String, offset UInt64, partition UInt64, timestamp Nullable(DateTime('UTC')), table_name String)
                 ENGINE = MergeTree()
                 ORDER BY key;
             CREATE MATERIALIZED VIEW test.{kafka_table}_consumer TO test.{kafka_table}_view AS
-                SELECT *, _key as kafka_key, _topic as topic, _offset as offset, _partition as partition, _timestamp = 0 ? '1970-01-01 00:00:00' : toString(_timestamp) as timestamp FROM test.{kafka_table};
+                SELECT *, _key as kafka_key, _topic as topic, _offset as offset, _partition as partition, _timestamp = 0 ? '1970-01-01 00:00:00' : toString(_timestamp) as timestamp, _table as table_name FROM test.{kafka_table};
         """)
 
         messages = []
@@ -1439,6 +1466,10 @@ def test_kafka_virtual_columns_with_materialized_view(
         )
 
         k.kafka_check_result(result, True, "test_kafka_virtual2.reference")
+        assert (
+            instance.query(f"SELECT table_name, count() FROM test.{kafka_table}_view GROUP BY table_name")
+            == f"{kafka_table}\t50\n"
+        )
 
         instance.query(f"""
             DROP TABLE test.{kafka_table}_consumer;
@@ -1782,9 +1813,6 @@ def test_kafka_virtual_columns2(kafka_cluster, create_query_generator, log_line)
             instance.wait_for_log_line(log_line, repetitions=4)
 
             k.describe_consumer_group(kafka_cluster, consumer_group)
-            # pprint.pprint(members)
-            # members[0]['client_id'] = 'ClickHouse-instance-test-kafka-0'
-            # members[1]['client_id'] = 'ClickHouse-instance-test-kafka-1'
 
             result = instance.query(
                 f"SELECT * FROM test.{kafka_table}_view ORDER BY value", ignore_error=True
@@ -1897,6 +1925,57 @@ def test_kafka_producer_consumer_separate_settings(
         property_in_log = f"{name}:{value}"
         assert property_in_log in kafka_consumer_applied_properties
         assert property_in_log in kafka_producer_applied_properties
+
+
+@pytest.mark.parametrize(
+    "create_query_generator",
+    [
+        k.generate_old_create_table_query,
+        k.generate_new_create_table_query,
+    ],
+)
+def test_kafka_password_not_logged(kafka_cluster, create_query_generator):
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+    username = f"kafka_user_{suffix}"
+    password = f"secret_kafka_password_{suffix}"
+
+    instance.rotate_logs()
+    instance.query(
+        create_query_generator(
+            kafka_table,
+            "key UInt64",
+            topic_list="password_not_logged",
+            consumer_group="test",
+            settings={
+                "kafka_sasl_username": username,
+                "kafka_sasl_password": password,
+            },
+        )
+    )
+
+    # Create an mv to initialize the librdkafka consumers
+    instance.query(f"CREATE MATERIALIZED VIEW test.{kafka_table}_view ENGINE=MergeTree ORDER BY tuple() AS SELECT * FROM test.{kafka_table}")
+    instance.wait_for_log_line(f"{kafka_table}.*Created #0 consumer")
+    instance.query(f"DROP TABLE test.{kafka_table}_view")
+    instance.query(f"INSERT INTO test.{kafka_table} VALUES (1)")
+
+    assert instance.contains_in_log(f"{kafka_table}.*Kafka producer created")
+
+    # The property-logging loops ran for both the consumer and the producer,
+    # but they hid the values of the sensitive properties. `sasl.username` is
+    # hidden because librdkafka marks it with the _RK_SENSITIVE flag, not
+    # because of the name, so it validates the generated blacklist.
+    for client_type in ["Consumer", "Producer"]:
+        for property_name in ["sasl.username", "sasl.password"]:
+            assert instance.contains_in_log(
+                f"{kafka_table}.*{client_type} set property {property_name}:\\[HIDDEN\\]"
+            )
+    # The username still appears in the logged CREATE TABLE text (only
+    # kafka_sasl_password is masked there), so check only the password value.
+    assert not instance.contains_in_log(password)
+
+    instance.query(f"DROP TABLE test.{kafka_table}")
 
 
 @pytest.mark.parametrize(
@@ -2114,9 +2193,7 @@ def test_kafka_insert_avro(kafka_cluster, create_query_generator):
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
 
-    admin_client = KafkaAdminClient(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    admin_client = k.get_admin_client(kafka_cluster)
     topic_config = {
         # default retention, since predefined timestamp_ms is used.
         "retention.ms": "-1",
@@ -2231,9 +2308,7 @@ def test_kafka_flush_by_time(kafka_cluster, create_query_generator):
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
 
-    admin_client = KafkaAdminClient(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    admin_client = k.get_admin_client(kafka_cluster)
     topic_name = "flush_by_time" + k.get_topic_postfix(create_query_generator)
 
     with k.kafka_topic(admin_client, topic_name):
@@ -2259,10 +2334,19 @@ def test_kafka_flush_by_time(kafka_cluster, create_query_generator):
 
         cancel = threading.Event()
 
+        # Reuse one producer: `k.kafka_produce` opens a new connection per call,
+        # and a single broker-version probe there can cost seconds, which is
+        # enough to miss the row count asserted below.
+        producer = k.get_kafka_producer(
+            kafka_cluster.kafka_port, k.producer_serializer, retries=15
+        )
+
         def produce():
             while not cancel.is_set():
-                messages = [json.dumps({"key": 0, "value": 0})]
-                k.kafka_produce(kafka_cluster, topic_name, messages)
+                producer.send(
+                    topic=topic_name, value=json.dumps({"key": 0, "value": 0})
+                )
+                producer.flush()
                 time.sleep(0.8)
 
         kafka_thread = threading.Thread(target=produce)
@@ -2280,6 +2364,7 @@ def test_kafka_flush_by_time(kafka_cluster, create_query_generator):
 
         cancel.set()
         kafka_thread.join()
+        producer.close()
 
         instance.query(f"""
             DROP TABLE test.{kafka_table}_consumer;
@@ -2366,9 +2451,7 @@ def test_kafka_lot_of_partitions_partial_commit_of_bulk(
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
 
-    admin_client = KafkaAdminClient(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    admin_client = k.get_admin_client(kafka_cluster)
 
     topic_name = "topic_with_multiple_partitions2" + k.get_topic_postfix(
         create_query_generator
@@ -2419,21 +2502,21 @@ def test_kafka_lot_of_partitions_partial_commit_of_bulk(
         """)
 
 
-# TODO(antaljanosbenjamin): find another way to make insertion fail
 @pytest.mark.parametrize(
-    "create_query_generator",
+    "create_query_generator, log_line",
     [
-        k.generate_old_create_table_query,
-        # k.generate_new_create_table_query,
+        (k.generate_new_create_table_query, "Saved offset 22"),
+        (k.generate_old_create_table_query, "Committed offset 22"),
     ],
 )
-def test_kafka_no_holes_when_write_suffix_failed(kafka_cluster, create_query_generator):
+def test_kafka_no_holes_when_write_suffix_failed(
+    kafka_cluster, create_query_generator, log_line
+):
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
+    definer = f"{kafka_table}_definer"
 
-    admin_client = KafkaAdminClient(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    admin_client = k.get_admin_client(kafka_cluster)
     topic_name = "no_holes_when_write_suffix_failed" + k.get_topic_postfix(
         create_query_generator
     )
@@ -2461,39 +2544,39 @@ def test_kafka_no_holes_when_write_suffix_failed(kafka_cluster, create_query_gen
             CREATE TABLE test.{kafka_table}_view (key UInt64, value String)
                 ENGINE = ReplicatedMergeTree('/clickhouse/kafkatest/tables/{topic_name}', 'node1')
                 ORDER BY key;
+
+            CREATE USER {definer} SETTINGS insert_keeper_fault_injection_probability = 1;
+            GRANT SELECT ON test.{kafka_table} TO {definer};
+            GRANT INSERT ON test.{kafka_table}_view TO {definer};
+
+            CREATE MATERIALIZED VIEW test.{kafka_table}_consumer TO test.{kafka_table}_view
+                DEFINER = {definer} SQL SECURITY DEFINER
+                AS SELECT * FROM test.{kafka_table};
         """)
 
-        # init PartitionManager (it starts container) earlier
-        instance.query(f"""
-            CREATE MATERIALIZED VIEW test.{kafka_table}_consumer TO test.{kafka_table}_view AS
-                SELECT * FROM test.{kafka_table}
-                WHERE NOT sleepEachRow(0.25);
-        """)
+        # The push runs as the definer, so it fails at its first Keeper request. No push can
+        # succeed before the setting is switched off, so a written part proves that the failure
+        # came after the write.
+        instance.wait_for_log_line(
+            f"Fault injection before operation.*while pushing to view test.{kafka_table}_consumer",
+            timeout=60,
+        )
+        assert instance.contains_in_log(f"{kafka_table}_view.*Wrote block with")
+        instance.query(
+            f"ALTER USER {definer} SETTINGS insert_keeper_fault_injection_probability = 0"
+        )
 
-        instance.wait_for_log_line(f"{kafka_table}.*Polled batch of 20 messages")
-        # the tricky part here is that disconnect should happen after write prefix, but before write suffix
-        # we have 0.25 (sleepEachRow) * 20 ( Rows ) = 5 sec window after "Polled batch of 20 messages"
-        # while materialized view is working to inject zookeeper failure
-        with PartitionManager() as pm:
-            pm.drop_instance_zk_connections(instance)
-            # FIXME: we need to make sure that this happens during writing to RMT
-            instance.wait_for_log_line(
-                "Error.*(Connection loss|Coordination::Exception|DB::Exception: Coordination error: Operation timeout).*while pushing to view",
-                timeout=60,
-            )
-
-        instance.wait_for_log_line(f"{kafka_table}.*Committed offset 22")
+        instance.wait_for_log_line(f"{kafka_table}.*{log_line}")
 
         result = instance.query(
             f"SELECT count(), uniqExact(key), max(key) FROM test.{kafka_table}_view"
         )
         logging.debug(result)
 
-        # kafka_cluster.open_bash_shell('instance')
-
         instance.query(f"""
-            DROP TABLE test.{kafka_table}_consumer;
+            DROP TABLE test.{kafka_table}_consumer SYNC;
             DROP TABLE test.{kafka_table}_view SYNC;
+            DROP USER {definer};
         """)
 
         assert TSV(result) == TSV("22\t22\t22")
@@ -2525,7 +2608,6 @@ def test_exception_from_destructor(kafka_cluster):
     """)
     instance.query(f"DROP TABLE test.{kafka_table}")
 
-    # kafka_cluster.open_bash_shell('instance')
     assert TSV(instance.query("SELECT 1")) == TSV("1")
 
 
@@ -2621,9 +2703,6 @@ def test_commits_of_unprocessed_messages_on_drop(kafka_cluster, create_query_gen
 
     cancel.set()
 
-    # kafka_cluster.open_bash_shell('instance')
-    # SELECT key, _timestamp, _offset FROM test.{kafka_table}_destination where runningDifference(key) <> 1 ORDER BY key;
-
     result = instance.query_with_retry(
         f"SELECT count(), uniqExact(key), max(key) FROM test.{kafka_table}_destination",
         sleep_time=1,
@@ -2660,6 +2739,13 @@ def test_premature_flush_on_eof(kafka_cluster, create_query_generator):
         "key UInt64, value UInt64",
         topic_list=topic_name,
         consumer_group=topic_name,
+        settings={
+            # The block is flushed when both messages are in it; 10 empty polls of 5 s keep it open across EOF.
+            "kafka_max_block_size": 2,
+            "kafka_poll_max_batch_size": 1,
+            "kafka_poll_timeout_ms": 5000,
+            "kafka_flush_interval_ms": 120000,
+        },
     )
     instance.query(
         f"""
@@ -2706,11 +2792,11 @@ def test_premature_flush_on_eof(kafka_cluster, create_query_generator):
     instance.wait_for_log_line(f"{kafka_table}.*Polled batch of 1 messages")
     instance.wait_for_log_line(f"{kafka_table}.*Stalled")
 
+    # reaching EOF must not flush the block
+    assert int(instance.query(f"SELECT count() FROM test.{kafka_table}_destination")) == 0
+
     # produce more messages after delay
     k.kafka_produce(kafka_cluster, topic_name, messages)
-
-    # data was not flushed yet (it will be flushed 7.5 sec after creating MV)
-    assert int(instance.query(f"SELECT count() FROM test.{kafka_table}_destination")) == 0
 
     instance.wait_for_log_line(f"{kafka_table}.*Committed offset 2")
 
@@ -2842,7 +2928,7 @@ def test_kafka_engine_put_errors_to_stream(kafka_cluster, create_query_generator
                _error AS error
                FROM test.{kafka_table} WHERE length(_error) > 0;
 
-        DETACH TABLE test.{kafka_table};
+        DETACH TABLE test.{kafka_table} SYNC;
         ATTACH TABLE test.{kafka_table};
         """
     )
@@ -2879,6 +2965,139 @@ def test_kafka_engine_put_errors_to_stream(kafka_cluster, create_query_generator
             DROP TABLE test.{kafka_table};
             DROP TABLE test.{kafka_table}_data;
             DROP TABLE test.{kafka_table}_errors;
+        """)
+
+
+@pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
+def test_kafka_engine_put_errors_to_stream_enum_type_default(
+    kafka_cluster, create_query_generator
+):
+    # The row of a message that fails to parse gets the type default: the smallest element of an Enum without 0.
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+
+    topic_name = "kafka_engine_put_errors_to_stream_enum" + k.get_topic_postfix(
+        create_query_generator
+    )
+    create_query = create_query_generator(
+        kafka_table,
+        "i Int64, e Enum8('a' = 1, 'b' = 2)",
+        topic_list=topic_name,
+        consumer_group=topic_name,
+        settings={"kafka_handle_error_mode": "stream"},
+    )
+    instance.query(
+        f"""
+        DROP TABLE IF EXISTS test.{kafka_table};
+        DROP TABLE IF EXISTS test.{kafka_table}_data;
+        {create_query};
+        CREATE MATERIALIZED VIEW test.{kafka_table}_data (i Int64, e Enum8('a' = 1, 'b' = 2), failed UInt8)
+            ENGINE = MergeTree
+            ORDER BY i
+            AS SELECT i, e, length(_error) > 0 AS failed FROM test.{kafka_table};
+
+        DETACH TABLE test.{kafka_table} SYNC;
+        ATTACH TABLE test.{kafka_table};
+        """
+    )
+
+    k.kafka_produce(kafka_cluster, topic_name, [json.dumps({"i": 1, "e": "b"}), "not json"])
+    with k.existing_kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        instance.query_with_retry(
+            f"SELECT count() FROM test.{kafka_table}_data",
+            retry_count=120,
+            sleep_time=1,
+            check_callback=lambda x: int(x) == 2,
+        )
+        assert (
+            instance.query(f"SELECT i, e, failed FROM test.{kafka_table}_data ORDER BY i")
+            == "0\ta\t1\n1\tb\t0\n"
+        )
+
+        instance.query(f"""
+            DROP TABLE test.{kafka_table};
+            DROP TABLE test.{kafka_table}_data;
+        """)
+
+
+@pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
+def test_kafka_values_format_does_not_interpret_expressions(
+    kafka_cluster, create_query_generator
+):
+    # The `Values` format can interpret SQL expressions found in the data. The table consumes the messages in the
+    # background without a user, so an expression in a message would run with unrestricted access on behalf of
+    # whoever produced the message. Only literals are accepted there, whatever the format settings of the table say.
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+
+    topic_name = "kafka_values_format_no_expressions" + k.get_topic_postfix(
+        create_query_generator
+    )
+    create_query = create_query_generator(
+        kafka_table,
+        "key UInt64, value String",
+        topic_list=topic_name,
+        consumer_group=topic_name,
+        format="Values",
+        settings={
+            "kafka_handle_error_mode": "stream",
+            "input_format_values_interpret_expressions": 1,
+            "input_format_values_deduce_templates_of_expressions": 1,
+        },
+    )
+    instance.query(
+        f"""
+        DROP TABLE IF EXISTS test.{kafka_table};
+        DROP TABLE IF EXISTS test.{kafka_table}_data;
+        DROP TABLE IF EXISTS test.{kafka_table}_secret;
+        CREATE TABLE test.{kafka_table}_secret (s String) ENGINE = Memory;
+        INSERT INTO test.{kafka_table}_secret VALUES ('top secret');
+        {create_query};
+        CREATE MATERIALIZED VIEW test.{kafka_table}_data (key UInt64, value String, message String, refused UInt8)
+            ENGINE = MergeTree
+            ORDER BY (key, message)
+            AS SELECT key, value, _raw_message AS message, _error LIKE '%Only literals are accepted%' AS refused
+            FROM test.{kafka_table};
+        """
+    )
+
+    # The value `1e1` is a literal which the streaming parser of `UInt64` does not take,
+    # so it goes through the SQL parser as the expressions do.
+    messages = [
+        "(1, 'a literal')",
+        f"(2, (SELECT s FROM test.{kafka_table}_secret))",
+        "(3, concat('a ', 'function'))",
+        "(1e1, 'a literal for the SQL parser')",
+    ]
+    k.kafka_produce(kafka_cluster, topic_name, messages)
+    with k.existing_kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        instance.query_with_retry(
+            f"SELECT count() FROM test.{kafka_table}_data",
+            retry_count=120,
+            sleep_time=1,
+            check_callback=lambda x: int(x) == len(messages),
+        )
+        assert instance.query(
+            f"SELECT key, value, refused FROM test.{kafka_table}_data ORDER BY key, message"
+        ) == TSV(
+            [
+                [0, "", 1],
+                [0, "", 1],
+                [1, "a literal", 0],
+                [10, "a literal for the SQL parser", 0],
+            ]
+        )
+
+        instance.query(f"""
+            DROP TABLE test.{kafka_table};
+            DROP TABLE test.{kafka_table}_data;
+            DROP TABLE test.{kafka_table}_secret;
         """)
 
 
@@ -2930,7 +3149,7 @@ def test_kafka_engine_put_errors_to_stream_with_random_malformed_json(
                _error AS error
                FROM test.{kafka_table} WHERE length(_error) > 0;
 
-        DETACH TABLE test.{kafka_table};
+        DETACH TABLE test.{kafka_table} SYNC;
         ATTACH TABLE test.{kafka_table};
     """)
 
@@ -2972,9 +3191,7 @@ def test_kafka_predefined_configuration(kafka_cluster):
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
 
-    admin_client = KafkaAdminClient(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    admin_client = k.get_admin_client(kafka_cluster)
     topic_name = "conf"
     k.kafka_create_topic(admin_client, topic_name)
 
@@ -3311,9 +3528,7 @@ def test_system_kafka_consumers(kafka_cluster, create_query_generator, consumer_
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
 
-    admin_client = KafkaAdminClient(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    admin_client = k.get_admin_client(kafka_cluster)
 
     topic_name = "system_kafka_cons" + k.get_topic_postfix(create_query_generator)
 
@@ -3413,9 +3628,7 @@ def test_system_kafka_consumers_rebalance(kafka_cluster, max_retries=15):
     kafka_table = f"kafka_{suffix}"
 
     # based on test_kafka_consumer_hang2
-    admin_client = KafkaAdminClient(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    admin_client = k.get_admin_client(kafka_cluster)
 
     producer = KafkaProducer(
         bootstrap_servers="localhost:{}".format(cluster.kafka_port),
@@ -3534,9 +3747,7 @@ def test_system_kafka_consumers_rebalance_mv(kafka_cluster, max_retries=15):
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
 
-    admin_client = KafkaAdminClient(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    admin_client = k.get_admin_client(kafka_cluster)
 
     producer = KafkaProducer(
         bootstrap_servers="localhost:{}".format(cluster.kafka_port),
@@ -3782,7 +3993,6 @@ def test_kafka_json_type(kafka_cluster):
 
     instance.query(
         f"""
-        SET enable_json_type = 1;
         CREATE TABLE test.dst (
             a Int64,
         )
@@ -3938,13 +4148,13 @@ def test_message_queue_disable_insertion(kafka_cluster):
     )
 
     try:
-        # Enable message_queue_disable_insertion via config replacement + reload
+        # Enable message_queue_disable_insertion via config replacement + restart
         instance.replace_in_config(
             "/etc/clickhouse-server/config.d/disable_insertion.xml",
-            "0",
-            "1",
+            "<message_queue_disable_insertion>0</message_queue_disable_insertion>",
+            "<message_queue_disable_insertion>1</message_queue_disable_insertion>",
         )
-        instance.query("SYSTEM RELOAD CONFIG")
+        instance.restart_clickhouse()
 
         assert (
             "true"
@@ -3971,6 +4181,15 @@ def test_message_queue_disable_insertion(kafka_cluster):
         """
         )
 
+        error_patterns = [
+            "Insert queries are prohibited",
+            "Message queue insertion is disabled",
+            "Failed to process data",
+        ]
+        error_counts = {
+            pattern: int(instance.count_in_log(pattern)) for pattern in error_patterns
+        }
+
         # Produce messages while insertion is disabled
         messages = [json.dumps({"key": i, "value": i}) for i in range(10)]
         k.kafka_produce(kafka_cluster, topic_name, messages)
@@ -3981,7 +4200,20 @@ def test_message_queue_disable_insertion(kafka_cluster):
             instance.query(f"SELECT count() FROM test.{kafka_table}_dst")
         )
 
-        assert instance.contains_in_log("Message queue insertion is disabled")
+        for pattern, count in error_counts.items():
+            assert count == int(instance.count_in_log(pattern))
+        assert 0 == int(
+            instance.query(
+                f"SELECT coalesce(sum(length(exceptions.text)), 0) "
+                f"FROM system.kafka_consumers WHERE database = 'test' AND table = '{kafka_table}'"
+            )
+        )
+        assert 0 == int(
+            instance.query(
+                f"SELECT coalesce(sum(num_rebalance_assignments), 0) "
+                f"FROM system.kafka_consumers WHERE database = 'test' AND table = '{kafka_table}'"
+            )
+        )
 
         # Direct INSERT INTO the Kafka table (producer write) must still work
         instance.query(
@@ -3992,10 +4224,10 @@ def test_message_queue_disable_insertion(kafka_cluster):
         # Re-enable insertion
         instance.replace_in_config(
             "/etc/clickhouse-server/config.d/disable_insertion.xml",
-            "1",
-            "0",
+            "<message_queue_disable_insertion>1</message_queue_disable_insertion>",
+            "<message_queue_disable_insertion>0</message_queue_disable_insertion>",
         )
-        instance.query("SYSTEM RELOAD CONFIG")
+        instance.restart_clickhouse()
 
         assert (
             "false"
@@ -4020,10 +4252,10 @@ def test_message_queue_disable_insertion(kafka_cluster):
     finally:
         instance.replace_in_config(
             "/etc/clickhouse-server/config.d/disable_insertion.xml",
-            "1",
-            "0",
+            "<message_queue_disable_insertion>1</message_queue_disable_insertion>",
+            "<message_queue_disable_insertion>0</message_queue_disable_insertion>",
         )
-        instance.query("SYSTEM RELOAD CONFIG")
+        instance.restart_clickhouse()
         instance.query(
             f"""
             DROP TABLE IF EXISTS test.{kafka_table}_mv;
@@ -4031,6 +4263,146 @@ def test_message_queue_disable_insertion(kafka_cluster):
             DROP TABLE IF EXISTS test.{kafka_table};
         """
         )
+
+
+@pytest.mark.parametrize("keeper", [False, True])
+def test_disable_insertion_and_mutation_disables_message_queue_insertion(
+    kafka_cluster, keeper
+):
+    suffix = k.random_string(6)
+    engine = "kafka2" if keeper else "kafka"
+    kafka_table = f"disable_insertion_and_mutation_{engine}_{suffix}"
+    topic_name = f"disable_insertion_and_mutation_{suffix}"
+    keeper_settings = (
+        f", kafka_keeper_path = '/clickhouse/kafka2/{kafka_table}', kafka_replica_name = 'r1'"
+        if keeper
+        else ""
+    )
+
+    try:
+        instance.replace_in_config(
+            "/etc/clickhouse-server/config.d/disable_insertion.xml",
+            "<disable_insertion_and_mutation>0</disable_insertion_and_mutation>",
+            "<disable_insertion_and_mutation>1</disable_insertion_and_mutation>",
+        )
+        # `disable_insertion_and_mutation` is a startup-only server setting.
+        instance.restart_clickhouse()
+
+        assert (
+            "true"
+            == instance.query(
+                "SELECT getServerSetting('disable_insertion_and_mutation')"
+            ).strip()
+        )
+        assert (
+            "true"
+            == instance.query(
+                "SELECT getServerSetting('message_queue_disable_insertion')"
+            ).strip()
+        )
+
+        instance.query(
+            f"""
+            CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
+                ENGINE = Kafka
+                SETTINGS kafka_broker_list = 'kafka1:19092',
+                         kafka_topic_list = '{topic_name}',
+                         kafka_group_name = '{topic_name}',
+                         kafka_format = 'JSONEachRow',
+                         kafka_flush_interval_ms = 1000{keeper_settings};
+            CREATE TABLE test.{kafka_table}_dst (key UInt64, value UInt64)
+                ENGINE = MergeTree()
+                ORDER BY key;
+            CREATE MATERIALIZED VIEW test.{kafka_table}_mv TO test.{kafka_table}_dst AS
+                SELECT * FROM test.{kafka_table};
+            """,
+            settings=(
+                {"allow_kafka_offsets_storage_in_keeper": 1}
+                if keeper
+                else {}
+            ),
+        )
+
+        if keeper:
+            zk = kafka_cluster.get_kazoo_client("zoo1")
+            assert (
+                zk.exists(f"/clickhouse/kafka2/{kafka_table}/replicas/r1") is None
+            )
+        else:
+            # Disabled streaming storages must remain registered so they can be renamed.
+            instance.query(
+                f"RENAME TABLE test.{kafka_table} TO test.{kafka_table}_renamed"
+            )
+            instance.query(
+                f"RENAME TABLE test.{kafka_table}_renamed TO test.{kafka_table}"
+            )
+
+        error_patterns = [
+            "Insert queries are prohibited",
+            "Message queue insertion is disabled",
+            "Failed to process data",
+        ]
+        error_counts = {
+            pattern: int(instance.count_in_log(pattern)) for pattern in error_patterns
+        }
+
+        messages = [json.dumps({"key": i, "value": i}) for i in range(10)]
+        k.kafka_produce(kafka_cluster, topic_name, messages)
+
+        instance.query(
+            f"INSERT INTO test.{kafka_table} FORMAT JSONEachRow"
+            ' {"key": 999, "value": 999}'
+        )
+
+        time.sleep(10)
+        assert 0 == int(
+            instance.query(f"SELECT count() FROM test.{kafka_table}_dst")
+        )
+        for pattern, count in error_counts.items():
+            assert count == int(instance.count_in_log(pattern))
+        assert 0 == int(
+            instance.query(
+                f"SELECT coalesce(sum(length(exceptions.text)), 0) "
+                f"FROM system.kafka_consumers WHERE database = 'test' AND table = '{kafka_table}'"
+            )
+        )
+        assert 0 == int(
+            instance.query(
+                f"SELECT coalesce(sum(num_rebalance_assignments), 0) "
+                f"FROM system.kafka_consumers WHERE database = 'test' AND table = '{kafka_table}'"
+            )
+        )
+
+        instance.replace_in_config(
+            "/etc/clickhouse-server/config.d/disable_insertion.xml",
+            "<disable_insertion_and_mutation>1</disable_insertion_and_mutation>",
+            "<disable_insertion_and_mutation>0</disable_insertion_and_mutation>",
+        )
+        instance.restart_clickhouse()
+
+        assert 11 == int(
+            instance.query_with_retry(
+                f"SELECT count() FROM test.{kafka_table}_dst",
+                check_callback=lambda result: int(result) == 11,
+                retry_count=100,
+            )
+        )
+    finally:
+        instance.replace_in_config(
+            "/etc/clickhouse-server/config.d/disable_insertion.xml",
+            "<disable_insertion_and_mutation>1</disable_insertion_and_mutation>",
+            "<disable_insertion_and_mutation>0</disable_insertion_and_mutation>",
+        )
+        instance.restart_clickhouse()
+        instance.query(
+            f"""
+            DROP TABLE IF EXISTS test.{kafka_table}_mv;
+            DROP TABLE IF EXISTS test.{kafka_table}_dst;
+            DROP TABLE IF EXISTS test.{kafka_table};
+            """
+        )
+
+
 def test_kafka2_commit_on_select_semantics(kafka_cluster):
     """Test that kafka_commit_on_select controls whether offsets are committed after direct SELECT."""
 
@@ -4192,6 +4564,212 @@ def test_kafka2_dead_letter_queue_commit_on_select(kafka_cluster):
     assert dlq_count_after == 1
 
     instance.query(f"DROP TABLE test.{kafka_table} SYNC")
+
+
+def server_memory_limit():
+    return int(
+        instance.query(
+            "SELECT value FROM system.server_settings WHERE name = 'max_server_memory_usage'"
+        ).strip()
+    )
+
+
+def profile_event(name):
+    return int(
+        instance.query(
+            f"SELECT sum(value) FROM system.events WHERE event = '{name}'"
+        ).strip()
+    )
+
+
+def error_count(name):
+    return int(
+        instance.query(
+            f"SELECT sum(value) FROM system.errors WHERE name = '{name}' AND NOT remote"
+        ).strip()
+    )
+
+
+@pytest.mark.parametrize("mode", ["stream", "dead_letter_queue"])
+def test_kafka2_memory_limit_error_is_not_a_bad_message(kafka_cluster, mode):
+    """A memory limit while parsing is a state of the server, not a property of the message: the
+    query fails instead of turning well-formed messages into errors, and the next batch of the
+    topic-partition is a retry that reads one message, which fits."""
+    suffix = k.random_string(6)
+    topic = f"test_kafka2_memory_{suffix}"
+    kafka_table = f"kafka_memory_{suffix}"
+    messages = 64
+
+    k.kafka_produce(
+        kafka_cluster,
+        topic,
+        [json.dumps({"key": i, "value": "x" * 512 * 1024}) for i in range(messages)],
+    )
+    instance.query(
+        k.generate_new_create_table_query(
+            kafka_table,
+            "key UInt64, value String",
+            topic_list=topic,
+            consumer_group=topic,
+            format="JSONEachRow",
+            settings={
+                "kafka_commit_on_select": 1,
+                "kafka_handle_error_mode": mode,
+                "kafka_max_block_size": messages,
+                "kafka_poll_max_batch_size": messages,
+            },
+        )
+    )
+
+    columns = "key, length(_error)" if mode == "stream" else "key, 0"
+    select = f"SELECT {columns} FROM test.{kafka_table}"
+    limited = f"{select} SETTINGS max_memory_usage = {16 * 1024 * 1024}"
+
+    error = instance.query_and_get_error(limited)
+    assert "MEMORY_LIMIT_EXCEEDED" in error, error
+    assert "while parsing Kafka message" in error, error
+
+    rows = TSV(instance.query(limited)).lines
+    assert len(rows) == 1, rows
+
+    retries = 50
+    while len(rows) < messages and retries > 0:
+        rows += TSV(instance.query(select)).lines
+        retries -= 1
+        time.sleep(0.5)
+
+    keys = sorted(int(row.split("\t")[0]) for row in rows)
+    assert keys == list(range(messages)), keys
+    assert all(row.split("\t")[1] == "0" for row in rows), rows
+    if mode == "dead_letter_queue":
+        instance.query("SYSTEM FLUSH LOGS dead_letter_queue")
+        assert (
+            instance.query(
+                f"SELECT count() FROM system.dead_letter_queue WHERE kafka_topic_name = '{topic}'"
+            ).strip()
+            == "0"
+        )
+
+    instance.query(f"DROP TABLE test.{kafka_table} SYNC")
+
+
+@pytest.mark.parametrize("mode", ["stream", "dead_letter_queue"])
+def test_kafka2_message_unreadable_alone_is_a_bad_message(kafka_cluster, mode):
+    """A message that cannot be read even alone does not stop the table: the error mode takes it in
+    the retry that reads it alone. It declares a 15 GiB string, under the hard limit of 16 GiB once
+    `format_binary_max_string_size` is disabled, and over the server memory limit."""
+    if server_memory_limit() >= 15 * 1024**3:
+        pytest.skip("the server memory limit fits the unreadable message")
+
+    suffix = k.random_string(6)
+    topic = f"test_kafka2_unreadable_{suffix}"
+    kafka_table = f"kafka_unreadable_{suffix}"
+    stream = mode == "stream"
+    good = 8
+
+    messages = [k.row_binary_message(i, b"v") for i in range(1, good + 1)]
+    messages.append(k.row_binary_message(0, b"", declared_size=15 * 1024**3))
+    messages += [k.row_binary_message(i, b"v") for i in range(good + 1, 2 * good + 1)]
+    k.kafka_produce(kafka_cluster, topic, messages)
+
+    create_kafka_table = k.generate_new_create_table_query(
+        kafka_table,
+        "key UInt64, value String",
+        topic_list=topic,
+        consumer_group=topic,
+        format="RowBinary",
+        settings={
+            "kafka_handle_error_mode": mode,
+            "kafka_max_block_size": 4,
+            "kafka_poll_max_batch_size": 2,
+            "format_binary_max_string_size": 0,
+        },
+    )
+    error_column = ", error String" if stream else ""
+    error_select = ", _error AS error" if stream else ""
+
+    failed_before = profile_event("KafkaMessagesFailed")
+    memory_errors_before = error_count("MEMORY_LIMIT_EXCEEDED")
+    instance.query(
+        f"""
+        CREATE TABLE test.dst (key UInt64, value String{error_column}) ENGINE = MergeTree ORDER BY key;
+
+        {create_kafka_table};
+
+        CREATE MATERIALIZED VIEW test.mv TO test.dst AS
+            SELECT key, value{error_select} FROM test.{kafka_table};
+        """
+    )
+
+    delivered = instance.query_with_retry(
+        "SELECT count() FROM test.dst WHERE value = 'v'",
+        retry_count=120,
+        sleep_time=1,
+        check_callback=lambda res: int(res.strip()) == 2 * good,
+    )
+    assert int(delivered.strip()) == 2 * good
+
+    if stream:
+        errors = instance.query("SELECT error FROM test.dst WHERE error != ''")
+    else:
+        instance.query("SYSTEM FLUSH LOGS dead_letter_queue")
+        errors = instance.query(
+            f"SELECT error FROM system.dead_letter_queue WHERE kafka_topic_name = '{topic}'"
+        )
+    errors = errors.strip().splitlines()
+    assert len(errors) == 1 and "memory limit exceeded" in errors[0], errors
+    assert profile_event("KafkaMessagesFailed") - failed_before == 1
+    # Once for the batch that is retried, once more when the message is read alone.
+    assert error_count("MEMORY_LIMIT_EXCEEDED") - memory_errors_before >= 2
+
+    instance.query(f"DROP TABLE test.mv SYNC; DROP TABLE test.{kafka_table} SYNC")
+
+
+def test_kafka_consumers_with_assignment_after_rebalance(kafka_cluster):
+    suffix = k.random_string(6)
+    topic_name = f"consumers_with_assignment_{suffix}"
+    k.kafka_create_topic(k.get_admin_client(kafka_cluster), topic_name, num_partitions=2)
+
+    metric_query = (
+        "SELECT value FROM system.metrics WHERE metric = 'KafkaConsumersWithAssignment'"
+    )
+    before = int(instance.query(metric_query))
+
+    def create(table):
+        instance.query(
+            f"""
+            CREATE TABLE test.{table} (key UInt64, value UInt64)
+                ENGINE = Kafka
+                SETTINGS kafka_broker_list = 'kafka1:19092',
+                         kafka_topic_list = '{topic_name}',
+                         kafka_group_name = '{topic_name}',
+                         kafka_format = 'JSONEachRow';
+            CREATE MATERIALIZED VIEW test.{table}_mv ENGINE = Memory AS SELECT * FROM test.{table};
+            """
+        )
+
+    # The first consumer takes both partitions.
+    create(f"kafka_a_{suffix}")
+    assert_eq_with_retry(instance, metric_query, str(before + 1))
+
+    # The second member joining the group revokes and reassigns the live assignment.
+    create(f"kafka_b_{suffix}")
+    assert_eq_with_retry(
+        instance,
+        f"""
+        SELECT num_rebalance_assignments
+        FROM system.kafka_consumers
+        WHERE database = 'test' AND table = 'kafka_b_{suffix}'
+        """,
+        "1",
+    )
+
+    for table in (f"kafka_a_{suffix}", f"kafka_b_{suffix}"):
+        instance.query(f"DROP TABLE test.{table}_mv SYNC")
+        instance.query(f"DROP TABLE test.{table} SYNC")
+
+    # Without the fix the revocation is counted twice, so the gauge ends one below where it started.
+    assert_eq_with_retry(instance, metric_query, str(before))
 
 
 if __name__ == "__main__":

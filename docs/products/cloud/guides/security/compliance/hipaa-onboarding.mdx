@@ -7,10 +7,8 @@ doc_type: 'guide'
 keywords: ['hipaa', 'compliance', 'healthcare', 'security', 'data protection']
 ---
 
-import BetaBadge from "/snippets/components/BetaBadge/BetaBadge.jsx";
-import EnterprisePlanFeatureBadge from "/snippets/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
-
-import { Image } from "/snippets/components/Image.jsx";
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+import { EnterprisePlanFeatureBadge } from "/snippets/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
 
 <EnterprisePlanFeatureBadge feature="HIPAA"/>
 
@@ -34,12 +32,17 @@ This page describes the process for enabling deployment of HIPAA compliant servi
 <Step title="Enable HIPAA for your organization" id="enable-hipaa">
 
 1. Select your organization name in the lower left corner of the console.
-2. Click **Organization details**.
+2. Click **Organization settings**.
 3. Toggle **Enable HIPAA** on.
 
 <br />
 
-<Image img="/images/cloud/security/compliance/hipaa_1.webp" size="md" alt="Request HIPAA enablement" background='black'/>
+<div className="ch-image-md">
+  <Frame>
+    <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_1-light.webp" alt="Request HIPAA enablement (light mode)" />
+    <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_1.webp" alt="Request HIPAA enablement (dark mode)" />
+  </Frame>
+</div>
 
 <br />
 
@@ -47,7 +50,12 @@ This page describes the process for enabling deployment of HIPAA compliant servi
 
 <br />
 
-<Image img="/images/cloud/security/compliance/hipaa_2.webp" size="md" alt="Submit a BAA request" background='black'/>
+<div className="ch-image-md">
+  <Frame>
+    <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_2-light.webp" alt="Submit a BAA request (light mode)" />
+    <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_2.webp" alt="Submit a BAA request (dark mode)" />
+  </Frame>
+</div>
 
 <br />
 
@@ -55,22 +63,33 @@ This page describes the process for enabling deployment of HIPAA compliant servi
 
 <br />
 
-<Image img="/images/cloud/security/compliance/hipaa_3.webp" size="md" alt="HIPAA enabled" background='black'/>
+<div className="ch-image-md">
+  <Frame>
+    <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_3-light.webp" alt="HIPAA enabled (light mode)" />
+    <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_3.webp" alt="HIPAA enabled (dark mode)" />
+  </Frame>
+</div>
 
 <br />
 </Step>
 <Step title="Deploy services to HIPAA compliant regions" id="deploy-hipaa-services">
 
-1. Select **New service** in the upper left corner of the home screen in the console
-2. Change the **Region type** to **HIPAA compliant**
+1. Select **New service** in the upper left corner of the home screen in the console.
+2. Select a cloud provider and a region that supports HIPAA. The region list shows the compliance types each region supports under **Compliance availability**.
+3. Under **Compliance**, select **HIPAA**.
 
 <br />
 
-<Image img="/images/cloud/security/compliance/hipaa_4.webp" size="md" alt="Deploy to HIPAA region" background='black'/>
+<div className="ch-image-md">
+  <Frame>
+    <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_4-light.webp" alt="Deploy to HIPAA region (light mode)" />
+    <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_4.webp" alt="Deploy to HIPAA region (dark mode)" />
+  </Frame>
+</div>
 
 <br />
 
-3. Enter a name for the service and enter the remaining information
+4. Enter a name for the service and enter the remaining information.
 
 For a complete listing of HIPAA compliant cloud providers and services, review our [Supported cloud regions](/products/cloud/reference/supported-regions) page.
 </Step>
@@ -84,13 +103,23 @@ If migration from standard to HIPAA compliant regions is required, follow these 
 
 1. Select the service to be migrated.
 2. Click **Backups** on the left.
-3. Select the three dots to the left of the backup to be restored.
-4. Select the **Region type** to restore the backup to a HIPAA compliant region.
-5. Once the restoration is complete, run a few queries to verify the schemas and record counts are as expected.
-6. Delete the old service.
+3. Test first: take a backup and restore it to a HIPAA compliant region on a throwaway service, recording how long each takes. This is your expected downtime.
+4. Stop all inserts into the service: ClickPipes, ingestion jobs, application writers. (downtime starts here)
+5. Run a backup and wait for it to complete.
+6. On the new backup, select the three dots on the left.
+7. Select the **Region type** to restore the backup to a HIPAA compliant region.
+8. Once the restoration is complete, run a few queries to verify the schemas and record counts are as expected. Also check users, grants, dictionaries and ClickPipes.
+9. Repoint applications and ingestion to the new service and resume inserts. (downtime ends here)
+10. Delete the old service after 1–7 days, not immediately, termination is irreversible and takes its backups with it.
 
 <Info>
 **Restrictions**
 
 Services must remain in the same cloud provider and geographic region. This process migrates the service to the compliant environment in the same cloud provider and region.
 </Info>
+
+## Backups for HIPAA compliant services {#backups}
+
+ClickHouse-managed backups work the same way for HIPAA compliant services as for other services. Backups are stored in the same cloud provider and region as the service, and Enterprise plan customers can configure the backup frequency and retention. A backup can be restored to a new service in the same region, including another HIPAA compliant service.
+
+Exporting backups to your own cloud account is not available for HIPAA compliant services. The regulated environment does not permit writes to storage outside it, so the **Set up external backup** option is disabled in the console and the `BACKUP` privilege is not granted on these services.

@@ -8,6 +8,7 @@
 #include <Interpreters/DDLOnClusterQueryStatusSource.h>
 #include <Interpreters/Context.h>
 #include <Common/DNSResolver.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/isLocalAddress.h>
 
 namespace DB
@@ -38,8 +39,7 @@ DDLOnClusterQueryStatusSource::DDLOnClusterQueryStatusSource(
 
 ExecutionStatus DDLOnClusterQueryStatusSource::checkStatus(const String & host_id)
 {
-    fs::path status_path = fs::path(node_path) / "finished" / host_id;
-    return getExecutionStatus(status_path);
+    return getExecutionStatus(zkutil::joinZooKeeperPath(node_path, "finished", host_id));
 }
 
 Chunk DDLOnClusterQueryStatusSource::generateChunkWithUnfinishedHosts() const
@@ -67,7 +67,7 @@ Chunk DDLOnClusterQueryStatusSource::generateChunkWithUnfinishedHosts() const
 
 Strings DDLOnClusterQueryStatusSource::getNodesToWait()
 {
-    return {String(fs::path(node_path) / "finished"), String(fs::path(node_path) / "active")};
+    return {zkutil::joinZooKeeperPath(node_path, "finished"), zkutil::joinZooKeeperPath(node_path, "active")};
 }
 Chunk DDLOnClusterQueryStatusSource::handleTimeoutExceeded()
 {
@@ -78,7 +78,7 @@ Chunk DDLOnClusterQueryStatusSource::handleTimeoutExceeded()
 
     constexpr auto msg_format = "Distributed DDL task {} is not finished on {} of {} hosts "
                                 "({} of them are currently executing the task, {} are inactive). "
-                                "They are going to execute the query in background. Was waiting for {} seconds{}";
+                                "They are going to execute the query in background. Was waiting for {:.3f} seconds{}";
 
     if (throw_on_timeout || (throw_on_timeout_only_active && !stop_waiting_offline_hosts))
     {

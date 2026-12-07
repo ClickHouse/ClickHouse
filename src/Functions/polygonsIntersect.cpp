@@ -1,8 +1,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
 
-#include <boost/geometry.hpp>
-#include <boost/geometry/geometries/point_xy.hpp>
+#include <Common/Geometry/Relate.h>
 
 
 #include <Columns/ColumnConst.h>
@@ -15,15 +14,10 @@
 namespace DB
 {
 
-namespace ErrorCodes
-{
-extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-}
-
 namespace
 {
 
-template <typename Point>
+template <typename CoordinateSystem>
 class FunctionpolygonsIntersect final : public IFunction
 {
 public:
@@ -33,94 +27,70 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionpolygonsIntersect>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return false; }
+    [[nodiscard]] bool isVariadic() const override { return false; }
 
-    size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return std::make_shared<DataTypeUInt8>(); }
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(Any, Any) -> UInt8";
+    }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeUInt8>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeUInt8>(); }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSpatialPredicate() const override { return std::is_same_v<CoordinateSystem, Geo::Cartesian>; }
 
-    ColumnPtr
+    [[nodiscard]] ColumnPtr
     executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto res_column = ColumnUInt8::create();
         auto & res_data = res_column->getData();
         res_data.reserve(input_rows_count);
 
-        callOnTwoGeometryDataTypes<Point>(
-            arguments[0].type,
-            arguments[1].type,
-            [&](const auto & left_type, const auto & right_type)
-            {
-                using LeftConverterType = std::decay_t<decltype(left_type)>;
-                using RightConverterType = std::decay_t<decltype(right_type)>;
+        const GeometryKind left_kind = getGeometryKind(arguments[0].type);
+        const GeometryKind right_kind = getGeometryKind(arguments[1].type);
+        checkGeometryArgumentsAreAreal(left_kind, right_kind, getName());
 
-                using LeftConverter = typename LeftConverterType::Type;
-                using RightConverter = typename RightConverterType::Type;
+        const RingCorrection correction = ringCorrectionFor<CoordinateSystem>();
+        ColumnGeometries first(arguments[0].column, left_kind, correction, input_rows_count);
+        ColumnGeometries second(arguments[1].column, right_kind, correction, input_rows_count);
 
-                if constexpr (
-                    std::is_same_v<ColumnToPointsConverter<Point>, LeftConverter>
-                    || std::is_same_v<ColumnToPointsConverter<Point>, RightConverter>)
-                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", getName());
-                else if constexpr (
-                    std::is_same_v<ColumnToLineStringsConverter<Point>, LeftConverter>
-                    || std::is_same_v<ColumnToLineStringsConverter<Point>, RightConverter>)
-                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be LineString", getName());
-                else if constexpr (
-                    std::is_same_v<ColumnToMultiLineStringsConverter<Point>, LeftConverter>
-                    || std::is_same_v<ColumnToMultiLineStringsConverter<Point>, RightConverter>)
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be MultiLineString", getName());
-                else
-                {
-                    auto first = LeftConverter::convert(arguments[0].column->convertToFullColumnIfConst());
-                    auto second = RightConverter::convert(arguments[1].column->convertToFullColumnIfConst());
-
-                    for (size_t i = 0; i < input_rows_count; ++i)
-                    {
-                        boost::geometry::correct(first[i]);
-                        boost::geometry::correct(second[i]);
-
-                        res_data.emplace_back(boost::geometry::intersects(first[i], second[i]));
-                    }
-                }
-            });
+        for (size_t i = 0; i < input_rows_count; ++i)
+            res_data.push_back(Geo::intersects<CoordinateSystem>(first.get(i), second.get(i)));
 
         return res_column;
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 };
 
 
 template <>
-const char * FunctionpolygonsIntersect<CartesianPoint>::name = "polygonsIntersectCartesian";
+const char * FunctionpolygonsIntersect<Geo::Cartesian>::name = "polygonsIntersectCartesian";
 
 template <>
-const char * FunctionpolygonsIntersect<SphericalPoint>::name = "polygonsIntersectSpherical";
+const char * FunctionpolygonsIntersect<Geo::Spherical>::name = "polygonsIntersectSpherical";
 
 }
 
 REGISTER_FUNCTION(polygonsIntersect)
 {
-    factory.registerFunction<FunctionpolygonsIntersect<CartesianPoint>>(FunctionDocumentation{
+    factory.registerFunction<FunctionpolygonsIntersect<Geo::Cartesian>>(FunctionDocumentation{
         .description = R"(
-        Returns true if the two [`Polygon`](sql-reference/data-types/geo#polygon) or [`MultiPolygon`](sql-reference/data-types/geo#multipolygon) intersect (share any common area or boundary).
+        Returns true if the two [`Polygon`](/reference/data-types/geo#polygon) or [`MultiPolygon`](/reference/data-types/geo#multipolygon) intersect (share any common area or boundary).
     )",
         .syntax = "polygonsIntersectCartesian(polygon1, polygon2)",
         .arguments
         = {{"polygon1",
-            "A value of type [`Polygon`](/sql-reference/data-types/geo#polygon) or "
-            "[`MultiPolygon`](/sql-reference/data-types/geo#multipolygon)."},
+            "A value of type [`Polygon`](/reference/data-types/geo#polygon) or "
+            "[`MultiPolygon`](/reference/data-types/geo#multipolygon)."},
            {"polygon2",
-            "A value of type [`Polygon`](/sql-reference/data-types/geo#polygon) or "
-            "[`MultiPolygon`](/sql-reference/data-types/geo#multipolygon)."}},
-        .returned_value = {"Returns true (1) if the two polygons intersect. [`Bool`](/sql-reference/data-types/boolean)."},
+            "A value of type [`Polygon`](/reference/data-types/geo#polygon) or "
+            "[`MultiPolygon`](/reference/data-types/geo#multipolygon)."}},
+        .returned_value = {"Returns true (1) if the two polygons intersect. [`Bool`](/reference/data-types/boolean)."},
         .examples
         = {{"Usage example",
             R"(
@@ -128,27 +98,27 @@ REGISTER_FUNCTION(polygonsIntersect)
 
         )",
             R"(
-┌─polygonsIntersectCartesian()─┐
-│                            1 │
-└──────────────────────────────┘
+┌─polygonsIntersectCartesian([[[(2., 2.), (2., 3.), (3., 3.), (3., 2.)]]], [[[(1., 1.), (1., 4.), (4., 4.), (4., 1.), (1., 1.)]]])─┐
+│                                                                                                                                1 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
         )"}},
         .introduced_in = {25, 7},
         .category = FunctionDocumentation::Category::Geo});
 
-    factory.registerFunction<FunctionpolygonsIntersect<SphericalPoint>>(FunctionDocumentation{
+    factory.registerFunction<FunctionpolygonsIntersect<Geo::Spherical>>(FunctionDocumentation{
         .description = R"(
-        Returns true if the two [`Polygon`](sql-reference/data-types/geo#polygon) or [`MultiPolygon`](sql-reference/data-types/geo#multipolygon) intersect (share any common area or boundary).
+        Returns true if the two [`Polygon`](/reference/data-types/geo#polygon) or [`MultiPolygon`](/reference/data-types/geo#multipolygon) intersect (share any common area or boundary).
     )",
         .syntax = "polygonsIntersectSpherical(polygon1, polygon2)",
         .arguments
         = {{"polygon1",
-            "A value of type [`Polygon`](/sql-reference/data-types/geo#polygon) or "
-            "[`MultiPolygon`](/sql-reference/data-types/geo#multipolygon)."},
+            "A value of type [`Polygon`](/reference/data-types/geo#polygon) or "
+            "[`MultiPolygon`](/reference/data-types/geo#multipolygon)."},
            {"polygon2",
-            "A value of type [`Polygon`](/sql-reference/data-types/geo#polygon) or "
-            "[`MultiPolygon`](/sql-reference/data-types/geo#multipolygon)."}},
+            "A value of type [`Polygon`](/reference/data-types/geo#polygon) or "
+            "[`MultiPolygon`](/reference/data-types/geo#multipolygon)."}},
         .returned_value = {"Returns true (1) if the two polygons intersect (share any common area or boundary). "
-                           "[`Bool`](/sql-reference/data-types/boolean)."},
+                           "[`Bool`](/reference/data-types/boolean)."},
         .examples
         = {{"Usage example",
             R"(
@@ -156,9 +126,9 @@ REGISTER_FUNCTION(polygonsIntersect)
 
         )",
             R"(
-┌─polygonsIntersectSpherical()─┐
-│                            1 │
-└──────────────────────────────┘
+┌─polygonsIntersectSpherical([[[(2., 2.), (2., 3.), (3., 3.), (3., 2.)]]], [[[(1., 1.), (1., 4.), (4., 4.), (4., 1.), (1., 1.)]]])─┐
+│                                                                                                                                1 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
         )"}},
         .introduced_in = {25, 7},
         .category = FunctionDocumentation::Category::Geo});

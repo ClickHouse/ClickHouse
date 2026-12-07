@@ -1,4 +1,6 @@
+#include <base/pathToString.h>
 #include <memory>
+#include <optional>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/copyData.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -25,9 +27,13 @@
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 
+#include <Core/Defines.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -54,6 +60,7 @@
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/JSONBuilder.h>
 
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IBackupCoordination.h>
 #include <Backups/IBackupEntriesLazyBatch.h>
@@ -86,12 +93,14 @@ namespace Setting
     extern const SettingsUInt64 keeper_max_retries;
     extern const SettingsUInt64 keeper_retry_initial_backoff_ms;
     extern const SettingsUInt64 keeper_retry_max_backoff_ms;
-    extern const SettingsUInt64 max_compress_block_size;
+    extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
 }
 
 namespace FailPoints
 {
     extern const char keepermap_fail_drop_data[];
+    extern const char keeper_map_delete_pause_before_multi[];
+    extern const char keepermap_create_pause_before_drop_lock_version[];
 }
 
 namespace ErrorCodes
@@ -105,6 +114,9 @@ namespace ErrorCodes
     extern const int INVALID_STATE;
     extern const int CANNOT_PARSE_INPUT_ASSERTION_FAILED;
     extern const int TABLE_WAS_NOT_DROPPED;
+    extern const int MEMORY_LIMIT_EXCEEDED;
+    extern const int CANNOT_ALLOCATE_MEMORY;
+    extern const int ILLEGAL_COLUMN;
 }
 
 namespace
@@ -117,6 +129,72 @@ std::string formattedAST(const ASTPtr & ast)
     if (!ast)
         return "";
     return ast->formatWithSecretsOneLine();
+}
+
+/// Some builds persisted a single primary-key expression as `(key)`, while others wrote `key`.
+/// Normalize only outer parentheses that wrap one complete expression. This works with parsers
+/// that either preserve or discard those parentheses and rejects comments or trailing syntax.
+std::optional<std::string> tryCanonicalPrimaryKey(const std::string & primary_key)
+{
+    if (!primary_key.ends_with('\n'))
+        return std::nullopt;
+
+    std::string_view expression(primary_key);
+    expression.remove_suffix(1);
+
+    auto try_parse = [](std::string_view text)
+    {
+        ParserExpression parser;
+        const char * pos = text.data();
+        const char * end = pos + text.size();
+        std::string error_message;
+        return tryParseQuery(
+            parser,
+            pos,
+            end,
+            error_message,
+            /*hilite=*/ false,
+            /*description=*/ "KeeperMap primary key",
+            /*allow_multi_statements=*/ false,
+            text.size(),
+            DBMS_DEFAULT_MAX_PARSER_DEPTH,
+            DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
+            /*skip_insignificant=*/ true);
+    };
+
+    ASTPtr ast = try_parse(expression);
+    if (!ast)
+        return std::nullopt;
+
+    while (expression.size() >= 2 && expression.front() == '(' && expression.back() == ')')
+    {
+        auto inner_expression = expression.substr(1, expression.size() - 2);
+        auto inner_ast = try_parse(inner_expression);
+        if (!inner_ast)
+            break;
+
+        expression = inner_expression;
+        ast = std::move(inner_ast);
+    }
+
+    if (expression != ast->formatWithSecretsOneLine())
+        return std::nullopt;
+
+    return std::string(expression);
+}
+
+std::string formatPrimaryKeyForMetadata(const ASTPtr & ast)
+{
+    const auto * expression_list = ast ? ast->as<ASTExpressionList>() : nullptr;
+    if (expression_list && expression_list->children.size() == 1)
+    {
+        auto primary_key = expression_list->children.front()->clone();
+        primary_key->setParenthesized(false);
+        return formattedAST(primary_key);
+    }
+
+    /// Preserve expression-list spelling until every supported reader canonicalizes each element.
+    return formattedAST(ast);
 }
 
 void verifyTableId(const StorageID & table_id)
@@ -177,7 +255,7 @@ public:
                     continue;
                 }
 
-                elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, {});
+                elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, getDefaultFormatSettings());
                 ++idx;
             }
 
@@ -224,10 +302,17 @@ public:
                 current_keys_num = data_stat.numChildren;
             }
 
+            /// Kept alongside the paths rather than recovered from them afterwards: a Keeper path is
+            /// not a filesystem path, so there is no portable `filename()` to take of it.
+            std::vector<std::string> keys;
             std::vector<std::string> key_paths;
+            keys.reserve(new_values.size());
             key_paths.reserve(new_values.size());
             for (const auto & [key, _] : new_values)
+            {
+                keys.push_back(key);
                 key_paths.push_back(storage.fullPathForKey(key));
+            }
 
             zkutil::ZooKeeper::MultiExistsResponse results;
 
@@ -241,7 +326,7 @@ public:
             requests.reserve(key_paths.size());
             for (size_t i = 0; i < key_paths.size(); ++i)
             {
-                auto key = fs::path(key_paths[i]).filename();
+                const auto & key = keys[i];
 
                 if constexpr (for_update)
                 {
@@ -355,6 +440,7 @@ StorageKeeperMap::StorageKeeperMap(
     const StorageID & table_id,
     const StorageInMemoryMetadata & metadata,
     bool attach,
+    bool fresh_definition,
     std::string_view primary_key_,
     const std::string & zk_root_path_,
     UInt64 keys_limit_,
@@ -369,8 +455,6 @@ StorageKeeperMap::StorageKeeperMap(
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::StorageKeeperMap");
     std::string path_prefix = context_->getConfigRef().getString("keeper_map_path_prefix", "");
-    if (path_prefix.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "KeeperMap is disabled because 'keeper_map_path_prefix' config is not defined");
 
     verifyTableId(table_id);
     setInMemoryMetadata(metadata.withVirtuals(createVirtuals()));
@@ -378,7 +462,7 @@ StorageKeeperMap::StorageKeeperMap(
     WriteBufferFromOwnString out;
     out << "KeeperMap metadata format version: 1\n"
         << "columns: " << metadata.columns.toString(true)
-        << "primary key: " << formattedAST(metadata.getPrimaryKey().expression_list_ast) << "\n";
+        << "primary key: " << formatPrimaryKeyForMetadata(metadata.getPrimaryKey().expression_list_ast) << "\n";
     metadata_string = out.str();
 
     if (zk_root_path.empty())
@@ -402,24 +486,30 @@ StorageKeeperMap::StorageKeeperMap(
         LOG_INFO(log, "Keys limit will be set to {}", keys_limit);
     }
 
-    auto zk_root_path_fs = fs::path(path_prefix) / std::string_view{zk_root_path}.substr(1);
-    zk_root_path = zk_root_path_fs.generic_string();
+    zk_root_path = getRootPathWithPrefix(path_prefix, zk_root_path);
 
-    zk_data_path = zk_root_path_fs / "data";
+    zk_data_path = zk_root_path + "/data";
 
-    auto metadata_path_fs = zk_root_path_fs / "metadata";
-    zk_metadata_path = metadata_path_fs;
-    zk_tables_path = metadata_path_fs / "tables";
+    zk_metadata_path = zk_root_path + "/metadata";
+    zk_tables_path = zk_metadata_path + "/tables";
 
     table_unique_id = toString(table_id.uuid) + toString(ServerUUID::get());
-    zk_table_path = fs::path(zk_tables_path) / table_unique_id;
+    zk_table_path = zkutil::joinZooKeeperPath(zk_tables_path, table_unique_id);
 
-    zk_dropped_path = metadata_path_fs / "dropped";
-    zk_dropped_lock_path = fs::path(zk_dropped_path) / "lock";
-    zk_dropped_lock_version_path = metadata_path_fs / "drop_lock_version";
+    zk_dropped_path = zk_metadata_path + "/dropped";
+    zk_dropped_lock_path = zk_dropped_path + "/lock";
+    zk_dropped_lock_version_path = zk_metadata_path + "/drop_lock_version";
 
     if (attach)
     {
+        /// A definition supplied by the user must match the stored one, as on `CREATE`. An unknown status means Keeper did not
+        /// answer, and the definition is not accepted unverified: the read below throws if Keeper is still unavailable.
+        if (fresh_definition)
+        {
+            const auto status = getTableStatus(context_);
+            if (status == TableStatus::INVALID_METADATA || status == TableStatus::UNKNOWN)
+                isMetadataStringCompatible(getClient()->get(zk_metadata_path), metadata_string, /*throw_on_error=*/ true);
+        }
         checkTable<false>(context_);
         return;
     }
@@ -461,7 +551,7 @@ StorageKeeperMap::StorageKeeperMap(
 
                 if (exists)
                 {
-                    isMetadataStringEqual(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
+                    isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
 
                     auto code = client->tryCreate(zk_table_path, "", zkutil::CreateMode::Persistent);
 
@@ -530,7 +620,9 @@ StorageKeeperMap::StorageKeeperMap(
                         /// Backward compatibility: tables created before 25.1 don't have
                         /// the drop_lock_version node. Create it if missing so the set below
                         /// doesn't fail with ZNONODE (same pattern as drop() uses).
-                        client->createIfNotExists(zk_dropped_lock_version_path, "");
+                        /// A concurrent drop may have removed the parent already; the tryMulti below handles that.
+                        FailPointInjection::pauseFailPoint(FailPoints::keepermap_create_pause_before_drop_lock_version);
+                        client->tryCreate(zk_dropped_lock_version_path, "", zkutil::CreateMode::Persistent);
 
                         Coordination::Requests drop_lock_requests{
                             zkutil::makeCreateRequest(zk_dropped_lock_path, "", zkutil::CreateMode::Ephemeral),
@@ -609,7 +701,7 @@ StorageKeeperMap::StorageKeeperMap(
 class ReadFromKeeperMap : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromKeeperMap"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromKeeperMap"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void describeActions(FormatSettings & format_settings) const override;
@@ -646,7 +738,7 @@ private:
     template<typename KeyContainerPtr>
     void initializePipelineImpl(QueryPipelineBuilder & pipeline, KeyContainerPtr key_container);
 
-    Strings getAllKeys() const;
+    [[nodiscard]] Strings getAllKeys() const;
 };
 
 VirtualColumnsDescription StorageKeeperMap::createVirtuals()
@@ -658,7 +750,7 @@ VirtualColumnsDescription StorageKeeperMap::createVirtuals()
     return desc;
 }
 
-bool StorageKeeperMap::isMetadataStringEqual(
+bool StorageKeeperMap::isMetadataStringCompatible(
     const std::string & zk_metadata_string,
     const std::string & local_metadata_string,
     bool throw_on_error) const
@@ -667,40 +759,80 @@ bool StorageKeeperMap::isMetadataStringEqual(
         return true;
 
     const std::string_view metadata_format_version_prefix = "KeeperMap metadata format version: 1\ncolumns: ";
-    const std::string_view primary_key_header = "primary key: ";
+    const std::string_view primary_key_header = "\nprimary key: ";
 
-    if (!local_metadata_string.starts_with(metadata_format_version_prefix))
-        throw Exception(ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED, "Invalid KeeperMap metadata format version or columns definition in ZK: {}", zk_metadata_string);
+    /// The stored value is untrusted: anything with write access to the Keeper path can leave arbitrary
+    /// bytes there, and a caller that did not ask for errors must still get an answer.
+    bool columns_equal = false;
+    try
+    {
+        if (!zk_metadata_string.starts_with(metadata_format_version_prefix))
+            throw Exception(ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED, "Invalid KeeperMap metadata format version or columns definition in ZK: {}", zk_metadata_string);
 
-    auto zk_pk_pos = zk_metadata_string.rfind(primary_key_header);
-    if (zk_pk_pos == std::string::npos)
-        throw Exception(ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED, "Invalid KeeperMap metadata format version or primary key definition in ZK: {}", zk_metadata_string);
+        if (!local_metadata_string.starts_with(metadata_format_version_prefix))
+            throw Exception(ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED, "Invalid local KeeperMap metadata format version or columns definition: {}", local_metadata_string);
 
-    auto local_pk_pos = local_metadata_string.rfind(primary_key_header);
-    if (local_pk_pos == std::string::npos)
-        throw Exception(ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED, "Invalid local KeeperMap metadata format version or primary key definition: {}", local_metadata_string);
+        auto zk_pk_pos = zk_metadata_string.find(primary_key_header, metadata_format_version_prefix.size());
+        if (zk_pk_pos == std::string::npos)
+            throw Exception(ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED, "Invalid KeeperMap metadata format version or primary key definition in ZK: {}", zk_metadata_string);
 
-    auto local_columns = ColumnsDescription::parse(local_metadata_string.substr(metadata_format_version_prefix.size(), local_pk_pos - metadata_format_version_prefix.size()));
-    auto zk_columns = ColumnsDescription::parse(zk_metadata_string.substr(metadata_format_version_prefix.size(), zk_pk_pos - metadata_format_version_prefix.size()));
+        auto local_pk_pos = local_metadata_string.find(primary_key_header, metadata_format_version_prefix.size());
+        if (local_pk_pos == std::string::npos)
+            throw Exception(ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED, "Invalid local KeeperMap metadata format version or primary key definition: {}", local_metadata_string);
 
-    /// Comment may be added later with ALTER command, and since we don't update metadata during ALTER, we should not compare comments
-    bool columns_equal = zk_columns.toString(/*include_comments=*/ false) == local_columns.toString(/*include_comments=*/ false);
+        auto local_columns = ColumnsDescription::parse(local_metadata_string.substr(metadata_format_version_prefix.size(), local_pk_pos + 1 - metadata_format_version_prefix.size()));
+        auto zk_columns = ColumnsDescription::parse(zk_metadata_string.substr(metadata_format_version_prefix.size(), zk_pk_pos + 1 - metadata_format_version_prefix.size()));
 
-    auto zk_pk = zk_metadata_string.substr(zk_pk_pos + primary_key_header.size());
-    auto local_pk = local_metadata_string.substr(local_pk_pos + primary_key_header.size());
+        /// Comment may be added later with ALTER command, and since we don't update metadata during ALTER, we should not compare comments
+        columns_equal = zk_columns.toString(/*include_comments=*/ false) == local_columns.toString(/*include_comments=*/ false);
 
-    bool pk_equal = zk_pk == local_pk;
+        auto zk_pk = zk_metadata_string.substr(zk_pk_pos + primary_key_header.size());
+        auto local_pk = local_metadata_string.substr(local_pk_pos + primary_key_header.size());
 
-    if (columns_equal && pk_equal)
-        return true;
+        if (zk_pk == local_pk)
+        {
+            if (columns_equal)
+                return true;
+        }
+        else if (columns_equal)
+        {
+            const auto canonical_zk_pk = tryCanonicalPrimaryKey(zk_pk);
+            const auto canonical_local_pk = tryCanonicalPrimaryKey(local_pk);
+            if (canonical_zk_pk && canonical_local_pk && *canonical_zk_pk == *canonical_local_pk)
+                return true;
+        }
+    }
+    catch (const std::bad_alloc &)
+    {
+        /// `operator new` signals allocation failure by throwing this directly, so it carries no error code.
+        throw;
+    }
+    catch (...)
+    {
+        if (throw_on_error)
+            throw;
+
+        /// A failure to allocate says nothing about the stored bytes, and the invalid-metadata verdict is
+        /// cached for the lifetime of the table, so reporting one as corruption would strand a healthy
+        /// table until restart.
+        const auto code = getCurrentExceptionCode();
+        if (code == ErrorCodes::MEMORY_LIMIT_EXCEEDED || code == ErrorCodes::CANNOT_ALLOCATE_MEMORY)
+            throw;
+
+        tryLogCurrentException(
+            log,
+            fmt::format("Cannot parse metadata of path {}, will treat the table as having invalid metadata", zk_root_path),
+            LogsLevel::warning);
+        return false;
+    }
 
     if (throw_on_error)
     {
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "Path {} is already used but the stored {} definition doesn't match. Stored metadata: {}, local metadata: {}",
-            columns_equal ? "columns" : "primary key",
             zk_root_path,
+            columns_equal ? "primary key" : "columns",
             zk_metadata_string,
             local_metadata_string);
     }
@@ -709,8 +841,8 @@ bool StorageKeeperMap::isMetadataStringEqual(
         log,
         "Path {} is already used but the stored {} definition doesn't match. Stored metadata: {}, local metadata: {}. "
         "Will use stored metadata",
-        columns_equal ? "columns" : "primary key",
         zk_root_path,
+        columns_equal ? "primary key" : "columns",
         zk_metadata_string,
         local_metadata_string);
 
@@ -878,20 +1010,31 @@ void StorageKeeperMap::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
     });
 }
 
+String StorageKeeperMap::getRootPathWithPrefix(const String & path_prefix, const String & zk_root_path)
+{
+    if (path_prefix.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "KeeperMap is disabled because 'keeper_map_path_prefix' config is not defined");
+
+    /// Plain concatenation: `fs::path` operator `/` drops the prefix when the right side is absolute (`//x`). The result always
+    /// starts with the prefix, and Keeper does not resolve `.` and `..`, so the table cannot use nodes outside of the prefix.
+    std::string_view prefix = path_prefix;
+    while (prefix.ends_with('/'))
+        prefix.remove_suffix(1);
+    return String(prefix) + zk_root_path;
+}
+
 void StorageKeeperMap::dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, String path_prefix_, String zk_root_path_, String uuid, LoggerPtr logger)
 {
-    auto zk_root_path_fs = fs::path(path_prefix_) / std::string_view{zk_root_path_}.substr(1);
-    zk_root_path_ = zk_root_path_fs;
+    zk_root_path_ = getRootPathWithPrefix(path_prefix_, zk_root_path_);
 
-    String zk_data_path_to_remove = zk_root_path_fs / "data";
+    String zk_data_path_to_remove = zk_root_path_ + "/data";
 
-    auto metadata_path_fs = zk_root_path_fs / "metadata";
-    String zk_metadata_path_to_remove = metadata_path_fs;
-    String zk_tables_path_to_remove = metadata_path_fs / "tables";
+    String zk_metadata_path_to_remove = zk_root_path_ + "/metadata";
+    String zk_tables_path_to_remove = zk_metadata_path_to_remove + "/tables";
 
-    String zk_dropped_path_to_remove = metadata_path_fs / "dropped";
-    String zk_dropped_lock_path_to_remove = fs::path(zk_dropped_path_to_remove) / "lock";
-    String zk_dropped_lock_version_path = metadata_path_fs / "drop_lock_version";
+    String zk_dropped_path_to_remove = zk_metadata_path_to_remove + "/dropped";
+    String zk_dropped_lock_path_to_remove = zk_dropped_path_to_remove + "/lock";
+    String zk_dropped_lock_version_path = zk_metadata_path_to_remove + "/drop_lock_version";
 
     LOG_INFO(logger, "Removing table data in ZooKeeper at {}", zk_root_path_);
 
@@ -910,7 +1053,7 @@ void StorageKeeperMap::dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, St
         if (table.starts_with(uuid))
         {
             LOG_INFO(logger, "Removing table {} in /tables", table);
-            auto code = zookeeper->tryRemove(fs::path(zk_tables_path_to_remove) / table);
+            auto code = zookeeper->tryRemove(zkutil::joinZooKeeperPath(zk_tables_path_to_remove, table));
             if (code == Coordination::Error::ZNONODE)
                 throw Exception(ErrorCodes::TABLE_WAS_NOT_DROPPED, "Table at {} is already started to be removed by another replica right now", zk_root_path_);
         }
@@ -965,19 +1108,37 @@ bool StorageKeeperMap::dropTableData(
     {
         throw zkutil::KeeperException(Coordination::Error::ZOPERATIONTIMEOUT, "Manually triggered operation timeout");
     });
-    zookeeper->removeChildrenRecursive(zk_data_path_);
+    bool remove_data_recursively = zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::REMOVE_RECURSIVE);
+    if (!remove_data_recursively)
+        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
 
     bool completely_removed = false;
     Coordination::Requests ops;
-    ops.emplace_back(zkutil::makeRemoveRequest(metadata_drop_lock->getPath(), -1));
-    ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_path_, -1));
-    ops.emplace_back(zkutil::makeRemoveRequest(zk_data_path_, -1));
-    ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_lock_version_path_, -1));
-    ops.emplace_back(zkutil::makeRemoveRequest(zk_metadata_path_, -1));
-    ops.emplace_back(zkutil::makeRemoveRequest(zk_root_path_, -1));
-
     Coordination::Responses responses;
-    auto code = zookeeper->tryMulti(ops, responses);
+    auto remove_metadata = [&]
+    {
+        ops.clear();
+        responses.clear();
+        ops.emplace_back(zkutil::makeRemoveRequest(metadata_drop_lock->getPath(), -1));
+        ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_path_, -1));
+        if (remove_data_recursively)
+            ops.emplace_back(zkutil::makeRemoveRecursiveRequest(*zookeeper, zk_data_path_, /*remove_nodes_limit=*/ 1000));
+        else
+            ops.emplace_back(zkutil::makeRemoveRequest(zk_data_path_, -1));
+        ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_lock_version_path_, -1));
+        ops.emplace_back(zkutil::makeRemoveRequest(zk_metadata_path_, -1));
+        ops.emplace_back(zkutil::makeRemoveRequest(zk_root_path_, -1));
+        return zookeeper->tryMulti(ops, responses);
+    };
+
+    auto code = remove_metadata();
+    /// RemoveRecursive returns ZNOTEMPTY above its node limit.
+    if (code == Coordination::Error::ZNOTEMPTY && remove_data_recursively)
+    {
+        remove_data_recursively = false;
+        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
+        code = remove_metadata();
+    }
     using enum Coordination::Error;
     switch (code)
     {
@@ -1094,7 +1255,7 @@ public:
         , tmp_data(tmp_data_)
         , with_retries(std::move(with_retries_))
     {
-        file_path = fs::path(data_path_in_backup) / backup_data_filename;
+        file_path = joinBackupPath(data_path_in_backup, backup_data_filename);
     }
 
 private:
@@ -1130,7 +1291,7 @@ private:
             keys_full_path.reserve(keys.size());
 
             for (const auto & key : keys)
-                keys_full_path.push_back(data_zookeeper_path / key);
+                keys_full_path.push_back(zkutil::joinZooKeeperPath(data_zookeeper_path, key));
 
             zkutil::ZooKeeper::MultiTryGetResponse data;
             auto holder = with_retries->createRetriesControlHolder("getKeeperMapDataKeys");
@@ -1167,7 +1328,7 @@ private:
         return {{file_path, std::make_shared<BackupEntryFromAppendOnlyFile>(std::move(data_out))}};
     }
 
-    fs::path data_zookeeper_path;
+    String data_zookeeper_path;
     TemporaryDataOnDiskScopePtr tmp_data;
     String file_path;
     std::shared_ptr<WithRetries> with_retries;
@@ -1188,15 +1349,14 @@ void StorageKeeperMap::backupData(BackupEntriesCollector & backup_entries_collec
         auto path_with_data = coordination->getKeeperMapDataPath(zk_root_path);
         if (path_with_data != my_data_path_in_backup)
         {
-            std::string source_path = fs::path(my_data_path_in_backup) / backup_data_filename;
-            std::string target_path = fs::path(path_with_data) / backup_data_filename;
+            std::string source_path = joinBackupPath(my_data_path_in_backup, backup_data_filename);
+            std::string target_path = joinBackupPath(path_with_data, backup_data_filename);
             backup_entries_collector.addBackupEntries({{source_path, std::make_shared<BackupEntryReference>(std::move(target_path))}});
             return;
         }
 
         TemporaryDataOnDiskSettings tmp_data_settings;
-        auto max_compress_block_size = backup_entries_collector.getContext()->getSettingsRef()[Setting::max_compress_block_size];
-        tmp_data_settings.buffer_size = max_compress_block_size ? max_compress_block_size : DBMS_DEFAULT_BUFFER_SIZE;
+        tmp_data_settings.buffer_size = backup_entries_collector.getContext()->getSettingsRef()[Setting::temporary_files_buffer_size];
 
         auto tmp_data = std::make_shared<TemporaryDataOnDiskScope>(backup_entries_collector.getContext()->getTempDataOnDisk(), tmp_data_settings);
 
@@ -1275,15 +1435,12 @@ void StorageKeeperMap::restoreDataImpl(
     auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::restoreDataImpl");
     const auto & table_id = toString(getStorageID().uuid);
 
-    fs::path data_path_in_backup_fs = data_path_in_backup;
-
-    String data_file = data_path_in_backup_fs /  backup_data_filename;
+    String data_file = joinBackupPath(data_path_in_backup, backup_data_filename);
 
     if (!backup->fileExists(data_file))
         throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", data_file);
 
     CompressedReadBufferFromFile compressed_in{backup->readFile(data_file)};
-    fs::path data_path_fs(zk_data_path);
 
     auto max_multi_size = with_retries->getKeeperSettings().batch_size_for_multi;
 
@@ -1309,6 +1466,9 @@ void StorageKeeperMap::restoreDataImpl(
         readStringBinary(key, compressed_in);
         readStringBinary(value, compressed_in);
 
+        /// Plain concatenation: `fs::path` operator `/` drops the data path when the key from the backup starts with '/'.
+        const String key_path = zk_data_path + "/" + key;
+
         /// if a table can be non empty we can have conflicting keys so we need to do single create for each row
         if (allow_non_empty_tables)
         {
@@ -1317,15 +1477,15 @@ void StorageKeeperMap::restoreDataImpl(
             [&, &zk = holder.faulty_zookeeper]()
             {
                 with_retries->renewZooKeeper(zk);
-                if (auto res = zk->tryCreate(data_path_fs / key, value, zkutil::CreateMode::Persistent);
+                if (auto res = zk->tryCreate(key_path, value, zkutil::CreateMode::Persistent);
                     res != Coordination::Error::ZOK && res != Coordination::Error::ZNODEEXISTS)
-                    throw zkutil::KeeperException::fromPath(res, data_path_fs / key);
+                    throw zkutil::KeeperException::fromPath(res, key_path);
             });
         }
         /// otherwise we can do multi requests
         else
         {
-            create_requests.push_back(zkutil::makeCreateRequest(data_path_fs / key, value, zkutil::CreateMode::Persistent));
+            create_requests.push_back(zkutil::makeCreateRequest(key_path, value, zkutil::CreateMode::Persistent));
 
             if (create_requests.size() == max_multi_size)
             {
@@ -1364,7 +1524,7 @@ const std::string & StorageKeeperMap::dataPath() const
 
 std::string StorageKeeperMap::fullPathForKey(const std::string_view key) const
 {
-    return fs::path(zk_data_path) / key;
+    return zkutil::joinZooKeeperPath(zk_data_path, key);
 }
 
 UInt64 StorageKeeperMap::keysLimit() const
@@ -1405,7 +1565,7 @@ StorageKeeperMap::TableStatus StorageKeeperMap::getTableStatus(const ContextPtr 
                     return;
                 }
 
-                if (!isMetadataStringEqual(stored_metadata_string, metadata_string, /*throw_on_error=*/ false))
+                if (!isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ false))
                 {
                     table_status = TableStatus::INVALID_METADATA;
                     return;
@@ -1456,13 +1616,26 @@ StorageKeeperMap::TableStatus StorageKeeperMap::getTableStatus(const ContextPtr 
 
 Chunk StorageKeeperMap::getByKeys(const ColumnsWithTypeAndName & keys, const Names &, PaddedPODArray<UInt8> & null_map, IColumn::Offsets & /* out_offsets */) const
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::getByKeys");
+
     if (keys.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "StorageKeeperMap supports only one key, got: {}", keys.size());
 
-    auto raw_keys = serializeKeysToRawString(keys[0]);
+    /// `StorageMetadataHandle` owns the snapshot, so it has to be bound to a named local:
+    /// `operator->` is deleted on a temporary.
+    auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    auto pk_type = metadata_snapshot->getSampleBlock().getByName(primary_key).type;
+    /// `null_map` is an output parameter, so start from a clean state: `resize_fill` alone would keep
+    /// pre-existing values if the caller passed an already sized array.
+    null_map.clear();
+    null_map.resize_fill(keys[0].column->size(), 1);
+    auto raw_keys = serializeKeysToRawString(keys[0], pk_type, &null_map);
 
     if (raw_keys.size() != keys[0].column->size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Assertion failed: {} != {}", raw_keys.size(), keys[0].column->size());
+
+    for (auto & raw_key : raw_keys)
+        raw_key = base64Encode(raw_key, /* url_encoding */ true);
 
     return getBySerializedKeys(raw_keys, &null_map, /* version_column */ false, getContext());
 }
@@ -1480,17 +1653,24 @@ Chunk StorageKeeperMap::getBySerializedKeys(
 
     size_t primary_key_pos = getPrimaryKeyPos(sample_block, getPrimaryKey());
 
-    if (null_map)
-    {
-        null_map->clear();
-        null_map->resize_fill(keys.size(), 1);
-    }
+    if (null_map && null_map->size() != keys.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "StorageKeeperMap::getBySerializedKeys: null_map size {} does not match keys size {}",
+            null_map->size(), keys.size());
 
     Strings full_key_paths;
     full_key_paths.reserve(keys.size());
 
-    for (const auto & key : keys)
-        full_key_paths.emplace_back(fullPathForKey(key));
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        if (null_map && !(*null_map)[i])
+        {
+            /// Use a placeholder path; the result will be discarded below.
+            full_key_paths.emplace_back(fullPathForKey({}));
+            continue;
+        }
+        full_key_paths.emplace_back(fullPathForKey(keys[i]));
+    }
 
     const auto & settings = local_context->getSettingsRef();
     ZooKeeperRetriesControl zk_retry{
@@ -1510,6 +1690,16 @@ Chunk StorageKeeperMap::getBySerializedKeys(
 
     for (size_t i = 0; i < keys.size(); ++i)
     {
+        if (null_map && !(*null_map)[i])
+        {
+            for (size_t col_idx = 0; col_idx < sample_block.columns(); ++col_idx)
+                columns[col_idx]->insert(sample_block.getByPosition(col_idx).type->getDefault());
+
+            if (version_column)
+                version_column->insert(-1);
+            continue;
+        }
+
         auto response = values[i];
 
         Coordination::Error code = response.error;
@@ -1617,6 +1807,18 @@ void StorageKeeperMap::mutate(const MutationCommands & commands, ContextPtr loca
         auto primary_key_pos = header.getPositionByName(primary_key);
         auto version_position = header.getPositionByName(std::string{version_column_name});
 
+        const auto & settings = local_context->getSettingsRef();
+        ZooKeeperRetriesInfo retries_info{
+            settings[Setting::keeper_max_retries],
+            settings[Setting::keeper_retry_initial_backoff_ms],
+            settings[Setting::keeper_retry_max_backoff_ms],
+            local_context->getProcessListElement()};
+
+        /// In strict mode the delete has to be atomic with respect to the versions read by the mutation scan, so the
+        /// requests of every block are accumulated here and sent as a single `multi` request once the scan is over.
+        /// Committing block by block would leave the earlier blocks deleted when a later block hits a conflict.
+        Coordination::Requests strict_delete_requests;
+
         Block block;
         while (executor.pull(block))
         {
@@ -1639,23 +1841,27 @@ void StorageKeeperMap::mutate(const MutationCommands & commands, ContextPtr loca
 
                 wb_key.restart();
 
-                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, {});
+                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, getDefaultFormatSettings());
                 delete_requests.emplace_back(zkutil::makeRemoveRequest(fullPathForKey(base64Encode(wb_key.str(), true)), version));
             }
 
-            Coordination::Responses responses;
+            if (strict)
+            {
+                strict_delete_requests.insert(
+                    strict_delete_requests.end(),
+                    std::make_move_iterator(delete_requests.begin()),
+                    std::make_move_iterator(delete_requests.end()));
+                continue;
+            }
 
-            const auto & settings = local_context->getSettingsRef();
-            ZooKeeperRetriesControl zk_retry{
-                getName(),
-                getLogger(getName()),
-                ZooKeeperRetriesInfo{
-                    settings[Setting::keeper_max_retries],
-                    settings[Setting::keeper_retry_initial_backoff_ms],
-                    settings[Setting::keeper_retry_max_backoff_ms],
-                    local_context->getProcessListElement()}};
+            Coordination::Responses responses;
+            ZooKeeperRetriesControl zk_retry{getName(), getLogger(getName()), retries_info};
 
             Coordination::Error status = {};
+
+            /// Lets a test modify the keys behind our back after the block has been read.
+            FailPointInjection::pauseFailPoint(FailPoints::keeper_map_delete_pause_before_multi);
+
             zk_retry.retryLoop([&]
             {
                 auto client = getClient();
@@ -1663,7 +1869,7 @@ void StorageKeeperMap::mutate(const MutationCommands & commands, ContextPtr loca
             });
 
             if (status == Coordination::Error::ZOK)
-                return;
+                continue;
 
             if (status != Coordination::Error::ZNONODE)
                 throw zkutil::KeeperMultiException(status, delete_requests, responses);
@@ -1681,6 +1887,29 @@ void StorageKeeperMap::mutate(const MutationCommands & commands, ContextPtr loca
                 if (status != Coordination::Error::ZOK && status != Coordination::Error::ZNONODE)
                     throw zkutil::KeeperException::fromPath(status, delete_request->getPath());
             }
+        }
+
+        if (!strict_delete_requests.empty())
+        {
+            Coordination::Responses responses;
+            ZooKeeperRetriesControl zk_retry{getName(), getLogger(getName()), retries_info};
+
+            Coordination::Error status = {};
+
+            /// Lets a test modify the keys behind our back after every block (and its versions) has been read.
+            FailPointInjection::pauseFailPoint(FailPoints::keeper_map_delete_pause_before_multi);
+
+            zk_retry.retryLoop([&]
+            {
+                auto client = getClient();
+                status = client->tryMulti(strict_delete_requests, responses, /* check_session_valid */ true);
+            });
+
+            /// Any failure, including `ZNONODE`, is surfaced as is. Retrying key by key would drop the version checks
+            /// and could remove a row that another session has updated in the meantime, and skipping the failed keys
+            /// would apply the delete partially - both contradict the documented strict mode guarantee.
+            if (status != Coordination::Error::ZOK)
+                throw zkutil::KeeperMultiException(status, strict_delete_requests, responses);
         }
 
         return;
@@ -1738,6 +1967,11 @@ StoragePtr create(const StorageFactory::Arguments & args)
     if (engine_args.size() > 1)
         keys_limit = checkAndGetLiteralArgument<UInt64>(engine_args[1], "keys_limit");
 
+    if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()) && args.columns.hasNotAlias(String(version_column_name)))
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+            "Cannot create table with column '{}' for KeeperMap engine because it is reserved for a virtual column. Use another name",
+            version_column_name);
+
     StorageInMemoryMetadata metadata;
     metadata.setColumns(args.columns);
     metadata.setConstraints(args.constraints);
@@ -1760,7 +1994,7 @@ StoragePtr create(const StorageFactory::Arguments & args)
 #endif
 
     return std::make_shared<StorageKeeperMap>(
-        args.getContext(), args.table_id, metadata, args.query.attach, primary_key_names[0], zk_root_path, keys_limit, override_metadata);
+        args.getContext(), args.table_id, metadata, args.query.attach, isFreshDefinition(args.mode), primary_key_names[0], zk_root_path, keys_limit, override_metadata); // STYLE_CHECK_ALLOW_ATTACH_FLAG
 }
 
 }
@@ -1771,9 +2005,9 @@ void registerStorageKeeperMap(StorageFactory & factory)
     factory.registerStorage(
         "KeeperMap",
         create,
+        SecretArgumentsSpec{},
         {
             .supports_sort_order = true,
-            .supports_parallel_insert = true,
         },
         Documentation{
             .description = R"DOCS_MD(

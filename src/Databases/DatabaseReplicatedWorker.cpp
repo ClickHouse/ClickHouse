@@ -1,7 +1,8 @@
+#include <Common/timespanFromSeconds.h>
 #include <Databases/DatabaseReplicatedWorker.h>
+#include <base/scope_guard.h>
 #include <base/sleep.h>
 
-#include <filesystem>
 #include <thread>
 #include <Core/ServerUUID.h>
 #include <Core/Settings.h>
@@ -13,12 +14,15 @@
 #include <Storages/StorageMaterializedView.h>
 #include <Common/FailPoint.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/saturatedDuration.h>
 #include <Common/ZooKeeper/KeeperException.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/thread_local_rng.h>
 #include <Parsers/ASTRenameQuery.h>
 
-namespace fs = std::filesystem;
+#include <algorithm>
+#include <IO/ReadHelpers.h>
 
 namespace DB
 {
@@ -30,7 +34,7 @@ namespace Setting
 namespace DatabaseReplicatedSetting
 {
     extern const DatabaseReplicatedSettingsBool check_consistency;
-    extern const DatabaseReplicatedSettingsUInt64 max_replication_lag_to_enqueue;
+    extern const DatabaseReplicatedSettingsNonZeroUInt64 max_replication_lag_to_enqueue;
     extern const DatabaseReplicatedSettingsUInt64 max_retries_before_automatic_recovery;
     extern const DatabaseReplicatedSettingsUInt64 wait_entry_commited_timeout_sec;
     extern const DatabaseReplicatedSettingsBool allow_skipping_old_temporary_tables_ddls_of_refreshable_materialized_views;
@@ -51,8 +55,48 @@ namespace FailPoints
     extern const char database_replicated_delay_recovery[];
     extern const char database_replicated_delay_entry_execution[];
     extern const char database_replicated_stop_entry_execution[];
+    extern const char database_replicated_fail_active_node_removal_on_shutdown[];
+    extern const char database_replicated_fail_active_node_removal_nonretryable[];
+    extern const char database_replicated_pause_before_initial_query_execution[];
 }
 
+namespace
+{
+UInt32 getLogsToKeepAndRepairKeeper(const LoggerPtr & log,
+    const ZooKeeperPtr & zookeeper,
+    const String & zookeeper_path)
+{
+    static_assert(DatabaseReplicatedSettings::MAX_LOGS_TO_KEEP <= std::numeric_limits<UInt32>::max());
+    const auto path = zookeeper_path + "/logs_to_keep";
+    while (true)
+    {
+        Coordination::Stat logs_to_keep_stat;
+        const UInt64 keeper_logs_to_keep = parse<UInt64>(zookeeper->get(path, &logs_to_keep_stat));
+        if (keeper_logs_to_keep <= DatabaseReplicatedSettings::MAX_LOGS_TO_KEEP)
+        {
+            return static_cast<UInt32>(keeper_logs_to_keep);
+        }
+
+        const auto err = zookeeper->trySet(path, std::to_string(DatabaseReplicatedSettings::MAX_LOGS_TO_KEEP), logs_to_keep_stat.version);
+        if (err == Coordination::Error::ZOK)
+        {
+            LOG_WARNING(
+                log,
+                "The `logs_to_keep` node of the Replicated database in Keeper ({}) held {}, which exceeds the maximum of {}, "
+                "so the maximum is used instead and the node was updated to hold the maximum",
+                path,
+                keeper_logs_to_keep,
+                DatabaseReplicatedSettings::MAX_LOGS_TO_KEEP);
+            return DatabaseReplicatedSettings::MAX_LOGS_TO_KEEP;
+        }
+
+        if (err != Coordination::Error::ZBADVERSION)
+        {
+            throw zkutil::KeeperException::fromPath(err, path);
+        }
+    }
+}
+}
 
 DatabaseReplicatedDDLWorker::DatabaseReplicatedDDLWorker(DatabaseReplicated * db, ContextPtr context_)
     : DDLWorker(
@@ -151,18 +195,63 @@ void DatabaseReplicatedDDLWorker::shutdown()
     /// and the ephemeral node persists until the shared ZK session expires.
     /// This can cause SYSTEM DROP DATABASE REPLICA to spuriously fail with "is active".
     auto component_guard = Coordination::setCurrentComponent("DatabaseReplicatedDDLWorker::shutdown");
+
+    /// tryRemove below throws on a hardware Keeper error, and the exception must keep propagating
+    /// (DatabaseReplicated::shutdown records and rethrows it). Release the holders on that path too,
+    /// so that a repeated shutdown() does not retry the same failing removal.
+    SCOPE_EXIT({
+        /// Order matters: the holder keeps a reference to the ZooKeeper object.
+        active_node_holder.reset();
+        active_node_holder_zookeeper.reset();
+
+        /// Waiters in `tryEnqueueAndExecuteEntry` and `waitForReplicaToProcessAllEntries` (which may outlive the
+        /// shutdown, holding a reference to this worker) check `stop_flag` under `mutex`. Taking it before notifying
+        /// guarantees that each of them either sees the flag or receives the notification.
+        {
+            std::lock_guard lock{mutex};
+            for (const auto & event : log_ptr_waiters)
+                event->set();
+        }
+        wait_current_task_change.notify_all();
+    });
+
     if (active_node_holder_zookeeper && !active_node_holder_zookeeper->expired())
     {
-        String active_path = fs::path(database->replica_path) / "active";
+        String active_path = zkutil::joinZooKeeperPath(database->replica_path, "active");
+        fiu_do_on(FailPoints::database_replicated_fail_active_node_removal_on_shutdown,
+        {
+            throw Coordination::Exception(Coordination::Error::ZCONNECTIONLOSS,
+                "Injected Keeper error while removing the active node, path {}", active_path);
+        });
+        fiu_do_on(FailPoints::database_replicated_fail_active_node_removal_nonretryable,
+        {
+            throw Coordination::Exception(Coordination::Error::ZBADVERSION,
+                "Injected non-retryable Keeper error while removing the active node, path {}", active_path);
+        });
         active_node_holder_zookeeper->tryRemove(active_path);
     }
 
+    /// Only after a successful removal, so that on failure ~EphemeralNodeHolder still retries it.
     if (active_node_holder)
         active_node_holder->setAlreadyRemoved();
-    active_node_holder.reset();
-    active_node_holder_zookeeper.reset();
+}
 
+void DatabaseReplicatedDDLWorker::stopInitialQueries()
+{
+    {
+        std::lock_guard lock{mutex};
+        initial_queries_stopped = true;
+    }
     wait_current_task_change.notify_all();
+}
+
+void DatabaseReplicatedDDLWorker::waitForForegroundTasks()
+{
+    std::unique_lock lock{mutex};
+    chassert(stop_flag || initial_queries_stopped);
+    if (foreground_tasks)
+        LOG_TRACE(log, "Waiting for {} admitted initial queries", foreground_tasks);
+    foreground_tasks_finished.wait(lock, [&] { return foreground_tasks == 0; });
 }
 
 void DatabaseReplicatedDDLWorker::initializeReplication()
@@ -173,7 +262,7 @@ void DatabaseReplicatedDDLWorker::initializeReplication()
     auto zookeeper = getZooKeeper();
 
     /// Create "active" node (remove previous one if necessary)
-    String active_path = fs::path(database->replica_path) / "active";
+    String active_path = zkutil::joinZooKeeperPath(database->replica_path, "active");
     String active_id = toString(ServerUUID::get());
 
     LOG_TRACE(log, "Trying to delete emhemeral active node: active_path={}, active_id={}", active_path, active_id);
@@ -201,7 +290,8 @@ void DatabaseReplicatedDDLWorker::initializeReplication()
     /// substitute metadata from the recreated database during recovery.
     Coordination::Stat max_log_ptr_stat;
     UInt32 max_log_ptr = parse<UInt32>(zookeeper->get(database->zookeeper_path + "/max_log_ptr", &max_log_ptr_stat));
-    logs_to_keep = parse<UInt32>(zookeeper->get(database->zookeeper_path + "/logs_to_keep"));
+
+    logs_to_keep = getLogsToKeepAndRepairKeeper(log, zookeeper, database->zookeeper_path);
 
     UInt64 digest = 0;
     String digest_str;
@@ -226,7 +316,7 @@ void DatabaseReplicatedDDLWorker::initializeReplication()
               our_log_ptr, max_log_ptr, local_digest, digest);
 
     bool is_new_replica = our_log_ptr == 0;
-    bool lost_according_to_log_ptr = our_log_ptr + logs_to_keep < max_log_ptr;
+    bool lost_according_to_log_ptr = isBeyondRetention(our_log_ptr, max_log_ptr, logs_to_keep);
     bool lost_according_to_digest = database->db_settings[DatabaseReplicatedSetting::check_consistency] && local_digest != digest;
 
     if (is_new_replica || lost_according_to_log_ptr || lost_according_to_digest)
@@ -292,9 +382,9 @@ void DatabaseReplicatedDDLWorker::scheduleTasks(bool reinitialized)
     DDLWorker::scheduleTasks(reinitialized);
     if (need_update_cached_cluster)
     {
-        database->setCluster(database->getClusterImpl());
+        database->updateCluster(false /* all_groups */, true /* force_overwrite */);
         if (!database->replica_group_name.empty())
-            database->setCluster(database->getClusterImpl(/*all_groups*/ true), /*all_groups*/ true);
+            database->updateCluster(true /* all_groups */, true /* force_overwrite */);
         need_update_cached_cluster = false;
     }
 }
@@ -305,7 +395,7 @@ void DatabaseReplicatedDDLWorker::markReplicasActive(bool reinitialized)
     {
         auto zookeeper = getZooKeeper();
 
-        String active_path = fs::path(database->replica_path) / "active";
+        String active_path = zkutil::joinZooKeeperPath(database->replica_path, "active");
         String active_id = toString(ServerUUID::get());
 
         LOG_TRACE(log, "Trying to delete emhemeral active node: active_path={}, active_id={}", active_path, active_id);
@@ -361,24 +451,36 @@ bool DatabaseReplicatedDDLWorker::waitForReplicaToProcessAllEntries(UInt64 timeo
     {
         std::unique_lock lock{mutex};
         LOG_TRACE(log, "Waiting for worker thread to process all entries before {}, current task is {}", max_log, current_task);
-        bool processed = wait_current_task_change.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&]()
+        bool processed = wait_current_task_change.wait_for(lock, saturatedMilliseconds(timeout_ms), [&]()
         {
             return zookeeper->expired() || current_task >= max_log || stop_flag;
         });
 
-        if (!processed)
+        if (!processed || stop_flag)
             return false;
     }
 
-    /// Lets now wait for max_log_ptr to be processed
-    Coordination::Stat stat;
+    /// Lets now wait for max_log_ptr to be processed.
+    /// The event is set either by the watch or by `shutdown`, so a stopped worker does not wait for the whole timeout.
     auto event_ptr = std::make_shared<Poco::Event>();
+    {
+        std::lock_guard lock{mutex};
+        if (stop_flag)
+            return false;
+        log_ptr_waiters.insert(event_ptr);
+    }
+    SCOPE_EXIT({
+        std::lock_guard lock{mutex};
+        log_ptr_waiters.erase(event_ptr);
+    });
+
+    Coordination::Stat stat;
     auto new_log = zookeeper->get(our_log_ptr_path, &stat, event_ptr);
 
     if (new_log == toString(max_log_ptr))
         return true;
 
-    return event_ptr->tryWait(timeout_ms);
+    return event_ptr->tryWait(toPocoMilliseconds(timeout_ms)) && !stop_flag;
 }
 
 
@@ -443,7 +545,7 @@ String DatabaseReplicatedDDLWorker::enqueueQueryImpl(const ZooKeeperPtr & zookee
     return node_path;
 }
 
-String DatabaseReplicatedDDLWorker::tryEnqueueAndExecuteEntry(DDLLogEntry & entry, ContextPtr query_context, bool internal_query)
+String DatabaseReplicatedDDLWorker::tryEnqueueAndExecuteEntry(DDLLogEntry & entry, ContextPtr query_context, QueryFlags flags)
 {
     /// NOTE Possibly it would be better to execute initial query on the most up-to-date node,
     /// but it requires more complex logic around /try node.
@@ -470,6 +572,9 @@ String DatabaseReplicatedDDLWorker::tryEnqueueAndExecuteEntry(DDLLogEntry & entr
     chassert(!task->entry.query.empty());
     chassert(!zookeeper->exists(task->getFinishedNodePath()));
     task->is_initial_query = true;
+    task->query_execution_started_callback = query_context->getQueryExecutionStartedCallback();
+    if (flags.run_as_submitting_user && query_context->getUserID())
+        task->submitting_user_context = query_context;
 
     UInt64 timeout = query_context->getSettingsRef()[Setting::database_replicated_initial_query_timeout_sec];
     StopToken cancellation = query_context->getDDLQueryCancellation();
@@ -478,13 +583,13 @@ String DatabaseReplicatedDDLWorker::tryEnqueueAndExecuteEntry(DDLLogEntry & entr
 
     {
         std::unique_lock lock{mutex};
-        bool processed = wait_current_task_change.wait_for(lock, std::chrono::seconds(timeout), [&]()
+        bool processed = wait_current_task_change.wait_for(lock, saturatedSeconds(timeout), [&]()
         {
             chassert(zookeeper->expired() || current_task <= entry_name);
 
-            if (zookeeper->expired() || stop_flag)
+            if (zookeeper->expired() || stop_flag || initial_queries_stopped)
             {
-                LOG_TRACE(log, "Not enqueueing query: {}", stop_flag ? "replication stopped" : "ZooKeeper session expired");
+                LOG_TRACE(log, "Not enqueueing query: {}", zookeeper->expired() ? "ZooKeeper session expired" : "replication stopped");
                 throw Exception(ErrorCodes::DATABASE_REPLICATION_FAILED, "ZooKeeper session expired or replication stopped, try again");
             }
 
@@ -500,12 +605,25 @@ String DatabaseReplicatedDDLWorker::tryEnqueueAndExecuteEntry(DDLLogEntry & entr
         if (!processed)
             throw Exception(ErrorCodes::UNFINISHED, "Timeout: Cannot enqueue query on this replica, "
                             "most likely because replica is busy with previous queue entries");
+
+        /// The predicate above has checked `stop_flag` and `initial_queries_stopped` under `mutex`,
+        /// so `waitForForegroundTasks` will wait for this query.
+        ++foreground_tasks;
     }
+
+    SCOPE_EXIT({
+        std::lock_guard lock{mutex};
+        --foreground_tasks;
+        if (foreground_tasks == 0)
+            foreground_tasks_finished.notify_all();
+    });
+
+    FailPointInjection::pauseFailPoint(FailPoints::database_replicated_pause_before_initial_query_execution);
 
     if (entry.parent_table_uuid.has_value() && !checkParentTableExists(entry.parent_table_uuid.value()))
         throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Parent table doesn't exist");
 
-    processTask(*task, zookeeper, internal_query);
+    processTask(*task, zookeeper, flags.internal);
 
     if (!task->was_executed)
     {
@@ -538,7 +656,7 @@ static bool getRMVCoordinationInfo(
         return false;
     auto in_memory_metadata = storage->getInMemoryMetadataPtr(context, false);
     const auto * refresh = in_memory_metadata->refresh->as<ASTRefreshStrategy>();
-    if (!refresh || refresh->append)
+    if (!refresh || refresh->isAppend())
         return false;
     const auto * mv = dynamic_cast<const StorageMaterializedView *>(storage.get());
     if (!mv)
@@ -629,7 +747,7 @@ DDLTaskPtr DatabaseReplicatedDDLWorker::initAndCheckTask(const String & entry_na
 
     if (unsynced_after_recovery)
     {
-        UInt32 max_log_ptr = parse<UInt32>(getAndSetZooKeeper()->get(fs::path(database->zookeeper_path) / "max_log_ptr"));
+        UInt32 max_log_ptr = parse<UInt32>(getAndSetZooKeeper()->get(zkutil::joinZooKeeperPath(database->zookeeper_path, "max_log_ptr")));
         LOG_TRACE(log, "Replica was not fully synced after recovery: our_log_ptr={}, max_log_ptr={}", our_log_ptr, max_log_ptr);
         chassert(our_log_ptr < max_log_ptr);
         bool became_synced = our_log_ptr + database->db_settings[DatabaseReplicatedSetting::max_replication_lag_to_enqueue] >= max_log_ptr;
@@ -643,13 +761,13 @@ DDLTaskPtr DatabaseReplicatedDDLWorker::initAndCheckTask(const String & entry_na
         }
     }
 
-    String entry_path = fs::path(queue_dir) / entry_name;
+    String entry_path = zkutil::joinZooKeeperPath(queue_dir, entry_name);
     auto task = std::make_unique<DatabaseReplicatedTask>(entry_name, entry_path, database);
 
     String initiator_name;
     Coordination::EventPtr wait_committed_or_failed = std::make_shared<Poco::Event>();
 
-    String try_node_path = fs::path(entry_path) / "try";
+    String try_node_path = zkutil::joinZooKeeperPath(entry_path, "try");
     if (!dry_run && zookeeper->tryGet(try_node_path, initiator_name, nullptr, wait_committed_or_failed))
     {
         task->is_initial_query = initiator_name == task->host_id_str;
@@ -681,7 +799,7 @@ DDLTaskPtr DatabaseReplicatedDDLWorker::initAndCheckTask(const String & entry_na
                 if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
                     throw Coordination::Exception::fromPath(code, try_node_path);
 
-                if (!zookeeper->exists(fs::path(entry_path) / "committed"))
+                if (!zookeeper->exists(zkutil::joinZooKeeperPath(entry_path, "committed")))
                 {
                     out_reason = fmt::format("Entry {} was forcefully cancelled due to timeout", entry_name);
                     return {};
@@ -690,7 +808,7 @@ DDLTaskPtr DatabaseReplicatedDDLWorker::initAndCheckTask(const String & entry_na
         }
     }
 
-    if (!zookeeper->exists(fs::path(entry_path) / "committed"))
+    if (!zookeeper->exists(zkutil::joinZooKeeperPath(entry_path, "committed")))
     {
         out_reason = fmt::format("Entry {} hasn't been committed", entry_name);
         return {};
@@ -698,8 +816,8 @@ DDLTaskPtr DatabaseReplicatedDDLWorker::initAndCheckTask(const String & entry_na
 
     if (task->is_initial_query)
     {
-        chassert(!zookeeper->exists(fs::path(entry_path) / "try"));
-        chassert(zookeeper->exists(fs::path(entry_path) / "committed") == (zookeeper->get(task->getFinishedNodePath()) == ExecutionStatus(0).serializeText()));
+        chassert(!zookeeper->exists(zkutil::joinZooKeeperPath(entry_path, "try")));
+        chassert(zookeeper->exists(zkutil::joinZooKeeperPath(entry_path, "committed")) == (zookeeper->get(task->getFinishedNodePath()) == ExecutionStatus(0).serializeText()));
         out_reason = fmt::format("Entry {} has been executed as initial query", entry_name);
         return {};
     }
@@ -793,12 +911,23 @@ DDLTaskPtr DatabaseReplicatedDDLWorker::initAndCheckTask(const String & entry_na
 bool DatabaseReplicatedDDLWorker::canRemoveQueueEntry(const String & entry_name, const Coordination::Stat &)
 {
     UInt32 entry_number = DDLTaskBase::getLogEntryNumber(entry_name);
-    UInt32 max_log_ptr = parse<UInt32>(getZooKeeper()->get(fs::path(database->zookeeper_path) / "max_log_ptr"));
-    return entry_number + logs_to_keep < max_log_ptr;
+    UInt32 max_log_ptr = parse<UInt32>(getZooKeeper()->get(zkutil::joinZooKeeperPath(database->zookeeper_path, "max_log_ptr")));
+    return isBeyondRetention(entry_number, max_log_ptr, logs_to_keep);
+}
+
+bool DatabaseReplicatedDDLWorker::isBeyondRetention(UInt32 entry_number, UInt32 max_log_ptr, UInt32 logs_to_keep)
+{
+    /// Overflow safe check that `entry_number` entry is far enough from the current head of the log.
+    return (entry_number < max_log_ptr) && (max_log_ptr - entry_number) > logs_to_keep;
 }
 
 bool DatabaseReplicatedDDLWorker::checkParentTableExists(const UUID & uuid) const
 {
+    /// Metadata written before the fresh-definition validation existed can carry a Nil view UUID;
+    /// Nil never identifies a table, so treat the parent as missing (mirrors getRMVCoordinationInfo)
+    /// and let the refresh fail cleanly instead of tripping the tryGetByUUID assertion.
+    if (uuid == UUIDHelpers::Nil)
+        return false;
     auto [db, table] = DatabaseCatalog::instance().tryGetByUUID(uuid);
     return db.get() == database && table != nullptr && !table->is_dropped.load() && !table->is_detached.load();
 }
