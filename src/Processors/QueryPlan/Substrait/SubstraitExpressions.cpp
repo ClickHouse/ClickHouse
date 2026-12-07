@@ -45,15 +45,6 @@ namespace
 
 bool isConstantNode(const ActionsDAG::Node & node) { return node.column && isColumnConst(*node.column) && node.is_deterministic_constant; }
 
-/// Follows aliases down to the underlying node. An alias only carries a name, and Substrait refers to columns by position.
-const ActionsDAG::Node & unalias(const ActionsDAG::Node & node)
-{
-    const auto * current = &node;
-    while (current->type == ActionsDAG::ActionType::ALIAS)
-        current = current->children.at(0);
-    return *current;
-}
-
 bool isWideningCast(std::string_view from_short, std::string_view to_short)
 {
     const auto from_rank = substraitSignedIntRank(from_short);
@@ -531,7 +522,7 @@ SubstraitExpressionConverter::convertProjection(const ActionsDAG & dag, const Bl
                     return false;
                 continue;
             }
-            const auto & underlying = unalias(*sources[i].node);
+            const auto & underlying = *sources[i].node->getWithoutAlias();
             if (underlying.type != ActionsDAG::ActionType::INPUT || input_schema.positionByName(underlying.result_name) != i)
                 return false;
         }
@@ -587,7 +578,7 @@ SubstraitExpressionConverter::convertCondition(const ActionsDAG::Node & node)
     if (converted && converted->type.kind_case() != substrait::Type::kBool)
     {
         auto reason = blocked("the condition is not a boolean");
-        reason.error().expression = unalias(node).result_name;
+        reason.error().expression = node.getWithoutAlias()->result_name;
         return reason;
     }
     return converted;
