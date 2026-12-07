@@ -51,7 +51,10 @@ void disableParallelReplicasForMultipleTablesQueryIfNeeded(const QueryTreeNodePt
 /// The column `SELECT count()` reads from `storage`: the smallest one of `column_names_allowed_to_select`,
 /// or of all physical columns if none of them can be read.
 NameAndTypePair chooseSmallestColumnToReadFromStorage(
-    const StoragePtr & storage, const StorageSnapshotPtr & storage_snapshot, const NameSet & column_names_allowed_to_select);
+    const StoragePtr & storage,
+    const StorageSnapshotPtr & storage_snapshot,
+    const NameSet & column_names_allowed_to_select,
+    const ContextPtr & query_context);
 
 /// Build JOIN TREE query plan for query node
 JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
