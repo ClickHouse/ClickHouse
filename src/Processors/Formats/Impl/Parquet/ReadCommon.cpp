@@ -6,6 +6,34 @@
 namespace DB::Parquet
 {
 
+namespace
+{
+
+constexpr double latency_growth_per_read = 1.002;
+constexpr size_t min_bytes_for_bandwidth_sample = 256 << 10;
+constexpr double min_transfer_seconds = 1e-6;
+constexpr double bandwidth_weight = 0.25;
+constexpr size_t min_latency_samples = 4;
+constexpr size_t min_bandwidth_samples = 2;
+
+}
+
+void RemoteReadCostModel::addRead(size_t bytes, double total_seconds, double first_byte_seconds)
+{
+    std::lock_guard lock(mutex);
+    latency = latency_samples ? std::min(latency * latency_growth_per_read, first_byte_seconds) : first_byte_seconds;
+    ++latency_samples;
+    const double transfer_seconds = total_seconds - first_byte_seconds;
+    if (bytes >= min_bytes_for_bandwidth_sample && transfer_seconds > min_transfer_seconds)
+    {
+        const double rate = static_cast<double>(bytes) / transfer_seconds;
+        bandwidth = bandwidth_samples ? bandwidth_weight * rate + (1 - bandwidth_weight) * bandwidth : rate;
+        ++bandwidth_samples;
+    }
+    if (latency_samples >= min_latency_samples && bandwidth_samples >= min_bandwidth_samples)
+        break_even_gap.store(static_cast<size_t>(std::min(latency * bandwidth, 1e15)), std::memory_order_relaxed);
+}
+
 SharedResourcesExt::Limits SharedResourcesExt::getLimitsPerReader(const FormatParserSharedResources & parser_shared_resources, double fraction)
 {
     const SharedResourcesExt & ext = *static_cast<const SharedResourcesExt *>(parser_shared_resources.opaque.get());

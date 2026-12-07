@@ -230,6 +230,9 @@ private:
     size_t min_bytes_for_seek{};
     size_t bytes_per_read_task{};
 
+    /// Learns the cost of a request from the S3 reads of the table read; null if the gap is not adapted.
+    RemoteReadCostModel * remote_read_cost_model = nullptr;
+
     std::shared_ptr<ShutdownHelper> shutdown = std::make_shared<ShutdownHelper>();
 
     /// Locked when creating a Task.
@@ -262,7 +265,11 @@ private:
         size_t start_offset;
         size_t end_offset;
         size_t total_length_of_covered_ranges;
+        /// The gap used instead of `min_bytes_for_seek`, 0 if none.
+        size_t adaptive_gap;
     };
+    /// What a request was measured to cost in bytes, at least 64 KiB, if that is below `min_bytes_for_seek`; 0 otherwise.
+    size_t adaptiveGap() const;
     /// The ranges a task for `initial_req` covers. A neighbour may be covered if it is in `coalesce_set`, or if `allow_incidental` and
     /// its `allow_incidental_read` is set.
     PickedRanges pickRangesLocked(const RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset,

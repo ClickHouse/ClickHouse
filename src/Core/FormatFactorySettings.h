@@ -321,6 +321,12 @@ Allow missing columns while reading Parquet input formats
     DECLARE(UInt64, input_format_parquet_local_file_min_bytes_for_seek, 8192, R"(
 Min bytes required for local read (file) to do seek, instead of read with ignore in Parquet input format
 )", 0) \
+    DECLARE(Bool, input_format_parquet_adaptive_remote_min_bytes_for_seek, true, R"(
+Lets the Parquet reader skip gaps on S3 that cost more to read than a new request.
+
+The reader measures the time to first byte and the transfer rate of its own S3 requests. Their product is the number of bytes that take as long to transfer as a new request takes to start. When it is below `remote_read_min_bytes_for_seek`, it is used instead as the longest gap that is read through, with a minimum of 64 KiB.
+)", 0, \
+        {"26.12", false, true, "New setting: lower the Parquet read coalescing gap on S3 to the measured cost of a request."}) \
     DECLARE(Bool, input_format_parquet_enable_row_group_prefetch, true, R"(
 Enable row group prefetching during parquet parsing. Currently, only single-threaded parsing can prefetch.
 )", 0, \
