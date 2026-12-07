@@ -288,7 +288,7 @@ static Block rightColumnsToAddWithSeveralDisjuncts(const TableJoin & table_join,
 }
 
 /// A float key also matches a left key with the other sign of zero, so it is read from the right row. The other keys move
-/// with it to keep the key order that `MergeJoin` emits, which `JoinSwitcher` and `SpillingHashJoin` can switch to.
+/// with it to keep the key order that `MergeJoin` emits, which `JoinSwitcher` can switch to.
 static void moveKeysThatCannotBeRestoredFromLeft(
     const TableJoin & table_join,
     const Block & right_table_keys,
