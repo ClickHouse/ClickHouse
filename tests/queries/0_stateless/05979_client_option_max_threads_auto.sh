@@ -31,3 +31,13 @@ $CLICKHOUSE_CLIENT -q "
     SELECT 'definer view, N', auto FROM v_05979 SETTINGS max_threads = $threads;
     DROP VIEW v_05979;
 "
+
+# `clickhouse-local` applies the settings of the session to the next query the same way.
+$CLICKHOUSE_LOCAL -q "SET max_threads = 'auto'; SELECT 'local session', startsWith(value, 'auto(') FROM system.settings WHERE name = 'max_threads'"
+
+# A reset of an automatic value to the automatic default changes nothing, so `readonly` allows it.
+$CLICKHOUSE_CLIENT --max_threads=auto -q "
+    SET readonly = 1;
+    SET max_threads = DEFAULT;
+    SELECT 'readonly reset', startsWith(value, 'auto(') FROM system.settings WHERE name = 'max_threads';
+"

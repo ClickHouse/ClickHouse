@@ -312,7 +312,8 @@ void LocalConnection::sendQuery(
     /// user (the embedded client of the web terminal and the SSH interface).
     if (query_settings)
     {
-        SettingsChanges settings_changes = query_settings->changes();
+        /// The text of a `MaxThreads` setting, as in `TCPHandler`: an automatic value stays automatic.
+        SettingsChanges settings_changes = query_settings->changesPreservingAutoValues();
         query_context->checkSettingsConstraints(settings_changes, SettingSource::QUERY);
         query_context->applySettingsChanges(settings_changes);
     }

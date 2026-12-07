@@ -8,3 +8,5 @@ session auto, then N	1
 session N, then auto	1
 definer view	1
 definer view, N	0
+local session	1
+readonly reset	1

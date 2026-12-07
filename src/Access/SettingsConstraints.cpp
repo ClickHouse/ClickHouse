@@ -439,6 +439,11 @@ void SettingsConstraints::check(const Settings & current_settings, SettingsChang
     checkOrClamp(current_settings, changes, THROW_ON_VIOLATION, source);
 }
 
+static bool isMaxThreadsSetting(const Settings & current_settings, std::string_view name)
+{
+    return Settings::hasBuiltin(name) && current_settings.getTypeName(name) == "MaxThreads";
+}
+
 void SettingsConstraints::checkResetToDefault(const Settings & current_settings, const Settings & after_reset, const std::vector<String> & names, SettingSource source) const
 {
     /// A reset of a built-in setting is equivalent to assigning its declared default. The regular
@@ -452,12 +457,15 @@ void SettingsConstraints::checkResetToDefault(const Settings & current_settings,
     {
         if (settingIsBuiltin(name))
         {
-            check(current_settings, SettingChange{name, settingDefaultValue(name)}, source);
+            /// `auto` and a fixed count of the same number of threads differ only in their text (see `sameMaxThreadsText`), so
+            /// give a `MaxThreads` reset as text: an automatic value reset to an automatic default is then a no-op.
+            const bool max_threads = isMaxThreadsSetting(current_settings, name);
+            check(current_settings, SettingChange{name, max_threads ? Field(current_settings.getDefaultValueString(name)) : settingDefaultValue(name)}, source);
             /// A `Settings` setting can land on a value `compatibility` gives it instead, and a later change of
             /// `compatibility` moves it back to the declared default, so both values have to be allowed.
             /// `Settings` also owns some `merge_tree_`-prefixed names, so the prefix does not identify the class.
             if (Settings::hasBuiltin(name))
-                check(current_settings, SettingChange{name, after_reset.get(name)}, source);
+                check(current_settings, SettingChange{name, max_threads ? Field(after_reset.getValueString(name)) : after_reset.get(name)}, source);
             continue;
         }
 
@@ -626,11 +634,6 @@ Field castValueOfSetting(const String & name, const Field & value)
         return settingCastValueUtil(name, value);
     else
         return SettingsT::castValueUtil(name, value);
-}
-
-static bool isMaxThreadsSetting(const Settings & current_settings, std::string_view name)
-{
-    return Settings::hasBuiltin(name) && current_settings.getTypeName(name) == "MaxThreads";
 }
 
 /// Whether `change` gives a `MaxThreads` setting the text it has now: `auto(8)` and `8` differ. A value that the setting
