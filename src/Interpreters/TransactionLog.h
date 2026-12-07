@@ -104,7 +104,6 @@ private:
     LoggerPtr log;
 
     std::atomic<CSN> latest_snapshot;
-    /// Wakes `waitForCSNLoaded`.
     mutable std::mutex latest_snapshot_mutex;
     mutable std::condition_variable latest_snapshot_changed;
     Coordination::EventPtr log_updated_event = std::make_shared<Poco::Event>();
