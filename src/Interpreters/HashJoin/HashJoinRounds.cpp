@@ -76,10 +76,11 @@ size_t getQueryHardRoom()
 }
 
 /// The most that the keys or hashes built for a whole block may take. They only save time, so they leave the query at least as
-/// much memory as they take.
-size_t maxSavedKeyBytes()
+/// much memory as they take, besides the `key_copy_bytes` that the insert of the block may copy into the arenas.
+size_t maxSavedKeyBytes(size_t key_copy_bytes = 0)
 {
-    return getQueryHardRoom() / 2;
+    const size_t room = getQueryHardRoom();
+    return room > key_copy_bytes ? (room - key_copy_bytes) / 2 : 0;
 }
 
 /// Acquires `bytes` from `budget` only if `smallest` also fits within the query and workload hard memory limits.
@@ -562,7 +563,9 @@ HashJoinPreparedBlock HashJoin::prepareWaitingBlock(
         JoinKeySketch & sketch = state.sketchOf(stream);
         /// The insert of an `ASOF` join reads the `ASOF` column too, and that of a block that stores no column takes its rows from
         /// the key columns, so nothing is built ahead for them.
-        const size_t max_saved_bytes = strictness == JoinStrictness::Asof || stored.columns.empty() ? 0 : maxSavedKeyBytes();
+        const size_t max_saved_bytes = strictness == JoinStrictness::Asof || stored.columns.empty()
+            ? 0
+            : maxSavedKeyBytes(state.string_keys ? keyColumnBytes(prepared.key_columns) : 0);
         /// Keys are built ahead for the insert only when they replace converted copies of all key columns, or when they are
         /// smaller than the key columns: building them again reads the longer values, a SipHash for a long string. Otherwise they
         /// would only duplicate the key columns that the stored block keeps.
@@ -788,7 +791,14 @@ void HashJoin::insertDirectly(
             strictness,
             getMapsKind(),
             [&]<JoinKind, JoinStrictness, typename Maps>()
-            { data->tables.front()->saveKeys<Maps>(insert_rows, saved_keys, nullptr, maxSavedKeyBytes(), /*keep_keys=*/true); });
+            {
+                data->tables.front()->saveKeys<Maps>(
+                    insert_rows,
+                    saved_keys,
+                    nullptr,
+                    maxSavedKeyBytes(state.string_keys ? keyColumnBytes(key_column_ptrs) : 0),
+                    /*keep_keys=*/true);
+            });
     }
 
     /// The tables do not grow below the fill limit of the round, so only the block is checked.
