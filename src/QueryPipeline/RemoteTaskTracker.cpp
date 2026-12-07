@@ -46,6 +46,7 @@ namespace FailPoints
 {
     extern const char distributed_plan_status_poll_pause_before_snapshot[];
     extern const char distributed_plan_status_poll_snapshot_fault[];
+    extern const char distributed_plan_cancel_query_lost[];
 }
 
 RemoteTaskTracker::RemoteTaskTracker(size_t workers, String unique_query_id_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
@@ -161,13 +162,14 @@ bool RemoteTaskTracker::waitForStage(const String & stage_name, std::optional<UI
     return stage_finished;
 }
 
-bool RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms)
+std::optional<String> RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms)
 {
     std::lock_guard g(lock);
     if (cancel_started)
-        return false;
-    opened_workers[endpoint_uri] = OpenedWorker{.token = token, .lease_ms = lease_ms, .renewed_at = std::chrono::steady_clock::now()};
-    return true;
+        return std::nullopt;
+    auto [it, _] = opened_workers.try_emplace(endpoint_uri,
+        OpenedWorker{.token = token, .lease_ms = lease_ms, .renewed_at = std::chrono::steady_clock::now()});
+    return it->second.token;
 }
 
 bool RemoteTaskTracker::cancelStarted()
@@ -250,7 +252,7 @@ void RemoteTaskTracker::cancel()
         std::lock_guard g(lock);
         if (cancel_started)
             return;
-        /// Copied before `cancel_started` is set, so a failed allocation leaves the teardown to a later call.
+        /// Copied before `cancel_started` is set; when the copy throws, nothing is torn down, and the workers expire the query.
         /// Every worker the query was opened on gets an entry, also when all its tasks have ended.
         for (const auto & [endpoint_uri, worker] : opened_workers)
         {
@@ -267,6 +269,13 @@ void RemoteTaskTracker::cancel()
         for (auto & [_, worker] : polled_workers)
             worker.tasks.clear();
     }
+
+    /// Models `cancel_query` requests that do not reach the workers: only the cleanup stops their tasks.
+    fiu_do_on(FailPoints::distributed_plan_cancel_query_lost,
+    {
+        for (auto & worker_tasks : unfinished_tasks_by_worker)
+            worker_tasks.second.clear();
+    });
 
     for (auto & [endpoint_uri, unfinished] : unfinished_tasks_by_worker)
     {

@@ -103,8 +103,8 @@ public:
     std::vector<TaskStatus> getStatuses(const Strings & task_ids, UInt64 wait_milliseconds);
     /// Closes `token` to new starts and cancels its tasks; an unknown token is ignored.
     void cancelQuery(const String & unique_query_id, const String & token);
-    /// Closes `token` and drops its tasks, a running one when it ends; the query's slot is free once none is left. An unknown token
-    /// is ignored.
+    /// Closes `token`, cancels its tasks still running and drops them once they have ended; the query's slot is free once none is
+    /// left. An unknown token is ignored.
     void cleanupQuery(const String & unique_query_id, const String & token);
 
     void shutdown();
@@ -202,8 +202,10 @@ private:
     /// Closes the query and returns the cancellations of its registered tasks, to be called outside the lock.
     std::vector<std::shared_ptr<TaskCancellation>> closeQueryLocked(WorkerQueryController & query) TSA_REQUIRES(tasks_mutex);
 
-    /// Releases the query: forgets its tasks, and drops the controller once none of them is left.
-    void releaseQueryLocked(const String & token, WorkerQueryController & query) TSA_REQUIRES(tasks_mutex);
+    /// Closes and releases the query: forgets its tasks, and drops the controller once none of them is left. Returns the
+    /// cancellations of its registered tasks, to be called outside the lock.
+    std::vector<std::shared_ptr<TaskCancellation>> releaseQueryLocked(const String & token, WorkerQueryController & query)
+        TSA_REQUIRES(tasks_mutex);
 
     /// Drops the released controller of `token` once none of its tasks is left.
     void dropQueryIfDoneLocked(const String & token) TSA_REQUIRES(tasks_mutex);

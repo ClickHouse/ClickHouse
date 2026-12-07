@@ -24,8 +24,8 @@ public:
     WorkerQueryController(String unique_query_id_, UInt64 lease_ms_)
         : unique_query_id(std::move(unique_query_id_))
         , lease_ms(lease_ms_)
+        , expires_at(std::chrono::steady_clock::now() + std::chrono::milliseconds(lease_ms_))
     {
-        renew();
     }
 
     [[nodiscard]] const String & getUniqueQueryId() const { return unique_query_id; }
@@ -43,10 +43,12 @@ public:
     void close() { open = false; }
     [[nodiscard]] bool expired(std::chrono::steady_clock::time_point now) const { return lease_ms != 0 && now >= expires_at; }
 
+    /// An expired query is not revived: starts already refuse it, and the expiry loop cancels it at its next round.
     void renew()
     {
-        if (open && lease_ms != 0)
-            expires_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(lease_ms);
+        const auto now = std::chrono::steady_clock::now();
+        if (open && lease_ms != 0 && !expired(now))
+            expires_at = now + std::chrono::milliseconds(lease_ms);
     }
 
     /// Set by the cleanup or the expiry: the controller is dropped once none of its tasks is left.

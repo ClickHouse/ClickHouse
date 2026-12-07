@@ -13,3 +13,9 @@
 │ expired_while_running │     2 │        2 │       0 │              2 │              2 │           2 │           0 │
 │ renewed_while_waiting │     2 │        2 │       1 │              2 │              0 │           2 │           1 │
 └───────────────────────┴───────┴──────────┴─────────┴────────────────┴────────────────┴─────────────┴─────────────┘
+-- cancel_query_lost: no worker gets cancel_query (cancelled = 0), so the readers still run at the cleanup on every worker
+-- (cleaned_up_while_running = opened); the cleanup cancels them, and each worker drops the query once they have ended
+-- (ended_after_cleanup = opened).
+┌─opened─┬─cancelled─┬─cleaned_up_while_running─┬─ended_after_cleanup─┐
+│      2 │         0 │                        2 │                   2 │
+└────────┴───────────┴──────────────────────────┴─────────────────────┘

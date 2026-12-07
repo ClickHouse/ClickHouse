@@ -19,7 +19,8 @@ struct OpenedQuery
     UInt64 lease_ms = 0;
 };
 
-/// Opens the query `unique_query_id` on the worker. Retried: each try opens it under a new token, and the unused ones expire.
+/// Opens the query `unique_query_id` on the worker. Retried: each try opens it under a new token, and the worker drops an unused
+/// one, with its `max_queries` slot, when its lease ends, never with a lease of 0.
 OpenedQuery openQuery(const String & endpoint_uri, const String & unique_query_id, const ContextPtr & context);
 
 /// Sends `start_tasks` with the tasks of `batch`, all of the query `unique_query_id` open under `token` on this worker.
@@ -36,7 +37,7 @@ std::vector<DistributedQueryTaskStatusEntry> getTaskStatuses(const String & endp
 /// Closes `token` to new starts and cancels its tasks on the worker.
 void cancelQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);
 
-/// Closes `token` and drops its tasks on the worker, a running one when it ends.
+/// Closes `token` on the worker, cancels its tasks and drops them, a running one once it ends.
 void cleanupQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);
 
 /// Extends the lease of the query open under `token`; false when the worker no longer knows it.

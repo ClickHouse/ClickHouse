@@ -265,7 +265,7 @@ bool StatelessTaskExecutor::renewQuery(const String & unique_query_id, const Str
 {
     std::lock_guard lock(tasks_mutex);
     auto * query = findQueryLocked(unique_query_id, token);
-    if (!query)
+    if (!query || query->expired(std::chrono::steady_clock::now()))
         return false;
     query->renew();
     return true;
@@ -571,15 +571,17 @@ void StatelessTaskExecutor::cancelQuery(const String & unique_query_id, const St
         cancellation->cancel();
 }
 
-void StatelessTaskExecutor::releaseQueryLocked(const String & token, WorkerQueryController & query)
+std::vector<std::shared_ptr<StatelessTaskExecutor::TaskCancellation>> StatelessTaskExecutor::releaseQueryLocked(
+    const String & token, WorkerQueryController & query)
 {
-    query.close();
+    auto cancellations = closeQueryLocked(query);
     query.release();
     /// Copied: forgetting the query's last task drops the controller.
     const auto task_ids = query.getTaskIds();
     for (const auto & task_id : task_ids)
         forgetTaskLocked(task_id);
     dropQueryIfDoneLocked(token);
+    return cancellations;
 }
 
 void StatelessTaskExecutor::dropQueryIfDoneLocked(const String & token)
@@ -594,17 +596,31 @@ void StatelessTaskExecutor::dropQueryIfDoneLocked(const String & token)
     query_controllers.erase(it);
 }
 
+/// TODO AI made this decision: the cleanup also cancels, so the tasks stop when the coordinator's `cancel_query` did not arrive.
 void StatelessTaskExecutor::cleanupQuery(const String & unique_query_id, const String & token)
 {
-    std::lock_guard lock(tasks_mutex);
-    auto * query = findQueryLocked(unique_query_id, token);
-    if (!query)
+    std::vector<std::shared_ptr<TaskCancellation>> cancellations;
     {
-        LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaning up query {}: token {} is unknown", unique_query_id, token);
-        return;
+        std::lock_guard lock(tasks_mutex);
+        auto * query = findQueryLocked(unique_query_id, token);
+        if (!query)
+        {
+            LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaning up query {}: token {} is unknown", unique_query_id, token);
+            return;
+        }
+        size_t running = 0;
+        for (const auto & task_id : query->getTaskIds())
+        {
+            auto it = tasks.find(task_id);
+            if (it != tasks.end() && it->second->completion_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                ++running;
+        }
+        LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaned up query {} under token {}: {} tasks still running", unique_query_id, token, running);
+        cancellations = releaseQueryLocked(token, *query);
     }
-    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cleaned up query {} under token {}", unique_query_id, token);
-    releaseQueryLocked(token, *query);
+    /// Outside the lock, as in `cancelQuery`.
+    for (const auto & cancellation : cancellations)
+        cancellation->cancel();
 }
 
 void StatelessTaskExecutor::expireQueries()
@@ -631,9 +647,11 @@ void StatelessTaskExecutor::expireQueries()
                 cancellations.insert(cancellations.end(), cancelled.begin(), cancelled.end());
                 continue;
             }
-            /// Closed one round before at least, so the final statuses of its tasks could still be collected.
+            /// Closed by an earlier round, or by `cancel_query`, which comes with most of the lease left, as the coordinator renews
+            /// every third of it: either way the final statuses of its tasks could be collected meanwhile.
             LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Dropped expired query {} under token {}", query.getUniqueQueryId(), token);
-            releaseQueryLocked(token, query);
+            auto released = releaseQueryLocked(token, query);
+            cancellations.insert(cancellations.end(), released.begin(), released.end());
         }
     }
     /// Outside the lock, as in `cancelQuery`.
