@@ -8,6 +8,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Common/Exception.h>
+#include <Common/maskSensitiveQueryParameters.h>
 
 #include <roaring/roaring64map.hh>
 
@@ -99,10 +100,10 @@ void checkIcebergDeletionVectorBlob(
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
             "Iceberg deletion vector of data file '{}' points at offset {} and size {} of Puffin file '{}', "
             "which is not a deletion vector blob in its footer",
-            data_file.serialize(),
+            data_file,
             content_offset,
             content_size_in_bytes,
-            puffin_file.serialize());
+            puffin_file);
 
     const String & referenced_data_file = it->second.referenced_data_file;
     if (referenced_data_file == data_file.serialize())
@@ -120,10 +121,10 @@ void checkIcebergDeletionVectorBlob(
         ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
         "Iceberg deletion vector of data file '{}' points at the blob at offset {} of Puffin file '{}', "
         "whose `referenced-data-file` is '{}'",
-        data_file.serialize(),
+        data_file,
         content_offset,
-        puffin_file.serialize(),
-        referenced_data_file);
+        puffin_file,
+        maskCredentialsInURI(referenced_data_file));
 }
 
 }
