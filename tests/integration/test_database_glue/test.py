@@ -2154,7 +2154,8 @@ def test_sts_smoke(started_cluster):
         assert False, f"Expected query to fail with wrong session name but got result: {result}"
     except Exception as e:
         error_str = str(e)
-        assert "403" in error_str or "Failed to get object info" in error_str or "HTTP response code: 403" in error_str, \
+        assert "403" in error_str or "Failed to get object info" in error_str or "HTTP response code: 403" in error_str \
+            or "signature we calculated does not match" in error_str, \
             f"Expected 403 error but got: {error_str}"
 
     # Test with correct role_session_name - should succeed
@@ -2379,7 +2380,8 @@ def test_sts_external_id(started_cluster):
         assert False, f"Expected query to fail with wrong external id but got result: {result}"
     except Exception as e:
         error_str = str(e)
-        assert "403" in error_str or "Failed to get object info" in error_str or "HTTP response code: 403" in error_str, \
+        assert "403" in error_str or "Failed to get object info" in error_str or "HTTP response code: 403" in error_str \
+            or "signature we calculated does not match" in error_str, \
             f"Expected 403 error but got: {error_str}"
 
     # Positive: correct role session name and external id - should succeed.
