@@ -634,8 +634,8 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 return [nested_deserialize](IColumn & column, avro::Decoder & decoder)
                 {
                     readUnionIndex(decoder, 1);
-                    nested_deserialize(column, decoder);
-                    return true;
+                    /// A `null` branch asks for the default of the column by returning `false`.
+                    return nested_deserialize(column, decoder);
                 };
             }
 

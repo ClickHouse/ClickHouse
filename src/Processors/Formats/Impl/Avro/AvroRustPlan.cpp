@@ -1367,10 +1367,10 @@ Plan::Impl::Reader Plan::Impl::createReaderImpl(Node node, const DataTypePtr & t
             {
                 addNode(node, AVRO_ACTION_UNION, AVRO_NO_SINK, AVRO_NO_SINK, 0, 1);
                 auto nested_reader = createReader(node.child(0), type);
+                /// A `null` branch asks for the default of the column by returning `false`.
                 return [nested = std::move(nested_reader)](IColumn & column)
                 {
-                    nested(column);
-                    return true;
+                    return nested(column);
                 };
             }
             if (value_validator)
