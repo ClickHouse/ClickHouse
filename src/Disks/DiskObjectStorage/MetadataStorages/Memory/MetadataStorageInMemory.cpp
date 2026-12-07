@@ -5,12 +5,9 @@
 #include <Common/logger_useful.h>
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
 
-#include <filesystem>
 #include <ranges>
 #include <set>
 #include <shared_mutex>
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -182,7 +179,7 @@ DirectoryIteratorPtr MetadataStorageInMemory::iterateDirectory(const std::string
             prefix += '/';
     }
 
-    std::vector<fs::path> paths;
+    std::vector<std::string> paths;
     paths.reserve(children.size());
     for (auto & child : children)
         paths.emplace_back(prefix + child);
@@ -608,20 +605,20 @@ void MetadataStorageInMemoryTransaction::createDirectoryRecursive(const std::str
 {
     operations.emplace_back([this, path]()
     {
-        fs::path p(path);
+        /// Split in string space rather than through `std::filesystem::path`: these are logical
+        /// metadata paths, always separated by `/`, and on Windows `std::filesystem::path` would
+        /// also split on a backslash and decode the bytes through the active code page.
         std::string accumulated;
-        for (const auto & component : p)
+        if (path.starts_with('/'))
+            accumulated = "/";
+        for (const auto component : std::views::split(std::string_view(path), '/'))
         {
-            if (component == "/")
-            {
-                accumulated = "/";
-                continue;
-            }
-            /// A trailing slash yields an empty last component (`a/` iterates as `a`, ``), which
+            /// Repeated or trailing slashes yield empty components (`a/` splits as `a`, ``), which
             /// would otherwise create a bogus `a//` entry: an empty-named child of `a/`.
             if (component.empty())
                 continue;
-            accumulated += component.string() + "/";
+            accumulated.append(component.begin(), component.end());
+            accumulated += '/';
 
             /// Match `DiskLocal::createDirectories` semantics: refuse to traverse a path component
             /// that already exists as a file. Without this check, `createDirectoryRecursive("a/b")`
