@@ -161,25 +161,31 @@ bool injectRequiredColumnsRecursively(
             add_column(column_name);
             return true;
         }
-        else if (!column_in_part && column_in_storage->isSubcolumn()
-            && !(alter_conversions && alter_conversions->isColumnDropped(column_name_in_part, share_nested)))
+        else if (auto source_of_omitted_subcolumn = !column_in_part && column_in_storage->isSubcolumn()
+                && !(alter_conversions && alter_conversions->isColumnDropped(column_name_in_part, share_nested))
+                ? getSourceOfSubcolumnInPart(
+                    storage_snapshot, *column_in_storage, tryGetColumnTypeInPart(data_part_info_for_reader, column_name_in_part),
+                    alter_conversions)
+                : std::nullopt;
+            source_of_omitted_subcolumn)
         {
             /// The part omitted the column: its source is filled from the default the part recorded, as the column is.
-            auto type_in_part = tryGetColumnTypeInPart(data_part_info_for_reader, column_name_in_part);
-            if (auto source = getSourceOfSubcolumnInPart(storage_snapshot, *column_in_storage, type_in_part, alter_conversions))
-            {
-                add_column(column_name);
-                add_column(*source);
-                return false;
-            }
-
-            if (!(alter_conversions && alter_conversions->isColumnDropped(column_in_storage->getNameInStorage(), share_nested))
-                && isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
-            {
-                /// Filled from the marker, the parent is converted and the subcolumn extracted from it; a marker is not a physical column.
+            add_column(column_name);
+            add_column(*source_of_omitted_subcolumn);
+            return false;
+        }
+        else if (const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(column_name_in_part);
+            missing && !missing->type_name.empty()
+            && !(alter_conversions
+                 && (alter_conversions->isColumnDropped(column_name_in_part, share_nested)
+                     || alter_conversions->isColumnDropped(column_in_storage->getNameInStorage(), share_nested))))
+        {
+            /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks is extracted from
+            /// the converted parent. A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
+            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
                 add_column(column_in_storage->getNameInStorage());
-                return false;
-            }
+            else
+                add_column(column_name);
         }
     }
 
