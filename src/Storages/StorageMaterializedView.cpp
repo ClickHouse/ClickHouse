@@ -856,7 +856,7 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
     refresh_context->setCurrentQueryId("");
     /// Use the database where the materialized view is created to run the select query in the refresh task
     refresh_context->setCurrentDatabase(getStorageID().database_name);
-    /// Use the same metadata snapshot for SQL SECURITY and the SELECT settings/query.
+    /// One metadata snapshot for `SQL SECURITY` and the `SELECT`.
     out_select_query = view_metadata->getSelectQuery().select_query->clone();
     InterpreterSetQuery::applySettingsFromQuery(out_select_query, refresh_context);
     return refresh_context;

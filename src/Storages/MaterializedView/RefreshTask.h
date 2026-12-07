@@ -314,7 +314,7 @@ private:
             None,
             /// doScheduling() decided to run a refresh, executeRefresh() didn't start yet.
             Requested,
-            /// The scheduler has not resolved query-slot admission yet.
+            /// Waiting for a query slot.
             WaitingForResource,
             /// executeRefresh() is in progress.
             Running,
@@ -337,7 +337,6 @@ private:
         StopSource cancel_ddl_queries;
         Progress progress;
 
-        /// Only the classifier and admission outcome survive the resource wait, not a query context.
         std::unique_ptr<AsyncQuerySlot> query_slot;
         std::exception_ptr admission_exception;
 

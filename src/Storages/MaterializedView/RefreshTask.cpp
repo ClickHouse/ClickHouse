@@ -160,9 +160,8 @@ namespace FailPoints
     extern const char refresh_mv_pause_after_running_written[];
 }
 
-/// The scheduler only publishes an outcome and wakes the refresh scheduling task. It never runs
-/// user callbacks or takes RefreshTask::mutex. The classifier keeps the queue and constraints alive
-/// even after this object is transferred to the process list.
+/// Asynchronous admission of a refresh: the scheduler thread only records the outcome and wakes the
+/// refresh scheduling task. Holds the classifier, which keeps the queue alive while the slot is held.
 class RefreshTask::AsyncQuerySlot final : public QuerySlotBase
 {
 public:
@@ -176,8 +175,7 @@ public:
     {
         cancel();
         std::unique_lock lock(slot_mutex);
-        /// Cancellation may lose to dequeue. Wait only for that in-flight scheduler notification,
-        /// never for admission, and keep both the task and classifier alive until it has returned.
+        /// Wait for a scheduler callback in flight, never for admission.
         cv.wait(lock, [this] { return ready; });
         release();
     }
@@ -189,12 +187,11 @@ public:
         ready = false;
         try
         {
-            /// Stamp the query's scheduling context and state, as synchronous `QuerySlot` admission does.
             link.enqueue(this);
         }
         catch (...)
         {
-            /// A throwing enqueue did not publish the request. Resolve it as an admission error.
+            /// The request was not enqueued: report a failed admission.
             failed(std::current_exception());
         }
     }
@@ -283,8 +280,7 @@ private:
         }
         catch (...)
         {
-            /// Preserve an original admission error. The already-armed scheduling check will
-            /// consume this failure, so it neither escapes the scheduler nor strands a slot.
+            /// Must not throw on the scheduler thread: the armed scheduling check reports the error.
             if (!exception)
                 exception = std::current_exception();
         }
@@ -642,7 +638,7 @@ void RefreshTask::shutdown()
 
     {
         std::lock_guard guard(mutex);
-        /// Quiesce any scheduler notification before the final Keeper reconciliation or destruction.
+        /// Wait for a scheduler callback in flight before the final Keeper update.
         execution.query_slot.reset();
         execution.admission_exception = nullptr;
     }
@@ -859,8 +855,7 @@ void RefreshTask::pause()
     /// If `stop_requested` was already set (e.g. by `SYSTEM STOP VIEW`), this is a no-op.
     if (std::exchange(scheduling.stop_requested, true))
         return;
-    /// A query slot can be granted before the execution task starts. Cancel both queued
-    /// admission and that dispatch window; neither has started refreshing the target yet.
+    /// Cancel a refresh that has not started executing, even if its slot is already granted.
     if (execution.query_slot
         && (execution.state == ExecutionState::State::WaitingForResource
             || execution.state == ExecutionState::State::Requested))
@@ -1178,9 +1173,7 @@ void RefreshTask::doScheduling(bool is_shutdown)
 
             if (execution.query_slot->isReady())
             {
-                /// Cancellation can race with scheduler dequeue. If stop/pause won before execution
-                /// started, release even a concurrently granted slot here instead of dispatching a
-                /// backlogged RefreshExec merely to observe the cancellation.
+                /// Cancelled before execution: release even a granted slot, without waiting for a pool worker.
                 if (execution.interrupt_execution.load())
                 {
                     execution.query_slot.reset();
@@ -1196,16 +1189,14 @@ void RefreshTask::doScheduling(bool is_shutdown)
                 }
                 else
                 {
-                    /// Resolve admission before coordination early returns as well: losing Keeper
-                    /// capabilities or ownership must not strand an already-cancelled attempt.
+                    /// Dispatch now, as the coordination checks below may return early.
                     execution_task->schedule();
                     execution.state = ExecutionState::State::Requested;
                 }
             }
             else
             {
-                /// Completion normally wakes us immediately. Keep a scheduled check both as a
-                /// fallback wake-up and to enforce the admission deadline without blocking a worker.
+                /// A fallback wake-up, which also enforces the admission deadline without blocking a worker.
                 scheduling_task->scheduleAfter(execution.query_slot->nextCheckDelayMs());
             }
         }
@@ -1741,7 +1732,7 @@ void RefreshTask::doScheduling(bool is_shutdown)
                             ? std::chrono::steady_clock::now() + saturatedMilliseconds(admission_timeout_ms)
                             : std::chrono::steady_clock::time_point::max();
 
-                        /// Arm before enqueue: completion (including failure) may happen immediately.
+                        /// Arm the check before the enqueue, which may complete at once.
                         scheduling_task->scheduleAfter(
                             admission_timeout_ms ? std::max<UInt64>(1, std::min<UInt64>(1000, admission_timeout_ms)) : 1000);
                         execution.query_slot = std::make_unique<AsyncQuerySlot>(*this, std::move(classifier), link,
@@ -1939,8 +1930,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
         if (admission_exception)
             std::rethrow_exception(admission_exception);
 
-        /// Do not retain the pre-admission context across the wait: SQL SECURITY, the SELECT and
-        /// the database may have changed. Build a fresh, internally consistent definition now.
+        /// Build the context after the wait, so that it matches the current definition of the view.
         ASTPtr select_query;
         refresh_context = view->createRefreshContext(log_comment, select_query);
         if (query_slot)
@@ -1980,8 +1970,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
         }
 
         {
-            /// Release admission before the target-table exchange or error cleanup. Planning may
-            /// fail before the slot is adopted by `ProcessList`, so cover both owners.
+            /// Release the slot before the table exchange or the cleanup, whichever of the two owns it.
             SCOPE_EXIT({
                 query_slot.reset();
                 if (process_list_entry)
@@ -2646,8 +2635,7 @@ void RefreshTask::interruptExecution()
     {
         if (execution.state == ExecutionState::State::Requested)
         {
-            /// Admission is resolved, but execution has not taken ownership yet. Release the slot
-            /// now even if `RefreshExec` is backlogged; its pending invocation observes cancellation.
+            /// Granted, but not yet taken by the execution: release the slot now.
             execution.query_slot.reset();
         }
         else
