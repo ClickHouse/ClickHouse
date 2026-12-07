@@ -13,6 +13,7 @@
 #include <Common/DateLUT.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
+#include <Common/maskURIPassword.h>
 #include <Common/StackTrace.h>
 #include <Common/logger_useful.h>
 
@@ -435,6 +436,8 @@ KafkaConsumer2::Stat KafkaConsumer2::getStat() const
 void KafkaConsumer2::setExceptionInfo(const std::string & text, bool with_stacktrace)
 {
     std::string enriched_text = text;
+    /// Errors of librdkafka do not come through `DB::Exception`, which masks credentials.
+    maskSecretsInText(enriched_text);
 
     if (with_stacktrace)
     {
