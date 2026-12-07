@@ -1020,9 +1020,15 @@ def test_freeze_recovery_skips_read_only_disk(started_cluster):
         ), "an unresolvable read-only disk must not be counted as broken"
         with pytest.raises(Exception) as unresolvable:
             instance.query("ALTER TABLE t_ro_skip FREEZE")
-        assert "Too many levels of symbolic links" in str(
-            unresolvable.value
-        ) or "ELOOP" in str(unresolvable.value), str(unresolvable.value)
+        # ELOOP as glibc and as the bundled musl word it.
+        assert any(
+            text in str(unresolvable.value)
+            for text in (
+                "Too many levels of symbolic links",
+                "Symbolic link loop",
+                "ELOOP",
+            )
+        ), str(unresolvable.value)
         # No identifier may have been handed out: no numeric backup directory, and
         # no counter VALUE. The counter FILE may exist and be empty - `Increment`
         # creates it before the scan that then fails, and an empty counter is one of
