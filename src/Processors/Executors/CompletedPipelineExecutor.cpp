@@ -70,7 +70,6 @@ void CompletedPipelineExecutor::initialize()
     data->executor = createExecutor(pipeline.processors, pipeline.process_list_element);
     data->executor->setReadProgressCallback(pipeline.getReadProgressCallback());
     data->executor->setStepProfiler(pipeline.getStepProfiler());
-    data->executor->setRemovedProcessorProfiles(pipeline.removed_processor_profiles);
 }
 
 void CompletedPipelineExecutor::execute()

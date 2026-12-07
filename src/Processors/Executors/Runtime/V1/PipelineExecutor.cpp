@@ -315,11 +315,6 @@ void PipelineExecutor::setStepProfiler(StepProfilerPtr step_profiler_)
     step_profiler = std::move(step_profiler_);
 }
 
-void PipelineExecutor::setRemovedProcessorProfiles(RemovedProcessorProfilesPtr profiles)
-{
-    graph->setRemovedProcessorProfiles(std::move(profiles));
-}
-
 void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
 {
     exception_callback = std::move(callback);
@@ -330,7 +325,10 @@ void PipelineExecutor::finalizeExecution()
     /// Stamped before the epilogue the output formats write in `onPipelineFinished` below, which is
     /// not part of the execution.
     if (step_profiler)
+    {
         step_profiler->markExecutionFinished();
+        step_profiler->addProcessors(graph->getProcessors());
+    }
 
     /// The output formats write their epilogue in `onPipelineFinished` below, and for some of them (`Parquet`,
     /// `ORC`, the parallel formatting) that is a substantial amount of work with its own memory, which used
@@ -629,7 +627,7 @@ void PipelineExecutor::initializeExecution(size_t num_threads, bool concurrency_
 
     Queue queue;
     Queue async_queue;
-    graph->initializeExecution(queue, async_queue, num_threads);
+    graph->initializeExecution(queue, async_queue, num_threads, process_list_element ? process_list_element->getContext() : nullptr, step_profiler.get());
 
     /// use_threads should reflect number of thread spawned and can grow with tasks.upscale(...).
     /// Starting from 1 instead of 0 is to tackle the single thread scenario, where no upscale() will

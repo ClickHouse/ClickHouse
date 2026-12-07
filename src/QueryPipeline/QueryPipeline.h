@@ -164,11 +164,8 @@ public:
 
     const Processors & getProcessors() const { return *processors; }
 
-    /// The profiles of the processors that the executor removed from the pipeline during execution, which
-    /// `getProcessors` no longer returns.
-    const RemovedProcessorProfiles & getRemovedProcessorProfiles() const { return *removed_processor_profiles; }
-
-    /// The profiles of every processor that the pipeline ran: the remaining ones and the removed ones.
+    /// The profiles of the processors in the pipeline. A processor that the executor removed from the pipeline
+    /// during execution was logged when it was removed.
     VectorWithMemoryTracking<ProcessorsProfileLogInfo> getProcessorsProfileLogInfo() const;
 
     /// For pulling pipeline, convert structure to expected.
@@ -189,8 +186,6 @@ private:
     StepProfilerPtr step_profiler;
 
     std::shared_ptr<Processors> processors;
-    /// Shared with the executor, which adds the profile of every processor that it removes from `processors`.
-    RemovedProcessorProfilesPtr removed_processor_profiles = std::make_shared<RemovedProcessorProfiles>();
 
     InputPort * input = nullptr;
 

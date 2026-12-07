@@ -951,10 +951,9 @@ Pipe QueryPipeline::toPipeWithOutputProcessor(QueryPipeline pipeline, ProcessorP
 VectorWithMemoryTracking<ProcessorsProfileLogInfo> QueryPipeline::getProcessorsProfileLogInfo() const
 {
     VectorWithMemoryTracking<ProcessorsProfileLogInfo> infos;
-    infos.reserve(processors->size() + removed_processor_profiles->size());
+    infos.reserve(processors->size());
     for (const auto & processor : *processors)
         infos.push_back(processor->getProcessorsProfileLogInfo());
-    infos.insert(infos.end(), removed_processor_profiles->begin(), removed_processor_profiles->end());
     return infos;
 }
 
