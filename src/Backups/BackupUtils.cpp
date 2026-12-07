@@ -1,3 +1,4 @@
+#include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupUtils.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
@@ -10,6 +11,8 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSQLSecurity.h>
+#include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Core/SettingsEnums.h>
 #include <Storages/StorageFactory.h>
@@ -208,7 +211,7 @@ AccessRightsElements getRequiredAccessToBackup(
     return required_access;
 }
 
-bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context)
+bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name)
 {
     auto adjust_before_comparison = [&](const IAST & query) -> boost::intrusive_ptr<ASTCreateQuery>
     {
@@ -228,6 +231,25 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     auto query2 = adjust_before_comparison(create_query_from_backup);
     if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
         return true;
+
+    /// A dictionary that reads from this server without credentials gets the default SQL security when it is created,
+    /// and so when it is restored, if `access_control_improvements.dictionaries_without_credentials_use_sql_security`
+    /// is enabled (see `InterpreterCreateQuery`): the user who restores it becomes its definer. The backup can be older
+    /// than that, or made with the setting disabled. Only the clause that this `RESTORE` writes is ignored: an existing
+    /// dictionary with another definer, or with `SQL SECURITY NONE`, reads its source as somebody else.
+    if (query1->is_dictionary && query2->is_dictionary && query1->sql_security && !query2->sql_security
+        && !restoring_user_name.empty()
+        && global_context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
+    {
+        const auto & sql_security = query1->sql_security->as<const ASTSQLSecurity &>();
+        if (sql_security.type == SQLSecurityType::DEFINER && sql_security.definer
+            && sql_security.definer->toString() == restoring_user_name)
+        {
+            query1->reset(query1->sql_security);
+            if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
+                return true;
+        }
+    }
 
     if (query1->is_time_series_table && query2->is_time_series_table)
     {
