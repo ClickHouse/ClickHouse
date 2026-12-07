@@ -1184,7 +1184,10 @@ IcebergRESTResponse IcebergRESTCatalogService::handleRegisterTable(const RoutedR
             "UnsupportedOperationException",
             fmt::format("Only format-version 2 is supported, got {}", format_version));
 
-    /// Step 4. Create the table in Keeper. The table location must be inside the warehouse and away from other tables.
+    /// Step 4. Check that the table location is inside the warehouse. Commits write new metadata files under it.
+    request.warehouse.validateTableLocation(location, uuid);
+
+    /// Step 5. Create the table in Keeper. The table location must be away from other tables.
     using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
     const auto outcome = request.warehouse.createTable(ns, namespace_state->uuid, name, {.uuid = uuid, .metadata_location = metadata_location}, location);
     switch (outcome.result)

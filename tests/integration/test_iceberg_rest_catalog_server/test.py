@@ -2006,6 +2006,16 @@ def test_register_table_rejects_bad_requests(started_cluster):
     cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
     assert_refused(f"s3://{BUCKET}/{key}", "Only format-version 2", error_type="UnsupportedOperationException")
 
+    # The table location in the file must be inside the warehouse and outside the reserved directory.
+    for name, location, message in [
+        ("outside", f"s3://{BUCKET}/outside/{ns}", "is outside base location"),
+        ("reserved", f"{BASE_LOCATION}/{ns}/{TABLES_DIRECTORY}/x", "contains reserved path component"),
+    ]:
+        data = json.dumps({**created["metadata"], "location": location}).encode()
+        key = f"my_warehouse/{ns}/{name}/metadata/v1.metadata.json"
+        cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
+        assert_refused(f"s3://{BUCKET}/{key}", message)
+
     # Two tables cannot share a location, so the same file cannot be registered twice.
     assert_refused(loc1, "overlaps")
     assert_refused(loc1, "overwrite is not supported", error_type="UnsupportedOperationException", overwrite=True)
