@@ -37,7 +37,7 @@ Expression (Project names)
                           ShuffleExchange
                             ReadFromMergeTree (ParallelRead default.orders)
                         Expression ((WHERE + Create result for always true EXISTS expression))
-                          Filter (((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + HAVING))
+                          Filter (((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + Projection)))) + HAVING))
                             Aggregating
                               Expression ((((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + HAVING) + (Before GROUP BY + Change column names to column identifiers)))
                                 ShuffleExchange
