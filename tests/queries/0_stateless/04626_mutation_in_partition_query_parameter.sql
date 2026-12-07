@@ -159,25 +159,8 @@ ALTER TABLE t_mutation_param_lossy_time64 DROP PARTITION {lossy_time:Time64(4)};
 SELECT count() FROM t_mutation_param_lossy_time64;
 DROP TABLE t_mutation_param_lossy_time64;
 
-DROP TABLE IF EXISTS t_mutation_param_lossy_array;
-CREATE TABLE t_mutation_param_lossy_array (ts Array(DateTime64(3, 'UTC')), k UInt8)
-ENGINE = MergeTree PARTITION BY ts ORDER BY k;
-INSERT INTO t_mutation_param_lossy_array VALUES (['2024-01-01 00:00:00.500'], 1);
-
-SET param_lossy_array = '[''2024-01-01 00:00:00.5009'']';
-ALTER TABLE t_mutation_param_lossy_array DROP PARTITION {lossy_array:Array(DateTime64(4, 'UTC'))}; -- { serverError INVALID_PARTITION_VALUE }
-SELECT count() FROM t_mutation_param_lossy_array;
-DROP TABLE t_mutation_param_lossy_array;
-
-DROP TABLE IF EXISTS t_mutation_param_lossy_tuple1;
-CREATE TABLE t_mutation_param_lossy_tuple1 (ts Tuple(DateTime64(3, 'UTC')), k UInt8)
-ENGINE = MergeTree PARTITION BY ts ORDER BY k;
-INSERT INTO t_mutation_param_lossy_tuple1 VALUES (tuple('2024-01-01 00:00:00.500'), 1);
-
-SET param_lossy_tuple1 = '(''2024-01-01 00:00:00.5009'')';
-ALTER TABLE t_mutation_param_lossy_tuple1 DROP PARTITION {lossy_tuple1:Tuple(DateTime64(4, 'UTC'))}; -- { serverError INVALID_PARTITION_VALUE }
-SELECT count() FROM t_mutation_param_lossy_tuple1;
-DROP TABLE t_mutation_param_lossy_tuple1;
+-- On 26.9 the strict conversion does not reject a lossy `DateTime64` scale reduction (it does on master since
+-- https://github.com/ClickHouse/ClickHouse/pull/106019), so a lossy value inside an `Array` or a `Tuple` is not checked here.
 
 DROP TABLE IF EXISTS t_mutation_param_lossy_dynamic;
 CREATE TABLE t_mutation_param_lossy_dynamic (ts DateTime64(3, 'UTC'), k UInt8)
