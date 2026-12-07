@@ -12,7 +12,7 @@
 
 #include <avro_rust.h>
 
-#include <lzma.h>
+#include <IO/LZMA/LZMA.h>
 #include <zlib.h>
 #include <zstd.h>
 
@@ -386,12 +386,11 @@ public:
     explicit XzStream(detail::RawPayload raw_)
         : CodecStream(raw_)
     {
-        const lzma_ret init = lzma_stream_decoder(&stream, XZ_MEMORY_LIMIT, LZMA_CONCATENATED);
-        if (init != LZMA_OK)
-            throwAvro(fmt::format("Cannot initialize the xz decoder: error code {}", static_cast<int>(init)));
+        LZMA::Status status = LZMA::Status::Ok;
+        decoder = LZMA::createStreamDecoder(XZ_MEMORY_LIMIT, LZMA::DECODER_CONCATENATED, status);
+        if (!decoder)
+            throwAvro(fmt::format("Cannot initialize the xz decoder: {}", LZMA::toString(status)));
     }
-
-    ~XzStream() override { lzma_end(&stream); }
 
     void produce(PODArray<UInt8> & out, size_t limit) override
     {
@@ -402,24 +401,24 @@ public:
             feed();
             output.ensureSpace();
 
-            const size_t out_space = output.space();
-            const size_t in_size = pending.size();
-            stream.next_in = reinterpret_cast<const uint8_t *>(pending.data());
-            stream.avail_in = in_size;
-            stream.next_out = reinterpret_cast<uint8_t *>(output.tail());
-            stream.avail_out = out_space;
+            const UInt8 * const in_begin = reinterpret_cast<const UInt8 *>(pending.data());
+            const UInt8 * in_pos = in_begin;
+            UInt8 * const out_begin = reinterpret_cast<UInt8 *>(output.tail());
+            UInt8 * out_pos = out_begin;
 
-            /// Concatenated streams end only at `LZMA_FINISH`, which says that no input follows the piece.
-            const lzma_ret ret = lzma_code(&stream, raw.left() == 0 ? LZMA_FINISH : LZMA_RUN);
-            const size_t produced = out_space - stream.avail_out;
-            const size_t consumed = in_size - stream.avail_in;
+            /// Concatenated streams end only at `Action::Finish`, which says that no input follows the piece.
+            const LZMA::Status status = decoder->code(
+                in_pos, in_begin + pending.size(), out_pos, out_begin + output.space(),
+                raw.left() == 0 ? LZMA::Action::Finish : LZMA::Action::Run);
+            const size_t produced = out_pos - out_begin;
+            const size_t consumed = in_pos - in_begin;
             output.produced(produced);
             pending = pending.subspan(consumed);
 
-            if (ret == LZMA_STREAM_END)
+            if (status == LZMA::Status::StreamEnd)
                 done = true;
-            else if (ret != LZMA_OK && ret != LZMA_BUF_ERROR)
-                throwAvro(fmt::format("Cannot read stream: lzma error code {}", static_cast<int>(ret)));
+            else if (status != LZMA::Status::Ok && status != LZMA::Status::BufferError)
+                throwAvro(fmt::format("Cannot read stream: lzma error: {}", LZMA::toString(status)));
             else if (produced == 0 && consumed == 0 && inputExhausted())
                 throwAvro("Cannot read stream: lzma error: unexpected end of data");
         }
@@ -427,7 +426,7 @@ public:
     }
 
 private:
-    lzma_stream stream = LZMA_STREAM_INIT;
+    LZMA::CoderPtr decoder;
 };
 
 std::unique_ptr<detail::PlainStream> makeStream(UInt32 codec, detail::RawPayload raw)

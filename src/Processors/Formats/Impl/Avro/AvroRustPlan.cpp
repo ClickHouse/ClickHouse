@@ -1162,7 +1162,7 @@ Plan::Impl::Reader Plan::Impl::createVariantReader(Node node, const DataTypePtr 
         blobs[i] = addSink(AVRO_SINK_BYTES);
         addNode(node.child(i), AVRO_ACTION_VALUE, blobs[i]);
     }
-    return [this, blobs, metadata_position, decoder = Parquet::VariantValueDecoder(type, String(current_column), Parquet::VariantSettings(settings))](IColumn & column)
+    return [this, blobs, metadata_position, decoder = Parquet::VariantValueDecoder(type, String(current_column), Parquet::VariantSettings(settings))](IColumn & column) mutable
     {
         const auto first = nextBytes(blobs[0]);
         const auto second = nextBytes(blobs[1]);
