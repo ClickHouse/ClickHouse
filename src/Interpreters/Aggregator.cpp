@@ -1802,6 +1802,27 @@ void NO_INLINE Aggregator::executeImplBatchNoAggregates(
         distinct_key_counter, method.data, state, *aggregates_pool};
 
     static constexpr bool prefetch_cells = prefetch && HasPrefetchMemberFunc<decltype(method.data), KeyHolder>;
+
+    if constexpr (Method::low_cardinality_optimization && !top_k && !prefetch_cells)
+    {
+        if (!all_keys_are_const)
+        {
+            state.forEachRowOfNewPosition(row_begin, row_end, [&](size_t i)
+            {
+                auto emplace_result = state.emplaceKey(method.data, i, *aggregates_pool);
+                if constexpr (State::has_mapped)
+                {
+                    if (emplace_result.isInserted())
+                        emplace_result.setMapped(place);
+                }
+
+                if (distinct_key_feed.counter && emplace_result.isInserted()) [[unlikely]]
+                    distinct_key_feed.addRow(i);
+            });
+            return;
+        }
+    }
+
     ColumnsHashing::LookAheadKeysFor<prefetch_cells, KeyHolder> look_ahead_keys(key_start);
 
     for (size_t i = key_start; i < key_end; ++i)
