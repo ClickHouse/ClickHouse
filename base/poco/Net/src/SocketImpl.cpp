@@ -723,7 +723,14 @@ int SocketImpl::sendNowUnthrottled(const void* buffer, int length)
 		_heldSendError = err;
 		return -1;
 	}
+	_bytesSentNow += static_cast<Poco::UInt64>(rc);
 	return rc;
+}
+
+
+Poco::UInt64 SocketImpl::bytesSentNow() const
+{
+	return _bytesSentNow;
 }
 
 

@@ -215,10 +215,12 @@ namespace Net
         int sendNow(const void * buffer, int length);
         int receiveNow(void * buffer, int length);
         void throwHeldSendError();
+        Poco::UInt64 bytesSentNow() const;
         /// The non-blocking calls of `SocketImpl` after the handshake; the first call installs a
         /// `NonBlockingFilterBIO`. `sendNow` writes one record at a time, only into an empty queue.
         /// The wait also reports data that OpenSSL has decrypted (`SSL_pending`). The wait and a
-        /// blocking receive send the queued bytes while they wait for data.
+        /// blocking receive send the queued bytes while they wait for data. `bytesSentNow` is the
+        /// count of the transport socket, to which the filter sends.
 
 
         void setBioMethod(const BIO_METHOD * method);

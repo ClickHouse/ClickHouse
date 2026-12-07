@@ -165,10 +165,20 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
     constexpr int select_write = Poco::Net::SocketImpl::SELECT_WRITE;
     auto & socket = *session.socket().impl();
 
-    /// The send timeout bounds the time without send progress; zero means no limit. Only sent bytes
-    /// are progress: response bytes and an empty send do not extend it.
+    /// The send timeout bounds the time without send progress; zero means no limit. Progress is a byte
+    /// given to the kernel: response bytes do not extend the timeout, and the held bytes that a TLS
+    /// socket sends in a wait or in a `sendNow` that returns 0 do.
     const Poco::Timespan::TimeDiff send_timeout = session.getSendTimeout().totalMicroseconds();
     Stopwatch without_progress;
+    Poco::UInt64 bytes_sent = socket.bytesSentNow();
+    const auto note_progress = [&]
+    {
+        const Poco::UInt64 now = socket.bytesSentNow();
+        if (now == bytes_sent)
+            return;
+        bytes_sent = now;
+        without_progress.restart();
+    };
 
     /// The server closed the connection without a response: the next send reports how it ended.
     bool peer_closed = false;
@@ -186,8 +196,10 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
 
         const bool watch_response = !peer_closed && !response_header_complete;
         const int ready = socket.waitForSendOrReceive(wait_left, select_write | (watch_response ? select_read : 0));
+        note_progress();
+        /// Without progress in the wait, the check above throws.
         if (ready == 0)
-            throw Poco::TimeoutException("Timeout while sending the HTTP request body");
+            continue;
 
         if (watch_response && (ready & select_read))
         {
@@ -204,6 +216,7 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
             continue;
 
         const int sent = session.sendNow(data, static_cast<std::streamsize>(size));
+        note_progress();
         if (sent < 0)
         {
             /// An answer that arrived before the reset is the result, not the send error.
@@ -218,7 +231,6 @@ void HTTPRequestBodyWriteBuffer::writeBody(const char * data, size_t size)
         {
             data += sent;
             size -= static_cast<size_t>(sent);
-            without_progress.restart();
         }
     }
 }

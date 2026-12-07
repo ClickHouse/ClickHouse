@@ -238,6 +238,11 @@ namespace Net
         virtual void throwHeldSendError();
         /// Throws the held send error, as `sendBytes` would.
 
+        virtual Poco::UInt64 bytesSentNow() const;
+        /// Returns the bytes that the non-blocking sends have given to the kernel. A TLS socket counts
+        /// the encrypted bytes, also the held ones that it sends later, in a wait or in a `sendNow`
+        /// that returns 0. A caller that measures send progress compares two values.
+
         virtual void setSendBufferSize(int size);
         /// Sets the size of the send buffer.
 
@@ -530,6 +535,8 @@ namespace Net
 
         /// The `errno` of the failed `sendNow`, or 0; cleared with a new descriptor.
         int _heldSendError = 0;
+        /// The bytes that `sendNowUnthrottled` has given to the kernel.
+        Poco::UInt64 _bytesSentNow = 0;
 
         friend class Socket;
         friend class SecureSocketImpl;
