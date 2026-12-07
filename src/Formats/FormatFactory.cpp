@@ -670,7 +670,7 @@ InputFormatPtr FormatFactory::getInputImpl(
     if (parallel_parsing && !is_json)
     {
         const auto & non_trivial_prefix_and_suffix_checker = creators.non_trivial_prefix_and_suffix_checker;
-        /// Disable parallel parsing for formats with a non-trivial `readPrefix` or `readSuffix`.
+        /// Disable parallel parsing for input formats with non-trivial readPrefix() and readSuffix().
         if (non_trivial_prefix_and_suffix_checker && non_trivial_prefix_and_suffix_checker(buf))
             parallel_parsing = false;
     }
