@@ -95,13 +95,14 @@ void RemoteTaskTracker::startPolling(const String & stage_name, const String & t
     enqueueGetStatus();
 }
 
-bool RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms)
+std::optional<String> RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms)
 {
     std::lock_guard g(lock);
     if (cancel_started)
-        return false;
-    opened_workers[endpoint_uri] = OpenedWorker{.token = token, .lease_ms = lease_ms, .renewed_at = std::chrono::steady_clock::now()};
-    return true;
+        return std::nullopt;
+    auto [it, _] = opened_workers.try_emplace(endpoint_uri,
+        OpenedWorker{.token = token, .lease_ms = lease_ms, .renewed_at = std::chrono::steady_clock::now()});
+    return it->second.token;
 }
 
 String RemoteTaskTracker::workerToken(const String & endpoint_uri)

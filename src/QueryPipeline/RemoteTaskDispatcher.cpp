@@ -225,9 +225,11 @@ std::optional<String> RemoteTaskDispatcher::openOnWorker(WorkerIndex worker, Wor
     const String unique_query_id_string = toString(unique_query_id);
     ProfileEvents::increment(ProfileEvents::DistributedPlanQueryOpenRequests);
     auto opened = openQuery(endpoint_uri, unique_query_id_string, context);
-    if (!running_tasks.addOpenedWorker(endpoint_uri, opened.token, opened.lease_ms))
+    auto token = running_tasks.addOpenedWorker(endpoint_uri, opened.token, opened.lease_ms);
+    if (token != opened.token)
     {
-        /// The teardown has already taken its list of workers, so this one is released here.
+        /// The teardown has already taken its list of workers, or the sender of another index of the same endpoint opened the
+        /// query there first, so this token is released here.
         try
         {
             ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCleanupRequests);
@@ -237,10 +239,11 @@ std::optional<String> RemoteTaskDispatcher::openOnWorker(WorkerIndex worker, Wor
         {
             tryLogCurrentException(logger, fmt::format("cleanupQuery on {}", endpoint_uri));
         }
-        return std::nullopt;
     }
+    if (!token)
+        return std::nullopt;
     std::lock_guard lock(queue.mutex);
-    queue.token = opened.token;
+    queue.token = token;
     return queue.token;
 }
 

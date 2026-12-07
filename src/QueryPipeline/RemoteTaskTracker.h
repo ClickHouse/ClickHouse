@@ -49,9 +49,10 @@ public:
     /// Polls a registered task once its worker has replied to the start: before that the worker answers `Unknown task`.
     void startPolling(const String & stage_name, const String & task_name);
 
-    /// Records that the query is open under `token` on the worker with a lease of `lease_ms` (0: it does not expire); false once
-    /// `cancel` started, and then the caller cleans the query up there itself.
-    [[nodiscard]] bool addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms);
+    /// Records that the query is open under `token` on the worker with a lease of `lease_ms` (0: it does not expire), and returns
+    /// the token its tasks start under there: the first one recorded for the endpoint, which several worker indices can share.
+    /// Nothing once `cancel` started. The caller cleans up `token` itself when it is not returned.
+    [[nodiscard]] std::optional<String> addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms);
 
     [[nodiscard]] bool cancelStarted();
 
