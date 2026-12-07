@@ -375,3 +375,16 @@ SELECT 'Enum result',
 FROM (SELECT materialize('{"e": "b", "x": "zzz"}')::JSON AS j);
 SELECT 'Enum result, rows', id, JSONExtract(j, 'e', 'Enum8(''a'' = 1, ''b'' = 2)'), JSONExtract(j, k, 'Enum8(''a'' = 1, ''b'' = 2)')
 FROM (SELECT number AS id, if(number % 2 = 0, '{"e": "b"}', '{"f": 1}')::JSON AS j, materialize('e') AS k FROM numbers(4)) ORDER BY id;
+
+-- A number stored for an `Enum` or a `FixedString` result gives what the parser gives for it: the default of the `Enum` for
+-- a number which is not one of its values (not the number itself, nor the number wrapped around), and the text of the number.
+SELECT 'Enum and FixedString from a number',
+    JSONExtract(j, 's', 'Enum8(''a'' = 1, ''b'' = 2)'), JSONExtract(toString(j), 's', 'Enum8(''a'' = 1, ''b'' = 2)'),
+    JSONExtract(j, 'big', 'Enum8(''a'' = 1, ''b'' = 2, ''c'' = 44)'), JSONExtract(toString(j), 'big', 'Enum8(''a'' = 1, ''b'' = 2, ''c'' = 44)'),
+    JSONExtract(j, 'one', 'Enum8(''a'' = 1, ''b'' = 2)'), JSONExtract(toString(j), 'one', 'Enum8(''a'' = 1, ''b'' = 2)'),
+    hex(JSONExtract(j, 's', 'FixedString(2)')), hex(JSONExtract(toString(j), 's', 'FixedString(2)')),
+    hex(JSONExtract(j, 's', 'LowCardinality(FixedString(2))')), hex(JSONExtract(j, 's', 'Nullable(FixedString(2))')),
+    JSONExtractCaseInsensitive(j, 'S', 'Enum8(''a'' = 1, ''b'' = 2)'), hex(JSONExtractCaseInsensitive(j, 'S', 'FixedString(2)'))
+FROM (SELECT materialize('{"s": 5, "big": 300, "one": 1}')::JSON AS j);
+SELECT 'Enum and FixedString from a number, rows', id, JSONExtract(j, k, 'Enum8(''a'' = 1, ''b'' = 2)'), hex(JSONExtract(j, k, 'FixedString(2)'))
+FROM (SELECT number AS id, if(number % 2 = 0, '{"s": 5}', '{"s": 2}')::JSON AS j, materialize('s') AS k FROM numbers(2)) ORDER BY id;

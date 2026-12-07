@@ -305,46 +305,28 @@ public:
         /// wraps the target in `Nullable` and so rejects the types that cannot be inside `Nullable`, such as
         /// `Array` and `Map`. A `Tuple` is not produced this way either, whatever its elements are: the stored
         /// value is an object, which cannot be cast to a `Tuple`, so the cast would silently give the default.
-        /// Those results are produced by the parser instead.
+        /// `Enum` and `FixedString` are excluded as well, because a cast of a stored number differs from what
+        /// the parser gives for it: the parser takes the default of an `Enum` for a number which is not one of
+        /// its values (the cast keeps it, or wraps it around), and the text of the number for a `FixedString`
+        /// (the cast gives zero bytes). Those results are produced by the parser instead.
         static bool canCastObjectSubcolumnTo(const DataTypePtr & type)
         {
             const DataTypePtr nested = removeNullable(removeLowCardinality(type));
-            return !isTuple(nested) && nested->canBeInsideNullable();
+            return !isTuple(nested) && !isEnum(nested) && !isFixedString(nested) && nested->canBeInsideNullable();
         }
 
         /// Casts the value stored at a path to the result type of the function, giving the default of the
         /// result type where the value is absent or cannot be converted - the same as for a JSON string.
         /// `accurateCastOrNull` cannot produce a `LowCardinality` type, so the cast is done to its dictionary
-        /// type and the result is converted afterwards. And the default of a type such as `Enum` is not the
-        /// zero that `removeNullable` would expose (it may be not a value of the `Enum` at all), so it is
-        /// inserted explicitly.
+        /// type and the result is converted afterwards. The types whose default is not the zero exposed by
+        /// `removeNullable` (such as `Enum`) are not read this way, see `canCastObjectSubcolumnTo`.
         static ColumnPtr castObjectSubcolumnTo(const ColumnPtr & column, const DataTypePtr & type, const DataTypePtr & result_type)
         {
             const DataTypePtr target = removeLowCardinality(result_type);
             ColumnPtr casted = castColumnAccurateOrNull({column, type, ""}, target);
 
             if (!target->isNullable())
-            {
-                casted = casted->convertToFullColumnIfConst();
-                const auto * nullable = typeid_cast<const ColumnNullable *>(casted.get());
-                if (nullable && !target->isDefaultInsertTrivial())
-                {
-                    const auto & null_map = nullable->getNullMapData();
-                    const IColumn & nested = nullable->getNestedColumn();
-                    auto with_defaults = target->createColumn();
-                    with_defaults->reserve(null_map.size());
-                    for (size_t i = 0; i < null_map.size(); ++i)
-                    {
-                        if (null_map[i])
-                            target->insertDefaultInto(*with_defaults);
-                        else
-                            with_defaults->insertFrom(nested, i);
-                    }
-                    casted = std::move(with_defaults);
-                }
-                else
-                    casted = removeNullable(casted);
-            }
+                casted = removeNullable(casted);
 
             if (!target->equals(*result_type))
                 casted = castColumn({casted, target, ""}, result_type);

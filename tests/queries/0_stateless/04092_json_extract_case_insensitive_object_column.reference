@@ -131,3 +131,6 @@ Enum result, rows	0	b	b
 Enum result, rows	1	a	a
 Enum result, rows	2	b	b
 Enum result, rows	3	a	a
+Enum and FixedString from a number	a	a	a	a	a	a	3500	3500	3500	3500	a	3500
+Enum and FixedString from a number, rows	0	a	3500
+Enum and FixedString from a number, rows	1	b	3200
