@@ -34,3 +34,30 @@ SYSTEM DISABLE FAILPOINT local_directory_sync_fail;
 SELECT count() FROM t_detach_fsync_error;
 
 DROP TABLE t_detach_fsync_error;
+
+-- A failed full-definition ATTACH has already attached the table and removed the marker,
+-- so the ATTACH after a plain DETACH must still sync the directory.
+SET allow_deprecated_database_ordinary = 1;
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (x UInt32) ENGINE = MergeTree ORDER BY x;
+INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.t VALUES (1);
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t PERMANENTLY;
+
+SYSTEM ENABLE FAILPOINT local_directory_sync_fail;
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (x UInt32) ENGINE = MergeTree ORDER BY x; -- { serverError CANNOT_FSYNC }
+
+-- Other tables have nothing to sync.
+SYSTEM ENABLE FAILPOINT local_directory_sync_fail;
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.u (x UInt32) ENGINE = Memory;
+SYSTEM DISABLE FAILPOINT local_directory_sync_fail;
+
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t;
+SYSTEM ENABLE FAILPOINT local_directory_sync_fail;
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t; -- { serverError CANNOT_FSYNC }
+SYSTEM DISABLE FAILPOINT local_directory_sync_fail;
+
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t;
+SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.t;
+
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
