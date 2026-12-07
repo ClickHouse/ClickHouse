@@ -36,7 +36,7 @@ std::shared_ptr<const StorageLimitsList> getLimitsOrEmpty(std::shared_ptr<const 
 bool hasSizeLimits(const StorageLimitsList & limits)
 {
     for (const auto & level : limits)
-        if (level.local_limits.size_limits.hasLimits())
+        if (level.local_limits.size_limits.hasLimits() || level.leaf_limits.hasLimits())
             return true;
 
     return false;
@@ -55,8 +55,12 @@ bool isSizeLimitReached(const StorageLimitsList & limits, const ReadSize & promi
 {
     bool is_reached = false;
     for (const auto & level : limits)
+    {
         is_reached = is_reached || !level.local_limits.size_limits.check(
             promised.rows, promised.bytes, "rows or bytes to read", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES);
+        is_reached = is_reached || !level.leaf_limits.check(
+            promised.rows, promised.bytes, "rows or bytes to read on leaf node", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES);
+    }
 
     return is_reached;
 }

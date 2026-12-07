@@ -29,6 +29,8 @@ ContextPtr makeStreamingContext(ContextPtr context_, const ProjectionDescription
     copy->setQueryMetadataCache(nullptr);
     copy->setSetting("max_rows_to_read", Field(UInt64(0)));
     copy->setSetting("max_bytes_to_read", Field(UInt64(0)));
+    copy->setSetting("max_rows_to_read_leaf", Field(UInt64(0)));
+    copy->setSetting("max_bytes_to_read_leaf", Field(UInt64(0)));
 
     if (projection)
     {
@@ -49,6 +51,8 @@ std::shared_ptr<const StorageLimitsList> makeReadRoundSizeLimits(const std::shar
     {
         limits.local_limits.size_limits.max_rows = 0;
         limits.local_limits.size_limits.max_bytes = 0;
+        limits.leaf_limits.max_rows = 0;
+        limits.leaf_limits.max_bytes = 0;
     }
 
     return result;
