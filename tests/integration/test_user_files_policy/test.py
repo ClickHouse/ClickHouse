@@ -1372,37 +1372,50 @@ def test_encrypted_disk_filelog_create_rejected_attach_kept():
     assert "not a plain local filesystem disk" in err, err
 
     # Simulate a table that existed before the policy was enabled: put its stored definition into
-    # the database metadata directory and replay it with a short `ATTACH`.
+    # the database metadata directory and replay it with a short `ATTACH`. An `Ordinary` database
+    # is used, because its stored definitions carry no UUID: in an `Atomic` database a short
+    # `ATTACH` expects the UUID of the table to be registered already (as for a detached table),
+    # and a hand-written definition with an unknown UUID is a logical error.
     # `metadata_path` is relative to the database disk (the server data directory here), while
     # `docker exec` runs in a different working directory, so make the path absolute.
-    metadata_path = node_encrypted.query(
-        "SELECT metadata_path FROM system.databases WHERE name = currentDatabase()"
-    ).strip()
-    metadata_dir = os.path.join("/var/lib/clickhouse/", metadata_path)
-    node_encrypted.exec_in_container(
-        [
-            "bash",
-            "-c",
-            f"echo \"ATTACH TABLE _ UUID '{uuid.uuid4()}' (x String) "
-            f"ENGINE = FileLog('filelog_enc_dir', 'CSV')\" > {metadata_dir.rstrip('/')}/filelog_enc.sql",
-        ]
+    node_encrypted.query("DROP DATABASE IF EXISTS filelog_enc_db SYNC")
+    node_encrypted.query(
+        "CREATE DATABASE filelog_enc_db ENGINE = Ordinary",
+        settings={"allow_deprecated_database_ordinary": 1},
     )
-    node_encrypted.query("ATTACH TABLE filelog_enc")
-    assert (
-        node_encrypted.query(
-            "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 'filelog_enc'"
+    try:
+        metadata_path = node_encrypted.query(
+            "SELECT metadata_path FROM system.databases WHERE name = 'filelog_enc_db'"
         ).strip()
-        == "FileLog"
-    )
-    # `contains_in_log` passes the pattern to `bash` in double quotes, so avoid the backticks.
-    assert node_encrypted.contains_in_log(
-        "the table will not read any data"
-    )
+        metadata_dir = os.path.join("/var/lib/clickhouse/", metadata_path).rstrip("/")
+        # The directory of an empty `Ordinary` database is created only with its first table.
+        node_encrypted.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"mkdir -p {metadata_dir} && "
+                "echo \"ATTACH TABLE filelog_enc (x String) ENGINE = FileLog('filelog_enc_dir', 'CSV')\" "
+                f"> {metadata_dir}/filelog_enc.sql",
+            ]
+        )
+        node_encrypted.query("ATTACH TABLE filelog_enc_db.filelog_enc")
+        assert (
+            node_encrypted.query(
+                "SELECT engine FROM system.tables WHERE database = 'filelog_enc_db' AND name = 'filelog_enc'"
+            ).strip()
+            == "FileLog"
+        )
+        # `contains_in_log` passes the pattern to `bash` in double quotes, so avoid the backticks.
+        assert node_encrypted.contains_in_log(
+            "the table will not read any data"
+        )
 
-    # The inert table can be detached, attached again and dropped.
-    node_encrypted.query("DETACH TABLE filelog_enc")
-    node_encrypted.query("ATTACH TABLE filelog_enc")
-    node_encrypted.query("DROP TABLE filelog_enc SYNC")
+        # The inert table can be detached, attached again and dropped.
+        node_encrypted.query("DETACH TABLE filelog_enc_db.filelog_enc")
+        node_encrypted.query("ATTACH TABLE filelog_enc_db.filelog_enc")
+        node_encrypted.query("DROP TABLE filelog_enc_db.filelog_enc SYNC")
+    finally:
+        node_encrypted.query("DROP DATABASE IF EXISTS filelog_enc_db SYNC")
 
 
 def test_local_count_from_cache_fast_path():
