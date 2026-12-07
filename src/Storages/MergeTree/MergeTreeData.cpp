@@ -5692,13 +5692,18 @@ try
             if (!areBackgroundWorkersEnabled())
                 return;
 
+            /// Under `leader_election`, detaching renames on shared object storage: only the leader may do it, and
+            /// only if it has finished the takeover of its leadership epoch before the part was read and is the
+            /// leader in the same epoch after that (see `may_change_loaded_part_on_storage` in
+            /// `loadOutdatedDataParts`). Otherwise the broken part is left in place.
+            const UInt64 load_epoch = currentLeadershipEpoch();
+            const bool is_writable_leader_before_load = isWritableLeaderAtEpoch(load_epoch);
+
             auto local_component_guard = Coordination::setCurrentComponent(component_name);
             loadUnexpectedDataPart(load_state);
 
             chassert(load_state.part);
-            /// Under `leader_election`, detaching renames on shared object storage; only the
-            /// lease-holding leader may do it. A follower leaves the broken part in place.
-            if (load_state.is_broken && mayMutateSharedStorage())
+            if (load_state.is_broken && is_writable_leader_before_load && isWritableLeaderAtEpoch(load_epoch))
                 load_state.part->renameToDetached("broken-on-start", /*ignore_error=*/ replicated); /// detached parts must not have '_' in prefixes
         }, Priority{});
     }
@@ -5881,10 +5886,18 @@ try
             /// lease or in an earlier epoch, another leader can then remove the directory and reuse its name for new
             /// data (the block numbers restart when a table starts empty), and this server can take the lease again
             /// before the result of the load is handled. Without `leader_election` the epoch is always zero.
+            ///
+            /// And the server must have finished the takeover of that epoch before the load, not only hold the lease:
+            /// between the acquisition of the lease and the end of the takeover it still has the directories as it
+            /// has listed them without the lease, so a part that is read then is not known to be the one that is on
+            /// the storage now, and only the takeover itself changes the storage (it detaches the broken parts and
+            /// removes the duplicate ones that it loads from its own listing). A load that has started earlier leaves
+            /// the part in place, as on a server that is not the leader.
             const UInt64 load_epoch = currentLeadershipEpoch();
-            auto may_change_loaded_part_on_storage = [this, load_epoch]
+            const bool is_writable_leader_before_load = isWritableLeaderAtEpoch(load_epoch);
+            auto may_change_loaded_part_on_storage = [this, load_epoch, is_writable_leader_before_load]
             {
-                return mayMutateSharedStorage() && currentLeadershipEpoch() == load_epoch;
+                return is_writable_leader_before_load && isWritableLeaderAtEpoch(load_epoch);
             };
 
             LoadPartResult res;
@@ -5924,8 +5937,8 @@ try
 
             ++num_loaded_parts;
             /// Under `leader_election`, detaching/removing parts mutates shared object storage,
-            /// which only the lease-holding leader may do, and only in the leadership epoch in which
-            /// the part was loaded (see `may_change_loaded_part_on_storage`). Otherwise the parts are
+            /// which only the leader may do, and only in the leadership epoch whose takeover it had
+            /// finished before the part was loaded (see `may_change_loaded_part_on_storage`). Otherwise the parts are
             /// loaded read-only and the broken/duplicate ones are left in place. The normal
             /// `preparePartForRemoval` path is itself read-only on a follower — it sets the
             /// removal TID in memory but does not persist it (see the function).

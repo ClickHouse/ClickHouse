@@ -1031,6 +1031,16 @@ public:
     /// where the epoch is 0.
     bool holdsLeaseOfEpoch(UInt64 epoch) const;
 
+    /// Whether this server is the leader that has finished the takeover synchronization of the leadership epoch
+    /// `epoch`. Then what the server has in memory was reconciled with the shared storage in this epoch (the takeover
+    /// reloads the parts and the mutations), and only this server has changed the storage since then.
+    /// Holding the lease (`holdsLeaseOfEpoch`, `mayMutateSharedStorage`) is less than that: a server holds it during
+    /// the takeover as well, when it still has the parts as it had them without the lease, and only the takeover
+    /// itself may change the storage. So anything else that changes the storage in the background because of what
+    /// the server has in memory (the loaders of the outdated and of the unexpected parts) asks this.
+    /// Always true without `leader_election`, where the epoch is 0.
+    virtual bool isWritableLeaderAtEpoch(UInt64 /*epoch*/) const { return true; }
+
     /// A failed operation of the leadership epoch `epoch` left on the shared storage parts that this server no
     /// longer has in memory (see `Transaction::undoPublishedRenames`). The server must not go on as the leader of
     /// that epoch with a set of parts that differs from the storage: it stops writing at once, and the takeover

@@ -358,7 +358,7 @@ private:
     /// (always true without `leader_election`). Then what the node has in memory was reconciled with the shared
     /// storage in this epoch (the takeover reloads the parts and the mutations, see `loadMutations`), and only this
     /// node has changed the storage since then.
-    bool isWritableLeaderAtEpoch(UInt64 epoch) const;
+    bool isWritableLeaderAtEpoch(UInt64 epoch) const override;
 
     /// Under `leader_election`, only the lease-holding leader may mutate shared object storage
     /// (delete stale mutation/dedup files, rotate the deduplication log, repair/detach/remove
