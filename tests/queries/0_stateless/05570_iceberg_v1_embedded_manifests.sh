@@ -91,10 +91,11 @@ metadata_files v1
 echo '--- upgraded to format version 2'
 local_in v2 -q "SELECT * FROM icebergLocal('$LEGACY') ORDER BY id"
 # The embedded manifest and its data files are reachable, so the only orphan is an old unreferenced file.
+# The default `older_than` is relative to now, so it holds when the clock and the file times are shifted together.
 touch -d '2001-01-01 00:00:00' "$WORK/v2/$LEGACY/data/orphan.parquet"
 local_in v2 --allow_insert_into_iceberg=1 --allow_iceberg_remove_orphan_files=1 -q "
     CREATE TABLE t ENGINE = IcebergLocal('$LEGACY');
-    ALTER TABLE t EXECUTE remove_orphan_files(older_than = '2002-01-01 00:00:00', dry_run = 1)"
+    ALTER TABLE t EXECUTE remove_orphan_files(dry_run = 1)"
 rm "$WORK/v2/$LEGACY/data/orphan.parquet"
 error_code v2 --allow_insert_into_iceberg=1 -q "
     CREATE TABLE t ENGINE = IcebergLocal('$LEGACY');
