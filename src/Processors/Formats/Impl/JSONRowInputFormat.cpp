@@ -18,7 +18,7 @@ JSONRowInputFormat::JSONRowInputFormat(std::unique_ptr<PeekableReadBuffer> buf, 
 {
 }
 
-static bool tryReadJSONDataPrefix(ReadBuffer & in, NamesAndTypesList & metadata, const FormatSettings::JSON & settings)
+static bool tryReadWrappedJSONPrefix(ReadBuffer & in, NamesAndTypesList & metadata, const FormatSettings::JSON & settings)
 {
     return JSONUtils::checkAndSkipObjectStart(in)
         && JSONUtils::tryReadMetadata(in, metadata, settings)
@@ -46,7 +46,7 @@ bool JSONRowInputFormat::prepareParallelParsing(ReadBuffer & input, ReadBufferUn
     skipBOMIfExists(buf);
 
     NamesAndTypesList metadata;
-    return !JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl(buf) && !tryReadJSONDataPrefix(buf, metadata, settings.json);
+    return !JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl(buf) && !tryReadWrappedJSONPrefix(buf, metadata, settings.json);
 }
 
 void JSONRowInputFormat::readPrefix()
@@ -57,7 +57,7 @@ void JSONRowInputFormat::readPrefix()
     PeekableReadBufferCheckpoint checkpoint(*peekable_buf);
     NamesAndTypesList names_and_types_from_metadata;
 
-    if (tryReadJSONDataPrefix(*peekable_buf, names_and_types_from_metadata, format_settings.json))
+    if (tryReadWrappedJSONPrefix(*peekable_buf, names_and_types_from_metadata, format_settings.json))
     {
         data_in_square_brackets = true;
         if (validate_types_from_metadata)
