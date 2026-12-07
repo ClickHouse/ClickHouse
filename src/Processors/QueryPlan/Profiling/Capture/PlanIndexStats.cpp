@@ -42,7 +42,7 @@ std::string_view toString(MarkRanges::SearchAlgorithm search_algorithm)
     }
 }
 
-JSONBuilder::ItemPtr indexStatsToJSON(const PlanIndexStats & index_stats, bool with_addresses)
+JSONBuilder::ItemPtr indexStatsToJSON(const PlanIndexStats & index_stats)
 {
     if (index_stats.empty())
         return nullptr;
@@ -102,8 +102,7 @@ JSONBuilder::ItemPtr indexStatsToJSON(const PlanIndexStats & index_stats, bool w
             for (const auto & node_stat : stat.distributed)
             {
                 auto node_stat_map = std::make_unique<JSONBuilder::JSONMap>();
-                if (with_addresses)
-                    node_stat_map->add("Address", node_stat.address);
+                node_stat_map->add("Address", node_stat.address);
                 node_stat_map->add("Parts send", node_stat.num_parts_send);
                 node_stat_map->add("Parts received", node_stat.num_parts_received);
                 node_stat_map->add("Granules send", node_stat.num_granules_send);

@@ -538,8 +538,8 @@ def test_introspection():
         "SELECT * from system.grants WHERE user_name IN ('A', 'B') ORDER BY user_name, access_type, grant_option"
     ) == TSV(
         [
-            ["A", "\\N", "SELECT", "", "test", "table", "\\N", 0, 0, 0, 0],
-            ["B", "\\N", "CREATE", "", "\\N", "\\N", "\\N", 0, 1, 0, 0],
+            ["A", "\\N", "SELECT", "", "test", "table", "\\N", 0, 0, 0],
+            ["B", "\\N", "CREATE", "", "\\N", "\\N", "\\N", 0, 1, 0],
         ]
     )
 
@@ -702,7 +702,8 @@ def test_grant_current_grants_with_partial_revoke():
     assert instance.query("SHOW GRANTS FOR C") == TSV(
         [
             "GRANT SELECT ON *.* TO C",
-            "GRANT CREATE TABLE ON test.`table` TO C",
+            "REVOKE SELECT ON test.* FROM C",
+            "GRANT SELECT, CREATE TABLE ON test.`table` TO C",
         ]
     )
 

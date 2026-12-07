@@ -1731,6 +1731,7 @@ ContextData::ContextData(const ContextData &o) :
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
     totals_without_storage_access(o.totals_without_storage_access),
+    allow_expressions_in_input_data(o.allow_expressions_in_input_data),
     temp_data_on_disk(o.temp_data_on_disk),
     classifier(o.classifier),
     is_metadata_query(o.is_metadata_query),
@@ -10710,10 +10711,10 @@ const ServerSettings & Context::getServerSettings() const
     return shared->server_settings;
 }
 
-void Context::enablePlanLogCapture(const CollectedStatistics & collected)
+void Context::enablePlanLogCapture()
 {
-    query_plan_log_capture = std::make_shared<QueryPlanLogCapture>(collected);
-    setJoinAnalyzeMode(collected.join_matches ? JoinAnalyzeMode::Exact : JoinAnalyzeMode::Derived);
+    query_plan_log_capture = std::make_shared<QueryPlanLogCapture>();
+    setJoinAnalyzeMode(JoinAnalyzeMode::Derived);
 }
 
 QueryPlanLogCapturePtr Context::getPlanLogCapture() const

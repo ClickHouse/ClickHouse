@@ -2979,54 +2979,77 @@ def test_kafka_engine_put_errors_to_stream(kafka_cluster, create_query_generator
     "create_query_generator",
     [k.generate_old_create_table_query, k.generate_new_create_table_query],
 )
-def test_kafka_engine_put_errors_to_stream_enum_type_default(
+def test_kafka_values_format_does_not_interpret_expressions(
     kafka_cluster, create_query_generator
 ):
-    # The row of a message that fails to parse gets the type default: the smallest element of an Enum without 0.
+    # The `Values` format can interpret SQL expressions found in the data. The table consumes the messages in the
+    # background without a user, so an expression in a message would run with unrestricted access on behalf of
+    # whoever produced the message. Only literals are accepted there, whatever the format settings of the table say.
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
 
-    topic_name = "kafka_engine_put_errors_to_stream_enum" + k.get_topic_postfix(
+    topic_name = "kafka_values_format_no_expressions" + k.get_topic_postfix(
         create_query_generator
     )
     create_query = create_query_generator(
         kafka_table,
-        "i Int64, e Enum8('a' = 1, 'b' = 2)",
+        "key UInt64, value String",
         topic_list=topic_name,
         consumer_group=topic_name,
-        settings={"kafka_handle_error_mode": "stream"},
+        format="Values",
+        settings={
+            "kafka_handle_error_mode": "stream",
+            "input_format_values_interpret_expressions": 1,
+            "input_format_values_deduce_templates_of_expressions": 1,
+        },
     )
     instance.query(
         f"""
         DROP TABLE IF EXISTS test.{kafka_table};
         DROP TABLE IF EXISTS test.{kafka_table}_data;
+        DROP TABLE IF EXISTS test.{kafka_table}_secret;
+        CREATE TABLE test.{kafka_table}_secret (s String) ENGINE = Memory;
+        INSERT INTO test.{kafka_table}_secret VALUES ('top secret');
         {create_query};
-        CREATE MATERIALIZED VIEW test.{kafka_table}_data (i Int64, e Enum8('a' = 1, 'b' = 2), failed UInt8)
+        CREATE MATERIALIZED VIEW test.{kafka_table}_data (key UInt64, value String, message String, refused UInt8)
             ENGINE = MergeTree
-            ORDER BY i
-            AS SELECT i, e, length(_error) > 0 AS failed FROM test.{kafka_table};
-
-        DETACH TABLE test.{kafka_table} SYNC;
-        ATTACH TABLE test.{kafka_table};
+            ORDER BY (key, message)
+            AS SELECT key, value, _raw_message AS message, _error LIKE '%Only literals are accepted%' AS refused
+            FROM test.{kafka_table};
         """
     )
 
-    k.kafka_produce(kafka_cluster, topic_name, [json.dumps({"i": 1, "e": "b"}), "not json"])
+    # The value `1e1` is a literal which the streaming parser of `UInt64` does not take,
+    # so it goes through the SQL parser as the expressions do.
+    messages = [
+        "(1, 'a literal')",
+        f"(2, (SELECT s FROM test.{kafka_table}_secret))",
+        "(3, concat('a ', 'function'))",
+        "(1e1, 'a literal for the SQL parser')",
+    ]
+    k.kafka_produce(kafka_cluster, topic_name, messages)
     with k.existing_kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
         instance.query_with_retry(
             f"SELECT count() FROM test.{kafka_table}_data",
             retry_count=120,
             sleep_time=1,
-            check_callback=lambda x: int(x) == 2,
+            check_callback=lambda x: int(x) == len(messages),
         )
-        assert (
-            instance.query(f"SELECT i, e, failed FROM test.{kafka_table}_data ORDER BY i")
-            == "0\ta\t1\n1\tb\t0\n"
+        assert instance.query(
+            f"SELECT key, value, refused FROM test.{kafka_table}_data ORDER BY key, message"
+        ) == TSV(
+            [
+                [0, "", 1],
+                [0, "", 1],
+                [1, "a literal", 0],
+                [10, "a literal for the SQL parser", 0],
+            ]
         )
 
         instance.query(f"""
             DROP TABLE test.{kafka_table};
             DROP TABLE test.{kafka_table}_data;
+            DROP TABLE test.{kafka_table}_secret;
         """)
 
 
@@ -3922,6 +3945,7 @@ def test_kafka_json_type(kafka_cluster):
 
     instance.query(
         f"""
+        SET enable_json_type = 1;
         CREATE TABLE test.dst (
             a Int64,
         )

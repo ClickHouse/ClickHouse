@@ -6,7 +6,6 @@
 #include <Common/SipHash.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
-#include <Parsers/ASTFormatting.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTExpressionList.h>
@@ -267,8 +266,9 @@ void ASTInsertQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
 
     if (columns)
     {
-        ostr << " ";
-        formatASTListInParentheses(*columns, ostr, settings, state, frame);
+        ostr << " (";
+        columns->format(ostr, settings, state, frame);
+        ostr << ")";
     }
 
     if (returning)

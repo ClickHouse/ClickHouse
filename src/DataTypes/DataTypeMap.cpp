@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/Serializations/SerializationMapKeyValue.h>
+#include <DataTypes/Serializations/SerializationNamed.h>
 #include <DataTypes/Serializations/SerializationTuple.h>
 #include <DataTypes/Serializations/SerializationInfoSettings.h>
 #include <Parsers/IAST.h>
@@ -210,7 +211,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
 
     /// Create a serialization that reads the bucket containing the requested key.
     auto map_serialization_ptr = removeNamedSerialization(data.serialization);
-    const auto & map_serialization = assert_cast<const SerializationMap &>(*map_serialization_ptr);
+    const auto & map_serialization = removeNamedSerializationAndCast<SerializationMap>(map_serialization_ptr);
 
     /// The bucket of a key is the hash of its bits. The two zeros are equal, but their bits differ,
     /// so the other zero may be in another bucket. A key with a float zero at any depth, e.g. in a `Tuple`

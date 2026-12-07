@@ -341,7 +341,8 @@ public:
         std::optional<std::unordered_set<String>> part_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned by `MergeTreeDataSelectExecutor::filterPartsByVirtualColumns`
     };
 
-    void addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor);
+    void addJoinRuntimeFilterIndexAnalysisOnDataRead(
+        const String & filter_id, const String & column_name, const DataTypePtr & column_type, bool is_global_row_index = false);
     const VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> & getJoinRuntimeFiltersForIndexAnalysis() const
     {
         return join_runtime_filters_for_index_analysis;
@@ -406,10 +407,6 @@ public:
     /// does not depend on the direct order of rows can read in reverse order.
     bool canReadInReverseOrder() const;
     bool setVirtualRowConversions(ActionsDAG virtual_row_conversion_);
-    void copyVirtualRowConversions(const ReadFromMergeTree & other)
-    {
-        virtual_row_conversion = other.virtual_row_conversion;
-    }
     void resetVirtualRowConversions() { virtual_row_conversion = nullptr; }
 
     /// Whether every part surviving pruning has the value of its virtual row in the index.
@@ -440,21 +437,6 @@ public:
     bool requestOutputEachPartitionThroughSeparatePortForCreatingSet();
 
     bool willOutputEachPartitionThroughSeparatePort() const { return output_each_partition_through_separate_port; }
-
-    /// Signal that downstream needs multiple output streams (e.g. aggregation-in-order).
-    /// When set, PrefetchingConcatProcessor will not be used to avoid collapsing parallel streams.
-    void setPreferMultipleStreams() { prefer_multiple_streams = true; }
-    bool getPreferMultipleStreams() const { return prefer_multiple_streams; }
-
-    /// For optimizations that rebuild the reading step (e.g. lazy `FINAL`): carry over the fact that
-    /// reading in order was requested through `requestReadingInOrder`, together with the opt-outs
-    /// already stamped into `prefer_multiple_streams`, so the rebuilt read keeps the same
-    /// `PrefetchingConcatProcessor` eligibility as the original.
-    void setReadInOrderRequestedByPlanOptimizer() { read_in_order_requested_by_plan_optimizer = true; }
-    bool isReadInOrderRequestedByPlanOptimizer() const { return read_in_order_requested_by_plan_optimizer; }
-
-    void setQueryTaskSizeLimit(UInt64 query_task_size_limit_) { query_task_size_limit = query_task_size_limit_; }
-    UInt64 getQueryTaskSizeLimit() const { return query_task_size_limit; }
 
     /// Cost heuristic for per-partition (independent) processing, shared by GROUP BY, DISTINCT and
     /// window functions.
@@ -491,7 +473,6 @@ public:
 
         filter_actions_dag = other.filter_actions_dag;
         query_info.filter_actions_dag = filter_actions_dag;
-        filter_actions_dag_conditions = other.filter_actions_dag_conditions;
 
         limit = other.limit;
         no_rows_needed = other.no_rows_needed;
@@ -511,6 +492,9 @@ public:
     AnalysisResultPtr getOrCreateAnalyzedResult() const { return analyzed_result_ptr ? analyzed_result_ptr : selectRangesToRead(); }
 
     const RangesInDataParts & getParts() const { return analyzed_result_ptr ? analyzed_result_ptr->parts_with_ranges : *prepared_parts; }
+    /// Whether the read was built over projection parts: by the projection optimizers or `mergeTreeProjection`.
+    /// Known from construction on, since a later analysis may select no parts at all.
+    bool readsProjectionParts() const { return reads_projection_parts; }
     MergeTreeData::MutationsSnapshotPtr getMutationsSnapshot() const { return mutations_snapshot; }
 
     const MergeTreeData & getMergeTreeData() const { return data; }
@@ -698,11 +682,6 @@ public:
             top_k_filter_info->dynamic_filter_pending = false;
     }
 
-    bool filterActionsDAGWasBuiltFrom(const String & filter_column_name) const
-    {
-        return filter_actions_dag_conditions.contains(filter_column_name);
-    }
-
     /// Carries the TopK stamp and the query condition cache gate over from a read step that this
     /// step replaces (e.g. the projection read built by `optimizeUseNormalProjections`; `clone` and
     /// `createLocalParallelReplicasReadingStep` do the same for the steps they rebuild internally).
@@ -731,14 +710,30 @@ public:
     /// them: the read keeps more than it is asked to, such as the inputs of PREWHERE and virtual columns.
     Names getLazilyReadColumns(const NameSet & required_outputs) const;
 
-    /// Of `unneeded_output_positions`, the ones whose storage column `removeUnusedColumns` would stop reading, so that a
-    /// lazy read can read it instead. The read keeps the others: FINAL merges by them, PREWHERE or the row policy reads
-    /// them, or they are virtual.
-    VectorWithMemoryTracking<size_t> getLazilyReadablePositions(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const;
+    /// The output positions a lazy read can read, after `removeUnusedColumns` with `unneeded_output_positions`: the
+    /// storage columns that are not virtual, and that no part fills from a non-deterministic default. Some of them the
+    /// main read reads as well - something below the `LIMIT` needs them, FINAL merges by them, PREWHERE or the row policy
+    /// reads them - so a lazy read reads them a second time, with the same values: those are in `read_twice` as well. A read
+    /// that computes columns again with a non-deterministic expression has no lazy read (see
+    /// `recomputesColumnsNonDeterministically` and `canReadLazily` of lazy materialization over joins).
+    struct LazilyReadablePositions
+    {
+        VectorWithMemoryTracking<size_t> positions;
+        VectorWithMemoryTracking<size_t> read_twice;
+    };
+    LazilyReadablePositions getLazilyReadablePositions(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const;
     /// `removeUnusedColumns`, and a lazy read of the columns at `lazy_output_positions`, which are among the ones
-    /// `getLazilyReadablePositions` returns for `unneeded_output_positions`. Without them, it is `removeUnusedColumns`.
+    /// `getLazilyReadablePositions` returns for `unneeded_output_positions`. The read still outputs the ones it reads twice
+    /// and does not drop as unneeded. Without them, it is `removeUnusedColumns`.
     std::pair<RemoveUnusedColumnsResult, std::unique_ptr<LazilyReadFromMergeTree>> removeUnusedColumnsAndCreateLazyReadStep(
         const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<size_t> & lazy_output_positions);
+
+    /// Whether the read computes a column again with a non-deterministic expression, so that two reads of the same rows
+    /// differ: a data mutation applied on the fly, or a masking policy, which is applied the same way, computes again the
+    /// `MATERIALIZED` columns computed from the columns it changes, also the ones the read needs only to compute others. The
+    /// expressions of the changes are deterministic - `AlterConversions` does not apply others on the fly - but they, their
+    /// predicates and the `MATERIALIZED` columns can read a column the read fills from a non-deterministic default.
+    bool recomputesColumnsNonDeterministically() const;
 
     /// Whether some columns of this read were moved to a lazy read, which addresses the rows of this one by their part
     /// offsets. The read puts the parts it reads where the lazy read reads them from, when it builds its pipeline.
@@ -806,9 +801,6 @@ private:
     /// The name this read is coordinated under, which every replica must announce identically.
     String getParallelReplicasStreamId() const;
 
-    /// `ClusterProxy::getReplicasCountForParallelReplicas`, cached: it may read Keeper.
-    size_t getReplicasCountForParallelReading();
-
     /// What removing the columns at `unneeded_output_positions` comes to, worked out without changing anything.
     struct ColumnPruning
     {
@@ -822,8 +814,7 @@ private:
         VectorWithMemoryTracking<std::optional<size_t>> storage_position_of_output;
     };
     ColumnPruning pruneColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const;
-    /// Of the dropped output positions, the ones a lazy read can read: storage columns the read stops reading.
-    VectorWithMemoryTracking<size_t> getLazilyReadablePositions(const ColumnPruning & pruning) const;
+    LazilyReadablePositions getLazilyReadablePositions(const ColumnPruning & pruning) const;
     /// Prunes the filters and the columns of this read as `pruning` says.
     RemoveUnusedColumnsResult applyColumnPruning(const ColumnPruning & pruning);
 
@@ -841,6 +832,7 @@ private:
 
     RangesInDataPartsPtr prepared_parts;
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
+    bool reads_projection_parts = false;
 
     Names all_column_names;
 
@@ -857,24 +849,10 @@ private:
     /// Used for aggregation optimization (see DB::QueryPlanOptimizations::tryAggregateEachPartitionIndependently).
     bool output_each_partition_through_separate_port = false;
 
-    /// Set by aggregation-in-order optimizer to prevent PrefetchingConcat from collapsing streams.
-    bool prefer_multiple_streams = false;
-
-    /// True when reading in order was requested through `requestReadingInOrder` (the query-plan
-    /// optimizer entry points: `optimizeReadInOrder`, `applyOrder`, and `ReadFromMerge` forwarding).
-    /// The legacy path (`InterpreterSelectQuery` with `query_plan_read_in_order = 0`, including the
-    /// `query_info.order_optimizer` branch of `ReadFromMerge::createChildrenPlans`) sets
-    /// `query_info.input_order_info` directly instead, bypassing the opt-outs that stamp
-    /// `prefer_multiple_streams`; PrefetchingConcat must stay disabled there.
-    bool read_in_order_requested_by_plan_optimizer = false;
-
     PartitionIdToMaxBlockPtr max_block_numbers_to_read;
 
     /// Pre-computed value, needed to trigger sets creating for PK
     mutable std::optional<Indexes> indexes;
-
-    /// Names of the filter conditions `filter_actions_dag` was built from, as of the call that built it.
-    UnorderedSetWithMemoryTracking<String> filter_actions_dag_conditions;
 
     /// Used for granule pruning in JOINs (enable_join_runtime_filters_index_analysis).
     /// Populated post-construction by addJoinRuntimeFilterIndexAnalysisOnDataRead during query-plan
@@ -1042,7 +1020,6 @@ private:
     ExpressionActionsPtr virtual_row_conversion;
 
     std::optional<size_t> number_of_current_replica;
-    std::optional<size_t> replicas_count_for_parallel_reading;
 
     std::optional<TopKFilterInfo> top_k_filter_info;
     std::shared_ptr<HypotheticalProjection> hypothetical_projection;

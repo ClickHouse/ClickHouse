@@ -899,7 +899,7 @@ Coordination::Error KeeperStorage::commit(KeeperStorage::DeltaRange deltas)
         }
     }
 
-    addToDigest(nodes_digest, digest_change);
+    nodes_digest += digest_change;
 
     return Coordination::Error::ZOK;
 }
@@ -1416,29 +1416,22 @@ String KeeperStorage::generateDigest(const String & userdata)
     return user_password[0] + ":" + base64Encode(getSHA1(userdata));
 }
 
-bool KeeperStorage::containsWatch(const String & path, Coordination::CheckWatchRequest::CheckWatchType check_type, int64_t session_id) const
+bool KeeperStorage::containsWatch(const String & path, Coordination::CheckWatchRequest::CheckWatchType check_type) const
 {
     using enum Coordination::CheckWatchRequest::CheckWatchType;
-
-    const auto has_session = [&](const auto & watch_map)
-    {
-        auto it = watch_map.find(path);
-        return it != watch_map.end() && it->second.contains(session_id);
-    };
-
     switch (check_type)
     {
         case ANY:
-            return containsWatch(path, DATA, session_id) || containsWatch(path, CHILDREN, session_id)
-                || containsWatch(path, PERSISTENT, session_id) || containsWatch(path, PERSISTENT_RECURSIVE, session_id);
+            return containsWatch(path, DATA) || containsWatch(path, CHILDREN) || containsWatch(path, PERSISTENT)
+                || containsWatch(path, PERSISTENT_RECURSIVE);
         case DATA:
-            return has_session(watches);
+            return watches.contains(path);
         case CHILDREN:
-            return has_session(list_watches) || has_session(list_with_data_watches);
+            return list_watches.contains(path) || list_with_data_watches.contains(path);
         case PERSISTENT:
-            return has_session(persistent_watches) || has_session(persistent_list_watches);
+            return persistent_watches.contains(path) || persistent_list_watches.contains(path);
         case PERSISTENT_RECURSIVE:
-            return has_session(persistent_recursive_watches);
+            return persistent_recursive_watches.contains(path);
     }
 }
 
@@ -1524,7 +1517,7 @@ KeeperResponsesForSessions KeeperStorage::setWatches(
                 add_watch(path, list_watches, WatchType::LIST_WATCH);
         }
         else
-            add_watch_response(path, Coordination::Event::CHILD);
+            add_watch_response(path, Coordination::Event::CHANGED);
     }
 
     for (const auto & path : exist_watches_paths)

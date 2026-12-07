@@ -263,6 +263,8 @@ StorageNATS::StorageNATS(
 
     nats_context = addSettings(getContext());
     nats_context->makeQueryContext();
+    /// The messages are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    nats_context->forbidExpressionsInInputData();
 
     event_loop_thread = std::make_unique<ThreadFromGlobalPool>([this] { event_handler.runLoop(); });
 
@@ -1115,10 +1117,6 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
     }
 
     block_io.pipeline.complete(Pipe::unitePipes(std::move(pipes)));
-    /// Read all consumers in parallel when CPU slots are available, as Kafka and RabbitMQ do.
-    /// Each NATSSource measures its flush deadline from when its own read begins in generateImpl,
-    /// so consumers also make progress when concurrency control limits available slots.
-    block_io.pipeline.setNumThreads(std::max(block_io.pipeline.getNumThreads(), sources.size()));
 
     {
         CompletedPipelineExecutor executor(block_io.pipeline);
