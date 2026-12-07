@@ -21,6 +21,8 @@ SET merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 16384, merge
 
 SELECT key, sum(value) FROM t_read_in_order_several_parts GROUP BY key FORMAT Null SETTINGS log_comment = '06057_local_plan';
 SELECT key, sum(value) FROM t_read_in_order_several_parts GROUP BY key FORMAT Null SETTINGS parallel_replicas_local_plan = 0, log_comment = '06057_no_local_plan';
+-- Without the local plan one pool reads all the parts with all the threads, and the bound must not grow with them.
+SELECT key, sum(value) FROM t_read_in_order_several_parts GROUP BY key FORMAT Null SETTINGS parallel_replicas_local_plan = 0, max_threads = 16, log_comment = '06057_no_local_plan_16_threads';
 
 SET enable_parallel_replicas = 0;
 
@@ -30,7 +32,7 @@ SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['ParallelReplicasNumRequests'] >= 8 AS many_requests
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
-    AND log_comment IN ('06057_local_plan', '06057_no_local_plan') AND type = 'QueryFinish'
+    AND log_comment IN ('06057_local_plan', '06057_no_local_plan', '06057_no_local_plan_16_threads') AND type = 'QueryFinish'
 ORDER BY log_comment;
 
 DROP TABLE t_read_in_order_several_parts;
