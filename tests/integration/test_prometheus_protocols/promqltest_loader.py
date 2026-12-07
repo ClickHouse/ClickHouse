@@ -121,9 +121,13 @@ class EvalCase:
         if self.annotation_asserts:
             return "annotation_assertion"
         query_names = set(_METRIC_NAME_RE.findall(self.expr))
+        try:
+            selectors = parse_selectors(self.expr)
+        except PromqltestParseError:
+            selectors = []  # an invalid escape, so the query fails and selects nothing
         if any(
             selector_matches(matchers, labels)
-            for matchers in parse_selectors(self.expr)
+            for matchers in selectors
             for labels in self.native_hist_series
         ):
             return "query_uses_native_histogram_metric"
@@ -199,8 +203,42 @@ def parse_duration(text: str) -> float:
     return parse_duration_ns(text) / NS_PER_SECOND
 
 
+_LABEL_ESCAPE_RE = re.compile(r"\\(x[0-9a-fA-F]{2}|[0-7]{3}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.?)")
+_LABEL_ESCAPES = {
+    "a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\", '"': '"'
+}
+
+
+def _unescape_label_escape(m: re.Match) -> bytes:
+    esc = m.group(1)
+    if esc in _LABEL_ESCAPES:
+        return _LABEL_ESCAPES[esc].encode()
+    if len(esc) < 3:
+        raise PromqltestParseError(f"invalid escape sequence {m.group(0)!r}")
+    code = int(esc, 8) if esc[0].isdigit() else int(esc[1:], 16)
+    if esc[0] not in "uU":
+        # \x and octal escapes are raw bytes, which together must form valid UTF-8.
+        if code > 0xFF:
+            raise PromqltestParseError(f"invalid escape sequence {m.group(0)!r}")
+        return bytes([code])
+    if code > 0x10FFFF or 0xD800 <= code < 0xE000:
+        raise PromqltestParseError(f"invalid escape sequence {m.group(0)!r}")
+    return chr(code).encode()
+
+
 def _unescape_label(value: str) -> str:
-    return value.replace(r"\\", "\\").replace(r"\"", '"').replace(r"\n", "\n")
+    # Decode a double-quoted PromQL string in one pass, as Prometheus does (strutil.Unquote).
+    out = bytearray()
+    pos = 0
+    for m in _LABEL_ESCAPE_RE.finditer(value):
+        out += value[pos:m.start()].encode()
+        out += _unescape_label_escape(m)
+        pos = m.end()
+    out += value[pos:].encode()
+    try:
+        return out.decode()
+    except UnicodeDecodeError as e:
+        raise PromqltestParseError(f"invalid UTF-8 in label {value!r}") from e
 
 
 def _skip_quoted_braces(s: str, start: int) -> int:
@@ -704,10 +742,9 @@ def series_insert_values(interval_ns: int, series: SeriesSpec) -> Optional[str]:
     labels.pop("__name__", None)
     metric = series.metric or labels.pop("__name__", "")
     tag_items = ", ".join(
-        f"'{k}': '{v.replace(chr(39), chr(39)+chr(39))}'" for k, v in labels.items()
+        f"{sql_literal(k)}: {sql_literal(v)}" for k, v in labels.items()
     )
-    metric_sql = metric.replace("'", "''")
-    return f"('{metric_sql}', {{{tag_items}}}, [{', '.join(points)}])"
+    return f"({sql_literal(metric)}, {{{tag_items}}}, [{', '.join(points)}])"
 
 
 def series_insert_sql(table: str, interval_ns: int, series: SeriesSpec) -> Optional[str]:
@@ -718,17 +755,21 @@ def series_insert_sql(table: str, interval_ns: int, series: SeriesSpec) -> Optio
 
 
 def sql_literal(expr: str) -> str:
-    return "'" + expr.replace("'", "''") + "'"
+    return "'" + expr.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def eval_sql(table: str, case: EvalCase) -> str:
     expr = sql_literal(case.expr)
+    # The cases with native histograms are excluded (see `EvalCase.exclusion_reason`), so the `histogram` column of a vector is always
+    # NULL and the `histograms` column of a matrix always empty; `parse_sql_result` expects the columns without them. An instant query
+    # can return either kind of vector, a range query only a matrix. `EXCEPT` without `STRICT` also accepts the results without such a
+    # column (a vector has no `histograms`, a matrix no `histogram`, scalars have neither).
     if case.kind == "range":
         return (
-            f"SELECT * FROM prometheusQueryRange({table}, {expr}, "
+            f"SELECT * EXCEPT (histograms) FROM prometheusQueryRange({table}, {expr}, "
             f"{case.start_s}, {case.end_s}, {case.step_s})"
         )
-    return f"SELECT * FROM prometheusQuery({table}, {expr}, {case.time_s})"
+    return f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery({table}, {expr}, {case.time_s})"
 
 
 def values_approx_equal(a: float, b: float) -> bool:
@@ -754,25 +795,33 @@ def normalize_labels(metric: str, labels: dict[str, str]) -> dict[str, str]:
     return out
 
 
+_SQL_QUOTED = r"'((?:[^'\\]|\\.)*)'"
+_SQL_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "0": "\0"}
+
+
+def _unescape_sql_quoted(value: str) -> str:
+    # Undo the escaping of ClickHouse quoted strings (writeAnyEscapedString).
+    return re.sub(
+        r"\\(.)", lambda m: _SQL_ESCAPES.get(m.group(1), m.group(1)), value, flags=re.DOTALL
+    )
+
+
 def parse_sql_labels(cell: str) -> dict[str, str]:
-    pairs = re.findall(r"\('(?:\\'|[^'])*','(?:\\'|[^'])*'\)", cell.replace('"', "'"))
-    if not pairs:
-        pairs = re.findall(r"\('([^']*)','([^']*)'\)", cell)
-        return {k: v for k, v in pairs}
-    out = {}
-    for item in re.findall(r"\('((?:\\'|[^'])*)','((?:\\'|[^'])*)'\)", cell):
-        out[item[0]] = item[1]
-    return out
+    # The cell is a `Map(String, String)` in the text format: {'name':'value',...}
+    return {
+        _unescape_sql_quoted(k): _unescape_sql_quoted(v)
+        for k, v in re.findall(rf"{_SQL_QUOTED}:{_SQL_QUOTED}", cell)
+    }
 
 
 def parse_sql_result(tsv: str) -> list[dict[str, Any]]:
     rows = []
-    for line in tsv.splitlines():
+    for line in tsv.split("\n"):
         if not line.strip():
             continue
         parts = line.split("\t")
         if len(parts) == 2:
-            if parts[0].lstrip().startswith("["):
+            if parts[0].lstrip().startswith("{"):
                 labels = parse_sql_labels(parts[0])
                 for ts, val in re.findall(
                     rf"\('([^']+)',({_NUMBER_RE})\)", parts[1], re.IGNORECASE

@@ -870,6 +870,7 @@ class ClickHouseCluster:
         self.base_kerberos_kdc_cmd = []
         self.base_rabbitmq_cmd = []
         self.base_nats_cmd = []
+        self.base_pulsar_cmd = []
         self.base_cassandra_cmd = []
         self.base_jdbc_bridge_cmd = []
         self.base_postgres_cmd = []
@@ -880,6 +881,7 @@ class ClickHouseCluster:
         self.base_gcs_cmd = []
         self.base_nginx_cmd = []
         self.base_hdfs_cmd = []
+        self.base_hdfs3_cmd = []
         self.base_prometheus_cmd = []
         self.pre_zookeeper_commands = []
         self.instances: dict[str, ClickHouseInstance] = {}
@@ -905,8 +907,10 @@ class ClickHouseCluster:
         self.with_kerberos_kdc = False
         self.with_rabbitmq = False
         self.with_nats = False
+        self.with_pulsar = False
         self.with_odbc_drivers = False
         self.with_hdfs = False
+        self.with_hdfs3 = False
         self.with_mongo = False
         self.with_net_trics = False
         self.with_redis = False
@@ -1044,6 +1048,10 @@ class ClickHouseCluster:
         self.nats_cert_dir = os.path.join(self.nats_dir, "cert")
         self.nats_ssl_context = None
 
+        self.pulsar_host = "pulsar1"
+        self._pulsar_port = 0
+        self.pulsar_docker_id = None
+
         # available when with_hdfs == True
         self.hdfs_host = "hdfs1"
         self.hdfs_ip = None
@@ -1052,6 +1060,10 @@ class ClickHouseCluster:
         self.hdfs_dir = p.abspath(p.join(self.instances_dir, "hdfs"))
         self.hdfs_logs_dir = os.path.join(self.hdfs_dir, "logs")
         self.hdfs_api = None
+
+        # available when with_hdfs3 == True: Hadoop 3 with five datanodes
+        self.hdfs3_namenode_host = "hdfs3-nn"
+        self.hdfs3_datanodes = 5
 
         # available when with_nginx == True
         self.nginx_host = "nginx"
@@ -1331,6 +1343,13 @@ class ClickHouseCluster:
             return self._nats_port
         self._nats_port = self.port_pool.get_port()
         return self._nats_port
+
+    @property
+    def pulsar_port(self):
+        if self._pulsar_port:
+            return self._pulsar_port
+        self._pulsar_port = self.port_pool.get_port()
+        return self._pulsar_port
 
     @property
     def arrowflight_port(self):
@@ -2007,6 +2026,22 @@ class ClickHouseCluster:
         )
         return self.base_nats_cmd
 
+    def setup_pulsar_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_pulsar = True
+        env_variables["PULSAR_HOST"] = self.pulsar_host
+        env_variables["PULSAR_EXTERNAL_PORT"] = str(self.pulsar_port)
+
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_pulsar.yml")]
+        )
+        self.base_pulsar_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_pulsar.yml"),
+        )
+        return self.base_pulsar_cmd
+
     def setup_mongo_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_mongo = True
         env_variables["MONGO_HOST"] = self.mongo_host
@@ -2253,6 +2288,15 @@ class ClickHouseCluster:
         )
         return self.base_hdfs_cmd
 
+    def setup_hdfs3_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_hdfs3 = True
+        compose_file = p.join(docker_compose_yml_dir, "docker_compose_hdfs3.yml")
+        self.base_cmd.extend(["--file", compose_file])
+        self.base_hdfs3_cmd = self.compose_cmd(
+            "--env-file", instance.env_file, "--file", compose_file
+        )
+        return self.base_hdfs3_cmd
+
     def setup_nginx_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_nginx = True
 
@@ -2377,6 +2421,7 @@ class ClickHouseCluster:
         with_secrets=False,
         with_rabbitmq=False,
         with_nats=False,
+        with_pulsar=False,
         clickhouse_path_dir=None,
         with_odbc_drivers=False,
         with_postgres=False,
@@ -2388,6 +2433,7 @@ class ClickHouseCluster:
         clickhouse_error_log_file=CLICKHOUSE_ERROR_LOG_FILE,
         with_arrowflight=False,
         with_hdfs=False,
+        with_hdfs3=False,
         with_mongo=False,
         with_nginx=False,
         with_redis=False,
@@ -2542,6 +2588,7 @@ class ClickHouseCluster:
             with_kerberos_kdc=with_kerberos_kdc,
             with_rabbitmq=with_rabbitmq,
             with_nats=with_nats,
+            with_pulsar=with_pulsar,
             with_nginx=with_nginx,
             with_secrets=with_secrets
             or with_kerberos_kdc
@@ -2747,9 +2794,19 @@ class ClickHouseCluster:
                 self.setup_nats_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
+        if with_pulsar and not self.with_pulsar:
+            cmds.append(
+                self.setup_pulsar_cmd(instance, env_variables, docker_compose_yml_dir)
+            )
+
         if with_hdfs and not self.with_hdfs:
             cmds.append(
                 self.setup_hdfs_cmd(instance, env_variables, docker_compose_yml_dir)
+            )
+
+        if with_hdfs3 and not self.with_hdfs3:
+            cmds.append(
+                self.setup_hdfs3_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
         if with_nginx and not self.with_nginx:
@@ -3564,6 +3621,41 @@ class ClickHouseCluster:
                 logging.debug("Waiting for NATS to start up")
                 time.sleep(1)
 
+    def wait_pulsar_is_available(self, max_retries=60):
+        retries = 0
+        while True:
+            result = subprocess.run(
+                ["docker", "exec", self.pulsar_docker_id, "bin/pulsar-admin", "brokers", "healthcheck"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if result.returncode == 0:
+                break
+            # Nothing starts the container again, so a broker that has exited will not become available:
+            # report why it exited instead of polling a stopped container until the retries run out.
+            state = subprocess.run(
+                ["docker", "inspect", "--format", "{{.State.Status}}", self.pulsar_docker_id],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                check=False,
+            ).stdout.strip()
+            if state == "exited":
+                log_tail = subprocess.run(
+                    ["docker", "logs", "--tail", "20", self.pulsar_docker_id],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    check=False,
+                ).stdout
+                raise Exception(f"Pulsar has exited, the end of its log:\n{log_tail}")
+            retries += 1
+            if retries > max_retries:
+                raise Exception("Pulsar is not available")
+            logging.debug("Waiting for Pulsar to start up")
+            time.sleep(2)
+
     def wait_zookeeper_secure_to_start(self, timeout=20):
         logging.debug("Wait ZooKeeper Secure to start")
         self.wait_zookeeper_nodes_to_start(ZOOKEEPER_CONTAINERS, timeout)
@@ -3626,6 +3718,28 @@ class ClickHouseCluster:
                 time.sleep(1)
 
         raise Exception("Can't wait HDFS to start")
+
+    def hdfs3_command(self, command, nothrow=False):
+        """Runs a command of the Hadoop 3 cluster, such as `hdfs dfs -ls /`, on its namenode."""
+        return self.exec_in_container(
+            self.get_container_id(self.hdfs3_namenode_host),
+            ["bash", "-c", command],
+            nothrow=nothrow,
+        )
+
+    def wait_hdfs3_to_start(self, timeout=300):
+        """Waits until all datanodes are live and the namenode leaves the safe mode."""
+        start = time.time()
+        expected = f"Live datanodes ({self.hdfs3_datanodes})"
+        while time.time() - start < timeout:
+            report = self.hdfs3_command(
+                "hdfs dfsadmin -safemode get 2>/dev/null; hdfs dfsadmin -report 2>/dev/null",
+                nothrow=True,
+            )
+            if "Safe mode is OFF" in report and expected in report:
+                return
+            time.sleep(1)
+        raise Exception("Can't wait HDFS 3 to start")
 
     def wait_kafka_is_available(self, kafka_docker_id, kafka_port, max_retries=120):
         retries = 0
@@ -4487,6 +4601,13 @@ class ClickHouseCluster:
                 self.up_called = True
                 self.wait_nats_is_available()
 
+            if self.with_pulsar and self.base_pulsar_cmd:
+                logging.debug("Setup Pulsar")
+                subprocess_check_call(self.base_pulsar_cmd + common_opts)
+                self.pulsar_docker_id = self.get_instance_docker_id("pulsar1")
+                self.up_called = True
+                self.wait_pulsar_is_available()
+
             if self.with_hdfs and self.base_hdfs_cmd:
                 logging.debug("Setup HDFS")
                 os.makedirs(self.hdfs_logs_dir)
@@ -4495,6 +4616,12 @@ class ClickHouseCluster:
                 self.up_called = True
                 self.make_hdfs_api()
                 self.wait_hdfs_to_start()
+
+            if self.with_hdfs3 and self.base_hdfs3_cmd:
+                logging.debug("Setup HDFS 3")
+                subprocess_check_call(self.base_hdfs3_cmd + common_opts)
+                self.up_called = True
+                self.wait_hdfs3_to_start()
 
             if self.with_nginx and self.base_nginx_cmd:
                 logging.debug("Setup nginx")
@@ -5463,6 +5590,7 @@ class ClickHouseInstance:
         with_kerberos_kdc,
         with_rabbitmq,
         with_nats,
+        with_pulsar,
         with_nginx,
         with_secrets,
         with_mongo,
@@ -5596,6 +5724,7 @@ class ClickHouseInstance:
         self.with_kerberos_kdc = with_kerberos_kdc
         self.with_rabbitmq = with_rabbitmq
         self.with_nats = with_nats
+        self.with_pulsar = with_pulsar
         self.with_nginx = with_nginx
         self.with_secrets = with_secrets
         self.with_mongo = with_mongo
@@ -7491,6 +7620,9 @@ class ClickHouseInstance:
 
         if self.with_nats:
             depends_on.append("nats1")
+
+        if self.with_pulsar:
+            depends_on.append("pulsar1")
 
         if self.with_zookeeper:
             depends_on += list(ZOOKEEPER_CONTAINERS)
