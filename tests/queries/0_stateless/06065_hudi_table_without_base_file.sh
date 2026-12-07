@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest
+# no-fasttest: needs S3
+
+# A Hudi table without a base file takes its columns from its latest commit that has a schema, with types that read the
+# base files written later: a view created before the first base file reads it.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+TABLE_PATH="06065_hudi_table_without_base_file/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+
+ID='{"name":"id","type":["null","long"],"default":null}'
+NAME='{"name":"name","type":["null","string"],"default":null}'
+TS='{"name":"ts","type":["null",{"type":"long","logicalType":"local-timestamp-micros"}],"default":null}'
+POINT='{"name":"point","type":["null",{"type":"record","name":"point","fields":[{"name":"x","type":"int"}]}],"default":null}'
+TAGS='{"name":"tags","type":["null",{"type":"array","items":["null","string"]}],"default":null}'
+
+function schema()
+{
+    local IFS=','
+    echo "{\"type\":\"record\",\"name\":\"t\",\"fields\":[$*]}"
+}
+
+# Writes stdin to a file of the table.
+function put()
+{
+    ${CLICKHOUSE_CLIENT} -q "
+        INSERT INTO FUNCTION s3(s3_conn, filename='${TABLE_PATH}/$1', format='RawBLOB', structure='content String')
+        SETTINGS s3_truncate_on_insert = 1
+        FORMAT RawBLOB"
+}
+
+# Writes a completed commit with a schema, as JSON in timeline layout 1 and as Avro in timeline layout 2.
+function put_commit()
+{
+    ${CLICKHOUSE_CLIENT} --param_schema "$3" -q "
+        INSERT INTO FUNCTION s3(s3_conn, filename='${TABLE_PATH}/$1', format='$2')
+        SETTINGS s3_truncate_on_insert = 1
+        SELECT map('schema', {schema:String}) AS extraMetadata"
+}
+
+function describe()
+{
+    ${CLICKHOUSE_CLIENT} -q "
+        DESCRIBE hudi(s3_conn, filename='${TABLE_PATH}/$1/'$2)
+        SETTINGS describe_compact_output = 1, print_pretty_type_names = 0"
+}
+
+# Writes a table without a base file that has the properties `$2` and no commit.
+function created()
+{
+    printf 'hoodie.timeline.layout.version=1\nhoodie.populate.meta.fields=false\n%b' "$2" | put "$1/.hoodie/hoodie.properties"
+}
+
+echo "A table without a base file has the columns of its latest commit and no row"
+printf 'hoodie.timeline.layout.version=1\nhoodie.table.create.schema=%s\n' "$(schema "$ID")" | put empty/.hoodie/hoodie.properties
+put_commit empty/.hoodie/20260101000000000.commit JSONEachRow "$(schema "$ID" "$TS" "$POINT" "$TAGS")"
+echo '{}' | put empty/.hoodie/20260102000000000.commit
+describe empty
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM hudi(s3_conn, filename='${TABLE_PATH}/empty/')"
+
+echo "A view created before the first base file reads this file"
+${CLICKHOUSE_CLIENT} -q "
+    CREATE VIEW hudi_view AS SELECT id, ts, point, tags FROM hudi(s3_conn, filename='${TABLE_PATH}/empty/');
+    SELECT count() FROM hudi_view"
+put_commit empty/.hoodie/20260103000000000.commit JSONEachRow "$(schema "$ID" "$TS" "$POINT" "$TAGS")"
+${CLICKHOUSE_CLIENT} -q "
+    INSERT INTO FUNCTION s3(s3_conn, filename='${TABLE_PATH}/empty/a_0-0-0_20260103000000000.parquet')
+    SETTINGS s3_truncate_on_insert = 1
+    SELECT * FROM values(
+        'id Int64, ts Nullable(DateTime64(6, \'UTC\')), point Nullable(Tuple(x Int32)), tags Array(Nullable(String))',
+        (1, '2020-01-02 03:04:05.123456', tuple(7), ['a', NULL]),
+        (2, NULL, NULL, []))"
+${CLICKHOUSE_CLIENT} -q "
+    SELECT id, ts, point, point IS NULL, tags FROM hudi_view ORDER BY id;
+    DROP VIEW hudi_view"
+
+echo "A table that was never written has the columns of hoodie.table.create.schema"
+created never_written "hoodie.table.create.schema=$(schema "$ID" "$NAME")\n"
+describe never_written
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM hudi(s3_conn, filename='${TABLE_PATH}/never_written/')"
+
+echo "The schema is the one of the latest completed commit that has one"
+printf 'hoodie.timeline.layout.version=2\nhoodie.populate.meta.fields=false\n' | put commits/.hoodie/hoodie.properties
+put_commit commits/.hoodie/timeline/20260101000000000_20260101000001000.commit Avro "$(schema "$ID")"
+put_commit commits/.hoodie/timeline/20260102000000000_20260102000001000.commit Avro "$(schema "$ID" "$NAME")"
+put_commit commits/.hoodie/timeline/20260103000000000_20260103000001000.commit Avro ''
+put_commit commits/.hoodie/timeline/20260104000000000.commit.requested Avro "$(schema "$NAME")"
+# Hudi reads an empty instant as a commit without metadata.
+${CLICKHOUSE_CLIENT} -q "
+    INSERT INTO FUNCTION s3(s3_conn, filename='${TABLE_PATH}/commits/.hoodie/timeline/20260105000000000_20260105000001000.commit', format='RawBLOB')
+    SETTINGS s3_truncate_on_insert = 1
+    SELECT ''"
+describe commits
+
+echo "A named type is defined once and can be referenced"
+COLOR='{"name":"color","type":{"type":"enum","name":"color","symbols":["RED","GREEN"]}}'
+DIGEST='{"name":"digest","type":{"type":"fixed","name":"md5","size":16}}'
+PRICE='{"name":"price","type":{"type":"bytes","logicalType":"decimal","precision":20,"scale":3}}'
+SAME_COLOR='{"name":"same_color","type":["null","color"]}'
+created named_types "hoodie.table.create.schema=$(schema "$COLOR" "$DIGEST" "$PRICE" "$SAME_COLOR")\n"
+describe named_types
+
+echo "A schema that cannot be written to a Parquet file is refused"
+created union "hoodie.table.create.schema=$(schema '{"name":"either","type":["int","string"]}')\n"
+describe union 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
+created recursive 'hoodie.table.create.schema={"type":"record","name":"node","fields":[{"name":"next","type":["null","node"]}]}\n'
+describe recursive 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
+created nanos "hoodie.table.create.schema=$(schema '{"name":"at","type":{"type":"long","logicalType":"timestamp-nanos"}}')\n"
+describe nanos 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
+created malformed 'hoodie.table.create.schema=not a schema\n'
+describe malformed 2>&1 | grep -o "INCORRECT_DATA" | head -1
+
+echo "Only a table of Parquet base files read as Parquet takes its columns from a commit"
+# Hudi reads the base file format from `hoodie.table.base.file.format`, then from its former name, and Parquet is the default.
+for key in hoodie.table.base.file.format hoodie.table.ro.file.format
+do
+    created "$key" "$key=ORC\nhoodie.table.create.schema=$(schema "$ID")\n"
+    describe "$key" 2>&1 | grep -o "CANNOT_EXTRACT_TABLE_STRUCTURE" | head -1
+    describe "$key" ", format='ORC'" 2>&1 | grep -o "CANNOT_EXTRACT_TABLE_STRUCTURE" | head -1
+done
+describe never_written ", format='ORC'" 2>&1 | grep -o "CANNOT_EXTRACT_TABLE_STRUCTURE" | head -1
+
+echo "The partition columns that a commit leaves out are added as strings, with a hive-style partitioning"
+# Hudi adds them with `hoodie.datasource.write.drop.partition.columns`, in the order of `hoodie.table.partition.fields`, and
+# without the partition type that a custom key generator writes after a name. Once the table has base files, such a column
+# is read from the names of their directories, which only a hive-style partitioning gives.
+DROPPED='hoodie.datasource.write.drop.partition.columns=true\nhoodie.datasource.write.hive_style_partitioning=true\n'
+created dropped "${DROPPED}hoodie.table.partition.fields=region:SIMPLE,day\nhoodie.table.create.schema=$(schema "$ID")\n"
+describe dropped
+created not_hive_style "hoodie.datasource.write.drop.partition.columns=true\nhoodie.table.partition.fields=region\nhoodie.table.create.schema=$(schema "$ID")\n"
+describe not_hive_style
+created not_dropped "hoodie.datasource.write.hive_style_partitioning=true\nhoodie.table.partition.fields=region\nhoodie.table.create.schema=$(schema "$ID")\n"
+describe not_dropped
+# Hudi keeps the partition columns that a commit has, and throws when it has only some of them.
+created partial "${DROPPED}hoodie.table.partition.fields=id,region\nhoodie.table.create.schema=$(schema "$ID")\n"
+describe partial 2>&1 | grep -o "INCORRECT_DATA" | head -1

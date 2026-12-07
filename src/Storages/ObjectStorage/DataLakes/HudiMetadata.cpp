@@ -12,6 +12,7 @@
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/re2.h>
 
@@ -26,12 +27,18 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/ReadSchemaUtils.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Formats/IInputFormat.h>
+#include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
 #include <QueryPipeline/QueryPipeline.h>
 #endif
 
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -252,16 +259,14 @@ std::optional<std::unordered_map<String, String>> parseJavaProperties(std::strin
     return properties;
 }
 
-/// The timeline Hudi reads, chosen by `hoodie.timeline.layout.version` of `hoodie.properties`, else of its backup.
-/// Nothing if neither is readable or the version is absent.
-std::optional<ActiveTimeline> getActiveTimeline(
+/// `hoodie.properties`, or its backup when it cannot be read. Nothing if neither is readable.
+std::optional<std::unordered_map<String, String>> readTableProperties(
     std::optional<RelativePathWithMetadata> & properties_file,
     std::optional<RelativePathWithMetadata> & backup_file,
     const ObjectStoragePtr & object_storage,
     const ContextPtr & context,
     const LoggerPtr & log)
 {
-    std::optional<std::unordered_map<String, String>> properties;
     for (auto * file : {&properties_file, &backup_file})
     {
         if (!*file)
@@ -269,26 +274,41 @@ std::optional<ActiveTimeline> getActiveTimeline(
         auto buf = createReadBuffer(**file, object_storage, context, log);
         String content;
         readStringUntilEOF(content, *buf);
-        properties = parseJavaProperties(content);
-        if (properties)
-            break;
+        if (auto properties = parseJavaProperties(content))
+            return properties;
     }
-    if (!properties)
-        return std::nullopt;
+    return std::nullopt;
+}
 
-    auto layout = properties->find("hoodie.timeline.layout.version");
-    if (layout == properties->end())
+/// The timeline Hudi reads, chosen by `hoodie.timeline.layout.version`. Nothing if the version is absent.
+std::optional<ActiveTimeline> getActiveTimeline(const std::unordered_map<String, String> & properties)
+{
+    auto layout = properties.find("hoodie.timeline.layout.version");
+    if (layout == properties.end())
         return std::nullopt;
     if (layout->second == "0" || layout->second == "1")
         return ActiveTimeline{".hoodie", false, {}};
     if (layout->second != "2")
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unsupported Hudi timeline layout version {}", layout->second);
 
-    if (auto path = properties->find("hoodie.timeline.path"); path != properties->end() && path->second != "timeline")
+    if (auto path = properties.find("hoodie.timeline.path"); path != properties.end() && path->second != "timeline")
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED, "Reading a Hudi table with a custom hoodie.timeline.path ('{}') is not supported", path->second);
-    auto history = properties->find("hoodie.timeline.history.path");
-    return ActiveTimeline{".hoodie/timeline", true, ".hoodie/timeline/" + (history == properties->end() ? "history" : history->second)};
+    auto history = properties.find("hoodie.timeline.history.path");
+    return ActiveTimeline{".hoodie/timeline", true, ".hoodie/timeline/" + (history == properties.end() ? "history" : history->second)};
+}
+
+Poco::JSON::Object::Ptr readJSONInstant(
+    RelativePathWithMetadata & instant, const ObjectStoragePtr & object_storage, const ContextPtr & context, const LoggerPtr & log)
+{
+    auto buf = createReadBuffer(instant, object_storage, context, log);
+    String content;
+    readStringUntilEOF(content, *buf);
+    Poco::JSON::Parser parser;
+    auto json = parser.parse(content);
+    if (json.type() != typeid(Poco::JSON::Object::Ptr))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Hudi instant {} is not a JSON object", instant.relative_path);
+    return json.extract<Poco::JSON::Object::Ptr>();
 }
 
 void collectReplacedFileGroups(
@@ -354,14 +374,7 @@ void collectReplacedFileGroups(
     }
     else
     {
-        auto buf = createReadBuffer(instant, object_storage, context, log);
-        String content;
-        readStringUntilEOF(content, *buf);
-        Poco::JSON::Parser parser;
-        auto json = parser.parse(content);
-        if (json.type() != typeid(Poco::JSON::Object::Ptr))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Hudi instant {} is not a JSON object", instant.relative_path);
-        const auto & root = json.extract<Poco::JSON::Object::Ptr>();
+        const auto root = readJSONInstant(instant, object_storage, context, log);
         /// An absent or null field means that nothing is replaced.
         if (root->has("partitionToReplaceFileIds") && !root->isNull("partitionToReplaceFileIds"))
         {
@@ -384,6 +397,442 @@ void collectReplacedFileGroups(
 
     LOG_TRACE(log, "Hudi instant {} replaces {} file groups", instant.relative_path, num_replaced);
 }
+
+#if USE_AVRO && USE_PARQUET
+Exception unexpectedExtraMetadata(const RelativePathWithMetadata & instant)
+{
+    return Exception(ErrorCodes::INCORRECT_DATA, "Unexpected type of extraMetadata in Hudi instant {}", instant.relative_path);
+}
+
+String readSchemaOfJSONCommit(
+    RelativePathWithMetadata & instant, const ObjectStoragePtr & object_storage, const ContextPtr & context, const LoggerPtr & log)
+{
+    const auto root = readJSONInstant(instant, object_storage, context, log);
+    /// An absent or null field means that the commit has no schema.
+    if (!root->has("extraMetadata") || root->isNull("extraMetadata"))
+        return {};
+    auto extra_metadata = root->getObject("extraMetadata");
+    if (!extra_metadata)
+        throw unexpectedExtraMetadata(instant);
+    return extra_metadata->optValue<String>("schema", {});
+}
+
+/// `extraMetadata.schema` of a completed commit: the Avro schema of the table after this commit. Empty without one.
+String readSchemaOfCommit(
+    RelativePathWithMetadata & instant, const ObjectStoragePtr & object_storage, const ContextPtr & context, const LoggerPtr & log)
+{
+    /// Hudi reads an empty instant as empty metadata.
+    if (instant.metadata && instant.metadata->is_size_known && instant.metadata->size_bytes == 0)
+        return {};
+    /// Only a layout 2 instant with a completion time is Avro, the others are JSON.
+    if (!instant.getFileName().contains('_'))
+        return readSchemaOfJSONCommit(instant, object_storage, context, log);
+
+    String schema;
+    /// NOLINTBEGIN(clang-analyzer-core.uninitialized.UndefReturn)
+    /// A false positive on the `*std::any_cast` of `avro::GenericDatum::value`.
+    Iceberg::forEachAvroEntry(
+        instant.relative_path,
+        object_storage,
+        context,
+        "HudiMetadata",
+        [&](const avro::GenericDatum & datum)
+        {
+            const auto & record = datum.value<avro::GenericRecord>();
+            if (!record.hasField("extraMetadata"))
+                return;
+            const auto & field = record.field("extraMetadata");
+            if (field.type() == avro::AVRO_NULL)
+                return;
+            if (field.type() != avro::AVRO_MAP)
+                throw unexpectedExtraMetadata(instant);
+            for (const auto & [key, value] : field.value<avro::GenericMap>().value())
+            {
+                if (key != "schema")
+                    continue;
+                if (value.type() != avro::AVRO_STRING)
+                    throw unexpectedExtraMetadata(instant);
+                schema = value.value<std::string>();
+            }
+        });
+    /// NOLINTEND(clang-analyzer-core.uninitialized.UndefReturn)
+    return schema;
+}
+
+namespace parq = Parquet::parq;
+
+/// The Parquet schema of an Avro schema as the Avro writer of Hudi writes it, except for a list: it gets the three levels
+/// that the row writer of Hudi writes, in which an element can be NULL.
+struct ParquetSchemaOfAvro
+{
+    const String & table_path;
+    std::vector<parq::SchemaElement> elements;
+    /// The records, enums and fixed types defined so far, by full name.
+    std::unordered_map<String, Poco::JSON::Object::Ptr> named_types;
+    std::unordered_set<String> expanded_references;
+};
+
+Exception unsupportedAvroType(const ParquetSchemaOfAvro & schema, const String & description)
+{
+    return Exception(ErrorCodes::NOT_IMPLEMENTED, "The schema of Hudi table {} has {}, which is not supported", schema.table_path, description);
+}
+
+parq::SchemaElement & addElement(ParquetSchemaOfAvro & schema, const String & name, parq::FieldRepetitionType::type repetition)
+{
+    auto & element = schema.elements.emplace_back();
+    element.__set_name(name);
+    element.__set_repetition_type(repetition);
+    return element;
+}
+
+String fullNameOfAvroType(const Poco::JSON::Object::Ptr & definition, const String & enclosing_namespace)
+{
+    const auto name = definition->getValue<String>("name");
+    if (name.contains('.'))
+        return name;
+    const auto name_space = definition->optValue<String>("namespace", enclosing_namespace);
+    return name_space.empty() ? name : name_space + "." + name;
+}
+
+String namespaceOfAvroType(const String & full_name)
+{
+    const auto dot = full_name.rfind('.');
+    return dot == String::npos ? String() : full_name.substr(0, dot);
+}
+
+parq::TimeUnit millis()
+{
+    parq::TimeUnit unit;
+    unit.__set_MILLIS({});
+    return unit;
+}
+
+parq::TimeUnit micros()
+{
+    parq::TimeUnit unit;
+    unit.__set_MICROS({});
+    return unit;
+}
+
+parq::LogicalType timeAnnotation(const parq::TimeUnit & unit)
+{
+    parq::TimeType time_of_day;
+    time_of_day.__set_isAdjustedToUTC(true);
+    time_of_day.__set_unit(unit);
+    parq::LogicalType annotation;
+    annotation.__set_TIME(time_of_day);
+    return annotation;
+}
+
+parq::LogicalType timestampAnnotation(const parq::TimeUnit & unit, bool is_adjusted_to_utc)
+{
+    parq::TimestampType timestamp;
+    timestamp.__set_isAdjustedToUTC(is_adjusted_to_utc);
+    timestamp.__set_unit(unit);
+    parq::LogicalType annotation;
+    annotation.__set_TIMESTAMP(timestamp);
+    return annotation;
+}
+
+/// The annotation that parquet-avro writes for an Avro type and its logical type. Nothing if it writes none.
+std::optional<parq::LogicalType> annotationOfAvroType(const String & type, const Poco::JSON::Object::Ptr & definition)
+{
+    struct Timestamp
+    {
+        std::string_view logical_type;
+        parq::TimeUnit (*unit)();
+        bool is_adjusted_to_utc;
+    };
+    static constexpr Timestamp timestamps[] = {
+        {"timestamp-millis", millis, true},
+        {"timestamp-micros", micros, true},
+        {"local-timestamp-millis", millis, false},
+        {"local-timestamp-micros", micros, false},
+    };
+
+    parq::LogicalType annotation;
+    if (type == "string")
+    {
+        annotation.__set_STRING({});
+        return annotation;
+    }
+    if (type == "enum")
+    {
+        annotation.__set_ENUM({});
+        return annotation;
+    }
+    if (!definition)
+        return std::nullopt;
+
+    const auto logical_type = definition->optValue<String>("logicalType", "");
+    if (logical_type == "decimal" && (type == "bytes" || type == "fixed"))
+    {
+        parq::DecimalType decimal;
+        decimal.__set_precision(definition->getValue<Int32>("precision"));
+        decimal.__set_scale(definition->optValue<Int32>("scale", 0));
+        annotation.__set_DECIMAL(decimal);
+        return annotation;
+    }
+    if (logical_type == "date" && type == "int")
+    {
+        annotation.__set_DATE({});
+        return annotation;
+    }
+    if (logical_type == "time-millis" && type == "int")
+        return timeAnnotation(millis());
+    if (logical_type == "time-micros" && type == "long")
+        return timeAnnotation(micros());
+    for (const auto & timestamp : timestamps)
+        if (logical_type == timestamp.logical_type && type == "long")
+            return timestampAnnotation(timestamp.unit(), timestamp.is_adjusted_to_utc);
+    return std::nullopt;
+}
+
+void addAvroType(
+    ParquetSchemaOfAvro & schema,
+    const Poco::Dynamic::Var & type,
+    const String & name,
+    parq::FieldRepetitionType::type repetition,
+    const String & enclosing_namespace);
+
+void addAvroRecord(
+    ParquetSchemaOfAvro & schema,
+    const Poco::JSON::Object::Ptr & definition,
+    const String & name,
+    parq::FieldRepetitionType::type repetition,
+    const String & enclosing_namespace)
+{
+    const auto full_name = fullNameOfAvroType(definition, enclosing_namespace);
+    schema.named_types[full_name] = definition;
+    const auto fields = definition->getArray("fields");
+    if (!fields)
+        throw unsupportedAvroType(schema, "a record without fields");
+
+    addElement(schema, name, repetition).__set_num_children(static_cast<Int32>(fields->size()));
+    for (const auto & field : *fields)
+    {
+        const auto & field_definition = field.extract<Poco::JSON::Object::Ptr>();
+        addAvroType(
+            schema,
+            field_definition->get("type"),
+            field_definition->getValue<String>("name"),
+            parq::FieldRepetitionType::REQUIRED,
+            namespaceOfAvroType(full_name));
+    }
+}
+
+void addAvroArray(
+    ParquetSchemaOfAvro & schema,
+    const Poco::JSON::Object::Ptr & definition,
+    const String & name,
+    parq::FieldRepetitionType::type repetition,
+    const String & enclosing_namespace)
+{
+    parq::LogicalType annotation;
+    annotation.__set_LIST({});
+    auto & list = addElement(schema, name, repetition);
+    list.__set_num_children(1);
+    list.__set_logicalType(annotation);
+    addElement(schema, "list", parq::FieldRepetitionType::REPEATED).__set_num_children(1);
+    addAvroType(schema, definition->get("items"), "element", parq::FieldRepetitionType::REQUIRED, enclosing_namespace);
+}
+
+void addAvroMap(
+    ParquetSchemaOfAvro & schema,
+    const Poco::JSON::Object::Ptr & definition,
+    const String & name,
+    parq::FieldRepetitionType::type repetition,
+    const String & enclosing_namespace)
+{
+    parq::LogicalType annotation;
+    annotation.__set_MAP({});
+    auto & map = addElement(schema, name, repetition);
+    map.__set_num_children(1);
+    map.__set_logicalType(annotation);
+    addElement(schema, "key_value", parq::FieldRepetitionType::REPEATED).__set_num_children(2);
+    addAvroType(schema, Poco::Dynamic::Var(String("string")), "key", parq::FieldRepetitionType::REQUIRED, enclosing_namespace);
+    addAvroType(schema, definition->get("values"), "value", parq::FieldRepetitionType::REQUIRED, enclosing_namespace);
+}
+
+/// A union of one type and `null` is this type, optional.
+void addAvroUnion(
+    ParquetSchemaOfAvro & schema,
+    const Poco::JSON::Array::Ptr & branches,
+    const String & name,
+    parq::FieldRepetitionType::type repetition,
+    const String & enclosing_namespace)
+{
+    std::vector<Poco::Dynamic::Var> types;
+    for (const auto & branch : *branches)
+        if (!branch.isString() || branch.extract<String>() != "null")
+            types.push_back(branch);
+    if (types.size() != 1)
+        throw unsupportedAvroType(schema, fmt::format("a union of {} types", types.size()));
+    const bool has_null = types.size() != branches->size();
+    addAvroType(schema, types.front(), name, has_null ? parq::FieldRepetitionType::OPTIONAL : repetition, enclosing_namespace);
+}
+
+void addAvroPrimitive(
+    ParquetSchemaOfAvro & schema,
+    const String & type,
+    parq::Type::type physical_type,
+    const Poco::JSON::Object::Ptr & definition,
+    const String & name,
+    parq::FieldRepetitionType::type repetition)
+{
+    /// The Avro writer of Hudi 1.2.0 writes no such column, so nothing tells which annotation a base file would have.
+    const auto logical_type = definition ? definition->optValue<String>("logicalType", "") : String();
+    if (logical_type == "timestamp-nanos" || logical_type == "local-timestamp-nanos")
+        throw unsupportedAvroType(schema, fmt::format("the logical type '{}'", logical_type));
+
+    auto & element = addElement(schema, name, repetition);
+    element.__set_type(physical_type);
+    if (type == "fixed")
+        element.__set_type_length(definition->getValue<Int32>("size"));
+    if (auto annotation = annotationOfAvroType(type, definition))
+        element.__set_logicalType(*annotation);
+}
+
+/// `type` names a primitive type, a type that `definition` describes, or a type defined earlier.
+void addNamedAvroType(
+    ParquetSchemaOfAvro & schema,
+    const String & type,
+    const Poco::JSON::Object::Ptr & definition,
+    const String & name,
+    parq::FieldRepetitionType::type repetition,
+    const String & enclosing_namespace)
+{
+    static const std::unordered_set<std::string_view> types_with_a_definition = {"record", "array", "map", "enum", "fixed"};
+    static const std::unordered_map<std::string_view, parq::Type::type> physical_types = {
+        {"boolean", parq::Type::BOOLEAN},
+        {"int", parq::Type::INT32},
+        {"long", parq::Type::INT64},
+        {"float", parq::Type::FLOAT},
+        {"double", parq::Type::DOUBLE},
+        {"bytes", parq::Type::BYTE_ARRAY},
+        {"string", parq::Type::BYTE_ARRAY},
+        {"enum", parq::Type::BYTE_ARRAY},
+        {"fixed", parq::Type::FIXED_LEN_BYTE_ARRAY},
+    };
+
+    if (!definition && types_with_a_definition.contains(type))
+        throw unsupportedAvroType(schema, fmt::format("the type '{}' without its definition", type));
+    if (type == "record")
+        return addAvroRecord(schema, definition, name, repetition, enclosing_namespace);
+    if (type == "array")
+        return addAvroArray(schema, definition, name, repetition, enclosing_namespace);
+    if (type == "map")
+        return addAvroMap(schema, definition, name, repetition, enclosing_namespace);
+    if (type == "enum" || type == "fixed")
+        schema.named_types[fullNameOfAvroType(definition, enclosing_namespace)] = definition;
+    if (const auto physical_type = physical_types.find(type); physical_type != physical_types.end())
+        return addAvroPrimitive(schema, type, physical_type->second, definition, name, repetition);
+
+    auto referenced = schema.named_types.find(type.contains('.') || enclosing_namespace.empty() ? type : enclosing_namespace + "." + type);
+    if (referenced == schema.named_types.end())
+        referenced = schema.named_types.find(type);
+    if (referenced == schema.named_types.end())
+        throw unsupportedAvroType(schema, fmt::format("the type '{}'", type));
+    const String full_name = referenced->first;
+    if (!schema.expanded_references.insert(full_name).second)
+        throw unsupportedAvroType(schema, fmt::format("the recursive type '{}'", type));
+    addAvroType(schema, Poco::Dynamic::Var(referenced->second), name, repetition, namespaceOfAvroType(full_name));
+    schema.expanded_references.erase(full_name);
+}
+
+void addAvroType(
+    ParquetSchemaOfAvro & schema,
+    const Poco::Dynamic::Var & type,
+    const String & name,
+    parq::FieldRepetitionType::type repetition,
+    const String & enclosing_namespace)
+{
+    checkStackSize();
+    if (type.type() == typeid(Poco::JSON::Array::Ptr))
+        return addAvroUnion(schema, type.extract<Poco::JSON::Array::Ptr>(), name, repetition, enclosing_namespace);
+    if (type.isString())
+        return addNamedAvroType(schema, type.extract<String>(), nullptr, name, repetition, enclosing_namespace);
+    if (type.type() != typeid(Poco::JSON::Object::Ptr))
+        throw unsupportedAvroType(schema, "a type that is neither a name, an object nor a union");
+
+    const auto & definition = type.extract<Poco::JSON::Object::Ptr>();
+    const auto inner_type = definition->get("type");
+    if (!inner_type.isString())
+        return addAvroType(schema, inner_type, name, repetition, enclosing_namespace);
+    addNamedAvroType(schema, inner_type.extract<String>(), definition, name, repetition, enclosing_namespace);
+}
+
+/// The columns of the Avro schema `avro_schema` of a Hudi table, with the types that the Parquet reader infers from a
+/// Parquet file that has this schema and no row group.
+NamesAndTypesList getColumnsOfAvroSchema(const String & avro_schema, const String & table_path, const ContextPtr & context)
+{
+    ParquetSchemaOfAvro schema{.table_path = table_path, .elements = {}, .named_types = {}, .expanded_references = {}};
+    try
+    {
+        const auto root = Poco::JSON::Parser().parse(avro_schema);
+        if (root.type() != typeid(Poco::JSON::Object::Ptr) || root.extract<Poco::JSON::Object::Ptr>()->optValue<String>("type", "") != "record")
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The Avro schema of Hudi table {} is not a record", table_path);
+        addAvroType(schema, root, "schema", parq::FieldRepetitionType::REQUIRED, {});
+    }
+    catch (const Exception &)
+    {
+        throw;
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot parse the Avro schema of Hudi table {}: {}", table_path, e.displayText());
+    }
+
+    parq::FileMetaData file_metadata;
+    file_metadata.__set_version(1);
+    file_metadata.__set_schema(schema.elements);
+    file_metadata.__set_num_rows(0);
+    file_metadata.__set_row_groups({});
+
+    WriteBufferFromOwnString file;
+    file.write("PAR1", 4);
+    const auto footer_size = Parquet::serializeThriftStruct(file_metadata, file);
+    writeBinaryLittleEndian(static_cast<UInt32>(footer_size), file);
+    file.write("PAR1", 4);
+
+    SingleReadBufferIterator iterator(std::make_unique<ReadBufferFromOwnString>(file.str()));
+    return readSchemaFromFormat("Parquet", std::nullopt, iterator, context).getAll();
+}
+
+/// As Hudi does, the partition columns that `hoodie.datasource.write.drop.partition.columns` leaves out are added as strings.
+/// Only with a hive-style partitioning: once the table has base files, such a column is read from the names of their
+/// directories.
+void addDroppedPartitionColumns(
+    NamesAndTypesList & columns, const std::unordered_map<String, String> & properties, const String & table_path)
+{
+    auto drop_partition_columns = properties.find("hoodie.datasource.write.drop.partition.columns");
+    if (drop_partition_columns == properties.end() || Poco::toLower(drop_partition_columns->second) != "true")
+        return;
+    auto hive_style_partitioning = properties.find("hoodie.datasource.write.hive_style_partitioning");
+    if (hive_style_partitioning == properties.end() || Poco::toLower(hive_style_partitioning->second) != "true")
+        return;
+    auto partition_fields = properties.find("hoodie.table.partition.fields");
+    if (partition_fields == properties.end())
+        return;
+
+    Strings fields;
+    splitInto<','>(fields, partition_fields->second);
+    Names partition_columns;
+    for (const auto & field : fields)
+        if (!field.empty())
+            partition_columns.push_back(field.substr(0, field.find(':')));
+
+    auto missing = std::ranges::count_if(partition_columns, [&](const String & name) { return !columns.contains(name); });
+    if (missing == 0)
+        return;
+    if (missing != std::ssize(partition_columns))
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "Only some of the partition columns of Hudi table {} are in the schema of its commit", table_path);
+    for (const auto & name : partition_columns)
+        columns.emplace_back(name, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+}
+
+#endif
 
 /// The files of the latest snapshot of the timeline history: the manifest named by `_version_`, else the newest one, as
 /// Hudi reads it. The other files in `history_path` are superseded by a compaction of the history or not committed.
@@ -596,8 +1045,8 @@ Strings HudiMetadata::getDataFilesImpl(const ContextPtr & local_context) const
     /// A completed `replacecommit` (insert_overwrite, clustering) removes file groups, whose files stay on
     /// storage until the cleaner deletes them.
     std::optional<ActiveTimeline> timeline;
-    if (properties_file || backup_file)
-        timeline = getActiveTimeline(properties_file, backup_file, object_storage, local_context, log);
+    if (auto properties = readTableProperties(properties_file, backup_file, object_storage, local_context, log))
+        timeline = getActiveTimeline(*properties);
     if (!timeline && !instants.empty())
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
@@ -762,6 +1211,109 @@ HudiMetadata::HudiMetadata(ObjectStoragePtr object_storage_, StorageObjectStorag
     , table_path(configuration_->getPathForRead().path)
     , format(configuration_->format)
 {
+}
+
+/// The structure of a table that has base files is inferred from one of them, so nothing is returned for it. Without a
+/// base file, the schema is the one of the latest completed commit that has one, then `hoodie.table.create.schema`, as in
+/// Hudi. A view created before the first base file reads it with the types of this schema.
+NamesAndTypesList HudiMetadata::getTableSchema(ContextPtr local_context) const
+{
+#if USE_AVRO && USE_PARQUET
+    if (!getDataFiles(nullptr, local_context).empty())
+        return {};
+
+    auto log = getLogger("HudiMetadata");
+    std::optional<RelativePathWithMetadata> properties_file;
+    std::optional<RelativePathWithMetadata> backup_file;
+    std::vector<RelativePathWithMetadata> instants;
+    listFiles(
+        *object_storage,
+        table_path,
+        ".hoodie/",
+        [&](const RelativePathWithMetadata & object)
+        {
+            const String & key = object.relative_path;
+            if (!key.starts_with(table_path))
+                return false;
+            std::string_view path_in_table = std::string_view(key).substr(table_path.size());
+            std::string_view directory = directoryInTable(key, table_path);
+            if (path_in_table == ".hoodie/hoodie.properties")
+            {
+                properties_file.emplace(object);
+                return false;
+            }
+            if (path_in_table == ".hoodie/hoodie.properties.backup")
+            {
+                backup_file.emplace(object);
+                return false;
+            }
+            if (directory == ".hoodie" || directory == ".hoodie/timeline")
+                instants.push_back(object);
+            return false;
+        });
+
+    auto properties = readTableProperties(properties_file, backup_file, object_storage, local_context, log);
+    if (!properties)
+        return {};
+    auto timeline = getActiveTimeline(*properties);
+    if (!timeline)
+        return {};
+    /// The types are the ones of the Parquet reader, so they are given only to a table whose base files are Parquet files
+    /// and that is read as such. Hudi reads the format of the base files from `hoodie.table.base.file.format`, then from its
+    /// former name, and Parquet is the default.
+    auto declared_format = properties->find("hoodie.table.base.file.format");
+    if (declared_format == properties->end())
+        declared_format = properties->find("hoodie.table.ro.file.format");
+    const String base_file_format = declared_format == properties->end() ? "parquet" : declared_format->second;
+    if (Poco::toLower(base_file_format) != "parquet" || Poco::toLower(format) != "parquet")
+        return {};
+
+    /// Requested time -> completed commit, the latest first.
+    std::map<UInt64, RelativePathWithMetadata *, std::greater<>> commits;
+    for (auto & instant : instants)
+    {
+        if (directoryInTable(instant.relative_path, table_path) != timeline->directory)
+            continue;
+        const String file_name = instant.getFileName();
+        auto completed = parseCompletedInstantName(file_name, timeline->layout_2);
+        if (!completed || (completed->action != "commit" && completed->action != "deltacommit" && completed->action != "replacecommit"))
+            continue;
+        if (UInt64 requested = 0; tryParse(requested, completed->requested))
+            commits.emplace(requested, &instant);
+    }
+
+    String schema;
+    for (const auto & [requested, commit] : commits)
+    {
+        schema = readSchemaOfCommit(*commit, object_storage, local_context, log);
+        if (!schema.empty())
+            break;
+    }
+    if (auto created = properties->find("hoodie.table.create.schema"); schema.empty() && created != properties->end())
+        schema = created->second;
+    if (schema.empty())
+        return {};
+
+    /// As Hudi does, the meta fields come first.
+    static constexpr std::string_view meta_fields[]
+        = {"_hoodie_commit_time", "_hoodie_commit_seqno", "_hoodie_record_key", "_hoodie_partition_path", "_hoodie_file_name"};
+    NamesAndTypesList columns;
+    auto populate_meta_fields = properties->find("hoodie.populate.meta.fields");
+    const bool has_meta_fields = populate_meta_fields == properties->end() || Poco::toLower(populate_meta_fields->second) == "true";
+    if (has_meta_fields)
+        for (const auto & field : meta_fields)
+            columns.emplace_back(String(field), std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+    auto data_columns = getColumnsOfAvroSchema(schema, table_path, local_context);
+    addDroppedPartitionColumns(data_columns, *properties, table_path);
+    for (auto & column : data_columns)
+        if (!has_meta_fields || !std::ranges::contains(meta_fields, column.name))
+            columns.push_back(std::move(column));
+    return columns;
+#else
+    /// A commit can be an Avro file, and the types of a table are the ones of the Parquet reader.
+    UNUSED(local_context);
+    return {};
+#endif
 }
 
 Strings HudiMetadata::getDataFiles(const ActionsDAG *, const ContextPtr & local_context) const

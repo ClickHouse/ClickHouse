@@ -1,0 +1,45 @@
+A table without a base file has the columns of its latest commit and no row
+_hoodie_commit_time	Nullable(String)
+_hoodie_commit_seqno	Nullable(String)
+_hoodie_record_key	Nullable(String)
+_hoodie_partition_path	Nullable(String)
+_hoodie_file_name	Nullable(String)
+id	Nullable(Int64)
+ts	Nullable(DateTime64(6, \'UTC\'))
+point	Nullable(Tuple(x Nullable(Int32)))
+tags	Array(Nullable(String))
+0
+A view created before the first base file reads this file
+0
+1	2020-01-02 03:04:05.123456	(7)	0	['a',NULL]
+2	\N	\N	1	[]
+A table that was never written has the columns of hoodie.table.create.schema
+id	Nullable(Int64)
+name	Nullable(String)
+0
+The schema is the one of the latest completed commit that has one
+id	Nullable(Int64)
+name	Nullable(String)
+A named type is defined once and can be referenced
+color	String
+digest	FixedString(16)
+price	Decimal(20, 3)
+same_color	Nullable(String)
+A schema that cannot be written to a Parquet file is refused
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+INCORRECT_DATA
+Only a table of Parquet base files read as Parquet takes its columns from a commit
+CANNOT_EXTRACT_TABLE_STRUCTURE
+CANNOT_EXTRACT_TABLE_STRUCTURE
+CANNOT_EXTRACT_TABLE_STRUCTURE
+CANNOT_EXTRACT_TABLE_STRUCTURE
+CANNOT_EXTRACT_TABLE_STRUCTURE
+The partition columns that a commit leaves out are added as strings, with a hive-style partitioning
+id	Nullable(Int64)
+region	Nullable(String)
+day	Nullable(String)
+id	Nullable(Int64)
+id	Nullable(Int64)
+INCORRECT_DATA
