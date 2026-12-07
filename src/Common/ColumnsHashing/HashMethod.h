@@ -906,6 +906,10 @@ struct HashMethodKeysFixed
             else if (packed.end > packed.begin)
                 packFixedBatchRange(keys_size, Base::getActualColumns(), key_sizes, prepared_keys, packed.begin, packed.end);
         }
+        else if (!covers_sub_range && !prepared_keys.empty())
+        {
+            /// The ordered batch above packed every row, so no row is packed with the shuffle masks.
+        }
 
 #if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
         else if constexpr (!has_low_cardinality && !has_nullable_keys && sizeof(Key) <= 16)

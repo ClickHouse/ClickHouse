@@ -570,6 +570,9 @@ void checkPackedPerBlock(const FixedWidthKeyColumns & keys)
         SCOPED_TRACE(order_name);
         State state(keys.columns, keys.sizes, nullptr);
         ASSERT_EQ(state.prepared_keys.size(), keys.rows);
+#if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
+        ASSERT_FALSE(state.masks);
+#endif
         for (const size_t row : order)
             ASSERT_EQ(state.getKeyHolder(row, arena), keys.template expected<Key>(row)) << "row " << row;
     }
@@ -612,6 +615,10 @@ void checkPackedPerRowForAPartialReader(const FixedWidthKeyColumns & keys)
         SCOPED_TRACE(name);
         State state(keys.columns, keys.sizes, nullptr, rows);
         ASSERT_EQ(state.prepared_keys.capacity(), 0);
+#if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
+        if constexpr (!State::has_nullable_keys && sizeof(Key) <= 16)
+            ASSERT_TRUE(state.masks);
+#endif
         for (size_t row = rows.begin; row < std::min(rows.end, keys.rows); ++row)
             ASSERT_EQ(state.getKeyHolder(row, arena), keys.template expected<Key>(row)) << "row " << row;
     }
