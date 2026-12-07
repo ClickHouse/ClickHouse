@@ -58,6 +58,7 @@
     M(TemporaryFilesForJoin, "Number of temporary files created for JOIN") \
     M(TemporaryFilesForSet, "Number of temporary files created for `IN` sets in external memory") \
     M(TemporaryFilesForDistinct, "Number of temporary files created for external DISTINCT") \
+    M(TemporaryFilesForLimitBy, "Number of temporary files created for external LIMIT BY") \
     M(TemporaryFilesForMerge, "Number of temporary files for vertical merge") \
     M(TemporaryFilesForPackedParts, "Number of temporary files with the buffered data of packed data parts being written") \
     M(PackedPartsBufferedBytes, "Amount of memory (bytes) allocated for the buffered data of packed data parts being written. The data moved to temporary files is not included.") \
@@ -217,12 +218,18 @@
     M(ObjectStorageS3Threads, "Number of threads in the S3ObjectStorage thread pool.") \
     M(ObjectStorageS3ThreadsActive, "Number of threads in the S3ObjectStorage thread pool running a task.") \
     M(ObjectStorageS3ThreadsScheduled, "Number of queued or active jobs in the S3ObjectStorage thread pool.") \
+    M(ObjectStorageParallelListingThreads, "Number of threads in the object storage parallel listing thread pool.") \
+    M(ObjectStorageParallelListingThreadsActive, "Number of threads in the object storage parallel listing thread pool running a task.") \
+    M(ObjectStorageParallelListingThreadsScheduled, "Number of queued or active jobs in the object storage parallel listing thread pool.") \
     M(StorageObjectStorageThreads, "Number of threads in the remote table engines thread pools.") \
     M(StorageObjectStorageThreadsActive, "Number of threads in the remote table engines thread pool running a task.") \
     M(StorageObjectStorageThreadsScheduled, "Number of queued or active jobs in remote table engines thread pool.") \
     M(ObjectStorageAzureThreads, "Number of threads in the AzureObjectStorage thread pool.") \
     M(ObjectStorageAzureThreadsActive, "Number of threads in the AzureObjectStorage thread pool running a task.") \
     M(ObjectStorageAzureThreadsScheduled, "Number of queued or active jobs in the AzureObjectStorage thread pool.") \
+    M(ObjectStorageGCSThreads, "Number of threads in the GCSObjectStorage thread pool.") \
+    M(ObjectStorageGCSThreadsActive, "Number of threads in the GCSObjectStorage thread pool running a task.") \
+    M(ObjectStorageGCSThreadsScheduled, "Number of queued or active jobs in the GCSObjectStorage thread pool.") \
     M(BuildVectorSimilarityIndexThreads, "Number of threads in the build vector similarity index thread pool.") \
     M(BuildVectorSimilarityIndexThreadsActive, "Number of threads in the build vector similarity index thread pool running a task.") \
     M(BuildVectorSimilarityIndexThreadsScheduled, "Number of queued or active jobs in the build vector similarity index thread pool.") \
@@ -267,6 +274,9 @@
     M(MergeTreePartsLoaderThreads, "Number of threads in the MergeTree parts loader thread pool.") \
     M(MergeTreePartsLoaderThreadsActive, "Number of threads in the MergeTree parts loader thread pool running a task.") \
     M(MergeTreePartsLoaderThreadsScheduled, "Number of queued or active jobs in the MergeTree parts loader thread pool.") \
+    M(SharedMergeTreeCacheHintsThreads, "Number of threads in the thread pool that fills the disk metadata cache of SharedMergeTree parts at table startup.") \
+    M(SharedMergeTreeCacheHintsThreadsActive, "Number of threads in the SharedMergeTree metadata cache hints thread pool running a task.") \
+    M(SharedMergeTreeCacheHintsThreadsScheduled, "Number of queued or active jobs in the SharedMergeTree metadata cache hints thread pool.") \
     M(MergeTreeOutdatedPartsLoaderThreads, "Number of threads in the threadpool for loading Outdated data parts.") \
     M(MergeTreeOutdatedPartsLoaderThreadsActive, "Number of active threads in the threadpool for loading Outdated data parts.") \
     M(MergeTreeOutdatedPartsLoaderThreadsScheduled, "Number of queued or active jobs in the threadpool for loading Outdated data parts.") \
@@ -382,6 +392,9 @@
     M(FilesystemCacheEvictionThreads, "Number of threads in the filesystem cache background eviction (removal) pool") \
     M(FilesystemCacheEvictionThreadsActive, "Number of threads in the filesystem cache background eviction pool running a task") \
     M(FilesystemCacheEvictionThreadsScheduled, "Number of queued or active jobs in the filesystem cache background eviction pool") \
+    M(FilesystemCacheCleanupHelperThreads, "Number of helper threads in the filesystem cache background cleanup, which removes the keys without file segments from the cache metadata and from disk, and the empty key directories found at startup") \
+    M(FilesystemCacheCleanupHelperThreadsActive, "Number of helper threads in the filesystem cache background cleanup running a task") \
+    M(FilesystemCacheCleanupHelperThreadsScheduled, "Number of queued or active jobs of the helper threads in the filesystem cache background cleanup") \
     M(FilesystemCacheDropCacheThreads, "Number of threads in the filesystem cache pool for parallel keys removal on SYSTEM DROP FILESYSTEM CACHE") \
     M(FilesystemCacheDropCacheThreadsActive, "Number of threads in the filesystem cache keys removal pool running a task") \
     M(FilesystemCacheDropCacheThreadsScheduled, "Number of queued or active jobs in the filesystem cache keys removal pool") \
@@ -425,6 +438,8 @@
     M(UniqueKeyIndexCacheEntries, "Total number of UNIQUE KEY index blocks cached") \
     M(DeleteBitmapCacheBytes, "Total size of the UNIQUE KEY delete-bitmap cache in bytes") \
     M(DeleteBitmapCacheEntries, "Total number of UNIQUE KEY delete bitmaps cached") \
+    M(UniqueKeySSTReaderCacheBytes, "Total size of the UNIQUE KEY SST reader cache in bytes") \
+    M(UniqueKeySSTReaderCacheEntries, "Total number of UNIQUE KEY SST readers cached") \
     M(NamedCollection, "Number of named collections") \
     M(PrimaryIndexCacheBytes, "Total size of primary index cache in bytes. Holds primary-key indices loaded on demand when `primary_key_lazy_load=1` and `use_primary_key_cache=1`. When the dedicated MergeTree metadata arena pool is enabled (`jemalloc_merge_tree_arenas` > 0 with jemalloc), the index columns are allocated there (`jemalloc.mergetree_arena.*`) even when owned by this cache. NEVER overlaps with `system.parts.primary_key_bytes_in_memory[_allocated]` — a part's index lives either in this cache (counted here) or in the part itself (counted there); never both. To get total primary-index memory across all parts, sum the two.") \
     M(PrimaryIndexCacheFiles, "Total number of index files cached in the primary index cache") \
@@ -619,6 +634,9 @@
     M(ExchangeServerThreads, "Number of threads in the distributed exchange server handshake thread pool.") \
     M(ExchangeServerThreadsActive, "Number of threads in the distributed exchange server handshake thread pool running a task.") \
     M(ExchangeServerThreadsScheduled, "Number of queued or active jobs in the distributed exchange server handshake thread pool.") \
+    M(TCPServerThreads, "Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`.") \
+    M(TCPServerThreadsActive, "Number of threads in the thread pool of the TCP-based listeners serving a connection.") \
+    M(TCPServerThreadsScheduled, "Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection, or ends at once if its listener stopped before it started.") \
     M(StreamingExchangeSinksWithFullSendQueue, "Number of streaming exchange sinks that take no chunks because their queue of packets waiting for the socket is full.") \
     M(ReadonlyDisks, "Number of disks that were marked as readonly during disk check.") \
     M(BrokenDisks, "Number of disks that were marked as broken during disk check.") \
@@ -648,6 +666,7 @@
 
 namespace CurrentMetrics
 {
+    /// Compiled without LTO in ThinLTO builds (see src/CMakeLists.txt): keep this file to the list of metrics and its data.
     #define M(NAME, DOCUMENTATION) extern const Metric NAME = Metric(__COUNTER__);
         APPLY_FOR_METRICS(M)
     #undef M
@@ -680,7 +699,7 @@ namespace CurrentMetrics
         return docs[event];
     }
 
-    Metric end() { return END; }
+    extern const Metric num_metrics = END;
 }
 
 #undef APPLY_FOR_METRICS

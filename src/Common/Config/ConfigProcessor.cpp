@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include "config.h"
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/YAMLParser.h>
@@ -12,6 +13,8 @@
 #include <Poco/DOM/Text.h>
 #include <Poco/DOM/Attr.h>
 #include <Poco/DOM/Comment.h>
+#include <Poco/FileStream.h>
+#include <Poco/SAX/InputSource.h>
 #include <Poco/XML/XMLWriter.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/NumberParser.h>
@@ -24,6 +27,8 @@
 #include <Common/logger_useful.h>
 #include <base/errnoToString.h>
 #include <base/sort.h>
+#include <IO/ReadBufferFromFile.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
@@ -107,7 +112,7 @@ static std::string escapeForXMLText(std::string_view s)
 
 bool ConfigProcessor::isPreprocessedFile(const std::string & path)
 {
-    return endsWith(fs::path(path).stem(), PREPROCESSED_SUFFIX);
+    return endsWith(pathToString(pathFromString(path).stem()), PREPROCESSED_SUFFIX);
 }
 
 
@@ -197,6 +202,16 @@ static bool allWhitespace(std::string_view s)
     return firstNonWhitespacePos(s) == std::string::npos;
 }
 
+/// An empty or whitespace-only file: there is nothing to merge from it.
+/// `ReadBufferFromFile` throws on a read error, which `std::ifstream` would report as a plain end of file.
+static bool isBlankFile(const std::string & path)
+{
+    ReadBufferFromFile in(path);
+    std::string contents;
+    readStringUntilEOF(contents, in);
+    return allWhitespace(contents);
+}
+
 static void deleteAttributesRecursive(Node * root)
 {
     const NodeListPtr children = root->childNodes();
@@ -228,7 +243,7 @@ static void mergeAttributes(Element & config_element, Element & with_element)
 {
     auto * with_element_attributes = with_element.attributes();
 
-    for (size_t i = 0; i < with_element_attributes->length(); ++i)
+    for (decltype(with_element_attributes->length()) i = 0; i < with_element_attributes->length(); ++i)
     {
         auto * attr = with_element_attributes->item(i);
         config_element.setAttribute(attr->nodeName(), attr->getNodeValue());
@@ -757,8 +772,8 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
 {
     Files files;
 
-    fs::path merge_dir_path(config_path);
-    std::set<std::string> merge_dirs;
+    fs::path merge_dir_path = pathFromString(config_path);
+    std::set<fs::path> merge_dirs;
 
     /// Add path_to_config/config_name.d dir
     merge_dir_path.replace_extension("d");
@@ -767,7 +782,7 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
     merge_dir_path.replace_filename("conf.d");
     merge_dirs.insert(merge_dir_path);
 
-    for (const std::string & merge_dir_name : merge_dirs)
+    for (const fs::path & merge_dir_name : merge_dirs)
     {
         if (!fs::exists(merge_dir_name) || !fs::is_directory(merge_dir_name))
             continue;
@@ -775,8 +790,8 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
         for (fs::directory_iterator it(merge_dir_name); it != fs::directory_iterator(); ++it)
         {
             fs::path path(it->path());
-            std::string extension = path.extension();
-            std::string base_name = path.stem();
+            std::string extension = pathToString(path.extension());
+            std::string base_name = pathToString(path.stem());
 
             boost::algorithm::to_lower(extension);
 
@@ -784,7 +799,7 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
             if (fs::is_regular_file(path)
                     && (extension == ".xml" || extension == ".conf" || extension == ".yaml" || extension == ".yml")
                     && !startsWith(base_name, "."))
-                files.push_back(it->path());
+                files.push_back(pathToString(it->path()));
         }
     }
 
@@ -795,25 +810,37 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
     return files;
 }
 
+/// Poco would normalize `..` in the path lexically, which differs from how the kernel resolves it after a symlink.
+static XMLDocumentPtr parseXMLFile(const std::string & config_path, Poco::XML::DOMParser & dom_parser)
+{
+    Poco::FileInputStream stream(config_path);
+    Poco::XML::InputSource source(stream);
+    source.setSystemId(toXMLString(config_path));
+    return dom_parser.parse(&source);
+}
+
 XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poco::XML::DOMParser & dom_parser)
 {
-    fs::path p(config_path);
-    std::string extension = p.extension();
+    fs::path p = pathFromString(config_path);
+    std::string extension = pathToString(p.extension());
     boost::algorithm::to_lower(extension);
 
+    /// `parseXMLFile` hands the path to `Poco::FileInputStream` as a narrow string, but that is fine
+    /// even on Windows: Poco is built with `POCO_WIN32_UTF8`, so its file streams interpret narrow
+    /// paths as UTF-8 and open the file through the wide API.
     if (extension == ".xml")
-        return dom_parser.parse(toXMLString(config_path));
+        return parseXMLFile(config_path, dom_parser);
     if (extension == ".yaml" || extension == ".yml")
         return YAMLParser::parse(config_path);
 
     /// Suppose non regular file parsed as XML, such as pipe: /dev/fd/X (regardless it has .xml extension or not)
-    if (!fs::is_regular_file(config_path))
-        return dom_parser.parse(toXMLString(config_path));
+    if (!fs::is_regular_file(p))
+        return parseXMLFile(config_path, dom_parser);
 
     /// If the regular file begins with < it might be XML, otherwise it might be YAML.
     bool maybe_xml = false;
     {
-        std::ifstream file(config_path);
+        std::ifstream file(p);
         if (!file.is_open())
             throw Exception(ErrorCodes::CANNOT_LOAD_CONFIG, "Unknown format of '{}' config", config_path);
 
@@ -832,7 +859,7 @@ XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poc
         }
     }
     if (maybe_xml)
-        return dom_parser.parse(toXMLString(config_path));
+        return parseXMLFile(config_path, dom_parser);
     return YAMLParser::parse(config_path);
 }
 
@@ -847,7 +874,7 @@ XMLDocumentPtr ConfigProcessor::processConfig(
 
     XMLDocumentPtr config;
 
-    if (fs::exists(path))
+    if (fs::exists(pathFromString(path)))
     {
         config = parseConfig(path, dom_parser);
     }
@@ -871,6 +898,12 @@ XMLDocumentPtr ConfigProcessor::processConfig(
     {
         try
         {
+            if (isBlankFile(merge_file))
+            {
+                LOG_WARNING(log, "Skipping configuration file '{}' because it is empty.", merge_file);
+                continue;
+            }
+
             if (is_config_changed)
                 LOG_DEBUG(log, "Merging configuration file '{}'.", merge_file);
 
@@ -918,7 +951,7 @@ XMLDocumentPtr ConfigProcessor::processConfig(
         /// processIncludes does not try to parse it. We must still call processIncludes
         /// because it also performs from_env/from_zk/incl substitutions on the rest of the
         /// config; skipping it would silently strip those values (issue #101704).
-        if (!throw_on_bad_include_from && !include_from_path.empty() && !fs::exists(include_from_path))
+        if (!throw_on_bad_include_from && !include_from_path.empty() && !fs::exists(pathFromString(include_from_path)))
         {
             LOG_WARNING(log, "File {} (from 'include_from') does not exist. Ignoring.", include_from_path);
             include_from_path.clear();
@@ -1041,7 +1074,7 @@ ConfigProcessor::LoadedConfig ConfigProcessor::loadConfigWithZooKeeperIncludes(
 
         LOG_WARNING(log, "Error while processing from_zk config includes: {}. Config will be loaded from preprocessed file: {}", zk_exception->message(), preprocessed_path);
 
-        config_xml = dom_parser.parse(toXMLString(preprocessed_path));
+        config_xml = parseXMLFile(preprocessed_path, dom_parser);
     }
 
     ConfigurationPtr configuration(new Poco::Util::XMLConfiguration(config_xml));
@@ -1085,33 +1118,33 @@ void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::
 
             /// If we have config file in YAML format, the preprocessed config will inherit .yaml extension
             /// but will contain config in XML format, so some tools like clickhouse extract-from-config won't work
-            new_path = fs::path(new_path).replace_extension(".xml").string();
+            new_path = pathToString(pathFromString(new_path).replace_extension(".xml"));
 
             if (preprocessed_dir.empty())
             {
                 if (!loaded_config.configuration->has("path"))
                 {
                     // Will use current directory
-                    fs::path parent_path = fs::path(loaded_config.config_path).parent_path();
-                    preprocessed_dir = parent_path.string();
-                    fs::path fs_new_path(new_path);
-                    fs_new_path.replace_filename(fs_new_path.stem().string() + PREPROCESSED_SUFFIX + fs_new_path.extension().string());
-                    new_path = fs_new_path.string();
+                    fs::path parent_path = pathFromString(loaded_config.config_path).parent_path();
+                    preprocessed_dir = pathToString(parent_path);
+                    fs::path fs_new_path = pathFromString(new_path);
+                    fs_new_path.replace_filename(pathFromString(pathToString(fs_new_path.stem()) + PREPROCESSED_SUFFIX + pathToString(fs_new_path.extension())));
+                    new_path = pathToString(fs_new_path);
                 }
                 else
                 {
-                    fs::path loaded_config_path(loaded_config.configuration->getString("path"));
-                    preprocessed_dir = loaded_config_path / preprocessed_configs_path;
+                    fs::path loaded_config_path = pathFromString(loaded_config.configuration->getString("path"));
+                    preprocessed_dir = pathToString(loaded_config_path / preprocessed_configs_path);
                 }
             }
             else
             {
-                fs::path preprocessed_dir_path(preprocessed_dir);
-                preprocessed_dir = (preprocessed_dir_path / preprocessed_configs_path).string();
+                fs::path preprocessed_dir_path = pathFromString(preprocessed_dir);
+                preprocessed_dir = pathToString(preprocessed_dir_path / preprocessed_configs_path);
             }
 
-            preprocessed_path = (fs::path(preprocessed_dir) / fs::path(new_path)).string();
-            auto preprocessed_path_parent = fs::path(preprocessed_path).parent_path();
+            preprocessed_path = pathToString(pathFromString(preprocessed_dir) / pathFromString(new_path));
+            auto preprocessed_path_parent = pathFromString(preprocessed_path).parent_path();
             if (!preprocessed_path_parent.empty())
                 fs::create_directories(preprocessed_path_parent);
         }
