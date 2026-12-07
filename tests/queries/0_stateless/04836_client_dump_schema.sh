@@ -30,7 +30,7 @@ CREATE MATERIALIZED VIEW mv_merge ENGINE = MergeTree ORDER BY id AS SELECT m.id 
 CREATE VIEW pv AS SELECT * FROM zzz_src WHERE id = {p:UInt64};
 CREATE VIEW over_pv AS SELECT * FROM ${D}_a.pv(p = 1);
 CREATE TABLE \`.inner.fake\` (x UInt8) ENGINE = Memory;
-CREATE TABLE checked (id UInt64, CONSTRAINT c CHECK (SELECT count() FROM ${D}_a.zzz_src) >= 0) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE checked (id UInt64, CONSTRAINT c CHECK id IN (SELECT id FROM ${D}_a.zzz_src)) ENGINE = MergeTree ORDER BY id;
 CREATE VIEW ${D}_b.v AS SELECT * FROM ${D}_a.zzz_src;
 CREATE TABLE loop (x UInt64) ENGINE = Memory;
 CREATE MATERIALIZED VIEW a_mv ENGINE = Memory AS SELECT x FROM loop WHERE x IN (SELECT id FROM loop(${D}_a.v0) LIMIT 1);
