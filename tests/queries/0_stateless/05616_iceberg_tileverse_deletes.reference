@@ -23,10 +23,8 @@ equality-evolved
 14	c	21
 0
 deletion-vectors
-90	4473	0	0
-[10,11,12,13,14,50,73,97,98,99]
-9	9
-15	15
+ICEBERG_SPECIFICATION_VIOLATION
+1
 positional, corrected bounds
 890	458555	0	0	0
 298	298
@@ -37,3 +35,8 @@ positional, corrected bounds
 594	594
 605	605
 606	606
+deletion-vectors, corrected footer
+90	4473	0	0
+[10,11,12,13,14,50,73,97,98,99]
+9	9
+15	15

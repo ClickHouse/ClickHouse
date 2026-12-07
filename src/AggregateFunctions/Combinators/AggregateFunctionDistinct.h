@@ -160,8 +160,6 @@ template <typename Data>
 class AggregateFunctionDistinct final : public IAggregateFunctionHelper<AggregateFunctionDistinct<Data>>
 {
 private:
-    /// Not `IAggregateFunctionDataHelper`, because its `addBatchLookupTable8` is final, and it adds the rows one by one
-    /// for the functions that allocate memory in the arena, see `addBatchToNested`.
     static Data & data(AggregateDataPtr __restrict place) { return *reinterpret_cast<Data *>(place); }  /// NOLINT(readability-non-const-parameter)
     static const Data & data(ConstAggregateDataPtr __restrict place) { return *reinterpret_cast<const Data *>(place); }
 
@@ -420,6 +418,10 @@ public:
         addBatchToNested(
             row_begin, row_end, columns, arena, if_argument_pos, [&](size_t row) { return places[row] + place_offset; }, places, place_offset);
     }
+
+    /// The states of the rows are found in the lookup table inside the loop of `addBatchToNested`,
+    /// which is faster than to find them with a separate pass, and this class has only a few instantiations.
+    [[nodiscard]] bool hasAddBatchLookupTable8() const override { return true; }
 
     void addBatchLookupTable8(
         size_t row_begin, size_t row_end,
