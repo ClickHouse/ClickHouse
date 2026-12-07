@@ -37,11 +37,12 @@ public:
 
     bool isEnabled() const { return window_sec != 0; }
 
-    /// Does not rotate.
-    Window windowNow() const;
+    /// The window of the clock of the caller. Does not rotate.
+    Window windowOfClock() const;
 
-    /// Rotates if the current window ended, and returns the window of the cache: it can be later than `windowNow`.
-    Window currentWindow();
+    /// Rotates if the clock passed the current window, and returns the window of the cache: it can be later than
+    /// `windowOfClock`, because another thread can read a later clock and rotate first.
+    Window rotateToClock();
 
     /// A change of the bytes of one file segment, for all and for large file segments.
     struct Delta

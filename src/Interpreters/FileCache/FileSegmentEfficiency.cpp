@@ -78,8 +78,8 @@ void FileSegmentEfficiency::account(FileCacheEfficiency & cache_efficiency, size
     if (!hasUnaccountedReads())
         return;
 
-    const auto current_window = cache_efficiency.currentWindow();
-    const bool new_window = window != current_window;
+    const auto current_window = cache_efficiency.rotateToClock();
+    const bool new_window = hit_window != current_window;
     if (new_window)
         startWindow(current_window, range_size);
 
@@ -99,14 +99,14 @@ void FileSegmentEfficiency::account(FileCacheEfficiency & cache_efficiency, size
     if (new_last)
         new_active -= static_cast<Int64>(GRANULE_SIZE - lastGranuleSize(range_size));
 
-    cache_efficiency.apply(window, new_window
+    cache_efficiency.apply(hit_window, new_window
         ? FileCacheEfficiency::Delta::enroll(new_active, reserved_bytes - new_active, large)
         : FileCacheEfficiency::Delta::move(new_active, large));
 }
 
 void FileSegmentEfficiency::addReservedBytes(FileCacheEfficiency & cache_efficiency, Int64 delta, bool large) const
 {
-    cache_efficiency.addPassiveBytes(window, delta, large);
+    cache_efficiency.addPassiveBytes(hit_window, delta, large);
 }
 
 void FileSegmentEfficiency::shrink(
@@ -117,11 +117,11 @@ void FileSegmentEfficiency::shrink(
     const auto active = static_cast<Int64>(getActiveBytes(range_size));
     if (was_large == large)
     {
-        cache_efficiency.apply(window, FileCacheEfficiency::Delta::move(active - old_active, large));
+        cache_efficiency.apply(hit_window, FileCacheEfficiency::Delta::move(active - old_active, large));
         return;
     }
     /// The file segment leaves its old size class with the old active bytes and joins the new one with the new ones.
-    cache_efficiency.apply(window,
+    cache_efficiency.apply(hit_window,
         FileCacheEfficiency::Delta::dismiss(old_active, reserved_bytes - old_active, was_large)
             + FileCacheEfficiency::Delta::enroll(active, reserved_bytes - active, large));
 }
@@ -129,7 +129,7 @@ void FileSegmentEfficiency::shrink(
 void FileSegmentEfficiency::remove(FileCacheEfficiency & cache_efficiency, size_t range_size, Int64 reserved_bytes, bool large) const
 {
     const auto active = static_cast<Int64>(getActiveBytes(range_size));
-    cache_efficiency.apply(window, FileCacheEfficiency::Delta::dismiss(active, reserved_bytes - active, large));
+    cache_efficiency.apply(hit_window, FileCacheEfficiency::Delta::dismiss(active, reserved_bytes - active, large));
 }
 
 FileSegmentEfficiencyInfo FileSegmentEfficiency::getInfo(
@@ -137,7 +137,7 @@ FileSegmentEfficiencyInfo FileSegmentEfficiency::getInfo(
 {
     FileSegmentEfficiencyInfo info;
     info.idle_bytes = downloaded_size;
-    const bool hit_in_current_window = window == current_window;
+    const bool hit_in_current_window = hit_window == current_window;
     if (hit_in_current_window)
     {
         info.active_bytes = std::min(getActiveBytes(range_size), downloaded_size);
@@ -145,7 +145,7 @@ FileSegmentEfficiencyInfo FileSegmentEfficiency::getInfo(
         info.idle_bytes = 0;
     }
 
-    const auto last_hit_window = hit_in_current_window ? previous_hit_window : window;
+    const auto last_hit_window = hit_in_current_window ? previous_hit_window : hit_window;
     if (last_hit_window != FileCacheEfficiency::NEVER_READ && last_hit_window <= current_window)
     {
         info.last_hit_windows_ago = current_window - last_hit_window;
@@ -169,13 +169,13 @@ size_t FileSegmentEfficiency::getActiveBytes(size_t range_size) const
 
 void FileSegmentEfficiency::startWindow(FileCacheEfficiency::Window new_window, size_t range_size)
 {
-    if (window != FileCacheEfficiency::NEVER_READ)
+    if (hit_window != FileCacheEfficiency::NEVER_READ)
     {
-        previous_hit_window = window;
+        previous_hit_window = hit_window;
         previous_active_bytes = getActiveBytes(range_size);
     }
     std::ranges::fill(active_granules, 0);
-    window = new_window;
+    hit_window = new_window;
 }
 
 }

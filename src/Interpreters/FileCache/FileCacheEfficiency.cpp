@@ -36,7 +36,7 @@ FileCacheEfficiency::FileCacheEfficiency(
 {
 }
 
-FileCacheEfficiency::Window FileCacheEfficiency::windowNow() const
+FileCacheEfficiency::Window FileCacheEfficiency::windowOfClock() const
 {
     if (!window_sec)
         return 0;
@@ -45,10 +45,9 @@ FileCacheEfficiency::Window FileCacheEfficiency::windowNow() const
     return static_cast<Window>(static_cast<UInt64>(std::max<Int64>(elapsed_ms, 0)) / (window_sec * 1000));
 }
 
-FileCacheEfficiency::Window FileCacheEfficiency::currentWindow()
+FileCacheEfficiency::Window FileCacheEfficiency::rotateToClock()
 {
-    rotateIfNeeded(windowNow());
-    /// Not the clock of this thread: another thread can read a later clock and rotate first.
+    rotateIfNeeded(windowOfClock());
     return window.load(std::memory_order_relaxed);
 }
 
@@ -119,7 +118,7 @@ FileCacheEfficiency::Snapshot FileCacheEfficiency::getSnapshot()
 {
     if (!window_sec)
         return {};
-    const Window now_window = windowNow();
+    const Window now_window = windowOfClock();
     std::lock_guard lock(rotation_mutex);
     rotateLocked(now_window);
     return snapshot;

@@ -1568,7 +1568,7 @@ std::optional<FileSegmentEfficiencyInfo> FileSegment::getEfficiencyInfo(const Fi
         return std::nullopt;
     accountReads(lock);
     const size_t downloaded = downloaded_size;
-    const auto current_window = cache_efficiency.windowNow();
+    const auto current_window = cache_efficiency.windowOfClock();
     if (const auto * segment_efficiency = efficiency.get())
         return segment_efficiency->getInfo(current_window, range().size(), downloaded);
     /// The tracker is created at the first cache hit, so a file segment without it was never served: idle.

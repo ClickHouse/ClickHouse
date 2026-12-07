@@ -45,7 +45,7 @@ TEST(FileCacheEfficiency, SnapshotOfLastFullWindow)
     TestEfficiency t(W);
     t.used_size = 300;
 
-    const auto window = t.efficiency.currentWindow();
+    const auto window = t.efficiency.rotateToClock();
     EXPECT_EQ(window, 0);
     t.efficiency.addPassiveBytes(window, 200, /*large=*/false);
     t.efficiency.apply(window, FileCacheEfficiency::Delta::move(50, /*large=*/false));
@@ -63,7 +63,7 @@ TEST(FileCacheEfficiency, StaleWindowUpdatesAreIgnored)
     t.used_size = 100;
 
     t.advance(W);
-    EXPECT_EQ(t.efficiency.currentWindow(), 1);
+    EXPECT_EQ(t.efficiency.rotateToClock(), 1);
     t.efficiency.addPassiveBytes(/*segment_window=*/0, 100, /*large=*/false);
     t.efficiency.apply(/*segment_window=*/0, FileCacheEfficiency::Delta::move(100, /*large=*/false));
 
@@ -75,7 +75,7 @@ TEST(FileCacheEfficiency, WindowsWithoutRotation)
 {
     TestEfficiency t(W);
     t.used_size = 100;
-    t.efficiency.addPassiveBytes(t.efficiency.currentWindow(), 100, /*large=*/false);
+    t.efficiency.addPassiveBytes(t.efficiency.rotateToClock(), 100, /*large=*/false);
 
     /// Windows 1 and 2 pass with no call; the last full window (2) had no hits.
     t.advance(3 * W);
@@ -86,13 +86,13 @@ TEST(FileCacheEfficiency, NegativeAndInconsistentValuesAreClamped)
 {
     TestEfficiency t(W);
     t.used_size = 50;
-    const auto window = t.efficiency.currentWindow();
+    const auto window = t.efficiency.rotateToClock();
     t.efficiency.addPassiveBytes(window, 10, /*large=*/false);
     t.efficiency.apply(window, FileCacheEfficiency::Delta::move(30, /*large=*/false));   /// more than passive: passive < 0, clamp it to 0
     t.advance(W);
     expectSnapshot(t.efficiency.getSnapshot(), 30, 0, 20);
 
-    t.efficiency.addPassiveBytes(t.efficiency.currentWindow(), -20, /*large=*/false);   /// passive < 0: clamp to 0
+    t.efficiency.addPassiveBytes(t.efficiency.rotateToClock(), -20, /*large=*/false);   /// passive < 0: clamp to 0
     t.advance(W);
     expectSnapshot(t.efficiency.getSnapshot(), 0, 0, 50);
 }
@@ -102,9 +102,9 @@ TEST(FileCacheEfficiency, Disabled)
     TestEfficiency t(0);
     t.used_size = 100;
     EXPECT_FALSE(t.efficiency.isEnabled());
-    t.efficiency.addPassiveBytes(t.efficiency.currentWindow(), 100, /*large=*/false);
+    t.efficiency.addPassiveBytes(t.efficiency.rotateToClock(), 100, /*large=*/false);
     t.advance(1000);
-    EXPECT_EQ(t.efficiency.currentWindow(), 0);
+    EXPECT_EQ(t.efficiency.rotateToClock(), 0);
     expectSnapshot(t.efficiency.getSnapshot(), 0, 0, 0);
 }
 
@@ -114,7 +114,7 @@ TEST(FileCacheEfficiency, LargeSegments)
     t.used_size = 300;
     t.large_used_size = 200;
 
-    const auto window = t.efficiency.currentWindow();
+    const auto window = t.efficiency.rotateToClock();
     t.efficiency.addPassiveBytes(window, 150, /*large=*/true);
     t.efficiency.apply(window, FileCacheEfficiency::Delta::move(30, /*large=*/true));
     t.efficiency.addPassiveBytes(window, 50, /*large=*/false);
