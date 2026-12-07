@@ -4,6 +4,9 @@
 -- them, so `optimize_final_limit_pushdown` must not apply. The results must match the ones with
 -- the pushdown disabled, and `EXPLAIN PIPELINE` must not show the pushed-down limit.
 
+-- The plan checks below expect the sorting key in the order it is declared.
+SET force_primary_key_reverse_order = 0;
+
 DROP ROW POLICY IF EXISTS p_final_limit_deferred ON t_final_limit_deferred;
 DROP TABLE IF EXISTS t_final_limit_deferred;
 

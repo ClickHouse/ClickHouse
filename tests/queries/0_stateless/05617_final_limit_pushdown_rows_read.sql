@@ -3,6 +3,9 @@
 -- If the early-termination logic in the FINAL merge algorithms (or the sequential partition `Concat`)
 -- is removed, the results stay the same, but these comparisons fail.
 
+-- The plan checks below expect the sorting key in the order it is declared.
+SET force_primary_key_reverse_order = 0;
+
 SET enable_analyzer = 1;
 SET optimize_read_in_order = 1;
 SET max_threads = 1;

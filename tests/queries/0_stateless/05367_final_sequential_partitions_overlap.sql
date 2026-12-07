@@ -3,6 +3,9 @@
 -- When they do overlap, it must fall back to the regular parallel read, otherwise the
 -- top-N would be taken from the first partition only.
 
+-- The plan checks below expect the sorting key in the order it is declared.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_seq_part_overlap;
 
 -- Partitions by the parity of `key`: both partitions span the whole range of `key`.

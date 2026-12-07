@@ -3,6 +3,9 @@
 -- The partition order is determined automatically from minmax index values of the
 -- partition-related sorting key column.
 
+-- The plan checks below expect the sorting key in the order it is declared.
+SET force_primary_key_reverse_order = 0;
+
 SET enable_analyzer = 1;
 
 -- ============================================================

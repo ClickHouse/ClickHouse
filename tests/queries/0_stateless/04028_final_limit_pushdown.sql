@@ -1,6 +1,9 @@
 -- Test that LIMIT is pushed down into FINAL merge algorithms,
 -- so the merge stops early once enough rows have been produced.
 
+-- The plan checks below expect the sorting key in the order it is declared.
+SET force_primary_key_reverse_order = 0;
+
 SET optimize_final_limit_pushdown = 1;
 
 -- ============================================================

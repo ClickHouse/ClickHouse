@@ -2,6 +2,9 @@
 -- runs *after* the merge. The first `N` merged rows can collapse to fewer than `N` distinct
 -- values, so stopping the merge after `N` rows would miss the values that fill the top-N.
 
+-- The plan checks below expect the sorting key in the order it is declared.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_final_distinct;
 
 CREATE TABLE t_final_distinct (key UInt64, val SimpleAggregateFunction(sum, UInt64))

@@ -6,6 +6,9 @@
 -- If we pushed the LIMIT into the FINAL merge it would terminate after N groups
 -- and report roughly N rows instead of the full count.
 
+-- The plan checks below expect the sorting key in the order it is declared.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_exact_rows;
 
 CREATE TABLE t_exact_rows

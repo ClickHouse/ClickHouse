@@ -3,6 +3,9 @@
 -- can be read in order together, and a child-local row policy on a leading sorting key column fixes
 -- that column in one child only. Such children must still be treated as order-compatible.
 
+-- The plan checks below expect the sorting key in the order it is declared.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_merge_rio_1;
 DROP TABLE IF EXISTS t_merge_rio_2;
 DROP TABLE IF EXISTS t_merge_rio;

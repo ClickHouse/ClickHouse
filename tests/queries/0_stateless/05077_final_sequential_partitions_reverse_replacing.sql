@@ -3,6 +3,9 @@
 -- partition-related sorting key column, otherwise `ORDER BY key DESC LIMIT n` returns the tail of the
 -- first partition instead of the global top-n.
 
+-- The plan checks below expect the sorting key in the order it is declared.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_seq_rev;
 
 CREATE TABLE t_seq_rev (k UInt64, v UInt64) ENGINE = ReplacingMergeTree ORDER BY k PARTITION BY intDiv(k, 25) SETTINGS index_granularity = 8;

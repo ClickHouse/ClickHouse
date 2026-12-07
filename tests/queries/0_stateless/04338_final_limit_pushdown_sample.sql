@@ -3,6 +3,9 @@
 -- merge, so stopping the merge after N pre-sample groups can drop later sampled
 -- keys that should fill the top-N.
 
+-- The plan checks below expect the sorting key in the order it is declared.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_final_sample;
 
 CREATE TABLE t_final_sample
