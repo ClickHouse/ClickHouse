@@ -18,6 +18,7 @@
 #include <DataTypes/DataTypeNullable.h>
 
 #include <Interpreters/FillingRow.h>
+#include <Interpreters/convertFieldToType.h>
 
 namespace DB
 {
@@ -67,11 +68,15 @@ bool isFiniteNonZero(const Field & value)
     return value != zeroField(value);
 }
 
-/// Whether `function_node` with `constant` overflows for no value of `argument_type`, i.e. is monotonic on its whole range.
+/// Whether `function_node` with `constant` overflows for no value of `argument_type`: the constant fits the result type
+/// (otherwise `x + c` wraps around for every `x`, which keeps the order), and the function is monotonic on the whole range.
 bool cannotOverflow(const FunctionNode & function_node, const Field & constant, const DataTypePtr & argument_type)
 {
     const auto function = function_node.getFunction();
     if (constant.isNull() || !function || !function->hasInformationAboutMonotonicity())
+        return false;
+
+    if (convertFieldToType(constant, *removeNullable(removeLowCardinality(function_node.getResultType()))).isNull())
         return false;
 
     const auto type = removeNullable(removeLowCardinality(argument_type));
@@ -167,15 +172,27 @@ public:
         if (constant_node->getValue().getType() == Field::Types::Float64 && !isFinite(constant_node->getValue().safeGet<Float64>()))
             return;
 
-        /// Integer arithmetic wraps around on overflow: moved out of `min` or `max` it must overflow for no value of its
-        /// argument, and moved out of `avg` it no longer wraps around in the integer sum that `avg` keeps.
-        const bool is_min_or_max = lower_aggregate_function_name == "min" || lower_aggregate_function_name == "max";
-        if (isInteger(removeNullable(removeLowCardinality(arithmetic_function_node_typed->getResultType())))
-            && (is_min_or_max
-                    ? !cannotOverflow(*arithmetic_function_node_typed, constant_node->getValue(),
-                          arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1]->getResultType())
-                    : lower_aggregate_function_name == "avg"))
-            return;
+        /// Integer arithmetic wraps around on overflow, so moved out of `min`, `max` or `avg` it must overflow for no value of
+        /// its argument. `sum` and `avg` add up an integer of at most 64 bits in a 64-bit integer, and a wider one in its own
+        /// type: `sum(x) * c` wraps around like `sum(x * c)` only in the same width, and in `avg` the sum of an `x` of at
+        /// most 32 bits cannot overflow within 2^32 rows.
+        const auto result_type = removeNullable(removeLowCardinality(arithmetic_function_node_typed->getResultType()));
+        const auto argument_type = removeNullable(removeLowCardinality(
+            arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1]->getResultType()));
+        if (isInteger(result_type))
+        {
+            if (lower_aggregate_function_name == "sum")
+            {
+                if (!(isNativeInteger(argument_type) && isNativeInteger(result_type)) && !argument_type->equals(*result_type))
+                    return;
+            }
+            else if (!cannotOverflow(*arithmetic_function_node_typed, constant_node->getValue(), argument_type))
+                return;
+
+            if (lower_aggregate_function_name == "avg"
+                && (!isNativeInteger(result_type) || argument_type->getSizeOfValueInMemory() > 4))
+                return;
+        }
 
         /** Need reverse max <-> min for:
           *

@@ -1,5 +1,5 @@
 -- Arithmetic that can wrap around, throw or give `nan` is not moved out of `min`, `max` and `avg`:
--- every query below must return what it returns with `optimize_arithmetic_operations_in_aggregate_functions = 0`.
+-- every query below, up to the last section, must return what it returns with `optimize_arithmetic_operations_in_aggregate_functions = 0`.
 
 SET optimize_arithmetic_operations_in_aggregate_functions = 1;
 
@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS t_pm;
 DROP TABLE IF EXISTS t_avg;
 DROP TABLE IF EXISTS t_u;
 DROP TABLE IF EXISTS t_bounds;
+DROP TABLE IF EXISTS t_avg_sum;
 
 -- The examples of the issue.
 CREATE TABLE t_i (a Int64) ENGINE = Memory;
@@ -59,9 +60,17 @@ SELECT min(i32 + 9223372036854775807), max(i32 + 9223372036854775807) FROM t_bou
 SELECT min(i32 + 9223372036854775807), max(i32 + 9223372036854775807) FROM t_bounds
 SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 
--- `avg` keeps an integer sum, which wraps around.
-SELECT avg(toInt32(number % 2) + 1000000000000000000) FROM numbers(10);
-SELECT avg(toInt32(number % 2) + 1000000000000000000) FROM numbers(10) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
+-- Out of `sum` and `avg`, the integer sum of `a` would overflow where the sum of the expression does not.
+CREATE TABLE t_avg_sum (a Int64) ENGINE = Memory;
+INSERT INTO t_avg_sum VALUES (4611686018427387904), (4611686018427387904);
+SELECT avg(-1 * a), avg(a - 4611686018427387904), avg(a * toInt128(1)), avg(a + toInt128(0)), sum(a * toInt128(2)) FROM t_avg_sum;
+SELECT avg(-1 * a), avg(a - 4611686018427387904), avg(a * toInt128(1)), avg(a + toInt128(0)), sum(a * toInt128(2)) FROM t_avg_sum
+SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
+
+-- A constant that does not fit the `Int64` result wraps around on every row.
+SELECT avg(x + 18446744073709551615), avg(18446744073709551615 - x) FROM values('x Int8', (-128), (127), (0), (5));
+SELECT avg(x + 18446744073709551615), avg(18446744073709551615 - x) FROM values('x Int8', (-128), (127), (0), (5))
+SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 
 SELECT min(d + 1), max(d + INTERVAL 1 MONTH), min(d32 + 2147483647), min(dt + INTERVAL 1 HOUR), min(dt + toTime('01:00:00')) FROM t_bounds;
 SELECT min(d + 1), max(d + INTERVAL 1 MONTH), min(d32 + 2147483647), min(dt + INTERVAL 1 HOUR), min(dt + toTime('01:00:00')) FROM t_bounds
@@ -88,15 +97,21 @@ SELECT
     explain LIKE '%multiply(min(__table1.i64), 2.5)%',
     explain LIKE '%multiply(sum(__table1.i64), 2)%',
     explain LIKE '%min(multiply(__table1.i64, 2))%',
-    explain LIKE '%avg(minus(__table1.i32, 3))%',
+    explain LIKE '%minus(avg(__table1.i32), 3)%',
+    explain LIKE '%avg(multiply(__table1.i64, 2))%',
     explain LIKE '%min(plus(__table1.i32, 9223372036854775807))%',
     explain LIKE '%min(plus(__table1.d, 1))%'
 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1
-    SELECT min(i32 * 2), max(i32 + 1), min(i64 * 2.5), sum(i64 * 2), min(i64 * 2), avg(i32 - 3), min(i32 + 9223372036854775807), min(d + 1)
+    SELECT min(i32 * 2), max(i32 + 1), min(i64 * 2.5), sum(i64 * 2), min(i64 * 2), avg(i32 - 3), avg(i64 * 2), min(i32 + 9223372036854775807), min(d + 1)
     FROM t_bounds);
+
+-- Moved out of `avg`, arithmetic that cannot overflow gives the exact mean where the integer sum of the expression overflows.
+SELECT avg(toInt32(number % 2) + 1000000000000000000) FROM numbers(10);
+SELECT avg(toInt32(number % 2) + 1000000000000000000) FROM numbers(10) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 
 DROP TABLE t_i;
 DROP TABLE t_pm;
 DROP TABLE t_avg;
 DROP TABLE t_u;
 DROP TABLE t_bounds;
+DROP TABLE t_avg_sum;
