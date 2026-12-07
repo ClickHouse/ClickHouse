@@ -2,6 +2,7 @@
 #include <Compression/LZ4_decompress_faster.h>
 
 #include <base/types.h>
+#include <base/unaligned.h>
 
 #include <lz4.h>
 #include <pcg_random.hpp>
@@ -562,6 +563,47 @@ TEST(LZ4Compress, NumbersOfFixedWidthAreNotLargerThanWithTheLibrary)
                 EXPECT_LE(own_size, static_cast<size_t>(library_size) + static_cast<size_t>(library_size) / 100)
                     << what << ": " << own_size << " bytes, the library: " << library_size << " bytes";
             }
+        }
+    }
+}
+
+/// Columns whose only matches are five bytes long: strings of five digits with their lengths, numbers of four bytes
+/// stored in eight. A search by a hash of six bytes does not find any of them in large data: the strings are then
+/// not compressed at all, and the numbers are 1.27 times larger than with the library.
+TEST(LZ4Compress, MatchesOfFiveBytesAreFound)
+{
+    pcg64 rng(9);
+    /// The first number of values is for the search of small data, the second one is for the search of large data.
+    for (size_t values : {size_t(5000), size_t(200000)})
+    {
+        Bytes strings;
+        for (size_t i = 0; i < values; ++i)
+        {
+            const std::string text = std::to_string(10000 + i % 90000);
+            strings.push_back(static_cast<UInt8>(text.size()));
+            strings.insert(strings.end(), text.begin(), text.end());
+        }
+
+        Bytes numbers(values * 8);
+        for (size_t i = 0; i < values; ++i)
+            unalignedStoreLittleEndian<UInt64>(numbers.data() + i * 8, static_cast<UInt32>(rng()));
+
+        for (const Bytes * data : {&strings, &numbers})
+        {
+            const std::string what = std::string(data == &strings ? "strings of five digits" : "numbers of four bytes in eight")
+                + ", " + std::to_string(values) + " values";
+            const size_t own_size = roundTrip(data->data(), data->size(), what);
+
+            Bytes block(LZ4_COMPRESSBOUND(data->size()));
+            const int library_size = LZ4_compress_default(
+                reinterpret_cast<const char *>(data->data()), reinterpret_cast<char *>(block.data()),
+                static_cast<int>(data->size()), static_cast<int>(block.size()));
+            ASSERT_GT(library_size, 0);
+
+            EXPECT_LE(own_size, static_cast<size_t>(library_size) + static_cast<size_t>(library_size) / 20)
+                << what << ": " << own_size << " bytes, the library: " << library_size << " bytes";
+            /// And the data is compressed at all.
+            EXPECT_LT(own_size, data->size() - data->size() / 5) << what;
         }
     }
 }

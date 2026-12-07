@@ -66,14 +66,13 @@ constexpr size_t MAIN_LOOP_MARGIN = LAST_LITERALS + 8 + MIN_MATCH + (MAX_STEP_PO
 constexpr size_t MAX_LITERALS_IN_TOKEN = 14;
 
 /** The parameters. They were chosen by measurements on one machine (Graviton 4: 64 KiB of L1D).
-  * On a Xeon 8488C (48 KiB of L1D) and on an EPYC 7R13 (32 KiB of L1D) the result was measured, and the size of the table.
+  * On a Xeon 8488C (48 KiB of L1D) and on an EPYC 7R13 (32 KiB of L1D) the result was measured.
   */
 
 /// The table has at most `2^TABLE_BITS` values of two bytes: 16 KiB on the stack.
 /// 12 is faster and compresses worse; 14 compresses better and does not fit into L1D together with the data.
-/// With 12, 13 and 14: the size is 0.957, 0.924 and 0.904 of what the lz4 library makes, and the speed is
-/// 1.22, 1.19 and 1.14 of the speed of the library on the Xeon, and 1.17, 1.14 and 1.08 on the EPYC
-/// (geometric means over five tables).
+/// On Graviton 4, with 12, 13 and 14: the size is 0.939, 0.910 and 0.895 of what the lz4 library makes,
+/// and the speed is 1.25, 1.22 and 1.18 of the speed of the library (geometric means over five tables).
 constexpr UInt32 TABLE_BITS = 13;
 
 /// For the data that needs less than the whole table: the table has `2^TABLE_EXTRA_BITS` times more
@@ -88,8 +87,7 @@ constexpr size_t WINDOW_KEEP = 49152;
 /// The step grows by one for every `2^SKIP_LOG` bytes without a match.
 constexpr UInt32 SKIP_LOG = 7;
 
-/// The data smaller than this is compressed with the hash of five bytes at every position:
-/// there are few long matches in it.
+/// In the data smaller than this, every position is looked up: there are few long matches in it.
 constexpr size_t DENSE_LIMIT = 65536;
 
 ALWAYS_INLINE UInt32 load32(const UInt8 * p) { return unalignedLoadLittleEndian<UInt32>(p); }
@@ -97,15 +95,11 @@ ALWAYS_INLINE UInt64 load64(const UInt8 * p) { return unalignedLoadLittleEndian<
 ALWAYS_INLINE void store16(UInt8 * p, size_t value) { unalignedStoreLittleEndian<UInt16>(p, static_cast<UInt16>(value)); }
 ALWAYS_INLINE void copy16(UInt8 * dst, const UInt8 * src) { memcpy(dst, src, 16); }
 
-/// The hash of the lowest `bytes` bytes of `value`: the highest `64 - shift` bits of the product.
+/// The hash of the lowest five bytes of `value`: the highest `64 - shift` bits of the product.
 /// The multiplication wraps around on purpose.
-template <UInt32 bytes>
 ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW size_t hashOf(UInt64 value, UInt32 shift)
 {
-    if constexpr (bytes == 5)
-        return ((value << 24) * 889523592379ULL) >> shift;
-    else
-        return ((value << 16) * 227718039650203ULL) >> shift;
+    return ((value << 24) * 889523592379ULL) >> shift;
 }
 
 /// The part of a length that did not fit into four bits of the token.
@@ -164,8 +158,8 @@ ALWAYS_INLINE UInt8 * emitLastLiterals(UInt8 * d, const UInt8 * literals, size_t
   *
   * The result is the same address in both cases, so the output of the compressor does not depend on this.
   * Measured on columns of sequential and of monotonic `UInt64` (the data of `tests/performance/codecs_int_insert.xml`):
-  * the compressor is 1.44 and 1.53 times faster on Graviton 4, and 1.19 and 1.14 times faster on an EPYC 7R13;
-  * on five tables its speed is the same within 0.7%. The candidate of the first position of a step is used
+  * the compressor is 1.43 and 1.52 times faster on Graviton 4, and 1.16 and 1.18 times faster on an EPYC 7R13;
+  * on five tables it is 0.3 to 0.9% slower on Graviton 4. The candidate of the first position of a step is used
   * as the table gives it: with it included, nothing was faster, and the tables were up to 1% slower.
   */
 ALWAYS_INLINE const UInt8 * candidateOfMatch(const UInt8 * base, size_t index, const UInt8 * position, size_t last_offset)
@@ -218,7 +212,15 @@ ALWAYS_INLINE void moveWindow(UInt16 * table, size_t table_size, size_t delta)
     }
 }
 
-/** One hash table of the positions of sequences of six bytes (five if `dense`).
+/** One hash table of the positions of sequences of five bytes.
+  *
+  * Five bytes, as in the `lz4` library, and not six, as in the encoder of MinLZ that this search is derived from.
+  * With six bytes the search is faster (on five tables: 1.32 times the speed of the library instead of 1.22
+  * on Graviton 4), and the tables are only 1.5% larger. But a match of exactly five bytes is then never found,
+  * and there are columns that have no other matches: with numbers of four bytes stored in eight the data was
+  * 1.27 times larger than with the library, strings of five digits were not compressed at all, and of the columns
+  * of the five tables, fifteen were more than 3% larger than with the library (the worst one: 1.19 times).
+  * With five bytes it is four columns, and the worst one is 1.05 times.
   *
   * A value of the table is 16 bits: the distance from the start of a window to the position.
   * The window starts at most 65535 bytes before the current position, and every position of the table is before
@@ -252,13 +254,11 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
 {
     static_assert(TABLE_BITS >= MIN_TABLE_BITS && TABLE_BITS <= 14, "The table is on the stack: at most 32 KiB");
     static_assert(WINDOW_KEEP >= 1 && WINDOW_KEEP <= MAX_OFFSET - 64);
-    constexpr UInt32 hash_bytes = dense ? 5 : 6;
-
     const UInt32 shift = 64 - table_bits;
     const size_t table_size = size_t(1) << table_bits;
     UInt16 table[size_t(1) << TABLE_BITS];
     memset(table, 0, table_size * sizeof(UInt16));
-    auto hash = [shift](UInt64 value) ALWAYS_INLINE { return hashOf<hash_bytes>(value, shift); };
+    auto hash = [shift](UInt64 value) ALWAYS_INLINE { return hashOf(value, shift); };
 
     const UInt8 * const src_end = src + size;
     const UInt8 * const match_limit = src_end - LAST_LITERALS;
@@ -325,7 +325,7 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
             {
                 /// The fourth position: of every step if `dense`, of the first step after a match otherwise.
                 /// The eight bytes that are loaded have only five bytes of it.
-                const UInt64 value3 = dense ? value >> 24 : load64(ip + 3);
+                const UInt64 value3 = value >> 24;
                 const size_t hash3 = hash(value3);
                 const size_t index3 = table[hash3];
                 table[hash3] = static_cast<UInt16>(position + 3);
