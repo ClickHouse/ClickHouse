@@ -21,14 +21,19 @@
 #include <Compression/MinLZ.h>
 #include <Compression/MinLZSIMDBlock.h>
 
-#include <Common/PODArray.h>
+#include <Common/memory.h>
 
 #include <base/defines.h>
 #include <base/unaligned.h>
 
+#include <base/MemorySanitizer.h>
+#include <base/sanitizer_defs.h>
+
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <new>
+#include <utility>
 
 #if defined(__SSSE3__)
 #    include <tmmintrin.h>
@@ -892,33 +897,29 @@ emit_remainder:
     return used();
 }
 
-/// The tables for data above 64 KiB are too large for the stack. They are allocated for every block:
-/// that is nothing next to the time to clear them, and a thread does not keep the memory.
+/// The tables for data above 64 KiB are too large for the stack: they are in the scratch memory, and are cleared
+/// for every block.
 ///
 /// The memory is cleared with `memset`. (A `VectorWithMemoryTracking` of zeros, like a `std::vector`,
 /// is filled by a loop over the elements, which takes several times longer:
 /// https://github.com/ClickHouse/ClickHouse/issues/137569)
 template <typename Position>
-class Table
+Position * clearedTable(UInt8 * memory, size_t size)
 {
-public:
-    explicit Table(size_t size)
-        : memory(size)
-    {
-        memset(memory.data(), 0, size * sizeof(Position));
-    }
+    memset(memory, 0, size * sizeof(Position));
+    return reinterpret_cast<Position *>(memory);
+}
 
-    Position * data() { return memory.data(); }
+template <typename Position>
+Position * clearedTable(Scratch & scratch, size_t size)
+{
+    return clearedTable<Position>(scratch.get(Scratch::TABLES, size * sizeof(Position)), size);
+}
 
-private:
-    PODArray<Position> memory;
-};
-
-NO_INLINE size_t encodeLevelMinus1Large(UInt8 * dst, const UInt8 * src, size_t size)
+NO_INLINE size_t encodeLevelMinus1Large(UInt8 * dst, const UInt8 * src, size_t size, Scratch & scratch)
 {
     constexpr UInt32 table_bits = 13;
-    Table<UInt32> table(1 << table_bits);
-    return encodeLevelMinus1<UInt32, table_bits, 5, 5>(dst, src, size, table.data());
+    return encodeLevelMinus1<UInt32, table_bits, 5, 5>(dst, src, size, clearedTable<UInt32>(scratch, 1 << table_bits));
 }
 
 NO_INLINE size_t encodeLevelMinus1Small(UInt8 * dst, const UInt8 * src, size_t size)
@@ -928,11 +929,10 @@ NO_INLINE size_t encodeLevelMinus1Small(UInt8 * dst, const UInt8 * src, size_t s
     return encodeLevelMinus1<UInt16, table_bits, 4, 4>(dst, src, size, table);
 }
 
-NO_INLINE size_t encodeLevel1Large(UInt8 * dst, const UInt8 * src, size_t size)
+NO_INLINE size_t encodeLevel1Large(UInt8 * dst, const UInt8 * src, size_t size, Scratch & scratch)
 {
     constexpr UInt32 table_bits = 15;
-    Table<UInt32> table(1 << table_bits);
-    return encodeLevel1<UInt32, table_bits, 6>(dst, src, size, table.data());
+    return encodeLevel1<UInt32, table_bits, 6>(dst, src, size, clearedTable<UInt32>(scratch, 1 << table_bits));
 }
 
 template <UInt32 table_bits>
@@ -942,38 +942,42 @@ NO_INLINE size_t encodeLevel1Small(UInt8 * dst, const UInt8 * src, size_t size)
     return encodeLevel1<UInt16, table_bits, 5>(dst, src, size, table);
 }
 
-NO_INLINE size_t encodeLevel2Large(UInt8 * dst, const UInt8 * src, size_t size)
+NO_INLINE size_t encodeLevel2Large(UInt8 * dst, const UInt8 * src, size_t size, Scratch & scratch)
 {
     constexpr UInt32 long_table_bits = 17;
     constexpr UInt32 short_table_bits = 14;
-    Table<UInt32> long_table(1 << long_table_bits);
-    Table<UInt32> short_table(1 << short_table_bits);
-    return encodeLevel2<UInt32, long_table_bits, short_table_bits>(dst, src, size, long_table.data(), short_table.data());
+    /// Both tables in one piece of the scratch memory, the long one first.
+    constexpr size_t long_table_size = size_t(1) << long_table_bits;
+    constexpr size_t short_table_size = size_t(1) << short_table_bits;
+    UInt8 * const memory = scratch.get(Scratch::TABLES, (long_table_size + short_table_size) * sizeof(UInt32));
+    UInt32 * const long_table = clearedTable<UInt32>(memory, long_table_size);
+    UInt32 * const short_table = clearedTable<UInt32>(memory + long_table_size * sizeof(UInt32), short_table_size);
+    return encodeLevel2<UInt32, long_table_bits, short_table_bits>(dst, src, size, long_table, short_table);
 }
 
-NO_INLINE size_t encodeLevel2Small(UInt8 * dst, const UInt8 * src, size_t size)
+NO_INLINE size_t encodeLevel2Small(UInt8 * dst, const UInt8 * src, size_t size, Scratch & scratch)
 {
     constexpr UInt32 long_table_bits = 15;
     constexpr UInt32 short_table_bits = 12;
-    Table<UInt16> long_table(1 << long_table_bits);
     UInt16 short_table[1 << short_table_bits]{};
-    return encodeLevel2<UInt16, long_table_bits, short_table_bits>(dst, src, size, long_table.data(), short_table);
+    return encodeLevel2<UInt16, long_table_bits, short_table_bits>(
+        dst, src, size, clearedTable<UInt16>(scratch, 1 << long_table_bits), short_table);
 }
 
 /// Writes the operations for the data. Returns their size, or 0 if the data does not become smaller.
-size_t encodeOperations(UInt8 * dst, const UInt8 * src, size_t size, int level)
+size_t encodeOperations(UInt8 * dst, const UInt8 * src, size_t size, int level, Scratch & scratch)
 {
     const bool is_small = size <= (64 << 10);
     switch (level)
     {
         case -1:
-            return is_small ? encodeLevelMinus1Small(dst, src, size) : encodeLevelMinus1Large(dst, src, size);
+            return is_small ? encodeLevelMinus1Small(dst, src, size) : encodeLevelMinus1Large(dst, src, size, scratch);
         case 1:
             if (size <= (2 << 10))
                 return encodeLevel1Small<10>(dst, src, size);
-            return is_small ? encodeLevel1Small<13>(dst, src, size) : encodeLevel1Large(dst, src, size);
+            return is_small ? encodeLevel1Small<13>(dst, src, size) : encodeLevel1Large(dst, src, size, scratch);
         default:
-            return is_small ? encodeLevel2Small(dst, src, size) : encodeLevel2Large(dst, src, size);
+            return is_small ? encodeLevel2Small(dst, src, size, scratch) : encodeLevel2Large(dst, src, size, scratch);
     }
 }
 
@@ -1741,7 +1745,92 @@ NO_INLINE bool decodeWithTables(
 }
 
 
-size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level)
+/// --- The scratch memory ---
+
+namespace
+{
+
+constexpr std::align_val_t SCRATCH_ALIGNMENT{64};
+
+/// A part gets somewhat more memory than it is asked for, so that blocks of nearly the same size do not make it grow
+/// again and again: the size is rounded up to one of four steps between two powers of two, which is how the allocator
+/// rounds the sizes anyway.
+size_t scratchCapacityFor(size_t size)
+{
+    constexpr size_t page = 4096;
+    const size_t step = std::max(std::bit_ceil(size) / 8, page);
+    return (size + step - 1) & ~(step - 1);
+}
+
+size_t scratchAllocatedBytes(size_t capacity)
+{
+    return ::Memory::getActualAllocationSize(capacity, SCRATCH_ALIGNMENT);
+}
+
+void freeScratch(UInt8 * data, [[maybe_unused]] size_t capacity)
+{
+    /// The memory goes back to the allocator as the allocator gave it.
+    ASAN_UNPOISON_MEMORY_REGION(data, capacity);
+#if defined(__cpp_sized_deallocation)
+    ::operator delete(data, capacity, SCRATCH_ALIGNMENT);
+#else
+    /// Windows has no sized `operator delete`, see `AllocationInterceptors.cpp`.
+    ::operator delete(data, SCRATCH_ALIGNMENT);
+#endif
+}
+
+}
+
+Scratch::~Scratch()
+{
+    for (auto & part : parts)
+        if (part.data)
+            freeScratch(part.data, part.capacity);
+}
+
+void Scratch::release(Buffer & buffer)
+{
+    if (!buffer.data)
+        return;
+    allocated_bytes -= scratchAllocatedBytes(buffer.capacity);
+    freeScratch(std::exchange(buffer.data, nullptr), std::exchange(buffer.capacity, 0));
+}
+
+void Scratch::shrinkTo(size_t max_bytes)
+{
+    while (allocated_bytes > max_bytes)
+    {
+        Buffer * largest = &parts[0];
+        for (auto & part : parts)
+            if (part.capacity > largest->capacity)
+                largest = &part;
+        release(*largest);
+    }
+}
+
+UInt8 * Scratch::get(Part part, size_t size)
+{
+    Buffer & buffer = parts[part];
+    if (size > buffer.capacity)
+    {
+        /// The content is not kept, so the old memory is freed first: the two are not held at the same time.
+        release(buffer);
+        const size_t capacity = scratchCapacityFor(size);
+        buffer.data = static_cast<UInt8 *>(::operator new(capacity, SCRATCH_ALIGNMENT));
+        buffer.capacity = capacity;
+        allocated_bytes += scratchAllocatedBytes(capacity);
+    }
+
+    /// For the sanitizers the memory is like new memory of exactly `size` bytes: a read of what an earlier call left
+    /// and an access past the size that was asked for are found as they would be with an allocation for every call.
+    ASAN_UNPOISON_MEMORY_REGION(buffer.data, size);
+    ASAN_POISON_MEMORY_REGION(buffer.data + size, buffer.capacity - size);
+    __msan_poison(buffer.data, buffer.capacity);
+    return buffer.data;
+}
+
+
+size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level, Scratch & scratch)
 {
     dst[0] = 0;
     if (size == 0)
@@ -1752,7 +1841,7 @@ size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level)
     constexpr int MIN_SIMD_LEVEL = 4;
     if (size >= MIN_COMPRESSIBLE_SIZE && level >= MIN_SIMD_LEVEL)
     {
-        const size_t block = SIMDBlock::compress(src, size, dst, level);
+        const size_t block = SIMDBlock::compress(src, size, dst, level, scratch);
         if (block != 0)
             return block;
     }
@@ -1768,7 +1857,7 @@ size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level)
         }
         dst[header++] = static_cast<UInt8>(value);
 
-        const size_t operations = encodeOperations(dst + header, src, size, level);
+        const size_t operations = encodeOperations(dst + header, src, size, level, scratch);
         if (operations != 0 && header + operations <= size + 2)
             return header + operations;
     }
@@ -1783,10 +1872,30 @@ size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level)
 namespace
 {
 
+/// Reads the header of a block, which follows its first byte: the size of the data in the lower 24 bits and the type
+/// of the block above them, as a varint of at most 10 bytes, which does not have to be the shortest one.
+/// Returns false if the varint does not end in the block or is too long.
+ALWAYS_INLINE bool readBlockHeader(const UInt8 *& ip, const UInt8 * src_end, UInt64 & header)
+{
+    header = 0;
+    for (UInt32 shift = 0;; shift += 7)
+    {
+        if (ip == src_end)
+            return false;
+        const UInt8 byte = *ip++;
+        /// The tenth byte has one bit.
+        if (shift == 63 && byte > 1)
+            return false;
+        header |= static_cast<UInt64>(byte & 0x7f) << shift;
+        if (byte < 0x80)
+            return true;
+    }
+}
+
 /// A block whose header has a block type: `header` is the varint of the header, which ends at `flags`.
 /// It is out of line so that the decoder of the classic blocks stays as it is.
 NO_INLINE bool decompressWithBlockType(
-    UInt64 header, const UInt8 * flags, const UInt8 * src_end, size_t src_size, UInt8 * dst, size_t dst_size)
+    UInt64 header, const UInt8 * flags, const UInt8 * src_end, size_t src_size, UInt8 * dst, size_t dst_size, Scratch & scratch)
 {
     /// The varint fits in 32 bits, the only block type with entropy coding is 1,
     /// and such a block (without its first byte) is at least `MIN_SAVING` bytes smaller than the data.
@@ -1798,13 +1907,13 @@ NO_INLINE bool decompressWithBlockType(
         || size != dst_size
         || src_size - 1 + SIMDBlock::MIN_SAVING > size)
         return false;
-    return SIMDBlock::decompress(flags, static_cast<size_t>(src_end - flags), dst, dst_size);
+    return SIMDBlock::decompress(flags, static_cast<size_t>(src_end - flags), dst, dst_size, scratch);
 }
 
 }
 
 
-bool decompress(const UInt8 * src, size_t src_size, UInt8 * const dst, const size_t dst_size)
+bool decompress(const UInt8 * src, size_t src_size, UInt8 * const dst, const size_t dst_size, Scratch & scratch)
 {
     if (src_size == 0 || src[0] != 0)
         return false;
@@ -1814,24 +1923,13 @@ bool decompress(const UInt8 * src, size_t src_size, UInt8 * const dst, const siz
     const UInt8 * ip = src + 1;
     const UInt8 * const src_end = src + src_size;
 
-    /// The size of the data in the lower 24 bits and the type of the block above them, as a varint
-    /// of at most 10 bytes, which does not have to be the shortest one.
     UInt64 header = 0;
-    for (UInt32 shift = 0;; shift += 7)
-    {
-        if (ip == src_end)
-            return false;
-        const UInt8 byte = *ip++;
-        /// The tenth byte has one bit.
-        if (shift == 63 && byte > 1)
-            return false;
-        header |= static_cast<UInt64>(byte & 0x7f) << shift;
-        if (byte < 0x80)
-            break;
-    }
+    if (!readBlockHeader(ip, src_end, header))
+        return false;
 
+    /// Only this path takes memory from the scratch: see `needsScratchToDecompress`.
     if (unlikely(header >= (1 << 24)))
-        return decompressWithBlockType(header, ip, src_end, src_size, dst, dst_size);
+        return decompressWithBlockType(header, ip, src_end, src_size, dst, dst_size, scratch);
 
     const size_t size = header;
     if (ip == src_end)
@@ -1866,6 +1964,17 @@ bool decompress(const UInt8 * src, size_t src_size, UInt8 * const dst, const siz
         return false;
 
     return op == dst_end;
+}
+
+
+bool needsScratchToDecompress(const UInt8 * src, size_t src_size)
+{
+    if (src_size < 2 || src[0] != 0)
+        return false;
+
+    const UInt8 * ip = src + 1;
+    UInt64 header = 0;
+    return readBlockHeader(ip, src + src_size, header) && header >= (1 << 24);
 }
 
 }

@@ -1,3 +1,4 @@
+#include <Compression/CodecContextPools.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/CompressionInfo.h>
 #include <Compression/ICompressionCodec.h>
@@ -5,15 +6,19 @@
 #include <Compression/registerCompressionCodecs.h>
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
-#include <Common/PODArray.h>
+#include <Common/LockMemoryExceptionInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
+#include <Common/memory.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/IAST.h>
 #include <base/unaligned.h>
+#include <base/unit.h>
 
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <memory>
 
 namespace DB
 {
@@ -28,6 +33,130 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// The working memory of the encoders and of the decoder (`MinLZ::Scratch`) is not allocated for every block: idle
+/// pieces of it are pooled process-wide, see `CodecContextPools`. An encoder of a block of a megabyte needs megabytes
+/// (hash tables, streams, a second block to compare), and the decoder of a block with entropy coding needs more than
+/// the size of the data. Allocating that for every block costs little where the allocator hands the same pages back,
+/// but where it returns freed pages to the OS at once (`dirty_decay_ms` is zero on a machine with little memory)
+/// every block takes all its pages from the OS again.
+///
+/// A context grows to what the largest block that it was used for needed. Before it goes back to a pool, its largest
+/// parts are freed until it has at most `max_pooled_size` bytes. That is enough for the blocks of up to a megabyte,
+/// which is the most that `MergeTree` writes by default, at every level but 7 (the encoder needs 4.4 MiB at the level 6,
+/// and the decoder 1.25 MiB); the level 7 has tables of more than 10 MiB, which are not kept.
+///
+/// The blocks without entropy coding (all the blocks of the levels below 4) are decompressed without working memory,
+/// so no context is taken for them.
+enum class Direction : UInt8
+{
+    Compression,
+    Decompression,
+};
+
+template <Direction direction, size_t max_size>
+struct Context
+{
+    static constexpr size_t num_pool_indices = 1;
+    static constexpr size_t max_pooled_size = max_size;
+
+    [[nodiscard]] size_t poolIndex() const { return 0; }
+    [[nodiscard]] bool canBePooled() const { return scratch.allocatedBytes() <= max_pooled_size; }
+    [[nodiscard]] Int64 trackedSize() const { return static_cast<Int64>(own_bytes + scratch.allocatedBytes()); }
+
+    /// The memory of the object itself.
+    const size_t own_bytes = ::Memory::getActualAllocationSize(sizeof(Context));
+    MinLZ::Scratch scratch;
+    /// Next idle context in the same pool.
+    Context * next = nullptr;
+};
+
+using CompressionContext = Context<Direction::Compression, 5_MiB>;
+using DecompressionContext = Context<Direction::Decompression, 2_MiB>;
+
+/// A context for the time of compressing data: from a pool, or a new one. It goes back to a pool afterwards.
+/// A pooled context is charged to the query while the query uses it; a new one is charged by its own allocations,
+/// as is what a context grows by, so the memory limit of the query applies to it as to any other allocation.
+/// Taking a context from a pool and returning it allocate nothing.
+class CompressionContextHolder
+{
+public:
+    CompressionContextHolder()
+        : context(Pools::take(0))
+    {
+        if (context)
+            chargeQueryForPooledContext(context->trackedSize());
+        else
+            context = std::make_unique<CompressionContext>();
+    }
+
+    ~CompressionContextHolder()
+    {
+        context->scratch.shrinkTo(CompressionContext::max_pooled_size);
+        const Int64 context_size = context->trackedSize();
+        if (Pools::tryPut(context))
+            chargeQueryForPooledContext(-context_size);
+    }
+
+    CompressionContextHolder(const CompressionContextHolder &) = delete;
+    CompressionContextHolder & operator=(const CompressionContextHolder &) = delete;
+
+    [[nodiscard]] MinLZ::Scratch & scratch() { return context->scratch; }
+
+private:
+    using Pools = CodecContextPools<CompressionContext>;
+
+    std::unique_ptr<CompressionContext> context;
+};
+
+/// A context for the time of decompressing data: from a pool, or a new one, taken when the first block needs it.
+/// It goes back to a pool afterwards. Decompression contexts are server-owned for their whole life: what allocates
+/// and frees their memory does it in `ServerOwnedMemoryScope`, also when a context grows.
+class DecompressionContextHolder
+{
+public:
+    DecompressionContextHolder() = default;
+
+    ~DecompressionContextHolder()
+    {
+        if (!context)
+            return;
+
+        ServerOwnedMemoryScope server_owned;
+        context->scratch.shrinkTo(DecompressionContext::max_pooled_size);
+        if (!Pools::tryPut(context))
+            context.reset();
+    }
+
+    DecompressionContextHolder(const DecompressionContextHolder &) = delete;
+    DecompressionContextHolder & operator=(const DecompressionContextHolder &) = delete;
+
+    /// It reads only the block and writes only the data, whatever the block contains.
+    [[nodiscard]] bool decompress(const UInt8 * block, size_t block_size, UInt8 * data, size_t data_size)
+    {
+        if (!MinLZ::needsScratchToDecompress(block, block_size))
+            return MinLZ::decompress(block, block_size, data, data_size, no_scratch);
+
+        /// What is allocated in `ServerOwnedMemoryScope` has to be freed in it, and a `MEMORY_LIMIT_EXCEEDED`
+        /// exception thrown in the scope would be freed out of it.
+        LockMemoryExceptionInThread lock(VariableContext::Global);
+        ServerOwnedMemoryScope server_owned;
+        if (!context)
+        {
+            context = Pools::take(0);
+            if (!context)
+                context = std::make_unique<DecompressionContext>();
+        }
+        return MinLZ::decompress(block, block_size, data, data_size, context->scratch);
+    }
+
+private:
+    using Pools = CodecContextPools<DecompressionContext>;
+
+    std::unique_ptr<DecompressionContext> context;
+    /// For the blocks that need no working memory: it stays empty.
+    MinLZ::Scratch no_scratch;
+};
 
 /// MinLZ (https://github.com/minio/minlz) is an LZ codec of the same class as `LZ4`: a byte-aligned format that is
 /// fast to compress and to decompress. The implementation is in `MinLZ.h`.
@@ -99,6 +228,9 @@ protected:
         const char * chunk = source;
         char * out = dest;
 
+        CompressionContextHolder context;
+        MinLZ::Scratch & scratch = context.scratch();
+
         do
         {
             const size_t chunk_size = std::min<size_t>(source_end - chunk, MAX_CHUNK_SIZE);
@@ -106,16 +238,17 @@ protected:
             char * block = is_last ? out : out + sizeof(UInt32);
 
             /// The block is written in place: the buffer has `MinLZ::maxCompressedSize` bytes for every chunk.
-            size_t block_size
-                = MinLZ::compress(reinterpret_cast<const UInt8 *>(chunk), chunk_size, reinterpret_cast<UInt8 *>(block), level);
+            size_t block_size = MinLZ::compress(
+                reinterpret_cast<const UInt8 *>(chunk), chunk_size, reinterpret_cast<UInt8 *>(block), level, scratch);
 
             if (const int classic_level = classicAlternative(level); classic_level && isWorthTryingClassic(block_size, chunk_size))
             {
-                PODArray<UInt8> classic(MinLZ::maxCompressedSize(chunk_size));
-                const size_t classic_size = MinLZ::compress(reinterpret_cast<const UInt8 *>(chunk), chunk_size, classic.data(), classic_level);
+                UInt8 * const classic = scratch.get(MinLZ::Scratch::CALLER, MinLZ::maxCompressedSize(chunk_size));
+                const size_t classic_size
+                    = MinLZ::compress(reinterpret_cast<const UInt8 *>(chunk), chunk_size, classic, classic_level, scratch);
                 if (classic_size < block_size)
                 {
-                    memcpy(block, classic.data(), classic_size);
+                    memcpy(block, classic, classic_size);
                     block_size = classic_size;
                 }
             }
@@ -136,6 +269,8 @@ protected:
         const char * const dest_end = dest + uncompressed_size;
         const char * block = source;
         char * chunk = dest;
+
+        DecompressionContextHolder context;
 
         do
         {
@@ -162,7 +297,7 @@ protected:
             }
 
             /// It reads only the block and writes only the chunk, whatever the block contains.
-            if (!MinLZ::decompress(reinterpret_cast<const UInt8 *>(block), block_size, reinterpret_cast<UInt8 *>(chunk), chunk_size))
+            if (!context.decompress(reinterpret_cast<const UInt8 *>(block), block_size, reinterpret_cast<UInt8 *>(chunk), chunk_size))
                 throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress MinLZ-encoded data");
 
             block += block_size;

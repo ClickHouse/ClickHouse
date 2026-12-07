@@ -1857,8 +1857,6 @@ TEST(MinLZTest, LevelGivenAsInteger)
         EXPECT_THROW((void)factory.get("MinLZ", level), Exception) << level;
 }
 
-#if USE_X86_64_MULTITARGET_CODE
-
 namespace
 {
 
@@ -1946,6 +1944,82 @@ PaddedPODArray<UInt8> generateDataForMinLZ(size_t kind, size_t size, UInt64 seed
 
 }
 
+/// The working memory of `MinLZ` is kept between the blocks, and is not a state: a block does not depend on what
+/// the memory was used for before, whatever the order of the levels and of the sizes (a part of the memory grows
+/// for a larger block and is used as it is for a smaller one).
+TEST(MinLZTest, ScratchIsNotAState)
+{
+    MinLZ::Scratch used;
+    size_t largest = 0;
+    size_t blocks_with_entropy_coding = 0;
+
+    for (const size_t kind : std::initializer_list<size_t>{5, 0, 3, 4, 1, 2})
+    {
+        for (const size_t size : std::initializer_list<size_t>{300000, 17, 65537, 1, 1048576, 4096, 255, 2500000})
+        {
+            const auto data = generateDataForMinLZ(kind, size, kind * 1000003 + size);
+
+            for (const int level : {6, -1, 7, 4, 2, 5, 1})
+            {
+                SCOPED_TRACE(fmt::format("kind {}, size {}, level {}", kind, size, level));
+
+                PaddedPODArray<UInt8> expected(MinLZ::maxCompressedSize(size));
+                {
+                    MinLZ::Scratch fresh;
+                    expected.resize(MinLZ::compress(data.data(), size, expected.data(), level, fresh));
+                }
+
+                PaddedPODArray<UInt8> block(MinLZ::maxCompressedSize(size));
+                block.resize(MinLZ::compress(data.data(), size, block.data(), level, used));
+                ASSERT_EQ(expected.size(), block.size());
+                ASSERT_EQ(0, memcmp(expected.data(), block.data(), block.size()));
+
+                PaddedPODArray<UInt8> decoded(size);
+                ASSERT_TRUE(MinLZ::decompress(block.data(), block.size(), decoded.data(), size, used));
+                ASSERT_EQ(0, memcmp(decoded.data(), data.data(), size));
+
+                /// A block that is cut short is rejected, and the memory is as good as before.
+                ASSERT_FALSE(MinLZ::decompress(block.data(), block.size() / 2, decoded.data(), size, used));
+
+                /// Only a block with entropy coding is decompressed with the working memory, and only the levels
+                /// from 4 write such blocks.
+                if (MinLZ::needsScratchToDecompress(block.data(), block.size()))
+                {
+                    ASSERT_GE(level, 4);
+                    ++blocks_with_entropy_coding;
+                }
+                else
+                {
+                    MinLZ::Scratch unused;
+                    memset(decoded.data(), 0, size);
+                    ASSERT_TRUE(MinLZ::decompress(block.data(), block.size(), decoded.data(), size, unused));
+                    ASSERT_EQ(0, memcmp(decoded.data(), data.data(), size));
+                    ASSERT_EQ(unused.allocatedBytes(), 0);
+                }
+
+                /// The memory does not become smaller by itself.
+                ASSERT_GE(used.allocatedBytes(), largest);
+                largest = used.allocatedBytes();
+            }
+
+            /// A caller may free the largest parts of the memory at any time: they are allocated again.
+            if (size == 65537)
+            {
+                used.shrinkTo(largest / 2);
+                ASSERT_LE(used.allocatedBytes(), largest / 2);
+                largest = used.allocatedBytes();
+            }
+        }
+    }
+
+    EXPECT_GT(largest, 0);
+    used.shrinkTo(0);
+    EXPECT_EQ(used.allocatedBytes(), 0);
+    EXPECT_GT(blocks_with_entropy_coding, 0);
+}
+
+#if USE_X86_64_MULTITARGET_CODE
+
 /// The kernels with AVX-512 of `MinLZ` are chosen at run time, and the machines of CI have AVX-512, so the kernels
 /// that the build has for its baseline (with AVX2 in the usual build) would never run there. This runs both:
 /// they must write the same block, decode the blocks of each other, and agree about every damaged block.
@@ -1963,6 +2037,7 @@ TEST(MinLZTest, KernelTiersAgree)
     pcg64 rng(137180);
     size_t accepted = 0;
     size_t rejected = 0;
+    MinLZ::Scratch scratch;
 
     for (const size_t kind : std::initializer_list<size_t>{0, 1, 2, 3, 4, 5})
     {
@@ -1978,9 +2053,9 @@ TEST(MinLZTest, KernelTiersAgree)
                 PaddedPODArray<UInt8> narrow(MinLZ::maxCompressedSize(size));
 
                 useAVX512(true);
-                wide.resize(MinLZ::compress(data.data(), size, wide.data(), level));
+                wide.resize(MinLZ::compress(data.data(), size, wide.data(), level, scratch));
                 useAVX512(false);
-                narrow.resize(MinLZ::compress(data.data(), size, narrow.data(), level));
+                narrow.resize(MinLZ::compress(data.data(), size, narrow.data(), level, scratch));
 
                 ASSERT_EQ(wide.size(), narrow.size());
                 ASSERT_EQ(0, memcmp(wide.data(), narrow.data(), wide.size()));
@@ -1988,10 +2063,10 @@ TEST(MinLZTest, KernelTiersAgree)
                 PaddedPODArray<UInt8> decoded_wide(size);
                 PaddedPODArray<UInt8> decoded_narrow(size);
 
-                ASSERT_TRUE(MinLZ::decompress(narrow.data(), narrow.size(), decoded_narrow.data(), size));
+                ASSERT_TRUE(MinLZ::decompress(narrow.data(), narrow.size(), decoded_narrow.data(), size, scratch));
                 ASSERT_EQ(0, memcmp(decoded_narrow.data(), data.data(), size));
                 useAVX512(true);
-                ASSERT_TRUE(MinLZ::decompress(wide.data(), wide.size(), decoded_wide.data(), size));
+                ASSERT_TRUE(MinLZ::decompress(wide.data(), wide.size(), decoded_wide.data(), size, scratch));
                 ASSERT_EQ(0, memcmp(decoded_wide.data(), data.data(), size));
 
                 /// Damaged blocks: a block that one tier accepts, the other accepts too, with the same data.
@@ -2016,9 +2091,9 @@ TEST(MinLZTest, KernelTiersAgree)
                         damaged.resize(1 + rng() % damaged.size());
 
                     useAVX512(true);
-                    const bool ok_wide = MinLZ::decompress(damaged.data(), damaged.size(), decoded_wide.data(), size);
+                    const bool ok_wide = MinLZ::decompress(damaged.data(), damaged.size(), decoded_wide.data(), size, scratch);
                     useAVX512(false);
-                    const bool ok_narrow = MinLZ::decompress(damaged.data(), damaged.size(), decoded_narrow.data(), size);
+                    const bool ok_narrow = MinLZ::decompress(damaged.data(), damaged.size(), decoded_narrow.data(), size, scratch);
 
                     ASSERT_EQ(ok_wide, ok_narrow) << "iteration " << iteration;
                     if (ok_wide)
