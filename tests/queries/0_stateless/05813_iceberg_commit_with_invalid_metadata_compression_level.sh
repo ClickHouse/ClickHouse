@@ -19,7 +19,7 @@ ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "
     INSERT INTO t VALUES (1);"
 
 # The table compresses its metadata with gzip, and the commit takes the level from the query. gzip has no level 18.
-${CLICKHOUSE_CLIENT} --send_logs_level=fatal --allow_insert_into_iceberg=1 --query "
+${CLICKHOUSE_CLIENT} --send_logs_level=fatal --allow_insert_into_iceberg=1 --async_insert=0 --query "
     INSERT INTO t SETTINGS output_format_compression_level = 18, output_format_parquet_compression_method = 'none' VALUES (2)" 2>&1 \
     | grep -oE 'Compression level 18 is out of range for gzip.*\([A-Z_]+\)$'
 
