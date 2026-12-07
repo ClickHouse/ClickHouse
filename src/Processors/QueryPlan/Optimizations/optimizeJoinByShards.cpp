@@ -1073,8 +1073,27 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
         if (isRightOrFull(kind) || left_partitions.contains(partition_id))
             partitions[partition_id] += marks;
 
-    size_t num_layers = std::min(partitions.size(), left_reading->getNumStreams());
-    if (num_layers < 2)
+    /// The streams of the join are the output ports of the read, as they are without the sharding.
+    const size_t num_streams = left_reading->getNumOutputStreams();
+
+    /// A read in order merges the parts of a layer into one stream, so a layer has one stream then.
+    const bool reads_in_order = left_reading->getReaderSettings().read_in_order || right_reading->getReaderSettings().read_in_order;
+
+    /// With at least as many partitions as streams, the partitions are grouped into as many layers as
+    /// there are streams, and a layer is read and joined by one stream. With fewer partitions every
+    /// partition is a layer, and the streams are divided between the layers.
+    const bool one_stream_per_layer = reads_in_order || partitions.size() >= num_streams;
+    const size_t num_layers = one_stream_per_layer ? std::min(partitions.size(), num_streams) : partitions.size();
+
+    /// One layer of one stream would be a join in one thread. One layer of all the streams is the join
+    /// as it is without the sharding, except that it does not read the partitions which only one of the
+    /// tables has: it makes sense only if there are such partitions.
+    auto has_partitions_to_skip = [&](const auto & partitions_of_table)
+    {
+        return std::ranges::any_of(partitions_of_table, [&](const auto & partition) { return !partitions.contains(partition.first); });
+    };
+    const bool skips_partitions = has_partitions_to_skip(left_partitions) || has_partitions_to_skip(right_partitions);
+    if (num_layers == 0 || (num_layers == 1 && (one_stream_per_layer || !skips_partitions)))
         return;
 
     /// Of all the parts to read: a part which is not read because the other table does not have its
@@ -1083,34 +1102,84 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
         || !partsFollowPartitionKey(*right_reading, right_analysis->parts_with_ranges))
         return;
 
-    /// Balance the layers: the heaviest partition goes to the least loaded layer first.
-    VectorWithMemoryTracking<std::pair<size_t, String>> partitions_by_marks;
-    for (const auto & [partition_id, marks] : partitions)
-        partitions_by_marks.emplace_back(marks, partition_id);
-    std::ranges::sort(partitions_by_marks, std::greater{});
-
-    using LayerLoad = std::pair<size_t, size_t>;
-    std::priority_queue<LayerLoad, VectorWithMemoryTracking<LayerLoad>, std::greater<>> layer_loads;
-    for (size_t layer = 0; layer < num_layers; ++layer)
-        layer_loads.emplace(0, layer);
-
     UnorderedMapWithMemoryTracking<String, size_t> layer_of_partition;
-    for (const auto & [marks, partition_id] : partitions_by_marks)
+
+    /// The number of streams of every layer. Empty: one stream for every layer.
+    VectorWithMemoryTracking<size_t> layer_streams;
+
+    if (one_stream_per_layer)
     {
-        auto [load, layer] = layer_loads.top();
-        layer_loads.pop();
-        layer_of_partition.emplace(partition_id, layer);
-        layer_loads.emplace(load + marks, layer);
+        /// Balance the layers: the heaviest partition goes to the least loaded layer first.
+        VectorWithMemoryTracking<std::pair<size_t, String>> partitions_by_marks;
+        for (const auto & [partition_id, marks] : partitions)
+            partitions_by_marks.emplace_back(marks, partition_id);
+        std::ranges::sort(partitions_by_marks, std::greater{});
+
+        using LayerLoad = std::pair<size_t, size_t>;
+        std::priority_queue<LayerLoad, VectorWithMemoryTracking<LayerLoad>, std::greater<>> layer_loads;
+        for (size_t layer = 0; layer < num_layers; ++layer)
+            layer_loads.emplace(0, layer);
+
+        for (const auto & [marks, partition_id] : partitions_by_marks)
+        {
+            auto [load, layer] = layer_loads.top();
+            layer_loads.pop();
+            layer_of_partition.emplace(partition_id, layer);
+            layer_loads.emplace(load + marks, layer);
+        }
+    }
+    else
+    {
+        /// The streams are divided between the layers as the streams of a `Merge` table are divided
+        /// between its tables: every layer gets its share and at least one stream. Unlike there, the
+        /// sizes are known here, so the share is by the number of marks to read: the streams which
+        /// are left after one for every layer are given in proportion to the marks, the remainders of
+        /// the division to the layers with the largest ones.
+        size_t total_marks = 0;
+        for (const auto & [partition_id, marks] : partitions)
+        {
+            layer_of_partition.emplace(partition_id, layer_of_partition.size());
+            total_marks += marks;
+        }
+
+        layer_streams.assign(num_layers, 1);
+        const size_t free_streams = num_streams - num_layers;
+
+        VectorWithMemoryTracking<std::pair<size_t, size_t>> remainders;
+        size_t given_streams = 0;
+        size_t layer = 0;
+        for (const auto & [partition_id, marks] : partitions)
+        {
+            /// Without marks to go by, equal shares.
+            const size_t weight = total_marks ? marks : 1;
+            const size_t total_weight = total_marks ? total_marks : num_layers;
+
+            const size_t share = free_streams * weight / total_weight;
+            layer_streams[layer] += share;
+            given_streams += share;
+            remainders.emplace_back(free_streams * weight % total_weight, layer);
+            ++layer;
+        }
+
+        std::ranges::sort(remainders, [](const auto & lhs, const auto & rhs)
+        {
+            return lhs.first != rhs.first ? lhs.first > rhs.first : lhs.second < rhs.second;
+        });
+
+        for (size_t i = 0; i < free_streams - given_streams; ++i)
+            ++layer_streams[remainders[i].second];
     }
 
-    /// Both reads output one port per layer, and port `i` of both carries the same partitions.
-    /// A layer without parts on one side still occupies its port (see `getNumStreamsWhenNothingToRead`).
+    /// Both reads output the ports of the layers one after another, the same number of them for a layer
+    /// in both, and they carry the same partitions. A layer without parts on one side still occupies its
+    /// ports (see `getNumStreamsWhenNothingToRead`).
     auto split_by_layers = [&](ReadFromMergeTree & reading, const ReadFromMergeTree::AnalysisResult & analysis)
     {
         /// A copy, the analysis result may be shared with another read of the same table.
         auto result = std::make_shared<ReadFromMergeTree::AnalysisResult>(analysis);
         result->split_parts = {};
         result->split_parts.layers.resize(num_layers);
+        result->split_parts.streams = layer_streams;
         for (const auto & part : result->parts_with_ranges)
             if (auto it = layer_of_partition.find(part.data_part->info.getPartitionId()); it != layer_of_partition.end())
                 result->split_parts.layers[it->second].push_back(part);
@@ -1124,6 +1193,7 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
     JoinStep::PrimaryKeySharding sharding;
     for (size_t key : used_keys)
         sharding.emplace_back(clause.key_names_left[key], clause.key_names_right[key]);
+    sharding.shard_streams = std::move(layer_streams);
     join_step.enableJoinByLayers(std::move(sharding));
 }
 
@@ -1137,8 +1207,8 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
 /// `joinPipelinesByShards`). The rows are not scattered by the hash of the keys, and the partitions which
 /// cannot produce output rows are not read.
 ///
-/// Each group is read and joined by one thread, so with fewer partitions than streams the join uses fewer
-/// threads than a join which is not sharded.
+/// With at least as many partitions as streams, each group is read and joined by one stream. With fewer
+/// partitions, every partition is a group, and the streams are divided between the groups by their sizes.
 ///
 /// Unlike `optimizeJoinByShards`, it applies to a single join whose inputs read MergeTree tables directly.
 void optimizeJoinByPartitions(QueryPlan::Node & root)
