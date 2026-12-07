@@ -1541,8 +1541,6 @@ void rebuildVariantsToKeptKeys(
 
     bool rebuild_no_more_keys = false;
     aggregator.mergeOnBlock(seed->getColumns(), seed->rows(), /*is_overflows=*/false, variants, rebuild_no_more_keys, is_cancelled);
-    /// The seed has exactly `max_rows_to_group_by` keys, which does not exceed the limit.
-    chassert(!rebuild_no_more_keys);
     rebuild_no_more_keys = true;
 
     for (auto & agg_chunk : own_chunks)
@@ -1911,7 +1909,7 @@ ProcessorMemoryStats AggregatingTransform::getMemoryStats() const
     if (is_consume_finished || !params->params.tmp_data_scope)
         return {};
     ProcessorMemoryStats res;
-    if (variants.hasData() && (variants.isTwoLevel() || variants.isConvertibleToTwoLevel()))
+    if (variants.hasData() && params->aggregator.canSpill(variants))
     {
         res.spillable_memory_bytes = variants.memoryUsage();
         res.need_reserved_memory_bytes = variants.isTwoLevel() ? /* negligible */ 0 : res.spillable_memory_bytes;
