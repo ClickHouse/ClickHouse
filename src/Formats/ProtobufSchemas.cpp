@@ -3,6 +3,8 @@
 #if USE_PROTOBUF
 #    include <Formats/FormatSchemaInfo.h>
 #    include <Formats/ProtobufSchemas.h>
+#    include <Formats/ProtobufSchemaRegistry.h>
+#    include <google/protobuf/descriptor.pb.h>
 #    include <google/protobuf/compiler/importer.h>
 #    include <Common/Exception.h>
 
@@ -13,6 +15,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_PARSE_PROTOBUF_SCHEMA;
+    extern const int UNKNOWN_PROTOBUF_FORMAT;
 }
 
 ProtobufSchemas & ProtobufSchemas::instance()
@@ -25,6 +28,7 @@ void ProtobufSchemas::clear()
 {
     std::lock_guard lock(mutex);
     importers.clear();
+    clearProtobufSchemaRegistryCache();
 }
 
 class ProtobufSchemas::ImporterWithSourceTree : public google::protobuf::compiler::MultiFileErrorCollector
@@ -109,6 +113,33 @@ private:
     std::optional<ErrorInfo> error;
 };
 
+
+ProtobufSchemas::DescriptorHolder ProtobufSchemas::FileDescriptorHolder::messageByName(const String & name) const
+{
+    const auto * message = file_descriptor->FindMessageTypeByName(name);
+    if (!message)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not find a top-level message named '{}' in the registry schema", name);
+    return {owner, message};
+}
+
+ProtobufSchemas::DescriptorHolder ProtobufSchemas::FileDescriptorHolder::messageByIndexes(std::span<const size_t> indexes) const
+{
+    if (indexes.empty() || indexes[0] >= static_cast<size_t>(file_descriptor->message_type_count()))
+        throw Exception(ErrorCodes::UNKNOWN_PROTOBUF_FORMAT, "Invalid top-level message index in Confluent Protobuf record");
+
+    const auto * message = file_descriptor->message_type(static_cast<int>(indexes[0]));
+    for (size_t i = 1; i < indexes.size(); ++i)
+    {
+        if (indexes[i] >= static_cast<size_t>(message->nested_type_count()))
+            throw Exception(ErrorCodes::UNKNOWN_PROTOBUF_FORMAT, "Invalid nested message index in Confluent Protobuf record");
+        message = message->nested_type(static_cast<int>(indexes[i]));
+    }
+    /// The registry preserves explicitly declared entry indexes and appends any
+    /// compiler-generated entries after the declared nested messages.
+    if (message->options().map_entry())
+        throw Exception(ErrorCodes::UNKNOWN_PROTOBUF_FORMAT, "Map entries are not standalone Confluent Protobuf messages");
+    return {owner, message};
+}
 
 ProtobufSchemas::DescriptorHolder
 ProtobufSchemas::getMessageTypeForFormatSchema(const FormatSchemaInfo & info, WithEnvelope with_envelope, const String & google_protos_path)
