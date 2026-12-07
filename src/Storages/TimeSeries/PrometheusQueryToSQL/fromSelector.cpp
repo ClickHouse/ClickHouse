@@ -228,7 +228,7 @@ SQLQueryPiece fromSelectorSampleTimestamps(
         instant_selector_text, node, /* filter_stale_markers = */ false, context, time_bounds, std::move(series_filter),
         std::move(selector_argument));
 
-    const auto node_range = context.node_range_getter.get(node);
+    const auto node_range = context.node_range_getter.getEvaluationRange(node);
     auto sample_timestamp_value = [&](ASTPtr timestamp) -> ASTPtr
     {
         if (timestamp_kind == SampleTimestampKind::SECONDS)

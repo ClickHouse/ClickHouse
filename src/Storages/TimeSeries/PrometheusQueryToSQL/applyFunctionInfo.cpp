@@ -217,8 +217,8 @@ namespace
             return {};
         const auto & offset_node = static_cast<const PrometheusQueryTree::Offset &>(*modifiers->parent);
 
-        const auto & info_range = context.node_range_getter.get(function_node);
-        const auto & query_range = context.node_range_getter.get(context.promql_tree->getRoot());
+        const auto & info_range = context.node_range_getter.getEvaluationRange(function_node);
+        const auto & query_range = context.node_range_getter.getEvaluationRange(context.promql_tree->getRoot());
         TimestampType start = info_range.start_time;
         TimestampType end = info_range.end_time;
         switch (offset_node.at_modifier)
@@ -308,7 +308,7 @@ SQLQueryPiece applyFunctionInfo(
     if (std::ranges::all_of(info_selector.matchers, matchesEmptyString))
         info_selector.matchers.push_back(Matcher{kMetricName, ".+", MatcherType::RE});
     auto base = toVectorGrid(std::move(arguments[0]), context);
-    if (base.store_method == StoreMethod::EMPTY || context.node_range_getter.get(function_node).empty())
+    if (base.store_method == StoreMethod::EMPTY || context.node_range_getter.getEvaluationRange(function_node).empty())
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
     /// Step 1: one row for each sample of `v`, with its identifying labels and its step number.
@@ -403,7 +403,7 @@ SQLQueryPiece applyFunctionInfo(
     selector_parts.push_back(lit("}"));
     ASTPtr selector_argument = makeFunction("concat", std::move(selector_parts));
 
-    const bool wide_ticks = needsWideTicks(context.node_range_getter.get(function_node), context);
+    const bool wide_ticks = needsWideTicks(context.node_range_getter.getEvaluationRange(function_node), context);
     const bool first_step_only = std::ranges::all_of(function_node->getArguments(), isStepInvariant);
     auto read_info = [&](SampleTimestampKind timestamp_kind)
     {
