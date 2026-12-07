@@ -524,9 +524,9 @@ void DatabaseMaterializedPostgreSQL::attachTable(ContextPtr context_, const Stri
     }
 }
 
-void DatabaseMaterializedPostgreSQL::exchangeDatabase(ContextPtr query_context, IDatabase & other_database)
+void DatabaseMaterializedPostgreSQL::exchangeDatabase(ContextPtr, IDatabase &)
 {
-    IDatabase::exchangeDatabase(query_context, other_database);
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{}: EXCHANGE DATABASES is not supported", getEngineName());
 }
 
 StoragePtr DatabaseMaterializedPostgreSQL::detachTable(ContextPtr, const String &)
