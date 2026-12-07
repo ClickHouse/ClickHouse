@@ -260,23 +260,23 @@ static bool isTwoArgumentsFromDifferentSides(const FunctionNode & node_function,
            (first_src->isEqual(rhs_join) && second_src->isEqual(lhs_join));
 }
 
-/// Keys of one common-expression extraction, each computed once: hashing a column also hashes its whole source.
+/// Keys of one common-expression extraction, each computed once: the hash of a key is the hash of the whole expression.
 class CommonExpressionKeys
 {
 public:
-    const QueryTreeNodePtrWithHash & operator()(const QueryTreeNodePtr & node)
+    const QueryTreeNodePtrWithLocalHash & operator()(const QueryTreeNodePtr & node)
     {
         auto it = keys.find(node);
         if (it == keys.end())
-            it = keys.emplace(node, QueryTreeNodePtrWithHash(node)).first;
+            it = keys.emplace(node, QueryTreeNodePtrWithLocalHash(node)).first;
         return it->second;
     }
 
 private:
-    std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtrWithHash> keys;
+    std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtrWithLocalHash> keys;
 };
 
-static void insertIfNotPresentInSet(QueryTreeNodePtrWithHashSet & set, QueryTreeNodes & nodes, const QueryTreeNodePtrWithHash & key)
+static void insertIfNotPresentInSet(QueryTreeNodePtrWithLocalHashSet & set, QueryTreeNodes & nodes, const QueryTreeNodePtrWithLocalHash & key)
 {
     if (set.insert(key).second)
         nodes.push_back(key.node);
@@ -524,7 +524,7 @@ struct ExpressionFilters
     std::optional<size_t> first_equals_position;
 };
 
-using ComparisonFilterMap = QueryTreeNodePtrWithHashMap<ExpressionFilters>;
+using ComparisonFilterMap = QueryTreeNodePtrWithLocalHashMap<ExpressionFilters>;
 
 static ValueComparisonResult invertComparisonResult(ValueComparisonResult result)
 {
@@ -968,7 +968,7 @@ static void rebuildComparisonNode(ComparisonFilterInfo & filter, const ContextPt
 
 /// NOLINTNEXTLINE(bugprone-return-const-ref-from-parameter)
 static const QueryTreeNodePtr & getComparisonFilterExpressionNode(const QueryTreeNodePtr & expression) { return expression; }
-static const QueryTreeNodePtr & getComparisonFilterExpressionNode(const QueryTreeNodePtrWithHash & expression) { return expression.node; }
+static const QueryTreeNodePtr & getComparisonFilterExpressionNode(const QueryTreeNodePtrWithLocalHash & expression) { return expression.node; }
 
 /// Insert a new comparison filter for `expression` into `filter_map`.
 /// Performs type conversion; with `enable_pruning` also boundary folding and comparison against
@@ -1175,7 +1175,7 @@ using IndexedNodes = std::vector<IndexedNode>;
 /// Convert surviving notEquals chains to NOT IN when the chain is long enough.
 /// Output is appended to `output` with original indices for deterministic sorting.
 static void convertNotEqualsChainToNotIn(
-    QueryTreeNodePtrWithHashMap<IndexedNodes> & node_to_not_equals_functions,
+    QueryTreeNodePtrWithLocalHashMap<IndexedNodes> & node_to_not_equals_functions,
     IndexedNodes & output,
     const ContextPtr & context)
 {
@@ -1299,7 +1299,7 @@ struct CommonExpressionExtractionResult
 
 /// True if an element of `nodes` absent from `kept` contains `arrayJoin`.
 /// Dropping such an element from a filter also drops the rows its `arrayJoin` produces.
-static bool hasArrayJoinOutside(const QueryTreeNodePtrWithHashSet & nodes, const QueryTreeNodePtrWithHashSet & kept)
+static bool hasArrayJoinOutside(const QueryTreeNodePtrWithLocalHashSet & nodes, const QueryTreeNodePtrWithLocalHashSet & kept)
 {
     return std::ranges::any_of(nodes, [&kept](const auto & node) { return !kept.contains(node) && hasFunctionNode(node.node, "arrayJoin"); });
 }
@@ -1310,11 +1310,11 @@ static bool hasArrayJoinOutside(const QueryTreeNodePtrWithHashSet & nodes, const
 static std::optional<CommonExpressionExtractionResult> tryExtractCommonExpressionsInDisjunction(
     const QueryTreeNodes & disjuncts, CommonExpressionKeys & keys, const ContextPtr & context)
 {
-    std::vector<QueryTreeNodePtrWithHashSet> disjunct_sets;
+    std::vector<QueryTreeNodePtrWithLocalHashSet> disjunct_sets;
     disjunct_sets.reserve(disjuncts.size());
     for (const auto & disjunct : disjuncts)
     {
-        QueryTreeNodePtrWithHashSet disjunct_set;
+        QueryTreeNodePtrWithLocalHashSet disjunct_set;
 
         auto * disjunct_function = disjunct->as<FunctionNode>();
         if (disjunct_function != nullptr && disjunct_function->getFunctionName() == "and")
@@ -1410,7 +1410,7 @@ static std::optional<CommonExpressionExtractionResult> tryExtractCommonExpressio
 
     CommonExpressionKeys keys;
     bool first_argument = true;
-    QueryTreeNodePtrWithHashSet common_exprs_set;
+    QueryTreeNodePtrWithLocalHashSet common_exprs_set;
     QueryTreeNodes common_exprs;
     std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> flattened_ands;
 
@@ -1442,7 +1442,7 @@ static std::optional<CommonExpressionExtractionResult> tryExtractCommonExpressio
         }
         else
         {
-            QueryTreeNodePtrWithHashSet new_common_exprs_set;
+            QueryTreeNodePtrWithLocalHashSet new_common_exprs_set;
             QueryTreeNodes new_common_exprs;
 
             for (auto & and_argument : and_node->getArguments())
@@ -1467,7 +1467,7 @@ static std::optional<CommonExpressionExtractionResult> tryExtractCommonExpressio
 
     chassert(!common_exprs.empty());
 
-    QueryTreeNodePtrWithHashSet new_or_arguments_set;
+    QueryTreeNodePtrWithLocalHashSet new_or_arguments_set;
     QueryTreeNodes new_or_arguments;
     bool has_completely_extracted_and_expression = false;
 
@@ -1529,7 +1529,7 @@ static std::optional<CommonExpressionExtractionResult> tryExtractCommonExpressio
         return or_argument->as<FunctionNode &>().getArguments().getNodes();
     };
     const auto & first_and_arguments = get_and_arguments(or_argument_nodes.front());
-    QueryTreeNodePtrWithHashSet leading_exprs_set;
+    QueryTreeNodePtrWithLocalHashSet leading_exprs_set;
     for (size_t i = 0; i < first_and_arguments.size(); ++i)
     {
         const auto & leading_expr = keys(first_and_arguments[i]);
@@ -1614,12 +1614,12 @@ static void tryOptimizeCommonExpressionsInAnd(QueryTreeNodePtr & node, const Con
     auto * root_node = node->as<FunctionNode>();
     chassert(root_node && root_node->getFunctionName() == "and");
 
-    QueryTreeNodePtrWithHashSet new_top_level_arguments_set;
+    QueryTreeNodePtrWithLocalHashSet new_top_level_arguments_set;
     QueryTreeNodes new_top_level_arguments;
 
     auto insert_possible_new_top_level_arg = [&new_top_level_arguments_set, &new_top_level_arguments](QueryTreeNodePtr node_to_insert)
     {
-        insertIfNotPresentInSet(new_top_level_arguments_set, new_top_level_arguments, QueryTreeNodePtrWithHash(std::move(node_to_insert)));
+        insertIfNotPresentInSet(new_top_level_arguments_set, new_top_level_arguments, QueryTreeNodePtrWithLocalHash(std::move(node_to_insert)));
     };
     auto extracted_something = false;
 
@@ -2232,8 +2232,8 @@ private:
         const bool enable_pruning = getSettings()[Setting::optimize_redundant_comparisons];
 
         ComparisonFilterMap filter_map;
-        QueryTreeNodePtrWithHashMap<QueryTreeNodeConstRawPtrWithHashSet> not_equals_node_to_constants;
-        QueryTreeNodePtrWithHashMap<IndexedNodes> node_to_not_equals_functions;
+        QueryTreeNodePtrWithLocalHashMap<QueryTreeNodeConstRawPtrWithLocalHashSet> not_equals_node_to_constants;
+        QueryTreeNodePtrWithLocalHashMap<IndexedNodes> node_to_not_equals_functions;
 
         /// Pass 1: iterate over AND operands, classify each as comparison-with-constant or other.
         IndexedNodes all_operands;
@@ -2547,21 +2547,20 @@ private:
         const size_t arguments_size_before = function_node.getArguments().getNodes().size();
         const auto function_before = function_node.getFunctionOrThrow();
 
-        /// Hashing an operand walks the table expression it reads from, so each operand is hashed once per call;
-        /// every later lookup by its key is still charged that hash work against the budget.
+        /// Each operand is hashed once per call; every later lookup by its key is still charged that hash work against the budget.
         struct OperandKey
         {
-            QueryTreeNodePtrWithHash key;
-            size_t hash_work; /// nodes `getTreeHash` visited to compute `key`
+            QueryTreeNodePtrWithLocalHash key;
+            size_t hash_work; /// nodes visited to compute the hash of `key`
         };
         std::unordered_map<const IQueryTreeNode *, OperandKey> operand_keys;
-        auto key_of = [&](const QueryTreeNodePtr & operand) -> const QueryTreeNodePtrWithHash &
+        auto key_of = [&](const QueryTreeNodePtr & operand) -> const QueryTreeNodePtrWithLocalHash &
         {
             auto it = operand_keys.find(operand.get());
             if (it == operand_keys.end())
             {
                 const size_t hash_work_before = getTreeHashWorkCounter();
-                QueryTreeNodePtrWithHash key(operand);
+                QueryTreeNodePtrWithLocalHash key(operand);
                 it = operand_keys.emplace(operand.get(), OperandKey{std::move(key), getTreeHashWorkCounter() - hash_work_before}).first;
             }
             else
@@ -2579,8 +2578,8 @@ private:
         };
 
         /// Step 1: identify constants, and store comparing pairs in hash
-        QueryTreeNodePtrWithHashSet greater_constants;
-        QueryTreeNodePtrWithHashSet less_constants;
+        QueryTreeNodePtrWithLocalHashSet greater_constants;
+        QueryTreeNodePtrWithLocalHashSet less_constants;
         /// Record a > b, a >= b, a == b pairs or a < b, a <= b, a == b pairs
         struct ComparisonEdge
         {
@@ -2591,7 +2590,7 @@ private:
             bool crosses_source;
         };
         using QueryTreeNodeWithEquals = std::vector<ComparisonEdge>;
-        using ComparePairs = QueryTreeNodePtrWithHashMap<QueryTreeNodeWithEquals>;
+        using ComparePairs = QueryTreeNodePtrWithLocalHashMap<QueryTreeNodeWithEquals>;
         ComparePairs greater_pairs;
         ComparePairs less_pairs;
 
@@ -2606,8 +2605,8 @@ private:
 
         for (const auto & argument : arguments)
         {
-            /// Building these maps inserts every comparison operand into QueryTreeNodePtrWithHash
-            /// containers, and each insert is charged a full getTreeHash. A single very large AND chain
+            /// Building these maps inserts every comparison operand into QueryTreeNodePtrWithLocalHash
+            /// containers, and each insert is charged the hash of the operand. A single very large AND chain
             /// could hash its whole operand set here before any later (DFS) budget check, so honor the
             /// budget while collecting too -- aborting now only forgoes the optimization (nothing has
             /// been appended to the AND yet), never changes results.
@@ -2734,9 +2733,9 @@ private:
 
         /// To avoid endless loop in equal condition and during the DFS, for example, a>b AND b>a AND a<5,
         /// also avoid duplicate such as a>3 AND b>a AND c>b AND c>a.
-        QueryTreeNodePtrWithHashMap<std::vector<ComparisonOrderDomain>> visited;
+        QueryTreeNodePtrWithLocalHashMap<std::vector<ComparisonOrderDomain>> visited;
         /// To avoid duplicates of equals when starting from both sides, i.e. large and small constant.
-        QueryTreeNodePtrWithHashMap<std::unordered_set<const ConstantNode *>> equal_funcs;
+        QueryTreeNodePtrWithLocalHashMap<std::unordered_set<const ConstantNode *>> equal_funcs;
 
         /// Conjuncts already present in the AND, used to keep this optimization idempotent: a derived
         /// transitive conjunct is appended only if an equal one is not already there.
@@ -2744,7 +2743,7 @@ private:
         /// derivations, while contradictions and cross-source conjuncts must still materialize.
         /// A derived conjunct is `comparison(operand, constant)`, so conjuncts of that shape are indexed by operand and
         /// constant; a bucket then holds only conjuncts that differ in the comparison.
-        using ConjunctIndex = QueryTreeNodePtrWithHashMap<QueryTreeNodePtrWithHashMap<QueryTreeNodes>>;
+        using ConjunctIndex = QueryTreeNodePtrWithLocalHashMap<QueryTreeNodePtrWithLocalHashMap<QueryTreeNodes>>;
         ConjunctIndex existing_plain_conjuncts;
         ConjunctIndex existing_hint_conjuncts;
         auto constant_of = [](const QueryTreeNodePtr & conjunct) -> const QueryTreeNodePtr &
@@ -2761,13 +2760,13 @@ private:
                 return false;
             auto bucket = it->second.find(constant_of(conjunct));
             return bucket != it->second.end()
-                && std::ranges::any_of(bucket->second, [&](const auto & existing) { return existing->isEqual(*conjunct); });
+                && std::ranges::any_of(bucket->second, [&](const auto & existing) { return existing->isEqualLocal(*conjunct); });
         };
         auto insert_conjunct = [&](ConjunctIndex & index, const QueryTreeNodePtr & operand, const QueryTreeNodePtr & conjunct)
         {
             and_compare_chain_reused_hash_work += comparison_node_hash_work;
             auto & bucket = index[key_of(operand)][constant_of(conjunct)];
-            if (std::ranges::any_of(bucket, [&](const auto & existing) { return existing->isEqual(*conjunct); }))
+            if (std::ranges::any_of(bucket, [&](const auto & existing) { return existing->isEqualLocal(*conjunct); }))
                 return false;
             bucket.push_back(conjunct);
             return true;
@@ -2931,8 +2930,8 @@ private:
 
         QueryTreeNodes or_operands;
 
-        QueryTreeNodePtrWithHashMap<QueryTreeNodes> node_to_equals_functions;
-        QueryTreeNodePtrWithHashMap<QueryTreeNodeConstRawPtrWithHashSet> node_to_constants;
+        QueryTreeNodePtrWithLocalHashMap<QueryTreeNodes> node_to_equals_functions;
+        QueryTreeNodePtrWithLocalHashMap<QueryTreeNodeConstRawPtrWithLocalHashSet> node_to_constants;
 
         for (const auto & argument : function_node.getArguments())
         {
