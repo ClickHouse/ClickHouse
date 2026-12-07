@@ -218,7 +218,7 @@ namespace
         const auto & offset_node = static_cast<const PrometheusQueryTree::Offset &>(*modifiers->parent);
 
         const auto & info_range = context.node_range_getter.getEvaluationRange(function_node);
-        const auto & query_range = context.node_range_getter.getEvaluationRange(context.promql_tree->getRoot());
+        const auto & query_range = context.node_range_getter.getQueryRange();
         TimestampType start = info_range.start_time;
         TimestampType end = info_range.end_time;
         switch (offset_node.at_modifier)
