@@ -1,6 +1,7 @@
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/Compaction/CompactionStatistics.h>
+#include <Storages/MergeTree/MergeTask.h>
 
 #include <Common/MemoryTracker.h>
 
@@ -53,10 +54,13 @@ UInt64 estimateNeededDiskSpace(
 
     for (const MergeTreeData::DataPartPtr & part : source_parts)
     {
-        /// Exclude expired parts
-        time_t part_max_ttl = part->ttl_infos.part_max_ttl;
-        if (part_max_ttl && part_max_ttl <= current_time)
-            continue;
+        /// Exclude the parts whose DELETE TTL has expired for every row: a merge drops all their rows.
+        if (MergeTask::isRowsTTLExpired(*part, current_time))
+        {
+            const auto metadata_snapshot = part->storage.getInMemoryMetadataPtr(part->storage.getContext(), false);
+            if (metadata_snapshot->hasRowsTTL())
+                continue;
+        }
 
         if (account_for_deleted)
             bytes_size += part->getExistingBytesOnDisk();

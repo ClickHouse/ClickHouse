@@ -77,16 +77,19 @@ private:
 class TTLPartDropMergeSelector : public ITTLMergeSelector
 {
 public:
-    TTLPartDropMergeSelector(const PartitionsStatistics & partitions_stats_, time_t current_time_, size_t max_parts_to_drop_at_once_);
+    TTLPartDropMergeSelector(
+        const PartitionsStatistics & partitions_stats_, time_t current_time_, size_t max_parts_to_drop_at_once_, bool only_rows_ttl_expired_);
 
 private:
     [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
 
-    /// Actually does not check anything. Allows to use any part.
+    /// Checks that part has unfinished TTLs and, with `only_rows_ttl_expired`, that its DELETE TTL has expired for every row.
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
     /// Dropping the completely expired parts is never postponed.
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
+
+    const bool only_rows_ttl_expired;
 };
 
 /// Select parts that have some expired row ttls.

@@ -234,8 +234,9 @@ PartsRanges ITTLMergeSelector::select(
 }
 
 TTLPartDropMergeSelector::TTLPartDropMergeSelector(
-    const PartitionsStatistics & partitions_stats_, time_t current_time_, size_t max_parts_to_drop_at_once_)
+    const PartitionsStatistics & partitions_stats_, time_t current_time_, size_t max_parts_to_drop_at_once_, bool only_rows_ttl_expired_)
     : ITTLMergeSelector(partitions_stats_, /*merge_timeout_=*/0, current_time_, max_parts_to_drop_at_once_)
+    , only_rows_ttl_expired(only_rows_ttl_expired_)
 {
 }
 
@@ -247,6 +248,9 @@ time_t TTLPartDropMergeSelector::getTTLForPart(const PartProperties & part) cons
 bool TTLPartDropMergeSelector::canConsiderPart(const PartProperties & part) const
 {
     if (!part.general_ttl_info.has_value())
+        return false;
+
+    if (only_rows_ttl_expired && !part.general_ttl_info->rows_ttl_expired)
         return false;
 
     return part.general_ttl_info->has_any_non_finished_ttls;

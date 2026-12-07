@@ -82,11 +82,19 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
     /// Drop parts - 1 priority
     if (!ctx.merge_constraints.empty())
     {
-        /// The size of the completely expired part of TTL drop is not affected by the merge pressure and the size of the storage space.
+        const size_t max_parts_to_drop_at_once = ctx.merge_tree_settings[MergeTreeSetting::max_parts_to_merge_at_once];
+
+        /// A part whose DELETE TTL has expired for every row becomes empty, so the merge pressure and the free space do not matter.
         std::vector<MergeConstraint> ttl_constraints(ctx.merge_constraints.size(), {std::numeric_limits<size_t>::max(), std::numeric_limits<size_t>::max()});
-        TTLPartDropMergeSelector drop_ttl_selector(ctx.partitions_stats, ctx.current_time, ctx.merge_tree_settings[MergeTreeSetting::max_parts_to_merge_at_once]);
+        TTLPartDropMergeSelector drop_ttl_selector(ctx.partitions_stats, ctx.current_time, max_parts_to_drop_at_once, /*only_rows_ttl_expired_=*/true);
 
         if (auto merge_ranges = drop_ttl_selector.select(ctx.ranges, ttl_constraints, ctx.range_filter); !merge_ranges.empty())
+            return pack(ctx, std::move(merge_ranges), MergeType::TTLDrop);
+
+        /// Other completely expired parts may keep rows (`GROUP BY`, `WHERE` or column TTL), so the usual size limits apply.
+        TTLPartDropMergeSelector row_retaining_drop_selector(ctx.partitions_stats, ctx.current_time, max_parts_to_drop_at_once, /*only_rows_ttl_expired_=*/false);
+
+        if (auto merge_ranges = row_retaining_drop_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
             return pack(ctx, std::move(merge_ranges), MergeType::TTLDrop);
     }
 
