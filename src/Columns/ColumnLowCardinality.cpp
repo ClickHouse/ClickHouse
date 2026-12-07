@@ -1076,7 +1076,7 @@ void ColumnLowCardinality::updatePermutationWithCollation(const Collator & colla
     updatePermutationImpl(limit, res, equal_ranges, comparator, equal_comparator, DefaultSort(), DefaultPartialSort());
 }
 
-size_t ColumnLowCardinality::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnLowCardinality::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -1091,7 +1091,7 @@ size_t ColumnLowCardinality::estimateCardinalityInPermutedRange(const Permutatio
     return elements.size();
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnLowCardinality::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnLowCardinality::scatter(size_t num_columns, SelectorView selector) const
 {
     auto columns = getIndexes().scatter(num_columns, selector);
     ColumnPtr global_unique_ptr = IColumn::mutate(dictionary.getColumnUniquePtr());
@@ -1233,7 +1233,7 @@ bool ColumnLowCardinality::containsNull() const
     return getDictionary().nestedColumnIsNullable() && idx.containsDefault();
 }
 
-void ColumnLowCardinality::applyNegatedNullMap(const NullMap & map, size_t offset)
+void ColumnLowCardinality::applyNegatedNullMap(NullMapView map, size_t offset)
 {
     if (!nestedIsNullable())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot apply a null map to {} with a non-nullable dictionary", getName());

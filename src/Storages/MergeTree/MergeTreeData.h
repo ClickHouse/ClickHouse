@@ -1074,6 +1074,9 @@ public:
     void removePartsFromWorkingSet(MergeTreeTransaction * txn, const DataPartsVector & remove, bool clear_without_timeout);
     void removePartsFromWorkingSet(MergeTreeTransaction * txn, const DataPartsVector & remove, bool clear_without_timeout, DataPartsLock & acquired_lock);
 
+    /// Forgets the deduplication entries of a part whose transaction rolled back, so a retry of its INSERT is not a duplicate.
+    virtual void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & /*part*/) {}
+
     /// Removes all parts covered by drop_range from the working set parts and returns the ones that were active.
     /// Used in REPLACE PARTITION command.
     DataPartsVector removePartsInRangeFromWorkingSet(

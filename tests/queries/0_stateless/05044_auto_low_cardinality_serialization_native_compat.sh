@@ -4,7 +4,7 @@
 # Automatic `LowCardinality` serialization must be invisible on the wire: a column declared as
 # `String` (or `FixedString`) is dictionary-encoded on disk, but every reader - of any protocol revision - has to see
 # exactly the bytes of a plain, unencoded `String` column. In particular a peer older than
-# `DBMS_MIN_REVISION_WITH_AUTOMATIC_LOW_CARDINALITY_SERIALIZATION` (54499) does not understand the
+# `DBMS_MIN_REVISION_WITH_AUTOMATIC_LOW_CARDINALITY_SERIALIZATION` (54500) does not understand the
 # `LOW_CARDINALITY` entry of the serialization kind stack, so it must never be emitted to it.
 #
 # The complementary unit test `gtest_native_automatic_low_cardinality` covers the writer fallback
@@ -61,8 +61,8 @@ compare()
 }
 
 compare 0
-compare 54498
 compare 54499
+compare 54500
 
 # The contract checked here is that the output is backward-compatible: every revision gets the bytes of a plain column.
 # Only the revision-0 dump is read back, because `NativeInputFormat` (`INSERT ... FORMAT Native`, `--input-format Native`)

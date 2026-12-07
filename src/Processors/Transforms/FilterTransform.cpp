@@ -588,7 +588,7 @@ namespace
 /// Compose `filter` (a dense mask over this chunk's pre-filter rows) into the chunk's
 /// `ChunkInfoRowNumbers.applied_filter`, mirroring `DeletionVectorTransform`, so physical row
 /// numbers survive filtering. No-op when the chunk carries no such info.
-void updateRowNumbersInfo(const Chunk & chunk, const IColumn::Filter & filter)
+void updateRowNumbersInfo(const Chunk & chunk, IColumn::FilterView filter)
 {
     auto row_numbers_info = chunk.getChunkInfos().get<ChunkInfoRowNumbers>();
     if (!row_numbers_info)
@@ -620,7 +620,7 @@ void updateRowNumbersInfo(const Chunk & chunk, const IColumn::Filter & filter)
         /// First filtering on this chunk: the mask directly becomes the applied filter.
         /// `IColumnFilter` (PaddedPODArray) is noncopyable, so copy explicitly via `assign`.
         applied_filter.emplace();
-        applied_filter->assign(filter);
+        applied_filter->assign(filter.begin(), filter.end());
     }
 }
 

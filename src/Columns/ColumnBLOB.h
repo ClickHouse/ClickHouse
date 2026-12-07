@@ -197,10 +197,10 @@ public:
     void computeHashInto(size_t, size_t, UInt32 *, bool) const override { throwInapplicable(); }
     void updateHashFast(SipHash &) const override { throwInapplicable(); }
 
-    ColumnPtr filter(const Filter &, ssize_t) const override { throwInapplicable(); }
-    void filter(const Filter &) override { throwInapplicable(); }
-    void expand(const Filter &, bool) override { throwInapplicable(); }
-    ColumnPtr permute(const Permutation &, size_t) const override { throwInapplicable(); }
+    ColumnPtr filter(FilterView, ssize_t) const override { throwInapplicable(); }
+    void filter(FilterView) override { throwInapplicable(); }
+    void expand(FilterView, bool) override { throwInapplicable(); }
+    ColumnPtr permute(PermutationView, size_t) const override { throwInapplicable(); }
     ColumnPtr index(const IColumn &, size_t) const override { throwInapplicable(); }
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t, size_t, const IColumn &, int) const override { throwInapplicable(); }
@@ -221,8 +221,8 @@ public:
     {
         throwInapplicable();
     }
-    ColumnPtr replicate(const Offsets &) const override { throwInapplicable(); }
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t, const Selector &) const override { throwInapplicable(); }
+    ColumnPtr replicate(OffsetsView) const override { throwInapplicable(); }
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t, SelectorView) const override { throwInapplicable(); }
     void gather(ColumnGathererStream &) override { throwInapplicable(); }
     void getExtremes(Field &, Field &, size_t, size_t) const override { throwInapplicable(); }
     size_t byteSizeAt(size_t) const override { throwInapplicable(); }

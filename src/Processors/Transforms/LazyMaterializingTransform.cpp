@@ -185,7 +185,7 @@ void LazyMaterializingRows::addPartsOfMainRead(const RangesInDataParts & parts, 
     }
 }
 
-void LazyMaterializingRows::filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes)
+void LazyMaterializingRows::filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes)
 {
     rows_in_parts.clear();
 
