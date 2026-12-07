@@ -157,10 +157,12 @@ TEST(ColumnLowCardinality, InsertionsIntoCloneEmptyPreserveSingleDictionary)
     insert_from_destination->insertFrom(*source, 0);
     const auto & insert_from_low_cardinality = assert_cast<const ColumnLowCardinality &>(*insert_from_destination);
 
-    EXPECT_EQ(insert_from_low_cardinality.getDictionaryPtr().get(), dictionary.get());
-    EXPECT_TRUE(insert_from_low_cardinality.isSharedDictionary());
-    EXPECT_TRUE(insert_from_low_cardinality.hasSingleDictionaryForPart());
+    /// A single-row copy does not adopt the source dictionary, so it does not retain values of the rows it skipped.
+    EXPECT_NE(insert_from_low_cardinality.getDictionaryPtr().get(), dictionary.get());
+    EXPECT_FALSE(insert_from_low_cardinality.isSharedDictionary());
+    EXPECT_FALSE(insert_from_low_cardinality.hasSingleDictionaryForPart());
     EXPECT_EQ(insert_from_low_cardinality.getUInt(0), 10);
+    EXPECT_EQ(insert_from_low_cardinality.getDictionary().size(), insert_from_low_cardinality.getDictionary().getNestedTypeDefaultValueIndex() + 2);
 
     auto insert_many_from_destination = source->cloneEmpty();
     insert_many_from_destination->insertManyFrom(*source, 0, 3);
@@ -239,10 +241,6 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsPreserveSingleDictionary)
             }
         };
 
-        check_insertion("insertFrom", [&](IColumn & destination)
-        {
-            destination.insertFrom(*source, 0);
-        }, {0});
         check_insertion("insertManyFrom", [&](IColumn & destination)
         {
             destination.insertManyFrom(*source, 0, 3);
@@ -319,10 +317,6 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsRespectDictionaryCompatibility
         }
     };
 
-    check_insertion("insertFrom", [](IColumn & destination, const IColumn & source)
-    {
-        destination.insertFrom(source, 0);
-    });
     check_insertion("insertManyFrom", [](IColumn & destination, const IColumn & source)
     {
         destination.insertManyFrom(source, 0, 1);
