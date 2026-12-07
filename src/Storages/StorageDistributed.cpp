@@ -838,11 +838,18 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
         const bool parallel_replicas_enabled = replicas.size() > 1 && local_context->canUseTaskBasedParallelReplicas();
         const bool use_local_plan = shards_info[shard_index].isLocal() && settings[Setting::prefer_localhost_replica]
             && !parallel_replicas_enabled;
+        /// Without the table here, `SelectStreamFactory::createForShardImpl` reads the shard over TCP, this server included.
+        bool local_plan_reads_local_replica = use_local_plan;
         if (use_local_plan)
-            remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
+        {
+            const StorageID local_table_id{remote_database.empty() ? local_context->getCurrentDatabase() : remote_database, remote_table};
+            remote_database_names.insert(local_table_id.database_name);
+            local_plan_reads_local_replica = !shards_info[shard_index].hasRemoteConnections()
+                || DatabaseCatalog::instance().isTableExist(local_table_id, local_context);
+        }
         for (const auto & replica : replicas)
         {
-            if (!replica.is_this_server || (replica.is_local && use_local_plan))
+            if (!replica.is_this_server || (replica.is_local && local_plan_reads_local_replica))
                 continue;
             if (!remote_database.empty())
                 remote_database_names.insert(remote_database);
