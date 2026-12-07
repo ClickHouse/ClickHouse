@@ -571,7 +571,6 @@ struct Offset
     }
 };
 
-/// The point `i` is (x[i * stride], y[i * stride]).
 struct Points
 {
     const Float64 * x = nullptr;
