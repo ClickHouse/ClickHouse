@@ -55,7 +55,7 @@ struct WasmAggregateState
     UInt32 heap_capacity = 0;
     union
     {
-        char inline_data[inline_capacity];
+        char inline_data[inline_capacity]{};
         char * heap_data;
     };
 
@@ -131,7 +131,7 @@ Groups groupByPlace(const AggregateDataPtr * places, size_t size)
     auto & ends = res.ends->getData();
     res.order.resize(size);
 
-    if (std::all_of(places, places + size, [&](AggregateDataPtr place) { return place == places[0]; }))
+    if (std::all_of(places, places + size, [&](ConstAggregateDataPtr place) { return place == places[0]; }))
     {
         res.places.push_back(places[0]);
         ends.push_back(size);
@@ -144,8 +144,8 @@ Groups groupByPlace(const AggregateDataPtr * places, size_t size)
     PaddedPODArray<UInt32> group_of_entry(size);
     for (size_t i = 0; i < size; ++i)
     {
-        HashMap<UInt64, UInt32>::LookupResult it;
-        bool inserted;
+        HashMap<UInt64, UInt32>::LookupResult it = nullptr;
+        bool inserted = false;
         place_to_group.emplace(reinterpret_cast<UInt64>(places[i]), it, inserted);
         if (inserted)
         {

@@ -299,10 +299,10 @@ void StorageSystemFunctions::fillData(MutableColumns & res_columns, ContextPtr c
     const auto & wasm_functions_factory = UserDefinedWebAssemblyFunctionFactory::instance();
     for (const auto & registered : wasm_functions_factory.getAllFunctions())
     {
-        const bool is_aggregate = registered.aggregate_function != nullptr;
-        const auto & arg_names = is_aggregate ? registered.aggregate_function->argument_names : registered.function->getArgumentNames();
-        const auto & arg_types = is_aggregate ? registered.aggregate_function->argument_types : registered.function->getArguments();
-        const auto & result_type = is_aggregate ? registered.aggregate_function->result_type : registered.function->getResultType();
+        const auto * aggregate = registered.aggregate_function.get();
+        const auto & arg_names = aggregate ? aggregate->argument_names : registered.function->getArgumentNames();
+        const auto & arg_types = aggregate ? aggregate->argument_types : registered.function->getArguments();
+        const auto & result_type = aggregate ? aggregate->result_type : registered.function->getResultType();
 
         String create_query;
         if (registered.create_query)
@@ -330,7 +330,7 @@ void StorageSystemFunctions::fillData(MutableColumns & res_columns, ContextPtr c
 
         size_t i = 0;
         res_columns[i++]->insert(registered.sql_name);
-        res_columns[i++]->insert(UInt64(is_aggregate)); // is_aggregate
+        res_columns[i++]->insert(UInt64(aggregate != nullptr)); // is_aggregate
         res_columns[i++]->insert(UInt8{0}); // is_window
         res_columns[i++]->insert(false); // case_insensitive
         res_columns[i++]->insertDefault(); // alias_to
