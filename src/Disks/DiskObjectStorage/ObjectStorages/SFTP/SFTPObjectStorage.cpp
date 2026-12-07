@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 #include <Common/ObjectStorageKeyGenerator.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
 #include <IO/WriteBufferFromFileBase.h>
@@ -127,8 +128,9 @@ private:
             if (directories.empty())
                 return false;
 
-            /// The directory is taken off the list only when it is listed: if the listing fails,
-            /// the iterator is left as it was, and it does not continue as if the directory were empty.
+            /// The directory is taken off the list only when it is listed or when it does not exist: if the listing
+            /// fails for another reason, the iterator is left as it was, and it does not continue as if the directory
+            /// were empty.
             const String directory = directories.back();
             const bool is_root = !root_is_listed;
 
@@ -139,15 +141,22 @@ private:
             }
             catch (const Exception & e)
             {
+                if (e.code() != ErrorCodes::FILE_DOESNT_EXIST)
+                    throw;
+
                 /// A directory that does not exist has no files, the same as a prefix without objects in an object storage.
-                /// But only if it is the directory that was asked for: the others were just seen in the listing of their parents.
-                if (is_root && e.code() == ErrorCodes::FILE_DOESNT_EXIST)
-                {
-                    directories.pop_back();
-                    root_is_listed = true;
-                    return false;
-                }
-                throw;
+                /// It is so for the directory that was asked for, and also for a directory that was in the listing of
+                /// its parent and has been removed since: the directories of a tree are listed one after another, not at
+                /// one moment, and the result is the same as if it had been removed before its parent was listed.
+                /// An entry of a directory that is removed while the directory is listed is passed over the same way.
+                if (!is_root)
+                    LOG_DEBUG(getLogger("SFTPObjectStorage"),
+                        "Directory '{}' on SFTP server {} has been removed since its parent directory was listed, it is passed over",
+                        directory, client->getParameters().getDescription());
+
+                directories.pop_back();
+                root_is_listed = true;
+                continue;
             }
 
             /// An entry of an unknown type may be a file to read or a directory with files to read.
