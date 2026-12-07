@@ -1503,6 +1503,8 @@ The method byte also encodes the [column-level codecs](/reference/statements/cre
 | `0x9f` | `ZXC`             |
 | `0xa0` | `PCO` (see [Per-column codec frames](#per-column-codec-frames)) |
 | `0xa1` | `GDeflate` (see [Per-column codec frames](#per-column-codec-frames)) |
+| `0xa2` | `Wallaby`         |
+| `0xa3` | `MinLZ`           |
 
 `DoubleDelta` (`0x94`) stores second differences as MSB-first prefix/sign/magnitude bits. Word-based decoding preserves this encoding, element count, and final-byte padding.
 
@@ -1519,6 +1521,10 @@ The bytes `0x99` (`DeflateQpl`) and `0x9b` (`ZSTD_QPL`) were assigned to codecs 
 `0xa0` (`PCO`) is a **beta** lossless codec for fixed-width numeric columns, implemented by the pcodec Rust library. A table can be created with `CODEC(PCO)` only when the `enable_pco_codec` setting is set. In builds that include the library, the method byte is always accepted on decompression so that previously written data stays readable. A server built without it (without Rust, or with `ENABLE_PCO=OFF`) does not register the codec and rejects `0xa0` frames with `UNKNOWN_CODEC`.
 
 `0xa1` (`GDeflate`) is an **experimental** Deflate variant whose chunks a GPU can expand in parallel. A table can be created with `CODEC(GDeflate)` only when the `enable_gdeflate_codec` setting is set, but the method byte is always accepted on decompression so that previously written data stays readable.
+
+`0xa2` (`Wallaby`) is an **experimental** lossless codec for `Float32` and `Float64` columns that turns the values of every chunk of up to 16384 values into integers (numerators of a common denominator, multiples of a constant, or bit patterns), predicts them from the previous ones, and codes the residuals with an entropy coder (tANS) whose alphabet is fitted to the chunk; the block starts with a byte that holds the format version and the float width. A table can be created with `CODEC(Wallaby)` only when the `enable_wallaby_codec` setting is set, but the method byte is always accepted on decompression so that previously written data stays readable.
+
+`0xa3` (`MinLZ`) is an **experimental** LZ codec: of the same class as `LZ4` at the levels -1, 1 and 2, and with entropy coding at the levels 4 to 7. The body is one or several blocks of the [MinLZ format](https://github.com/minio/minlz/blob/main/SPEC.md): the uncompressed data is split into chunks of 8 MiB (8388608 bytes), the last one holding the rest, and every chunk is one MinLZ block. The first byte of a block is `0x00`, and the header that follows tells the kind of the block: the data stored as is, a block of the first version of the format, or a block with entropy coding (a [SIMD block](https://github.com/minio/minlz/blob/main/SPEC_SIMD.md), block type 1). The levels 4 to 7 write blocks of all three kinds, the other levels write the first two, and a reader accepts all three whatever the level is. Every block except the last one is preceded by its size in bytes as a little-endian `UInt32`; the last block takes the rest of the body. So a body that holds at most 8 MiB of data is exactly one MinLZ block, and data of zero bytes is the single byte `0x00`. A table can be created with `CODEC(MinLZ)` only when the `enable_minlz_codec` setting is set, but the method byte is always accepted on decompression so that previously written data stays readable.
 
 ### Checksum {#checksum}
 

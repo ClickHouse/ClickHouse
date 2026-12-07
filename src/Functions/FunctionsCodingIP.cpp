@@ -26,7 +26,13 @@
 #include <Common/formatIPv6.h>
 #include <Common/typeid_cast.h>
 
+#if defined(OS_WINDOWS)
+#include <Poco/UnWindows.h>
+#include <winsock2.h>
+#include <ws2tcpip.h> /// `inet_ntop`, `inet_pton`
+#else
 #include <arpa/inet.h>
+#endif
 #include <array>
 
 
@@ -281,15 +287,18 @@ public:
     [[nodiscard]] String getSignatureString() const override
     {
         if constexpr (exception_mode == IPStringToNumExceptionMode::Null)
-            return "(MaybeNullable(StringOrFixedString)) -> Nullable(FixedString(16))";
+            return "(MaybeNullable(StringOrFixedString | IsNothing)) -> Nullable(FixedString(16))";
         else
             return
-                "(Nullable(StringOrFixedString)) -> Nullable(FixedString(16))"
+                "(Nullable(StringOrFixedString | IsNothing)) -> Nullable(FixedString(16))"
                 " OR (StringOrFixedString) -> FixedString(16)";
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        if (arguments[0].type->onlyNull()) /// `Nullable(Nothing)`, e.g. `NULL` or `materialize(NULL)`.
+            return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
+
         ColumnPtr column = arguments[0].column;
         ColumnPtr null_map_column;
         const NullMap * null_map = nullptr;
@@ -444,15 +453,18 @@ public:
     [[nodiscard]] String getSignatureString() const override
     {
         if constexpr (exception_mode == IPStringToNumExceptionMode::Null)
-            return "(MaybeNullable(String)) -> Nullable(UInt32)";
+            return "(MaybeNullable(String | IsNothing)) -> Nullable(UInt32)";
         else
             return
-                "(Nullable(String)) -> Nullable(UInt32)"
+                "(Nullable(String | IsNothing)) -> Nullable(UInt32)"
                 " OR (String) -> UInt32";
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        if (arguments[0].type->onlyNull()) /// `Nullable(Nothing)`, e.g. `NULL` or `materialize(NULL)`.
+            return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
+
         ColumnPtr column = arguments[0].column;
         ColumnPtr null_map_column;
         const NullMap * null_map = nullptr;
