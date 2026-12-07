@@ -461,6 +461,64 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionKeepsUnwrittenEnt
     EXPECT_EQ(changelog.last_durable_index(), 3);
 }
 
+/// The failed entry is the first one appended to a file continued after a restart, so the file holds entries before it.
+TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionAroundFailedAppendInContinuedFile)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    const DB::LogFileSettings log_file_settings{
+        .force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 1000, .max_size = 1024 * 1024};
+
+    auto entry = getLogEntry("hello world", 77);
+    {
+        DB::KeeperLogStore changelog(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        for (size_t i = 0; i < 5; ++i)
+            changelog.append(entry);
+        EXPECT_TRUE(changelog.flush());
+    }
+
+    {
+        /// A compaction below the failed entry keeps it unwritten until it is rewritten.
+        DB::KeeperLogStore changelog(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_preallocate_no_space);
+        EXPECT_EQ(changelog.append(entry), 6);
+        EXPECT_FALSE(changelog.flush());
+
+        changelog.compact(4);
+        EXPECT_FALSE(changelog.flush());
+
+        changelog.write_at(6, entry);
+        EXPECT_TRUE(changelog.flush());
+        EXPECT_EQ(changelog.last_durable_index(), 6);
+    }
+
+    {
+        /// A compaction at the failed entry covers every record on disk, so the next entry starts a new file.
+        DB::KeeperLogStore changelog(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_preallocate_no_space);
+        EXPECT_EQ(changelog.append(entry), 7);
+        EXPECT_FALSE(changelog.flush());
+
+        changelog.compact(7);
+        auto next_entry = getLogEntry("hello world", 78);
+        EXPECT_EQ(changelog.append(next_entry), 8);
+        EXPECT_TRUE(changelog.flush());
+        EXPECT_EQ(changelog.last_durable_index(), 8);
+    }
+
+    EXPECT_TRUE(fs::exists("./logs/changelog_8_1007.bin" + this->extension));
+
+    DB::KeeperLogStore changelog_reader(log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog_reader.init(7, 3);
+    EXPECT_EQ(changelog_reader.start_index(), 8);
+    EXPECT_EQ(changelog_reader.next_slot(), 9);
+    EXPECT_EQ(changelog_reader.entry_at(8)->get_term(), 78);
+}
+
 TEST_P(CoordinationTestWithCompression, ChangelogTestFile)
 {
     ChangelogDirTest test("./logs");

@@ -4509,6 +4509,10 @@ void Changelog::compact(uint64_t up_to_log_index)
         remove_all_logs = true;
     }
 
+    /// No record at or after first_unwritten_index is on disk, so this compaction covers every file.
+    if (first_unwritten_index && *first_unwritten_index <= up_to_log_index + 1)
+        remove_all_logs = true;
+
     bool need_rotate = false;
     for (auto itr = existing_changelogs.begin(); itr != existing_changelogs.end();)
     {
