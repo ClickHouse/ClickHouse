@@ -2,8 +2,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -76,6 +78,21 @@ namespace DB
   *   (see `IDataPartStorage::pinSharedStorageIdentity` for the case of a part name that was reused).
   *   The leader never removes the reader file of another node: it cannot do that conditionally on the
   *   version it observed, and the node may have just registered again under the same key.
+  *
+  * Moves of parts between the disks:
+  * - A node that is not the leader builds its set of parts from the listings of the disks, and the listings
+  *   are not taken at one moment. The leader moves a part by writing its copy to another disk and removing
+  *   the previous copy, so a moved part can be missing from every listing: the listing of its new disk is
+  *   older than the copy, and the listing of its previous disk is newer than the removal. Such a part must
+  *   not be taken for a removed one.
+  * - So the lease records a number (`moved_parts_generation`) that the leader increments before it removes
+  *   the previous copy of a moved part, and every time it acquires the lease. The leader removes the copy
+  *   only after a write of the lease that was started after the increment has succeeded.
+  * - A node that finds an active part in no listing compares what the lease said before the listings were
+  *   started with what it says after they were read. The same instance of the leader and the same number
+  *   mean that every copy that was removed meanwhile had been announced before the listings were started,
+  *   and its part was on the new disk by then: the listings show every part that was active when they
+  *   were started. Otherwise the node keeps its set of parts.
   */
 class MergeTreeLeaderElection
 {
@@ -202,6 +219,27 @@ public:
     /// the caller then must not remove anything.
     ReadersSnapshot scanReaders();
 
+    /// ---- Moves of parts between the disks. See the description of the class. ----
+
+    /// For the leader: says that the previous copy of a moved part is going to be removed from the storage.
+    /// Returns the number that the lease must record before the copy is removed. Must be called when the
+    /// part is on its new disk already.
+    UInt64 announceRemovalOfMovedPart() { return moved_parts_generation.fetch_add(1, std::memory_order_acq_rel) + 1; }
+
+    /// The number recorded by the latest successful write of the lease of this instance.
+    UInt64 getMovedPartsGenerationInLease() const;
+
+    /// For the leader: waits until a write of the lease has recorded `generation`, or until this node stops
+    /// being the leader. Returns the number that the lease records.
+    UInt64 waitForMovedPartsGenerationInLease(UInt64 generation);
+
+    /// For a node that is not the leader. What a write of the lease says about the removal of the previous
+    /// copies of moved parts: the instance of the leader and `moved_parts_generation`, as one string to compare.
+    /// This one is of the latest write of the lease that this node had read by `time`; nothing if there is none.
+    std::optional<String> getObservedMovedPartsMark(std::chrono::steady_clock::time_point time);
+    /// And this one is read from the storage now. Nothing if the lease does not name the instance of its writer.
+    std::optional<String> readMovedPartsMark() const;
+
     using CallbackOnLeadershipChange = std::function<void(bool /* is_leader */)>;
 
     /// Set a callback to be invoked when leadership status changes.
@@ -237,10 +275,11 @@ private:
 
     /// Try to write the lease file with conditional headers.
     /// Returns true if the write succeeded (we are the leader).
-    bool tryWriteLease(const String & if_match, const String & if_none_match);
+    /// `is_acquisition` is false for a renewal of the lease that this node holds as the leader.
+    bool tryWriteLease(const String & if_match, const String & if_none_match, bool is_acquisition);
 
     /// Build the lease file content as JSON.
-    String buildLeaseContent();
+    String buildLeaseContent(UInt64 moved_parts_generation_to_record);
 
     /// Result of parsing a lease file. The `status` field disambiguates how the caller
     /// should react to non-`Ok` outcomes — in particular, an unknown payload version
@@ -263,6 +302,8 @@ private:
         /// record them. Together they are the logical clock of the leader that the readers refer to.
         String incarnation;
         UInt64 sequence = 0;
+        /// See `moved_parts_generation`, 0 if the lease does not record it.
+        UInt64 moved_parts_generation = 0;
         LeaseParseStatus status = LeaseParseStatus::ParseError;
     };
 
@@ -337,6 +378,20 @@ private:
     /// follower that observed that earlier write would wrongly consider the fresh lease expired.
     String incarnation;
 
+    /// ---- Moves of parts between the disks. See the description of the class. ----
+
+    /// Incremented when the leader announces the removal of the previous copy of a moved part, and before
+    /// every write that acquires the lease: what another leader has removed meanwhile is not counted here,
+    /// so two reigns of this instance must not record the same number.
+    std::atomic<UInt64> moved_parts_generation{0};
+    /// The number recorded by the latest successful write of the lease. Guarded by `moved_parts_mutex`.
+    UInt64 moved_parts_generation_in_lease = 0;
+    mutable std::mutex moved_parts_mutex;
+    std::condition_variable moved_parts_generation_recorded;
+    /// Called after this node has stopped being the leader, so that nothing waits for a write of the lease
+    /// that is not going to happen.
+    void wakeWaitersForMovedPartsGeneration();
+
     CallbackOnLeadershipChange on_leadership_change;
 
     /// ---- Readers: the side of a node that is not the leader. ----
@@ -357,6 +412,7 @@ private:
     {
         String incarnation;
         UInt64 sequence = 0;
+        UInt64 moved_parts_generation = 0;
         /// Steady time after the read of the lease that showed this write returned.
         std::chrono::steady_clock::time_point observed_at;
     };

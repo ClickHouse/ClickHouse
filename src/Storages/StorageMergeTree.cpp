@@ -876,6 +876,10 @@ void StorageMergeTree::startup()
                     background_operations_assignee.finish();
                     background_moves_assignee.finish();
                     cleanup_thread.stop();
+
+                    /// The previous copies of the parts that this server has moved stay on the storage: the next
+                    /// leader finds them as duplicates.
+                    dropSourcesOfMovedParts();
                 }
             });
 
@@ -1019,6 +1023,9 @@ void StorageMergeTree::stopAllBackgroundTasks()
     background_operations_assignee.finish();
     background_moves_assignee.finish();
     background_streaming_assignee.finish();
+
+    /// After the leader election and the moves were stopped: the parts must not outlive the table.
+    dropSourcesOfMovedParts();
 }
 
 
@@ -7597,6 +7604,94 @@ void StorageMergeTree::onPartsRefreshedFromSharedStorage(std::chrono::steady_clo
 {
     if (leader_election_ptr)
         leader_election_ptr->publishReaderView(view_time, std::move(parts_to_keep));
+}
+
+std::optional<String> StorageMergeTree::getObservedMovedPartsMarkOfLeader(std::chrono::steady_clock::time_point time)
+{
+    if (!leader_election_ptr)
+        return {};
+    return leader_election_ptr->getObservedMovedPartsMark(time);
+}
+
+std::optional<String> StorageMergeTree::readMovedPartsMarkOfLeader()
+{
+    if (!leader_election_ptr)
+        return {};
+    return leader_election_ptr->readMovedPartsMark();
+}
+
+void StorageMergeTree::onSourceOfMovedPartReplaced(const DataPartPtr & source)
+{
+    if (!leader_election_ptr)
+        return;
+
+    /// The entry is added first: if that fails, nothing is announced, and the caller has changed nothing yet.
+    std::lock_guard lock(leader_election_state->sources_of_moved_parts_mutex);
+    auto & kept = leader_election_state->sources_of_moved_parts.emplace_back();
+    kept.part = source;
+    kept.generation = leader_election_ptr->announceRemovalOfMovedPart();
+}
+
+void StorageMergeTree::releaseSourcesOfMovedParts(bool wait)
+{
+    if (!leader_election_ptr)
+        return;
+
+    UInt64 max_generation = 0;
+    {
+        std::lock_guard lock(leader_election_state->sources_of_moved_parts_mutex);
+        for (const auto & source : leader_election_state->sources_of_moved_parts)
+            max_generation = std::max(max_generation, source.generation);
+    }
+
+    if (max_generation == 0)
+        return;
+
+    /// A server that has stopped being the leader does not wait: the parts are dropped by the callback of the loss of
+    /// leadership, and their directories stay on the storage.
+    const UInt64 generation_in_lease = wait
+        ? leader_election_ptr->waitForMovedPartsGenerationInLease(max_generation)
+        : leader_election_ptr->getMovedPartsGenerationInLease();
+
+    /// Destroyed after the mutex is released: the last reference to a part removes its directory from the storage.
+    VectorWithMemoryTracking<DataPartPtr> released;
+    {
+        std::lock_guard lock(leader_election_state->sources_of_moved_parts_mutex);
+        auto & sources = leader_election_state->sources_of_moved_parts;
+        released.reserve(sources.size());
+
+        size_t kept = 0;
+        for (size_t i = 0; i < sources.size(); ++i)
+        {
+            if (sources[i].generation <= generation_in_lease)
+            {
+                released.push_back(std::move(sources[i].part));
+            }
+            else
+            {
+                if (kept != i)
+                    sources[kept] = std::move(sources[i]);
+                ++kept;
+            }
+        }
+        sources.resize(kept);
+    }
+
+    if (!released.empty())
+        LOG_DEBUG(log, "The lease has recorded the removal of the previous copies of {} moved parts (leader_election)", released.size());
+}
+
+void StorageMergeTree::dropSourcesOfMovedParts()
+{
+    if (!leader_election_state)
+        return;
+
+    /// Destroyed after the mutex is released.
+    VectorWithMemoryTracking<LeaderElectionState::SourceOfMovedPart> dropped;
+    {
+        std::lock_guard lock(leader_election_state->sources_of_moved_parts_mutex);
+        dropped.swap(leader_election_state->sources_of_moved_parts);
+    }
 }
 
 bool StorageMergeTree::isWritableLeaderAtEpoch(UInt64 epoch) const

@@ -4797,19 +4797,44 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover, NameSet * sta
         }
     };
 
+    /// Not later than the start of the listings of the disks that are read below (see `refreshDataPartsOnce`).
+    std::optional<std::chrono::steady_clock::time_point> listing_time;
+    if (is_leader_election && !strict_takeover)
+    {
+        for (const auto & disk : disks)
+        {
+            if (disk->isBroken())
+                continue;
+
+            const auto disk_time = disk->getMetadataStorage()->getListedStateTime();
+            if (!disk_time)
+            {
+                listing_time.reset();
+                break;
+            }
+            listing_time = listing_time ? std::min(*listing_time, *disk_time) : *disk_time;
+        }
+    }
+
     list_part_directories();
 
     /// The leader moves parts between the disks of the storage policy (`MOVE PARTITION TO DISK` / `TO VOLUME`, `TTL`), and
-    /// the listings of the disks are not taken at one moment. So a part that was moved can be missing from both of them:
+    /// the listings of the disks are not taken at one moment. So a part that was moved can be missing from all of them:
     /// the listing of the disk that it was moved to is older than the move, and the listing of the disk that it was on is
     /// newer. A server that is not the leader must not take such a part for a removed one: it would serve the table
-    /// without the rows of the part until its next refresh. A moved part is on its new disk before it is removed from the
-    /// old one, so a listing of the disks that is started after this one was read has the part. So when no disk lists an
-    /// active part and no listed part covers it, the disks are listed once more, and the part is forgotten only if it is
-    /// missing from that listing as well.
-    /// If a disk is not listed again now, or a part is missing only from the second listing, the scan is refused before
-    /// it changes anything, like on any other failure of it, and the next refresh checks the parts in the same way.
-    /// Such a part cannot be kept while the rest of the scan goes on: it would hide the listed parts that it covers
+    /// without the rows of the part until its next refresh. And no number of listings tells the two apart by itself: the
+    /// part can be moved once more while the disks are listed again.
+    /// So the leader says in the lease that it is going to remove the previous copy of a moved part, and it removes the
+    /// copy only after that write of the lease (see "Moves of parts between the disks" in `MergeTreeLeaderElection`).
+    /// When no disk lists an active part and no listed part covers it, what the lease said before the listings were
+    /// started is compared with what it says now. If it is the same, no copy was removed meanwhile, except the copies
+    /// of the parts that were on their new disks before the listings were started: every part that was active then is
+    /// listed, so the part was removed. Otherwise the disks are listed once more, which is checked in the same way,
+    /// from what the lease says now. That listing is likely to have the part; it also takes less time than the first
+    /// one together with the interval between two reads of the lease.
+    /// If the lease has changed again, or a disk is not listed again now, the scan is refused before it changes anything,
+    /// like on any other failure of it, and the next refresh checks the parts in the same way. Such a part cannot be
+    /// kept while the rest of the scan goes on: it would hide the listed parts that it covers
     /// (see `retirePartsVanishedFromStorage`).
     /// A takeover reads the storage when no other server is allowed to move the parts of the table.
     if (is_leader_election && !strict_takeover && scanned_disks.size() > 1 && may_retire_parts)
@@ -4831,38 +4856,54 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover, NameSet * sta
         const auto listed_nowhere = get_active_parts_listed_nowhere();
         if (!listed_nowhere.empty())
         {
-            LOG_DEBUG(log, "No disk lists {} active parts, listing the disks once more before forgetting the parts", listed_nowhere.size());
+            /// Read after the listings: it is not older than anything that the leader had recorded before they ended.
+            const auto mark_after_listing = readMovedPartsMarkOfLeader();
+            const auto mark_before_listing = listing_time ? getObservedMovedPartsMarkOfLeader(*listing_time) : std::nullopt;
 
-            /// The first listing was read before this moment, and `getListedStateTime` is not later than the start of a listing.
-            /// The disks are asked in the way of the periodic refresh, not with an explicit request (zero), which waits for
-            /// every transaction of this server on the disk and holds the new ones meanwhile. A disk that was not listed
-            /// again keeps its previous time.
-            const auto first_listing_time = std::chrono::steady_clock::now();
-            for (const auto & disk : disks)
+            if (!mark_after_listing || mark_before_listing != mark_after_listing)
             {
-                if (disk->isBroken())
-                    continue;
+                LOG_DEBUG(log, "No disk lists {} active parts, and the lease does not say that no moved part has lost its previous copy "
+                    "meanwhile: listing the disks once more before forgetting the parts", listed_nowhere.size());
 
-                disk->refresh(1);
-                const auto listed_state_time = disk->getMetadataStorage()->getListedStateTime();
-                if (!listed_state_time || *listed_state_time < first_listing_time)
-                    throw Exception(ErrorCodes::ABORTED,
-                        "Cannot synchronize the parts with the shared storage now: no disk lists active part {} ({} such parts in total), "
-                        "and disk {} was not listed once more, so a removed part cannot be told from a part that was moved to another disk; "
-                        "keeping the current set of parts until the next refresh (leader_election)",
-                        *listed_nowhere.begin(), listed_nowhere.size(), disk->getName());
+                /// `mark_after_listing` was read before this moment, and `getListedStateTime` is not later than the start of
+                /// a listing. The disks are asked in the way of the periodic refresh, not with an explicit request (zero),
+                /// which waits for every transaction of this server on the disk and holds the new ones meanwhile. A disk that
+                /// was not listed again keeps its previous time.
+                const auto second_listing_time = std::chrono::steady_clock::now();
+                for (const auto & disk : disks)
+                {
+                    if (disk->isBroken())
+                        continue;
+
+                    disk->refresh(1);
+                    const auto listed_state_time = disk->getMetadataStorage()->getListedStateTime();
+                    if (!listed_state_time || *listed_state_time < second_listing_time)
+                        throw Exception(ErrorCodes::ABORTED,
+                            "Cannot synchronize the parts with the shared storage now: no disk lists active part {} ({} such parts in total), "
+                            "and disk {} was not listed once more, so a removed part cannot be told from a part that was moved to another disk; "
+                            "keeping the current set of parts until the next refresh (leader_election)",
+                            *listed_nowhere.begin(), listed_nowhere.size(), disk->getName());
+                }
+
+                list_part_directories();
+
+                const auto still_listed_nowhere = get_active_parts_listed_nowhere();
+                if (!still_listed_nowhere.empty())
+                {
+                    const auto mark_after_second_listing = readMovedPartsMarkOfLeader();
+                    if (!mark_after_listing || mark_after_second_listing != mark_after_listing)
+                        throw Exception(ErrorCodes::ABORTED,
+                            "Cannot synchronize the parts with the shared storage now: no disk lists active part {} ({} such parts in total), "
+                            "and the lease says that the leader has changed or has removed the previous copy of a moved part while the "
+                            "disks were listed, so a removed part cannot be told from a part that was moved to another disk; "
+                            "keeping the current set of parts until the next refresh (leader_election)",
+                            *still_listed_nowhere.begin(), still_listed_nowhere.size());
+                }
             }
-
-            list_part_directories();
-
-            for (const auto & part_name : get_active_parts_listed_nowhere())
+            else
             {
-                if (!listed_nowhere.contains(part_name))
-                    throw Exception(ErrorCodes::ABORTED,
-                        "Cannot synchronize the parts with the shared storage now: active part {} is missing only from the second of "
-                        "the two listings of the disks, so a removed part cannot be told from a part that was moved to another disk; "
-                        "keeping the current set of parts until the next refresh (leader_election)",
-                        part_name);
+                LOG_DEBUG(log, "No disk lists {} active parts, and the lease says that no moved part has lost its previous copy "
+                    "while the disks were listed: the parts were removed", listed_nowhere.size());
             }
         }
     }
@@ -11680,6 +11721,9 @@ void MergeTreeData::swapActivePart(MergeTreeData::DataPartPtr part_copy, DataPar
             if (active_part_it == data_parts_by_info.end())
                 throw Exception(ErrorCodes::NO_SUCH_DATA_PART, "Cannot swap part '{}', no such active part.", part_copy->name);
 
+            /// The copy has its final name on the other disk already. Called before anything is changed: it can throw.
+            onSourceOfMovedPartReplaced(original_active_part);
+
             /// We do not check allow_remote_fs_zero_copy_replication here because data may be shared
             /// when allow_remote_fs_zero_copy_replication turned on and off again
             original_active_part->force_keep_shared_data = false;
@@ -17861,6 +17905,11 @@ MovePartsOutcome MergeTreeData::moveParts(const CurrentlyMovingPartsTaggerPtr & 
             throw;
         }
     }
+
+    /// Under `leader_election` the previous copies of the moved parts are removed only after the lease has recorded it.
+    /// If an exception has skipped this, the cleanup thread does it.
+    releaseSourcesOfMovedParts(/* wait = */ true);
+
     return result;
 }
 

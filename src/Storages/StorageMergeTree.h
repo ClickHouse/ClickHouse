@@ -25,6 +25,7 @@
 
 #include <Disks/StoragePolicy.h>
 #include <Common/SimpleIncrement.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -300,6 +301,17 @@ private:
         /// new tasks can be scheduled. Released when leadership is acquired.
         ActionLock follower_merges_cancellation;
         ActionLock follower_moves_cancellation;
+
+        /// The parts that this server, as the leader, has replaced with their copies on another disk. The object
+        /// of such a part removes its directory when it is destroyed, so it is kept here until the lease has recorded
+        /// `generation` (see "Moves of parts between the disks" in `MergeTreeLeaderElection`).
+        struct SourceOfMovedPart
+        {
+            DataPartPtr part;
+            UInt64 generation = 0;
+        };
+        std::mutex sources_of_moved_parts_mutex;
+        VectorWithMemoryTracking<SourceOfMovedPart> sources_of_moved_parts TSA_GUARDED_BY(sources_of_moved_parts_mutex);
     };
     std::unique_ptr<LeaderElectionState> leader_election_state;
 
@@ -568,6 +580,15 @@ private:
     /// Under `leader_election`: tells the leader, through the reader file of this server, how recent the set of
     /// parts of this follower is and which parts its queries still hold. See `MergeTreeLeaderElection`.
     void onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point view_time, Names parts_to_keep) override;
+
+    std::optional<String> getObservedMovedPartsMarkOfLeader(std::chrono::steady_clock::time_point time) override;
+    std::optional<String> readMovedPartsMarkOfLeader() override;
+
+    void onSourceOfMovedPartReplaced(const DataPartPtr & source) override;
+    void releaseSourcesOfMovedParts(bool wait) override;
+    /// Forgets the parts that `onSourceOfMovedPartReplaced` keeps. Their directories stay on the storage unless this
+    /// server is still the leader in the leadership epoch of the move (`IMergeTreeDataPart::removeIfNeeded`).
+    void dropSourcesOfMovedParts();
 
     // Partition helpers
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;

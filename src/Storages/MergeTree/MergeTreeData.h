@@ -1110,6 +1110,13 @@ public:
     /// start of that listing. `parts_to_keep` is the result of `collectPartsToKeepOnSharedStorage` taken after the refresh.
     virtual void onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point /*view_time*/, Names /*parts_to_keep*/) {}
 
+    /// Under `leader_election`, on a server that is not the leader: what the lease says about the removal of the
+    /// previous copies of moved parts (see "Moves of parts between the disks" in `MergeTreeLeaderElection`). The first
+    /// one is of the latest write of the lease that this server had read by `time`, the second one is read from the
+    /// storage now. Nothing if it is not known.
+    virtual std::optional<String> getObservedMovedPartsMarkOfLeader(std::chrono::steady_clock::time_point /*time*/) { return {}; }
+    virtual std::optional<String> readMovedPartsMarkOfLeader() { return {}; }
+
     /// The part directories a refresh scan found, keyed by the disk holding them. A disk that was
     /// scanned but holds no part directory is present with an empty set; a broken disk, which is
     /// not scanned at all, is absent altogether. The disk is part of the key because
@@ -1266,6 +1273,16 @@ public:
     /// Swap part with it's identical copy (possible with another path on another disk).
     /// If original part is not active or doesn't exist exception will be thrown.
     void swapActivePart(MergeTreeData::DataPartPtr part_copy, DataPartsLock &);
+
+    /// Called by `swapActivePart` under the lock of the parts, before anything is changed, for the part that its copy
+    /// on another disk replaces. Under `leader_election` the storage keeps the part, and so its directory, until the
+    /// lease has recorded that the directory is going to be removed: see `releaseSourcesOfMovedParts`.
+    virtual void onSourceOfMovedPartReplaced(const DataPartPtr & /*source*/) {}
+
+    /// Under `leader_election`: lets go of the parts that `onSourceOfMovedPartReplaced` keeps, once the lease has
+    /// recorded that their directories are going to be removed (see "Moves of parts between the disks" in
+    /// `MergeTreeLeaderElection`). With `wait`, it waits for the write of the lease that records it.
+    virtual void releaseSourcesOfMovedParts(bool /*wait*/) {}
 
     /// Returns the part with the given name and state or nullptr if no such part.
     DataPartPtr getPartIfExistsUnlocked(const String & part_name, const DataPartStates & valid_states, const DataPartsAnyLock & acquired_lock) const;
