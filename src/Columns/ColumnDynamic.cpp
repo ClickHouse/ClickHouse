@@ -59,19 +59,6 @@ void sortAndKeepTop(Container & container, size_t limit, Compare compare)
     std::sort(container.begin(), container.end(), compare);
 }
 
-/// Static format settings to avoid creating it every time.
-const FormatSettings & getFormatSettings()
-{
-    static const FormatSettings settings = []
-    {
-        FormatSettings result;
-        /// Values in the shared variant are in the column binary form, also when written or read as a `Field`.
-        result.binary.aggregate_function_field_as_column = true;
-        return result;
-    }();
-    return settings;
-}
-
 }
 
 /// Shared variant will contain String values but we cannot use usual String type
@@ -308,17 +295,9 @@ void ColumnDynamic::insert(const Field & x)
     {
         /// We reached maximum number of variants and couldn't add new variant.
         /// In this case we add the value of this new variant into special shared variant.
-        /// We store values in shared variant in binary form with binary encoded type.
-        auto & shared_variant = getSharedVariant();
-        auto & chars = shared_variant.getChars();
-        {
-            WriteBufferFromVector<ColumnString::Chars> value_buf(chars, AppendModeTag());
-            encodeDataType(field_data_type, value_buf);
-            getVariantSerialization(field_data_type, field_data_type_name)->serializeBinary(x, value_buf, getFormatSettings());
-        }
-        shared_variant.getOffsets().push_back(chars.size());
-        variant_col.getLocalDiscriminators().push_back(variant_col.localDiscriminatorByGlobal(shared_variant_discr));
-        variant_col.getOffsets().push_back(shared_variant.size() - 1);
+        auto tmp_column = field_data_type->createColumn();
+        tmp_column->insert(x);
+        insertValueIntoSharedVariant(*tmp_column, field_data_type, field_data_type_name, 0);
     }
 }
 
@@ -356,7 +335,11 @@ void ColumnDynamic::get(size_t n, Field & res) const
     auto value_data = shared_variant.getDataAt(variant_col.offsetAt(n));
     ReadBufferFromMemory buf(value_data);
     auto type = decodeDataType(buf);
-    type->getDefaultSerialization()->deserializeBinary(res, buf, getFormatSettings());
+    auto tmp_column = type->createColumn();
+    type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
+    tmp_column->get(0, res);
+    if (!res.isNull())
+        res = convertFieldToType(res, *type);
 }
 
 void ColumnDynamic::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const Options & options) const
@@ -389,7 +372,7 @@ void ColumnDynamic::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t
     ReadBufferFromMemory buf(value_data);
     auto type = decodeDataType(buf);
     const auto col = type->createColumn();
-    type->getDefaultSerialization()->deserializeBinary(*col, buf, getFormatSettings());
+    type->getDefaultSerialization()->deserializeBinary(*col, buf, getDefaultFormatSettings());
     col->getValueNameImpl(name_buf, 0, options);
 }
 
@@ -429,10 +412,10 @@ void ColumnDynamic::doInsertFrom(const IColumn & src_, size_t n)
         auto type_name = type->getName();
         /// Check if we have this variant and deserialize value into variant from shared variant data.
         if (auto it = variant_info.variant_name_to_discriminator.find(type_name); it != variant_info.variant_name_to_discriminator.end())
-            variant_col.deserializeBinaryIntoVariant(it->second, getVariantSerialization(type, type_name), buf, getFormatSettings());
+            variant_col.deserializeBinaryIntoVariant(it->second, getVariantSerialization(type, type_name), buf, getDefaultFormatSettings());
         /// Try to add a new variant if there are available slots.
         else if (addNewVariant(type, type_name))
-            variant_col.deserializeBinaryIntoVariant(variant_info.variant_name_to_discriminator[type_name], getVariantSerialization(type, type_name), buf, getFormatSettings());
+            variant_col.deserializeBinaryIntoVariant(variant_info.variant_name_to_discriminator[type_name], getVariantSerialization(type, type_name), buf, getDefaultFormatSettings());
         /// Otherwise just insert it into our shared variant.
         else
             variant_col.insertIntoVariantFrom(getSharedVariantDiscriminator(), src_shared_variant, src_offset);
@@ -541,7 +524,7 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
                 {
                     auto local_discr = variant_col.localDiscriminatorByGlobal(it->second);
                     auto & variant = variant_col.getVariantByLocalDiscriminator(local_discr);
-                    getVariantSerialization(type, type_name)->deserializeBinary(variant, buf, getFormatSettings());
+                    getVariantSerialization(type, type_name)->deserializeBinary(variant, buf, getDefaultFormatSettings());
                     /// Local discriminators were already filled in ColumnVariant::insertRangeFrom and this row should contain
                     /// shared_variant_local_discr. Change it to local discriminator of the found variant and update offsets.
                     local_discriminators[prev_size + i] = local_discr;
@@ -553,7 +536,7 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
                 {
                     auto local_discr = variant_col.localDiscriminatorByGlobal(variant_info.variant_name_to_discriminator[type_name]);
                     auto & variant = variant_col.getVariantByLocalDiscriminator(local_discr);
-                    getVariantSerialization(type, type_name)->deserializeBinary(variant, buf, getFormatSettings());
+                    getVariantSerialization(type, type_name)->deserializeBinary(variant, buf, getDefaultFormatSettings());
                     local_discriminators[prev_size + i] = local_discr;
                     offsets[prev_size + i] = variant.size() - 1;
                 }
@@ -667,7 +650,7 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
                 if (auto it = variant_info.variant_name_to_discriminator.find(type_name); it != variant_info.variant_name_to_discriminator.end())
                 {
                     auto local_discr = variant_col.localDiscriminatorByGlobal(it->second);
-                    getVariantSerialization(type, type_name)->deserializeBinary(*variant_columns[local_discr], buf, getFormatSettings());
+                    getVariantSerialization(type, type_name)->deserializeBinary(*variant_columns[local_discr], buf, getDefaultFormatSettings());
                     local_discriminators.push_back(local_discr);
                     offsets.push_back(variant_columns[local_discr]->size() - 1);
                 }
@@ -748,7 +731,7 @@ void ColumnDynamic::doInsertManyFrom(const IColumn & src_, size_t position, size
             /// Deserialize value into temporary column and use it in insertManyIntoVariantFrom.
             auto tmp_column = type->createColumn();
             tmp_column->reserve(1);
-            getVariantSerialization(type, type_name)->deserializeBinary(*tmp_column, buf, getFormatSettings());
+            getVariantSerialization(type, type_name)->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
             variant_col.insertManyIntoVariantFrom(it->second, *tmp_column, 0, length);
         }
         /// Try to add a new variant if there are available slots.
@@ -756,7 +739,7 @@ void ColumnDynamic::doInsertManyFrom(const IColumn & src_, size_t position, size
         {
             auto tmp_column = type->createColumn();
             tmp_column->reserve(1);
-            getVariantSerialization(type, type_name)->deserializeBinary(*tmp_column, buf, getFormatSettings());
+            getVariantSerialization(type, type_name)->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
             variant_col.insertManyIntoVariantFrom(variant_info.variant_name_to_discriminator[type_name], *tmp_column, 0, length);
         }
         /// Otherwise just insert it into our shared variant.
@@ -825,7 +808,7 @@ void ColumnDynamic::serializeValueIntoSharedVariant(
     {
         WriteBufferFromVector<ColumnString::Chars> value_buf(chars, AppendModeTag());
         encodeDataType(type, value_buf);
-        serialization->serializeBinary(src, n, value_buf, getFormatSettings());
+        serialization->serializeBinary(src, n, value_buf, getDefaultFormatSettings());
     }
     shared_variant.getOffsets().push_back(chars.size());
 }
@@ -858,7 +841,7 @@ std::string_view ColumnDynamic::serializeValueIntoArena(size_t n, Arena & arena,
     {
         const auto & variant_type = assert_cast<const DataTypeVariant &>(*variant_info.variant_type).getVariant(discr);
         encodeDataType(variant_type, buf);
-        variant_type->getDefaultSerialization()->serializeBinary(variant_col.getVariantByGlobalDiscriminator(discr), variant_col.offsetAt(n), buf, getFormatSettings());
+        variant_type->getDefaultSerialization()->serializeBinary(variant_col.getVariantByGlobalDiscriminator(discr), variant_col.offsetAt(n), buf, getDefaultFormatSettings());
         type_and_value = buf.str();
     }
 
@@ -899,13 +882,13 @@ void ColumnDynamic::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn
     auto it = variant_info.variant_name_to_discriminator.find(variant_name);
     if (it != variant_info.variant_name_to_discriminator.end())
     {
-        variant_col.deserializeBinaryIntoVariant(it->second, getVariantSerialization(variant_type, variant_name), buf, getFormatSettings());
+        variant_col.deserializeBinaryIntoVariant(it->second, getVariantSerialization(variant_type, variant_name), buf, getDefaultFormatSettings());
     }
     /// If we don't have such variant, try to add it.
     else if (likely(addNewVariant(variant_type)))
     {
         auto discr = variant_info.variant_name_to_discriminator[variant_name];
-        variant_col.deserializeBinaryIntoVariant(discr, getVariantSerialization(variant_type, variant_name), buf, getFormatSettings());
+        variant_col.deserializeBinaryIntoVariant(discr, getVariantSerialization(variant_type, variant_name), buf, getDefaultFormatSettings());
     }
     /// Otherwise insert this value into shared variant.
     else
@@ -940,7 +923,7 @@ void ColumnDynamic::updateHashWithValue(size_t n, SipHash & hash) const
         auto type = decodeDataType(buf);
         updateHashWithTypeName(hash, type->getName());
         auto tmp_column = type->createColumn();
-        type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getFormatSettings());
+        type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
         tmp_column->updateHashWithValue(0, hash);
         return;
     }
@@ -1047,7 +1030,7 @@ void deserializeSharedValueBody(
     /// `ReadBuffer::set` is the external-buffer variant and leaves the working buffer empty; this needs
     /// the plain re-point, so the base overload is named explicitly.
     buf.BufferBase::set(const_cast<char *>(value.data()) + prefix_size, value.size() - prefix_size, 0);
-    serialization.deserializeBinary(column, buf, getFormatSettings());
+    serialization.deserializeBinary(column, buf, getDefaultFormatSettings());
 }
 
 template <typename GetValue>
@@ -1241,8 +1224,8 @@ int ColumnDynamic::compareSerializedValues(std::string_view lhs, std::string_vie
     /// temporary column of the concrete type.
     auto tmp_column = left_data_type->createColumn();
     const auto & serialization = left_data_type->getDefaultSerialization();
-    serialization->deserializeBinary(*tmp_column, buf_left, getFormatSettings());
-    serialization->deserializeBinary(*tmp_column, buf_right, getFormatSettings());
+    serialization->deserializeBinary(*tmp_column, buf_left, getDefaultFormatSettings());
+    serialization->deserializeBinary(*tmp_column, buf_right, getDefaultFormatSettings());
     return tmp_column->compareAt(0, 1, *tmp_column, nan_direction_hint);
 }
 
@@ -1296,7 +1279,7 @@ int ColumnDynamic::doCompareAt(size_t n, size_t m, const IColumn & rhs, int nan_
         /// We have left value serialized in binary format, we need to
         /// create temporary column, insert the value into it and compare.
         auto tmp_column = left_data_type->createColumn();
-        left_data_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf_left, getFormatSettings());
+        left_data_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf_left, getDefaultFormatSettings());
         return tmp_column->compareAt(
             0, right_variant.offsetAt(m), right_variant.getVariantByGlobalDiscriminator(right_discr), nan_direction_hint);
     }
@@ -1317,7 +1300,7 @@ int ColumnDynamic::doCompareAt(size_t n, size_t m, const IColumn & rhs, int nan_
         /// We have right value serialized in binary format, we need to
         /// create temporary column, insert the value into it and compare.
         auto tmp_column = right_data_type->createColumn();
-        right_data_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf_right, getFormatSettings());
+        right_data_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf_right, getDefaultFormatSettings());
         return left_variant.getVariantByGlobalDiscriminator(left_discr)
             .compareAt(left_variant.offsetAt(n), 0, *tmp_column, nan_direction_hint);
     }

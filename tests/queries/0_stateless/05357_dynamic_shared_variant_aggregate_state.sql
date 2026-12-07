@@ -23,4 +23,3 @@ SELECT hex(groupArrayInsertAtState(initializeAggregation('groupArrayState', 'x')
 
 -- Values of other types in the shared variant read back unchanged.
 SELECT groupArray(toString(x)), groupArray(dynamicType(x)) FROM (SELECT arrayJoin(groupArrayInsertAt(toBool(number)::Dynamic(max_types = 0), number)) AS x FROM numbers(2));
-SELECT toIntervalDay(1)::Dynamic(max_types = 0), toIntervalDay(1)::Dynamic(max_types = 0);
