@@ -405,7 +405,6 @@ namespace Setting
     extern const SettingsBool use_uncompressed_cache;
     extern const SettingsBool use_columns_cache;
     extern const SettingsNonZeroUInt64 merge_tree_min_read_task_size;
-    extern const SettingsBool parallel_replicas_bound_read_task_size;
     extern const SettingsUInt64 merge_tree_read_end_tasks_per_stream;
     extern const SettingsBool read_in_order_use_virtual_row;
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
@@ -865,7 +864,7 @@ static void setAnalyzedSkipIndexReadRanges(
 /// requests to the coordinator.
 static void boundTaskSizeForParallelReplicas(MergeTreeReadPoolBase::PoolSettings & pool_settings, const Settings & settings)
 {
-    if (pool_settings.total_query_nodes <= 1 || !settings[Setting::parallel_replicas_bound_read_task_size])
+    if (pool_settings.total_query_nodes <= 1)
         return;
 
     const size_t replicas = pool_settings.total_query_nodes;
