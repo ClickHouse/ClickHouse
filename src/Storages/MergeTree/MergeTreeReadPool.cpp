@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeReadPool.h>
+#include <base/arithmeticOverflow.h>
 #include <base/range.h>
 #include <Interpreters/Context.h>
 #include <Common/Stopwatch.h>
@@ -248,7 +249,10 @@ bool MergeTreeReadPool::cutMoreRangesToRead(size_t thread_idx, size_t part_idx, 
 
 size_t MergeTreeReadPool::adjustTaskSizeToReadEnd(size_t min_marks_per_task) const
 {
-    const bool is_end_of_read = remaining_marks <= backoff_state.current_threads * min_marks_per_task;
+    size_t marks_for_all_threads = 0;
+    if (common::mulOverflow(backoff_state.current_threads, min_marks_per_task, marks_for_all_threads))
+        marks_for_all_threads = std::numeric_limits<size_t>::max();
+    const bool is_end_of_read = remaining_marks <= marks_for_all_threads;
     if (is_end_of_read && pool_settings.min_marks_per_task_at_read_end)
         return pool_settings.min_marks_per_task_at_read_end;
     return min_marks_per_task;
