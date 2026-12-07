@@ -158,6 +158,23 @@ TableExpressionNodePtr extractLeftTableExpression(const TableExpressionNodePtr &
   */
 TableExpressionNodes buildTableExpressionsStack(const QueryTreeNodePtr & join_tree_node);
 
+/** Collect the nodes of the join tree in post-order: the table expressions of a JOIN, of a comma join
+  * and of an ARRAY JOIN go before the node itself, from left to right.
+  * It does not go into subqueries. It is not recursive, so it works for a join tree of any depth.
+  *
+  * The result refers to the places of the nodes in the tree, so a node can be replaced through it.
+  * It remains valid while the nodes that contain these places are not modified.
+  *
+  * Example: SELECT * FROM t1 INNER JOIN t2 INNER JOIN t3.
+  * Result:
+  * 1. t1
+  * 2. t2
+  * 3. t1 INNER JOIN t2
+  * 4. t3
+  * 5. t1 INNER JOIN t2 INNER JOIN t3
+  */
+VectorWithMemoryTracking<QueryTreeNodePtr *> buildJoinTreeNodesPostOrder(QueryTreeNodePtr & join_tree_node);
+
 /// Returns true if the join is GLOBAL, explicitly or through `distributed_product_mode` / `prefer_global_in_and_join`
 bool isGlobalJoin(const JoinNode & join_node, const Settings & settings);
 

@@ -931,6 +931,42 @@ TableExpressionNodes buildTableExpressionsStack(const QueryTreeNodePtr & join_tr
     return result;
 }
 
+VectorWithMemoryTracking<QueryTreeNodePtr *> buildJoinTreeNodesPostOrder(QueryTreeNodePtr & join_tree_node)
+{
+    /// Collect every node before its table expressions, with the table expressions from right to left,
+    /// then reverse the result.
+    VectorWithMemoryTracking<QueryTreeNodePtr *> result;
+
+    VectorWithMemoryTracking<QueryTreeNodePtr *> nodes_to_process;
+    nodes_to_process.push_back(&join_tree_node);
+
+    while (!nodes_to_process.empty())
+    {
+        auto * node = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        result.push_back(node);
+
+        if (auto * join_node = (*node)->as<JoinNode>())
+        {
+            nodes_to_process.push_back(&join_node->getLeftTableExpressionNode());
+            nodes_to_process.push_back(&join_node->getRightTableExpressionNode());
+        }
+        else if (auto * cross_join_node = (*node)->as<CrossJoinNode>())
+        {
+            for (auto & table_expression : cross_join_node->getTableExpressions())
+                nodes_to_process.push_back(&table_expression);
+        }
+        else if (auto * array_join_node = (*node)->as<ArrayJoinNode>())
+        {
+            nodes_to_process.push_back(&array_join_node->getTableExpressionNode());
+        }
+    }
+
+    std::reverse(result.begin(), result.end());
+    return result;
+}
+
 bool isGlobalJoin(const JoinNode & join_node, const Settings & settings)
 {
     const auto distributed_product_mode = settings[Setting::distributed_product_mode];
