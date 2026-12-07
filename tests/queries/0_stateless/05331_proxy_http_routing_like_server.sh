@@ -157,3 +157,9 @@ while time.monotonic() - start < 30:
         break
 print("disconnected" if closed and time.monotonic() - start < 20 else "not disconnected")
 EOF
+
+# The proxy must have served the whole test. If it exited, show its log: its output goes only there.
+if ! kill -0 "$PROXY_PID" 2>/dev/null; then
+    echo "proxy exited during the test" >&2
+    cat "$LOG" >&2
+fi

@@ -29,7 +29,9 @@ free_port()
 
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/server.key" -out "$DIR/server.crt" -days 1 -subj /CN=localhost 2>/dev/null
 
-# An echo backend that records every connection it accepts.
+# An echo backend that records every connection it accepts. It listens on 127.0.0.2, not 127.0.0.1: other tests
+# pick a free port on 127.0.0.1 by binding and releasing it, so the kernel can give the same port number to this
+# backend, and their readiness probes of that port would then reach it and be counted as connections of the proxy.
 cat > "$DIR/backend.py" <<'EOF'
 import socket, sys, threading
 
@@ -45,7 +47,7 @@ def serve(conn):
 
 server = socket.socket()
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(("127.0.0.1", 0))
+server.bind(("127.0.0.2", 0))
 server.listen(16)
 print(server.getsockname()[1], flush=True)
 while True:
@@ -104,7 +106,7 @@ start_proxy()
         <pools>
             <pool>
                 <name>echo</name>
-                <backend><host>127.0.0.1</host><raw_port>${BACKEND_PORT}</raw_port></backend>
+                <backend><host>127.0.0.2</host><raw_port>${BACKEND_PORT}</raw_port></backend>
             </pool>
         </pools>
         <health_check><enabled>0</enabled></health_check>
