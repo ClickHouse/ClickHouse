@@ -82,12 +82,14 @@ Byte 1: data = 0x02, continuation = 0 → accumulator = (0x02 << 7) | 0x2C = 300
 | UInt64  | 8     | Little-endian                               |
 | UInt128 | 16    | Little-endian                               |
 | UInt256 | 32    | Little-endian                               |
+| UInt512 | 64    | Little-endian                               |
 | Int8    | 1     | Byte bruto, complemento de dois             |
 | Int16   | 2     | Little-endian, complemento de dois          |
 | Int32   | 4     | Little-endian, complemento de dois          |
 | Int64   | 8     | Little-endian, complemento de dois          |
 | Int128  | 16    | Little-endian, complemento de dois          |
 | Int256  | 32    | Little-endian, complemento de dois          |
+| Int512  | 64    | Little-endian, complemento de dois          |
 | Float32 | 4     | IEEE 754 de precisão simples, little-endian |
 | Float64 | 8     | IEEE 754 de precisão dupla, little-endian   |
 
@@ -432,43 +434,45 @@ Esta seção documenta a codificação no wire dos tipos que o formato Native po
 
 Cada valor ocupa um número constante de bytes. Uma coluna de `M` linhas ocupa exatamente `bytes_per_row × M` bytes no wire, concatenados sem separadores nem preenchimento.
 
-| String do tipo      | Bytes por valor | Valor lógico                                                                                                | Codificação no wire                                              |
-| ------------------- | --------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `UInt8`             | 1               | Inteiro sem sinal de 8 bits                                                                                 | Byte bruto                                                       |
-| `UInt16`            | 2               | Inteiro sem sinal de 16 bits                                                                                | Little-endian                                                    |
-| `UInt32`            | 4               | Inteiro sem sinal de 32 bits                                                                                | Little-endian                                                    |
-| `UInt64`            | 8               | Inteiro sem sinal de 64 bits                                                                                | Little-endian                                                    |
-| `UInt128`           | 16              | Inteiro sem sinal de 128 bits                                                                               | Little-endian                                                    |
-| `UInt256`           | 32              | Inteiro sem sinal de 256 bits                                                                               | Little-endian                                                    |
-| `Int8`              | 1               | Inteiro com sinal de 8 bits, complemento de dois                                                            | Byte bruto                                                       |
-| `Int16`             | 2               | Inteiro com sinal de 16 bits, complemento de dois                                                           | Little-endian                                                    |
-| `Int32`             | 4               | Inteiro com sinal de 32 bits, complemento de dois                                                           | Little-endian                                                    |
-| `Int64`             | 8               | Inteiro com sinal de 64 bits, complemento de dois                                                           | Little-endian                                                    |
-| `Int128`            | 16              | Inteiro com sinal de 128 bits, complemento de dois                                                          | Little-endian                                                    |
-| `Int256`            | 32              | Inteiro com sinal de 256 bits, complemento de dois                                                          | Little-endian                                                    |
-| `Float32`           | 4               | IEEE 754 de precisão simples                                                                                | Little-endian                                                    |
-| `Float64`           | 8               | IEEE 754 de precisão dupla                                                                                  | Little-endian                                                    |
-| `BFloat16`          | 2               | 16 bits superiores de um `Float32` IEEE 754                                                                 | Little-endian                                                    |
-| `Bool`              | 1               | `0x00` = false, `0x01` = true                                                                               | Byte bruto                                                       |
-| `Date`              | 2               | Dias desde `1970-01-01`                                                                                     | UInt16 little-endian                                             |
-| `Date32`            | 4               | Dias desde `1970-01-01` (com sinal; aceita datas anteriores a 1970)                                         | Int32 little-endian                                              |
-| `DateTime`          | 4               | Unix timestamp em segundos                                                                                  | UInt32 little-endian                                             |
-| `DateTime(tz)`      | 4               | Igual a `DateTime`; o fuso horário é metadado                                                               | UInt32 little-endian                                             |
-| `DateTime64(s)`     | 8               | Ticks no escalar `s` (10^-s segundos desde o epoch)                                                          | Int64 little-endian                                              |
-| `DateTime64(s, tz)` | 8               | Igual a `DateTime64(s)`; o fuso horário é metadado                                                          | Int64 little-endian                                              |
-| `Time`              | 4               | Duração de relógio com sinal, em segundos                                                                   | Int32 little-endian                                              |
-| `Time64(s)`         | 8               | Duração de relógio com sinal, em ticks no escalar `s`                                                        | Int64 little-endian                                              |
-| `Interval<Unit>`    | 8               | Contagem com sinal; a unidade fica na string do tipo                                                        | Int64 little-endian                                              |
-| `UUID`              | 16              | Identificador de 128 bits                                                                                   | Duas metades UInt64 LE com bytes invertidos (veja [UUID](#uuid)) |
-| `IPv4`              | 4               | Endereço IPv4                                                                                               | UInt32 little-endian                                             |
-| `IPv6`              | 16              | Endereço IPv6                                                                                               | Ordem de bytes de rede, sem inversão                             |
-| `Enum8`             | 1               | Inteiro com sinal de 8 bits (índice da variante)                                                            | Byte bruto                                                       |
-| `Enum16`            | 2               | Inteiro com sinal de 16 bits (índice da variante)                                                           | Little-endian                                                    |
-| `Decimal(P, S)`     | 4 / 8 / 16 / 32 | `value × 10^S` como inteiro com sinal; a largura depende de P (≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B) | Inteiro com sinal little-endian                                  |
+| String do tipo      | Bytes por valor      | Valor lógico                                                                                                             | Codificação de transmissão                                              |
+| ------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `UInt8`             | 1                    | Inteiro sem sinal de 8 bits                                                                                              | Byte bruto                                                       |
+| `UInt16`            | 2                    | Inteiro sem sinal de 16 bits                                                                                             | Little-endian                                                    |
+| `UInt32`            | 4                    | Inteiro sem sinal de 32 bits                                                                                             | Little-endian                                                    |
+| `UInt64`            | 8                    | Inteiro sem sinal de 64 bits                                                                                             | Little-endian                                                    |
+| `UInt128`           | 16                   | Inteiro sem sinal de 128 bits                                                                                            | Little-endian                                                    |
+| `UInt256`           | 32                   | Inteiro sem sinal de 256 bits                                                                                            | Little-endian                                                    |
+| `UInt512`           | 64                   | Inteiro sem sinal de 512 bits                                                                                            | Little-endian                                                    |
+| `Int8`              | 1                    | Inteiro com sinal de 8 bits, complemento de dois                                                                         | Byte bruto                                                       |
+| `Int16`             | 2                    | Inteiro com sinal de 16 bits, complemento de dois                                                                        | Little-endian                                                    |
+| `Int32`             | 4                    | Inteiro com sinal de 32 bits, complemento de dois                                                                        | Little-endian                                                    |
+| `Int64`             | 8                    | Inteiro com sinal de 64 bits, complemento de dois                                                                        | Little-endian                                                    |
+| `Int128`            | 16                   | Inteiro com sinal de 128 bits, complemento de dois                                                                       | Little-endian                                                    |
+| `Int256`            | 32                   | Inteiro com sinal de 256 bits, complemento de dois                                                                       | Little-endian                                                    |
+| `Int512`            | 64                   | Inteiro com sinal de 512 bits, complemento de dois                                                                       | Little-endian                                                    |
+| `Float32`           | 4                    | IEEE 754 de precisão simples                                                                                             | Little-endian                                                    |
+| `Float64`           | 8                    | IEEE 754 de precisão dupla                                                                                               | Little-endian                                                    |
+| `BFloat16`          | 2                    | 16 bits mais significativos de um `Float32` IEEE 754                                                                              | Little-endian                                                    |
+| `Bool`              | 1                    | `0x00` = false, `0x01` = true                                                                                            | Byte bruto                                                       |
+| `Date`              | 2                    | Dias desde `1970-01-01`                                                                                                  | UInt16 little-endian                                             |
+| `Date32`            | 4                    | Dias desde `1970-01-01` (com sinal; aceita datas anteriores a 1970)                                                      | Int32 little-endian                                              |
+| `DateTime`          | 4                    | Carimbo de tempo unix em segundos                                                                                               | UInt32 little-endian                                             |
+| `DateTime(tz)`      | 4                    | Igual a `DateTime`; o fuso horário é metadado                                                                            | UInt32 little-endian                                             |
+| `DateTime64(s)`     | 8                    | Ticks no escalar `s` (10^-s segundos desde o epoch)                                                                      | Int64 little-endian                                              |
+| `DateTime64(s, tz)` | 8                    | Igual a `DateTime64(s)`; o fuso horário é metadado                                                                       | Int64 little-endian                                              |
+| `Time`              | 4                    | Duração de relógio com sinal, em segundos                                                                                | Int32 little-endian                                              |
+| `Time64(s)`         | 8                    | Duração de relógio com sinal, em ticks no escalar `s`                                                                    | Int64 little-endian                                              |
+| `Interval<Unit>`    | 8                    | Contagem com sinal; a unidade fica na string do tipo                                                                     | Int64 little-endian                                              |
+| `UUID`              | 16                   | Identificador de 128 bits                                                                                                | Duas metades UInt64 LE com bytes invertidos (veja [UUID](#uuid)) |
+| `IPv4`              | 4                    | Endereço IPv4                                                                                                            | UInt32 little-endian                                             |
+| `IPv6`              | 16                   | Endereço IPv6                                                                                                            | Ordem de bytes de rede, sem inversão                             |
+| `Enum8`             | 1                    | Inteiro com sinal de 8 bits (índice da variante)                                                                         | Byte bruto                                                       |
+| `Enum16`            | 2                    | Inteiro com sinal de 16 bits (índice da variante)                                                                        | Little-endian                                                    |
+| `Decimal(P, S)`     | 4 / 8 / 16 / 32 / 64 | `value × 10^S` como inteiro com sinal; a largura depende de P (≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B, ≤153 → 64 B) | Inteiro com sinal little-endian                                  |
 
 #### Tipos inteiros {#integer-types}
 
-`UInt8`–`UInt256` e `Int8`–`Int256` são codificações binárias diretas de valores inteiros. Um decodificador lê `bytes_per_row × num_rows` bytes e os interpreta de acordo com o tipo.
+`UInt8`–`UInt512` e `Int8`–`Int512` são codificações binárias diretas de valores inteiros. Um decodificador lê `bytes_per_row × num_rows` bytes e os interpreta de acordo com o tipo.
 
 Uma coluna `UInt32` com os valores `[1, 256, 65536]`:
 
@@ -686,10 +690,11 @@ Um inteiro com sinal escalado por uma potência de 10. A largura em bytes do int
 | 10 ≤ P ≤ 18  | Int64              | 8     |
 | 19 ≤ P ≤ 38  | Int128             | 16    |
 | 39 ≤ P ≤ 76  | Int256             | 32    |
+| 77 ≤ P ≤ 153 | Int512             | 64    |
 
 A codificação no wire é o inteiro subjacente em complemento de dois, little-endian, e o valor decimal lógico é `wire_integer × 10^(-S)`.
 
-O ClickHouse sempre emite `Decimal(P, S)`, independentemente de como o tipo foi declarado. `Decimal32(S)`, `Decimal64(S)` e os demais são todos normalizados para `Decimal(P, S)` no wire (com `P` definido como o máximo natural para a largura: 9, 18, 38, 76). Um decodificador que reconheça apenas `Decimal(P, S)` cobre todas as grafias que o servidor emite.
+O ClickHouse sempre emite `Decimal(P, S)`, independentemente de como o tipo foi declarado. `Decimal32(S)`, `Decimal64(S)` e os demais são todos normalizados para `Decimal(P, S)` no wire (com `P` definido como o máximo natural para a largura: 9, 18, 38, 76, 153). Um decodificador que reconheça apenas `Decimal(P, S)` cobre todas as grafias que o servidor emite.
 
 Valor `123.4567` do tipo `Decimal(9, 4)` → inteiro subjacente `1234567`:
 

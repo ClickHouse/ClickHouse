@@ -82,12 +82,14 @@ Byte 1: data = 0x02, continuation = 0 → accumulator = (0x02 << 7) | 0x2C = 300
 | UInt64  | 8     | Little-endian                               |
 | UInt128 | 16    | Little-endian                               |
 | UInt256 | 32    | Little-endian                               |
+| UInt512 | 64    | Little-endian                               |
 | Int8    | 1     | Byte sin procesar, complemento a dos        |
 | Int16   | 2     | Little-endian, complemento a dos            |
 | Int32   | 4     | Little-endian, complemento a dos            |
 | Int64   | 8     | Little-endian, complemento a dos            |
 | Int128  | 16    | Little-endian, complemento a dos            |
 | Int256  | 32    | Little-endian, complemento a dos            |
+| Int512  | 64    | Little-endian, complemento a dos            |
 | Float32 | 4     | IEEE 754 de precisión simple, little-endian |
 | Float64 | 8     | IEEE 754 de precisión doble, little-endian  |
 
@@ -432,43 +434,45 @@ Esta sección documenta la codificación wire de los tipos que el formato Native
 
 Cada valor ocupa un número constante de bytes. Una columna de `M` filas ocupa exactamente `bytes_per_row × M` bytes en el wire, concatenados sin separadores ni relleno.
 
-| Cadena de tipo      | Bytes por valor | Valor lógico                                                                                               | Codificación wire                                                           |
-| ------------------- | --------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `UInt8`             | 1               | Integer sin signo de 8 bits                                                                                | Byte sin procesar                                                           |
-| `UInt16`            | 2               | Integer sin signo de 16 bits                                                                               | Little-endian                                                               |
-| `UInt32`            | 4               | Integer sin signo de 32 bits                                                                               | Little-endian                                                               |
-| `UInt64`            | 8               | Integer sin signo de 64 bits                                                                               | Little-endian                                                               |
-| `UInt128`           | 16              | Integer sin signo de 128 bits                                                                              | Little-endian                                                               |
-| `UInt256`           | 32              | Integer sin signo de 256 bits                                                                              | Little-endian                                                               |
-| `Int8`              | 1               | Con signo de 8 bits, en complemento a dos                                                                  | Byte sin procesar                                                           |
-| `Int16`             | 2               | Con signo de 16 bits, en complemento a dos                                                                 | Little-endian                                                               |
-| `Int32`             | 4               | Con signo de 32 bits, en complemento a dos                                                                 | Little-endian                                                               |
-| `Int64`             | 8               | Con signo de 64 bits, en complemento a dos                                                                 | Little-endian                                                               |
-| `Int128`            | 16              | Con signo de 128 bits, en complemento a dos                                                                | Little-endian                                                               |
-| `Int256`            | 32              | Con signo de 256 bits, en complemento a dos                                                                | Little-endian                                                               |
-| `Float32`           | 4               | IEEE 754 de precisión simple                                                                               | Little-endian                                                               |
-| `Float64`           | 8               | IEEE 754 de precisión doble                                                                                | Little-endian                                                               |
-| `BFloat16`          | 2               | 16 bits más significativos de un `Float32` IEEE 754                                                        | Little-endian                                                               |
-| `Bool`              | 1               | `0x00` = false, `0x01` = true                                                                              | Byte sin procesar                                                           |
-| `Date`              | 2               | Días desde `1970-01-01`                                                                                    | UInt16 little-endian                                                        |
-| `Date32`            | 4               | Días desde `1970-01-01` (con signo; admite fechas anteriores a 1970)                                       | Int32 little-endian                                                         |
-| `DateTime`          | 4               | Marca de tiempo Unix en segundos                                                                           | UInt32 little-endian                                                        |
-| `DateTime(tz)`      | 4               | Igual que `DateTime`; la zona horaria es metadata                                                          | UInt32 little-endian                                                        |
-| `DateTime64(s)`     | 8               | Ticks en la escala `s` (10^-s segundos desde la época Unix)                                                | Int64 little-endian                                                         |
-| `DateTime64(s, tz)` | 8               | Igual que `DateTime64(s)`; la zona horaria es metadata                                                     | Int64 little-endian                                                         |
-| `Time`              | 4               | Duración de reloj con signo, en segundos                                                                   | Int32 little-endian                                                         |
-| `Time64(s)`         | 8               | Duración de reloj con signo, en ticks en la escala `s`                                                     | Int64 little-endian                                                         |
-| `Interval<Unit>`    | 8               | Recuento con signo; la unidad se indica en la cadena de tipo                                               | Int64 little-endian                                                         |
-| `UUID`              | 16              | Identificador de 128 bits                                                                                  | Dos mitades UInt64 LE con los bytes intercambiados (consulte [UUID](#uuid)) |
-| `IPv4`              | 4               | Dirección IPv4                                                                                             | UInt32 little-endian                                                        |
-| `IPv6`              | 16              | Dirección IPv6                                                                                             | Orden de bytes de red, sin intercambio                                      |
-| `Enum8`             | 1               | Con signo de 8 bits (índice de variante)                                                                   | Byte sin procesar                                                           |
-| `Enum16`            | 2               | Con signo de 16 bits (índice de variante)                                                                  | Little-endian                                                               |
-| `Decimal(P, S)`     | 4 / 8 / 16 / 32 | `value × 10^S` como integer con signo; el ancho depende de P (≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B) | Integer con signo little-endian                                             |
+| Cadena de tipo      | Bytes por valor      | Valor lógico                                                                                                            | Codificación wire                                                           |
+| ------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `UInt8`             | 1                    | Integer sin signo de 8 bits                                                                                             | Byte sin procesar                                                           |
+| `UInt16`            | 2                    | Integer sin signo de 16 bits                                                                                            | Little-endian                                                               |
+| `UInt32`            | 4                    | Integer sin signo de 32 bits                                                                                            | Little-endian                                                               |
+| `UInt64`            | 8                    | Integer sin signo de 64 bits                                                                                            | Little-endian                                                               |
+| `UInt128`           | 16                   | Integer sin signo de 128 bits                                                                                           | Little-endian                                                               |
+| `UInt256`           | 32                   | Integer sin signo de 256 bits                                                                                           | Little-endian                                                               |
+| `UInt512`           | 64                   | Integer sin signo de 512 bits                                                                                           | Little-endian                                                               |
+| `Int8`              | 1                    | Con signo de 8 bits, en complemento a dos                                                                               | Byte sin procesar                                                           |
+| `Int16`             | 2                    | Con signo de 16 bits, en complemento a dos                                                                              | Little-endian                                                               |
+| `Int32`             | 4                    | Con signo de 32 bits, en complemento a dos                                                                              | Little-endian                                                               |
+| `Int64`             | 8                    | Con signo de 64 bits, en complemento a dos                                                                              | Little-endian                                                               |
+| `Int128`            | 16                   | Con signo de 128 bits, en complemento a dos                                                                             | Little-endian                                                               |
+| `Int256`            | 32                   | Con signo de 256 bits, en complemento a dos                                                                             | Little-endian                                                               |
+| `Int512`            | 64                   | Con signo de 512 bits, en complemento a dos                                                                             | Little-endian                                                               |
+| `Float32`           | 4                    | IEEE 754 de precisión simple                                                                                            | Little-endian                                                               |
+| `Float64`           | 8                    | IEEE 754 de precisión doble                                                                                             | Little-endian                                                               |
+| `BFloat16`          | 2                    | 16 bits más significativos de un `Float32` IEEE 754                                                                     | Little-endian                                                               |
+| `Bool`              | 1                    | `0x00` = false, `0x01` = true                                                                                           | Byte sin procesar                                                           |
+| `Date`              | 2                    | Días desde `1970-01-01`                                                                                                 | UInt16 little-endian                                                        |
+| `Date32`            | 4                    | Días desde `1970-01-01` (con signo; admite fechas anteriores a 1970)                                                    | Int32 little-endian                                                         |
+| `DateTime`          | 4                    | Marca de tiempo Unix en segundos                                                                                        | UInt32 little-endian                                                        |
+| `DateTime(tz)`      | 4                    | Igual que `DateTime`; la zona horaria es metadata                                                                       | UInt32 little-endian                                                        |
+| `DateTime64(s)`     | 8                    | Ticks en la escala `s` (10^-s segundos desde la época Unix)                                                             | Int64 little-endian                                                         |
+| `DateTime64(s, tz)` | 8                    | Igual que `DateTime64(s)`; la zona horaria es metadata                                                                  | Int64 little-endian                                                         |
+| `Time`              | 4                    | Duración de reloj con signo, en segundos                                                                                | Int32 little-endian                                                         |
+| `Time64(s)`         | 8                    | Duración de reloj con signo, en ticks en la escala `s`                                                                  | Int64 little-endian                                                         |
+| `Interval<Unit>`    | 8                    | Recuento con signo; la unidad se indica en la cadena de tipo                                                            | Int64 little-endian                                                         |
+| `UUID`              | 16                   | Identificador de 128 bits                                                                                               | Dos mitades UInt64 LE con los bytes intercambiados (consulte [UUID](#uuid)) |
+| `IPv4`              | 4                    | Dirección IPv4                                                                                                          | UInt32 little-endian                                                        |
+| `IPv6`              | 16                   | Dirección IPv6                                                                                                          | Orden de bytes de red, sin intercambio                                      |
+| `Enum8`             | 1                    | Con signo de 8 bits (índice de variante)                                                                                | Byte sin procesar                                                           |
+| `Enum16`            | 2                    | Con signo de 16 bits (índice de variante)                                                                               | Little-endian                                                               |
+| `Decimal(P, S)`     | 4 / 8 / 16 / 32 / 64 | `value × 10^S` como integer con signo; el ancho depende de P (≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B, ≤153 → 64 B) | Integer con signo little-endian                                             |
 
 #### Tipos integer {#integer-types}
 
-`UInt8`–`UInt256` e `Int8`–`Int256` son codificaciones binarias directas de valores integer. Un decodificador lee `bytes_per_row × num_rows` bytes y los interpreta según el tipo.
+`UInt8`–`UInt512` e `Int8`–`Int512` son codificaciones binarias directas de valores integer. Un decodificador lee `bytes_per_row × num_rows` bytes y los interpreta según el tipo.
 
 Una columna `UInt32` con los valores `[1, 256, 65536]`:
 
@@ -478,7 +482,7 @@ Una columna `UInt32` con los valores `[1, 256, 65536]`:
 00 00 01 00              row 2: 65536
 ```
 
-Una columna `Int8` que contiene `[-1, 42]`:
+Una columna `Int32` que contiene `[-1, 42]`:
 
 ```text
 FF FF FF FF              row 0: -1
@@ -686,10 +690,11 @@ Un integer con signo escalado por una potencia de 10. El ancho en bytes del inte
 | 10 ≤ P ≤ 18   | Int64              | 8     |
 | 19 ≤ P ≤ 38   | Int128             | 16    |
 | 39 ≤ P ≤ 76   | Int256             | 32    |
+| 77 ≤ P ≤ 153  | Int512             | 64    |
 
 La codificación wire es el integer subyacente en complemento a dos little-endian, y el valor decimal lógico es `wire_integer × 10^(-S)`.
 
-ClickHouse siempre emite `Decimal(P, S)`, independientemente de cómo se haya declarado el tipo. `Decimal32(S)`, `Decimal64(S)`, etc., se normalizan todos a `Decimal(P, S)` en el wire (con `P` fijado en el máximo natural para cada ancho: 9, 18, 38, 76). Un decodificador que solo reconozca `Decimal(P, S)` cubre todas las variantes que emite el servidor.
+ClickHouse siempre emite `Decimal(P, S)`, independientemente de cómo se haya declarado el tipo. `Decimal32(S)`, `Decimal64(S)`, etc., se normalizan todos a `Decimal(P, S)` en el formato de transmisión (con `P` fijado en el máximo natural para cada ancho: 9, 18, 38, 76, 153). Un decodificador que solo reconozca `Decimal(P, S)` cubre todas las variantes que emite el servidor.
 
 El valor `123.4567` de tipo `Decimal(9, 4)` → integer subyacente `1234567`:
 
