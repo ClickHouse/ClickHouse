@@ -4,6 +4,7 @@
 #include <Core/QueryLogElementType.h>
 #include <Interpreters/Cache/QueryResultCacheUsage.h>
 #include <Interpreters/ClientInfo.h>
+#include <Interpreters/JoinsLogElement.h>
 #include <Parsers/IAST.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/FlatStringMap.h>
@@ -135,6 +136,10 @@ struct QueryLogElement
     /// row for a query that threw, this is the plan it had built by then, which it may never have run.
     /// Only filled when `log_query_plans` is enabled.
     String query_plan;
+
+    /// Experimental: the joins the query executed, as `system.joins_log` has them. Only filled when
+    /// `log_joins_to_query_log` is enabled.
+    JoinsLogElements joins;
 
     static std::string name() { return "QueryLog"; }
 

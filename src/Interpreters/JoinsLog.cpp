@@ -1,5 +1,7 @@
 #include <Interpreters/JoinsLog.h>
 
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/IColumn.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
@@ -10,6 +12,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashJoin/HashJoin.h>
@@ -36,6 +39,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/config_version.h>
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
@@ -163,14 +167,8 @@ void fillFromReport(JoinsLogElement & element, const StepAnalysisReport & report
 ColumnsDescription JoinsLogElement::getColumnsDescription()
 {
     auto lc_string = lowCardinalityString();
-    auto array_string = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
-    auto array_lc_string = std::make_shared<DataTypeArray>(lc_string);
-    auto array_uint64 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
-    auto array_nullable_uint64 = std::make_shared<DataTypeArray>(nullableUInt64());
-    auto array_nullable_float64 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()));
-    auto nullable_uint64 = nullableUInt64();
 
-    return ColumnsDescription
+    ColumnsDescription description
     {
         {"hostname", lc_string, "Hostname of the server executing the query."},
         {"clickhouse_version", lc_string, "Version of the ClickHouse server that produced the row."},
@@ -184,7 +182,26 @@ ColumnsDescription JoinsLogElement::getColumnsDescription()
         {"normalized_query_hash", std::make_shared<DataTypeUInt64>(), "Hash of the query with literals replaced, as in `system.query_log`. Groups the joins of queries that differ only by their constants."},
         {"plan_step", std::make_shared<DataTypeUInt64>(), "ID of the join step in the query plan, unique within the query. The same as `plan_step` in `system.processors_profile_log`."},
         {"exception_code", std::make_shared<DataTypeInt32>(), "Code of the exception if the query failed, otherwise 0. The statistics of a failed query cover the part of the join that ran."},
+    };
 
+    for (const auto & column : getJoinColumnsDescription())
+        description.add(column);
+
+    return description;
+}
+
+ColumnsDescription JoinsLogElement::getJoinColumnsDescription()
+{
+    auto lc_string = lowCardinalityString();
+    auto array_string = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    auto array_lc_string = std::make_shared<DataTypeArray>(lc_string);
+    auto array_uint64 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto array_nullable_uint64 = std::make_shared<DataTypeArray>(nullableUInt64());
+    auto array_nullable_float64 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>()));
+    auto nullable_uint64 = nullableUInt64();
+
+    return ColumnsDescription
+    {
         {"algorithm", lc_string, "The join algorithm that executed the join, e.g. `HASH`, `PARALLEL_HASH`, `GRACE_HASH`, `PARTIAL_MERGE`, `FULL_SORTING_MERGE`, `DIRECT`, as in `system.query_log.used_join_algorithms`."},
         {"kind", lc_string, "Kind of the join as it executed: `INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`, `COMMA`, `PASTE`. A swapped join executes the mirrored kind, e.g. `RIGHT` for a `LEFT JOIN` of the query."},
         {"strictness", lc_string, "Strictness of the join as it executed: `ALL`, `ANY`, `RIGHT_ANY`, `SEMI`, `ANTI`, `ASOF`. A hash join whose build keys are all unique executes `ALL` as `RIGHT_ANY`."},
@@ -260,6 +277,11 @@ void JoinsLogElement::appendToBlock(MutableColumns & columns) const
     columns[i++]->insert(plan_step);
     columns[i++]->insert(exception_code);
 
+    appendJoinColumns(columns, i);
+}
+
+void JoinsLogElement::appendJoinColumns(MutableColumns & columns, size_t & i) const
+{
     columns[i++]->insert(algorithm);
     columns[i++]->insert(toString(kind));
     columns[i++]->insert(toString(strictness));
@@ -321,6 +343,40 @@ void JoinsLogElement::appendToBlock(MutableColumns & columns) const
     columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.rows_skipped); }));
     columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.rows_before_ready); }));
     columns[i++]->insert(filters_array([](const JoinsLogRuntimeFilter & f) { return Field(f.check_time_us); }));
+}
+
+DataTypePtr JoinsLogElement::getQueryLogColumnType()
+{
+    DataTypes types{std::make_shared<DataTypeUInt64>()};
+    Names names{"plan_step"};
+    for (const auto & column : getJoinColumnsDescription())
+    {
+        types.push_back(column.type);
+        names.push_back(column.name);
+    }
+    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
+}
+
+void JoinsLogElement::appendToQueryLogColumn(const JoinsLogElements & elements, IColumn & column)
+{
+    auto & array = assert_cast<ColumnArray &>(column);
+    auto & tuple = assert_cast<ColumnTuple &>(array.getData());
+
+    /// The elements of the tuple are filled in place, as the columns of a block of `system.joins_log` are.
+    MutableColumns tuple_columns;
+    tuple_columns.reserve(tuple.tupleSize());
+    for (size_t k = 0; k < tuple.tupleSize(); ++k)
+        tuple_columns.push_back(tuple.getColumnPtr(k)->assumeMutable());
+
+    for (const auto & element : elements)
+    {
+        size_t i = 0;
+        tuple_columns[i++]->insert(element.plan_step);
+        element.appendJoinColumns(tuple_columns, i);
+    }
+    tuple.addSize(elements.size());
+
+    array.getOffsets().push_back(array.getOffsets().back() + elements.size());
 }
 
 void JoinsLog::addElements(

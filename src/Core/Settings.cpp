@@ -2895,6 +2895,10 @@ See also:
 - [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze)
 )", 0, \
         {"26.12", false, true, "New setting to write the statistics of every executed join to `system.joins_log`. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
+    DECLARE(Bool, log_joins_to_query_log, false, R"(
+Experimental: write the statistics of every join the query executed to the `joins` column of [`system.query_log`](/reference/system-tables/query_log), an array with an element per join and the columns of [`system.joins_log`](/reference/system-tables/joins_log) that do not identify the query. Independent of [`log_joins`](#log_joins), so both can be written for the same queries to compare them.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New experimental setting to write the statistics of every executed join to the `joins` column of `system.query_log`."}) \
     DECLARE(Bool, log_query_plans, false, R"(
 Write the query plan that was executed, together with its per-step runtime statistics, to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log). The column has the `JSON` type, so the statistics are stored as numbers and can be aggregated by a query rather than only read.
 

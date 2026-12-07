@@ -214,6 +214,7 @@ namespace Setting
     extern const SettingsUInt64 log_query_plans_max_size;
     extern const SettingsBool log_queries;
     extern const SettingsBool log_joins;
+    extern const SettingsBool log_joins_to_query_log;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
     extern const SettingsFloat log_queries_probability;
@@ -1162,11 +1163,16 @@ static void logQueryFinishImpl(
             if (auto query_log = context->getQueryLog())
             {
                 attachQueryPlan(context, elem);
-                query_log->add([&](QueryLogElement & e) { e = elem; });
+                query_log->add([&](QueryLogElement & e)
+                {
+                    e = elem;
+                    if (query_pipeline_finalized_info.joins_log_elements && settings[Setting::log_joins_to_query_log])
+                        e.joins = *query_pipeline_finalized_info.joins_log_elements;
+                });
                 logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
             }
 
-            if (query_pipeline_finalized_info.joins_log_elements)
+            if (query_pipeline_finalized_info.joins_log_elements && settings[Setting::log_joins])
                 JoinsLog::addElements(context, *query_pipeline_finalized_info.joins_log_elements, elem.normalized_query_hash, /* exception_code = */ 0, time);
         }
 
@@ -3747,7 +3753,8 @@ static BlockIO executeQueryImpl(
 
                 /// Before the plan capture, which may ask the joins for more than `system.joins_log` needs.
                 /// The rows are written where the `system.query_log` row is, so without that row there is nothing to collect.
-                if (settings[Setting::log_joins] && settings[Setting::log_queries] && !internal && context->getJoinsLog())
+                if (((settings[Setting::log_joins] && context->getJoinsLog()) || (settings[Setting::log_joins_to_query_log] && context->getQueryLog()))
+                    && settings[Setting::log_queries] && !internal)
                     context->enableJoinsLog();
 
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
@@ -4064,6 +4071,24 @@ static BlockIO executeQueryImpl(
                         my_quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 1, /* check_exceeded = */ false);
                 }
 
+                /// The joins are collected before the `system.query_log` row is written, which may carry them.
+                std::optional<JoinsLogElements> failed_query_joins;
+                if (auto joins_log_collector = context->getJoinsLogCollector(); joins_log_collector && query_pipeline.initialized())
+                {
+                    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
+                    try
+                    {
+                        failed_query_joins = joins_log_collector->collect(query_pipeline.getProcessors(), context);
+                    }
+                    catch (...)
+                    {
+                        LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
+                        tryLogCurrentException(getLogger("executeQuery"), "while collecting the joins of a failed query");
+                    }
+                }
+                if (failed_query_joins && context->getSettingsRef()[Setting::log_joins_to_query_log])
+                    elem.joins = *failed_query_joins;
+
                 /// Also charges the quotas over profile events with what the failed query consumed.
                 logQueryException(elem, context, start_watch, out_ast, query_span, internal, log_as_internal, log_error,
                     /* charge_quota_profile_events = */ (!quota_ignored || chargesExemptQueryProfileEvents(context->getProcessListElementSafe()))
@@ -4086,7 +4111,7 @@ static BlockIO executeQueryImpl(
 
                     /// Written where the `system.query_log` row of the exception is, see `logQueryException`.
                     const auto & query_settings = context->getSettingsRef();
-                    if (auto joins_log_collector = context->getJoinsLogCollector(); joins_log_collector
+                    if (failed_query_joins && query_settings[Setting::log_joins]
                         && query_settings[Setting::log_queries] && elem.type >= query_settings[Setting::log_queries_min_type]
                         && static_cast<Int64>(elem.query_duration_ms) >= query_settings[Setting::log_queries_min_query_duration_ms].totalMilliseconds())
                     {
@@ -4094,7 +4119,7 @@ static BlockIO executeQueryImpl(
                         {
                             JoinsLog::addElements(
                                 context,
-                                joins_log_collector->collect(query_pipeline.getProcessors(), context),
+                                *failed_query_joins,
                                 normalized_query_hash,
                                 elem.exception_code,
                                 std::chrono::system_clock::now());
