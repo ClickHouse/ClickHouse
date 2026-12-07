@@ -358,6 +358,12 @@ private:
 
     void logConfiguration() const;
 
+    /// Asks the provider for the credentials when the client is made, not when it sends its first request
+    /// (the signer of the AWS SDK did the same to prepare its signing key). A provider that has to ask a service,
+    /// such as STS or the instance metadata, asks it here, on the thread that makes the client: the first request,
+    /// which can be sent from a fiber or close to the deadline of a query, finds the credentials ready.
+    void obtainCredentialsOnCreation() const;
+
     String initial_endpoint;
     AWS::CredentialsProviderPtr credentials_provider;
     PocoHTTPClientConfiguration client_configuration;

@@ -566,6 +566,8 @@ Client::Client(
     , sse_kms_config(std::move(sse_kms_config_))
     , log(getLogger("S3Client"))
 {
+    obtainCredentialsOnCreation();
+
     if (!client_configuration.endpoint_override.empty())
         initial_endpoint = withScheme(client_configuration.endpoint_override, client_configuration.scheme);
 
@@ -621,12 +623,20 @@ Client::Client(
     , sse_kms_config(other.sse_kms_config)
     , log(getLogger("S3Client"))
 {
+    obtainCredentialsOnCreation();
+
     cache = other.cache;
     ClientCacheRegistry::instance().registerClient(cache);
 
     logConfiguration();
 
     ProfileEvents::increment(ProfileEvents::TinyS3Clients);
+}
+
+void Client::obtainCredentialsOnCreation() const
+{
+    if (credentials_provider)
+        [[maybe_unused]] const auto credentials = credentials_provider->getCredentials();
 }
 
 
