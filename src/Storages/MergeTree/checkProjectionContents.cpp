@@ -270,9 +270,13 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         {
             auto pipeline = readPart(storage, description.metadata, projection.projection_part, description.sample_block.getNames());
             PullingPipelineExecutor executor(pipeline);
-            Block block;
-            while (executor.pull(block))
+            while (true)
+            {
+                Block block;
+                if (!executor.pull(block))
+                    break;
                 stored.add(std::move(block));
+            }
         }
 
         const RowsDigest stored_digest = stored.finish();
