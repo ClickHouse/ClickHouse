@@ -282,6 +282,8 @@ ManifestFileCacheKeys getManifestList(
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergManifestListsReadMicroseconds);
 
         RelativePathWithMetadata object_info(persistent_table_components.path_resolver.resolve(filename));
+        /// A manifest list is never overwritten: read it without an object metadata request (HEAD), as the manifests.
+        object_info.metadata = ObjectMetadata::fromTableRecords(std::nullopt);
 
         auto read_settings = local_context->getReadSettings();
         /// Do not utilize filesystem cache if more precise cache enabled
@@ -289,6 +291,8 @@ ManifestFileCacheKeys getManifestList(
             read_settings.enable_filesystem_cache = false;
 
         auto manifest_list_buf = createReadBuffer(object_info, object_storage, local_context, log, read_settings);
+        /// The first request is made here, so that a missing manifest list keeps the error of the storage.
+        manifest_list_buf->eof();
         AvroForIcebergDeserializer manifest_list_deserializer(std::move(manifest_list_buf), filename, getFormatSettings(local_context));
 
         /// The manifest list's own Avro metadata governs how it is parsed. A table whose
