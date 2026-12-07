@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Core/ProtocolDefines.h>
 #include "config.h"
 
@@ -38,6 +39,7 @@
 #include <Common/ErrnoException.h>
 #include <Common/ErrorCodes.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
+#include <Common/getUserHomePath.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Common/TerminalSize.h>
@@ -125,7 +127,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <csignal>
-#include <poll.h>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/split.hpp>
@@ -134,6 +135,13 @@
 #include <Common/config_version.h>
 #include <Common/XDGBaseDirectories.h>
 #include <base/find_symbols.h>
+
+#if defined(OS_WINDOWS)
+#include <Poco/UnWindows.h>
+#include <io.h>
+#else
+#include <poll.h>
+#endif
 
 
 namespace fs = std::filesystem;
@@ -214,6 +222,7 @@ namespace ErrorCodes
     extern const int CANNOT_SET_SIGNAL_HANDLER;
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_OPEN_FILE;
+    extern const int FILE_DOESNT_EXIST;
     extern const int FILE_ALREADY_EXISTS;
     extern const int USER_SESSION_LIMIT_EXCEEDED;
     extern const int NOT_IMPLEMENTED;
@@ -341,8 +350,8 @@ void cleanupTempFile(const DB::ASTPtr & parsed_query, const String & tmp_file)
     {
         if (query_with_output->isOutfileTruncate() && query_with_output->out_file)
         {
-            if (fs::exists(tmp_file))
-                fs::remove(tmp_file);
+            if (fs::exists(pathFromString(tmp_file)))
+                fs::remove(pathFromString(tmp_file));
         }
     }
 }
@@ -390,13 +399,13 @@ void performAtomicRename(const DB::ASTPtr & parsed_query, const String & out_fil
 
             try
             {
-                fs::rename(tmp_file, out_file);
+                fs::rename(pathFromString(tmp_file), pathFromString(out_file));
             }
             catch (const fs::filesystem_error & e)
             {
                 /// Clean up temporary file
-                if (fs::exists(tmp_file))
-                    fs::remove(tmp_file);
+                if (fs::exists(pathFromString(tmp_file)))
+                    fs::remove(pathFromString(tmp_file));
 
                 throw DB::Exception(DB::ErrorCodes::CANNOT_WRITE_TO_FILE,
                     "Cannot rename temporary file {} to {}: {}",
@@ -605,6 +614,25 @@ private:
     std::function<void()> on_flush_callback;
 };
 
+namespace
+{
+
+/// Whether the descriptor is a terminal. On Windows `isatty` is true for every character device,
+/// `NUL` included, and treating `NUL` as a terminal would select the interactive mode, which waits
+/// for console input that never comes. Only a console handle is a terminal there.
+bool isTerminal(int fd)
+{
+#if defined(OS_WINDOWS)
+    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    DWORD mode = 0;
+    return handle != INVALID_HANDLE_VALUE && GetConsoleMode(handle, &mode);
+#else
+    return isatty(fd);
+#endif
+}
+
+}
+
 /// Sets the flag when the buffer is canceled, e.g. on a write error. Unlike `isCanceled`, the flag can be read
 /// while a background formatting thread may still write into the buffer.
 template <typename Base>
@@ -651,9 +679,9 @@ ClientBase::ClientBase(
     , output_stream(output_stream_)
     , error_stream(error_stream_)
 {
-    stdin_is_a_tty = isatty(in_fd_);
-    stdout_is_a_tty = isatty(out_fd_);
-    stderr_is_a_tty = isatty(err_fd_);
+    stdin_is_a_tty = isTerminal(in_fd_);
+    stdout_is_a_tty = isTerminal(out_fd_);
+    stderr_is_a_tty = isTerminal(err_fd_);
     terminal_width = getTerminalWidth(in_fd_, err_fd_);
 
 #if USE_CLIENT_AI
@@ -1261,10 +1289,14 @@ try
         WriteBuffer * underlying_buf = nullptr;
         if (!pager.empty() && !isEmbeeddedClient())
         {
+#if !defined(OS_WINDOWS)
+            /// Neither signal exists on Windows: a write to a closed pipe fails with an error
+            /// rather than raising `SIGPIPE`, and there is no `SIGQUIT`. Nothing to ignore.
             if (SIG_ERR == signal(SIGPIPE, SIG_IGN))
                 throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGPIPE");
             if (SIG_ERR == signal(SIGQUIT, SIG_IGN))
                 throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGQUIT");
+#endif
 
             ShellCommand::Config config(pager);
             config.pipe_stdin_only = true;
@@ -1353,7 +1385,7 @@ try
 
                 auto flags = O_WRONLY | O_EXCL;
 
-                auto file_exists = fs::exists(out_file);
+                auto file_exists = fs::exists(pathFromString(out_file));
                 if (file_exists && query_with_output->isOutfileAppend())
                     flags |= O_APPEND;
                 else if (file_exists && query_with_output->isOutfileTruncate())
@@ -1617,6 +1649,16 @@ void ClientBase::initLogsOutputStream()
     }
 }
 
+void ClientBase::checkPagerIsSupported([[maybe_unused]] const String & pager_command)
+{
+#if defined(OS_WINDOWS)
+    /// The pager is started through `ShellCommand`, which is not implemented on Windows. Reject it
+    /// when it is set rather than at the first query result.
+    if (!pager_command.empty())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The pager is not supported on Windows");
+#endif
+}
+
 void ClientBase::adjustSettings(ContextMutablePtr context)
 {
     /// NOTE: Do not forget to set changed=false to avoid sending it to the server (to avoid breakage read only profiles)
@@ -1663,8 +1705,17 @@ void ClientBase::initClientContext(ContextMutablePtr context)
 bool ClientBase::isFileDescriptorSuitableForInput(int fd)
 {
     struct stat file_stat{};
-    return fstat(fd, &file_stat) == 0
-        && (S_ISREG(file_stat.st_mode) || S_ISLNK(file_stat.st_mode));
+    if (fstat(fd, &file_stat) != 0)
+        return false;
+    if (S_ISREG(file_stat.st_mode))
+        return true;
+#if defined(S_ISLNK)
+    /// The Windows CRT's `_stat` has no symlink bit - it follows reparse points and reports the
+    /// target - so there is nothing to test for there.
+    if (S_ISLNK(file_stat.st_mode))
+        return true;
+#endif
+    return false;
 }
 
 void ClientBase::setDefaultFormatsAndCompressionFromConfiguration()
@@ -1834,11 +1885,13 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
         // So it's easier to just pass a descriptor, without the terminal name.
         tty_fd = stdout_fd;
     }
+#if !defined(OS_WINDOWS)
     else if (stdin_is_a_tty)
     {
         /// If stdin is a tty, it's writable, tty can't be readonly.
         tty_fd = stdin_fd;
     }
+#endif
 
     if (tty_fd != -1)
     {
@@ -1846,6 +1899,24 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
         return;
     }
 
+#if defined(OS_WINDOWS)
+    /// A console `stdin` is the console input buffer `CONIN$`, which is not writable, and there is no `/dev/tty`.
+    /// Open the active console screen buffer `CONOUT$`: it is there even when `stdout` and `stderr` are redirected.
+    try
+    {
+        tty_buf = std::make_unique<AutoCanceledWriteBuffer<WriteBufferFromFile>>("CONOUT$", buf_size, O_RDWR);
+        return;
+    }
+    catch (const Exception & e)
+    {
+        tty_buf.reset();
+
+        if (e.code() != ErrorCodes::CANNOT_OPEN_FILE && e.code() != ErrorCodes::FILE_DOESNT_EXIST)
+            throw;
+
+        /// The process has no console.
+    }
+#else
     /// If none of stdin/stdout/stderr are tty but progress rendering was requested, open /dev/tty.
 
     static constexpr auto tty_file_name = "/dev/tty";
@@ -1878,6 +1949,8 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
             /// Fallback to other options.
         }
     }
+
+#endif
 
     /// Failed to open /dev/tty.
     need_render_progress = false;
@@ -2115,11 +2188,11 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
             const auto & out_file_node = query_with_output->out_file->as<ASTLiteral &>();
             out_file = out_file_node.value.safeGet<std::string>();
 
-            if (query_with_output->isOutfileTruncate() && fs::is_regular_file(out_file))
+            if (query_with_output->isOutfileTruncate() && fs::is_regular_file(pathFromString(out_file)))
             {
                 out_file_if_truncated = out_file;
-                fs::path out_file_path(out_file);
-                out_file = (out_file_path.parent_path() / fmt::format("tmp_{}.{}", UUIDHelpers::generateV4(), out_file_path.filename().string())).string();
+                fs::path out_file_path = pathFromString(out_file);
+                out_file = pathToString(out_file_path.parent_path() / fmt::format("tmp_{}.{}", UUIDHelpers::generateV4(), pathToString(out_file_path.filename())));
 
                 /// Update the AST literal so that initOutputFormat writes to the temp file
                 /// and performAtomicRename reads the temp path from the AST.
@@ -2129,7 +2202,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             if (client_context->getSettingsRef()[Setting::into_outfile_create_parent_directories])
             {
-                fs::path file_path(out_file);
+                fs::path file_path = pathFromString(out_file);
                 fs::path parent_dir = file_path.parent_path();
 
                 if (!parent_dir.empty() && !fs::exists(parent_dir))
@@ -2143,7 +2216,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
                         throw Exception(
                             ErrorCodes::CANNOT_CREATE_DIRECTORY,
                             "Cannot create parent directories for INTO OUTFILE '{}': {}",
-                            parent_dir.string(),
+                            pathToString(parent_dir),
                             e.what());
                     }
                 }
@@ -2188,7 +2261,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
                         range.second);
             }
 
-            if (fs::exists(out_file))
+            if (fs::exists(pathFromString(out_file)))
             {
                 if (!query_with_output->isOutfileAppend() && !query_with_output->isOutfileTruncate())
                 {
@@ -2825,10 +2898,13 @@ void ClientBase::resetOutput()
         if (!cancelled)
             pager_cmd->wait();
 
+#if !defined(OS_WINDOWS)
+        /// Neither signal exists on Windows, so neither was ignored on the way in.
         if (SIG_ERR == signal(SIGPIPE, SIG_DFL))
             throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGPIPE");
         if (SIG_ERR == signal(SIGQUIT, SIG_DFL))
             throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGQUIT");
+#endif
 
         setupSignalHandler();
     }
@@ -2964,6 +3040,31 @@ StdinState getStdinStateNonBlocking(ReadBuffer & std_in, int fd)
     if (std_in.hasPendingData())
         return StdinState::Data;
 
+#if defined(OS_WINDOWS)
+    /// There is no `poll` for a descriptor that is not a socket, so ask by the kind of the handle.
+    auto * handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (handle == INVALID_HANDLE_VALUE)
+        return StdinState::EndOfFile;
+
+    switch (GetFileType(handle))
+    {
+        case FILE_TYPE_DISK:
+            /// `poll` reports a regular file as readable, and the caller finds out whether it is at its end.
+            return StdinState::Data;
+        case FILE_TYPE_PIPE:
+        {
+            /// Fails with `ERROR_BROKEN_PIPE` when the pipe is empty and its write end is closed, which is
+            /// `POLLHUP` without `POLLIN`. Data that was written before the write end was closed is still reported.
+            DWORD bytes_available = 0;
+            if (!PeekNamedPipe(handle, nullptr, 0, nullptr, &bytes_available, nullptr))
+                return StdinState::EndOfFile;
+            return bytes_available ? StdinState::Data : StdinState::Ambiguous;
+        }
+        default:
+            /// A console or another character device: nothing tells whether a read would block.
+            return StdinState::Ambiguous;
+    }
+#else
     struct pollfd pfd{};
     pfd.fd = fd;
     pfd.events = POLLIN;
@@ -2995,6 +3096,7 @@ StdinState getStdinStateNonBlocking(ReadBuffer & std_in, int fd)
         return StdinState::EndOfFile;
 
     return StdinState::Ambiguous;
+#endif
 }
 }
 
@@ -3983,7 +4085,11 @@ void ClientBase::processParsedSingleQuery(
     }
 
 #if USE_CLIENT_AI
-    if (is_interactive && ai_query_context)
+    /// A query that has failed without an exception of the client - with an exception of the
+    /// server - keeps its entry open for its error, which the caller records right after this
+    /// (see `recordErrorForAIContext`). Closed here, the entry would say that the query returned
+    /// no rows, and the error would make another entry of the same query after it.
+    if (is_interactive && ai_query_context && !have_error)
         ai_query_context->finishQuery(progress_indication.elapsedSeconds(), cancelled);
 #endif
 }
@@ -4642,7 +4748,9 @@ bool ClientBase::processQueryText(const String & text)
     {
         auto set_pager_to = [&](const String & cmd)
         {
-            pager = trim(cmd, [](char c) { return isWhitespaceASCII(c); });
+            String new_pager = trim(cmd, [](char c) { return isWhitespaceASCII(c); });
+            checkPagerIsSupported(new_pager);
+            pager = std::move(new_pager);
             /// Re-apply pretty-format width/row limits — they need to be raised when the
             /// pager is enabled and restored to defaults when it is cleared. Otherwise a
             /// runtime `pager ...` without `--pager` on the command line would keep the
@@ -5026,6 +5134,11 @@ void ClientBase::initAIAgent()
             ai_unused_environment_keys = ai_result.unused_environment_keys;
             ai_environment_variable = ai_result.environment_variable;
             ai_base_url = ai_result.base_url;
+            ai_aws_region = ai_result.aws_region;
+
+            /// The Region that the machine is set up with is a part of what the agent is said to use.
+            if (ai_config.aws_region.empty())
+                ai_config.aws_region = ai_result.aws_region;
 
             /// A credential that a command prints can be asked for again, when the provider stops
             /// accepting it: an access token is short-lived.
@@ -5073,7 +5186,7 @@ bool ClientBase::processAIChat(const String & text_)
     {
         const String command = trim(text.substr(1), [](char c) { return isWhitespaceASCII(c); });
         if (command == "clear" || command == "reset" || command == "login" || command == "logout"
-            || command == "model" || command.starts_with("model "))
+            || command == "model" || command.starts_with("model ") || command == "fix")
             text = command;
     }
 
@@ -5237,9 +5350,10 @@ bool ClientBase::processAIChat(const String & text_)
 
         static constexpr auto other_ways
             = "The other ways are an environment variable with a credential (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,\n"
-              "`ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY` or `GEMINI_API_KEY`), the `ai` section of the client configuration,\n"
-              "and default credentials for the `aiGenerate` function on the server (the `ai_function_text_default_credentials`\n"
-              "setting; AI functions must not be disabled there with the `allow_ai_functions` setting).";
+              "`ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or `AWS_BEARER_TOKEN_BEDROCK` together with\n"
+              "`AWS_REGION`), the `ai` section of the client configuration, and default credentials for the `aiGenerate`\n"
+              "function on the server (the `ai_function_text_default_credentials` setting; AI functions must not be\n"
+              "disabled there with the `allow_ai_functions` setting).";
 
         /// Nothing is configured anywhere. Instead of leaving the user with a list of things to
         /// configure, offer to set a provider up right here - once in a session, so that a user
@@ -5282,6 +5396,8 @@ bool ClientBase::processAIChat(const String & text_)
                          "the schema and the documentation, runs read-only queries on its own (with a 30 second\n"
                          "and 10 GiB limit) and asks for confirmation before anything else. The conversation\n"
                          "keeps its context between questions; type `? clear` to start over.\n"
+                         "\n"
+                         "After a query has failed, type `? fix` to have the agent fix it.\n"
                          "\n";
 
         /// The two claims above hold differently in a read-only session, where the agent cannot
@@ -5331,7 +5447,17 @@ bool ClientBase::processAIChat(const String & text_)
 
     try
     {
-        ai_agent->chat(text);
+        /// `? fix` is about the last query the user ran, when it has failed: the question is put
+        /// to the model in full, and the agent shows it that query and its error together with
+        /// the question, whatever of them the conversation has seen before. The query is looked up
+        /// here and not earlier, because a reconnect that was due has just forgotten the queries
+        /// of the previous session. Without such a query, `fix` is a word like any other, said to
+        /// the model as it is: it can be a reply to what the agent has proposed.
+        const UInt64 failed_query_seqno = text == "fix" && ai_query_context ? ai_query_context->failedLastUserQuerySeqno() : 0;
+        if (failed_query_seqno)
+            ai_agent->chat(AIPrompts::FIX_LAST_QUERY_QUESTION, failed_query_seqno);
+        else
+            ai_agent->chat(text);
 
         /// The provider does not serve the model to this credential: a default that the account
         /// has no access to, a model that was retired, a name with a typo. Nothing will work until
@@ -5357,6 +5483,68 @@ bool ClientBase::processAIChat(const String & text_)
 
     output_stream << std::endl;
     return true;
+}
+
+bool ClientBase::aiProviderIsSetUp()
+{
+    /// The agent of the session has what it uses, wherever it comes from. One that is about to be
+    /// created anew, after a reconnect, is looked for again below: the `aiGenerate` function it
+    /// may have used belongs to the server of the previous session.
+    if (ai_agent && !ai_agent_reset_pending)
+        return true;
+
+    /// The embedded client uses no client-side provider - see `initAIAgent`.
+    if (isEmbeeddedClient())
+        return false;
+
+    if (getClientConfiguration().has("ai.provider") || ai_session_provider)
+        return true;
+
+    std::error_code ec;
+    if (const auto saved_provider_path = AISavedProvider::getPath();
+        !saved_provider_path.empty() && std::filesystem::exists(saved_provider_path, ec))
+        return true;
+
+    return AIClientFactory::hasCredentialInEnvironment();
+}
+
+void ClientBase::suggestAIFix(UInt64 context_seqno_before_input)
+{
+    if (!is_interactive || !ai_query_context)
+        return;
+
+    /// The hint promises that `? fix` fixes the error above it, and `? fix` is about the query the
+    /// context of the agent holds as the last one of the user, when it has failed. So the hint is
+    /// shown when that query is of this input, and only then. It is not when the input has not
+    /// failed, and also when the client has connected again after the failure: the queries of
+    /// the previous session are forgotten then, the one that failed among them.
+    if (ai_query_context->failedLastUserQuerySeqno() <= context_seqno_before_input)
+        return;
+
+    const bool provider_is_set_up = aiProviderIsSetUp();
+
+    /// The embedded client has no provider to choose: the agent works there only through the
+    /// `aiGenerate` function of the server, and whether it can is not known before it does (see
+    /// `aiProviderIsSetUp`). Until then nothing is suggested, rather than a command that may
+    /// well answer that the agent is not available.
+    if (isEmbeeddedClient() && !provider_is_set_up)
+        return;
+
+    /// The commands to type stand out in the intense color. Where the terminal is not asked for
+    /// colors, they are quoted like in the other messages about the agent.
+    const bool use_colors = stderr_is_a_tty && ConfigHelper::getBool(getClientConfiguration(), "highlight", true);
+    const auto example = [&](std::string_view command)
+    {
+        return use_colors ? fmt::format("\033[1m{}\033[0m", command) : fmt::format("`{}`", command);
+    };
+
+    /// The error message above ends with an empty line, and so does the hint, like everything
+    /// that is printed before the prompt.
+    if (provider_is_set_up)
+        error_stream << "Type " << example("? fix") << " to have the AI agent fix the error.";
+    else
+        error_stream << "Type " << example("? login") << " to set up the AI agent, and " << example("? fix") << " to have it fix the error.";
+    error_stream << std::endl << std::endl;
 }
 
 String ClientBase::executeInternalQueryForAI(const String & query, const NameToNameMap & params)
@@ -5933,6 +6121,10 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
         if (connection && connection_needs_resynchronization)
             resynchronizeConnectionAfterError();
     }
+
+    /// The query is over, however it has ended: an entry that an exception of the client has left
+    /// open is not for the outcome of the next query of the agent.
+    ai_query_context->closeEntry();
 
     String summary = ai_query_context->format(seqno_before, /*skip_ai_initiated=*/ false);
     if (summary.empty())
@@ -6558,9 +6750,16 @@ void ClientBase::recordErrorForAIContext(std::string_view query_or_input, const 
     if (!is_interactive || !ai_query_context)
         return;
 
+    /// The message of an exception of the server carries the stack trace of the server when it has
+    /// sent one. It is recorded as it is shown to the user: without the stack trace, unless the
+    /// client was asked for it. Otherwise the stack trace would take the place of the message in
+    /// what is kept of an error.
     String message;
     if (server_exception)
-        message = errorMessageForAIContext(getExceptionMessage(*server_exception, false), server_exception->code(), parsed_query);
+        message = errorMessageForAIContext(
+            getExceptionMessage(*server_exception, print_stack_trace, /*check_embedded_stacktrace=*/ true),
+            server_exception->code(),
+            parsed_query);
     else if (client_exception)
         message = errorMessageForAIContext(getExceptionMessage(*client_exception, false), client_exception->code(), parsed_query);
     else
@@ -6570,6 +6769,9 @@ void ClientBase::recordErrorForAIContext(std::string_view query_or_input, const 
     /// standalone; it must keep the AI-initiated flag, so a failed query of the agent is not
     /// replayed into the conversation as if the user had typed it.
     ai_query_context->recordError(queryTextForAIContext(query_or_input, parsed_query), message, /*from_ai=*/ ai_running_query);
+
+    /// The query is over, and its entry is complete.
+    ai_query_context->closeEntry();
 }
 
 void ClientBase::sanitizeErrorOfUnconfirmedAIQuery()
@@ -7398,8 +7600,10 @@ bool ClientBase::checkAIProviderAcknowledgment()
         /// A base URL of the environment or of the configuration sends the credential, and
         /// everything the agent sees, somewhere else than to the provider: say where.
         String endpoint_note;
+        if (!ai_aws_region.empty())
+            endpoint_note = fmt::format(", in the {} Region of AWS", ai_aws_region);
         if (!ai_base_url.empty())
-            endpoint_note = fmt::format(", and send its requests to {}", ai_base_url);
+            endpoint_note += fmt::format(", and send its requests to {}", ai_base_url);
 
         const auto question = fmt::format(
             "The AI agent will use the {} credential from the {} environment variable{}.{}\n"
@@ -7666,6 +7870,8 @@ void ClientBase::setAIModel(const String & model)
             {
                 AIConfiguration provider;
                 provider.provider = ai_provider_name;
+                /// The Region of Amazon Bedrock is a part of the choice: the model is of that Region.
+                provider.aws_region = ai_aws_region;
                 provider.model = model;
                 AISavedProvider::save(provider);
                 ai_provider_origin = AIProviderOrigin::Saved;
@@ -8127,127 +8333,125 @@ void ClientBase::runInteractive()
     }
 
     if (home_path.empty())
-    {
-        const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
-        if (home_path_cstr)
-            home_path = home_path_cstr;
-    }
+        home_path = pathFromString(getUserHomePath());
 
     history_max_entries = getClientConfiguration().getUInt("history_max_entries", 1000000);
 
     LineReader::Patterns query_extenders = {"\\"};
     LineReader::Patterns query_delimiters = {";", "\\G", "\\G;"};
-    char word_break_characters[] = " \t\v\f\a\b\r\n`~!@#$%^&*()-=+[{]}\\|;:'\",<.>/?";
+    [[maybe_unused]] char word_break_characters[] = " \t\v\f\a\b\r\n`~!@#$%^&*()-=+[{]}\\|;:'\",<.>/?";
 
     std::unique_ptr<LineReader> lr;
 
 
 #if USE_REPLXX
-    ReplxxLineReader::Highlighter highlight_callback{};
-
-    if (ConfigHelper::getBool(getClientConfiguration(), "highlight", true))
+    if (ReplxxLineReader::canRenderTo(stdout_fd))
     {
-        highlight_callback = [this](const String & query, std::vector<replxx::Replxx::Color> & colors, int pos, bool & last_is_delimiter)
-        {
-            highlight(query, colors, *client_context, pos, rainbow_parentheses, &last_is_delimiter);
-        };
-    }
+        ReplxxLineReader::Highlighter highlight_callback{};
 
-    /// Don't allow embedded client to read from and write to any file on the server's filesystem.
-    String actual_history_file_path;
-    if (!isEmbeeddedClient())
-    {
-        /// Load command history if present.
-        bool should_create_parent_directories = false;
-        if (getClientConfiguration().has("history_file"))
-            history_file = getClientConfiguration().getString("history_file");
-        else
+        if (ConfigHelper::getBool(getClientConfiguration(), "highlight", true))
         {
-            history_file = getHistoryFilePath();
-
-            /// Avoid creating parent directories
-            /// if history file path was specified explicitly in config.
-            should_create_parent_directories = true;
+            highlight_callback = [this](const String & query, std::vector<replxx::Replxx::Color> & colors, int pos, bool & last_is_delimiter)
+            {
+                highlight(query, colors, *client_context, pos, rainbow_parentheses, &last_is_delimiter);
+            };
         }
 
-        if (!history_file.empty() && !fs::exists(history_file))
+        /// Don't allow embedded client to read from and write to any file on the server's filesystem.
+        String actual_history_file_path;
+        if (!isEmbeeddedClient())
         {
-            /// Avoid TOCTOU issue.
-            try
+            /// Load command history if present.
+            bool should_create_parent_directories = false;
+            if (getClientConfiguration().has("history_file"))
+                history_file = pathFromString(getClientConfiguration().getString("history_file"));
+            else
             {
-                if (should_create_parent_directories && history_file.has_parent_path())
-                    fs::create_directories(history_file.parent_path());
+                history_file = getHistoryFilePath();
 
-                FS::createFile(history_file);
+                /// Avoid creating parent directories
+                /// if history file path was specified explicitly in config.
+                should_create_parent_directories = true;
             }
-            catch (const ErrnoException & e)
+
+            if (!history_file.empty() && !fs::exists(history_file))
             {
-                if (e.getErrno() != EEXIST)
-                    error_stream << getCurrentExceptionMessage(false) << '\n';
+                /// Avoid TOCTOU issue.
+                try
+                {
+                    if (should_create_parent_directories && history_file.has_parent_path())
+                        fs::create_directories(history_file.parent_path());
+
+                    FS::createFile(pathToGenericString(history_file));
+                }
+                catch (const ErrnoException & e)
+                {
+                    if (e.getErrno() != EEXIST)
+                        error_stream << getCurrentExceptionMessage(false) << '\n';
+                }
             }
+
+            actual_history_file_path = pathToGenericString(history_file);
         }
 
-        actual_history_file_path = history_file;
-    }
-
-    /// The command that chooses the AI provider is suggested where none was chosen for the client
-    /// yet: neither in its configuration nor with `? login` of an earlier session. A credential
-    /// of the environment is not such a choice - it is there for every program.
-    bool suggest_ai_login = false;
+        /// The command that chooses the AI provider is suggested where none was chosen for the client
+        /// yet: neither in its configuration nor with `? login` of an earlier session. A credential
+        /// of the environment is not such a choice - it is there for every program.
+        bool suggest_ai_login = false;
 #if USE_CLIENT_AI
-    if (!isEmbeeddedClient() && !getClientConfiguration().has("ai.provider"))
-    {
-        std::error_code ec;
-        const auto saved_provider_path = AISavedProvider::getPath();
-        suggest_ai_login = saved_provider_path.empty() || !std::filesystem::exists(saved_provider_path, ec);
+        if (!isEmbeeddedClient() && !getClientConfiguration().has("ai.provider"))
+        {
+            std::error_code ec;
+            const auto saved_provider_path = AISavedProvider::getPath();
+            suggest_ai_login = saved_provider_path.empty() || !std::filesystem::exists(saved_provider_path, ec);
+        }
+#endif
+
+        auto options = ReplxxLineReader::Options
+        {
+            .suggest = *suggest,
+            .history_file_path = actual_history_file_path,
+            .history_max_entries = history_max_entries,
+            .multiline = getClientConfiguration().has("multiline"),
+            .ignore_shell_suspend = getClientConfiguration().getBool("ignore_shell_suspend", true),
+            .embedded_mode = isEmbeeddedClient(),
+            .interactive_history_legacy_keymap = getClientConfiguration().getBool("interactive_history_legacy_keymap", false),
+            /// Hints need color, so they are enabled only together with highlighting. Client slash
+            /// commands have a static list and can therefore remain hinted when suggestions are off.
+            .enable_hints = ConfigHelper::getBool(getClientConfiguration(), "hints", true)
+                && ConfigHelper::getBool(getClientConfiguration(), "highlight", true),
+            .enable_suggestion_hints = !getClientConfiguration().getBool("disable_suggestion", false),
+            /// The `/`-commands (`/help`, `/man`, `/clear`) are the client's own; they are dispatched in
+            /// `processQueryText` (and in the AI-chat mode in `processAIChat`), so offer them here.
+            .enable_slash_commands = true,
+            /// The lines of the AI-chat mode are dispatched to the agent in `processQueryText`.
+            .enable_ai_chat = true,
+            .suggest_ai_login = suggest_ai_login,
+            .vim = getClientConfiguration().getBool("vim", false),
+            .extenders = query_extenders,
+            .delimiters = query_delimiters,
+            .word_break_characters = word_break_characters,
+            .highlighter = highlight_callback,
+            .input_stream = input_stream,
+            .output_stream = output_stream,
+            .in_fd = stdin_fd,
+            .out_fd = stdout_fd,
+            .err_fd = stderr_fd,
+        };
+
+        lr = std::make_unique<ReplxxLineReader>(std::move(options));
     }
 #endif
 
-    auto options = ReplxxLineReader::Options
-    {
-        .suggest = *suggest,
-        .history_file_path = actual_history_file_path,
-        .history_max_entries = history_max_entries,
-        .multiline = getClientConfiguration().has("multiline"),
-        .ignore_shell_suspend = getClientConfiguration().getBool("ignore_shell_suspend", true),
-        .embedded_mode = isEmbeeddedClient(),
-        .interactive_history_legacy_keymap = getClientConfiguration().getBool("interactive_history_legacy_keymap", false),
-        /// Hints need color, so they are enabled only together with highlighting. Client slash
-        /// commands have a static list and can therefore remain hinted when suggestions are off.
-        .enable_hints = ConfigHelper::getBool(getClientConfiguration(), "hints", true)
-            && ConfigHelper::getBool(getClientConfiguration(), "highlight", true),
-        .enable_suggestion_hints = !getClientConfiguration().getBool("disable_suggestion", false),
-        /// The `/`-commands (`/help`, `/man`, `/clear`) are the client's own; they are dispatched in
-        /// `processQueryText` (and in the AI-chat mode in `processAIChat`), so offer them here.
-        .enable_slash_commands = true,
-        /// The lines of the AI-chat mode are dispatched to the agent in `processQueryText`.
-        .enable_ai_chat = true,
-        .suggest_ai_login = suggest_ai_login,
-        .vim = getClientConfiguration().getBool("vim", false),
-        .extenders = query_extenders,
-        .delimiters = query_delimiters,
-        .word_break_characters = word_break_characters,
-        .highlighter = highlight_callback,
-        .input_stream = input_stream,
-        .output_stream = output_stream,
-        .in_fd = stdin_fd,
-        .out_fd = stdout_fd,
-        .err_fd = stderr_fd,
-    };
-
-    lr = std::make_unique<ReplxxLineReader>(std::move(options));
-#else
-    lr = LineReader(
-        history_file,
-        getClientConfiguration().has("multiline"),
-        query_extenders,
-        query_delimiters,
-        word_break_characters,
-        input_stream,
-        output_stream,
-        stdin_fd
-    );
-#endif
+    if (!lr)
+        lr = std::make_unique<LineReader>(
+            pathToGenericString(history_file),
+            getClientConfiguration().has("multiline"),
+            query_extenders,
+            query_delimiters,
+            input_stream,
+            output_stream,
+            stdin_fd);
 
 #if USE_CLIENT_AI
     /// The AI agent adds the queries it runs to the history through this reader, so they can be
@@ -8338,6 +8542,15 @@ void ClientBase::runInteractive()
             break;
 
 #if USE_CLIENT_AI
+        /// Whatever the input does, nothing of it is left open in the context of the AI agent when
+        /// the next one is read: a query that has ended with an exception of the client leaves
+        /// its entry open, and the error of the next input would be taken for an error of that
+        /// query - and dropped, because it has one.
+        SCOPE_EXIT({
+            if (ai_query_context)
+                ai_query_context->closeEntry();
+        });
+
         /// In AI-chat mode (entered with a leading `?`) the whole line is a question for the
         /// agent, not SQL - route it directly, bypassing the SQL conveniences below.
         if (lr->inAIMode())
@@ -8447,6 +8660,12 @@ void ClientBase::runInteractive()
                 connection_needs_resynchronization = false;
         }
 
+#if USE_CLIENT_AI
+        /// What the context of the AI agent holds before this input, to tell afterwards whether a
+        /// query of this input has failed (see `suggestAIFix`).
+        const UInt64 ai_context_seqno_before_input = ai_query_context ? ai_query_context->latestSeqno() : 0;
+#endif
+
         try
         {
             if (!processQueryText(input))
@@ -8500,6 +8719,15 @@ void ClientBase::runInteractive()
             /// session state.
             resynchronizeConnectionAfterError();
         }
+
+#if USE_CLIENT_AI
+        /// A query of this input has failed: tell how to have the AI agent fix it. This is said
+        /// after the connection was looked at above, because a reconnect makes the agent forget
+        /// the query. An inline question to the agent (`? ...`) is not a query to fix, whatever
+        /// has failed in it.
+        if (!trim(input, [](char c) { return isWhitespaceASCII(c); }).starts_with("?"))
+            suggestAIFix(ai_context_seqno_before_input);
+#endif
     }
     while (true);
 
@@ -8577,17 +8805,17 @@ void ClientBase::runNonInteractive()
 
 fs::path ClientBase::getHistoryFilePath()
 {
-    auto * history_file_from_env = getenv("CLICKHOUSE_HISTORY_FILE"); // NOLINT(concurrency-mt-unsafe)
-    if (history_file_from_env)
-        return history_file_from_env;
+    auto history_file_from_env = getPathFromEnvironment("CLICKHOUSE_HISTORY_FILE");
+    if (!history_file_from_env.empty())
+        return pathFromString(history_file_from_env);
 
     /// Client query history was stored in ~/.clickhouse-client-history
     /// before moving to $XDG_STATE_HOME/clickhouse/client-query-history.
     /// We'll pick up the old file and use it if it is already present.
-    auto * home_path = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
-    if (home_path)
+    auto home_path = getUserHomePath();
+    if (!home_path.empty())
     {
-        auto path_in_home_dir = fs::path(home_path) / ".clickhouse-client-history";
+        auto path_in_home_dir = pathFromString(home_path) / ".clickhouse-client-history";
 
         if (fs::exists(path_in_home_dir))
             return path_in_home_dir;
@@ -8597,7 +8825,13 @@ fs::path ClientBase::getHistoryFilePath()
     if (!xdg_state_home.empty())
         return xdg_state_home / "client-query-history";
 
-    throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Neither $CLICKHOUSE_HISTORY_FILE, $HOME nor $XDG_STATE_HOME is set; cannot place history file.");
+    throw Exception(
+        ErrorCodes::CANNOT_OPEN_FILE,
+        "None of $CLICKHOUSE_HISTORY_FILE, $XDG_STATE_HOME or a home directory ($HOME"
+#if defined(OS_WINDOWS)
+        ", %USERPROFILE% or %HOMEDRIVE%%HOMEPATH%"
+#endif
+        ") is set; cannot place history file.");
 }
 
 #if !USE_FUZZING_MODE

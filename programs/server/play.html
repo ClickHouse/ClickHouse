@@ -13114,6 +13114,20 @@ async function postSingle(cell, posted_request_num, query, history_query_text, p
     }, undefined, tab, cell);
 }
 
+/// A `query-result` element sharing `cell`'s per-result view state. Its log/metric packets mark
+/// availability on the cell (see `_markLogsAvailable`).
+function createCellResultElement(cell)
+{
+    const el = document.createElement('query-result');
+    el._colorModes = cell.colorModes;
+    el._pinnedColumns = cell.pinnedColumns;
+    el._sortColumns = cell.sortColumns;
+    el._filters = cell.filters;
+    el._pagination = cell.pagination;
+    el._ownerCell = cell;
+    return el;
+}
+
 /// Execute multiple queries with parallelization of consecutive SELECTs, in the given notebook
 /// `cell`, rendering into that cell's own multi-query container. Like `postSingle`, all
 /// shared-chrome side effects apply only while that cell is on screen; a background run only
@@ -13180,13 +13194,7 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
     /// Create result elements for each query.
     const resultElements = [];
     for (let i = 0; i < parsed.length; ++i) {
-        const el = document.createElement('query-result');
-        el._colorModes = cell.colorModes;
-        el._pinnedColumns = cell.pinnedColumns;
-        el._sortColumns = cell.sortColumns;
-        el._filters = cell.filters;
-        el._pagination = cell.pagination;
-        el._ownerCell = cell;
+        const el = createCellResultElement(cell);
         cell.multiContainer.appendChild(el);
         resultElements.push(el);
     }
@@ -13927,13 +13935,7 @@ async function restoreMultiQuery(snapshot, cell, matToken) {
 
     const elements = [];
     for (let i = 0; i < snapshot.multi.length; ++i) {
-        const el = document.createElement('query-result');
-        el._colorModes = cell.colorModes;
-        el._pinnedColumns = cell.pinnedColumns;
-        el._sortColumns = cell.sortColumns;
-        el._filters = cell.filters;
-        el._pagination = cell.pagination;
-        el._ownerCell = cell;
+        const el = createCellResultElement(cell);
         cell.multiContainer.appendChild(el);
         elements.push(el);
     }
@@ -14785,14 +14787,7 @@ function getOrCreateCellDom(tab, cell) {
             },
         });
 
-        const result = document.createElement('query-result');
-        result._colorModes = cell.colorModes;
-        result._pinnedColumns = cell.pinnedColumns;
-        result._sortColumns = cell.sortColumns;
-        result._filters = cell.filters;
-        result._pagination = cell.pagination;
-        /// The element's log/metric packets mark availability on this cell (see `_markLogsAvailable`).
-        result._ownerCell = cell;
+        const result = createCellResultElement(cell);
         resultSlot.appendChild(result);
         cell.resultEl = result;
         result.addEventListener('query-progress', (e) => handleResultProgress(cell, e.detail));

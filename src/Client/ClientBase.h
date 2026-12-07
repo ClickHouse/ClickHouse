@@ -304,6 +304,20 @@ protected:
     /// chosen with `? model`.
     void forgetAIProvider();
 
+    /// Whether the `?` command has an AI provider to use without one being set up first: the
+    /// agent of this session exists already, or a provider is set in the client configuration,
+    /// was chosen with `? login` (in this session, or in an earlier one and saved), or has its
+    /// credential in the environment. The server is not asked whether its `aiGenerate` function
+    /// can be used, so that one counts only once the agent uses it.
+    bool aiProviderIsSetUp();
+
+    /// Called after an input of the SQL mode was processed: when it has failed, tell how to have
+    /// the AI agent fix it (`? fix`), and how to set the agent up first when it has no provider
+    /// to use (`? login`). `context_seqno_before_input` is `QueryContextBuffer::latestSeqno` as it
+    /// was before the input: the hint is shown only for a failure that the context of the agent
+    /// holds as the last query of the user, which is the query that `? fix` is about.
+    void suggestAIFix(UInt64 context_seqno_before_input);
+
     /// `? model`: let the user choose the model of the AI agent among the ones the provider lists
     /// for the credential. With `name_part` (`? model <name>`), the model of that name is set, or
     /// the choice is among the models with it in their names; when the models cannot be listed,
@@ -469,6 +483,9 @@ protected:
 
     /// Used to check certain things that are considered unsafe for the embedded client
     virtual bool isEmbeeddedClient() const = 0;
+
+    /// Throws if `pager_command` is not empty on a platform where a pager cannot be started.
+    static void checkPagerIsSupported(const String & pager_command);
 
     /// The setting that the `--format` option and the `format` config key are mirrored into.
     /// In `clickhouse-local`, `--format` has always set both the default input and the default output
@@ -853,6 +870,8 @@ protected:
     std::string ai_environment_variable;
     /// Where the requests to the AI provider go, when it is not its default endpoint
     std::string ai_base_url;
+    /// The AWS Region of the AI provider, when it is Amazon Bedrock
+    std::string ai_aws_region;
     /// The provider chosen with `? login` in this session, whether it was saved or not. Like a
     /// saved one, it is used when the client configuration does not select a provider.
     std::optional<AIConfiguration> ai_session_provider;
