@@ -17,7 +17,7 @@ namespace ErrorCodes
     extern const int CANNOT_PARSE_TEXT;
 }
 
-/// The separators accepted by `boost::geometry::read_wkt` do not include form feed or vertical tab.
+/// The separators accepted by `Geo::readWKT` do not include form feed or vertical tab.
 inline bool isWKTSeparator(char ch)
 {
     return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
