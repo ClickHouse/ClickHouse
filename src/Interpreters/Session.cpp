@@ -762,6 +762,14 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         query_context->setCurrentAddress(*prepared_client_info->current_address);
     }
 
+    /// `EXECUTE AS` may have switched the user of the session context, while the client info names the
+    /// authenticated user (a reattached named session, gRPC). Name the user of the session context, so that
+    /// `currentUser` and the initial user sent to other servers (set below) match its access rights.
+    /// The name is read from the access storage, so a dropped user fails the query.
+    if (const auto session_user_id = session_context ? session_context->getUserID() : std::nullopt;
+        session_user_id && session_user_id != user_id)
+        query_context->setCurrentUserName(global_context->getAccessControl().read<User>(*session_user_id)->getName());
+
     /// Set parameters of initial query.
     if (query_context->getClientInfo().query_kind == ClientInfo::QueryKind::NO_QUERY)
     {
@@ -801,7 +809,12 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
 
     /// Set user information for the new context: current profiles, roles, access rights.
     if (user_id && !query_context->getAccess()->tryGetUser())
-        query_context->setUser(*user_id, effective_external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+    {
+        /// A detached context is copied from the global context: it takes the user of the session context,
+        /// which `EXECUTE AS` may have switched away from the authenticated user.
+        const UUID context_user_id = (detached && session_context) ? session_context->getUserID().value_or(*user_id) : *user_id;
+        query_context->setUser(context_user_id, effective_external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+    }
 
     if (apply_initiator_roles && user_id)
         query_context->setCurrentRoles(std::vector<UUID>{}, /* check_grants= */ false);
