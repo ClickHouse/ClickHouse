@@ -237,14 +237,21 @@ public:
         return cloneWith(table_join_, right_sample_block_, build_layout);
     }
 
-    /// A shard is built by one stream, so the join of a shard has the serial layout.
+    /// The join of a shard has the layout of this join, for the streams of the shard: built in parallel
+    /// only if this join is and the shard has several streams.
     std::shared_ptr<IJoin> cloneForShard(
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader,
         SharedHeader right_sample_block_,
-        size_t /*num_shards*/) const override
+        size_t num_streams,
+        size_t /*total_streams*/) const override
     {
-        return cloneWith(table_join_, right_sample_block_, HashJoinBuildLayout::oneBucket(1));
+        return cloneWith(table_join_, right_sample_block_, layoutForShard(num_streams));
+    }
+
+    [[nodiscard]] HashJoinBuildLayout layoutForShard(size_t num_streams) const
+    {
+        return supportParallelJoin() && num_streams > 1 ? HashJoinBuildLayout::twoLevel(num_streams) : HashJoinBuildLayout::oneBucket(1);
     }
 
     /** Add block of data from right hand of JOIN to the map.
