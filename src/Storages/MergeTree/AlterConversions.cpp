@@ -261,8 +261,9 @@ void AlterConversions::addMutationCommand(const IMergeTreeDataPart & part, const
         else if (!part.getColumnsDescription().has(dropped_column_name)
                  && !part.getSerializationInfos().isMissingColumn(dropped_column_name))
         {
-            /// Match the part schema's exact column first, even if the part stores only a default marker for it.
-            /// A physical column `a` can coexist with an independent column `a.b`.
+            /// If the part records `a` as data or a default marker, `DROP COLUMN a` drops only `a` and keeps `a.b`.
+            /// A flattened `a Nested(b UInt8, c UInt8)` has only `a.b` and `a.c`. With no exact `a` in the part,
+            /// allow the drop to match those members by prefix.
             dropped_nested_columns.insert(dropped_column_name);
         }
 
