@@ -579,23 +579,28 @@ def _run(prompt, flagged_sessions):
 
 
 def _review_threads_gate(info, bypass):
-    """(blocked, description) of the review-threads gate from live GitHub state.
+    """(blocked, description, verdict) of the review-threads gate from live state.
 
     The job turns red while the PR has unresolved blocking AI review threads,
     unless the `ignore-unresolved-threads` label bypasses the gate, or `bypass`
     is set. `bypass` is true on a re-run of an already-reviewed commit: re-running
     the job (manually, or by the reconciliation workflow after the threads were
     resolved) is an explicit decision to proceed, so the gate goes green and only
-    records in the description that the threads were bypassed. Raises on API
-    failure (handled as a fail-open infrastructure error by the caller)."""
-    if review_threads_gate_bypassed(fetch_live_labels(info)):
-        return False, "review threads gate bypassed by CI label"
+    records in the description that the threads were bypassed.
+
+    `verdict` is the recorded review state, and reflects the findings only
+    (`REVIEW_STATE_GREEN` iff there is no unresolved blocking thread), not the label
+    or re-run bypass: a verdict recorded under the bypass must not let a later run
+    without it skip the gate. Raises on API failure (the caller fails open)."""
     count = get_unresolved_review_threads_count(pr=info.pr_number, repo=info.repo_name)
+    verdict = REVIEW_STATE_GREEN if count == 0 else REVIEW_STATE_BLOCKED
+    if review_threads_gate_bypassed(fetch_live_labels(info)):
+        return False, "review threads gate bypassed by CI label", verdict
     if count == 0:
-        return False, "all review threads resolved"
+        return False, "all review threads resolved", verdict
     if bypass:
-        return False, f"{count} unresolved review thread(s) bypassed by re-run"
-    return True, f"{count} unresolved review thread(s)"
+        return False, f"{count} unresolved review thread(s) bypassed by re-run", verdict
+    return True, f"{count} unresolved review thread(s)", verdict
 
 
 def review(info, skip_model):
@@ -653,7 +658,7 @@ if __name__ == "__main__":
             # fresh run of a new change (attempt 1) never bypasses, so an empty merge
             # or any other push still gates on the threads.
             is_rerun = str(pr_info.run_attempt or "1").isdigit() and int(pr_info.run_attempt) > 1
-            blocked, description = _review_threads_gate(
+            blocked, description, verdict = _review_threads_gate(
                 pr_info, bypass=reviewed_this_change and is_rerun
             )
             print(f"Review threads gate: blocked [{blocked}] ({description})")
@@ -665,9 +670,7 @@ if __name__ == "__main__":
             # even without a change hash (the diff was not stored) - then the marker
             # just never matches and the change is reviewed again next time.
             if not reviewed_this_change:
-                _post_review_comment(
-                    diff_hash, REVIEW_STATE_BLOCKED if blocked else REVIEW_STATE_GREEN
-                )
+                _post_review_comment(diff_hash, verdict)
             if blocked:
                 status = Result.Status.FAIL
         except Exception as e:

@@ -958,8 +958,15 @@ def should_skip_job(job_name):
     # a blocked verdict is not skipped - the job re-runs, skips the model pass, and
     # re-evaluates the live threads. See `ci/jobs/codex_review_job.py`.
     if job_name == JobNames.CODE_REVIEW and _info_cache.pr_number > 0:
-        state = fetch_review_state(_info_cache)
-        current_hash = _info_cache.change_diff_hash()
+        # Fail open: an API failure reading the review state must not stop the config
+        # run (and with it the whole pipeline). Run `Code Review` instead - it handles
+        # its own infrastructure errors without dropping the downstream matrix.
+        try:
+            state = fetch_review_state(_info_cache)
+            current_hash = _info_cache.change_diff_hash()
+        except Exception as e:  # noqa: BLE001 - do not block configuration on a GH hiccup
+            print(f"WARNING: could not read the review state [{e}] - running Code Review")
+            state, current_hash = None, None
         if (
             state
             and current_hash
