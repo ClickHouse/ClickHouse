@@ -246,6 +246,17 @@ private:
             processImpl<true>(src, dst, size, repeat_time);
             return;
         }
+#elif defined(__aarch64__)
+        if (size <= 1)
+        {
+            if (size == 0)
+                return;
+            if (repeat_time == 1)
+                *dst = *src;
+            else
+                memset(dst, *src, repeat_time);
+            return;
+        }
 #endif
         processImpl<false>(src, dst, size, repeat_time);
     }
