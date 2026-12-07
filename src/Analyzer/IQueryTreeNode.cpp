@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include <Common/CurrentThread.h>
+#include <Common/PODArray.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -429,6 +430,11 @@ IQueryTreeNode::Hash IQueryTreeNode::getTreeHashWithColumnSources(
 
     std::unordered_map<const IQueryTreeNode *, size_t> weak_node_to_identifier;
 
+    /// For the comparison of column sources by identity: the column sources of the columns of the tree
+    /// in the order of the traversal, and the table expressions that are parts of the tree.
+    PODArrayWithStackMemory<const IQueryTreeNode *, 64> column_sources;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> table_expressions_in_tree;
+
     std::vector<std::pair<const IQueryTreeNode *, bool>> nodes_to_process;
     nodes_to_process.emplace_back(this, false);
 
@@ -471,16 +477,40 @@ IQueryTreeNode::Hash IQueryTreeNode::getTreeHashWithColumnSources(
             nodes_to_process.emplace_back(node_to_process_child.get(), false);
         }
 
-        /// With the comparison by identity, the column sources are not hashed: equal columns refer to the same
-        /// column source, or to column sources that are parts of the trees and so are hashed as children.
-        if (column_sources_comparison == ColumnSourcesComparison::ByIdentity)
+        if (column_sources_comparison == ColumnSourcesComparison::ByIdentity && node_to_process->asTableExpression())
+            table_expressions_in_tree.insert(node_to_process);
+
+        const auto * column_node = node_to_process->as<ColumnNode>();
+        if (!column_node)
             continue;
 
-        if (const auto * column_node = node_to_process->as<ColumnNode>())
-        {
-            if (auto source = column_node->getColumnSourceOrNull())
-                nodes_to_process.emplace_back(source.get(), true);
-        }
+        auto source = column_node->getColumnSourceOrNull();
+        if (!source)
+            continue;
+
+        if (column_sources_comparison == ColumnSourcesComparison::ByContent)
+            nodes_to_process.emplace_back(source.get(), true);
+        else
+            column_sources.push_back(source.get());
+    }
+
+    /** With the comparison by identity, the content of the column sources is not hashed. Equal columns refer either
+      * to column sources that are parts of the trees, at the same position, and these are hashed as children,
+      * or to the same column source outside of the trees.
+      *
+      * Of a column source outside of the tree, only the alias is hashed. It tells apart the columns with the same name
+      * of different table expressions: the aliases of the table expressions of a query are unique after the analysis.
+      * Without it all such columns have the same hash, and a hash table of the columns `x` of a thousand
+      * of joined tables is a single chain. It is the same column source for equal columns, so the alias is the same,
+      * also when the aliases are not compared.
+      */
+    for (const auto * source : column_sources)
+    {
+        if (source->alias.empty() || table_expressions_in_tree.contains(source))
+            continue;
+
+        hash_state.update(source->alias.size());
+        hash_state.update(source->alias);
     }
 
     ProfileEvents::increment(ProfileEvents::QueryTreeHashedNodes, hashed_nodes - hashed_nodes_before);
