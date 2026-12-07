@@ -7,42 +7,42 @@
       "versionId": "0eec7c7447848988c0199a96db7a629f1a0b3a67b41472281057aa9e984a0286",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-07T23:17:32.288Z",
+          "updatedAt": "2026-12-07T23:48:23.379Z",
           "fileName": "docs.json",
           "postProcessHash": "97bc41dc9f94e6911b2232bf11bc0093ee69c558446ad929e827895cc2dd4494"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-07T23:17:32.140Z",
+          "updatedAt": "2026-12-07T23:48:23.231Z",
           "fileName": "docs.json",
           "postProcessHash": "97bc41dc9f94e6911b2232bf11bc0093ee69c558446ad929e827895cc2dd4494"
         },
         "ja": {
-          "updatedAt": "2026-12-07T23:17:31.987Z",
+          "updatedAt": "2026-12-07T23:48:23.069Z",
           "fileName": "docs.json",
           "postProcessHash": "97bc41dc9f94e6911b2232bf11bc0093ee69c558446ad929e827895cc2dd4494"
         },
         "fr": {
-          "updatedAt": "2026-12-07T23:17:32.434Z",
+          "updatedAt": "2026-12-07T23:48:23.529Z",
           "fileName": "docs.json",
           "postProcessHash": "97bc41dc9f94e6911b2232bf11bc0093ee69c558446ad929e827895cc2dd4494"
         },
         "es": {
-          "updatedAt": "2026-12-07T23:17:31.885Z",
+          "updatedAt": "2026-12-07T23:48:22.953Z",
           "fileName": "docs.json",
           "postProcessHash": "97bc41dc9f94e6911b2232bf11bc0093ee69c558446ad929e827895cc2dd4494"
         },
         "ar": {
-          "updatedAt": "2026-12-07T23:17:32.362Z",
+          "updatedAt": "2026-12-07T23:48:23.455Z",
           "fileName": "docs.json",
           "postProcessHash": "97bc41dc9f94e6911b2232bf11bc0093ee69c558446ad929e827895cc2dd4494"
         },
         "ru": {
-          "updatedAt": "2026-12-07T23:17:32.213Z",
+          "updatedAt": "2026-12-07T23:48:23.305Z",
           "fileName": "docs.json",
           "postProcessHash": "97bc41dc9f94e6911b2232bf11bc0093ee69c558446ad929e827895cc2dd4494"
         },
         "ko": {
-          "updatedAt": "2026-12-07T23:17:32.067Z",
+          "updatedAt": "2026-12-07T23:48:23.150Z",
           "fileName": "docs.json",
           "postProcessHash": "97bc41dc9f94e6911b2232bf11bc0093ee69c558446ad929e827895cc2dd4494"
         }
@@ -47041,47 +47041,47 @@
     },
     {
       "fileId": "4c0ccf1cfff6cc7286212117a4368e6f33fabef33041081f4cf9b43391ab0766",
-      "versionId": "4f131d66e152225c49a3da1ad38c40bdfb43d1c26dc98fabe37b2fb5f6fd3289",
+      "versionId": "902ac00455d65926c9e5c6802b188eac3ed8df6552366f0ae07c37d3e9dc622b",
       "translations": {
-        "es": {
-          "updatedAt": "2026-10-16T03:19:02.598Z",
-          "fileName": "es/products/cloud/guides/production-readiness.mdx",
-          "postProcessHash": "466a8fd6631bdb0c759af3525f0cf6e121df39351ddaf810bded193470eec4c1"
+        "ar": {
+          "updatedAt": "2026-12-07T23:48:28.658Z",
+          "fileName": "ar/products/cloud/guides/production-readiness.mdx",
+          "postProcessHash": "15f76b350e799ffce5447aebc61fa02e78c27dbf9db3d82278e2a14b026c5d30"
         },
         "ja": {
-          "updatedAt": "2026-10-16T03:19:02.599Z",
+          "updatedAt": "2026-12-07T23:48:28.658Z",
           "fileName": "ja/products/cloud/guides/production-readiness.mdx",
-          "postProcessHash": "df2eca0762200c0c480aa4dc3397310bd50d2d0cd10922d85a25264d349b7e5b"
-        },
-        "ko": {
-          "updatedAt": "2026-10-16T03:19:02.599Z",
-          "fileName": "ko/products/cloud/guides/production-readiness.mdx",
-          "postProcessHash": "c9e5fb1b2261d9cf07a15cee95119213c40028cc17f7c37fea2e791146424438"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-10-16T03:19:02.600Z",
-          "fileName": "pt-BR/products/cloud/guides/production-readiness.mdx",
-          "postProcessHash": "37218f171693110c0562732a8ccacd809d470db775972d8266428e664cf4838f"
+          "postProcessHash": "e7f06c7992ee5a0127f641a9b220211c1c1a8c50011873cbeb1bf20fec6d2251"
         },
         "ru": {
-          "updatedAt": "2026-10-16T03:19:02.600Z",
+          "updatedAt": "2026-12-07T23:48:28.659Z",
           "fileName": "ru/products/cloud/guides/production-readiness.mdx",
-          "postProcessHash": "bf46099ebd0e4e87cec1c108b8ab0bd138d9af67c3be756f9cbda0db9093ffb9"
+          "postProcessHash": "b66f958e9ffe886bb3c493a8ace0f614efe9471a0956ceb401e0c5d243eddde7"
         },
         "zh": {
-          "updatedAt": "2026-10-16T03:19:02.601Z",
+          "updatedAt": "2026-12-07T23:48:28.659Z",
           "fileName": "zh/products/cloud/guides/production-readiness.mdx",
-          "postProcessHash": "4908cf8ad7435a40cc67f5f13a4f020f993c48e6f4754088995ce8cf78ad184a"
+          "postProcessHash": "c4174c200d64555bf3dffd485f9bfc296073b381555d8a570465e5169834c26b"
         },
-        "ar": {
-          "updatedAt": "2026-10-16T03:19:02.601Z",
-          "fileName": "ar/products/cloud/guides/production-readiness.mdx",
-          "postProcessHash": "b0b9cb1cbef70d6c529f34f0f86bc12a58e94717685eae6e2c5f1e2333e5e4d5"
+        "pt-BR": {
+          "updatedAt": "2026-12-07T23:48:28.659Z",
+          "fileName": "pt-BR/products/cloud/guides/production-readiness.mdx",
+          "postProcessHash": "025cd072bad836903b2631999f63ff51636e1d3797aa8faf8e8e2444c6cb883c"
+        },
+        "es": {
+          "updatedAt": "2026-12-07T23:48:28.660Z",
+          "fileName": "es/products/cloud/guides/production-readiness.mdx",
+          "postProcessHash": "cccd03668d6b710b1d4b37db96a2295ed68bf234d041b4c42780935bebdd68d6"
         },
         "fr": {
-          "updatedAt": "2026-10-16T03:19:02.602Z",
+          "updatedAt": "2026-12-07T23:48:28.660Z",
           "fileName": "fr/products/cloud/guides/production-readiness.mdx",
-          "postProcessHash": "2ef778fed5cfaebc83b04d9840a696bcce7ab30472663e804ccd00d8cfec6fbb"
+          "postProcessHash": "ec22abe5ef76f1b3f4256bafcae9c98b9764994dd02044a4079e2a7b8263d372"
+        },
+        "ko": {
+          "updatedAt": "2026-12-07T23:48:28.660Z",
+          "fileName": "ko/products/cloud/guides/production-readiness.mdx",
+          "postProcessHash": "8be8445a02dd404dfeb4dcc7c9aad4512d9412d1e990e0c8e739e7742f1fa088"
         }
       },
       "fileName": "products/cloud/guides/production-readiness.mdx"
