@@ -44,6 +44,10 @@ struct CompressionCodecFamilyProperties
     /// interpret the values and so applies to any type (e.g. `ZSTD`). Used by `FirstApplicable` to choose among
     /// alternatives: the choice must not depend on catching the exception the creator throws for a wrong type.
     std::function<bool(const IDataType & type)> is_applicable_to_type = {};
+
+    /// The settings that enable particular variants of the family in addition to the setting of the family itself, see
+    /// `ICompressionCodec::getVariantGateSettingName`. Declared here so that `getGateSettingNames` lists them.
+    Strings variant_gate_setting_names = {};
 };
 
 struct CodecValidationSettings
@@ -145,7 +149,7 @@ public:
     /// For a caller that creates a codec chain without the full validation, e.g. `estimateCompressionRatio`.
     static void checkCodecChainIsEnabled(const ASTPtr & ast, const CodecValidationSettings & validation_settings);
 
-    /// Names of the dedicated settings gating registered codec families.
+    /// Names of the dedicated settings gating registered codec families and their variants.
     [[nodiscard]] Strings getGateSettingNames() const;
 
     /// Insert codec information into MutableColumns to show in the system table
@@ -214,8 +218,9 @@ private:
     /// so a lossy alternative would bypass the checks that keep lossy codecs away from a sorting key, a Map or a LowCardinality.
     void validateFirstApplicableAlternative(const ASTPtr & element, const Settings * settings, bool reject_lossy) const;
 
-    /// Throws if the codec family is gated by a setting that is disabled in `settings` (nullptr: accepts every codec).
-    static void checkCodecIsEnabled(const String & family_name, const Settings * settings);
+    /// Throws if the codec family, or the variant of it that `codec` is, is gated by a setting that is disabled in
+    /// `settings` (nullptr: accepts every codec).
+    static void checkCodecIsEnabled(const String & family_name, const ICompressionCodec & codec, const Settings * settings);
 
     /// Name of the gate setting: `enable_<lowercase family>_codec`.
     static String getGateSettingName(const String & family_name);
