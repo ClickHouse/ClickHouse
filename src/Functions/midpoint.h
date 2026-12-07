@@ -285,6 +285,7 @@ private:
                 DataTypeDecimal64,
                 DataTypeDecimal128,
                 DataTypeDecimal256,
+                DataTypeDecimal512,
                 DataTypeDateTime64,
                 DataTypeTime64>; /// these temporal types behave like decimals
 
@@ -319,12 +320,14 @@ private:
                 DataTypeUInt64,
                 DataTypeUInt128,
                 DataTypeUInt256,
+                DataTypeUInt512,
                 DataTypeInt8,
                 DataTypeInt16,
                 DataTypeInt32,
                 DataTypeInt64,
                 DataTypeInt128,
                 DataTypeInt256,
+                DataTypeInt512,
                 DataTypeBFloat16,
                 DataTypeFloat32,
                 DataTypeFloat64,
@@ -387,6 +390,9 @@ struct MidpointImpl
     using ResultType = typename NumberTraits::ResultOfIf<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// `apply` converts both arguments to the result type and only then calculates, so the kernel of the result type
+    /// gives the same on the columns converted in advance (see `FunctionBinaryArithmetic::executeNumeric`).
+    static constexpr bool is_computed_in_result_type = true;
 
     template <typename Result = ResultType>
     static Result apply(A a, B b)

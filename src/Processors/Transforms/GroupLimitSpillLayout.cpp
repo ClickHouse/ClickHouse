@@ -67,7 +67,7 @@ String uniqueColumnName(const Block & header, String name)
 }
 
 template <typename T>
-ColumnPtr clampSeenRows(const ColumnUInt64::Container & counts, UInt64 group_limit_end)
+ColumnPtr clampSeenRows(ColumnUInt64::ContainerView counts, UInt64 group_limit_end)
 {
     auto column = ColumnVector<T>::create(counts.size());
     auto & data = column->getData();
