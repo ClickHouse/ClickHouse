@@ -868,7 +868,7 @@ public:
     }
 
 private:
-    VectorWithMemoryTracking<MemoryLazyBlockRows> groupRowsByBlock(const PaddedPODArray<UInt64> & rows) const
+    VectorWithMemoryTracking<MemoryLazyBlockRows> groupRowsByBlock(PaddedSpan<const UInt64> rows) const
     {
         VectorWithMemoryTracking<MemoryLazyBlockRows> res;
         if (rows.empty())

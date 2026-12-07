@@ -257,6 +257,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.parquet.case_insensitive_column_matching = settings[Setting::input_format_parquet_case_insensitive_column_matching];
     format_settings.parquet.preserve_order = settings[Setting::input_format_parquet_preserve_order];
     format_settings.parquet.filter_push_down = settings[Setting::input_format_parquet_filter_push_down];
+    format_settings.parquet.skip_prewhere_for_matching_row_groups = settings[Setting::input_format_parquet_skip_prewhere_for_matching_row_groups];
     format_settings.parquet.bloom_filter_push_down = settings[Setting::input_format_parquet_bloom_filter_push_down];
     format_settings.parquet.dictionary_filter_push_down = settings[Setting::input_format_parquet_dictionary_filter_push_down];
     format_settings.parquet.footer_read_size = settings[Setting::input_format_parquet_footer_read_size];
@@ -1007,8 +1008,11 @@ void FormatFactory::registerSplitter(const String & format, BucketSplitterCreato
 
 BucketSplitter FormatFactory::getSplitter(const String & format)
 {
-    auto creator = getCreators(format);
-    return creator.bucket_splitter_creator();
+    /// Only `Parquet` registers a splitter. Calling an empty creator throws `std::bad_function_call`.
+    const auto & splitter_creator = getCreators(format).bucket_splitter_creator;
+    if (!splitter_creator)
+        return {};
+    return splitter_creator();
 }
 
 bool FormatFactory::checkIfFormatHasSplitter(const String & format) const
