@@ -620,7 +620,7 @@ See [LIKE/ILIKE queries](#like-ilike-queries-perf).
 Parameter `support_phrase_search` (default: `0`) controls whether the index stores token positions.
 When set to `1`, the index additionally stores positional data (in a `.pos` file) which enables exact phrase matching via direct reads for the [`hasPhrase`](#functions-example-hasphrase) function.
 Storing positions increases the on-disk size of the index and the write cost, so it is opt-in.
-Creating an index with `support_phrase_search = 1` requires the MergeTree setting [`enable_text_index_phrase_search`](/reference/settings/merge-tree-settings/enable#enable_text_index_phrase_search) to be enabled.
+Creating an index with `support_phrase_search = 1` requires the MergeTree setting `enable_text_index_phrase_search` to be enabled.
 Set `support_phrase_search = 0` (the default) to keep the posting-list-only storage; text indexes created without this argument remain position-less.
 The stored positions can be inspected in the column `positions` of the table function [mergeTreeTextIndex](/reference/functions/table-functions/mergeTreeTextIndex).
 
