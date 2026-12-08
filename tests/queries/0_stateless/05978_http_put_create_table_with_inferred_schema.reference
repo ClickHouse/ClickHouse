@@ -1,0 +1,74 @@
+-- disabled by default: the table must exist
+(UNKNOWN_TABLE)
+0
+-- CSV: the names and the types of the columns are inferred
+OK
+c1	Nullable(Int64)
+c2	Nullable(String)
+c3	Nullable(Float64)
+1	one	1.5
+2	two	2.5
+-- the default engine with an empty primary key
+1	1	1
+-- the next upload goes into the existing table
+OK
+3
+-- JSONEachRow
+OK
+id	Nullable(Int64)
+tags	Array(Nullable(String))
+1	['a','b']
+2	[]
+-- Native: the structure is in the data
+OK
+n	UInt32
+s	String
+0	0
+1	1
+2	2
+-- a compressed body
+OK
+id	Nullable(Int64)
+name	Nullable(String)
+1	one
+2	two
+-- the input_format setting overrides the format from the path
+OK
+k	Nullable(Int64)
+v	Nullable(String)
+1	x
+-- the default_table_engine setting
+OK
+Memory
+-- the data read for the schema inference is inserted as well as the rest of a large chunked body
+OK
+100000	4999950000	100000
+-- a deferred 100 Continue response
+OK
+1	deferred
+-- a format without schema inference
+(BAD_ARGUMENTS)
+0
+-- data that does not parse
+(CANNOT_EXTRACT_TABLE_STRUCTURE)
+0
+-- readonly
+(READONLY)
+0
+-- the CREATE TABLE privilege is required
+(ACCESS_DENIED)
+0
+-- the INSERT privilege is required, and no empty table is left without it
+(ACCESS_DENIED)
+0
+-- both privileges
+OK
+1
+-- the INSERT privilege is enough for a table that exists
+OK
+2
+-- an upload over the quota does not create a table
+OK
+(QUOTA_EXCEEDED)
+1
+0

@@ -42,7 +42,7 @@ The connection and source can also be a [connection variable or data source vari
 
 The parameters available depend on the chart type:
 
-**Line and Stacked Bar charts:**
+**Time Series charts (including stacked bars and stacked lines):**
 
 | Parameter                       | Type    | Description                                                      |
 |---------------------------------|---------|------------------------------------------------------------------|
@@ -95,7 +95,7 @@ AND TimestampTime <= toDateTime(fromUnixTimestamp64Milli({endDateMilliseconds:In
 
 ### Time interval macros {#time-interval-macros}
 
-These macros bucket a timestamp column into intervals matching the dashboard granularity. They are typically used in `SELECT` and `GROUP BY` clauses for time series charts. These are only available for Line and Stacked-bar visualizations.
+These macros bucket a timestamp column into intervals matching the dashboard granularity. They are typically used in `SELECT` and `GROUP BY` clauses for time series charts. These are only available for **Time Series** visualizations, including stacked bars and stacked lines.
 
 | Macro                        | Description                                                            |
 |------------------------------|------------------------------------------------------------------------|
@@ -135,7 +135,7 @@ A variable's values can also be interpolated directly as `$name` or `${name}`, w
 
 ClickStack automatically maps result columns to chart elements based on column types. The mapping rules differ by chart type.
 
-### Line and Stacked Bar charts {#line-and-stacked-bar-charts}
+### Time Series charts {#line-and-stacked-bar-charts}
 
 | Role               | Column type                        | Description                                                                                 |
 |--------------------|------------------------------------|---------------------------------------------------------------------------------------------|
