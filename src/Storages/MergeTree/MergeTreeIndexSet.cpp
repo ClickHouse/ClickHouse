@@ -398,6 +398,10 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     if (!filter_dag.predicate)
         return;
 
+    /// the condition finds the columns of the index by name
+    if (hasKeyNameCollision(*filter_dag.predicate, index_description.expression->getActionsDAG(), context))
+        return;
+
     std::vector<FutureSetPtr> sets_to_prepare;
     if (checkDAGUseless(*filter_dag.predicate, context, sets_to_prepare))
         return;

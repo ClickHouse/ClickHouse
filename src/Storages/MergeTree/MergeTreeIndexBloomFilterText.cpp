@@ -19,6 +19,7 @@
 #include <Interpreters/Set.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/convertFieldToType.h>
@@ -1054,6 +1055,10 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexBloomFilterText::createIndexAggregator
 MergeTreeIndexConditionPtr MergeTreeIndexBloomFilterText::createIndexCondition(
         const ActionsDAG::Node * predicate, ContextPtr context) const
 {
+    /// the condition finds the columns of the index by name
+    if (predicate && hasKeyNameCollision(*predicate, index.expression->getActionsDAG(), context))
+        predicate = nullptr;
+
     return std::make_shared<MergeTreeConditionBloomFilterText>(
         predicate, context, index.sample_block, params, tokenizer.get(), getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression));
 }

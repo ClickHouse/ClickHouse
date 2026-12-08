@@ -148,6 +148,10 @@ const ActionsDAG::Node * unwrapLosslessConversion(const ActionsDAG::Node * node,
 /// `total_rows * selectivity`, and `total_rows` counts whole parts, mark ranges included whether the
 /// index selected them or not. Pruning is carried by a separate estimate,
 /// `RowEstimateSource::PrimaryIndex`, which is used only when column statistics are missing.
+/// Index analysis finds the nodes of a key by name, and a column can have the name of an expression, e.g. `lower(s)`.
+/// True if a node of `expression` has the name of a node of the key but reads other columns: it is not that key node.
+bool hasKeyNameCollision(const ActionsDAG::Node & expression, const ActionsDAG & key_dag, const ContextPtr & context);
+
 template <typename RPNElement>
 struct RPNBuilderTraits
 {

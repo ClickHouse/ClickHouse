@@ -201,6 +201,62 @@ String getColumnNameWithoutAlias(const ActionsDAG::Node & node, const ContextPtr
 
 }
 
+static NameSet getInputNames(const ActionsDAG::Node & root)
+{
+    NameSet names;
+    std::vector<const ActionsDAG::Node *> stack{&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (node->type == ActionsDAG::ActionType::INPUT)
+            names.insert(node->result_name);
+        stack.insert(stack.end(), node->children.begin(), node->children.end());
+    }
+    return names;
+}
+
+bool hasKeyNameCollision(const ActionsDAG::Node & expression, const ActionsDAG & key_dag, const ContextPtr & context)
+{
+    /// only a column with a name like `f(x)` can have the name of an expression
+    auto is_named_like_expression = [](const ActionsDAG::Node * input) { return input->result_name.contains('('); };
+    const bool key_reads_such_column = std::ranges::any_of(key_dag.getInputs(), is_named_like_expression);
+
+    std::unordered_set<const ActionsDAG::Node *> visited;
+    std::vector<const ActionsDAG::Node *> stack{&expression};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        stack.insert(stack.end(), node->children.begin(), node->children.end());
+        /// the arguments of `indexHint` are in the function
+        if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "indexHint")
+        {
+            const auto & adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor &>(*node->function_base);
+            const auto & arguments = typeid_cast<const FunctionIndexHint &>(*adaptor.getFunction()).getActions().getOutputs();
+            stack.insert(stack.end(), arguments.begin(), arguments.end());
+        }
+
+        const bool is_input = node->type == ActionsDAG::ActionType::INPUT;
+        if (node->type == ActionsDAG::ActionType::COLUMN || (is_input ? !is_named_like_expression(node) : !key_reads_such_column))
+            continue;
+
+        for (bool legacy : {false, true})
+        {
+            const auto name = getColumnNameWithoutAlias(*node, context, legacy);
+            for (const auto & key_node : key_dag.getNodes())
+                if (key_node.type != ActionsDAG::ActionType::COLUMN && key_node.result_name == name
+                    && getInputNames(key_node) != getInputNames(*node))
+                    return true;
+        }
+    }
+
+    return false;
+}
+
 RPNBuilderTreeNode::RPNBuilderTreeNode(const ActionsDAG::Node * dag_node_, const ContextPtr & query_context_)
     : WithContext(query_context_)
     , dag_node(dag_node_)
