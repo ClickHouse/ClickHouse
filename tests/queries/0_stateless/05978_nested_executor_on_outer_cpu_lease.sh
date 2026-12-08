@@ -46,7 +46,7 @@ $CLICKHOUSE_CLIENT -m -q "
 run()
 {
     timeout 60 $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_nested_$1" -q "$2
-        SETTINGS workload = '${WORKLOAD}', use_concurrency_control = 1, max_threads = $3, enable_materialized_cte = 1" \
+        SETTINGS workload = '${WORKLOAD}', use_concurrency_control = 1, max_threads = $3, enable_materialized_cte = 1${4:+, $4}" \
         || echo "The query has failed or has not finished"
 }
 
@@ -68,7 +68,8 @@ queries()
     run "dict_$1" "SELECT countIf(dictGet('d', 'v', number) != 0) FROM numbers(10)" 1
 
     echo "dictGet on a direct dictionary with a distributed plan"
-    run "dict_distributed_$1" "SELECT countIf(dictGet('d_distributed', 'v', number) != 0) FROM numbers(10)" 1
+    # A distributed outer query runs without concurrency control, so with no CPU lease: keep it local.
+    run "dict_distributed_$1" "SELECT countIf(dictGet('d_distributed', 'v', number) != 0) FROM numbers(10)" 1 "make_distributed_plan = 0"
 }
 
 echo "A lease that can be parked"
@@ -85,3 +86,13 @@ $CLICKHOUSE_CLIENT -m -q "
 
 echo "A lease that cannot be parked"
 queries not_parkable
+
+echo "The dictionary's plan dispatched remote tasks"
+$CLICKHOUSE_CLIENT -m -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT replaceOne(query_id, '${CLICKHOUSE_DATABASE}_nested_', '') AS q,
+        argMax(ProfileEvents['DistributedPlanRemoteTasks'], event_time_microseconds) > 0 AS distributed
+    FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
+        AND query_id IN ('${CLICKHOUSE_DATABASE}_nested_dict_distributed_parkable', '${CLICKHOUSE_DATABASE}_nested_dict_distributed_not_parkable')
+    GROUP BY q ORDER BY q"
