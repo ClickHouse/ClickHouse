@@ -12233,14 +12233,14 @@ If, at query planning time, the probe side of a JOIN is estimated to produce no 
 When the hash join build side was converted to a FixedHashMap (see `enable_join_fixed_hash_table_conversion`), use that hash map directly as the runtime filter.
 )", 0, \
         {"26.6", false, true, "New setting."}) \
-    DECLARE(Bool, join_runtime_bloom_filter_lazy, false, R"(
+    DECLARE(Bool, join_runtime_bloom_filter_lazy, true, R"(
 Build the bloom filters of JOIN runtime filters in the join, from all the keys of the build side, instead of in every build stream while the build runs. The size of each filter is chosen from the number of keys, so the filter does not fill up.
 
 A `hash` or `parallel_hash` join (see `join_algorithm`) builds the filters from its hash table once the build side is complete, and only if enough probe rows find no match for filtering to pay off. It decides after the first probe rows, and again each time the number of probed rows doubles. Until a filter is built, its runtime filter passes every probe row. A `grace_hash` join, and a `hash` join that switches to it when it spills to disk, builds the filters while it reads the build side, and then shrinks each one to the size that its keys need. Until then, each filter takes about 1 byte per estimated build row. All the filters of a join together take at most as much memory as its hash table holds before it spills (see `max_bytes_before_external_join`). A query under a memory limit may therefore fail earlier than without this setting.
 
 Applies to a join on one or two keys, without `OR` in the `ON` clause and without `ASOF`, whose runtime filter is not sent between servers. A `hash` join on two keys builds the filters only if its hash table keeps the keys, not only their hash, and only if the probe side has at least 6 rows per build key. A probe row may find each of its keys on the build side but not the pair, and then the filters pass it. An exact set of keys (see `join_runtime_filter_exact_values_limit`), a dense bitset and the filter from a fixed hash table (see `join_runtime_filter_from_fixed_hash_table`) are built as without this setting. When statistics from an earlier run (see `join_runtime_filter_size_from_hash_table_stats`), or without them the estimated rows of the build side, show that the keys fit the bloom filter of the build streams, the build streams build it as without this setting.
 )", 0, \
-        {"26.12", false, false, "New setting."}) \
+        {"26.12", false, true, "New setting."}) \
     DECLARE(Bool, enable_join_runtime_filters_index_analysis, true, R"(
 Prune granules on the probe side of a JOIN with the runtime filter collected from the build side, see `enable_join_runtime_filters`.
 Only has an effect if `use_skip_indexes_on_data_read = 1`.

@@ -19,15 +19,11 @@
 
     <!-- 1% and 10% of the probe rows match -->
     <query>SELECT count() FROM (SELECT (r % 10000000) * 2 + (n % 100 >= 1) AS k FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_10m AS b ON f.k = b.k</query>
-    <query>SELECT count() FROM (SELECT (r % 10000000) * 2 + (n % 100 >= 1) AS k FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_10m AS b ON f.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1</query>
     <query>SELECT count() FROM (SELECT (r % 10000000) * 2 + (n % 100 >= 10) AS k FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_10m AS b ON f.k = b.k</query>
-    <query>SELECT count() FROM (SELECT (r % 10000000) * 2 + (n % 100 >= 10) AS k FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_10m AS b ON f.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1</query>
     <query>SELECT count() FROM (SELECT (r % 13000000) * 2 + (n % 100 >= 1) AS k FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_13m AS b ON f.k = b.k</query>
-    <query>SELECT count() FROM (SELECT (r % 13000000) * 2 + (n % 100 >= 1) AS k FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_13m AS b ON f.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1</query>
 
     <!-- Work on each probe row before the join, which a dropped row saves -->
     <query>SELECT count() FROM (SELECT (r % 10000000) * 2 + (n % 100 >= 1) AS k, sipHash64(repeat(toString(r), 8)) AS w FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_10m AS b ON f.k = b.k WHERE w != 0</query>
-    <query>SELECT count() FROM (SELECT (r % 10000000) * 2 + (n % 100 >= 1) AS k, sipHash64(repeat(toString(r), 8)) AS w FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_10m AS b ON f.k = b.k WHERE w != 0 SETTINGS join_runtime_bloom_filter_lazy = 1</query>
 
     <drop_query>DROP TABLE IF EXISTS lazy_bloom_fact</drop_query>
     <drop_query>DROP TABLE IF EXISTS lazy_bloom_build_10m</drop_query>
