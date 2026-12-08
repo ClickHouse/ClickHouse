@@ -11,8 +11,10 @@ CREATE TABLE t_obexpr (id UInt64, ts DateTime) ENGINE = MergeTree ORDER BY (id, 
 INSERT INTO t_obexpr SELECT number, toDateTime(1600000000 + number) FROM numbers(100);
 CREATE VIEW v_obexpr AS SELECT id, ts FROM t_obexpr;
 
+-- Without parallel replicas, as the `EXPLAIN` below: with them the local replica has its own sort, so the count does not
+-- show whether the pushdown fired.
 SELECT 'plain column pushdown sorting steps:', countIf(explain LIKE '%Sorting (Sorting for ORDER BY)%')
-FROM (EXPLAIN SELECT id FROM v_obexpr ORDER BY ts DESC LIMIT 10 SETTINGS query_plan_optimize_lazy_materialization = 0);
+FROM (EXPLAIN SELECT id FROM v_obexpr ORDER BY ts DESC LIMIT 10 SETTINGS query_plan_optimize_lazy_materialization = 0, enable_parallel_replicas = 0);
 
 SELECT 'expression ORDER BY sorting steps:', countIf(explain LIKE '%Sorting (Sorting for ORDER BY)%')
 FROM (EXPLAIN SELECT id FROM v_obexpr ORDER BY id % 10 DESC LIMIT 10 SETTINGS query_plan_optimize_lazy_materialization = 0, enable_parallel_replicas = 0);
