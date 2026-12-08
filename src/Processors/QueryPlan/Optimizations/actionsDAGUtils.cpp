@@ -1,4 +1,5 @@
 #include <Common/Exception.h>
+#include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -164,7 +165,7 @@ static bool foldedLambdasMatch(const IColumn & inner, const IColumn & outer, siz
 static bool constantsMatch(
     const IColumn & inner, const IDataType & inner_type, const IColumn & outer, const IDataType & outer_type, size_t max_set_size)
 {
-    if (!inner_type.equals(outer_type))
+    if (!inner_type.equals(outer_type) || inner_type.getName() != outer_type.getName())
         return false;
 
     if (const auto * inner_set = typeid_cast<const ColumnSet *>(&inner))
@@ -198,7 +199,15 @@ static bool constantsMatch(
     if (typeid_cast<const ColumnFunction *>(&inner) || typeid_cast<const ColumnFunction *>(&outer))
         return foldedLambdasMatch(inner, outer, max_set_size);
 
-    return inner[0] == outer[0];
+    if (inner[0] != outer[0])
+        return false;
+
+    /// `Field` equality takes -0.0 for 0.0, and `IDataType::equals` ignores the time zone of a `DateTime`.
+    SipHash inner_hash;
+    SipHash outer_hash;
+    inner.updateHashWithValue(0, inner_hash);
+    outer.updateHashWithValue(0, outer_hash);
+    return inner_hash.get128() == outer_hash.get128();
 }
 
 MatchedTrees::Matches matchTrees(
