@@ -16,7 +16,8 @@ ALTER TABLE t_ttl_negative_destination MODIFY TTL d;
 SELECT toUnixTimestamp(delete_ttl_info_max) FROM system.parts WHERE database = currentDatabase() AND table = 't_ttl_negative_destination' AND active;
 
 ALTER TABLE t_ttl_negative_destination MODIFY SETTING materialize_ttl_recalculate_only = 0;
-ALTER TABLE t_ttl_negative_destination MODIFY TTL d + INTERVAL 30000 DAY;
+-- The new TTL must stay in the future even when the clock is shifted far ahead (the clock offset CI job).
+ALTER TABLE t_ttl_negative_destination MODIFY TTL d + INTERVAL 100000 DAY;
 
 SELECT count() FROM t_ttl_negative_destination;
 
