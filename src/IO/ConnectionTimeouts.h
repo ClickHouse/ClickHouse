@@ -1,10 +1,13 @@
 #pragma once
 
+#include <Common/timespanFromSeconds.h>
 #include <Core/Defines.h>
 #include <Interpreters/Context_fwd.h>
 
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Timespan.h>
+
+#include <chrono>
 
 namespace DB
 {
@@ -49,6 +52,9 @@ struct ConnectionTimeouts
 
     static Poco::Timespan saturate(Poco::Timespan timespan, Poco::Timespan limit);
     [[nodiscard]] ConnectionTimeouts getSaturated(Poco::Timespan limit) const;
+    /// The connect, send and receive timeouts capped at the time left before `deadline`, at least 1 ms.
+    /// A zero timeout, which means no limit, is capped too.
+    [[nodiscard]] ConnectionTimeouts getCappedAt(std::chrono::steady_clock::time_point deadline) const;
 
     /// Timeouts for the case when we have just single attempt to connect.
     static ConnectionTimeouts getTCPTimeoutsWithoutFailover(const Settings & settings);
@@ -77,11 +83,15 @@ APPLY_FOR_ALL_CONNECTION_TIMEOUT_MEMBERS(DECLARE_BUILDER_FOR_MEMBER)
     ConnectionTimeouts & withHTTPKeepAliveMaxRequests(size_t requests);
 };
 
+/// `Poco::Timespan`'s `(seconds, microseconds)` constructor takes `long`, which is only 64 bits
+/// wide on LP64 platforms - on LLP64 ones (Windows) it is 32, and a `size_t` count of seconds
+/// would be truncated. Its microsecond constructor takes a 64-bit `TimeDiff`, so go through
+/// that instead; the resulting span is the same.
 /// NOLINTBEGIN(bugprone-macro-parentheses)
 #define DEFINE_BUILDER_FOR_MEMBER(member, setter_func) \
     inline ConnectionTimeouts & ConnectionTimeouts::setter_func(size_t seconds) \
     { \
-        return setter_func(Poco::Timespan(seconds, 0)); \
+        return setter_func(timespanFromSeconds(seconds)); \
     } \
     inline ConnectionTimeouts & ConnectionTimeouts::setter_func(Poco::Timespan span) \
     { \
@@ -110,7 +120,7 @@ APPLY_FOR_ALL_CONNECTION_TIMEOUT_MEMBERS(SATURATE_MEMBER);
 
 inline ConnectionTimeouts & ConnectionTimeouts::withConnectionTimeout(size_t seconds)
 {
-    return withConnectionTimeout(Poco::Timespan(seconds, 0));
+    return withConnectionTimeout(timespanFromSeconds(seconds));
 }
 
 inline ConnectionTimeouts & ConnectionTimeouts::withConnectionTimeout(Poco::Timespan span)

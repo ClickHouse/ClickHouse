@@ -127,7 +127,7 @@ class GH:
                 # head ref. Falling back to `repos/{repo}/commits/{sha}` would
                 # reintroduce the 300-entry cap this branch exists to avoid, so a
                 # large PR could silently lose changed test files and turn the
-                # merge-queue flaky check into a false green. Fail closed instead:
+                # merge-queue targeted checks into a false green. Fail closed instead:
                 # a merge-queue run always corresponds to exactly one PR, so a
                 # missing linked PR number is a real fault, not a skip condition.
                 raise RuntimeError(
@@ -870,6 +870,48 @@ class GH:
         return threads
 
     @classmethod
+    def list_pr_referencing_issues(cls, pr=None, repo=None, verbose=False):
+        """Return the issues, open and closed, whose body or comments link to a PR.
+
+        Reads the cross-reference events of the PR timeline, which GitHub records when the issue
+        is created, so unlike the search API it also returns issues created seconds ago.
+        """
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        if not pr:
+            pr = _Environment.get().PR_NUMBER
+        owner, name = repo.split("/", 1)
+
+        query = (
+            "query($owner:String!,$name:String!,$pr:Int!,$after:String){"
+            "repository(owner:$owner,name:$name){"
+            "pullRequest(number:$pr){"
+            "timelineItems(first:100,after:$after,itemTypes:[CROSS_REFERENCED_EVENT]){"
+            "pageInfo{hasNextPage endCursor}"
+            "nodes{... on CrossReferencedEvent{source{__typename "
+            "... on Issue{number title url state stateReason createdAt author{login}}"
+            "}}}}}}}"
+        )
+
+        issues = {}
+        cursor = None
+        while True:
+            variables = {"owner": owner, "name": name, "pr": int(pr)}
+            if cursor is not None:
+                variables["after"] = cursor
+            data = cls._gh_graphql_json(query, variables, verbose=verbose)
+            page = data["data"]["repository"]["pullRequest"]["timelineItems"]
+            for node in page["nodes"]:
+                source = node.get("source") or {}
+                if source.get("__typename") == "Issue":
+                    source.pop("__typename")
+                    issues[source["url"]] = source
+            if not page["pageInfo"]["hasNextPage"]:
+                break
+            cursor = page["pageInfo"]["endCursor"]
+        return list(issues.values())
+
+    @classmethod
     def post_pr_line_comment(
         cls,
         body_file,
@@ -1525,6 +1567,43 @@ class GH:
 
         cmd = f"gh pr diff {pr} --repo {repo}"
         return Shell.get_output(cmd, verbose=True)
+
+    @classmethod
+    def get_change_diff(cls, pr, head_sha="", repo=None) -> Dict[str, str]:
+        """The change of pull request `pr` up to `head_sha`, as GitHub compares it with
+        the base branch. An empty `head_sha` is the current head of the pull request.
+
+        Returns the unified diff as `diff` and the commits it is between: `head_sha`,
+        `base_sha` (the base branch commit of the pull request) and `merge_base_sha`
+        (the commit the diff starts from). Raises if GitHub does not return them.
+        """
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        metadata = json.loads(
+            cls.get_output_with_retries(f"gh api repos/{repo}/pulls/{pr}", strict=True)
+        )
+        base_sha = metadata["base"]["sha"]
+        head_sha = head_sha or metadata["head"]["sha"]
+        compare = f"gh api repos/{repo}/compare/{base_sha}...{head_sha}"
+        merge_base_sha = cls.get_output_with_retries(
+            f"{compare} --jq .merge_base_commit.sha", strict=True
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            # Written to a file, so that the diff is not stripped as the output is.
+            diff_path = Path(tmp_dir) / "change.diff"
+            # GitHub generates a large diff in the background for a later request.
+            cls.get_output_with_retries(
+                f"{compare} -H 'Accept: application/vnd.github.diff' > {shlex.quote(str(diff_path))}",
+                strict=True,
+                retries=6,
+            )
+            diff = diff_path.read_text(encoding="utf8", errors="replace")
+        return {
+            "head_sha": head_sha,
+            "base_sha": base_sha,
+            "merge_base_sha": merge_base_sha,
+            "diff": diff,
+        }
 
     @classmethod
     def update_pr_body(cls, new_body=None, body_file=None, pr=None, repo=None):
@@ -2355,6 +2434,37 @@ if __name__ == "__main__":
         help="GraphQL node id of the review thread (from list-pr-review-threads)",
     )
 
+    referencing_parser = subparsers.add_parser(
+        "list-pr-referencing-issues",
+        help="List issues, open and closed, that link to a PR (prints JSON to stdout)",
+    )
+    referencing_parser.add_argument("--pr", type=int, default=None, help="PR number")
+    referencing_parser.add_argument(
+        "--repo", default=None, help="Repository in owner/repo format"
+    )
+
+    issue_parser = subparsers.add_parser(
+        "create-issue",
+        help="Create an issue with the title and body read from files (prints its URL)",
+    )
+    issue_parser.add_argument(
+        "--title-file", required=True, dest="title_file", help="File with the issue title"
+    )
+    issue_parser.add_argument(
+        "--body-file", required=True, dest="body_file", help="File with the Markdown body"
+    )
+    issue_parser.add_argument(
+        "--label", action="append", default=[], dest="labels", help="Label, may be repeated"
+    )
+    issue_parser.add_argument(
+        "--related",
+        default=None,
+        help="URL to add as a `Related:` line unless the body already contains it",
+    )
+    issue_parser.add_argument(
+        "--repo", default=None, help="Repository in owner/repo format"
+    )
+
     args = parser.parse_args()
 
     if args.command == "post-or-update":
@@ -2418,6 +2528,36 @@ if __name__ == "__main__":
     elif args.command == "unresolve-pr-review-thread":
         ok = GH.unresolve_pr_review_thread(args.thread_id)
         sys.exit(0 if ok else 1)
+    elif args.command == "list-pr-referencing-issues":
+        kwargs = {}
+        if args.pr is not None:
+            kwargs["pr"] = args.pr
+        if args.repo is not None:
+            kwargs["repo"] = args.repo
+        print(json.dumps(GH.list_pr_referencing_issues(**kwargs), indent=2))
+        sys.exit(0)
+    elif args.command == "create-issue":
+        with open(args.title_file, "r", encoding="utf-8") as f:
+            title = " ".join(f.read().split())
+        with open(args.body_file, "r", encoding="utf-8") as f:
+            body = f.read()
+        if not title:
+            print(f"ERROR: Empty title in {args.title_file}")
+            sys.exit(1)
+        # Move the link to a line of its own at the end: GitHub does not link a URL in code or a comment.
+        if args.related:
+            related_line = r"^Related: " + re.escape(args.related) + r"[ \t]*$\n?"
+            body = re.sub(related_line, "", body, flags=re.MULTILINE)
+            body = body.rstrip() + f"\n\nRelated: {args.related}\n"
+        # `create_issue` truncates a longer body, which can cut the `Related:` line.
+        if len(body) > 65536:
+            print(f"ERROR: The body is {len(body)} characters long, GitHub allows 65536")
+            sys.exit(1)
+        url = GH.create_issue(
+            title=title, body=body, labels=args.labels, repo=args.repo or "", verbose=True
+        )
+        print(url)
+        sys.exit(0)
     else:
         parser.print_help()
         sys.exit(1)
