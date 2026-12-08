@@ -1585,10 +1585,11 @@ void dumpDatabaseSchema(
             if (it == values.end())
                 it = values.find("db");
             source = it == values.end() ? std::optional<String>("default") : it->second;
+            /// A value this session cannot see can name any dumped database.
             if (!source)
-                err << "Warning: database " << backQuoteIfNeed(db) << " reads the database of named collection "
-                    << backQuoteIfNeed(identifier->name()) << ", which this session cannot see, so the tables it reads may be "
-                    << "created after their readers; re-run with a session allowed to see secrets to order them.\n";
+                for (const auto & other : dumped)
+                    if (other != db)
+                        read_sources[db].insert(other);
         }
         else if (arguments.size() >= 2)
             source = plainName(*arguments[1]);
