@@ -328,6 +328,8 @@ bool HashJoin::earlyRoundMayFree() const
 
 bool HashJoin::limitReached() const { return build_state->limit_reached.load(std::memory_order_relaxed); }
 
+bool HashJoin::checksLimits() const { return build_state->checks_limits.load(std::memory_order_relaxed); }
+
 bool HashJoin::stopStream(size_t stream)
 {
     return build_state->streams[stream].stopped.exchange(true, std::memory_order_relaxed);
@@ -364,7 +366,7 @@ std::optional<HashJoin::RoundPlan> HashJoin::sparserPlan(size_t keys, const Roun
 {
     const HashJoinTable & table = *data->tables.front();
     const size_t buckets = table.roundBuckets();
-    if (!plan.bucket_cells || plan.robin_hood)
+    if (!buckets || !plan.bucket_cells || plan.robin_hood)
         return {};
     /// `shouldUseJoinPrefetch` treats a table up to this size as cache resident. The lookups in such a table do not wait for
     /// memory, so the longer probe chains of a higher fill make them slower. The lookups in a larger two-level map wait for
@@ -753,8 +755,10 @@ void HashJoin::addWaitingBlock(
     HashJoinWaitingBlock & waiting = prepared.waiting;
 
     const size_t stored_bytes = stored.allocatedBytes();
-    const size_t block_bytes = JoinSpillBudget::add(stored_bytes, waiting.bytes);
-    if (spill_check == SpillCheck::Refuse && !state.unlimited)
+    const size_t prepared_bytes = waiting.bytes;
+    const size_t block_bytes = JoinSpillBudget::add(stored_bytes, prepared_bytes);
+    const bool checks_budget = spill_check == SpillCheck::Refuse && !state.unlimited;
+    if (checks_budget)
     {
         /// The block needs room for the smallest tables of the next round. The round takes larger ones if they fit then.
         const size_t next_round_min = state.next_round_min_bytes.load(std::memory_order_relaxed);
@@ -824,6 +828,13 @@ void HashJoin::addWaitingBlock(
 
     if (state.string_keys)
         state.waiting_key_bytes.fetch_add(keyColumnBytes(prepared.key_columns), std::memory_order_relaxed);
+
+    /// A waiting block keeps metadata, such as the key columns that the join does not store, until a round inserts it, and the
+    /// round may copy as much again into its arenas. Nothing refuses an unchecked block, so a round runs once that and one more
+    /// block like this one would not fit in the memory the query has left.
+    if (!checks_budget && prepared_bytes
+        && JoinSpillBudget::add(data->waiting_size.load(std::memory_order_relaxed), block_bytes) > getQueryHardRoom())
+        state.round_wanted.store(true, std::memory_order_relaxed);
 
     const size_t waiting_rows = state.waiting_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
     /// One stream refreshes the estimate each time the waiting rows grow by 1/16. Another one that comes meanwhile goes on.
@@ -1260,11 +1271,13 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
     };
     RoundPlan plan = with_old_buffers(planRound(keys));
     const bool checks_budget = spill_check == SpillCheck::Refuse && !state.unlimited;
-    /// The last round takes the sparser tables if they fit, and a smaller plan only if `plan` does not. Without a budget, a
-    /// one-bucket map takes them in every round. A one-bucket map of `keepPlannedTableSize` never takes them.
+    const bool cannot_spill = state.unlimited && !right_blocks_may_be_taken;
+    /// The last round takes the sparser tables if they fit, and a smaller plan only if `plan` does not. A join that cannot spill
+    /// takes them as a join with a budget does. Without a budget, a one-bucket map takes them in every round. A one-bucket map of
+    /// `keepPlannedTableSize` never takes them.
     std::optional<RoundPlan> sparser;
-    const bool takes_sparser
-        = buckets == 1 ? !keeps_planned_table_size && ((last && checks_budget) || state.unlimited) : last && checks_budget;
+    const bool takes_sparser = buckets == 1 ? !keeps_planned_table_size && ((last && checks_budget) || state.unlimited)
+                                            : last && (checks_budget || cannot_spill);
     if (!round->checks_limits && takes_sparser)
         if (const auto candidate = sparserPlan(keys, plan))
             sparser = with_old_buffers(*candidate);
