@@ -65,19 +65,29 @@ mpg	true	1	false
 mpt	true	1	false
 geom	true	1	false
 id	Int(bitWidth=64, isSigned=false)
-pt	String
-ls	String
-pg	String
-mls	String
-mpg	String
-mpt	String
-geom	String
+pt	None
+ls	None
+pg	None
+mls	None
+mpg	None
+mpt	None
+geom	None
 ls None
 mls None
 mpg None
 mpt None
 pg None
 pt None
+--- default: WKB is binary, not UTF-8 text
+pt binary
+ls binary
+pg binary
+mls binary
+mpg binary
+mpt binary
+geom binary
+s	String
+pt	None
 --- output_format_parquet_geometadata = 0
 1	DOUBLE	None
 2	DOUBLE	None
@@ -91,3 +101,8 @@ geom	Geometry
 ls	LineString					
 0	(1,2)	[]
 1	\N	[]
+--- Iceberg format version 3
+1	(1,2)
+geom	None
+1	(1,2)
+geom	Geometry(crs=)
