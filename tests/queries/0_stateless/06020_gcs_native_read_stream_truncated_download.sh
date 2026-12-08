@@ -14,6 +14,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BUILT=$(${CLICKHOUSE_CLIENT} -q "SELECT value FROM system.build_options WHERE name='USE_GOOGLE_CLOUD'")
 [ "$BUILT" = "1" ] || { printf '32768\nGOOGLE_CLOUD_ERROR\n'; exit 0; }
 
+# The table is in a database of the `Memory` engine, which keeps no metadata: its disk is the fake API
+# below, so a table that outlives the test could not be loaded once the API is gone, and the server
+# would not start again. The stress test makes such tables: it tells the server to ignore a part of
+# the `DROP` queries, and its AST fuzzer runs `CREATE` queries of its own under other table names.
+MEMORY_DATABASE="${CLICKHOUSE_DATABASE}_memory"
+${CLICKHOUSE_CLIENT} -q "CREATE DATABASE ${MEMORY_DATABASE} ENGINE = Memory"
+CLICKHOUSE_CLIENT=${CLICKHOUSE_CLIENT/--database=$CLICKHOUSE_DATABASE/--database=$MEMORY_DATABASE}
+
 # A fake GCS JSON API on 127.0.0.1 serves one bucket from memory; flipped, it cuts a ranged download
 # short of its announced length and closes the connection. It is a plain background job writing its
 # port into a fifo, not a process substitution: the shell of a substitution reaps the signal of the
@@ -116,4 +124,5 @@ ${CLICKHOUSE_CLIENT} -q "SELECT x FROM gcs_stream LIMIT 1 SETTINGS ${S};" 2>&1 |
 # `disk_transaction_wait_for_blob_removal=false`, so the killer thread would outlive the fixture.
 ${CLICKHOUSE_CURL} -s "http://127.0.0.1:${PORT}/normal" > /dev/null
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE gcs_stream SYNC;
-SYSTEM WAIT BLOBS CLEANUP 'gcs_${CLICKHOUSE_DATABASE}';"
+SYSTEM WAIT BLOBS CLEANUP 'gcs_${CLICKHOUSE_DATABASE}';
+DROP DATABASE ${MEMORY_DATABASE} SYNC;"
