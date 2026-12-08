@@ -1,0 +1,23 @@
+0
+1.5
+0
+0
+0
+[1,true]
+0
+0
+0
+0
+1.5
+0
+0
+0
+0
+(11,2222,0,0)
+[('a',1)]
+0
+0
+cannot convert Int64 value 33333333 to Int16
+value 300 is out of bounds of type Int8
+cannot read Int32 value from JSON element: [1]
+cannot convert Int64 value 300 to Int8
