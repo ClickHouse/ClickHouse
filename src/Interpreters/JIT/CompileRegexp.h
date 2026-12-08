@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/RegexpJIT/RegexpProgram.h>
 #include <Interpreters/JIT/callJITFunction.h>
 
 #include <cstdint>
@@ -57,6 +58,28 @@ struct RegexpJITMatcher
 /// rarely-used patterns are not compiled).
 RegexpJITMatcher getRegexpJITMatcher(
     const std::string & pattern, bool case_insensitive, bool dot_all, size_t min_count_to_compile);
+
+/// Signature of a compiled token matcher, see `getRegexpJITTokenMatcher`. The string is `[begin, end)`.
+using JITRegexpTokenMatcherFunc = size_t (*)(const uint8_t * begin, const uint8_t * end);
+
+struct RegexpJITTokenMatcher
+{
+    /// Call it through `callJITFunction`.
+    JITRegexpTokenMatcherFunc func = nullptr;
+    /// Keeps the compiled module (and its `CHJIT` instance) alive while the caller holds this handle.
+    std::shared_ptr<void> keep_alive;
+
+    explicit operator bool() const { return func != nullptr; }
+};
+
+/// Get a JIT matcher that returns the length of the longest match of `pattern` at the start of the string that ends at
+/// a token end, or 0 if there is none: the match is not empty, its last byte is not in `separators`, and a byte of
+/// `separators` or the end of the string follows it. The matches are those of RE2 with `longest_match`, in Latin-1 mode
+/// if `latin1`, otherwise in UTF-8 mode, and the result equals RE2 on any input (see `tryCompileToTokenProgram`).
+/// Returns an empty handle if the pattern is not in the supported subset or the embedded compiler is disabled. The
+/// matcher is cached in the compiled-expression cache, or in a small cache of the process if there is none.
+RegexpJITTokenMatcher getRegexpJITTokenMatcher(
+    const std::string & pattern, bool case_insensitive, bool latin1, const RegexpJIT::CharSet & separators);
 
 /// Drop the static `CHJIT` instance used for compiled regular expressions (see `resetExpressionJITInstance`).
 void resetRegexpJITInstance();
