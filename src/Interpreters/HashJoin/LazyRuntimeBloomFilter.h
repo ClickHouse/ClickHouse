@@ -114,7 +114,6 @@ private:
     RuntimeBloomFiltersOfKeyColumns filters;
     const size_t keys;
     const double unmatched_probe_ns;
-    /// Zero if no filter size satisfies the fill limit.
     const size_t filter_bytes;
 
     std::atomic<State> state = State::Deciding;

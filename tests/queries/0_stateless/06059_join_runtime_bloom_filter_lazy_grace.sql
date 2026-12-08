@@ -42,65 +42,42 @@ SELECT 3000000 + number, number * 1013, (number + 1) * 1013 * 7 + 3, 30000 + num
 
 
 SELECT '-- join kinds, UInt64 key';
-SELECT 'INNER k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_inner_k_0';
-SELECT 'INNER k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_k_1';
-SELECT 'INNER ANY k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER ANY JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_inner_any_k_0';
-SELECT 'INNER ANY k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER ANY JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_any_k_1';
-SELECT 'RIGHT k', 0, count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_right_k_0';
-SELECT 'RIGHT k', 1, count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_right_k_1';
-SELECT 'LEFT SEMI k', 0, count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT SEMI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_left_semi_k_0';
-SELECT 'LEFT SEMI k', 1, count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT SEMI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_left_semi_k_1';
-SELECT 'RIGHT SEMI k', 0, count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT SEMI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_right_semi_k_0';
-SELECT 'RIGHT SEMI k', 1, count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT SEMI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_right_semi_k_1';
-SELECT 'RIGHT ANTI k', 0, count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT ANTI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_right_anti_k_0';
-SELECT 'RIGHT ANTI k', 1, count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT ANTI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_right_anti_k_1';
+SELECT 'INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_inner_k';
+SELECT 'INNER ANY k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER ANY JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_inner_any_k';
+SELECT 'RIGHT k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_right_k';
+SELECT 'LEFT SEMI k', count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT SEMI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_left_semi_k';
+SELECT 'RIGHT SEMI k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT SEMI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_right_semi_k';
+SELECT 'RIGHT ANTI k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_grace_probe AS p RIGHT ANTI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_right_anti_k';
 -- The build streams keep the inverted filter for `LEFT ANTI`.
-SELECT 'LEFT ANTI k', 0, count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT ANTI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_anti_0';
-SELECT 'LEFT ANTI k', 1, count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT ANTI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_anti_1';
+SELECT 'LEFT ANTI k', count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT ANTI JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_grace_anti';
 
 SELECT '-- key types';
-SELECT 'INNER k32', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_inner_k32_0';
-SELECT 'INNER k32', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_k32_1';
-SELECT 'INNER s', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.s = b.s SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_inner_s_0';
-SELECT 'INNER s', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.s = b.s SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_s_1';
-SELECT 'INNER fs16', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.fs16 = b.fs16 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_inner_fs16_0';
-SELECT 'INNER fs16', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.fs16 = b.fs16 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_fs16_1';
-SELECT 'INNER lcs', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.lcs = b.lcs SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_inner_lcs_0';
-SELECT 'INNER lcs', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.lcs = b.lcs SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_lcs_1';
--- A `Nullable` key on either side rules out a lazy Bloom filter.
-SELECT 'INNER k nk', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.nk SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_inner_k_nk_0';
-SELECT 'INNER k nk', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.nk SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_k_nk_1';
-SELECT 'INNER nk', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.nk = b.nk SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_nullable_0';
-SELECT 'INNER nk', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.nk = b.nk SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_nullable_1';
+SELECT 'INNER k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k32 = b.k32 SETTINGS log_comment = 'lazy_grace_inner_k32';
+SELECT 'INNER s', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.s = b.s SETTINGS log_comment = 'lazy_grace_inner_s';
+SELECT 'INNER fs16', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.fs16 = b.fs16 SETTINGS log_comment = 'lazy_grace_inner_fs16';
+SELECT 'INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.lcs = b.lcs SETTINGS log_comment = 'lazy_grace_inner_lcs';
+-- A `Nullable` key on either side keeps the filter in the build streams.
+SELECT 'INNER k nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.nk SETTINGS log_comment = 'lazy_grace_inner_k_nk';
+SELECT 'INNER nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.nk = b.nk SETTINGS log_comment = 'lazy_grace_nullable';
 
 SELECT '-- two keys';
-SELECT 'INNER k k2', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_inner_k_k2_0';
-SELECT 'INNER k k2', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_k_k2_1';
-SELECT 'INNER s k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.s = b.s AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_inner_s_k_0';
-SELECT 'INNER s k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.s = b.s AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_s_k_1';
-SELECT 'LEFT SEMI lcs k32', 0, count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT SEMI JOIN lazy_grace_build AS b ON p.lcs = b.lcs AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_left_semi_lcs_k32_0';
-SELECT 'LEFT SEMI lcs k32', 1, count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT SEMI JOIN lazy_grace_build AS b ON p.lcs = b.lcs AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_left_semi_lcs_k32_1';
+SELECT 'INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_grace_inner_k_k2';
+SELECT 'INNER s k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.s = b.s AND p.k = b.k SETTINGS log_comment = 'lazy_grace_inner_s_k';
+SELECT 'LEFT SEMI lcs k32', count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT SEMI JOIN lazy_grace_build AS b ON p.lcs = b.lcs AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_grace_left_semi_lcs_k32';
 -- A join on three keys keeps the filters of the build streams.
-SELECT 'INNER k k2 k32', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_inner_three_keys_0';
-SELECT 'INNER k k2 k32', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_three_keys_1';
+SELECT 'INNER k k2 k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_grace_inner_three_keys';
 
 SELECT '-- 4 buckets, and buckets that split while the build runs';
-SELECT 'INNER k, 4 buckets', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, grace_hash_join_initial_buckets = 4, log_comment = 'lazy_grace_inner_k_4_buckets_0';
-SELECT 'INNER k, 4 buckets', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, grace_hash_join_initial_buckets = 4, log_comment = 'lazy_grace_inner_k_4_buckets_1';
-SELECT 'INNER k k2, 4 buckets', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, grace_hash_join_initial_buckets = 4, log_comment = 'lazy_grace_inner_k_k2_4_buckets_0';
-SELECT 'INNER k k2, 4 buckets', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, grace_hash_join_initial_buckets = 4, log_comment = 'lazy_grace_inner_k_k2_4_buckets_1';
-SELECT 'INNER k, rehash', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_rehash_0';
-SELECT 'INNER k, rehash', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_rehash_1';
+SELECT 'INNER k, 4 buckets', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS grace_hash_join_initial_buckets = 4, log_comment = 'lazy_grace_inner_k_4_buckets';
+SELECT 'INNER k k2, 4 buckets', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS grace_hash_join_initial_buckets = 4, log_comment = 'lazy_grace_inner_k_k2_4_buckets';
+SELECT 'INNER k, rehash', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_rehash';
 
 SELECT '-- a hash join that spills hands its filters to the grace hash join';
-SELECT 'spill INNER k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, join_algorithm = 'hash', max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_spill_k_0';
-SELECT 'spill INNER k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, join_algorithm = 'hash', max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_spill_k_1';
-SELECT 'spill INNER k k2', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, join_algorithm = 'hash', max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_spill_k_k2_0';
-SELECT 'spill INNER k k2', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, join_algorithm = 'hash', max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_spill_k_k2_1';
+SELECT 'spill INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_spill_k';
+SELECT 'spill INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 100000, log_comment = 'lazy_grace_spill_k_k2';
 
 SELECT '-- a fill limit that the filter exceeds before any halving: no filter';
-SELECT 'max ratio', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, join_runtime_bloom_filter_max_ratio_of_set_bits = 0.00001, log_comment = 'lazy_grace_max_ratio_0';
-SELECT 'max ratio', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, join_runtime_bloom_filter_max_ratio_of_set_bits = 0.00001, log_comment = 'lazy_grace_max_ratio_1';
+SELECT 'max ratio', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_max_ratio_of_set_bits = 0.1, log_comment = 'lazy_grace_max_ratio';
 
 SELECT '-- profile events: queries, deferred, built, not built';
 SYSTEM FLUSH LOGS query_log;

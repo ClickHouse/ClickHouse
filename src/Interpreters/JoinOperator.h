@@ -22,7 +22,7 @@ struct SharedRuntimeFilterDescriptor
     /// The filter keeps its original type when the planner casts the join keys and updates `common_type`.
     DataTypePtr filter_type;
     UInt64 stream_bloom_filter_bytes = 0;
-    bool stream_bloom_filter_fits_expected_keys = false;
+    bool defer_bloom_filter_to_join = false;
     std::optional<UInt64> probe_rows_estimate;
     std::optional<UInt64> build_rows_estimate;
 };
@@ -147,7 +147,7 @@ struct JoinSettings
     bool enable_robin_hood_hash_under_memory_pressure;
     bool join_runtime_filter_from_fixed_hash_table;
     /// Deserialized join steps keep Bloom filter construction in the build streams.
-    bool join_runtime_bloom_filter_lazy = false;
+    bool defer_runtime_bloom_filters_to_join = false;
     /// A deserialized plan without these names compares `String` keys exactly.
     bool enable_packed_string_keys_in_hash_join;
     UInt64 min_rows_for_packed_string_keys_in_hash_join;

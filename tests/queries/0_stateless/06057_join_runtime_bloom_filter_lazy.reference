@@ -1,75 +1,37 @@
 -- join kinds, UInt64 key
-INNER k	0	2001	9481447120175828064
-INNER k	1	2001	9481447120175828064
-INNER ANY k	0	2001	9481447120175828064
-INNER ANY k	1	2001	9481447120175828064
-RIGHT ANTI k	0	18000	17010584012084474710
-RIGHT ANTI k	1	18000	17010584012084474710
+INNER k	2001	9481447120175828064
+INNER ANY k	2001	9481447120175828064
+RIGHT ANTI k	18000	17010584012084474710
 -- key types
-INNER k32	0	2001	9481447120175828064
-INNER k32	1	2001	9481447120175828064
-INNER f	0	2001	9481447120175828064
-INNER f	1	2001	9481447120175828064
-INNER s, packed	0	2000	16128444389862288873
-INNER s, packed	1	2000	16128444389862288873
-INNER fs	0	2000	16128444389862288873
-INNER fs	1	2000	16128444389862288873
-INNER fs3	0	2001	9481447120175828064
-INNER fs3	1	2001	9481447120175828064
-INNER fs40	0	2000	16128444389862288873
-INNER fs40	1	2000	16128444389862288873
-INNER lcs	0	2000	16128444389862288873
-INNER lcs	1	2000	16128444389862288873
-INNER nk	0	1800	1085363032767967755
-INNER nk	1	1800	1085363032767967755
+INNER k32	2001	9481447120175828064
+INNER f	2001	9481447120175828064
+INNER fs	2000	16128444389862288873
+INNER fs3	2001	9481447120175828064
+INNER fs40	2000	16128444389862288873
+INNER lcs	2000	16128444389862288873
+INNER nk	1800	1085363032767967755
 -- a hash table split into parts
-parallel INNER k	0	2001	9481447120175828064
-parallel INNER k	1	2001	9481447120175828064
-parallel INNER s, packed	0	2000	16128444389862288873
-parallel INNER s, packed	1	2000	16128444389862288873
+parallel INNER k	2001	9481447120175828064
 -- every probe row matches: no filter pays off
-all match	0	200000	12938795352491819895
-all match	1	200000	12938795352491819895
+all match	200000	12938795352491819895
 -- dense keys: a direct-addressed table, with and without the filter from the fixed hash table
-dense m fixed 0	0	2000	16128444389862288873
-dense m fixed 0	1	2000	16128444389862288873
-dense m fixed 0, keys only	0	2000	15588767924352775697
-dense m fixed 0, keys only	1	2000	15588767924352775697
-dense m fixed 1	0	2000	16128444389862288873
-dense m fixed 1	1	2000	16128444389862288873
+dense m fixed 0	2000	16128444389862288873
+dense m fixed 0, keys only	2000	15588767924352775697
+dense m fixed 1	2000	16128444389862288873
 -- statistics that size the filter below the fill limit keep the filter of the build streams
-stats fit	0	2001	9481447120175828064
-stats fit	1	2001	9481447120175828064
+stats fit	2001	9481447120175828064
 -- a build side whose rows fit the filter of the build streams keeps that filter
-rows fit	0	2001	9481447120175828064
-rows fit	1	2001	9481447120175828064
--- a join that spills to disk hands the filter to the grace hash join, which builds it from every key
-spill INNER	0	2001	9481447120175828064
-spill INNER	1	2001	9481447120175828064
--- a fill limit that every filter size from 8 to 16 bits per key exceeds: no filter
-max ratio	0	2001	9481447120175828064
-max ratio	1	2001	9481447120175828064
+rows fit	2001	9481447120175828064
+-- a fill limit that needs more than 16 bits per key keeps the filter of the build streams
+max ratio	2001	9481447120175828064
 -- the filter in EXPLAIN ANALYZE
 1
 -- profile events: queries, deferred, built, never built
-lazy_bloom_0	12	0	0	0
-lazy_bloom_1	12	12	12	0
-lazy_bloom_all_match_0	1	0	0	0
-lazy_bloom_all_match_1	1	1	0	1
-lazy_bloom_dense_fixed_0_0	2	0	0	0
-lazy_bloom_dense_fixed_0_1	2	2	2	0
-lazy_bloom_dense_fixed_1_0	1	0	0	0
-lazy_bloom_dense_fixed_1_1	1	1	0	0
-lazy_bloom_max_ratio_0	1	0	0	0
-lazy_bloom_max_ratio_1	1	1	0	1
-lazy_bloom_nullable_0	1	0	0	0
-lazy_bloom_nullable_1	1	0	0	0
-lazy_bloom_rows_fit_0	1	0	0	0
-lazy_bloom_rows_fit_1	1	0	0	0
-lazy_bloom_spill_0	1	0	0	0
-lazy_bloom_spill_1	1	1	1	0
-lazy_bloom_stats_fit_0	1	0	0	0
-lazy_bloom_stats_fit_1	1	0	0	0
--- the spilling joins switched to the grace hash join
-lazy_bloom_spill_0	1
-lazy_bloom_spill_1	1
+lazy_bloom	10	10	10	0
+lazy_bloom_all_match	1	1	0	1
+lazy_bloom_dense_fixed_0	2	2	2	0
+lazy_bloom_dense_fixed_1	1	1	0	0
+lazy_bloom_max_ratio	1	0	0	0
+lazy_bloom_nullable	1	0	0	0
+lazy_bloom_rows_fit	1	0	0	0
+lazy_bloom_stats_fit	1	0	0	0

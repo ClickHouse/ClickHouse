@@ -30,12 +30,9 @@ INSERT INTO lazy_rows_build_200k SELECT m, m * 1013, m * 7 + 3 FROM (SELECT 1980
 CREATE TABLE lazy_rows_build_400k (m UInt64, k UInt64, k2 UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO lazy_rows_build_400k SELECT m, m * 1013, m * 7 + 3 FROM (SELECT 1980000 + number AS m FROM numbers(400000));
 
-SELECT 'two keys, 10 rows per key', 0, count(), sum(cityHash64(p.m, b.m)) FROM lazy_rows_probe AS p INNER JOIN lazy_rows_build_200k AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_rows_two_keys_10_0';
-SELECT 'two keys, 10 rows per key', 1, count(), sum(cityHash64(p.m, b.m)) FROM lazy_rows_probe AS p INNER JOIN lazy_rows_build_200k AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_rows_two_keys_10_1';
-SELECT 'two keys, 5 rows per key', 0, count(), sum(cityHash64(p.m, b.m)) FROM lazy_rows_probe AS p INNER JOIN lazy_rows_build_400k AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_rows_two_keys_5_0';
-SELECT 'two keys, 5 rows per key', 1, count(), sum(cityHash64(p.m, b.m)) FROM lazy_rows_probe AS p INNER JOIN lazy_rows_build_400k AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_rows_two_keys_5_1';
-SELECT 'one key, 5 rows per key', 0, count(), sum(cityHash64(p.m, b.m)) FROM lazy_rows_probe AS p INNER JOIN lazy_rows_build_400k AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_rows_one_key_5_0';
-SELECT 'one key, 5 rows per key', 1, count(), sum(cityHash64(p.m, b.m)) FROM lazy_rows_probe AS p INNER JOIN lazy_rows_build_400k AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_rows_one_key_5_1';
+SELECT 'two keys, 10 rows per key', count(), sum(cityHash64(p.m, b.m)) FROM lazy_rows_probe AS p INNER JOIN lazy_rows_build_200k AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_rows_two_keys_10';
+SELECT 'two keys, 5 rows per key', count(), sum(cityHash64(p.m, b.m)) FROM lazy_rows_probe AS p INNER JOIN lazy_rows_build_400k AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_rows_two_keys_5';
+SELECT 'one key, 5 rows per key', count(), sum(cityHash64(p.m, b.m)) FROM lazy_rows_probe AS p INNER JOIN lazy_rows_build_400k AS b ON p.k = b.k SETTINGS log_comment = 'lazy_rows_one_key_5';
 
 SELECT '-- profile events: queries, deferred, built, not built';
 SYSTEM FLUSH LOGS query_log;

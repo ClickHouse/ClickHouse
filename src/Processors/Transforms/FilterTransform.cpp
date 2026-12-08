@@ -48,7 +48,6 @@ namespace ErrorCodes
 
 namespace Setting
 {
-    extern const SettingsBool join_runtime_bloom_filter_lazy;
     extern const SettingsBool optimize_constant_columns_after_filter;
 }
 
@@ -470,12 +469,10 @@ FilterTransform::FilterTransform(
         if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "ignore")
             always_false = true;
 
-        const auto query_context = CurrentThread::tryGetQueryContext();
-        if (query_context && query_context->getSettingsRef()[Setting::join_runtime_bloom_filter_lazy])
-            count_rows_before_filtering = std::ranges::any_of(
-                expression->getActionsDAG().getNodes(),
-                [](const ActionsDAG::Node & dag_node)
-                { return dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base->getName() == "__applyFilter"; });
+        count_rows_before_filtering = std::ranges::any_of(
+            expression->getActionsDAG().getNodes(),
+            [](const ActionsDAG::Node & dag_node)
+            { return dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base->getName() == "__applyFilter"; });
     }
 
     filter_column_position = transformed_header.getPositionByName(filter_column_name);

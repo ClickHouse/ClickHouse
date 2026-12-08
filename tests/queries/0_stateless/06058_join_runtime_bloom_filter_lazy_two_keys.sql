@@ -47,51 +47,35 @@ SELECT 3000000 + number, number * 1013, (number + 1) * 1013 * 7 + 3, 30000 + num
 
 
 SELECT '-- join kinds, UInt64 and UInt64 keys';
-SELECT 'INNER k k2', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_0';
-SELECT 'INNER k k2', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_1';
-SELECT 'INNER ANY k k2', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER ANY JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_0';
-SELECT 'INNER ANY k k2', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER ANY JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_1';
-SELECT 'LEFT SEMI k k2', 0, count(), sum(cityHash64(p.m)) FROM lazy_bloom2_probe AS p LEFT SEMI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_0';
-SELECT 'LEFT SEMI k k2', 1, count(), sum(cityHash64(p.m)) FROM lazy_bloom2_probe AS p LEFT SEMI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_1';
-SELECT 'RIGHT ANTI k k2', 0, count(), sum(cityHash64(b.m, b.v)) FROM lazy_bloom2_probe AS p RIGHT ANTI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_0';
-SELECT 'RIGHT ANTI k k2', 1, count(), sum(cityHash64(b.m, b.v)) FROM lazy_bloom2_probe AS p RIGHT ANTI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_1';
+SELECT 'INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2';
+SELECT 'INNER ANY k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER ANY JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2';
+SELECT 'LEFT SEMI k k2', count(), sum(cityHash64(p.m)) FROM lazy_bloom2_probe AS p LEFT SEMI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2';
+SELECT 'RIGHT ANTI k k2', count(), sum(cityHash64(b.m, b.v)) FROM lazy_bloom2_probe AS p RIGHT ANTI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2';
 -- The build streams keep the tuple filter for `LEFT ANTI`.
-SELECT 'LEFT ANTI k k2', 0, count(), sum(cityHash64(p.m)) FROM lazy_bloom2_probe AS p LEFT ANTI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_anti_0';
-SELECT 'LEFT ANTI k k2', 1, count(), sum(cityHash64(p.m)) FROM lazy_bloom2_probe AS p LEFT ANTI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_anti_1';
+SELECT 'LEFT ANTI k k2', count(), sum(cityHash64(p.m)) FROM lazy_bloom2_probe AS p LEFT ANTI JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2_anti';
 -- An `ASOF` join leaves the filter of its equality key with the build streams.
-SELECT 'ASOF k k2', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p ASOF JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 >= b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_asof_0';
-SELECT 'ASOF k k2', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p ASOF JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 >= b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_asof_1';
+SELECT 'ASOF k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p ASOF JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 >= b.k2 SETTINGS log_comment = 'lazy_bloom2_asof';
 
 SELECT '-- key types and their places in the packed key';
-SELECT 'INNER k32 k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k32 = b.k32 AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_0';
-SELECT 'INNER k32 k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k32 = b.k32 AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_1';
-SELECT 'INNER k k32', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_0';
-SELECT 'INNER k k32', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_1';
-SELECT 'INNER fs3 k32', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.fs3 = b.fs3 AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_0';
-SELECT 'INNER fs3 k32', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.fs3 = b.fs3 AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_1';
-SELECT 'INNER fs16 k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.fs16 = b.fs16 AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_0';
-SELECT 'INNER fs16 k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.fs16 = b.fs16 AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_1';
--- Only the non-nullable key can supply a lazy Bloom filter.
-SELECT 'INNER nk k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.nk = b.nk AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_nullable_0';
-SELECT 'INNER nk k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.nk = b.nk AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_nullable_1';
+SELECT 'INNER k32 k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k32 = b.k32 AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2';
+SELECT 'INNER k k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_bloom2';
+SELECT 'INNER fs3 k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.fs3 = b.fs3 AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_bloom2';
+SELECT 'INNER fs16 k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.fs16 = b.fs16 AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2';
+-- The join builds a filter only for the non-nullable key.
+SELECT 'INNER nk k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.nk = b.nk AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2_nullable';
 -- The table stores only hashes for this pair, so the streams keep their filters.
-SELECT 'INNER s k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.s = b.s AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_hashed_0';
-SELECT 'INNER s k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.s = b.s AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_hashed_1';
-SELECT 'INNER lcs k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.lcs = b.lcs AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_hashed_0';
-SELECT 'INNER lcs k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.lcs = b.lcs AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_hashed_1';
+SELECT 'INNER s k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.s = b.s AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2_hashed';
+SELECT 'INNER lcs k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.lcs = b.lcs AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2_hashed';
 -- A join on three keys keeps the filters of the build streams.
-SELECT 'INNER k k2 k32', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_three_keys_0';
-SELECT 'INNER k k2 k32', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_three_keys_1';
+SELECT 'INNER k k2 k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_bloom2_three_keys';
 
 SELECT '-- a hash table split into parts';
-SELECT 'parallel INNER k k2', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, hash_join_layout = 'parallel', log_comment = 'lazy_bloom2_0';
-SELECT 'parallel INNER k k2', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, hash_join_layout = 'parallel', log_comment = 'lazy_bloom2_1';
+SELECT 'parallel INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS hash_join_layout = 'parallel', log_comment = 'lazy_bloom2';
 
 SELECT '-- statistics that size the filters below the fill limit keep the filters of the build streams';
 SET join_runtime_filter_size_from_hash_table_stats = 1, collect_hash_table_stats_during_joins = 1;
-SELECT 'stats fit', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'stats_warmup' FORMAT Null;
-SELECT 'stats fit', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_stats_fit_0';
-SELECT 'stats fit', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_stats_fit_1';
+SELECT 'stats fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'stats_warmup' FORMAT Null;
+SELECT 'stats fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2_stats_fit';
 SET join_runtime_filter_size_from_hash_table_stats = 0;
 
 -- A filter declined at an earlier decision may still be built.

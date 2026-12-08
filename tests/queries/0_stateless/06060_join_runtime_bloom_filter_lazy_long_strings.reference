@@ -1,29 +1,15 @@
-INNER s	0	2000	16128444389862288873
-INNER s	1	2000	16128444389862288873
-LEFT SEMI s	0	2000	15588767924352775697
-LEFT SEMI s	1	2000	15588767924352775697
-RIGHT ANTI s	0	18000	9674367148769974316
-RIGHT ANTI s	1	18000	9674367148769974316
-INNER lcs	0	2000	16128444389862288873
-INNER lcs	1	2000	16128444389862288873
-parallel layout INNER s	0	2000	16128444389862288873
-parallel layout INNER s	1	2000	16128444389862288873
-parallel_hash INNER s	0	2000	16128444389862288873
-parallel_hash INNER s	1	2000	16128444389862288873
-grace_hash INNER s	0	2000	16128444389862288873
-grace_hash INNER s	1	2000	16128444389862288873
+INNER s	2000	16128444389862288873
+LEFT SEMI s	2000	15588767924352775697
+RIGHT ANTI s	18000	9674367148769974316
+INNER lcs	2000	16128444389862288873
+parallel layout INNER s	2000	16128444389862288873
+parallel_hash INNER s	2000	16128444389862288873
+grace_hash INNER s	2000	16128444389862288873
 -- profile events: queries, deferred, built, not built
-lazy_long_grace_hash_inner_s_0	1	0	0	0
-lazy_long_grace_hash_inner_s_1	1	1	1	0
-lazy_long_inner_lcs_0	1	0	0	0
-lazy_long_inner_lcs_1	1	1	1	0
-lazy_long_inner_s_0	1	0	0	0
-lazy_long_inner_s_1	1	1	1	0
-lazy_long_left_semi_s_0	1	0	0	0
-lazy_long_left_semi_s_1	1	1	1	0
-lazy_long_parallel_hash_inner_s_0	1	0	0	0
-lazy_long_parallel_hash_inner_s_1	1	1	1	0
-lazy_long_parallel_layout_inner_s_0	1	0	0	0
-lazy_long_parallel_layout_inner_s_1	1	1	1	0
-lazy_long_right_anti_s_0	1	0	0	0
-lazy_long_right_anti_s_1	1	1	1	0
+lazy_long_grace_hash_inner_s	1	1	1	0
+lazy_long_inner_lcs	1	1	1	0
+lazy_long_inner_s	1	1	1	0
+lazy_long_left_semi_s	1	1	1	0
+lazy_long_parallel_hash_inner_s	1	1	1	0
+lazy_long_parallel_layout_inner_s	1	1	1	0
+lazy_long_right_anti_s	1	1	1	0

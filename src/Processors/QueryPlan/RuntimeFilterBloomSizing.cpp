@@ -23,6 +23,14 @@ constexpr UInt64 MAX_STATS_SIZED_BLOOM_FILTER_BYTES = 4 * 1024 * 1024;
 /// At three hash functions this achieves a 12.5% false positive rate, and about 0.7% with the 8 bits per key of a split
 /// block filter.
 constexpr Float64 RUNTIME_BLOOM_FILTER_TARGET_FILL_RATE = 0.5;
+/// Without a bound, a limit close to 0 would make the filter of a join arbitrarily large.
+constexpr UInt64 MAX_BITS_PER_KEY_IN_JOIN_BLOOM_FILTER = 16;
+
+double idealBloomFilterBytes(UInt64 distinct_keys, UInt64 bits_set_per_key, Float64 max_ratio_of_set_bits)
+{
+    const Float64 target_fill_rate = std::min(RUNTIME_BLOOM_FILTER_TARGET_FILL_RATE, max_ratio_of_set_bits);
+    return std::ceil(-static_cast<double>(bits_set_per_key) * static_cast<double>(distinct_keys) / std::log1p(-target_fill_rate) / 8.0);
+}
 
 }
 
@@ -69,12 +77,21 @@ Float64 maxRatioOfSetBitsAtBitsPerKey(Float64 max_ratio_of_set_bits, UInt64 hash
 UInt64 growRuntimeBloomFilterBytesFromStats(
     UInt64 distinct_keys, UInt64 bits_set_per_key, UInt64 default_bloom_filter_bytes, Float64 max_ratio_of_set_bits)
 {
-    const Float64 target_fill_rate = std::min(RUNTIME_BLOOM_FILTER_TARGET_FILL_RATE, max_ratio_of_set_bits);
-    const double ideal_bloom_filter_bytes
-        = std::ceil(-static_cast<double>(bits_set_per_key) * static_cast<double>(distinct_keys) / std::log1p(-target_fill_rate) / 8.0);
+    const double ideal_bloom_filter_bytes = idealBloomFilterBytes(distinct_keys, bits_set_per_key, max_ratio_of_set_bits);
     const double clamped_bloom_filter_bytes
         = std::clamp(ideal_bloom_filter_bytes, 0.0, static_cast<double>(MAX_STATS_SIZED_BLOOM_FILTER_BYTES));
     return std::max(static_cast<UInt64>(clamped_bloom_filter_bytes), default_bloom_filter_bytes);
+}
+
+UInt64 joinBloomFilterBytesForKeys(UInt64 distinct_keys, UInt64 bits_set_per_key, Float64 max_ratio_of_set_bits)
+{
+    /// `maxRatioOfSetBitsAtBitsPerKey` turns a negative limit into NaN, which `std::min` in `idealBloomFilterBytes` ignores.
+    if (!(max_ratio_of_set_bits > 0))
+        return 0;
+    const double bytes = idealBloomFilterBytes(distinct_keys, bits_set_per_key, max_ratio_of_set_bits);
+    if (bytes * 8 > static_cast<double>(MAX_BITS_PER_KEY_IN_JOIN_BLOOM_FILTER * distinct_keys))
+        return 0;
+    return static_cast<UInt64>(bytes);
 }
 
 }

@@ -617,7 +617,7 @@ struct IRuntimeFilterLookup : boost::noncopyable
     /// Used by `HashJoin` to install a runtime filter backed by
     /// `SharedFixedHashTableRuntimeFilter` that supersedes the `Set`/`BloomFilter`
     /// built by `BuildRuntimeFilterStep`, see `RuntimeFilter::supersede`.
-    /// With `join_runtime_bloom_filter_lazy`, the join also installs a `HashTableBloomFilter` this way.
+    /// The join also installs a `HashTableBloomFilter` this way.
     virtual void replace(const String & name, UniqueRuntimeFilterPtr runtime_filter) = 0;
 
     /// Return a registered filter, which may still be building. Check `isReady` before probing.

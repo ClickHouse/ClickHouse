@@ -12197,6 +12197,14 @@ Maximum number of elements in runtime filter that are stored as is in a set. Whe
 Size in bytes of a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
 
 A runtime filter that is not sent between servers rounds the size down to a multiple of 32 bytes, but not below 32 bytes.
+
+When the keys of the build side do not fit the filter of the build streams, a `JOIN` builds the filter itself, sized for the keys of its whole build side. Cached statistics (`join_runtime_filter_size_from_hash_table_stats`), or the estimated build rows when statistics are unavailable, tell whether the keys fit. This applies to local filters on one or two join keys, without `OR` in the `ON` clause or `ASOF`. Exact sets (see `join_runtime_filter_exact_values_limit`), dense bitsets and shared fixed hash tables (see `join_runtime_filter_from_fixed_hash_table`) keep their usual behavior.
+
+The join sizes its filter so that the keys set at most half of its bits, and rounds the size up to a multiple of 8 KiB. With the default `join_runtime_bloom_filter_hash_functions`, a `join_runtime_bloom_filter_max_ratio_of_set_bits` below about 0.157 makes the filter larger, so that it stays within that limit. Below about 0.083 the filter would need more than 16 bits per key, so the join leaves it to the build streams.
+
+A `hash` or `parallel_hash` join (see `join_algorithm`) counts how many of its first probe rows find a match. If the time the filter would save on the remaining probe rows covers the time to build it, the join builds it from its finished hash table. Otherwise it checks again when the number of probed rows doubles. The filter passes all rows until the join publishes it. For a two-key join, the table must retain the keys themselves and the estimated total probe rows must be at least six per distinct build key. A probe row can pass both column filters even if its key pair is absent.
+
+A `grace_hash` join, including a `hash` join that spills into one, inserts keys before splitting each build block into buckets, and shrinks the filters to that size after the build. The first block allocates each filter for the estimated build rows with half of its bits set, but no smaller than the filter of the build streams. Below a limit of about 0.157, such a filter can be too full and is dropped after the build. The estimated sizes share half the spill threshold (see `max_bytes_before_external_join`), or `max_bytes_in_join` when legacy spilling uses that limit. These allocations can cause a query to reach its memory limit earlier.
 )", 0, \
         {"26.9", 512_KiB, 512_KiB, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 512_KiB, 512_KiB, "New setting"}) \
@@ -12233,18 +12241,6 @@ If, at query planning time, the probe side of a JOIN is estimated to produce no 
 When the hash join build side was converted to a FixedHashMap (see `enable_join_fixed_hash_table_conversion`), use that hash map directly as the runtime filter.
 )", 0, \
         {"26.6", false, true, "New setting."}) \
-    DECLARE(Bool, join_runtime_bloom_filter_lazy, true, R"(
-Allow a `JOIN` to size each runtime Bloom filter for the keys of its whole build side. The build streams keep their filters when cached statistics (`join_runtime_filter_size_from_hash_table_stats`), or the estimated build rows when statistics are unavailable, indicate that the keys already fit.
-
-A `hash` or `parallel_hash` join (see `join_algorithm`) counts how many of its first probe rows find a match. If enough rows miss to justify the cost, the join builds filters from its finished hash table. Otherwise it checks again when the number of probed rows doubles. A deferred filter passes all rows until the join publishes it. For a two-key join, the table must retain the keys themselves and the estimated total probe rows must be at least six per distinct build key. A probe row can pass both column filters even if its key pair is absent.
-
-A `grace_hash` join, including a `hash` join that spills into one, inserts keys before splitting each build block into buckets and shrinks the filters after the build. The first block allocates about one byte per estimated build row per filtered column. The estimated sizes share half the spill threshold (see `max_bytes_before_external_join`), or `max_bytes_in_join` when legacy spilling uses that limit. Each filter is at least as large as the corresponding stream filter and rounds up to a multiple of 8 KiB. These allocations can cause a query to reach its memory limit earlier.
-
-Applies to local filters on one or two join keys, without `OR` in the `ON` clause or `ASOF`. Exact sets (see `join_runtime_filter_exact_values_limit`), dense bitsets and shared fixed hash tables (see `join_runtime_filter_from_fixed_hash_table`) keep their usual behavior.
-
-A probe block that a runtime filter reduces is copied into columns sized for the rows that pass.
-)", 0, \
-        {"26.12", false, true, "New setting."}) \
     DECLARE(Bool, enable_join_runtime_filters_index_analysis, true, R"(
 Prune granules on the probe side of a JOIN with the runtime filter collected from the build side, see `enable_join_runtime_filters`.
 Only has an effect if `use_skip_indexes_on_data_read = 1`.

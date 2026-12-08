@@ -31,7 +31,6 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
-#include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -161,8 +160,11 @@ static void setStreamBloomFilterSizing(
     /// A distinct tuple count bounds the number of distinct values in each key column.
     const auto expected_keys = distinct_keys_hint ? distinct_keys_hint : descriptor.build_rows_estimate;
     descriptor.stream_bloom_filter_bytes = bytes;
-    descriptor.stream_bloom_filter_fits_expected_keys = expected_keys
+    /// A stream filter that fits is ready for the first probe block.
+    const bool fits = expected_keys
         && estimateRuntimeBloomFilterSetBitsRatio(static_cast<Float64>(*expected_keys), {bytes, bits_set_per_key}) <= max_ratio_of_set_bits;
+    /// At a limit too low for any filter of the join, only the build streams can build one.
+    descriptor.defer_bloom_filter_to_join = !fits && joinBloomFilterBytesForKeys(1, bits_set_per_key, max_ratio_of_set_bits) > 0;
 }
 
 static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
@@ -217,9 +219,9 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     /// `HashJoin::publishSharedRuntimeFilters` must find/replace it under the same key. Also
     /// carry `common_type`, because it is the type used both by the probe-side cast before
     /// `__applyFilter` and by `BuildRuntimeFilterStep`.
-    /// With `join_runtime_bloom_filter_lazy`, the join may build a Bloom filter itself under the same key.
+    /// The join may also build a Bloom filter itself under the same key.
     const auto & join_settings = join_step.getJoinSettings();
-    if ((join_settings.join_runtime_filter_from_fixed_hash_table || join_settings.join_runtime_bloom_filter_lazy)
+    if ((join_settings.join_runtime_filter_from_fixed_hash_table || join_settings.defer_runtime_bloom_filters_to_join)
         && !check_left_does_not_contain)
     {
         SharedRuntimeFilterDescriptor descriptor;
@@ -227,7 +229,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
         descriptor.build_key_name = join_key_build_side.name;
         descriptor.common_type = common_type;
         descriptor.filter_type = common_type;
-        if (join_settings.join_runtime_bloom_filter_lazy)
+        if (join_settings.defer_runtime_bloom_filters_to_join)
         {
             descriptor.probe_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Left);
             descriptor.build_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Right);

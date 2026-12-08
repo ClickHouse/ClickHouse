@@ -1,13 +1,7 @@
-two keys, 10 rows per key	0	20000	16619530311374495681
-two keys, 10 rows per key	1	20000	16619530311374495681
-two keys, 5 rows per key	0	20000	16619530311374495681
-two keys, 5 rows per key	1	20000	16619530311374495681
-one key, 5 rows per key	0	20000	16619530311374495681
-one key, 5 rows per key	1	20000	16619530311374495681
+two keys, 10 rows per key	20000	16619530311374495681
+two keys, 5 rows per key	20000	16619530311374495681
+one key, 5 rows per key	20000	16619530311374495681
 -- profile events: queries, deferred, built, not built
-lazy_rows_one_key_5_0	1	0	0	0
-lazy_rows_one_key_5_1	1	1	1	0
-lazy_rows_two_keys_10_0	1	0	0	0
-lazy_rows_two_keys_10_1	1	1	2	0
-lazy_rows_two_keys_5_0	1	0	0	0
-lazy_rows_two_keys_5_1	1	1	0	2
+lazy_rows_one_key_5	1	1	1	0
+lazy_rows_two_keys_10	1	1	2	0
+lazy_rows_two_keys_5	1	1	0	2
