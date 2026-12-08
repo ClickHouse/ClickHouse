@@ -13,6 +13,15 @@
             </test2>
         </disks>
         <policies>
+            <mixed>
+                <volumes>
+                    <main>
+                        <disk>test1</disk>
+                        <disk>test2</disk>
+                    </main>
+                </volumes>
+                <move_factor>0</move_factor>
+            </mixed>
             <test1>
                 <volumes>
                     <main>

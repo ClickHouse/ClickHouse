@@ -116,7 +116,8 @@ namespace FailPoints
     extern const char mt_alter_settings_throw_before_metadata_commit[];
     extern const char mt_throw_after_renaming_empty_parts[];
     extern const char mt_throw_before_outdating_empty_parts[];
-    extern const char mt_pause_before_outdating_detached_empty_parts[];
+    extern const char mt_throw_after_detaching_part[];
+    extern const char mt_pause_after_detaching_parts[];
     extern const char mt_pause_after_detach_operations_lock[];
     extern const char mt_alter_settings_pause_before_metadata_commit[];
     extern const char mt_alter_readonly_pause_after_metadata_commit[];
@@ -3978,22 +3979,40 @@ void StorageMergeTree::dropDeduplicationLogParts(const DataPartsVector & parts)
         deduplication_log->dropPart(part->info);
 }
 
-void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context)
+void StorageMergeTree::clonePartsToDetached(
+    const DataPartsVector & parts, ContextPtr query_context, const MutableDataPartsVector & empty_parts)
 {
     auto metadata_snapshot = getInMemoryMetadataPtr(query_context, false);
 
+    ActiveDataPartSet covering_parts{format_version};
+    for (const auto & empty_part : empty_parts)
+        covering_parts.add(empty_part->info, empty_part->name);
+
     for (const auto & part : parts)
     {
+        Strings empty_part_names;
+        if (auto name = covering_parts.getContainingPart(part->info); !name.empty())
+            empty_part_names.push_back(std::move(name));
+
         String part_dir = part->getDataPartStorage().getPartDirectory();
         LOG_INFO(log, "Detaching {}", part_dir);
         auto holder = getTemporaryPartDirectoryHolder(String(DETACHED_DIR_NAME) + "/" + part_dir);
         part->makeCloneInDetached("", metadata_snapshot, /*disk_transaction*/ {});
+
+        /// Preserve this copy before another clone can fail. The covering empty part stays on disk
+        /// until its outdated source parts are removed.
+        if (!empty_part_names.empty())
+            dropEmptyPartsCoveringDetachedParts(empty_part_names);
+
+        fiu_do_on(FailPoints::mt_throw_after_detaching_part,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after detaching a part");
+        });
     }
 }
 
 void StorageMergeTree::dropEmptyPartsCoveringDetachedParts(const Strings & empty_part_names)
 {
-    FailPointInjection::pauseFailPoint(FailPoints::mt_pause_before_outdating_detached_empty_parts);
     /// An empty part that stays active covers the block range of the part just copied to `detached/`.
     /// A later `DETACH` would copy that empty part, or a part merged from it, to `detached/` as well,
     /// and `ATTACH` would then treat the earlier detached part as covered and rename it to `inactive_`.
@@ -4003,7 +4022,7 @@ void StorageMergeTree::dropEmptyPartsCoveringDetachedParts(const Strings & empty
         if (auto part = getPartIfExists(part_name, {MergeTreeDataPartState::Active}); part && isPinnedByDeleteBitmap(*part))
             continue;
 
-        dropPartNoWaitNoThrow(part_name);
+        outdatePart(NO_TRANSACTION_RAW, part_name, /*force=*/ false, /*clear_without_timeout=*/ false);
     }
 }
 
@@ -4138,7 +4157,6 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
         /// It's important to create it outside of lock scope because
         /// otherwise it can lock parts in destructor and deadlock is possible.
         auto txn = query_context->getCurrentTransaction();
-        Strings empty_part_names;
         if (txn)
         {
             if (auto part = outdatePart(txn.get(), part_name, /*force=*/ true, /*clear_without_timeout=*/ remove_parts_immediately))
@@ -4171,11 +4189,7 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
                 auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, remove_parts_immediately);
 
                 if (detach)
-                {
-                    clonePartsToDetached(removed_parts, query_context);
-                    for (const auto & new_part : new_data_parts)
-                        empty_part_names.push_back(new_part->name);
-                }
+                    clonePartsToDetached(removed_parts, query_context, new_data_parts);
 
                 PartLog::addNewParts(query_context, PartLog::createPartLogEntries(new_data_parts, watch.elapsed(), profile_events_scope.getSnapshot()));
 
@@ -4185,7 +4199,7 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
                          transaction.getTID());
             }
             if (detach)
-                dropEmptyPartsCoveringDetachedParts(empty_part_names);
+                FailPointInjection::pauseFailPoint(FailPoints::mt_pause_after_detaching_parts);
         }
     }
 
@@ -4255,8 +4269,6 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
         /// It's important to create it outside of lock scope because
         /// otherwise it can lock parts in destructor and deadlock is possible.
         auto txn = query_context->getCurrentTransaction();
-        Strings empty_part_names;
-
         if (txn)
         {
             DataPartsVector parts_to_remove;
@@ -4307,11 +4319,7 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
                 auto removed_parts = renameAndCommitEmptyParts(new_data_parts, transaction, remove_parts_immediately);
 
                 if (detach)
-                {
-                    clonePartsToDetached(removed_parts, query_context);
-                    for (const auto & new_part : new_data_parts)
-                        empty_part_names.push_back(new_part->name);
-                }
+                    clonePartsToDetached(removed_parts, query_context, new_data_parts);
 
                 PartLog::addNewParts(query_context, PartLog::createPartLogEntries(new_data_parts, watch.elapsed(), profile_events_scope.getSnapshot()));
 
@@ -4321,7 +4329,7 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
                          transaction.getTID());
             }
             if (detach)
-                dropEmptyPartsCoveringDetachedParts(empty_part_names);
+                FailPointInjection::pauseFailPoint(FailPoints::mt_pause_after_detaching_parts);
         }
     }
 

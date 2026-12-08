@@ -10,7 +10,7 @@ set -euo pipefail
 detach_pid=""
 cleanup()
 {
-    $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_pause_before_outdating_detached_empty_parts"
+    $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_pause_after_detaching_parts"
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT storage_merge_tree_background_clear_old_parts_pause"
     [[ -z "$detach_pid" ]] || wait "$detach_pid" || true
     $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t_detach_deleting_parts SYNC"
@@ -26,13 +26,13 @@ $CLICKHOUSE_CLIENT --multiquery -q "
         max_cleanup_delay_period = 1;
     SYSTEM STOP CLEANUP t_detach_deleting_parts;
     INSERT INTO t_detach_deleting_parts SETTINGS async_insert = 0 VALUES (1), (2), (3);
-    SYSTEM ENABLE FAILPOINT mt_pause_before_outdating_detached_empty_parts;
+    SYSTEM ENABLE FAILPOINT mt_pause_after_detaching_parts;
     SYSTEM ENABLE FAILPOINT storage_merge_tree_background_clear_old_parts_pause;
 "
 
 $CLICKHOUSE_CLIENT -q "ALTER TABLE t_detach_deleting_parts DETACH PARTITION tuple()" &
 detach_pid=$!
-timeout 30s $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT mt_pause_before_outdating_detached_empty_parts PAUSE"
+timeout 30s $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT mt_pause_after_detaching_parts PAUSE"
 $CLICKHOUSE_CLIENT -q "SYSTEM START CLEANUP t_detach_deleting_parts"
 timeout 30s $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT storage_merge_tree_background_clear_old_parts_pause PAUSE"
 deadline=$((SECONDS + 60))
@@ -51,7 +51,7 @@ $CLICKHOUSE_CLIENT -q "
     WHERE database = currentDatabase() AND table = 't_detach_deleting_parts'
     ORDER BY name"
 
-$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_pause_before_outdating_detached_empty_parts"
+$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_pause_after_detaching_parts"
 wait "$detach_pid"
 detach_pid=""
 $CLICKHOUSE_CLIENT -q "

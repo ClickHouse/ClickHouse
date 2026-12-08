@@ -11,7 +11,7 @@ first_pid=""
 second_pid=""
 cleanup()
 {
-    $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_pause_before_outdating_detached_empty_parts"
+    $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_pause_after_detaching_parts"
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_pause_after_detach_operations_lock"
     [[ -z "$first_pid" ]] || wait "$first_pid" || true
     [[ -z "$second_pid" ]] || wait "$second_pid" || true
@@ -24,11 +24,11 @@ for first_command in "PARTITION 1" "PART '1_1_1_0'"; do
         CREATE TABLE t_concurrent_empty_parts (p UInt8, k UInt32)
         ENGINE = MergeTree PARTITION BY p ORDER BY k SETTINGS remove_empty_parts = 0;
         INSERT INTO t_concurrent_empty_parts SETTINGS async_insert = 0 VALUES (1, 1), (1, 2), (1, 3);
-        SYSTEM ENABLE FAILPOINT mt_pause_before_outdating_detached_empty_parts;
+        SYSTEM ENABLE FAILPOINT mt_pause_after_detaching_parts;
     "
     $CLICKHOUSE_CLIENT -q "ALTER TABLE t_concurrent_empty_parts DETACH ${first_command}" &
     first_pid=$!
-    $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT mt_pause_before_outdating_detached_empty_parts PAUSE"
+    $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT mt_pause_after_detaching_parts PAUSE"
     $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT mt_pause_after_detach_operations_lock"
     second_query="${CLICKHOUSE_DATABASE}_second_detach"
     $CLICKHOUSE_CLIENT --query_id "$second_query" -q "ALTER TABLE t_concurrent_empty_parts DETACH PARTITION 1" &
@@ -53,7 +53,7 @@ for first_command in "PARTITION 1" "PART '1_1_1_0'"; do
         wait "$second_pid"
         second_pid=""
     fi
-    $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_pause_before_outdating_detached_empty_parts"
+    $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_pause_after_detaching_parts"
     wait "$first_pid"
     first_pid=""
     if [[ -n "$second_pid" ]]; then
