@@ -41,6 +41,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnSet.h>
@@ -237,15 +238,6 @@ static bool tokenizerSplitsAtZeroByte(ITokenizer::Type type)
         ;
 }
 
-/// The token stream an `Array` column stores differs from the one the row-level function sees, per element.
-static bool isIndexedColumnArray(const Block & header)
-{
-    if (header.columns() != 1)
-        return false;
-
-    return isArray(removeNullableOrLowCardinalityNullable(header.getByPosition(0).type));
-}
-
 static std::optional<size_t> tryGetIndexedFixedStringSize(const Block & header)
 {
     /// A text index is always defined on a single expression.
@@ -274,7 +266,6 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     : WithContext(context_)
     , header(index_sample_block)
     , json_argument_types(std::move(json_argument_types_))
-    , indexed_column_is_array(isIndexedColumnArray(header))
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
     , normalized_index_column_name(normalized_index_column_name_)
     , is_column_shadowing_map_subcolumn(std::move(is_column_shadowing_map_subcolumn_))
@@ -449,12 +440,12 @@ TextIndexDirectReadMode MergeTreeIndexConditionText::getDirectReadMode(const Str
 {
     const bool is_array_tokenizer = (tokenizer->getType() == ITokenizer::Type::Array);
 
-    /// One token per pair, so each of these is a union of posting lists: one per set element for `IN`,
-    /// two for `mapContainsKeyValue`. Nothing else is supported yet.
+    /// One token per pair, so each of these is a union of posting lists: one per set element for `IN` and per array
+    /// element for `has(array, m['key'])`, two for `mapContainsKeyValue`. Nothing else is supported yet.
     if (tokenizer->getType() == ITokenizer::Type::KeyValuePairs)
     {
         const bool is_exact = function_name == "equals" || function_name == "in" || function_name == "globalIn"
-            || function_name == "mapContainsKeyValue";
+            || function_name == "has" || function_name == "mapContainsKeyValue";
         return is_exact ? TextIndexDirectReadMode::Exact : TextIndexDirectReadMode::None;
     }
 
@@ -466,7 +457,7 @@ TextIndexDirectReadMode MergeTreeIndexConditionText::getDirectReadMode(const Str
     }
 
     if (function_name == "hasPhrase")
-        return has_positions && !indexed_column_is_array ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
+        return has_positions ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
 
     /// Exact mode requires array tokenizer with neither pre- nor postprocessor.
     const bool can_be_exact_read_mode = is_array_tokenizer && !has_preprocessor && !has_postprocessor;
@@ -483,10 +474,10 @@ TextIndexDirectReadMode MergeTreeIndexConditionText::getDirectReadMode(const Str
         return can_be_exact_read_mode ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
     }
 
-    if (function_name == "hasAny")
+    if (function_name == "hasAny" || function_name == "in" || function_name == "globalIn")
     {
-        /// Function hasAny creates several text search queries with
-        /// tokenizers that split strings, so we can't use direct read as a hint.
+        /// These functions create one text search query per element unless the elements are folded into
+        /// one query for exact direct read, so we can't use direct read as a hint.
         return can_be_exact_read_mode ? TextIndexDirectReadMode::Exact : TextIndexDirectReadMode::None;
     }
 
@@ -899,6 +890,11 @@ bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & no
         {
             return true;
         }
+        /// `has(array, x)` with a constant array is `x IN array` for the index.
+        else if (function_name == "has" && tryPrepareSetForTextSearch(rhs_argument, lhs_argument, function_name, out))
+        {
+            return true;
+        }
         else if (isSupportedFunction(function_name))
         {
             Field const_value;
@@ -1180,7 +1176,7 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
     auto column = type->createColumn();
     column->insert(value);
     WriteBufferFromOwnString buf;
-    type->getDefaultSerialization()->serializeText(*column, 0, buf, {});
+    type->getDefaultSerialization()->serializeText(*column, 0, buf, getDefaultFormatSettings());
     return buf.str();
 }
 
@@ -1656,8 +1652,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (!supported_tokenizers.contains(tokenizer->getTokenizerExternalName()))
             return false;
 
-        /// The two sides number an element's tokens differently, so the row-level function decides alone.
-        const bool use_positions = has_positions && !indexed_column_is_array;
+        /// The position increment gap keeps a phrase matched by positions within one `Array` element.
+        const bool use_positions = has_positions;
 
         /// An Array phrase carries the tokens verbatim: neither the tokenizer nor the preprocessor applies.
         if (value_field.getType() == Field::Types::Array)
@@ -2329,6 +2325,44 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyValueNode(
     return true;
 }
 
+/// The values `x` is compared with: the set of `x IN set`, or the constant array of `has(array, x)`. One column per
+/// component of a tuple `x`. Nothing if the values are not known.
+static std::optional<Columns> tryGetSetElements(const RPNBuilderTreeNode & set_node, const String & function_name)
+{
+    Columns columns;
+
+    if (function_name == "has")
+    {
+        if (!set_node.isConstant())
+            return std::nullopt;
+
+        const ColumnPtr array = set_node.getConstantColumn().column;
+        const auto * array_data = checkAndGetColumnConstData<ColumnArray>(array.get());
+        if (!array_data)
+            return std::nullopt;
+
+        columns.push_back(recursiveRemoveLowCardinality(array_data->getDataPtr()));
+    }
+    else
+    {
+        auto future_set = set_node.tryGetPreparedSet();
+        if (!future_set)
+            return std::nullopt;
+
+        auto prepared_set = future_set->buildOrderedSetInplace(set_node.getContext());
+        if (!prepared_set || !prepared_set->hasExplicitSetElements())
+            return std::nullopt;
+
+        columns = prepared_set->getSetElements();
+    }
+
+    /// A tuple may arrive packed into one column.
+    if (columns.size() == 1 && isTuple(columns.front()->getDataType()))
+        columns = typeid_cast<const ColumnTuple &>(*columns.front()).getColumnsCopy();
+
+    return columns;
+}
+
 bool MergeTreeIndexConditionText::traverseMapElementKeyValueSetNode(
     const RPNBuilderTreeNode & lhs,
     const RPNBuilderTreeNode & rhs,
@@ -2340,23 +2374,11 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyValueSetNode(
     if (!key)
         return false;
 
-    auto future_set = rhs.tryGetPreparedSet();
-    if (!future_set)
+    auto columns = tryGetSetElements(rhs, function_name);
+    if (!columns || columns->size() != 1)
         return false;
 
-    auto prepared_set = future_set->buildOrderedSetInplace(rhs.getContext());
-    if (!prepared_set || !prepared_set->hasExplicitSetElements())
-        return false;
-
-    Columns columns = prepared_set->getSetElements();
-    /// A single-column set may arrive packed into a tuple.
-    if (columns.size() == 1 && isTuple(columns.front()->getDataType()))
-        columns = typeid_cast<const ColumnTuple &>(*columns.front()).getColumnsCopy();
-
-    if (columns.size() != 1)
-        return false;
-
-    auto set_column_ptr = recursiveRemoveLowCardinality(columns.front());
+    auto set_column_ptr = recursiveRemoveLowCardinality(columns->front());
     const auto & set_column = *set_column_ptr;
 
     /// `FixedString` needs the padding normalization of the generic path, `Nullable` carries NULL elements.
@@ -2621,6 +2643,8 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
 
     /// `m['key']` answered by a `mapValues(m)` index: an absent key reads the value type's default.
     bool has_index_for_map_element_value = false;
+    /// The index is built on the argument itself, not on `mapValues` of its map, the array of `arrayJoin` or a JSON path.
+    bool has_index_for_argument = false;
     bool padded = false;
 
     auto has_index = [&](const RPNBuilderTreeNode & argument)
@@ -2634,11 +2658,17 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         /// `arrayJoin(arr) IN (set)` needs an element in the set, like `hasAny(arr, set)`
         if (getIndexedArrayJoinArgument(node, padded))
             return true;
-        return hasIndexForColumn(node.getColumnName())
-            || tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types);
+        if (hasIndexForColumn(node.getColumnName()))
+        {
+            has_index_for_argument = true;
+            return true;
+        }
+        return tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types).has_value();
     };
 
-    if (lhs.isFunction() && lhs.toFunctionNode().getFunctionName() == "tuple")
+    const bool lhs_is_tuple = lhs.isFunction() && lhs.toFunctionNode().getFunctionName() == "tuple";
+
+    if (lhs_is_tuple)
     {
         const auto function = lhs.toFunctionNode();
         auto arguments_size = function.getArgumentsSize();
@@ -2666,34 +2696,23 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
     if (!set_key_position.has_value())
         return false;
 
-    auto future_set = rhs.tryGetPreparedSet();
-    if (!future_set)
+    auto columns = tryGetSetElements(rhs, function_name);
+    if (!columns || *set_key_position >= columns->size())
         return false;
 
-    auto prepared_set = future_set->buildOrderedSetInplace(rhs.getContext());
-    if (!prepared_set || !prepared_set->hasExplicitSetElements())
-        return false;
+    const auto & set_column = *(*columns)[*set_key_position];
 
-    Columns columns = prepared_set->getSetElements();
-    /// Set columns with tuple may be unpacked. Unpack them here to get the correct column index.
-    if (columns.size() == 1 && isTuple(columns.front()->getDataType()))
-        columns = typeid_cast<const ColumnTuple &>(*columns.front()).getColumnsCopy();
-
-    if (*set_key_position >= columns.size())
-        return false;
-
-    const auto & set_column = *columns[*set_key_position];
-
-    /// With setting `transform_null_in = 1`, the IN set can be nullable.
+    /// With setting `transform_null_in = 1`, the IN set can be nullable, and so can the array of `has`.
     const auto * set_column_nullable = typeid_cast<const ColumnNullable *>(&set_column);
     const auto & set_column_values = set_column_nullable ? set_column_nullable->getNestedColumn() : set_column;
 
     if (!WhichDataType(set_column_values.getDataType()).isStringOrFixedString())
         return false;
 
-    size_t total_row_count = prepared_set->getTotalRowCount();
+    size_t total_row_count = set_column.size();
     const bool set_is_fixed_string = WhichDataType(set_column_values.getDataType()).isFixedString();
     /// `IN` casts the value to the set's type, so a `FixedString` on either side drops trailing zero bytes like `equals`.
+    /// `has` with a constant array compares the bytes as they are, which only matches a subset of these.
     const bool has_fixed_string = set_is_fixed_string || indexed_fixed_string_size.has_value();
     const FixedStringNeedleContext context{
         .semantics = FixedStringPaddingSemantics::BothStripped,
@@ -2701,6 +2720,19 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         .padding_never_in_terms = !has_preprocessor && tokenizerSplitsAtZeroByte(tokenizer->getType()),
     };
     String normalized;
+
+    /// With the `array` tokenizer and no processors an element is one token, so `x IN (...)` is the union of their
+    /// posting lists: one `Any` query, read exactly. The original predicate is still needed for the other components
+    /// of a tuple, the key of `m['key']`, the row of `arrayJoin` or a JSON path. A set from a subquery has no AST for
+    /// the parts without a materialized index, so direct read skips it, see `convertSetColumnToAST`. A `UInt8` virtual
+    /// column cannot carry the NULL that `IN` returns for a NULL value, so a nullable left-hand side is not read exactly.
+    /// `has` returns 0 for a NULL value, but compares a `FixedString` with its padding, so it can match fewer rows.
+    const auto * lhs_dag_node = lhs.getDAGNode();
+    const bool lhs_can_be_null = !lhs_dag_node || isNullableOrLowCardinalityNullable(lhs_dag_node->result_type);
+    const bool union_is_exact = function_name == "has" ? !has_fixed_string : !lhs_can_be_null;
+    const bool read_exactly = total_row_count != 0 && !lhs_is_tuple && union_is_exact && has_index_for_argument
+        && getDirectReadMode(function_name) == TextIndexDirectReadMode::Exact;
+    VectorWithMemoryTracking<String> union_tokens;
 
     for (size_t row = 0; row < total_row_count; ++row)
     {
@@ -2747,7 +2779,22 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
             return false;
         }
 
+        if (read_exactly)
+        {
+            chassert(tokens.size() == 1);
+            union_tokens.push_back(std::move(tokens.front()));
+            continue;
+        }
+
         out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(tokens)));
+    }
+
+    if (read_exactly)
+    {
+        out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
+        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
+            function_name, TextSearchMode::Any, TextIndexDirectReadMode::Exact, std::move(union_tokens)));
+        return true;
     }
 
     out.function = RPNElement::FUNCTION_HAS_ANY_ELEMENTS;
