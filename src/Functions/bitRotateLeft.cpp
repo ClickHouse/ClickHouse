@@ -1,6 +1,5 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionBinaryArithmetic.h>
-#include <base/sanitizer_defs.h>
 
 #if USE_EMBEDDED_COMPILER
 #    include <llvm/IR/Intrinsics.h>
@@ -17,34 +16,14 @@ namespace ErrorCodes
 namespace
 {
 
-#if USE_EMBEDDED_COMPILER
-/// The code of the JIT of `BitRotateLeftImpl`. It is not in the method of the struct, which is a function for every pair of types
-/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
-NO_INLINE llvm::Value * compileBitRotateLeft(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool /*is_signed*/)
-{
-    if (!left->getType()->isIntegerTy())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "BitRotateLeftImpl expected an integral type");
-    return b.CreateIntrinsic(llvm::Intrinsic::fshl, {left->getType()}, {left, left, right});
-}
-#endif
-
 template <typename A, typename B>
 struct BitRotateLeftImpl
 {
     using ResultType = typename NumberTraits::ResultOfBit<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
-    /// A constant right argument is frequent, so there is a loop for it: see `NumericKernels`.
-    static constexpr bool has_right_constant_loop = true;
-    /// Documentation-only: the legacy validator stays authoritative, including
-    /// the `IPv4`/`IPv6` casts the DSL can't express yet; see `bitAnd.cpp`.
-    static constexpr auto signature_documentation =
-        /// Float arguments are rejected by the runtime (`valid_on_float_arguments=false`);
-        /// see the matching comment in `bitAnd.cpp`.
-        "(A : Integer, B : Integer) -> nativeNumber(maxBits(A, B), anySigned(A, B), 0)";
 
     template <typename Result = ResultType>
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     static Result apply(A a [[maybe_unused]], B b [[maybe_unused]])
     {
         if constexpr (is_big_int_v<A> || is_big_int_v<B>)
@@ -73,9 +52,11 @@ struct BitRotateLeftImpl
     /// compiled and then silently returned a value.
     static constexpr bool compilable = !is_big_int_v<A> && !is_big_int_v<B>;
 
-    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
+    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
     {
-        return compileBitRotateLeft(b, left, right, is_signed);
+        if (!left->getType()->isIntegerTy())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "BitRotateLeftImpl expected an integral type");
+        return b.CreateIntrinsic(llvm::Intrinsic::fshl, {left->getType()}, {left, left, right});
     }
 #endif
 };

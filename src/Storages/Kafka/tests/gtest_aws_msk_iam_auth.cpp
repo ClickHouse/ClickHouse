@@ -6,7 +6,6 @@
 #include <Storages/Kafka/AWSMSKIAMAuth.h>
 #include <IO/S3/Credentials.h>
 #include <Common/Exception.h>
-#include <Common/tests/gtest_unset_environment_variable.h>
 #include <base/scope_guard.h>
 #include <IO/S3Defines.h>
 #include <Poco/Util/MapConfiguration.h>
@@ -244,7 +243,7 @@ public:
         had_value_ = current != nullptr;
         saved_value_ = had_value_ ? std::string(current) : std::string();
         if (hide)
-            unsetEnvironmentVariable(name);
+            ::unsetenv(name); // NOLINT(concurrency-mt-unsafe)
     }
 
     ~AwsEnvironmentVariableScope()
@@ -252,7 +251,7 @@ public:
         if (had_value_)
             ::setenv(name_, saved_value_.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
         else
-            unsetEnvironmentVariable(name_);
+            ::unsetenv(name_); // NOLINT(concurrency-mt-unsafe)
     }
 
 private:
@@ -263,9 +262,8 @@ private:
 
 TEST(AWSMSKIAMAuth, SetupResolvesEnvironmentCredentials)
 {
-    // Kafka AWS_MSK_IAM resolves the server's ambient identity only behind the operator-set
-    // `kafka.use_environment_credentials` config (documented as unsafe). The S3 credential restriction
-    // (`forbid_implicit_credentials`, default true) must not apply here: with
+    // Kafka AWS_MSK_IAM is server-side, operator-configured authentication, not a user S3 query. The S3
+    // credential restriction (`forbid_implicit_credentials`, default true) must not apply here: with
     // `kafka.use_environment_credentials = 1` the provider chain must still resolve the environment credentials.
     // Declared before the variable scopes so it runs after their restores: the profile cache is read
     // once process-wide, so it has to be re-read after the original files are reachable again.
