@@ -1903,11 +1903,11 @@ bool RestCatalog::getTableMetadataImpl(
 
     if (result.requiresDataLakeSpecificProperties())
     {
-        DataLakeSpecificProperties properties;
-        properties.iceberg_metadata = metadata_object;
         if (object->has("metadata-location") && !object->get("metadata-location").isEmpty())
-            properties.iceberg_metadata_file_location = object->get("metadata-location").extract<String>();
-        result.setDataLakeSpecificProperties(std::move(properties));
+        {
+            auto metadata_location = object->get("metadata-location").extract<String>();
+            result.setDataLakeSpecificProperties(DataLakeSpecificProperties{ .iceberg_metadata_file_location = metadata_location });
+        }
     }
 
     if (metadata_object->has("table-uuid"))

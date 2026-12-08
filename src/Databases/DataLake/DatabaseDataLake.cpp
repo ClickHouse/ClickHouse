@@ -2277,15 +2277,8 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     auto columns = getTableSchema(*catalog, table_metadata, settings);
     if (table_metadata.isDefaultReadableTable() && catalog->getTableFormat(table_metadata) == DataLake::DataLakeTableFormat::ICEBERG)
     {
-        /// A complete catalog response needs no object-storage access. Both paths use the same
-        /// resolved table for its location and definition, even if the catalog name is replaced.
-        auto metadata_object = [&]
-        {
-            if (auto properties = table_metadata.getDataLakeSpecificProperties(); properties && properties->iceberg_metadata)
-                return properties->iceberg_metadata;
-
-            return getIcebergMetadata(name, context_, table_metadata, catalog, settings)->getCurrentMetadataJSON(context_);
-        }();
+        /// Read the file pointer from this catalog response without resolving the table name again.
+        auto metadata_object = getIcebergMetadata(name, context_, table_metadata, catalog, settings)->getCurrentMetadataJSON(context_);
         columns = IcebergMetadata::getTableSchema(
             metadata_object, context_, settings[DatabaseDataLakeSetting::iceberg_timezone_for_timestamptz]);
         auto partition_by = IcebergMetadata::getPartitionKeyAST(metadata_object);
