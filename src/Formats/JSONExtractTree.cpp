@@ -1770,7 +1770,8 @@ public:
                 else
                 {
                     set_size(old_size);
-                    error += fmt::format(" (during reading tuple {} element)", index);
+                    if (insert_settings.build_error_messages)
+                        error += fmt::format(" (during reading tuple {} element)", index);
                     return false;
                 }
             }
@@ -1800,7 +1801,8 @@ public:
                     else
                     {
                         set_size(old_size);
-                        error += fmt::format(" (during reading tuple {} element)", index);
+                        if (insert_settings.build_error_messages)
+                            error += fmt::format(" (during reading tuple {} element)", index);
                         return false;
                     }
                 }
@@ -1842,7 +1844,8 @@ public:
                     else if (!insert_settings.insert_default_on_invalid_elements_in_complex_types)
                     {
                         set_size(old_size);
-                        error += fmt::format(" (during reading tuple element \"{}\")", key);
+                        if (insert_settings.build_error_messages)
+                            error += fmt::format(" (during reading tuple element \"{}\")", key);
                         return false;
                     }
                 }
@@ -1919,7 +1922,8 @@ public:
                 {
                     key_col.popBack(key_col.size() - offsets.back());
                     value_col.popBack(value_col.size() - offsets.back());
-                    error += fmt::format(" (during reading value of key \"{}\")", pair.first);
+                    if (insert_settings.build_error_messages)
+                        error += fmt::format(" (during reading value of key \"{}\")", pair.first);
                     return false;
                 }
             }
@@ -2493,7 +2497,8 @@ public:
                 value_buf.finalize();
                 if (!inserted)
                 {
-                    error += fmt::format(" (while reading path {})", path);
+                    if (insert_settings.build_error_messages)
+                        error += fmt::format(" (while reading path {})", path);
                     SerializationObject::restoreColumnObject(column_object, prev_size);
                     return false;
                 }
@@ -2695,7 +2700,8 @@ private:
             {
                 if (!insert_settings.skip_invalid_typed_paths)
                 {
-                    error += fmt::format(" (while reading path {})", current_path);
+                    if (insert_settings.build_error_messages)
+                        error += fmt::format(" (while reading path {})", current_path);
                     return false;
                 }
                 /// Otherwise skip this field and continue
@@ -2725,7 +2731,8 @@ private:
             }
             else if (!insertIntoDynamicPath(*dynamic_it->second, element, insert_settings, format_settings, error))
             {
-                error += fmt::format(" (while reading path {})", current_path);
+                if (insert_settings.build_error_messages)
+                    error += fmt::format(" (while reading path {})", current_path);
                 return false;
             }
         }
@@ -2734,7 +2741,8 @@ private:
         {
             if (!insertIntoDynamicPath(*dynamic_column, element, insert_settings, format_settings, error))
             {
-                error += fmt::format(" (while reading path {})", current_path);
+                if (insert_settings.build_error_messages)
+                    error += fmt::format(" (while reading path {})", current_path);
                 return false;
             }
         }
