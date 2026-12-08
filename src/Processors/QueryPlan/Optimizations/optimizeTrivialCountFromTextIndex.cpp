@@ -248,7 +248,8 @@ bool guardsHold(const ReadFromMergeTree & reading)
         return false;
 
     /// Row policy filters rows the cardinality ignores; without a database name it can't be resolved, so fail closed.
-    if (!reading.getStorageID().hasDatabase() || getEffectiveRowPolicyFilter(reading.getMergeTreeData(), context))
+    const auto storage_id = reading.getResolvedStorageID();
+    if (!storage_id.hasDatabase() || getEffectiveRowPolicyFilter(reading.getMergeTreeData(), storage_id, context))
         return false;
 
     /// A pending DROP COLUMN (a metadata mutation) makes the reader return defaults, so the cardinalities are stale.

@@ -128,8 +128,9 @@ public:
     virtual bool isRemote() const { return false; }
 
     /// A storage that reads this table over the replicas of `cluster_for_parallel_replicas` for the query of `context`,
-    /// or nullptr to read the table itself.
-    virtual StoragePtr getStorageForParallelReplicasRead(const StorageSnapshotPtr & /*storage_snapshot*/, const ContextPtr & /*context*/) const
+    /// or nullptr to read the table itself. `table_id` is the name the query found the table by.
+    virtual StoragePtr getStorageForParallelReplicasRead(
+        const StorageSnapshotPtr & /*storage_snapshot*/, const StorageID & /*table_id*/, const ContextPtr & /*context*/) const
     {
         return nullptr;
     }
@@ -156,7 +157,14 @@ public:
     /// Their row policies apply to reads from this storage as well, so only a wrapper that exposes
     /// the target's schema unchanged and reads it in the caller's context may list one here.
     /// `Merge` is not listed: it resolves the policies of its children itself, per child.
-    virtual std::vector<StoragePtr> getUnderlyingStorages() const { return {}; }
+    /// Each one comes with the name this storage found it by: its row policies are looked up by that name,
+    /// because a concurrent `EXCHANGE TABLES` can change its current name.
+    struct UnderlyingStorage
+    {
+        StoragePtr storage;
+        StorageID storage_id;
+    };
+    virtual std::vector<UnderlyingStorage> getUnderlyingStorages() const { return {}; }
 
     /// Returns true if the storage is a view of a table or another view.
     virtual bool isView() const { return false; }
