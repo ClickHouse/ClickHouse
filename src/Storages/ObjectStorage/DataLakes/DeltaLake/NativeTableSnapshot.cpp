@@ -2,6 +2,7 @@
 
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
 
+#include <Common/escapeForFileName.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
@@ -261,7 +262,9 @@ void DataFilesReader::processBlock(const DB::Block & block, std::vector<DataFile
         }
         else if (sidecar && sidecar->has(row))
         {
-            const auto path = sidecar->path.get(row);
+            /// The path of a sidecar is URI-encoded
+            /// (https://github.com/delta-io/delta/blob/master/PROTOCOL.md#sidecar-file-information).
+            const std::string path = DB::unescapeForFileName(std::string(sidecar->path.get(row)));
             if (path.contains("://"))
                 throw DB::Exception(
                     DB::ErrorCodes::NOT_IMPLEMENTED,
@@ -273,7 +276,7 @@ void DataFilesReader::processBlock(const DB::Block & block, std::vector<DataFile
             file.version = segment->checkpoint_version.value_or(0);
             /// The path of a sidecar is the name of a file in the directory of the sidecars. It is read from the log,
             /// so it is not trusted: a path with `..` must not lead to a file outside of this directory.
-            file.path = DB::resolvePathInsideTable(segment->log_path + SIDECARS_DIRECTORY, std::string(path));
+            file.path = DB::resolvePathInsideTable(segment->log_path + SIDECARS_DIRECTORY, path);
             sidecars.push_back(std::move(file));
         }
     }
