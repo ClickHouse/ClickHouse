@@ -99,6 +99,11 @@ constexpr double BUILD_COST_MARGIN = 2;
 /// is published, every probe thread joins the blocks it already read unfiltered. Chosen, not measured.
 constexpr size_t FIRST_DECISION_ROWS = 8192;
 
+/// On a join on several keys, the hit rate counts the probe rows that match all keys, while the filter of a key column
+/// drops only those whose value of that column is not on the build side: at a hit rate of 0, the filters may drop nothing.
+/// Building them then made joins with 20M build keys 5-11 % slower at 5 probe rows per build key, less than 3 % at 25.
+constexpr size_t MIN_PROBE_ROWS_PER_BUILD_KEY = 6;
+
 constexpr size_t MIN_BITS_PER_KEY = 8;
 
 /// A join on more keys keeps the filters of the build streams: the filters of the join were measured only on joins on one
@@ -398,7 +403,7 @@ void LazyRuntimeBloomFilter::decide()
     const size_t window_found = found_so_far - found_keys_at_last_decision;
     const double hit_rate = std::min(1.0, static_cast<double>(window_found) / static_cast<double>(window_rows));
     /// Without an estimate, or past it, assume that as many rows are left as were probed.
-    const size_t rows_left = probe_rows_estimate && *probe_rows_estimate > rows_so_far ? *probe_rows_estimate - rows_so_far : rows_so_far;
+    const size_t rows_left = probe_rows_estimate && *probe_rows_estimate >= rows_so_far ? *probe_rows_estimate - rows_so_far : rows_so_far;
 
     rows_at_last_decision = rows_so_far;
     found_keys_at_last_decision = found_so_far;
@@ -406,7 +411,10 @@ void LazyRuntimeBloomFilter::decide()
     next_decision_rows.store(rows_so_far * 2, std::memory_order_relaxed);
 
     const size_t columns = filters.keyPositions().size();
-    const bool build = paysOff(keys, filter_bytes, columns, static_cast<double>(rows_left), hit_rate, unmatched_probe_ns);
+    const bool enough_probe_rows
+        = table.keySizes().size() == 1 || rows_so_far + rows_left >= MIN_PROBE_ROWS_PER_BUILD_KEY * keys;
+    const bool build
+        = enough_probe_rows && paysOff(keys, filter_bytes, columns, static_cast<double>(rows_left), hit_rate, unmatched_probe_ns);
     LOG_TRACE(
         getLogger("LazyRuntimeBloomFilter"),
         "{} {} Bloom filters of {} bytes for {} keys: {:.3f} of {} probed rows matched, {} rows left",
