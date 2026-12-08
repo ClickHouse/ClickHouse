@@ -70,6 +70,7 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(MutationCommands commands_, DiskP
     , is_temp(true)
     , tid(tid_)
 {
+    affected_rows_by_command.resize(commands->size());
     try
     {
         if (tid.isNonTransactional())
@@ -183,6 +184,7 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(DiskPtr disk_, const String & pat
     *buf >> "commands: ";
     commands->readText(*buf, false);
     *buf >> "\n";
+    affected_rows_by_command.resize(commands->size());
 
     if (buf->eof())
     {
@@ -215,6 +217,7 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(MergeTreeMutationEntry && other) 
     , may_remove_unregistered_file(std::move(other.may_remove_unregistered_file))
     , is_done(other.is_done)
     , finish_time(other.finish_time)
+    , affected_rows_by_command(std::move(other.affected_rows_by_command))
     , block_number(other.block_number)
     , latest_failed_part(std::move(other.latest_failed_part))
     , latest_failed_part_info(std::move(other.latest_failed_part_info))
