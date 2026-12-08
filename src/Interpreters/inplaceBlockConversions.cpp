@@ -163,8 +163,19 @@ void addDefaultRequiredExpressionsRecursively(
     }
 }
 
+void collectAliases(const IAST & ast, NameSet & aliases)
+{
+    checkStackSize();
+
+    if (auto alias = ast.tryGetAlias(); !alias.empty())
+        aliases.insert(std::move(alias));
+    for (const auto & child : ast.children)
+        collectAliases(*child, aliases);
+}
+
 /// The analyzer looks a compound identifier up among aliases by its first part only, so a reference to a column with a
-/// compound name that the list provides as an alias gets that name as its first part. A lambda argument shadows it.
+/// compound name that the list provides as an alias gets that name as its first part. A lambda argument or an alias
+/// that the same expression defines shadows it.
 void bindCompoundNamesToAliases(IAST & ast, const NameSet & compound_aliases, NameSet & lambda_arguments)
 {
     checkStackSize();
@@ -234,8 +245,12 @@ ASTPtr defaultRequiredExpressions(const Block & block, const NamesAndTypesList &
 
     if (!compound_aliases.empty())
     {
-        NameSet lambda_arguments;
-        bindCompoundNamesToAliases(*default_expr_list, compound_aliases, lambda_arguments);
+        for (const auto & expr : default_expr_list->children)
+        {
+            NameSet shadowing_names;
+            collectAliases(*expr, shadowing_names);
+            bindCompoundNamesToAliases(*expr, compound_aliases, shadowing_names);
+        }
     }
 
     return default_expr_list;

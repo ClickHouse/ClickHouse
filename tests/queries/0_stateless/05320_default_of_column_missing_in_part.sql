@@ -131,6 +131,20 @@ OPTIMIZE TABLE t_default_missing_compound FINAL;
 SELECT k, n.b, n.e, c, f, g, h, m FROM t_default_missing_compound ORDER BY k;
 DROP TABLE t_default_missing_compound;
 
+-- An alias that a DEFAULT defines shadows a column with a compound name in that DEFAULT only.
+DROP TABLE IF EXISTS t_default_missing_shadow;
+CREATE TABLE t_default_missing_shadow (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_default_missing_shadow VALUES (1);
+ALTER TABLE t_default_missing_shadow ADD COLUMN `p.r` UInt64 DEFAULT k * 100;
+ALTER TABLE t_default_missing_shadow
+    ADD COLUMN h UInt64 DEFAULT p.r + 1, ADD COLUMN w UInt64 DEFAULT tupleElement(CAST(tuple(5), 'Tuple(r UInt64)') AS p, 'r') + p.r;
+SELECT w FROM t_default_missing_shadow;
+SELECT h, w FROM t_default_missing_shadow;
+INSERT INTO t_default_missing_shadow (k) VALUES (2);
+OPTIMIZE TABLE t_default_missing_shadow FINAL;
+SELECT k, h, w FROM t_default_missing_shadow ORDER BY k;
+DROP TABLE t_default_missing_shadow;
+
 -- A DEFAULT that reads a subcolumn of an EPHEMERAL column, whose own DEFAULT reads a stored column.
 DROP TABLE IF EXISTS t_default_missing_ephemeral;
 CREATE TABLE t_default_missing_ephemeral (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY k;
