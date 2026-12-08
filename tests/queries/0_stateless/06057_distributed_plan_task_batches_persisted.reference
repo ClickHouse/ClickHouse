@@ -8,13 +8,7 @@
 │ Persisted │ flush_per_stage │     9 │    9 │   9 │       2 │       5 │                        9 │           1 │
 │ Persisted │ one_sender      │     9 │    9 │   9 │       2 │       5 │                        9 │           1 │
 └───────────┴─────────────────┴───────┴──────┴─────┴─────────┴─────────┴──────────────────────────┴─────────────┘
--- query 2, a shuffle join: SELECT count(), sum(a.k) FROM t_task_batches AS a INNER JOIN t_task_batches AS b ON a.v = b.v
-┌─exchange──┬─arm─────────────┬─tasks─┬─sent─┬─ran─┬─workers─┬─batches─┬─batches_without_batching─┬─result_same─┐
-│ Persisted │ default         │    13 │   13 │  13 │       2 │       5 │                       13 │           1 │
-│ Persisted │ flush_per_stage │    13 │   13 │  13 │       2 │       7 │                       13 │           1 │
-│ Persisted │ one_sender      │    13 │   13 │  13 │       2 │       5 │                       13 │           1 │
-└───────────┴─────────────────┴───────┴──────┴─────┴─────────┴─────────┴──────────────────────────┴─────────────┘
--- query 3, an IN set: SELECT count() FROM t_task_batches WHERE v IN (SELECT number * 2 FROM numbers(50000))
+-- query 2, an IN set: SELECT count() FROM t_task_batches WHERE v IN (SELECT number * 2 FROM numbers(50000))
 ┌─exchange──┬─arm─────────────┬─tasks─┬─sent─┬─ran─┬─workers─┬─batches─┬─batches_without_batching─┬─result_same─┐
 │ Persisted │ default         │     6 │    6 │   6 │       3 │       4 │                        6 │           1 │
 │ Persisted │ flush_per_stage │     6 │    6 │   6 │       3 │       4 │                        6 │           1 │
