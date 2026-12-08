@@ -249,6 +249,7 @@ namespace
         /// a query that reaches a limit finishes successfully with a partial result, while the read reports
         /// the cursor after all the rows of the bounded stream: the rows that were not read (or not passed further)
         /// would never be appended. Only the mode `throw` is allowed: the refresh fails and the cursor stays in place.
+        /// The read limits (`read_overflow_mode`) are the exception for a `MergeTree` source, checked below.
         auto check_overflow_mode = [](const char * name, OverflowMode mode)
         {
             if (mode != OverflowMode::THROW)
@@ -257,8 +258,6 @@ namespace
                     "because a partial result would lose the rows of the source",
                     name, mode == OverflowMode::BREAK ? "break" : "any");
         };
-        check_overflow_mode("read_overflow_mode", query_settings[Setting::read_overflow_mode]);
-        check_overflow_mode("read_overflow_mode_leaf", query_settings[Setting::read_overflow_mode_leaf]);
         check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
         check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
         check_overflow_mode("result_overflow_mode", query_settings[Setting::result_overflow_mode]);
@@ -300,8 +299,19 @@ namespace
                 "Incremental refresh source table {} has engine {}, which does not report the cursor of a streaming read",
                 source->getStorageID().getNameForLogs(), source->getName());
 
-        /// The cursor is expressed in _block_number/_block_offset, stable across merges only when these are persisted.
         const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
+
+        /// A streaming read of a `MergeTree` table counts whole parts against `max_rows_to_read` and `max_bytes_to_read`
+        /// before it reads them (see `ReadBudget`): with the mode `break` it stops before a part that does not fit,
+        /// and reports the cursor where it stopped, so the next refresh continues from there. A read of another engine
+        /// would report the cursor after the rows that it did not read.
+        if (!merge_tree)
+        {
+            check_overflow_mode("read_overflow_mode", query_settings[Setting::read_overflow_mode]);
+            check_overflow_mode("read_overflow_mode_leaf", query_settings[Setting::read_overflow_mode_leaf]);
+        }
+
+        /// The cursor is expressed in _block_number/_block_offset, stable across merges only when these are persisted.
         if (merge_tree)
         {
             if (merge_tree->merging_params.mode != MergeTreeData::MergingParams::Ordinary)

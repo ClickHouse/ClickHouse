@@ -3,7 +3,9 @@
 -- A query can stop the read before its end when the rest of the rows cannot change the result (a `DISTINCT` by
 -- constants, a `LIMIT BY` without keys): the read still reports the cursor after all the rows, so the next refresh
 -- does not get them again. A query that returns a partial result (the overflow mode `break`) is rejected, because
--- the rows that were not read would be lost.
+-- the rows that were not read would be lost. The read limits with `read_overflow_mode = 'break'` are the exception:
+-- the read of a `MergeTree` source stops at a part, and the next refresh continues from there (see
+-- `05443_incremental_refreshable_mv_max_rows_per_round`).
 -- The source is larger than one chunk of the read, otherwise the read ends before it is stopped.
 
 DROP TABLE IF EXISTS es_src;
@@ -61,9 +63,6 @@ TRUNCATE TABLE es_tgt;
 
 SELECT '-- The overflow mode break';
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
-    AS SELECT k FROM es_src
-    SETTINGS max_rows_to_read = 1, read_overflow_mode = 'break', max_block_size = 1, max_threads = 1; -- { serverError NOT_IMPLEMENTED }
-CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
     AS SELECT DISTINCT k FROM es_src
     SETTINGS max_rows_in_distinct = 1, distinct_overflow_mode = 'break', max_block_size = 1, max_threads = 1; -- { serverError NOT_IMPLEMENTED }
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
@@ -72,10 +71,10 @@ CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tg
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
     AS SELECT k FROM es_src
     SETTINGS max_execution_time = 1, timeout_overflow_mode = 'break'; -- { serverError NOT_IMPLEMENTED }
-SET read_overflow_mode = 'break';
+SET sort_overflow_mode = 'break';
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
     AS SELECT k FROM es_src; -- { serverError NOT_IMPLEMENTED }
-SET read_overflow_mode = 'throw';
+SET sort_overflow_mode = 'throw';
 
 SELECT '-- The overflow mode throw';
 -- The refresh fails and nothing is appended.
