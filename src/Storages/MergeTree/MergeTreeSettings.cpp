@@ -38,6 +38,13 @@ constexpr UInt64 default_min_bytes_for_wide_part = 10485760lu;
 constexpr UInt64 default_min_bytes_for_wide_part = 1024lu * 1024lu * 1024lu;
 #endif
 
+/// ClickHouse Cloud configures the part formats for object storage on its own.
+#if !CLICKHOUSE_CLOUD
+constexpr UInt64 default_min_bytes_for_full_part_storage_on_object_storage = 1024lu * 1024lu * 1024lu;
+#else
+constexpr UInt64 default_min_bytes_for_full_part_storage_on_object_storage = 0;
+#endif
+
 namespace DB
 {
 
@@ -255,6 +262,29 @@ bytes) with some gap to avoid filesystem errors.
     DECLARE(UInt64, min_bytes_for_full_part_storage, 0, R"(
     Minimal uncompressed size in bytes to use full type of storage for data part instead of packed
     )", 0) \
+    DECLARE(UInt64, min_bytes_for_full_part_storage_on_object_storage, default_min_bytes_for_full_part_storage_on_object_storage, R"(
+The value of `min_bytes_for_full_part_storage` for a table that writes new data parts to object storage,
+that is, a table whose storage policy has a remote disk (such as S3, Azure Blob Storage, GCS or HDFS)
+in its first volume, where inserts go.
+
+On object storage every file of a data part is a separate object, and reading or writing it takes a
+separate request. A part in packed storage keeps most of its files in a single object, so by default
+such a table keeps the parts smaller than 1 GiB in packed storage.
+
+For such a table this setting is used instead of `min_bytes_for_full_part_storage`, unless
+`min_bytes_for_full_part_storage` is set explicitly (in the `SETTINGS` of the table or in the
+`merge_tree` section of the server configuration) and this setting is not.
+`0` means that there is no separate threshold for object storage.
+
+A mutation of a part in packed storage rewrites all of its columns, because the files of such a part
+cannot be shared with the new part one by one.
+
+The data of a part in packed storage is kept in memory until the part is written completely, so an
+insert, a merge or a mutation that writes such a part takes more memory, up to the compressed size of
+the part. The setting `max_bytes_to_buffer_for_packed_part` limits this memory by moving the data to
+temporary files.
+)", 0, \
+        {"26.12", 0, default_min_bytes_for_full_part_storage_on_object_storage, "New setting. A table that writes new data parts to object storage keeps the parts smaller than 1 GiB in packed storage by default. The previous value (0) keeps `min_bytes_for_full_part_storage` in effect for such tables, so older `compatibility` modes preserve the previous behavior."}) \
     DECLARE(UInt32, min_level_for_full_part_storage, 0, R"(
     Minimal part level to use full type of storage for data part instead of packed
     )", 0, \
@@ -352,20 +382,27 @@ switch to `with_types` (or `with_missing_columns`) to enable the corresponding f
         {"25.11", "basic", "with_types", "Change to the newer format allowing custom string serialization"}, \
         {"25.10", "basic", "basic", "New setting"}) \
     DECLARE(MergeTreeStringSerializationVersion, string_serialization_version, "with_size_stream", R"(
-Controls the serialization format for top-level `String` columns.
+Controls the serialization format for `String` columns.
 
 This setting is only effective when `serialization_info_version` is set to "with_types" or newer.
-When set to `with_size_stream`, top-level `String` columns are serialized with a separate
+When set to `with_size_stream`, `String` columns are serialized with a separate
 `.size` subcolumn storing string lengths, rather than inline. This allows real `.size`
 subcolumns and can improve compression efficiency.
 
-Nested `String` types (e.g., inside `Nullable`, `LowCardinality`, `Array`, or `Map`)
-are not affected, except when they appear in a `Tuple`.
+By default, this setting also applies to `String` types inside nested types, such as
+`Array`, `Map`, `Nullable`, `Variant`, and `JSON`. Set
+`propagate_types_serialization_versions_to_nested_types` to `false` to restrict it to
+top-level columns and `Tuple` elements.
+
+A separate `.size` stream can use more disk space than inline lengths when its compression
+codec is ineffective for the string-length distribution. This can be especially noticeable
+for `String` values in `Map` columns using a low-level `ZSTD` codec. Use `single_stream` if
+its lower storage use for your data outweighs the benefits of a `.size` subcolumn.
 
 Possible values:
 
 - `single_stream` — Use the standard serialization format with inline sizes.
-- `with_size_stream` — Use a separate size stream for top-level `String` columns.
+- `with_size_stream` — Use a separate size stream for `String` columns.
 )", 0, \
         {"25.11", "single_stream", "with_size_stream", "Change to the newer format with separate sizes"}, \
         {"25.10", "single_stream", "single_stream", "New setting"}) \
@@ -406,14 +443,36 @@ The number of buckets for `map_with_buckets`, `advanced`, and `advanced_chunked`
 )", 0, \
         {"25.12", "map", "advanced", "Enable advanced shared data serialization version by default"}, \
         {"25.8", "map", "map", "Add a setting to control JSON serialization versions"}) \
-    DECLARE(MergeTreeObjectSharedDataSerializationVersion, object_shared_data_serialization_version_for_zero_level_parts, "map_with_buckets", R"(
-This setting allows to specify different serialization version of the
-shared data inside JSON type for zero level parts that are created during inserts.
-It's recommended not to use `advanced` or `advanced_chunked` shared data serialization for zero level parts because it can increase
-the insertion time significantly.
-)", 0, \
+    DECLARE_WITH_ALIAS(MergeTreeObjectSharedDataSerializationVersion, object_shared_data_serialization_version_for_small_parts, "map_with_buckets", R"(
+Serialization version of the shared data inside JSON type for small parts.
+A part is small if it is created by an insert and
+[use_object_shared_data_serialization_version_for_small_parts_on_insert](/reference/settings/merge-tree-settings/use#use_object_shared_data_serialization_version_for_small_parts_on_insert)
+is enabled, or if its uncompressed size is below
+[min_bytes_for_object_shared_data_main_serialization_version](/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_object_shared_data_main_serialization_version).
+Other parts use the main version from [object_shared_data_serialization_version](#object_shared_data_serialization_version).
+
+Small parts are merged again soon, so it's recommended not to use `advanced` or `advanced_chunked` shared data serialization
+for them, because it makes inserts and merges significantly slower.
+)", 0, object_shared_data_serialization_version_for_zero_level_parts, \
+        {"26.12", "map_with_buckets", "map_with_buckets", "Renamed from object_shared_data_serialization_version_for_zero_level_parts, applies to inserted parts and parts below the size minimum"}, \
         {"25.12", "map", "map_with_buckets", "Enable map_with_buckets shared data serialization version for zero level parts by default"}, \
         {"25.8", "map", "map", "Add a setting to control JSON serialization versions for zero level parts"}) \
+    DECLARE(UInt64, min_bytes_for_object_shared_data_main_serialization_version, 0, R"(
+Minimal uncompressed size in bytes of a part to write the shared data inside JSON type with the main version from
+[object_shared_data_serialization_version](/reference/settings/merge-tree-settings/object-shared#object_shared_data_serialization_version).
+Smaller parts use [object_shared_data_serialization_version_for_small_parts](/reference/settings/merge-tree-settings/object-shared#object_shared_data_serialization_version_for_small_parts).
+For a merged part, the size is the total size of the merged parts, for a mutated part the size of the source part.
+`0` disables the size check.
+)", 0, \
+        {"26.12", 0, 0, "New setting"}) \
+    DECLARE(Bool, use_object_shared_data_serialization_version_for_small_parts_on_insert, true, R"(
+Write the shared data inside JSON type of parts created by inserts, including their projections, with
+[object_shared_data_serialization_version_for_small_parts](/reference/settings/merge-tree-settings/object-shared#object_shared_data_serialization_version_for_small_parts)
+regardless of their size, to keep inserts fast. When disabled, the version of inserted parts is chosen by
+[min_bytes_for_object_shared_data_main_serialization_version](/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_object_shared_data_main_serialization_version),
+as for merged parts.
+)", 0, \
+        {"26.12", true, true, "New setting"}) \
     DECLARE(NonZeroUInt64, object_shared_data_buckets_for_compact_part, 8, R"(
 The number of buckets for JSON shared data serialization in Compact parts. Works with `map_with_buckets`, `advanced`, and `advanced_chunked` shared data serializations.
 The maximum allowed value is 256.
@@ -449,7 +508,10 @@ Possible values:
         {"25.12", "v2", "v3", "Enable v3 serialization version for Dynamic by default for better serialization/deserialization"}, \
         {"25.8", "v2", "v2", "Add a setting to control Dynamic serialization versions"}) \
     DECLARE(Bool, propagate_types_serialization_versions_to_nested_types, true, R"(
-If true, serialization versions like string_serialization_version will be propagated inside nested types like Array/Map/Nullable/JSON/etc. If disabled, the serialization version will take affect only to top-level columns of this type and Tuple el
+Controls whether serialization versions, such as `string_serialization_version`, apply to
+types nested inside `Array`, `Map`, `Nullable`, `Variant`, and `JSON`.
+
+When disabled, serialization versions apply only to top-level columns and `Tuple` elements.
 )", 0, \
         {"26.3", false, true, "Propagate data types serialization version to nested types by default"})\
     DECLARE(MergeTreeMapSerializationVersion, map_serialization_version, "basic", R"(
@@ -822,7 +884,34 @@ a local file on a disk rather than to ClickHouse Keeper.
     DECLARE(UInt64, max_parts_to_merge_at_once, 100, R"(
 Max amount of parts which can be merged at once (0 - disabled). Doesn't affect
 OPTIMIZE FINAL query.
+
+Also lowered automatically when merging that many parts of this table would not fit in memory, see
+`merge_memory_estimate_per_source_part_column`.
 )", 0) \
+    DECLARE(UInt64, merge_memory_estimate_per_source_part_column, 4096, R"(
+Estimated memory, in bytes, that a merge needs per (source part, column) regardless of how much data the
+parts hold, used to lower `max_parts_to_merge_at_once` so that this estimated fixed cost of one merge takes
+at most a sixteenth of the server's memory limit (`max_server_memory_usage`). It is not a bound on the peak
+memory of a merge: the memory for the rows being read and written comes on top of it, and a merge is never
+narrowed below two parts, even when the estimated fixed cost of two parts is above that share.
+
+A merge keeps one block from every source part alive at the same time, and every column of every one of
+those blocks costs at least a minimum allocation even when the block holds a handful of rows. For a table
+with thousands of columns - `system.metric_log` has over two thousand - merging the default 100 parts at
+once takes hundreds of megabytes before a single row is read. On a server with little memory the merge
+then fails with `MEMORY_LIMIT_EXCEEDED`, its source parts stay where they were, and the next selection
+round picks the same parts again, so the table stops compacting altogether.
+
+The estimate counts every physical column of the table (or of its widest projection), as if the merge
+holds all of them at once. A vertical merge (see `enable_vertical_merge_algorithm`) holds only the key
+columns, so it is narrowed more than it needs to be. The estimate applies to the regular merges selected
+by the `Simple`, `StochasticSimple` and `Trivial` merge selectors, not to the merges that apply TTL, and
+not to `OPTIMIZE ... FINAL`. A partition with more parts than the lowered limit is not merged entirely by
+`min_age_to_force_merge_on_partition_only`; its parts are merged by the regular merges instead.
+
+Set to `0` to disable this and select merges by `max_parts_to_merge_at_once` alone.
+)", 0, \
+        {"26.12", 0, 4096, "New setting. Lowers `max_parts_to_merge_at_once` when merging that many parts of a very wide table would not fit in memory, so that such merges stop failing with `MEMORY_LIMIT_EXCEEDED` on small servers. The previous value disables the estimate, preserving pre-26.12 behavior."}) \
     DECLARE(Bool, materialize_statistics_on_merge, true, R"(When enabled, merges will build and store statistics for new parts.
     Otherwise they can be created/stored by explicit [MATERIALIZE STATISTICS](/reference/statements/alter/statistics)
     or [during INSERTs](/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert))", 0, \
@@ -2034,6 +2123,11 @@ Timeouts for interserver HTTP communication. Only available in ClickHouse
 Cloud
 )", 0, \
         {"25.1", 10000, 10000, "Cloud sync"}) \
+    DECLARE(UInt64, shared_merge_tree_metadata_cache_hint_receive_timeout_ms, 1000, R"(
+Timeout for receiving a metadata cache hint for a part from another replica. After it the next replica is asked, and
+then the metadata is read from Keeper. Only available in ClickHouse Cloud
+)", 0, \
+        {"26.12", 10000, 1000, "New setting. The previous value is the timeout that `shared_merge_tree_interserver_http_timeout_ms` gave to these requests."}) \
     DECLARE(UInt64, shared_merge_tree_max_replicas_for_parts_deletion, 10, R"(
 Max replicas which will participate in parts deletion (killer thread). Only
 available in ClickHouse Cloud
@@ -2278,8 +2372,10 @@ needed only to temporarily allow to run the server with wrong tables for
 backward compatibility.
 )", 0) \
     DECLARE(UInt64, finished_mutations_to_keep, 100, R"(
-How many records about mutations that are done to keep. If zero, then keep
-all of them.
+How many records about mutations that are done to keep. If zero, then no
+finished mutation entries are kept: the entry of a mutation is removed by the
+background cleanup once the mutation is finished. To keep all the entries, set
+a large value instead (in previous versions, zero meant keeping all of them).
 )", 0) \
     DECLARE(UInt64, min_merge_bytes_to_use_direct_io, 10ULL * 1024 * 1024 * 1024, R"(
 The minimum data volume for merge operation that is required for using direct
@@ -2339,11 +2435,31 @@ to apply it to existing parts. `Compact` parts always use adaptive granularity.
 Compress in memory values of index granularity if it is possible
 )", 0) \
     DECLARE(Int64, merge_with_ttl_timeout, 3600 * 4, R"(
-Minimum delay in seconds before repeating a merge with delete TTL.
+Minimum delay in seconds before repeating a merge with delete TTL in the same partition.
+With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
     DECLARE(Int64, merge_with_recompression_ttl_timeout, 3600 * 4, R"(
-Minimum delay in seconds before repeating a merge with recompression TTL.
+Minimum delay in seconds before repeating a merge with recompression TTL in the same partition.
+With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
+    DECLARE(Bool, persist_ttl_merge_times, false, R"(
+Store the time of the last merge with delete TTL and of the last merge with recompression TTL in the
+`ttl.txt` file of the parts, and count `merge_with_ttl_timeout` and `merge_with_recompression_ttl_timeout`
+from it. Without it, the time is kept only in memory: after a server restart every partition with expired
+rows gets a TTL merge at once, and every replica of a `ReplicatedMergeTree` table counts the timeout
+from the TTL merges it assigned itself.
+
+When disabled, the stored times are ignored, and the merges and the mutations that write `ttl.txt` again
+do not carry them over to the new parts.
+
+Enable it only after all replicas are upgraded to a version that knows this setting: the older versions
+write `ttl.txt` without the time, so a TTL merge executed by them is not byte-identical to the same merge
+executed with this setting, and the replica that commits it later has to fetch the merged part.
+
+Use the same value on all replicas: `ALTER TABLE ... MODIFY SETTING` is not replicated, so use `ON CLUSTER`.
+With different values, a merged or mutated part can get a different checksum, and the replica has to fetch it.
+)", 0, \
+        {"26.12", false, false, "New setting to store the time of the last TTL merge in the parts, so that `merge_with_ttl_timeout` survives a restart."}) \
     DECLARE(Bool, ttl_only_drop_parts, false, R"(
 Controls whether data parts are fully dropped in MergeTree tables when all
 rows in that part have expired according to their `TTL` settings.

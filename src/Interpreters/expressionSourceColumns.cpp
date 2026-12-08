@@ -28,6 +28,8 @@ struct ResolvedExpression
 ResolvedExpression resolveExpression(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
 {
     auto analysis_context = Context::createCopy(context);
+    /// Column and TTL expressions are stored SQL: read table names in them as written.
+    analysis_context->setAllowCompoundTableIdentifierQualification(false);
     auto expression = buildQueryTree(ast, analysis_context);
 
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns);
