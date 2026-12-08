@@ -65,7 +65,7 @@ echo "--- consumed the records inserted by SQL"
 $CLICKHOUSE_CLIENT -q "SELECT partition, count(), arraySort(groupArray(key))[1], min(timestamp) FROM result GROUP BY partition ORDER BY partition"
 $CLICKHOUSE_CLIENT -q "SELECT key, value, header_names, header_values FROM result WHERE key = 'k7'"
 
-echo "--- the Kafka offset is _block_number * 2^32 + _block_offset"
+echo "--- the Kafka offset is _block_number * 2^24 + _block_offset"
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM result AS r INNER JOIN topic AS t ON r.value = t.value
     WHERE r.offset = t._block_number * 16777216 + t._block_offset AND r.partition = t.partition"

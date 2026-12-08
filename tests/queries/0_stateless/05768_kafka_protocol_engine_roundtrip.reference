@@ -3,7 +3,7 @@
 1	10	k1	2026-01-01 00:00:00.000
 2	10	k11	2026-01-01 00:00:00.000
 k7	sql 7	['n']	['7']
---- the Kafka offset is _block_number * 2^32 + _block_offset
+--- the Kafka offset is _block_number * 2^24 + _block_offset
 30
 --- the produced records are inserted into the table
 20	190	20
