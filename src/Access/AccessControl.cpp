@@ -91,7 +91,7 @@ namespace
         }
     }
 
-    /// The dependents updated by `removeReferencesToRemovedIDs` on this thread are notified once, when it finishes.
+    /// Set while `removeReferencesToRemovedIDs` runs on this thread: `updateImpl` skips its send, the override sends once at the end.
     thread_local bool is_removing_references = false;
 }
 
