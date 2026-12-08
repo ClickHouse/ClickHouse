@@ -286,9 +286,14 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
                 /// Restore LowCardinality wrappers on SET expression results if needed
                 /// Aggregation strips LowCardinality, but result_columns expects it
                 const auto & result_column_type = header.getByName(it.column_name).type;
+                auto & column_with_type = agg_block.getByName(it.expression_result_column_name);
+
+                /// The expression can be a constant although it has an aggregate function,
+                /// e.g. `max(x) + NULL` or `toTypeName(count())`, while the rows are appended to a full column.
+                column_with_type.column = column_with_type.column->convertToFullColumnIfConst();
+
                 if (result_column_type->lowCardinality())
                 {
-                    auto & column_with_type = agg_block.getByName(it.expression_result_column_name);
                     // Only convert if the column doesn't already have LowCardinality
                     if (!column_with_type.type->lowCardinality())
                     {
