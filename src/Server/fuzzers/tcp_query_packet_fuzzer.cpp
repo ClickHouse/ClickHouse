@@ -229,7 +229,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             {
                 /// From the initiator of a `*Cluster` table function to a replica, `ReadTaskResponse`.
                 ClusterFunctionReadTaskResponse response;
-                response.deserialize(in);
+                response.deserialize(in, context);
                 break;
             }
             case 6:
