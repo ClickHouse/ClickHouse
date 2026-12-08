@@ -89,11 +89,9 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     /// A set on disk is shared through the prepared sets cache like one in memory.
     SetSpillSettings spill_settings;
     const bool scheduler_spilling = set_settings.allow_spilling && build_settings.isSchedulerSpillingEnabled();
-    if (max_bytes_before_external_set || scheduler_spilling)
+    /// Without temporary data storage (`clickhouse-client` evaluating `INSERT ... VALUES` expressions) the set is built in memory.
+    if (scheduler_spilling || (max_bytes_before_external_set && build_settings.temp_data_on_disk))
     {
-        if (!build_settings.temp_data_on_disk)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for the set of IN is not provided");
-
         spill_settings = SetSpillSettings{
             .max_bytes_before_external_set = max_bytes_before_external_set,
             .tmp_data = build_settings.temp_data_on_disk->childScope(

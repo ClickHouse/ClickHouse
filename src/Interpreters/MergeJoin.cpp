@@ -878,7 +878,8 @@ bool MergeJoin::saveRightBlock(Block && block)
         right_blocks.insert(std::move(block));
 
         bool has_memory = size_limits.softCheck(right_blocks.row_count, right_blocks.bytes);
-        if (!has_memory)
+        /// Without temporary data storage (`clickhouse-client` evaluating `INSERT ... VALUES` expressions) the right table stays in memory.
+        if (!has_memory && table_join->hasTempDataOnDisk())
         {
             initRightTableWriter();
             is_in_memory = false;

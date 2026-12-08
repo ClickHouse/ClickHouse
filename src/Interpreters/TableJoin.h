@@ -309,6 +309,7 @@ public:
     bool collectExactMatches() const { return analyze_mode == JoinAnalyzeMode::Exact; }
 
     TemporaryDataOnDiskScopePtr getTempDataOnDisk();
+    bool hasTempDataOnDisk() const { return tmp_data != nullptr; }
 
     ActionsDAG createJoinedBlockActions(ContextPtr context, PreparedSetsPtr prepared_sets) const;
 

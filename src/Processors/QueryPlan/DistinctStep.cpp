@@ -67,7 +67,6 @@ namespace QueryPlanSerializationSetting
 
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
 }
 
@@ -219,7 +218,8 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
     /// returns its remaining rows only at the end of its input, so it stays in memory over an input that may
     /// never end (see `QueryPipelineBuilder::isUnbounded`), where an outer `LIMIT` or a streaming consumer
     /// needs the rows as they come.
-    const bool external = !pre_distinct && !input_order_unknown && !pipeline.isUnbounded()
+    /// Without temporary data storage (`clickhouse-client` evaluating `INSERT ... VALUES` expressions) the step stays in memory.
+    const bool external = build_settings.temp_data_on_disk && !pre_distinct && !input_order_unknown && !pipeline.isUnbounded()
         && (external_threshold || build_settings.isSchedulerSpillingEnabled())
         && !calculateDistinctKeyColumnsPositions(*pipeline.getSharedHeader(), columns).empty();
 
@@ -268,9 +268,6 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
     const auto shared_set_bytes = global_limits ? std::make_shared<std::atomic<UInt64>>(0) : nullptr;
     if (external)
     {
-        if (!build_settings.temp_data_on_disk)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for external DISTINCT is not provided");
-
         auto tmp_data_on_disk = build_settings.temp_data_on_disk->childScope(
             {.current_metric = CurrentMetrics::TemporaryFilesForDistinct,
              .bytes_compressed = ProfileEvents::ExternalDistinctCompressedBytes,

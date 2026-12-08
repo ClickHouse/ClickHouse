@@ -60,7 +60,6 @@ namespace QueryPlanSerializationSetting
 namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
-    extern const int LOGICAL_ERROR;
 }
 
 static ITransformingStep::Traits getTraits()
@@ -184,11 +183,12 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
     /// lose the order. A spilled `LIMIT BY` returns its remaining rows only at the end of its input, so it
     /// stays in memory over an input that may never end (see `QueryPipelineBuilder::isUnbounded`), where an
     /// outer `LIMIT` or a streaming consumer needs the rows as they come.
+    /// Without temporary data storage (`clickhouse-client` evaluating `INSERT ... VALUES` expressions) the step stays in memory.
     const UInt64 group_limit_end = computeGroupLimitEnd(group_length, group_offset);
     const size_t external_threshold = getMaxBytesBeforeExternalProcessing(
         settings.max_bytes_before_external_limit_by, settings.max_bytes_ratio_before_external_limit_by,
         "max_bytes_ratio_before_external_limit_by");
-    const bool external = !input_order_unknown && !pipeline.isUnbounded()
+    const bool external = build_settings.temp_data_on_disk && !input_order_unknown && !pipeline.isUnbounded()
         && (external_threshold || build_settings.isSchedulerSpillingEnabled());
 
     TemporaryDataOnDiskScopePtr tmp_data_on_disk;
@@ -202,9 +202,6 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         /// and share it among transforms when the input streams contain disjoint groups.
         if (!tmp_data_on_disk)
         {
-            if (!build_settings.temp_data_on_disk)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for external LIMIT BY is not provided");
-
             tmp_data_on_disk = build_settings.temp_data_on_disk->childScope(
                 {.current_metric = CurrentMetrics::TemporaryFilesForLimitBy,
                  .bytes_compressed = ProfileEvents::ExternalLimitByCompressedBytes,

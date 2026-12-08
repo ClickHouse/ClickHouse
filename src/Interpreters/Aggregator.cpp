@@ -872,6 +872,10 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
           CurrentMetrics::AggregatorThreadsScheduled,
           params.max_threads))
 {
+    /// Without temporary data storage (`clickhouse-client` evaluating `INSERT ... VALUES` expressions) the aggregation cannot spill.
+    if (!tmp_data)
+        params.max_bytes_before_external_group_by = 0;
+
     /// The execute path measures memory usage via a dedicated Thread-level tracker created under the
     /// current query tracker.
     // The merge path can't use this because it recieves pre-allocated state that can not be covered by
