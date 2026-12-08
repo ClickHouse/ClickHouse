@@ -156,6 +156,8 @@ struct DataType
                 {
                     precision_infos.emplace_back(std::stoul(String(token_start, p - token_start)));
                 }
+                if (precision_infos.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "not found precision: {}", type_);
                 return precision_infos;
             };
 
