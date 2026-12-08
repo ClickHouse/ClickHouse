@@ -211,11 +211,29 @@ void initDataVariantsWithSizeHint(
     ProfileEvents::increment(ProfileEvents::AggregationHashTablesInitializedAsTwoLevel, result.isTwoLevel());
 }
 
+/// An upper bound on the memory of a table holding `keys` keys, from the lone producer's `table`: the buffer grows by
+/// steps of four times its cells until they hold the keys at half load (a method that does not count its cells is
+/// taken as full), the states grow with the keys, and the arenas take at most twice the bytes they use, of the states
+/// and of the staged keys, which the session's records hold.
+size_t adaptiveLoneProducerTableBytes(const DB::AggregatedDataVariants & table, const DB::AdaptiveAggregationSession & session, size_t keys)
+{
+    const size_t memory_usage = table.memoryUsage();
+    const size_t state_bytes = memory_usage - std::min(memory_usage, table.allocatedBytes()) + 2 * table.usedArenaBytes();
+    size_t bytes = table.hashTableBufferBytes();
+    size_t cells = table.hashTableBufferCells();
+    for (cells = std::max<size_t>(cells ? cells : 2 * table.size(), 2); cells / 2 < keys; cells *= 4)
+        bytes *= 4;
+    bytes += static_cast<size_t>(
+        static_cast<double>(state_bytes) * static_cast<double>(keys) / static_cast<double>(std::max<size_t>(table.size(), 1)));
+    return bytes + 2 * session.stagedBytes();
+}
+
 /// Collection and use of the statistics should be enabled. `verdict` is the adaptive verdict of the run (see
-/// `Aggregator::adaptiveStagingVerdict`), if it measured one.
+/// `Aggregator::adaptiveStagingVerdict`), if it measured one, and `adaptive_session` the session of an adaptive run.
 void updateStatistics(
     const DB::ManyAggregatedDataVariants & data_variants,
     std::optional<DB::Aggregator::AdaptiveStagingVerdict> verdict,
+    const DB::AdaptiveAggregationSession * adaptive_session,
     const DB::StatsCollectingParams & params)
 {
     if (!params.isCollectionAndUseEnabled())
@@ -248,6 +266,14 @@ void updateStatistics(
     if (verdict)
         entry.adaptiveStagingRepeatDominated(verdict->lone_producer) = verdict->repeat_dominated;
     stats.update(entry, params);
+
+    /// A run that spilled staged records records nothing: what their keys take is unknown.
+    if (adaptive_session && data_variants.size() == 1 && !adaptive_session->spilledStagedRecords())
+    {
+        const size_t keys = data_variants[0]->size() + adaptive_session->staged_records;
+        const size_t bytes = adaptiveLoneProducerTableBytes(*data_variants[0], *adaptive_session, keys);
+        DB::getHashTablesStatistics<DB::AdaptiveLoneProducerEntry>().update({.keys = keys, .bytes = bytes}, params);
+    }
 }
 
 DB::ColumnNumbers calculateKeysPositions(const DB::Block & header, const DB::Aggregator::Params & params)
@@ -6583,7 +6609,10 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
     LOG_TRACE(log, "Merging aggregated data");
 
     updateStatistics(
-        data_variants, adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt, params.stats_collecting_params);
+        data_variants,
+        adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt,
+        adaptive_session,
+        params.stats_collecting_params);
 
     ManyAggregatedDataVariants non_empty_data;
     non_empty_data.reserve(data_variants.size());

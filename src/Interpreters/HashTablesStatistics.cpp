@@ -110,6 +110,12 @@ std::optional<HashTablesCacheStatistics> getHashTablesCacheStatistics()
         res.hits += radix_uniq_exact_stats->hits;
         res.misses += radix_uniq_exact_stats->misses;
     }
+    if (auto adaptive_lone_producer_stats = getHashTablesStatistics<AdaptiveLoneProducerEntry>().getCacheStats())
+    {
+        res.entries += adaptive_lone_producer_stats->entries;
+        res.hits += adaptive_lone_producer_stats->hits;
+        res.misses += adaptive_lone_producer_stats->misses;
+    }
     return res;
 }
 
@@ -179,4 +185,5 @@ template class HashTablesStatistics<AggregationEntry>;
 template class HashTablesStatistics<HashJoinEntry>;
 template class HashTablesStatistics<HashJoinMatchEntry>;
 template class HashTablesStatistics<RadixUniqExactEntry>;
+template class HashTablesStatistics<AdaptiveLoneProducerEntry>;
 }

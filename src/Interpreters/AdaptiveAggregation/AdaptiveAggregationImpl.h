@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <exception>
 #include <functional>
@@ -188,6 +189,20 @@ struct AdaptiveAggregationSession
     /// Whether some producer froze. Read after the finish barrier.
     bool engaged() const { return frozen_producers > 0; }
 
+    /// Whether some producer spilled staged records, and the memory of those in `producer_buffers`. Read after the
+    /// finish barrier.
+    bool spilledStagedRecords() const
+    {
+        return std::ranges::any_of(spilled_partitions, [](const auto & partition) { return partition.recordCount() > 0; });
+    }
+    size_t stagedBytes() const
+    {
+        size_t bytes = 0;
+        for (const auto & buffer : producer_buffers)
+            bytes += buffer->allocatedChunkBytes();
+        return bytes;
+    }
+
     /// Whether the aggregation has one producer. Nothing merges the table of a lone producer on the ordinary
     /// path, so its thaw weighs the state cost once (see
     /// `adaptive_thaw_lone_producer_state_cost_multiplier`), and the verdict of its run holds only for the
@@ -262,8 +277,9 @@ struct AdaptiveAggregationSession
     size_t frozen_producers = 0;
     size_t thawed_producers = 0;
 
-    /// The cells of the producers' tables, published under the same mutex.
+    /// The cells of the producers' tables, and their staged records, published under the same mutex.
     size_t table_cells = 0;
+    size_t staged_records = 0;
 
     /// A rank that `bucket_top_k` groups of a descending top-K are known to reach, the floor that the merge's
     /// threshold starts from (see `AdaptiveTopKThreshold`): the largest of the producers' floors, each the threshold
