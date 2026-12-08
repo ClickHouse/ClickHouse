@@ -107,7 +107,7 @@ SELECT name FROM t_mat_pk_ephemeral WHERE length(name) < 5;
 DROP TABLE IF EXISTS t_mat_pk_projection;
 CREATE TABLE t_mat_pk_projection (x String, m UInt64 MATERIALIZED length(x), PROJECTION p (SELECT m ORDER BY m)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_mat_pk_projection (x) VALUES ('a'), ('bb');
-SELECT m FROM t_mat_pk_projection WHERE m = 2;
+SELECT m FROM t_mat_pk_projection WHERE m = 2 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 -- A projection has no TTL of its own, but merges rebuild it from parts that the table's TTL changed.
 DROP TABLE IF EXISTS t_mat_pk_projection_column_ttl;
@@ -139,6 +139,21 @@ INSERT INTO t_mat_pk_lambda (arr) VALUES ([1]), ([5]);
 SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT arr FROM t_mat_pk_lambda WHERE arrayMap(x -> x + 1, arr) = [2]) WHERE explain LIKE '%Condition:%';
 SELECT arr FROM t_mat_pk_lambda WHERE arrayMap(x -> x + 1, arr) = [2];
 
+-- A function that the query may not call is made with the table's context, as when a read fills a column from its default.
+DROP TABLE IF EXISTS t_mat_pk_ai;
+CREATE TABLE t_mat_pk_ai (name String, label String MATERIALIZED aiClassify(name, ['a', 'b']), name_len UInt64 MATERIALIZED length(name)) ENGINE = MergeTree ORDER BY (name_len, label) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_ai (name, label, name_len) SETTINGS insert_allow_materialized_columns = 1 VALUES ('John', 'a', 4), ('Ksenia', 'b', 6);
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_ai WHERE length(name) < 5 SETTINGS allow_ai_functions = 0) WHERE explain LIKE '%Condition:%';
+SELECT name FROM t_mat_pk_ai WHERE length(name) < 5 SETTINGS allow_ai_functions = 0;
+
+DROP TABLE IF EXISTS t_mat_pk_demangle;
+SET allow_introspection_functions = 1;
+CREATE TABLE t_mat_pk_demangle (sym String, fn String MATERIALIZED demangle(sym), name String, name_len UInt64 MATERIALIZED length(name)) ENGINE = MergeTree ORDER BY (name_len, fn) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_demangle (sym, name) VALUES ('_Z1fv', 'John'), ('_Z1gv', 'Ksenia');
+SET allow_introspection_functions = 0;
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_demangle WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
+SELECT name FROM t_mat_pk_demangle WHERE length(name) < 5;
+
 -- Distributed index analysis sends the condition on the source column to the replicas.
 DROP TABLE IF EXISTS t_mat_pk_dia;
 CREATE TABLE t_mat_pk_dia (ts DateTime('UTC'), m DateTime('UTC') MATERIALIZED toStartOfMinute(ts), v UInt64) ENGINE = MergeTree ORDER BY m SETTINGS index_granularity = 1, distributed_index_analysis_min_parts_to_activate = 0, distributed_index_analysis_min_indexes_bytes_to_activate = 0, auto_statistics_types = '';
@@ -149,6 +164,14 @@ SET send_logs_level = 'error';
 SELECT
     (SELECT groupArray(trimBoth(explain)) FROM (EXPLAIN indexes = 1 SELECT * FROM t_mat_pk_dia WHERE ts = toDateTime('2024-01-01 00:05:00', 'UTC') SETTINGS distributed_index_analysis = 0) WHERE match(explain, '(Parts|Granules): \\d+/\\d+'))
     = (SELECT groupArray(trimBoth(explain)) FROM (EXPLAIN indexes = 1 SELECT * FROM t_mat_pk_dia WHERE ts = toDateTime('2024-01-01 00:05:00', 'UTC') SETTINGS distributed_index_analysis = 1, cluster_for_parallel_replicas = 'parallel_replicas', max_parallel_replicas = 11) WHERE match(explain, '(Parts|Granules): \\d+/\\d+'));
+-- The equality above holds trivially if distributed index analysis did not run; the replicas analyzed their parts without a fallback.
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['DistributedIndexAnalysisMicroseconds'] > 0, ProfileEvents['DistributedIndexAnalysisReplicaFallback'], ProfileEvents['DistributedIndexAnalysisMissingParts']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND is_initial_query
+    AND query_kind = 'Select' AND position(query, 'distributed_index_analysis = 1') > 0 AND has(databases, currentDatabase())
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
 
 DROP TABLE t_mat_pk;
 DROP TABLE t_mat_pk_narrow;
@@ -168,4 +191,6 @@ DROP TABLE t_mat_pk_projection_column_ttl;
 DROP TABLE t_mat_pk_projection_ttl_group_by;
 DROP TABLE t_mat_pk_gated;
 DROP TABLE t_mat_pk_lambda;
+DROP TABLE t_mat_pk_ai;
+DROP TABLE t_mat_pk_demangle;
 DROP TABLE t_mat_pk_dia;

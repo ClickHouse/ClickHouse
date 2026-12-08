@@ -3699,11 +3699,11 @@ namespace
 /// stored value equals its expression (see the setting `optimize_use_materialized_columns_in_primary_key`).
 struct PrimaryKeyWithMaterializedExpressions
 {
+    /// `key`'s functions are made with it, and a function may keep its context.
+    ContextPtr context;
     KeyDescription key;
     /// The replaced columns. A condition on one of them needs the original key.
     NameSet columns;
-    /// `key`'s functions are made with it, and a function may keep its context.
-    ContextPtr context;
 };
 
 std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColumnsInPrimaryKey(
@@ -3753,8 +3753,8 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
     if (positions.empty())
         return {};
 
-    /// As a read that fills a column from its default: the query may have the settings of the expression's functions off.
-    auto defaults_context = Context::createCopy(query_context);
+    /// As a read that fills a column from its default: with the table's context, since the query may have the settings or the privileges of the expression's functions off.
+    auto defaults_context = Context::createCopy(data.getContext());
     enableAllExperimentalSettings(defaults_context);
 
     std::optional<MaterializedColumnDependencies> dependencies;
@@ -3823,7 +3823,7 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
             return {};
 
     key.reverse_flags = primary_key.reverse_flags;
-    PrimaryKeyWithMaterializedExpressions result{std::move(key), {}, defaults_context};
+    PrimaryKeyWithMaterializedExpressions result{defaults_context, std::move(key), {}};
     for (size_t i : positions)
         result.columns.insert(primary_key.column_names[i]);
     return result;

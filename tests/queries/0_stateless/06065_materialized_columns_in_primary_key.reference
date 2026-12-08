@@ -28,4 +28,9 @@ Condition: (length(name) in (-Inf, 4])
 John
 Condition: (arrayMap(lambda(tuple(x), plus(x, 1)), arr) in [[2], [2]])
 [1]
+Condition: (length(name) in (-Inf, 4])
+John
+Condition: (length(name) in (-Inf, 4])
+John
 1
+1	0	0
