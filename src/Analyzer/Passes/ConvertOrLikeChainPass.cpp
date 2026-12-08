@@ -284,6 +284,10 @@ public:
         if (!function_node || function_node->getFunctionName() != "or")
             return;
 
+        /// `or` reads a `LIKE` as a `GROUP BY` key from the aggregation result, which does not have the argument of `LIKE`.
+        if (readsGroupByKey(node))
+            return;
+
         /// A node shared by several references is reached once per reference.
         if (processed_nodes.contains(function_node))
             return;

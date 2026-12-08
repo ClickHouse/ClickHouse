@@ -1,0 +1,30 @@
+optimize_or_like_chain = 0
+HAVING
+0	1	1	1	1
+1	1	1	0	1
+SELECT
+0	0	0	0	0	1
+0	1	1	1	1	1
+1	1	1	0	1	1
+ROLLUP
+	1	0	0	0	1
+	1	1	0	0	1
+	1	1	1	0	1
+	1	1	1	0	1
+abc	1	1	1	0	1
+optimize_or_like_chain = 1
+HAVING
+0	1	1	1	1
+1	1	1	0	1
+SELECT
+0	0	0	0	0	1
+0	1	1	1	1	1
+1	1	1	0	1	1
+ROLLUP
+	1	0	0	0	1
+	1	1	0	0	1
+	1	1	1	0	1
+	1	1	1	0	1
+abc	1	1	1	0	1
+WHERE
+1
