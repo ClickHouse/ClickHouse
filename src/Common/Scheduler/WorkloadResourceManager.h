@@ -16,6 +16,7 @@
 
 #include <boost/core/noncopyable.hpp>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <future>
@@ -178,6 +179,10 @@ private:
         const String & getName() const { return resource_name; }
         CostUnit getUnit() const { return unit; }
 
+        /// A dropped resource stays alive while classifiers reference it, but is not handed out to new requests
+        void markDropped() { dropped.store(true); }
+        [[nodiscard]] bool isDropped() const { return dropped.load(); }
+
         /// Hierarchy management
         void createNode(const NodeInfo & info);
         void deleteNode(const NodeInfo & info);
@@ -205,13 +210,21 @@ private:
             return it == node_for_workload.end() ? nullptr : it->second;
         }
 
+        /// Runs `task` in the scheduler thread and rethrows its exception in the caller. If the task modifies
+        /// the hierarchy, a failure would leave it half-modified, so the exception terminates the server instead.
         template <class Task>
-        void executeInSchedulerThread(Task && task)
+        void executeInSchedulerThread(Task && task, bool modifies_hierarchy = false)
         {
             std::promise<void> promise;
             auto future = promise.get_future();
             scheduler->event_queue.enqueue([&]
             {
+                if (modifies_hierarchy)
+                {
+                    task();
+                    promise.set_value();
+                    return;
+                }
                 try
                 {
                     task();
@@ -266,7 +279,7 @@ private:
             {
                 scheduler->attachChild(implicit_scheduler_node);
                 updateCurrentVersion();
-            });
+            }, /* modifies_hierarchy = */ true);
         }
 
         // Type-erasure for time-shared vs. space-shared resources
@@ -276,6 +289,7 @@ private:
         ASTPtr resource_entity;
         const String resource_name;
         const CostUnit unit;
+        std::atomic<bool> dropped{false};
         SchedulerNodePtr scheduler;
 
         // TODO(serxa): consider using resource_manager->mutex + scheduler thread for updates and mutex only for reading to avoid slow acquire/release of classifier
@@ -337,6 +351,9 @@ private:
             WorkloadSettings settings;
         };
         std::unordered_map<String, Attachment> attachments; // TSA_GUARDED_BY(mutex);
+
+        /// Returns nullptr if the resource is not attached or was dropped. Requires `mutex`.
+        [[nodiscard]] const Attachment * findAttachment(const String & resource_name) const;
     };
 
     void createOrUpdateWorkload(const String & workload_name, const ASTPtr & ast);
