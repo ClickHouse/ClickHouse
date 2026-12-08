@@ -31,19 +31,19 @@ WITH t AS (SELECT DISTINCT toUInt64(queryID() != initialQueryID()) AS k FROM num
 SELECT count()
 FROM view(SELECT * FROM remote('127.0.0.2', currentDatabase(), t_auto_cte_views_local))
 WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t)
-SETTINGS prefer_global_in_and_join = 0, prefer_localhost_replica = 0, make_distributed_plan = 0, enable_parallel_replicas = 0;
+SETTINGS prefer_global_in_and_join = 0, prefer_localhost_replica = 0, make_distributed_plan = 0, serialize_query_plan = 0, enable_parallel_replicas = 0;
 
 WITH t AS (SELECT DISTINCT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1))
 SELECT count()
 FROM v_auto_cte_remote
 WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t)
-SETTINGS prefer_global_in_and_join = 0, prefer_localhost_replica = 0, make_distributed_plan = 0, enable_parallel_replicas = 0;
+SETTINGS prefer_global_in_and_join = 0, prefer_localhost_replica = 0, make_distributed_plan = 0, serialize_query_plan = 0, enable_parallel_replicas = 0;
 
 WITH t AS (SELECT DISTINCT toUInt64(queryID() != initialQueryID()) AS k FROM numbers(1))
 SELECT count()
 FROM v_auto_cte_remote
 WHERE k IN (SELECT k FROM t) OR k + 10 IN (SELECT k FROM t)
-SETTINGS prefer_global_in_and_join = 0, prefer_localhost_replica = 0, make_distributed_plan = 0, enable_parallel_replicas = 0,
+SETTINGS prefer_global_in_and_join = 0, prefer_localhost_replica = 0, make_distributed_plan = 0, serialize_query_plan = 0, enable_parallel_replicas = 0,
     enable_automatic_cte_materialization = 0;
 
 DROP VIEW v_auto_cte_remote;
