@@ -158,3 +158,70 @@ def test_role_recompute_coalesced_on_reread(started_cluster):
         f"role cache recomputed {delta} times for a {NUM_ROLES}-role reread; "
         f"expected 1 (coalesced); without coalescing it would be ~{NUM_ROLES}"
     )
+
+
+def get_zookeeper_session(node):
+    return node.query(
+        "SELECT client_id FROM system.zookeeper_connection WHERE name = 'default'"
+    ).strip()
+
+
+# DROP USER on node1 updates every row policy that mentions the user, one Keeper write each, so node2 gets one watch
+# event per policy. node2 is frozen meanwhile and finds all the events queued when it resumes: it must apply them as
+# one notification batch instead of re-mixing the row policy cache once per event.
+def test_recompute_coalesced_on_watch_backlog(started_cluster):
+    node1.query(
+        "CREATE TABLE IF NOT EXISTS default.t (x Int32) ENGINE = Memory;"
+        "CREATE USER v IDENTIFIED WITH no_password;"
+        "CREATE ROLE coalescing_marker;"
+        + "".join(
+            f"CREATE ROW POLICY q{i} ON default.t USING x = {i} TO v;"
+            for i in range(NUM_POLICIES)
+        )
+    )
+    node2.query("CREATE TABLE IF NOT EXISTS default.t (x Int32) ENGINE = Memory")
+
+    node2.query_with_retry(
+        "SELECT count() FROM system.row_policies WHERE short_name LIKE 'q%'",
+        check_callback=lambda r: r.strip() == str(NUM_POLICIES),
+    )
+    node2.query_with_retry(
+        "SELECT count() FROM system.roles WHERE name = 'coalescing_marker'",
+        check_callback=lambda r: r.strip() == "1",
+    )
+
+    # Subscribes RowPolicyCache on node2.
+    node2.query("SELECT 1", user="v")
+
+    session = get_zookeeper_session(node2)
+    baseline = get_row_policy_recalculations(node2)
+
+    with started_cluster.pause_container("node2"):
+        node1.query("DROP USER v")
+        # Its watch event reaches node2 after the ones of the DROP, so seeing it there means they were all applied.
+        node1.query("ALTER ROLE coalescing_marker SETTINGS max_threads = 7")
+
+    node2.query_with_retry(
+        "SELECT value FROM system.settings_profile_elements "
+        "WHERE role_name = 'coalescing_marker' AND setting_name = 'max_threads'",
+        check_callback=lambda r: r.strip() == "7",
+    )
+    # Its synchronous sendNotifications() also delivers what the watching thread applied but has not sent yet.
+    node2.query("SYSTEM RELOAD USERS")
+
+    delta = get_row_policy_recalculations(node2) - baseline
+    session_after = get_zookeeper_session(node2)
+
+    node1.query(
+        "DROP ROLE coalescing_marker;"
+        + "".join(f"DROP ROW POLICY q{i} ON default.t;" for i in range(NUM_POLICIES))
+        + "DROP TABLE default.t SYNC;"
+    )
+    node2.query("DROP TABLE default.t SYNC")
+
+    # With a new session node2 would reread everything in one pass, which is one batch even without the fix.
+    assert session_after == session, "node2 lost its ZooKeeper session while paused"
+    assert 1 <= delta <= 2, (
+        f"row policy cache recomputed {delta} times for a DROP USER updating {NUM_POLICIES} policies; "
+        f"expected 1 or 2 (queued watch events applied together); one per event would be {NUM_POLICIES}"
+    )

@@ -24,6 +24,9 @@ String makeWatchIdFromId(const DB::UUID & id)
     return "ZooKeeperReplicator::" + toString(id);
 }
 
+/// The first change of a batch waits for the reads of the whole batch before it is sent.
+constexpr size_t MAX_REFRESH_BATCH_SIZE = 1000;
+
 }
 
 namespace ProfileEvents
@@ -434,6 +437,7 @@ void ZooKeeperReplicator::runWatchingThread()
     while (watching)
     {
         bool refreshed = false;
+        bool failed = false;
         try
         {
             initZooKeeperIfNeeded();
@@ -443,11 +447,11 @@ void ZooKeeperReplicator::runWatchingThread()
         {
             tryLogCurrentException(&Poco::Logger::get(storage_name), "Will try to restart watching thread after error");
             resetAfterError();
-            sleepForSeconds(5);
-            continue;
+            failed = true;
         }
 
-        if (refreshed)
+        /// A failed refresh may have applied a part of its batch.
+        if (refreshed || failed)
         {
             try
             {
@@ -458,6 +462,9 @@ void ZooKeeperReplicator::runWatchingThread()
                 tryLogCurrentException(&Poco::Logger::get(storage_name), "Error while sending notifications");
             }
         }
+
+        if (failed)
+            sleepForSeconds(5);
     }
 }
 
@@ -558,10 +565,16 @@ bool ZooKeeperReplicator::refresh()
 
     auto zookeeper = getZooKeeper();
 
-    if (id == UUIDHelpers::Nil)
-        refreshEntities(zookeeper, /* all= */ false);
-    else
-        refreshEntity(zookeeper, id);
+    /// Also refresh the changes queued meanwhile, so the caller sends them as one batch of notifications.
+    size_t batch_size = 0;
+    do
+    {
+        if (id == UUIDHelpers::Nil)
+            refreshEntities(zookeeper, /* all= */ false);
+        else
+            refreshEntity(zookeeper, id);
+    }
+    while (watching && ++batch_size < MAX_REFRESH_BATCH_SIZE && watched_queue->tryPop(id));
 
     return true;
 }
