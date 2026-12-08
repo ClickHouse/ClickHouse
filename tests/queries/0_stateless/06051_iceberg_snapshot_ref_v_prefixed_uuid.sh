@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-replicated-database
-# - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
+# - no-fasttest: requires MinIO and the Avro library (Iceberg)
 # - no-replicated-database: ALTER EXECUTE returns the command result, not replicated DDL status
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -8,26 +8,44 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --use_iceberg_metadata_files_cache=0 --iceberg_list_only_v_prefixed_metadata_files=1"
-TABLE="t_iceberg_ref_v_prefix_${CLICKHOUSE_DATABASE}"
-TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
-rm -rf "${TABLE_PATH}"
-trap "rm -rf '${TABLE_PATH}'" EXIT
+UUID_A='6f6f6407-c6a5-465f-a808-ea8900e35a38'
+UUID_B='a90eed4c-f74b-4e5b-b630-096fb9d09021'
+SOURCE_PATH="06051_iceberg_snapshot_ref_v_prefixed_uuid/${CLICKHOUSE_TEST_UNIQUE_NAME}/source"
+TABLE_PATH="06051_iceberg_snapshot_ref_v_prefixed_uuid/${CLICKHOUSE_TEST_UNIQUE_NAME}/target"
+SOURCE_TABLE="t_iceberg_ref_v_prefix_source_${CLICKHOUSE_DATABASE}"
+TABLE="t_iceberg_ref_v_prefix_target_${CLICKHOUSE_DATABASE}"
 
-$CH --query "CREATE TABLE ${TABLE} (x Int32) ENGINE = IcebergLocal('${TABLE_PATH}') SETTINGS allow_experimental_iceberg_compaction = 0"
-$CH --query "INSERT INTO ${TABLE} VALUES (1)"
+copy_object()
+{
+    $CH --query "
+        INSERT INTO FUNCTION s3(s3_conn, filename = '$2', format = 'RawBLOB')
+        SELECT * FROM s3(s3_conn, filename = '$1', format = 'RawBLOB')"
+}
 
-python3 - "${TABLE_PATH}metadata" <<'PY'
-import os, re, sys
-d = sys.argv[1]
-versions = [(int(m.group(1)), f) for f in os.listdir(d) if (m := re.fullmatch(r"v(\d+)\.metadata\.json", f))]
-version, filename = max(versions)
-os.rename(os.path.join(d, filename), os.path.join(d, f"v{version}-11111111-2222-3333-4444-555555555555.metadata.json"))
-PY
+copy_files()
+{
+    local f files
+    files=$($CH --query "SELECT _file FROM s3(s3_conn, filename = '${SOURCE_PATH}/$1/$2', format = 'One') ORDER BY _file") || return 1
+    for f in $files; do
+        copy_object "${SOURCE_PATH}/$1/${f}" "${TABLE_PATH}/$1/${f}" || return 1
+    done
+}
 
+$CH --query "
+    CREATE TABLE ${SOURCE_TABLE} (x Int32) ENGINE = IcebergS3(s3_conn, filename = '${SOURCE_PATH}');
+    INSERT INTO ${SOURCE_TABLE} VALUES (1);
+    INSERT INTO ${SOURCE_TABLE} VALUES (2);"
+
+# Re-root all referenced files under the target location, then leave only `v`-prefixed UUID metadata files.
+copy_files data '*'
+copy_files metadata '*.avro'
+copy_object "${SOURCE_PATH}/metadata/v2.metadata.json" "${TABLE_PATH}/metadata/v2-${UUID_A}.metadata.json"
+copy_object "${SOURCE_PATH}/metadata/v3.metadata.json" "${TABLE_PATH}/metadata/v3-${UUID_B}.metadata.json"
+
+$CH --query "CREATE TABLE ${TABLE} (x Int32) ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'release')" > /dev/null
 
 echo "ref_count"
 $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'release'"
 
-$CH --query "DROP TABLE ${TABLE}"
-rm -rf "${TABLE_PATH}"
+$CH --query "DROP TABLE ${TABLE}; DROP TABLE ${SOURCE_TABLE}"

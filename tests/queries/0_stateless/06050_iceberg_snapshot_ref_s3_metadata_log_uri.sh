@@ -5,7 +5,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --use_iceberg_metadata_files_cache=0"
+CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --use_iceberg_metadata_files_cache=0 --write_full_path_in_iceberg_metadata=1"
 TABLE="t_iceberg_ref_s3_log_${CLICKHOUSE_DATABASE}"
 TABLE_PATH="${CLICKHOUSE_TEST_UNIQUE_NAME}/${CLICKHOUSE_DATABASE}/iceberg_snapshot_ref_s3_metadata_log_uri"
 

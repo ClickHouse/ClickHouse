@@ -248,9 +248,11 @@ bool commitFileMetadata(
         metadata->getValue<Int64>(f_last_updated_ms),
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
     metadata->set(f_last_updated_ms, commit_timestamp);
-    const String metadata_file_metadata_path = persistent_table_components.path_resolver.reverseResolve(metadata_path).serialize();
     appendToMetadataLog(
-        metadata, metadata_file_metadata_path, commit_timestamp, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
+        metadata,
+        metadata_info.path.serialize(),
+        commit_timestamp,
+        context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
     std::string json_representation = stringifyJSON(metadata, 4);
     auto hint_path = filename_generator.generateVersionHint();
     if (!writeMetadataFileAndVersionHint(
