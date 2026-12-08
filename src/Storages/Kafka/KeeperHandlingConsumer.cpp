@@ -54,22 +54,22 @@ int64_t KeeperHandlingConsumer::MessageInfo::currentOffset() const
     return kafka_consumer.currentOffset();
 }
 
-String KeeperHandlingConsumer::MessageInfo::currentKey() const
+std::string_view KeeperHandlingConsumer::MessageInfo::currentKey() const
 {
     return kafka_consumer.currentKey();
 }
 
-String KeeperHandlingConsumer::MessageInfo::currentPayload() const
+std::string_view KeeperHandlingConsumer::MessageInfo::currentPayload() const
 {
     return kafka_consumer.currentPayload();
 }
 
-boost::optional<cppkafka::MessageTimestamp> KeeperHandlingConsumer::MessageInfo::currentTimestamp() const
+std::optional<int64_t> KeeperHandlingConsumer::MessageInfo::currentTimestampMs() const
 {
-    return kafka_consumer.currentTimestamp();
+    return kafka_consumer.currentTimestampMs();
 }
 
-const cppkafka::Message::HeaderListType & KeeperHandlingConsumer::MessageInfo::currentHeaderList() const
+const VectorWithMemoryTracking<Kafka::RecordHeader> & KeeperHandlingConsumer::MessageInfo::currentHeaderList() const
 {
     return kafka_consumer.currentHeaderList();
 }
@@ -168,9 +168,6 @@ void KeeperHandlingConsumer::setKeeper(const std::shared_ptr<zkutil::ZooKeeper> 
 std::optional<KeeperHandlingConsumer::CannotPollReason> KeeperHandlingConsumer::prepareToPoll(UInt64 locks_refresh_polls)
 {
     chassert(isInUse());
-    LOG_TRACE(log, "Polling consumer {} for events", idx);
-    /// Always poll consumer for events to enable librdkafka callbacks to be handled
-    kafka_consumer->pollEvents();
 
     /// If the consumer has some permanent locks and the lock mustn't be refreshed yet, the consumer should be able to poll.
     if (!assigned_topic_partitions.empty() && poll_count <= locks_refresh_polls)
@@ -717,7 +714,7 @@ bool KeeperHandlingConsumer::startUsing(const ConfigCreator & config_creator)
 {
     auto create_consumer = !kafka_consumer->hasConsumer();
     if (create_consumer)
-        kafka_consumer->createConsumer(config_creator(kafka_consumer));
+        kafka_consumer->createConsumer(config_creator());
 
     in_use = true;
 
@@ -728,12 +725,6 @@ void KeeperHandlingConsumer::stopUsing()
 {
     in_use = false;
     last_used_usec = timeInMicroseconds(std::chrono::system_clock::now());
-}
-
-CppKafkaConsumerPtr KeeperHandlingConsumer::moveConsumer() const
-{
-    chassert(!isInUse() && "KeeperHandlingConsumer cannot destroy consumer when it is in use");
-    return kafka_consumer->moveConsumer();
 }
 
 std::optional<KeeperHandlingConsumer::OffsetGuard> KeeperHandlingConsumer::poll(MessageSinkFunction & message_sink)
@@ -917,7 +908,8 @@ StorageKafkaUtils::ConsumerStatistics KeeperHandlingConsumer::getStat() const
     }
 
     return {
-        .consumer_id = consumer_stat.consumer_id,
+        /// The consumer id is the id of a member of a consumer group, and the consumer is not a member of one.
+        .consumer_id = {},
         .assignments = std::move(assignments),
         .last_poll_time = last_poll_timestamp.load(),
         .num_messages_read = consumer_stat.num_messages_read,
@@ -929,7 +921,9 @@ StorageKafkaUtils::ConsumerStatistics KeeperHandlingConsumer::getStat() const
         .exceptions_buffer = std::move(consumer_stat.exceptions_buffer),
         .in_use = in_use.load(),
         .last_used_usec = last_used_usec.load(),
-        .rdkafka_stat = std::move(consumer_stat.rdkafka_stat),
+        /// No statistics JSON for `Kafka2` (it never had them: with librdkafka they were turned off
+        /// with `statistics.interval.ms = 0`).
+        .rdkafka_stat = "",
     };
 }
 
