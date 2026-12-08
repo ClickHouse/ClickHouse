@@ -1607,6 +1607,85 @@ struct PartRangesReadInfo
     }
 };
 
+/// How many streams a read in order of the given parts uses when `num_streams` are requested.
+size_t numStreamsForReadInOrder(size_t num_streams, const PartRangesReadInfo & info, size_t parts)
+{
+    if (num_streams > 1)
+    {
+        /// Reduce num_streams if requested value is unnecessarily large.
+        ///
+        /// Additional increase of streams number in case of skewed parts, like it's
+        /// done in `spreadMarkRangesAmongStreams` won't affect overall performance
+        /// due to the single downstream `MergingSortedTransform`.
+        /// As in `spreadMarkRangesAmongStreams`, the comparison avoids the overflow of
+        /// `num_streams * info.min_marks_for_concurrent_read`.
+        if (info.sum_marks / info.min_marks_for_concurrent_read < num_streams && parts < num_streams)
+        {
+            num_streams = std::max(
+                info.sum_marks / info.min_marks_for_concurrent_read + (info.sum_marks % info.min_marks_for_concurrent_read != 0), parts);
+        }
+    }
+    return num_streams;
+}
+
+/// Gives the parts of a read in order to `num_streams` streams. Calls `take(stream, part_index, marks, whole_part)` for
+/// every piece of a part that a stream gets: the first `marks` marks of what is left of the part, or all of it.
+/// Only the mark counts are used, so that the streams can be found without cutting the ranges; `info.sum_marks_in_parts`
+/// is consumed.
+template <typename Take>
+void spreadPartsAmongStreamsWithOrder(
+    const RangesInDataParts & parts, PartRangesReadInfo & info, size_t num_streams, size_t limit, Take && take)
+{
+    const size_t min_marks_per_stream = (info.sum_marks - 1) / num_streams + 1;
+
+    size_t parts_left = parts.size();
+    /// Whether a stream has already taken a piece of the last of the parts left.
+    bool part_is_cut = false;
+
+    for (size_t stream = 0; stream < num_streams && parts_left; ++stream)
+    {
+        size_t need_marks = min_marks_per_stream;
+
+        /// Loop over parts.
+        /// We will iteratively take part or some subrange of a part from the back
+        ///  and assign a stream to read from it.
+        while (need_marks > 0 && parts_left)
+        {
+            const size_t part_index = parts_left - 1;
+            size_t & marks_in_part = info.sum_marks_in_parts[part_index];
+
+            /// We will not take too few rows from a part.
+            if (marks_in_part >= info.min_marks_for_concurrent_read && need_marks < info.min_marks_for_concurrent_read)
+                need_marks = info.min_marks_for_concurrent_read;
+
+            /// Do not leave too few rows in the part.
+            if (marks_in_part > need_marks && marks_in_part - need_marks < info.min_marks_for_concurrent_read)
+                need_marks = marks_in_part;
+
+            /// We take full part if it contains enough marks or
+            /// if we know limit and part contains less than 'limit' rows.
+            /// A part is cut only when it has no more rows than the limit, so neither has what is left of it.
+            const bool take_full_part
+                = marks_in_part <= need_marks || (limit && !part_is_cut && limit < parts[part_index].getRowsCount());
+
+            if (take_full_part)
+            {
+                take(stream, part_index, marks_in_part, true);
+                need_marks -= std::min(need_marks, marks_in_part);
+                --parts_left;
+                part_is_cut = false;
+            }
+            else
+            {
+                take(stream, part_index, need_marks, false);
+                marks_in_part -= need_marks;
+                need_marks = 0;
+                part_is_cut = true;
+            }
+        }
+    }
+}
+
 }
 
 size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
@@ -1666,7 +1745,7 @@ size_t ReadFromMergeTree::getTasksForParallelReplicas(
     const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas, size_t min_marks_per_task) const
 {
     const auto & settings = context->getSettingsRef();
-    const PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
+    PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
     if (info.sum_marks == 0)
         return 0;
 
@@ -1675,11 +1754,7 @@ size_t ReadFromMergeTree::getTasksForParallelReplicas(
     if (!query_info.input_order_info)
         return info.sum_marks / min_marks_per_task;
 
-    /// As in `spreadMarkRangesAmongStreamsWithOrder`.
-    if (info.sum_marks / info.min_marks_for_concurrent_read < streams && parts_with_ranges.size() < streams)
-        streams = std::max(
-            info.sum_marks / info.min_marks_for_concurrent_read + (info.sum_marks % info.min_marks_for_concurrent_read != 0),
-            parts_with_ranges.size());
+    streams = numStreamsForReadInOrder(streams, info, parts_with_ranges.size());
 
     const size_t min_read_task_size = settings[Setting::merge_tree_min_read_task_size];
     const size_t bound
@@ -1711,37 +1786,28 @@ size_t ReadFromMergeTree::getTasksForParallelReplicas(
         return tasks_of_pool(streams, parts_with_ranges.size(), marks_of_biggest_part);
     }
 
-    /// With it every stream has a pool of its own, for the marks `spreadMarkRangesAmongStreamsWithOrder` gives it:
-    /// the parts in turn from the last one, cut where a stream has its share.
-    const size_t marks_of_stream = (info.sum_marks - 1) / streams + 1;
-    const size_t pools = (info.sum_marks - 1) / marks_of_stream + 1;
-    const size_t threads_of_pool = (streams - 1) / pools + 1;
-
-    size_t tasks = 0;
-    size_t parts_of_stream = 0;
-    size_t biggest_piece = 0;
-    size_t left_for_stream = marks_of_stream;
-    for (auto part = parts_with_ranges.rbegin(); part != parts_with_ranges.rend(); ++part)
+    /// With it every stream has a pool of its own, for the parts `spreadMarkRangesAmongStreamsWithOrder` gives it.
+    struct Pool
     {
-        size_t marks_in_part = part->getMarksCount();
-        while (marks_in_part)
+        size_t parts = 0;
+        size_t marks_of_biggest_part = 0;
+    };
+    VectorWithMemoryTracking<Pool> pools;
+    spreadPartsAmongStreamsWithOrder(
+        parts_with_ranges, info, streams, query_info.input_order_info->limit,
+        [&](size_t stream, size_t /*part_index*/, size_t marks, bool /*whole_part*/)
         {
-            const size_t piece = std::min(marks_in_part, left_for_stream);
-            ++parts_of_stream;
-            biggest_piece = std::max(biggest_piece, piece);
-            marks_in_part -= piece;
-            left_for_stream -= piece;
-            if (left_for_stream == 0)
-            {
-                tasks += tasks_of_pool(threads_of_pool, parts_of_stream, biggest_piece);
-                parts_of_stream = 0;
-                biggest_piece = 0;
-                left_for_stream = marks_of_stream;
-            }
-        }
-    }
-    if (parts_of_stream)
-        tasks += tasks_of_pool(threads_of_pool, parts_of_stream, biggest_piece);
+            if (stream == pools.size())
+                pools.emplace_back();
+            ++pools[stream].parts;
+            pools[stream].marks_of_biggest_part = std::max(pools[stream].marks_of_biggest_part, marks);
+        });
+
+    /// As `spreadMarkRangesAmongStreamsWithOrder` divides the threads among the pools.
+    const size_t threads_of_pool = (streams - 1) / pools.size() + 1;
+    size_t tasks = 0;
+    for (const auto & pool : pools)
+        tasks += tasks_of_pool(threads_of_pool, pool.parts, pool.marks_of_biggest_part);
     return tasks;
 }
 
@@ -2607,21 +2673,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         have_input_columns_removed_after_prewhere = restorePrewhereInputs(query_info.row_level_filter.get(), query_info.prewhere_info.get(), sorting_columns);
     }
 
-    if (num_streams > 1)
-    {
-        /// Reduce num_streams if requested value is unnecessarily large.
-        ///
-        /// Additional increase of streams number in case of skewed parts, like it's
-        /// done in `spreadMarkRangesAmongStreams` won't affect overall performance
-        /// due to the single downstream `MergingSortedTransform`.
-        /// As in `spreadMarkRangesAmongStreams`, the comparison avoids the overflow of
-        /// `num_streams * info.min_marks_for_concurrent_read`.
-        if (info.sum_marks / info.min_marks_for_concurrent_read < num_streams && parts_with_ranges.size() < num_streams)
-        {
-            num_streams = std::max(
-                info.sum_marks / info.min_marks_for_concurrent_read + (info.sum_marks % info.min_marks_for_concurrent_read != 0), parts_with_ranges.size());
-        }
-    }
+    num_streams = numStreamsForReadInOrder(num_streams, info, parts_with_ranges.size());
 
     const bool need_preliminary_merge = needPreliminaryMergeOfReadInOrder(parts_with_ranges.size());
 
@@ -2672,48 +2724,24 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
     VectorWithMemoryTracking<RangesInDataParts> split_parts_and_ranges;
     if (need_split)
     {
-        const size_t min_marks_per_stream = (info.sum_marks - 1) / num_streams + 1;
         split_parts_and_ranges.reserve(num_streams);
 
-        for (size_t i = 0; i < num_streams && !parts_with_ranges.empty(); ++i)
-        {
-            size_t need_marks = min_marks_per_stream;
-            RangesInDataParts new_parts;
-
-            /// Loop over parts.
-            /// We will iteratively take part or some subrange of a part from the back
-            ///  and assign a stream to read from it.
-            while (need_marks > 0 && !parts_with_ranges.empty())
+        spreadPartsAmongStreamsWithOrder(
+            parts_with_ranges, info, num_streams, input_order_info->limit,
+            [&](size_t stream, size_t part_index, size_t marks, bool whole_part)
             {
-                RangesInDataPart part = parts_with_ranges.back();
-                parts_with_ranges.pop_back();
-                size_t & marks_in_part = info.sum_marks_in_parts.back();
-
-                /// We will not take too few rows from a part.
-                if (marks_in_part >= info.min_marks_for_concurrent_read && need_marks < info.min_marks_for_concurrent_read)
-                    need_marks = info.min_marks_for_concurrent_read;
-
-                /// Do not leave too few rows in the part.
-                if (marks_in_part > need_marks && marks_in_part - need_marks < info.min_marks_for_concurrent_read)
-                    need_marks = marks_in_part;
-
+                RangesInDataPart & part = parts_with_ranges[part_index];
                 MarkRanges ranges_to_get_from_part;
 
-                /// We take full part if it contains enough marks or
-                /// if we know limit and part contains less than 'limit' rows.
-                bool take_full_part = marks_in_part <= need_marks || (input_order_info->limit && input_order_info->limit < part.getRowsCount());
-
                 /// We take the whole part if it is small enough.
-                if (take_full_part)
+                if (whole_part)
                 {
                     ranges_to_get_from_part = part.ranges;
-
-                    need_marks -= std::min(need_marks, marks_in_part);
-                    info.sum_marks_in_parts.pop_back();
                 }
                 else
                 {
                     /// Loop through ranges in part. Take enough ranges to cover "need_marks".
+                    size_t need_marks = marks;
                     while (need_marks > 0)
                     {
                         if (part.ranges.empty())
@@ -2726,12 +2754,10 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
 
                         ranges_to_get_from_part.emplace_back(range.begin, range.begin + marks_to_get_from_range);
                         range.begin += marks_to_get_from_range;
-                        marks_in_part -= marks_to_get_from_range;
                         need_marks -= marks_to_get_from_range;
                         if (range.begin == range.end)
                             part.ranges.pop_front();
                     }
-                    parts_with_ranges.emplace_back(part);
                 }
 
                 ranges_to_get_from_part = splitRangesToAvoidLargeReads(
@@ -2739,17 +2765,17 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
                     input_order_info->direction,
                     (*data_settings)[MergeTreeSetting::index_granularity],
                     block_size.max_block_size_rows);
-                new_parts.emplace_back(
+
+                if (stream == split_parts_and_ranges.size())
+                    split_parts_and_ranges.emplace_back();
+                split_parts_and_ranges[stream].emplace_back(
                     part.data_part,
                     part.parent_part,
                     part.part_index_in_query,
                     part.part_starting_offset_in_query,
                     std::move(ranges_to_get_from_part),
                     part.read_hints);
-            }
-
-            split_parts_and_ranges.emplace_back(std::move(new_parts));
-        }
+            });
     }
 
     /// Check if we can use PrefetchingConcatProcessor instead of MergingSorted.
