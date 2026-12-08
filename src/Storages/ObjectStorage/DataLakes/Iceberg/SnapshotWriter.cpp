@@ -112,7 +112,7 @@ void waitBeforeCommitRetry(const ContextPtr & context, UInt64 delay_ms)
     while (true)
     {
         if (process_list_element)
-            process_list_element->checkTimeLimit();
+            process_list_element->checkTimeLimit(OverflowMode::THROW);
 
         if (delay_ms == 0)
             return;
