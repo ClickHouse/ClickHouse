@@ -2854,7 +2854,7 @@ void textIndexValidator(const IndexDescription & index, bool /*is_stored_definit
 
     if (positions && !settings[MergeTreeSetting::enable_text_index_phrase_search])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Text index argument '{}' is disabled by the MergeTree setting `enable_text_index_phrase_search = 0`.", ARGUMENT_POSITIONS);
+            "Text index argument '{}' requires the MergeTree setting `enable_text_index_phrase_search` to be enabled.", ARGUMENT_POSITIONS);
 
     if (auto position_increment_gap = extractFieldOption<UInt64>(options, ARGUMENT_POSITION_INCREMENT_GAP))
     {
