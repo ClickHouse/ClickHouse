@@ -561,19 +561,17 @@ FunctionStability FunctionBaseDynamicAdaptor::getStability(const ColumnsWithType
     if (arguments_.size() != arguments.size())
         return function_overload_resolver->getStability({});
 
-    /// As in `FunctionBaseVariantAdaptor::getStability`: if another argument is a `Variant` or a `Dynamic` too,
-    /// the function is adapted for it again, so take the least stable case.
-    for (size_t i = 0; i < arguments_.size(); ++i)
-        if (i != dynamic_argument_index && (isVariant(arguments_[i].type) || isDynamic(arguments_[i].type)))
-            return function_overload_resolver->getStability({});
+    /// The `Dynamic` type itself is not a type of a known kind, so it is the least stable case for the functions
+    /// that recognize the types where they are stable.
+    FunctionStability res = function_overload_resolver->getStability(arguments_);
 
     /// The types for which the functions depend on a time zone the most: the points in time without a time zone,
     /// which take the default one, the dates, which some functions turn into points in time, and the text, which is
-    /// parsed in a time zone. The `Dynamic` type itself is not a type of a known kind, so it is the least stable case
-    /// for the functions that recognize the types where they are stable.
+    /// parsed in a time zone. As in `FunctionBaseVariantAdaptor::getStability`, ask the function that is built for the type,
+    /// because only it knows its stability. If another argument is a `Variant` or a `Dynamic` too, the built function
+    /// is an adaptor for it again.
     const DataTypes types_of_value =
     {
-        arguments_[dynamic_argument_index].type,
         std::make_shared<DataTypeDateTime>(),
         std::make_shared<DataTypeDateTime64>(DataTypeDateTime64::default_scale),
         std::make_shared<DataTypeDate>(),
@@ -582,11 +580,24 @@ FunctionStability FunctionBaseDynamicAdaptor::getStability(const ColumnsWithType
     };
 
     ColumnsWithTypeAndName arguments_for_type = arguments_;
-    FunctionStability res = FunctionStability::Stable;
     for (const auto & type : types_of_value)
     {
         arguments_for_type[dynamic_argument_index] = {nullptr, type, arguments_[dynamic_argument_index].name};
-        res = std::max(res, function_overload_resolver->getStability(arguments_for_type));
+
+        FunctionBasePtr function;
+        try
+        {
+            function = function_overload_resolver->build(arguments_for_type);
+        }
+        catch (const Exception & e)
+        {
+            /// The function does not take a value of this type, so it is never calculated for it.
+            if (!isTypeMismatchError(e.code()))
+                throw;
+            continue;
+        }
+
+        res = std::max(res, function->getStability(arguments_for_type));
     }
     return res;
 }

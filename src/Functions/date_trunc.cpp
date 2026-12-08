@@ -130,6 +130,13 @@ public:
     size_t getNumberOfArguments() const override { return 0; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0, 2}; }
 
+    /// The resolver does not know the type of the result, which tells if a date is truncated in a time zone, so it
+    /// answers for the case when it is. `FunctionDateTrunc::getStability` answers for the function that is built.
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return getStabilityOfDateTimeFunction(arguments, /*time_zone_arg_num=*/ 2, /*datetime_arg_num=*/ 1, /*uses_time_zone_for_dates=*/ true);
+    }
+
     /// Documentation-only, and intentionally so: like CAST, `dateTrunc` computes a result type that
     /// is not a pure function of its argument types. `dateTrunc(unit, datetime[, timezone])` maps the
     /// const `unit` string (year/quarter/month/week -> `Date`; day/hour/minute/second -> `DateTime`;

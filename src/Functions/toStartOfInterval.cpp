@@ -774,6 +774,15 @@ public:
     size_t getNumberOfArguments() const override { return 0; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3}; }
 
+    /// The resolver does not know the type of the result, which tells if a date is rounded in a time zone, so it
+    /// answers for the case when it is. `FunctionToStartOfInterval::getStability` answers for the function that is built.
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        const bool has_origin = arguments.size() >= 3 && isDateOrDate32OrDateTimeOrDateTime64(removeLowCardinalityAndNullable(arguments[2].type));
+        return getStabilityOfDateTimeFunction(
+            arguments, /*time_zone_arg_num=*/ has_origin ? 3 : 2, /*datetime_arg_num=*/ 0, /*uses_time_zone_for_dates=*/ true);
+    }
+
     /// Documentation-only — the result type depends on the input time's width and the interval kind:
     /// nano/micro/milli/second/minute/hour produce DateTime/DateTime64 results,
     /// day/week/month/quarter/year produce Date/Date32 results. The exact
