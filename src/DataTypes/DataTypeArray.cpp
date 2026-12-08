@@ -48,7 +48,7 @@ Field DataTypeArray::getDefault() const
 
 bool DataTypeArray::equals(const IDataType & rhs) const
 {
-    return typeid(rhs) == typeid(*this) && nested->equals(*static_cast<const DataTypeArray &>(rhs).nested);
+    return typeidEquals(typeid(rhs), typeid(*this)) && nested->equals(*static_cast<const DataTypeArray &>(rhs).nested);
 }
 
 void DataTypeArray::updateHashImpl(SipHash & hash) const

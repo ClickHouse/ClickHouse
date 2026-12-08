@@ -219,25 +219,9 @@ void ISerialization::checkKindStack(const KindStack & kind_stack, KindSet allowe
                 kindToString(*it));
 }
 
-[[clang::no_destroy]] const std::set<SubstreamType> ISerialization::Substream::named_types
-{
-    StringSizes,
-    InlinedStringSizes,
-    TupleElement,
-    NamedOffsets,
-    NamedNullMap,
-    NamedVariantDiscriminators,
-    QuantizedCodes,
-    ProductQuantizationCodebook,
-    MapKeyValue,
-    ObjectDistinctPaths,
-    ObjectSubObject,
-    ObjectCombinedPath,
-};
-
 String ISerialization::Substream::toString() const
 {
-    if (named_types.contains(type))
+    if (isNamedType(type))
         return fmt::format("{}({})", type, name_of_substream);
 
     if (type == VariantElement)
@@ -394,7 +378,7 @@ String getNameForSubstreamPath(
             stream_name += ".repl";
         else if (it->type == Substream::ReplicatedIndexes)
             stream_name += ".repl.idx";
-        else if (Substream::named_types.contains(it->type))
+        else if (Substream::isNamedType(it->type))
         {
             /// For compatibility reasons, we use %2E (escaped dot) instead of dot.
             /// Because nested data may be represented not by Array of Tuple,

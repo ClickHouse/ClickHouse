@@ -53,8 +53,8 @@ private:
 
     MD5Impl md5_hash1;
     MD5Impl md5_hash2;
-    Poco::DigestEngine::Digest first_digest;
-    Poco::DigestEngine::Digest second_digest;
+    DB::MD5Hasher::Digest first_digest{};
+    DB::MD5Hasher::Digest second_digest{};
     PerformanceResult res1;
     PerformanceResult res2;
 

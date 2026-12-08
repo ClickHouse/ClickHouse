@@ -25,6 +25,7 @@
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeObject.h>
 #include <Common/ServerOwnedMemory.h>
+#include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/getColumnFromBlock.h>
@@ -643,7 +644,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     /// column is always dense) so it does not interfere with the Default/Sparse kind stack of ordinary columns.
     const auto & type_in_storage = required_column.getTypeInStorage();
     if (const auto * custom = type_in_storage->getCustomSerialization();
-        custom && typeid(*custom) == typeid(SerializationQuantizedVector))
+        custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector)))
     {
         auto serialization = type_in_storage->getDefaultSerialization();
         if (required_column.isSubcolumn())
@@ -684,6 +685,13 @@ bool IMergeTreeReader::hasSubcolumnInPart(const String & name_in_part, const IDa
         return type_in_part.tryGetSubcolumnType(subcolumn_name, serialization_in_part) != nullptr;
 
     return type_in_part.hasSubcolumn(subcolumn_name);
+}
+
+UInt64 IMergeTreeReader::getReadRangesPartHash()
+{
+    if (!read_ranges_part_hash)
+        read_ranges_part_hash = sipHash64(data_part_info_for_read->getDataPartStorage()->getFullPath());
+    return *read_ranges_part_hash;
 }
 
 void IMergeTreeReader::initColumnsCache(bool can_read)
