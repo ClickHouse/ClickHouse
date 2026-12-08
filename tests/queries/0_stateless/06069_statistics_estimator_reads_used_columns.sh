@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# Order the PREWHERE conditions by statistics, regardless of the size of the read.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --use_statistics 1 --min_marks_per_part_to_load_statistics 0 --optimize_move_to_prewhere 1 --allow_reorder_prewhere_conditions 1"
+
+# The estimator that orders the PREWHERE conditions merges the statistics of the columns its estimates of the
+# conditions read, not of every column the query reads. Every column has statistics, so the merges per loaded part
+# are the number of these columns.
+
+RUN="${CLICKHOUSE_DATABASE}_$$_${RANDOM}"
+
+$CLICKHOUSE_CLIENT -m --query "
+DROP TABLE IF EXISTS t;
+CREATE TABLE t (a UInt32, b Nullable(UInt32), c UInt32, d String, n Nullable(UInt32))
+ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'basic, uniq_v2';
+SYSTEM STOP MERGES t;
+"
+
+for i in 0 1 2 3; do
+    $CLICKHOUSE_CLIENT --materialize_statistics_on_insert 1 --max_insert_threads 1 --query "
+    INSERT INTO t SELECT number % 100, if(number % 3 = 0, NULL, number), number, if(number % 10 = 0, '', toString(number % 50)),
+        if(number % 4 = 0, NULL, number % 7)
+    FROM numbers($((i * 1000)), 1000)"
+done
+
+# Runs the query and prints the estimated row counts of its condition groups.
+function run()
+{
+    local name=$1
+    local query=$2
+    echo "--- $name"
+    $CLICKHOUSE_CLIENT --log_comment="${name}_${RUN}" --send_logs_level=debug --query "$query FORMAT Null" 2>&1 \
+        | grep -o 'Condition group (Condition(exp:.* has estimated row count [0-9]*' \
+        | sed -E 's/ viable: .* has estimated row count / -> /; s/__set_[A-Za-z0-9_]*/__set/' | sort -u
+}
+
+run q1_equals "SELECT * FROM t WHERE a = 1 AND coalesce(b, c) > 0"
+run q2_in_from_size "SELECT * FROM t WHERE a IN (1, 2, 3) AND d != 'x' SETTINGS statistics_max_set_size_for_exact_selectivity_estimation = 2"
+run q3_is_null "SELECT * FROM t WHERE isNull(n) AND a > 0 SETTINGS optimize_functions_to_subcolumns = 0"
+run q4_null_map "SELECT * FROM t WHERE n.null AND a > 0"
+# No condition compares a column with statistics, so the conditions are ordered as without statistics.
+run q5_nothing_to_read "SELECT * FROM t WHERE lower(d) = 'x' AND toString(c) LIKE '%5%'"
+run q6_in_exact "SELECT * FROM t WHERE a IN (1, 2, 3) AND d != 'x'"
+run q7_no_reorder "SELECT * FROM t WHERE a = 1 AND coalesce(b, c) > 0 SETTINGS allow_reorder_prewhere_conditions = 0"
+
+echo "--- PREWHERE of q5 is the same as without statistics"
+$CLICKHOUSE_CLIENT --query "
+SELECT
+    (SELECT groupArray(explain) FROM (EXPLAIN actions = 1 SELECT * FROM t WHERE lower(d) = 'x' AND toString(c) LIKE '%5%') WHERE explain ILIKE '%Prewhere filter column%')
+    = (SELECT groupArray(explain) FROM (EXPLAIN actions = 1 SELECT * FROM t WHERE lower(d) = 'x' AND toString(c) LIKE '%5%' SETTINGS use_statistics = 0) WHERE explain ILIKE '%Prewhere filter column%')"
+
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
+
+echo "--- merged columns per loaded part, IN estimates per estimator"
+# A query may be planned more than once, which builds the estimator again: one build loads every part.
+$CLICKHOUSE_CLIENT --query "
+WITH (SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active) AS parts
+SELECT
+    replaceOne(log_comment, '_${RUN}', '') AS name,
+    ProfileEvents['LoadedStatistics'] > 0 AS loaded,
+    if(loaded, ProfileEvents['SelectivityEstimatorMergedStatistics'] / ProfileEvents['LoadedStatistics'], 0) AS merged_columns,
+    if(loaded, ProfileEvents['SelectivityEstimatorInSetEstimatedFromSize'] * parts / ProfileEvents['LoadedStatistics'], 0) AS in_set_from_size,
+    if(loaded, ProfileEvents['SelectivityEstimatorInSetNotBuilt'] * parts / ProfileEvents['LoadedStatistics'], 0) AS in_set_not_built
+FROM system.query_log
+WHERE type = 'QueryFinish' AND is_initial_query AND current_database = currentDatabase() AND log_comment LIKE '%_${RUN}'
+ORDER BY name"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t"

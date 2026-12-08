@@ -1,0 +1,27 @@
+--- q1_equals
+Condition group (Condition(exp:equals(a, 1_UInt8) -> 40
+Condition group (Condition(exp:greater(coalesce(b, c), 0_UInt8) -> 1320
+--- q2_in_from_size
+Condition group (Condition(exp:in(a, __set) -> 81
+Condition group (Condition(exp:notEquals(d, 'x'_String) -> 3913
+--- q3_is_null
+Condition group (Condition(exp:greater(a, 0_UInt8) -> 3960
+Condition group (Condition(exp:isNull(n) -> 1000
+--- q4_null_map
+Condition group (Condition(exp:greater(a, 0_UInt8) -> 3960
+Condition group (Condition(exp:n.null -> 1000
+--- q5_nothing_to_read
+--- q6_in_exact
+Condition group (Condition(exp:in(a, __set) -> 120
+Condition group (Condition(exp:notEquals(d, 'x'_String) -> 3913
+--- q7_no_reorder
+--- PREWHERE of q5 is the same as without statistics
+1
+--- merged columns per loaded part, IN estimates per estimator
+q1_equals	1	1	0	0
+q2_in_from_size	1	2	1	0
+q3_is_null	1	2	0	0
+q4_null_map	1	2	0	0
+q5_nothing_to_read	0	0	0	0
+q6_in_exact	1	2	0	0
+q7_no_reorder	0	0	0	0

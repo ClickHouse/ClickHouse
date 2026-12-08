@@ -368,6 +368,23 @@ RPNBuilderTreeNode RPNBuilderFunctionTreeNode::getArgumentAt(size_t index) const
     return RPNBuilderTreeNode(dag_node->children[index], getContext());
 }
 
+void collectConjuncts(
+    const RPNBuilderTreeNode & node,
+    std::vector<RPNBuilderTreeNode> & conjuncts,
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & expanded)
+{
+    auto fn = node.toFunctionNodeOrNull();
+    if (fn.has_value() && fn->getFunctionName() == "and")
+    {
+        if (!expanded.insert(fn->getDAGNode()).second)
+            return;
+        for (size_t i = 0; i < fn->getArgumentsSize(); ++i)
+            collectConjuncts(fn->getArgumentAt(i), conjuncts, expanded);
+    }
+    else
+        conjuncts.push_back(node);
+}
+
 namespace
 {
 

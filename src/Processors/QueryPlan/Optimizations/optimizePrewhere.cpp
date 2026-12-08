@@ -23,6 +23,7 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
+#include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/ColumnsDescription.h>
@@ -34,10 +35,12 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
+    extern const SettingsBool allow_reorder_prewhere_conditions;
     extern const SettingsBool enable_multiple_prewhere_read_steps;
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool optimize_move_to_prewhere_if_final;
     extern const SettingsBool optimize_prewhere_after_pushdown;
+    extern const SettingsBool use_statistics;
     extern const SettingsBool vector_search_with_rescoring;
 }
 
@@ -369,13 +372,22 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
 
+    /// The columns whose statistics the estimates of the conditions read.
+    Names statistics_columns;
+    if (has_multiple_conditions && read_from_merge_tree_step && settings[Setting::use_statistics]
+        && settings[Setting::allow_reorder_prewhere_conditions] && read_from_merge_tree_step->getStorageMetadata()->hasStatistics())
+    {
+        const auto columns = ConditionSelectivityEstimator::getColumnsUsedByEstimate(storage_snapshot->metadata, filter_root_node, context);
+        statistics_columns.assign(columns.begin(), columns.end());
+    }
+
     /// Candidate parallel-replica plans have not applied filters yet. Keep their existing
     /// column-size estimates until pruning filters or analyzed parts are available.
     const bool use_pruned_parts = read_from_merge_tree_step
         && (read_from_merge_tree_step->getIndexes() || read_from_merge_tree_step->getAnalyzedResult());
     ReadFromMergeTree::PartsForPrewhere prewhere_parts;
     if (use_pruned_parts)
-        prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(has_multiple_conditions ? &queried_columns : nullptr);
+        prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(statistics_columns.empty() ? nullptr : &statistics_columns);
 
     /// Only the parts left after pruning are read, and building the default of a part that is not read may need privileges.
     if (read_from_merge_tree_step
@@ -404,12 +416,12 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
 
     /// Without statistics for a small read, the conditions are ordered by the sizes of their columns.
     ConditionSelectivityEstimatorPtr selectivity_estimator;
-    if (has_multiple_conditions && read_from_merge_tree_step)
+    if (has_multiple_conditions && read_from_merge_tree_step && !statistics_columns.empty())
     {
         if (!use_pruned_parts)
-            selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimatorForPrewhere(queried_columns, &filter_root_node);
+            selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimatorForPrewhere(statistics_columns, &filter_root_node);
         else if (prewhere_parts.use_statistics)
-            selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimator(queried_columns, prewhere_parts.parts);
+            selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimator(statistics_columns, prewhere_parts.parts);
     }
 
     MergeTreeWhereOptimizer where_optimizer{

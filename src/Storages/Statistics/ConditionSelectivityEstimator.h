@@ -51,6 +51,9 @@ public:
     [[nodiscard]] RelationProfile estimateRelationProfile(const StorageMetadataPtr & metadata, const std::vector<RPNBuilderTreeNode> & nodes) const;
     [[nodiscard]] RelationProfile estimateRelationProfile(const StorageMetadataPtr & metadata) const;
 
+    /// The columns whose statistics the estimates of the conjuncts of `predicate` read, alone or in any combination.
+    static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, const ActionsDAG::Node & predicate, ContextPtr query_context);
+
     struct RPNElement
     {
         enum Function
@@ -112,7 +115,7 @@ public:
         }
 
         bool tryToMergeClauses(RPNElement & lhs, RPNElement & rhs);
-        void finalize(const ColumnEstimators & column_estimators_, const StorageMetadataPtr & metadata);
+        void finalize(const ConditionSelectivityEstimator & estimator, const StorageMetadataPtr & metadata);
     };
     using AtomMap = std::unordered_map<std::string, void(*)(RPNElement & out, const String & column, const Field & value)>;
     static const AtomMap atom_map;
@@ -131,6 +134,8 @@ private:
     };
 
     RelationProfile estimateRelationProfileImpl(std::vector<RPNElement> & rpn, const StorageMetadataPtr & metadata) const;
+    /// The statistics of a column usable for `metadata`, or nullptr.
+    const ColumnEstimator * findColumnEstimator(const String & column_name, const StorageMetadataPtr & metadata) const;
     bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
 
     /// Selectivity of `column IN (set)` derived from the size of the set rather than from its contents:
@@ -161,7 +166,10 @@ private:
     /// rows included, as the statistics count them. Statistics over fewer rows miss some parts or files, however many
     /// rows were deleted.
     UInt64 described_rows = 0;
+    /// Read through `findColumnEstimator`, so that `getColumnsUsedByEstimate` sees every lookup.
     ColumnEstimators column_estimators;
+    /// Set only by `getColumnsUsedByEstimate`, on an estimator without statistics: collects the columns looked up.
+    NameSet * looked_up_columns = nullptr;
 };
 
 using ConditionSelectivityEstimatorPtr = std::shared_ptr<ConditionSelectivityEstimator>;

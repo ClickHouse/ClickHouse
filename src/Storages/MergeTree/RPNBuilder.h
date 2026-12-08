@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/ColumnWithTypeAndName.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/ActionsDAG.h>
@@ -93,6 +94,12 @@ public:
     /// Get function argument at index
     [[nodiscard]] RPNBuilderTreeNode getArgumentAt(size_t index) const;
 };
+
+/// Flattens a chain of `and` into its conjuncts. `expanded` holds the `and` nodes already flattened.
+void collectConjuncts(
+    const RPNBuilderTreeNode & node,
+    std::vector<RPNBuilderTreeNode> & conjuncts,
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & expanded);
 
 /// Whether the node is `CAST`, `_CAST`, `toNullable` or `toLowCardinality` whose conversion never changes
 /// a non-NULL value: `LowCardinality` or `Nullable` added or dropped, at any depth of `Array`.
