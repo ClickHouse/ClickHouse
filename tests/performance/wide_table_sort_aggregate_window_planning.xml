@@ -7,4 +7,5 @@
     <query>EXPLAIN SELECT * FROM wide_table_planning GROUP BY ALL FORMAT Null</query>
     <query>EXPLAIN SELECT * APPLY sum FROM wide_table_planning FORMAT Null</query>
     <query>EXPLAIN SELECT * APPLY (x -> sum(x) OVER ()) FROM wide_table_planning FORMAT Null</query>
+    <query>EXPLAIN SELECT count() FROM wide_table_planning GROUP BY GROUPING SETS ((tuple(*)), ()) FORMAT Null</query>
 </test>
