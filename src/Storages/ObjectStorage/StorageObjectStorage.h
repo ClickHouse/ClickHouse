@@ -204,7 +204,7 @@ public:
         const std::shared_ptr<DataLake::ICatalog> & catalog,
         const StorageID & storage_id);
 
-    /// OPTIMIZE of an object storage table compacts the whole table and removes no rows, so the modifiers that ask otherwise are refused.
+    /// `OPTIMIZE` of an object storage table compacts the whole table and removes no rows, so the modifiers that ask otherwise are refused.
     static void checkOptimizeModifiers(const ASTPtr & partition, bool deduplicate, bool cleanup, const String & engine_name);
 
     /// True when the target commits the refresh cursor atomically with the data (Iceberg on a CAS catalog),
