@@ -287,6 +287,23 @@ TEST(IcebergMetadataCache, DeriveTableNamespaceIsEmptyForSchemelessRawUri)
     EXPECT_EQ(Iceberg::deriveTableNamespaceForLocationCheck("", "/warehouse/100%real/table"), "");
 }
 
+TEST(IcebergMetadataCache, LocationMatchesSchemelessPathWithCharactersPocoRejects)
+{
+    /// A local `location` is a filesystem path, and `Poco::URI` rejects a space or a `%` that is
+    /// not an escape in it. Such a table must still find its own cached metadata.
+    EXPECT_TRUE(Iceberg::cachedLocationMatchesTableRoot("warehouse/with space/table", "", "warehouse/with space/table", "local"));
+    EXPECT_TRUE(Iceberg::cachedLocationMatchesTableRoot("warehouse/100%real/table", "", "warehouse/100%real/table", "local"));
+    EXPECT_FALSE(Iceberg::cachedLocationMatchesTableRoot("warehouse/with space/other", "", "warehouse/with space/table", "local"));
+}
+
+TEST(IcebergMetadataCache, LocationMatchesGcsBackendOnS3Storage)
+{
+    /// `StorageGCSConfiguration::getTypeName()` is `gcs`, and it stores on S3-compatible storage
+    /// addressed by a `gs://` location, so the two must be read as the same backend.
+    EXPECT_TRUE(Iceberg::cachedLocationMatchesTableRoot("gs://bucket/ns/table", "bucket", "ns/table", "gcs"));
+    EXPECT_FALSE(Iceberg::cachedLocationMatchesTableRoot("gs://other/ns/table", "bucket", "ns/table", "gcs"));
+}
+
 TEST(IcebergMetadataCache, LocationDoesNotMatchDifferentHdfsAuthorityWithSamePath)
 {
     // Regression test for the cross-cluster collision: two different HDFS namenodes serving the

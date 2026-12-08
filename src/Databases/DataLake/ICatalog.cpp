@@ -89,7 +89,8 @@ std::optional<StorageType> tryParseStorageTypeFromString(const std::string & typ
     const std::string lowercase_type = Poco::toLower(storage_type_str);
     if (lowercase_type == "file")
         storage_type_str = "Local";
-    else if (lowercase_type == "s3a" || lowercase_type == "s3n" || lowercase_type == "oss" || lowercase_type == "gs")
+    else if (lowercase_type == "s3a" || lowercase_type == "s3n" || lowercase_type == "oss" || lowercase_type == "gs"
+        || lowercase_type == "gcs")
     {
         fiu_do_on(DB::FailPoints::database_iceberg_gcs,
         {

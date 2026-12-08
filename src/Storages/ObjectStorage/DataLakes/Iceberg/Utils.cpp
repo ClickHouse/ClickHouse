@@ -902,10 +902,25 @@ bool cachedLocationMatchesTableRoot(
     /// "container@account.blob.core.windows.net"), and the key path. A location with no scheme is
     /// an absolute/relative filesystem-style path, as written natively by ClickHouse for
     /// namespace-less backends (HDFS/Local).
-    const Poco::URI uri{std::string(cached_location)};
-    const std::string & scheme = uri.getScheme();
-    const std::string authority = uri.getAuthority();
-    std::string_view path = uri.getPath();
+    std::string scheme;
+    std::string authority;
+    std::string key_path;
+    if (cached_location.find("://") == std::string_view::npos)
+    {
+        /// A location without a scheme is a filesystem-style path, not a URI: `Poco::URI` rejects
+        /// the characters such a path may hold (a space, a `%` that is not an escape). It carries
+        /// neither scheme nor authority, and its whole text is the key path.
+        key_path = std::string(cached_location);
+    }
+    else
+    {
+        const Poco::URI uri{std::string(cached_location)};
+        scheme = uri.getScheme();
+        authority = uri.getAuthority();
+        key_path = uri.getPath();
+    }
+
+    std::string_view path = key_path;
 
     /// Reject cross-backend collisions outright: a stale `catalog_uuid_hint` must not accept
     /// another backend's cached `metadata.json` just because a bucket/container name or key path
