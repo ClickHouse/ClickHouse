@@ -1298,7 +1298,7 @@ The server successfully detected this situation and will download merged part fr
     M(KafkaRebalanceRevocations, "Number of partition revocations (the first stage of consumer group rebalance)", ValueType::Number) \
     M(KafkaRebalanceAssignments, "Number of partition assignments (the final stage of consumer group rebalance)", ValueType::Number) \
     M(KafkaRebalanceErrors, "Number of failed consumer group rebalances", ValueType::Number) \
-    M(KafkaMessagesPolled, "Number of Kafka messages polled from librdkafka to ClickHouse", ValueType::Number) \
+    M(KafkaMessagesPolled, "Number of Kafka messages polled from the brokers to ClickHouse", ValueType::Number) \
     M(KafkaMessagesRead, "Number of Kafka messages already processed by ClickHouse", ValueType::Number) \
     M(KafkaMessagesFailed, "Number of Kafka messages ClickHouse failed to parse", ValueType::Number) \
     M(KafkaRowsRead, "Number of rows parsed from Kafka messages", ValueType::Number) \
@@ -1307,7 +1307,7 @@ The server successfully detected this situation and will download merged part fr
     M(KafkaBackgroundReads, "Number of background reads populating materialized views from Kafka since server start", ValueType::Number) \
     M(KafkaCommits, "Number of successful commits of consumed offsets to Kafka (normally should be the same as KafkaBackgroundReads)", ValueType::Number) \
     M(KafkaCommitFailures, "Number of failed commits of consumed offsets to Kafka (usually is a sign of some data duplication)", ValueType::Number) \
-    M(KafkaConsumerErrors, "Number of errors reported by librdkafka during polls", ValueType::Number) \
+    M(KafkaConsumerErrors, "Number of errors reported by the Kafka client during polls", ValueType::Number) \
     M(KafkaMVNotReady, "Number of failed attempts to stream data to a materialized view that is not ready", ValueType::Number) \
     M(KafkaWrites, "Number of writes (inserts) to Kafka tables ", ValueType::Number) \
     M(KafkaRowsWritten, "Number of rows inserted into Kafka tables", ValueType::Number) \
@@ -1464,6 +1464,8 @@ The server successfully detected this situation and will download merged part fr
     M(BackupReadRemoteFilesToCalculateChecksums, "Number of files read from remote disks to calculate checksums for backup entries", ValueType::Number) \
     M(BackupReadRemoteBytesToCalculateChecksums, "Total size of files read from remote disks to calculate checksums for backup entries", ValueType::Number) \
     M(BackupLockFileReads, "How many times the '.lock' file was read while making backup", ValueType::Number) \
+    M(BackupPackDownloads, "Number of pack objects of a packed backup downloaded whole to the temporary disk while restoring from object storage", ValueType::Number) \
+    M(BackupPackDownloadBytes, "Number of bytes of the pack objects of a packed backup downloaded to the temporary disk while restoring from object storage", ValueType::Bytes) \
     M(RestorePartsSkippedFiles, "Number of files skipped while restoring parts", ValueType::Number) \
     M(RestorePartsSkippedBytes, "Total size of files skipped while restoring parts", ValueType::Number) \
     \
