@@ -178,6 +178,20 @@ def test_schema_changes(started_cluster, mysql):
     sync(db)
     assert node.query(f"SELECT title FROM {db}.t ORDER BY id") == "on\ntw\nth\n"
 
+    # In the strict mode MySQL does not convert the values of a column which becomes not nullable:
+    # the column becomes not nullable in ClickHouse as well.
+    mysql.query(
+        "SET SESSION sql_mode = 'STRICT_ALL_TABLES'",
+        f"ALTER TABLE {db}.t MODIFY COLUMN title VARCHAR(2) NOT NULL",
+        "SET SESSION sql_mode = ''",
+    )
+    sync(db)
+    assert node.query(
+        f"SELECT type FROM system.columns WHERE database = '{db}' AND table = 't' AND name = 'title'"
+    ) == "String\n"
+    assert node.query(f"SELECT status FROM system.materialized_mysql_tables WHERE database = '{db}' AND table = 't'") == "replicating\n"
+    assert node.query(f"SELECT title FROM {db}.t ORDER BY id") == "on\ntw\nth\n"
+
     # A change of the primary key makes ClickHouse read the table again.
     mysql.query(
         f"RENAME TABLE {db}.t TO {db}.renamed",

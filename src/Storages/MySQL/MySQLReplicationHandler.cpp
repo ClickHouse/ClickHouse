@@ -1739,10 +1739,17 @@ void MySQLReplicationHandler::alterNestedTable(
         if (existing_type->equals(*type))
             continue;
 
-        /// A column which has become not nullable in MySQL stays nullable here: it is not known what the nulls,
-        /// if there were any, have turned into.
-        if (existing_type->isNullable() && removeNullable(existing_type)->equals(*type))
+        /// A column which has become not nullable in MySQL becomes not nullable here as well: the change is applied
+        /// only if MySQL has not converted the values (in the strict mode a statement fails if there are nulls),
+        /// otherwise the table is read from MySQL again. ClickHouse requires a default value for such a change
+        /// (there are no nulls to replace with it): the default value of the type, which is removed afterwards.
+        if (existing_type->isNullable() && removeNullable(existing_type)->equals(*type) && !columns.get(column.name).default_desc.expression)
+        {
+            executeInternalQuery(fmt::format("ALTER TABLE {} MODIFY COLUMN {} {} DEFAULT defaultValueOfTypeName({})",
+                quoted_table, backQuote(column.name), type->getName(), quoteString(type->getName())));
+            executeInternalQuery(fmt::format("ALTER TABLE {} MODIFY COLUMN {} REMOVE DEFAULT", quoted_table, backQuote(column.name)));
             continue;
+        }
 
         executeInternalQuery(fmt::format("ALTER TABLE {} MODIFY COLUMN {} {}", quoted_table, backQuote(column.name), type->getName()));
     }
