@@ -156,10 +156,11 @@ private:
     /// Loads the current bucket's right file on `threads` threads, each reading its own parts. Returns the rows read.
     size_t loadBucketInParallel(std::span<const RightPart> parts, size_t threads);
 
-    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
+    /// Split the bucket held in memory in two, half of it onto disk. During a parallel load the caller also holds `load_mutex`.
     /// A scheduler-only split is skipped if no leaf is left or the stop latched, so `spill` frees nothing.
-    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context, bool forced_only);
-    bool canForceRepartition() const;
+    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context, bool forced_only)
+        TSA_REQUIRES(hash_join_mutex);
+    bool canForceRepartition() const TSA_REQUIRES(hash_join_mutex);
 
     /// Whether the in-memory bucket reached the spill threshold, or the size limits in legacy mode. Spill requests of
     /// the memory scheduler come through `spill`.
@@ -179,8 +180,8 @@ private:
     bool hasSpilledBucketOverflow(size_t rows, size_t logical_bytes) const;
     /// Estimated memory of a hash table built from `logical_bytes`, see `build_amplification`.
     size_t estimateBuildBytes(size_t logical_bytes) const;
-    /// Recalibrate `build_amplification` from the in-memory join before it splits. Caller holds `hash_join_mutex`.
-    void updateBuildAmplification(size_t build_bytes);
+    /// Recalibrate `build_amplification` from the in-memory join before it splits.
+    void updateBuildAmplification(size_t build_bytes) TSA_REQUIRES(hash_join_mutex);
 
     /// `max_rows_in_join` / `max_bytes_in_join` as a hard cap on the whole right side. False means
     /// `join_overflow_mode = 'break'`; it throws for `'throw'`.
@@ -233,8 +234,8 @@ private:
     SharedMutex load_mutex;
     std::unique_ptr<ThreadPool> load_pool;
 
-    /// `Block::bytes` of the right-side blocks inserted into `hash_join`. Guarded by `hash_join_mutex`.
-    size_t resident_logical_bytes = 0;
+    /// `Block::bytes` of the right-side blocks inserted into `hash_join`.
+    size_t resident_logical_bytes TSA_GUARDED_BY(hash_join_mutex) = 0;
     /// Hash-table memory above `empty_build_bytes` per logical byte, measured on the in-memory bucket when it splits
     /// and used to estimate the tables of spilled buckets. 1 until a large enough table splits. Written under
     /// `hash_join_mutex`, read without it.
