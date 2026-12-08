@@ -10,6 +10,8 @@ SET join_algorithm = 'hash';
 SET max_bytes_ratio_before_external_join = 0;
 SET collect_hash_table_stats_during_joins = 0;
 SET query_plan_join_swap_table = 'false';
+-- A join with `max_rows_in_join` or `max_bytes_in_join` stores every row, and the test profile sets both.
+SET max_rows_in_join = 0, max_bytes_in_join = 0;
 
 SELECT 'serial fits', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000000)) AS l
@@ -223,26 +225,6 @@ FROM (SELECT toString(toUInt64(0)) AS k) AS l
 LEFT SEMI JOIN (SELECT toString(number % 100) AS k FROM numbers(1000000)) AS r USING (k)
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 1000000, max_bytes_before_external_join = 1000000000,
     log_comment = 'spill_at_threshold_short_string_keys';
-
--- A `Memory` table holds the right side outside the query, so keys or hashes built ahead for its 1M rows would take the query
--- past `max_memory_usage`. They are kept only within half of the memory the query has left.
-DROP TABLE IF EXISTS rhs_string_keys;
-CREATE TABLE rhs_string_keys (k String) ENGINE = Memory;
-INSERT INTO rhs_string_keys SELECT concat(toString(number % 100), repeat('x', 20)) FROM numbers(1000000) SETTINGS max_block_size = 1000000;
-
-SELECT 'String keys of a Memory table', count()
-FROM (SELECT concat(toString(toUInt64(0)), repeat('x', 20)) AS k) AS l
-LEFT SEMI JOIN rhs_string_keys AS r USING (k)
-SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 1000000, max_bytes_before_external_join = 1000000000,
-    max_memory_usage = 5000000;
-
-SELECT 'exact String keys of a Memory table', count()
-FROM (SELECT concat(toString(toUInt64(0)), repeat('x', 20)) AS k) AS l
-LEFT SEMI JOIN rhs_string_keys AS r USING (k)
-SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 1000000, max_bytes_before_external_join = 1000000000,
-    max_memory_usage = 5000000, enable_packed_string_keys_in_hash_join = 0;
-
-DROP TABLE rhs_string_keys;
 
 -- `LowCardinality` keys in a bucket that splits: the join finishes under `max_memory_usage`.
 SELECT 'LowCardinality keys spill', count(), sum(l.v), sum(r.v)

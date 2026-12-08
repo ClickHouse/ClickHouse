@@ -15,27 +15,29 @@ namespace DB
 class JoinSpillBudget
 {
 public:
-    /// The limit of a join that cannot spill.
-    static constexpr size_t unlimited = std::numeric_limits<size_t>::max();
+    /// The limit of a join that cannot spill. It is zero, as in the settings, so that a threshold of `UINT64_MAX` still checks
+    /// the workload limits.
+    static constexpr size_t unlimited = 0;
 
     explicit JoinSpillBudget(size_t limit_)
         : limit(limit_)
     {
     }
 
-    size_t getLimit() const { return limit; }
+    bool isUnlimited() const { return limit == unlimited; }
+    size_t getLimit() const { return isUnlimited() ? std::numeric_limits<size_t>::max() : limit; }
     size_t getUsed() const { return used.load(std::memory_order_acquire); }
 
-    /// Acquires `bytes` if `used + bytes + also_fits < limit`. `also_fits` is checked but not acquired, so that concurrent
+    /// Acquires `bytes` if `used + bytes + also_fits < getLimit()`. `also_fits` is checked but not acquired, so that concurrent
     /// blocks do not each count the tables of the next round. A refused request never shows in `used`, so a concurrent
     /// `exhausted` does not see it.
     bool tryAcquire(size_t bytes, size_t also_fits = 0)
     {
         const size_t needed = add(bytes, also_fits);
         size_t current = used.load(std::memory_order_acquire);
-        while (add(current, needed) < limit)
+        while (add(current, needed) < getLimit())
         {
-            /// No overflow: `current + bytes` is below `limit`.
+            /// No overflow: `current + bytes` is below `getLimit()`.
             if (used.compare_exchange_weak(current, current + bytes, std::memory_order_acq_rel))
                 return true;
         }
@@ -57,7 +59,7 @@ public:
         chassert(prev >= bytes);
     }
 
-    bool exhausted() const { return getUsed() >= limit; }
+    bool exhausted() const { return getUsed() >= getLimit(); }
 
     static size_t add(size_t a, size_t b)
     {

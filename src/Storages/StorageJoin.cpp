@@ -224,8 +224,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
         {
             Block block_to_insert = block;
             convertRightBlock(block_to_insert);
-            new_data->addBlockToJoin(block_to_insert, block_to_insert.rows(), JoinBuildContext::serial());
-            new_data->insertWaitingBlocks();
+            new_data->insertStorageBlock(block_to_insert);
             if (persistent)
                 backup_stream.write(block);
         }
@@ -363,8 +362,7 @@ void StorageJoin::insertBlock(const Block & block, ContextPtr context)
     if (!holder)
         throw Exception(ErrorCodes::DEADLOCK_AVOIDED, "StorageJoin: cannot insert data because current query tries to read from this storage");
 
-    join->addBlockToJoin(block_to_insert, block_to_insert.rows(), JoinBuildContext::serial());
-    join->insertWaitingBlocks();
+    join->insertStorageBlock(block_to_insert);
 }
 
 size_t StorageJoin::getSize(ContextPtr context) const

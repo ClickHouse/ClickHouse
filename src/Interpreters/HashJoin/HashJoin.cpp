@@ -1069,6 +1069,7 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
     };
     prepare_key_columns();
 
+    size_t dropped_rows = 0;
     /// The next round would drop the rows whose keys the tables hold.
     if (filtersKnownKeys())
     {
@@ -1078,7 +1079,8 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
         const size_t rows = block.rows();
         if (!dropRowsOfKnownKeys(block, key_columns, context.getStream()))
             return true;
-        if (block.rows() != rows)
+        dropped_rows = rows - block.rows();
+        if (dropped_rows)
             prepare_key_columns();
     }
 
@@ -1194,7 +1196,7 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
                     return true;
                 }
                 rounds_before = state.rounds_completed.load(std::memory_order_relaxed);
-                addWaitingBlock(new_block, prepared, context, block_refused, checked, shrunk);
+                addWaitingBlock(new_block, prepared, context, block_refused, checked, shrunk, dropped_rows);
                 need_round = state.round_wanted.load(std::memory_order_relaxed);
             }
 
@@ -2088,7 +2090,6 @@ void HashJoin::releaseBuildState()
         stream.blocks.clear();
     }
     build_state->startWaiting();
-    data->setBytes(data->waiting_size, 0);
     build_state->unconsumed_table_reserve.store(0, std::memory_order_relaxed);
     build_state->unconsumed_arena_reserve.store(0, std::memory_order_relaxed);
     build_state->cell_flags_reserved = 0;

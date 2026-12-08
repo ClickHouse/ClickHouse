@@ -348,9 +348,12 @@ public:
     bool closeLastRound();
     /// Stops the last round and waits until all its workers exit.
     void stopLastRound();
-    /// Inserts the blocks that wait in one unchecked round on this thread: for a join that no last round finishes, and for
-    /// `StorageJoin` after each block, so that its readers see the rows.
+    /// Inserts the blocks that wait in one unchecked round on this thread, for a join that no last round finishes.
     void insertWaitingBlocks();
+    /// Adds and inserts one block of `StorageJoin`, so that its readers see the rows. Call with exclusive access to the join. A
+    /// `break` limit that an earlier call reached does not stop it. After a throw the rows inserted before it stay, and no block
+    /// waits for the next call.
+    void insertStorageBlock(const Block & block);
 
     /// Inserts waiting blocks early when repeated keys can free memory; returns freed bytes if `>= at_least_bytes`, else `0`.
     size_t tryFreeByEarlyRound(size_t at_least_bytes);
@@ -1010,14 +1013,16 @@ private:
         const SavedKeys & saved_keys);
 
     /// The spill check and the store of a block that `prepareWaitingBlock` prepared. Call under the shared
-    /// `HashJoinBuildState::round_mutex`. A refused block stays in `new_block`.
+    /// `HashJoinBuildState::round_mutex`. A refused block stays in `new_block`. `dropped_rows` are the rows that
+    /// `dropRowsOfKnownKeys` dropped from the block, counted only if the join takes it.
     void addWaitingBlock(
         StoredBlocksList & new_block,
         HashJoinPreparedBlock & prepared,
         JoinBuildContext context,
         bool & refused,
         bool checked,
-        bool shrunk);
+        bool shrunk,
+        size_t dropped_rows);
     /// The position of a right column in the columns of a stored block, if the block holds it as a column.
     std::optional<size_t> storedColumnPosition(const String & name) const;
     static bool isStoredNullMap(const StoredBlock & stored, const IColumn * null_map);
@@ -1042,13 +1047,6 @@ private:
         const ScatteredBlock::Selector & selector,
         PaddedPODArray<UInt64> & words,
         IColumn::Filter * new_key_rows) const;
-    /// Drops a block whose keys are all in the table, unstored, as an insert would drop it, and returns whether it did. It never
-    /// drops the block of a `RIGHT` or `FULL` join, whose insert keeps the rows with a `NULL` key or filtered out by `ON`.
-    bool dropBlockWithoutNewKeys(
-        const ColumnRawPtrs & key_columns,
-        const ScatteredBlock::Selector & selector,
-        ConstNullMapPtr null_map,
-        const JoinCommon::JoinMask & join_mask);
     /// Whether the join may run the known-key filter, see `HashJoinBuildState::known_key_filter`.
     bool filtersKnownKeys() const;
     /// Turns the known-key filter on or off for `rows` seen rows that brought `new_keys` new keys, while the tables hold
@@ -1058,7 +1056,8 @@ private:
     void refreshKnownKeyFilter(size_t keys, size_t sketched_rows);
     /// Keeps only the rows of `block` that the insert would take with a key that the tables do not hold, while the known-key
     /// filter is on for build stream `stream`. `key_columns` are the prepared key columns of the block. Returns false, with
-    /// `block` unchanged, if no row would be left. Only for a join that drops blocks, and not `RIGHT` or `FULL`.
+    /// `block` unchanged, if no row would be left: then it counts the rows as dropped. Only for a join that drops blocks, and not
+    /// `RIGHT` or `FULL`.
     bool dropRowsOfKnownKeys(Block & block, const Columns & key_columns, size_t stream);
     void countRowsDroppedUnstored(size_t rows);
 

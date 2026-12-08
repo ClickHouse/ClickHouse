@@ -215,7 +215,7 @@ void HashJoin::setSpillBudget(JoinSpillBudgetPtr budget, bool limit_stops_each_s
     budget->acquireUnchecked(initial_map_bytes);
     build_state->maps_budget_bytes.store(initial_map_bytes, std::memory_order_relaxed);
     spill_budget = std::move(budget);
-    build_state->unlimited = spill_budget->getLimit() == JoinSpillBudget::unlimited;
+    build_state->unlimited = spill_budget->isUnlimited();
     build_state->limit_stops_each_stream = limit_stops_each_stream;
 
     /// The chunks that the build streams have started, and fill only later, take at most 1/16 of a limited budget per table,
@@ -536,21 +536,6 @@ size_t HashJoin::findNewKeyRows(
     return new_keys;
 }
 
-bool HashJoin::dropBlockWithoutNewKeys(
-    const ColumnRawPtrs & key_columns,
-    const ScatteredBlock::Selector & selector,
-    ConstNullMapPtr null_map,
-    const JoinCommon::JoinMask & join_mask)
-{
-    if (isRightOrFull(kind))
-        return false;
-    PaddedPODArray<UInt64> words;
-    if (findNewKeyRows(key_columns, null_map, join_mask, selector, words, nullptr))
-        return false;
-    countRowsDroppedUnstored(selector.size());
-    return true;
-}
-
 void HashJoin::countRowsDroppedUnstored(size_t rows)
 {
     /// A set map references no block, but the rows it joined stay counted, see `releaseStoredBlock`.
@@ -638,9 +623,11 @@ bool HashJoin::dropRowsOfKnownKeys(Block & block, const Columns & key_columns, s
     if (new_keys == block.rows())
         return true;
 
-    countRowsDroppedUnstored(block.rows() - new_keys);
     if (!new_keys)
+    {
+        countRowsDroppedUnstored(block.rows());
         return false;
+    }
     for (auto & column : block)
         column.column = column.column->filter(new_key_rows, new_keys);
     return true;
@@ -744,7 +731,13 @@ HashJoinPreparedBlock HashJoin::prepareWaitingBlock(
 }
 
 void HashJoin::addWaitingBlock(
-    StoredBlocksList & new_block, HashJoinPreparedBlock & prepared, JoinBuildContext context, bool & refused, bool checked, bool shrunk)
+    StoredBlocksList & new_block,
+    HashJoinPreparedBlock & prepared,
+    JoinBuildContext context,
+    bool & refused,
+    bool checked,
+    bool shrunk,
+    size_t dropped_rows)
 {
     auto & state = *build_state;
     const size_t stream = context.getStream();
@@ -781,11 +774,14 @@ void HashJoin::addWaitingBlock(
                 /// be dropped too, even if the waiting rows are all new keys.
                 if (state.waiting_rows.load(std::memory_order_relaxed))
                     state.round_wanted.store(true, std::memory_order_relaxed);
-                else if (dropBlockWithoutNewKeys(prepared.key_columns, stored.selector, prepared.null_map, waiting.join_mask))
+                else if (filtersKnownKeys())
                 {
-                    if (limit_reached)
-                        state.streams[stream].stopped.store(true, std::memory_order_relaxed);
-                    return;
+                    PaddedPODArray<UInt64> words;
+                    if (!findNewKeyRows(prepared.key_columns, prepared.null_map, waiting.join_mask, stored.selector, words, nullptr))
+                    {
+                        countRowsDroppedUnstored(rows + dropped_rows);
+                        return;
+                    }
                 }
             }
             refused = true;
@@ -817,6 +813,8 @@ void HashJoin::addWaitingBlock(
     waiting.shrunk = shrunk;
     waiting_blocks.push_back(std::move(waiting));
     committed = true;
+    if (dropped_rows)
+        countRowsDroppedUnstored(dropped_rows);
 
     if (limit_reached)
         state.streams[stream].stopped.store(true, std::memory_order_relaxed);
@@ -838,7 +836,8 @@ void HashJoin::addWaitingBlock(
             refreshEstimate();
     }
 
-    /// A round runs before a limit of the join can be crossed: the limits count keys, and each waiting row may be a new one.
+    /// A round runs before a limit of the join can be crossed: the limits count the keys of all the tables, and each waiting row
+    /// may be a new key in each of them.
     if (context.joinChecksLimits())
     {
         state.checks_limits.store(true, std::memory_order_relaxed);
@@ -846,7 +845,7 @@ void HashJoin::addWaitingBlock(
         if (!shrink_blocks.load(std::memory_order_relaxed) && shouldShrinkStoredBlocks(getTotalByteCount()))
             shrink_blocks.store(true, std::memory_order_relaxed);
         const auto & limits = table_join->sizeLimits();
-        const size_t keys_bound = getTotalRowCount() + waiting_rows;
+        const size_t keys_bound = JoinSpillBudget::add(getTotalRowCount(), JoinSpillBudget::mul(waiting_rows, data->tables.size()));
         /// The round may leave the tables to grow, see `openRound`.
         auto bytes_bound = [&]
         {
@@ -1125,25 +1124,50 @@ void HashJoin::insertWaitingBlocks()
 {
     if (!hasWaitingBlocks())
         return;
+    bool fit = true;
+    if (openLastRound(/*checked=*/false, fit))
+    {
+        runBuildWave(/*stream=*/0);
+        closeLastRound();
+    }
+}
+
+void HashJoin::insertStorageBlock(const Block & block)
+{
+    auto & state = *build_state;
+    auto & stream = state.streams.front();
+    /// `StorageJoin` takes every block and ignores the `break` result.
+    if (state.limit_reached.load(std::memory_order_relaxed))
+    {
+        state.limit_reached.store(false, std::memory_order_relaxed);
+        stream.stopped.store(false, std::memory_order_relaxed);
+        stream.joins_up_to = std::numeric_limits<size_t>::max();
+    }
+
     try
     {
-        bool fit = true;
-        if (openLastRound(/*checked=*/false, fit))
-        {
-            runBuildWave(/*stream=*/0);
-            closeLastRound();
-        }
+        addBlockToJoin(block, block.rows(), JoinBuildContext::serial());
+        insertWaitingBlocks();
     }
     catch (...)
     {
-        /// `StorageJoin` goes on with the rows inserted before the throw.
         {
-            std::lock_guard lock(build_state->last_round_mutex);
-            build_state->last_round.reset();
+            std::lock_guard lock(state.last_round_mutex);
+            state.last_round.reset();
         }
-        std::lock_guard lock(build_state->failure_mutex);
-        build_state->failure = nullptr;
-        build_state->failed.store(false, std::memory_order_release);
+        /// The blocks that still wait have no rows in the tables yet.
+        for (auto & waiting : stream.blocks)
+        {
+            waiting.clearMetadata(*this);
+            releaseStoredBlock(*waiting.block, /*joined=*/false);
+            data->build_streams.front().columns.erase(waiting.block);
+        }
+        stream.blocks.clear();
+        state.startWaiting();
+
+        std::lock_guard lock(state.failure_mutex);
+        state.failure = nullptr;
+        state.failed.store(false, std::memory_order_release);
         throw;
     }
 }
@@ -1159,9 +1183,10 @@ void HashJoin::endRound(Round & round)
 {
     if (std::exchange(round.closed, true))
         return;
-    if (round.reserved_growth)
-        round.query_status->getMemoryReservation()->releaseGrowth(
-            round.query_status->getMemoryTracker(), static_cast<ResourceCost>(std::exchange(round.reserved_growth, 0)));
+    /// A query that released its reservation released the growth with it.
+    if (const auto growth = std::exchange(round.reserved_growth, 0))
+        if (MemoryReservation * reservation = round.query_status->getMemoryReservation())
+            reservation->releaseGrowth(round.query_status->getMemoryTracker(), static_cast<ResourceCost>(growth));
     build_state->rounds_completed.fetch_add(1, std::memory_order_release);
     ProfileEvents::increment(ProfileEvents::HashJoinRoundMicroseconds, round.watch.elapsedMicroseconds());
 }
@@ -1209,10 +1234,11 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     const size_t buckets = table.roundBuckets();
 
     /// A round that could reach a limit checks the limits after each block, in the order the blocks came. Each row may bring a
-    /// new key. The stored blocks shrink above half of `max_bytes_in_join`, and only such a round decides to shrink after each block.
+    /// new key to each table. The stored blocks shrink above half of `max_bytes_in_join`, and only such a round decides to shrink
+    /// after each block.
     const auto & limits = table_join->sizeLimits();
     const size_t round_rows = state.waiting_rows.load(std::memory_order_relaxed);
-    const size_t round_keys_bound = getTotalRowCount() + round_rows;
+    const size_t round_keys_bound = JoinSpillBudget::add(getTotalRowCount(), JoinSpillBudget::mul(round_rows, data->tables.size()));
     /// `break` stops at the limit itself.
     const bool rows_can_reach = limits.max_rows && round_keys_bound >= limits.max_rows;
     const bool bytes_can_reach = limits.max_bytes
@@ -1294,6 +1320,10 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
         if (state.unlimited && plan.bytes() > getQueryHardRoom())
             if (const auto smaller = smallerPlan(keys, plan))
                 plan = with_old_buffers(*smaller);
+        /// An unchecked round cannot be refused, but it still reserves its tables in the workload when there is room, so that
+        /// another query does not count on the same memory.
+        if (!state.unlimited)
+            reserveRoundGrowth(*round, plan.bytes());
         spill_budget->acquireUnchecked(plan.reserved_bytes);
         /// The inserts count their arenas after they grow.
         plan.arena_bytes = 0;
@@ -1471,7 +1501,7 @@ HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externall
     if (state.failed.load(std::memory_order_acquire))
         return RoundResult::Full;
     /// The lookups of `findNewKeyRows` read the cell numbers of a two-level map.
-    if (!round.last && state.drops_blocks)
+    if (!round.last && filtersKnownKeys())
         data->tables.front()->numberCells();
     /// A full round hands its waiting blocks over. After a `break` limit the hand-over must not take the blocks that the join
     /// does not read: each stream that has not stopped joins its first block that waits, as the round would have, and none after.

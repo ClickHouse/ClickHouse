@@ -18,7 +18,7 @@ FROM
 
 INSERT INTO join_partial_insert SELECT number + 10000000 FROM numbers(10);
 
-SELECT trivial = scan
+SELECT trivial = scan, scan
 FROM
 (
     SELECT

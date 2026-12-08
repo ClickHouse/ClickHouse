@@ -30,9 +30,10 @@ query="SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS 
 
 $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE RESOURCE memory (MEMORY RESERVATION)"
 
-# The tables of the join do not fit under the hard limit: without the check the scheduler kills the query.
+# The tables of the join do not fit under the hard limit: without the check the scheduler kills the query. The largest
+# threshold checks too.
 $CLICKHOUSE_CLIENT -q "CREATE WORKLOAD $workload SETTINGS max_memory = '200Mi'"
-$CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_hard" -q "$query"
+$CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_hard" -q "$query SETTINGS max_bytes_before_external_join = 18446744073709551615"
 
 # They fit under the hard limit, but not under the soft one: the scheduler would ask the join to spill.
 $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '2Gi', max_memory_before_spill = '300Mi'"

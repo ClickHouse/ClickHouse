@@ -427,9 +427,17 @@ void SpillingHashJoin::switchUnderLock(bool spill_immediately)
             /// The empty tables of the new join count against the spill budget, so release the old maps first.
             hash_join->releaseJoinMaps();
             chosen_join = make_external_join();
-            /// `spill` has no build-stream identity. Replay under the exclusive lock before publishing
-            /// the new join, so its `serial` context cannot overlap another insert into that join.
-            if (spill_immediately)
+            /// While the build streams replay the stored blocks into `GraceHashJoin`, a new block of another stream can reach a
+            /// `break` limit, and the blocks that are still to replay would then be dropped, though they came first. So with
+            /// several streams the replay runs before any new block. `spill` has no build stream of its own, so it replays too.
+            const auto & limits = table_join->sizeLimits();
+            const bool new_block_can_stop_replay = grace_join && getMaxBuildThreads() > 1
+                && wave_stage.load(std::memory_order_relaxed) == WaveStage::Idle && limits.hasLimits()
+                && limits.overflow_mode == OverflowMode::BREAK && !table_join->legacyJoinSizeLimitsTriggerSpilling()
+                && !hash_join->limitReached();
+            /// Under the exclusive lock, before the new join is published, so that the `serial` context of the replay does not
+            /// overlap another insert into that join.
+            if (spill_immediately || new_block_can_stop_replay)
                 tryConvertBuildStreams(JoinBuildContext::serial());
         });
 
