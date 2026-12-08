@@ -3,12 +3,16 @@
 The branch predictor of the x86-64 runner tells branches apart by the low 24 bits of their
 address (https://github.com/ClickHouse/ClickHouse/issues/137677), so two hot functions more than
 16 MiB apart at addresses equal modulo 16 MiB are slower in one build than in another that runs
-the same instructions. The check reads only artifacts compare.sh already wrote into its workdir.
+the same instructions. The check reads only what the job already has in its workdir: the artifacts
+of compare.sh and the symbol tables of the two binaries.
 """
 
+import bisect
+import mmap
 import os
 import re
 import statistics
+import struct
 from collections import Counter, defaultdict
 
 ALIAS_PERIOD = 1 << 24
@@ -37,17 +41,73 @@ def _cpu_leaves(path, keys):
     return leaves
 
 
-def _sampled_addresses(path, names):
+def _sampled_addresses(path):
     """{function: [sampled address]} of <side>-addresses.tsv, names as in compare.sh's `addresses_src`."""
     addresses = defaultdict(list)
     with open(path, encoding="utf-8", errors="replace") as f:
         next(f), next(f)
         for line in f:
             addr, name = line.rstrip("\n").split("\t", 1)
-            name = re.sub(r"[.]llvm[.][0-9]+", "", name.rsplit("#", 1)[-1], count=1)
-            if name in names:
-                addresses[name].append(int(addr))
+            addresses[re.sub(r"[.]llvm[.][0-9]+", "", name.rsplit("#", 1)[-1], count=1)].append(int(addr))
     return addresses
+
+
+def _function_symbols(path):
+    """[(start, end, name offset)] of the defined functions in the ELF .symtab of `path`, and its string table."""
+    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        shoff = struct.unpack_from("<Q", m, 0x28)[0]
+        shentsize, shnum = struct.unpack_from("<HH", m, 0x3A)
+        sections = [struct.unpack_from("<IIQQQQIIQQ", m, shoff + i * shentsize) for i in range(shnum)]
+        symtab = next(s for s in sections if s[1] == 2)  # SHT_SYMTAB
+        strtab = sections[symtab[6]]
+        functions = [
+            (value, value + size, name)
+            for name, info, _, shndx, value, size in struct.iter_unpack("<IBBHQQ", m[symtab[4] : symtab[4] + symtab[5]])
+            if info & 0xF == 2 and shndx and size  # defined STT_FUNC
+        ]
+        return functions, m[strtab[4] : strtab[4] + strtab[5]]
+
+
+def _symbol_ranges(symbols, strings, names):
+    """{name: {(start, end)}} of the symbols of `_function_symbols` whose name is in `names`."""
+    ranges = defaultdict(set)
+    for start, end, offset in symbols:
+        name = strings[offset : strings.index(b"\0", offset)]
+        if name in names:
+            ranges[name].add((start, end))
+    return ranges
+
+
+def _folded_copies(workdir, tested, reference):
+    """{function of `tested` ({function: [tested address]}): the `reference` addresses inside the reference binary's
+    copies of the code that the tested binary has there}, matched by the mangled names of all the symbols of that code:
+    identical code folding gives one copy several names, and each build reports one of them. A name that either binary
+    defines at more than one address range (a local function of several translation units) identifies no copy and is
+    not used. {} without symbol tables."""
+    try:
+        right, right_strings = _function_symbols(os.path.join(workdir, "right", "clickhouse"))
+        left, left_strings = _function_symbols(os.path.join(workdir, "left", "clickhouse"))
+    except (OSError, ValueError, IndexError, StopIteration, struct.error):
+        return {}
+    right.sort()
+    starts = [start for start, _, _ in right]
+    names = defaultdict(set)
+    for f, lst in tested.items():
+        for x in lst:
+            i = bisect.bisect_right(starts, x) - 1
+            j = i
+            while j >= 0 and starts[j] == starts[i]:
+                if x < right[j][1]:
+                    names[f].add(right_strings[right[j][2] : right_strings.index(b"\0", right[j][2])])
+                j -= 1
+    wanted = set().union(*names.values())
+    tested_ranges, ranges = _symbol_ranges(right, right_strings, wanted), _symbol_ranges(left, left_strings, wanted)
+    unique = {n for n in wanted if len(tested_ranges[n]) == 1 and len(ranges[n]) == 1}
+    sampled = sorted(a for lst in reference.values() for a in lst)
+    return {
+        f: [a for lo, hi in set().union(*(ranges[n] for n in ns & unique)) for a in sampled[bisect.bisect_left(sampled, lo) : bisect.bisect_left(sampled, hi)]]
+        for f, ns in names.items()
+    }
 
 
 def _profile_timeouts(path):
@@ -124,8 +184,9 @@ def branch_alias_notes(workdir, keys):
     """{(test, query_index): note} for the queries of `keys` whose slowdown matches a 16 MiB code alias.
 
     A note means: two functions hot in the query on either build, each with at least HOT_MIN_SAMPLES CPU samples
-    of it in the tested (right) build and sampled in the reference (left) build, alias there; on the reference build
-    no two of those hot functions do, and both run the same number of instructions. Never raises.
+    of it in the tested (right) build and sampled in the reference (left) build, under its name or in the reference
+    binary's copy of its code (`_folded_copies`), alias there; on the reference build no two of those hot functions
+    do, and both run the same number of instructions. Never raises.
     """
     keys = set(keys)
     paths = [
@@ -152,7 +213,9 @@ def _notes(workdir, keys):
             total = sum(samples.values())
             hot[key][side] = {f for f, n in samples.items() if n >= max(HOT_MIN_SAMPLES, HOT_MIN_SHARE * total)}
     all_hot = set().union(*(functions for by_side in hot.values() for functions in by_side.values()))
-    addresses = {s: _sampled_addresses(os.path.join(workdir, f"{s}-addresses.tsv"), all_hot) for s in SIDES}
+    addresses = {s: _sampled_addresses(os.path.join(workdir, f"{s}-addresses.tsv")) for s in SIDES}
+    unmatched = {f: addresses["right"][f] for f in all_hot if f in addresses["right"] and f not in addresses["left"]}
+    folded = _folded_copies(workdir, unmatched, addresses["left"]) if unmatched else {}
     timeouts = _profile_timeouts(os.path.join(workdir, "analyze/profile-timeouts.tsv"))
     instructions = {s: _instructions(os.path.join(workdir, f"{s}-query-log.tsv"), keys, timeouts[s]) for s in SIDES}
 
@@ -160,15 +223,16 @@ def _notes(workdir, keys):
     for key in sorted(keys):
         samples = leaves["right"].get(key, Counter())
         either = hot[key]["left"] | hot[key]["right"]
+        reference_addresses = {f: addresses["left"].get(f) or folded.get(f) for f in either}
         # A count, not a share: the slowdown itself inflates the tested build's sample total.
         tested = _aliasing_pairs(
             {
                 f: addresses["right"][f]
                 for f in either
-                if samples[f] >= HOT_MIN_SAMPLES and f in addresses["right"] and f in addresses["left"]
+                if samples[f] >= HOT_MIN_SAMPLES and f in addresses["right"] and reference_addresses[f]
             }
         )
-        reference = _aliasing_pairs({f: addresses["left"][f] for f in either if f in addresses["left"]})
+        reference = _aliasing_pairs({f: a for f, a in reference_addresses.items() if a})
         left, right = instructions["left"].get(key), instructions["right"].get(key)
         if not tested or reference or not left or not right:
             continue
