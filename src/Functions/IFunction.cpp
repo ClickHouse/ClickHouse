@@ -959,6 +959,7 @@ void IFunctionOverloadResolver::requireFunctionGrantOnBuild(std::shared_ptr<cons
 FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & arguments) const
 {
     checkPrivilegesOnBuild();
+    checkArgumentsAccessOnBuild(arguments);
 
     FunctionBasePtr base;
 
