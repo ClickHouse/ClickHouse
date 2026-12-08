@@ -28,11 +28,25 @@ static size_t getNumberOfElements(const IDataType & type)
     return 1;
 }
 
+static size_t getRank(const IDataType & type)
+{
+    size_t rank = 0;
+    for (const IDataType * element = &type; const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(element);
+         element = fixed_array->getNestedType().get())
+        ++rank;
+    return rank;
+}
+
 DataTypeFixedArray::DataTypeFixedArray(size_t n_, const DataTypePtr & nested_)
     : n(n_), nested(nested_)
 {
     if (n == 0)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The size of FixedArray cannot be zero");
+
+    /// The nested type already satisfies the limit, so this is bounded by `MAX_RANK`.
+    if (getRank(*nested) + 1 > MAX_RANK)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+            "FixedArray has too many dimensions, the maximum is {}", MAX_RANK);
 
     size_t nested_elements = getNumberOfElements(*nested);
     if (n > MAX_ELEMENTS / nested_elements)
@@ -161,6 +175,12 @@ static DataTypePtr create(const ASTPtr & arguments)
             "FixedArray data type family must have at least two arguments: the size (or several sizes) and the type of elements");
 
     const auto & children = arguments->children;
+
+    /// Checked before the types are created, so that a long list of dimensions is rejected immediately.
+    if (children.size() - 1 > DataTypeFixedArray::MAX_RANK)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+            "FixedArray has too many dimensions: {}, the maximum is {}", children.size() - 1, DataTypeFixedArray::MAX_RANK);
+
     DataTypePtr result = DataTypeFactory::instance().get(children.back());
 
     /// FixedArray(N, M, T) is FixedArray(N, FixedArray(M, T)), so the type is built from the innermost dimension.

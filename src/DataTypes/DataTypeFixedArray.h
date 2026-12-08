@@ -30,6 +30,10 @@ public:
     /// The limit for the total number of elements in a value, which is the product of all dimensions.
     static constexpr size_t MAX_ELEMENTS = 1ULL << 30;
 
+    /// The limit for the number of dimensions of directly nested `FixedArray` types, as in NumPy.
+    /// Without it, `FixedArray(1, 1, ..., T)` with many dimensions of size 1 is expensive to analyze.
+    static constexpr size_t MAX_RANK = 64;
+
     DataTypeFixedArray(size_t n_, const DataTypePtr & nested_);
 
     TypeIndex getTypeId() const override { return TypeIndex::FixedArray; }
