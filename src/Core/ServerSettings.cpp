@@ -244,6 +244,13 @@ Maximum number of idle standby threads to keep in the thread pool for requests t
     DECLARE(UInt64, ai_function_thread_pool_queue_size, 10'000, R"(
 The maximum number of jobs that can be scheduled on the thread pool for requests to AI providers.
 )", 0) \
+    DECLARE(NonZeroUInt64, max_cache_dictionary_update_thread_pool_size, 1000, R"(
+Maximum total number of threads that update the dictionaries of the `cache` layouts (`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`). All such dictionaries share these threads. A dictionary uses a thread only while it requests keys from its source, and its own limit is the `max_threads_for_updates` parameter of the layout.
+
+When all threads are busy, a dictionary that already has a running update leaves the new request to it. A dictionary without a running update waits up to `update_queue_push_timeout_milliseconds` of the layout for a thread. Then the lookup and the other queued requests of this dictionary fail with `CANNOT_SCHEDULE_TASK`. This includes a lookup that reads expired keys with `allow_read_expired_keys`.
+
+A change of this setting needs a server restart.
+)", 0) \
     DECLARE(UInt64, max_format_parsing_thread_pool_free_size, 0, R"(
 Maximum number of idle standby threads to keep in the thread pool for parsing input.
 )", 0) \
@@ -1721,8 +1728,10 @@ until all the dictionaries finish their loading (successfully or not) before rec
 ```
 )", 0) \
     DECLARE(Bool, process_query_plan_packet, false, R"(
-This setting allows reading QueryPlan packet. This packet is sent for distributed queries when serialize_query_plan is enabled.
+This setting allows reading QueryPlan packet from a client. This packet is sent for distributed queries when serialize_query_plan is enabled.
 Disabled by default to avoid possible security issues which can be caused by bugs in query plan binary deserialization.
+
+A QueryPlan packet from another server of a cluster with a `secret` is accepted regardless of this setting.
 
 **Example**
 
