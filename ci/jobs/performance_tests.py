@@ -2811,6 +2811,9 @@ def rerun_changed_tests(tests, deadline, pr_number, clear_s3):
             strict=True,
             verbose=True,
         )
+    rerun_dbs = [f"{rerun_dir}/{side}/db" for side in ("left", "right")]
+    # The report's confirmation reruns leave the files tests write, which `cp -al` would share between the servers.
+    cleanup_user_files(rerun_dbs)
 
     def clear_object_store():
         if clear_s3 and not s3_service.clear_write_namespaces():
@@ -2846,11 +2849,12 @@ def rerun_changed_tests(tests, deadline, pr_number, clear_s3):
                     queries_to_run=tests[test],
                     time_limit=max(1, deadline - time.monotonic()),
                 )
-                cleanup_user_files([f"{rerun_dir}/{side}/db" for side in ("left", "right")])
+                cut = time.monotonic() >= deadline
+                cleanup_user_files(rerun_dbs)
                 clear_object_store()
                 raw = f"{results_path}/{test}-raw.tsv"
                 if Path(f"{results_path}/{test}-err.log").exists() or not Path(raw).is_file():
-                    if time.monotonic() >= deadline:
+                    if cut:
                         # Cut by the deadline: not a verdict on the test.
                         return reruns, parts
                     reruns[rerun, test] = None
