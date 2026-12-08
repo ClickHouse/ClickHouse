@@ -22,9 +22,9 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 * `view` ([String](/ar/reference/data-types/string)) — اسم الجدول.
 * `uuid` ([UUID](/ar/reference/data-types/uuid)) — معرّف UUID للجدول (قاعدة بيانات Atomic).
 * `status` ([String](/ar/reference/data-types/string)) — حالة التحديث الحالية.
-* `last_success_time` ([Nullable(DateTime)](/ar/reference/data-types/nullable)) — وقت بدء آخر تحديث ناجح. تكون القيمة NULL إذا لم يحدث أي تحديث ناجح منذ بدء تشغيل الخادم أو إنشاء الجدول.
+* `last_success_time` ([Nullable(DateTime)](/ar/reference/data-types/nullable)) — وقت بدء آخر تحديث ناجح. تكون القيمة NULL إذا لم يكن هناك أي تحديث ناجح معروف، أي إذا لم يحدث أي تحديث ناجح منذ إنشاء الجدول، أو إذا لم يستعد العرض حالته بعد إعادة تشغيل الخادم.
 * `last_success_duration_ms` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — مدة آخر تحديث.
-* `last_refresh_time` ([Nullable(DateTime)](/ar/reference/data-types/nullable)) — وقت انتهاء آخر محاولة تحديث (إذا كان معلومًا)، أو وقت بدئها (إذا لم يكن معلومًا أو كانت لا تزال قيد التشغيل). تكون القيمة NULL إذا لم تحدث أي محاولات تحديث منذ بدء تشغيل الخادم أو إنشاء الجدول.
+* `last_refresh_time` ([Nullable(DateTime)](/ar/reference/data-types/nullable)) — وقت انتهاء آخر محاولة تحديث (إذا كان معلومًا)، أو وقت بدئها (إذا لم يكن معلومًا أو كانت لا تزال قيد التشغيل). تكون القيمة NULL إذا لم تكن هناك أي محاولة تحديث معروفة، أي إذا لم تحدث أي محاولة منذ إنشاء الجدول، أو إذا لم يستعد العرض حالته بعد إعادة تشغيل الخادم.
 * `last_refresh_replica` ([String](/ar/reference/data-types/string)) — إذا كان التنسيق مفعّلًا، اسم النسخة المتماثلة التي أجرت محاولة التحديث الحالية (إذا كانت قيد التشغيل) أو السابقة (إذا لم تكن قيد التشغيل).
 * `next_refresh_time` ([Nullable(DateTime)](/ar/reference/data-types/nullable)) — الوقت المجدول لبدء التحديث التالي على هذه النسخة المتماثلة (ما لم تبدأه نسخة متماثلة أخرى أولًا). تكون القيمة NULL إذا لم يكن وقت التحديث التالي معلومًا حاليًا، مثلًا عند انتظار التبعيات (الحالة `WaitingForDependencies` أو `MissingDependencies`).
 * `exception` ([String](/ar/reference/data-types/string)) — رسالة الخطأ من المحاولة السابقة إذا فشلت.

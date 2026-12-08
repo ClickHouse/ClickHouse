@@ -1,0 +1,225 @@
+---
+sidebarTitle: '튜토리얼'
+keywords: ['clickhouse', 'dltHub', 'dlt', 'connect', 'integrate', 'etl', 'data integration', 'data ingestion']
+slug: /integrations/dlt/tutorial
+description: 'dltHub로 ClickHouse에 데이터 로드: dltHub 플랫폼에서 워크스페이스를 생성하고, 파이프라인을 배포하고, 실행 일정을 설정하고, 파이프라인을 실행합니다'
+title: 'dltHub와 ClickHouse Cloud'
+doc_type: 'guide'
+integration:
+  - support_level: 'partner'
+  - category: 'data_ingestion'
+  - website: 'https://dlthub.com/'
+---
+
+import { PartnerBadge } from "/snippets/ko/components/PartnerBadge/PartnerBadge.jsx";
+import ConnectionDetails from '/snippets/ko/_gather_your_details_http.mdx';
+
+<PartnerBadge />
+
+<a href="https://dlthub.com/" target="_blank">dltHub</a>는 ClickHouse Cloud를 비롯한 모든 웨어하우스(warehouse)에 에이전트형 도구와 관리형 수집 인프라를 제공합니다.
+팀과 에이전트는 데이터 파이프라인을 대규모로 구축하고 운영할 수 있으며, 조직 전체가 신뢰할 수 있는 감사 가능한 데이터를 생성할 수 있습니다.
+
+<a href="https://clickhouse.com/cloud" target="_blank">ClickHouse Cloud</a>는 <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">`dlt`가 지원하는 대상</a>이므로 데이터베이스 복제, 파일 로드, SaaS 데이터 수집은 물론 임의의 REST API에서 데이터를 로드할 수도 있습니다.
+
+이 튜토리얼에서는 dltHub에서 파이프라인을 배포하고 실행 일정을 설정하여 ClickHouse Cloud로 데이터를 로드하는 방법을 설명합니다.
+
+## 사전 요구 사항 {#prerequisites}
+
+* Python &gt;=3.11 및 <a href="https://docs.astral.sh/uv/" target="_blank">uv</a>
+* [ClickHouse Cloud](https://clickhouse.com/cloud) 계정
+* [dltHub](https://app.dlthub.com) 계정
+
+<Steps>
+  <Step title="ClickHouse 연결 정보를 준비하십시오" id="1-gather-your-connection-details">
+    <ConnectionDetails />
+
+    dlt는 native protocol과 HTTP(S)를 모두 사용해 연결하므로 네이티브 포트도 필요합니다. 네이티브 포트는 `9440`(TLS)이며, HTTPS 포트는 `8443`입니다.
+  </Step>
+
+  <Step title="dltHub용 데이터베이스(database)와 사용자(user)를 생성하세요" id="2-create-a-database-and-user">
+    [SQL 콘솔](/ko/integrations/connectors/sql-clients/sql-console)을 사용해 ClickHouse에 연결한 다음, 데이터베이스와 전용 사용자를 생성하십시오:
+
+    ```sql
+    CREATE DATABASE IF NOT EXISTS dlt;
+    CREATE USER dlt IDENTIFIED BY '<your-password>';
+    GRANT CREATE, ALTER, SELECT, INSERT, DELETE, DROP, TRUNCATE, OPTIMIZE, SHOW ON dlt.* TO dlt;
+    GRANT SELECT ON INFORMATION_SCHEMA.COLUMNS TO dlt;
+    GRANT CREATE TEMPORARY TABLE ON *.* TO dlt;
+    GRANT TABLE ENGINE ON * TO dlt;
+    ```
+  </Step>
+
+  <Step title="dltHub 워크스페이스 생성" id="3-create-a-dlthub-workspace">
+    빈 디렉터리에서 다음 명령을 실행하십시오.
+
+    ```bash
+    uvx dlthub-start@latest
+    ```
+
+    이 명령은 워크스페이스를 생성하고, `uv`로 의존성을 설치하고, dltHub에 로그인한 다음, 코딩 에이전트를 구성합니다. 프롬프트가 표시되면 에이전트를 선택하십시오. 이 튜토리얼에서는 에이전트가 필요하지 않으므로, 에이전트를 실행할지 묻는 메시지가 나타나면 거절해도 됩니다.
+
+    <Note>
+      기존 dlt 프로젝트에 dltHub를 추가하려면 대신 `uvx dlthub-init@latest`를 실행하십시오. 자세한 내용은 <a href="https://dlthub.com/docs/hub/getting-started/installation" target="_blank">dltHub 설치</a>를 참조하십시오.
+    </Note>
+
+    워크스페이스에 ClickHouse 의존성을 추가합니다:
+
+    ```bash
+    uv add "dlt[clickhouse]"
+    ```
+  </Step>
+
+  <Step title="파이프라인 추가" id="4-add-a-pipeline">
+    워크스페이스에는 예제 파이프라인이 포함되어 있습니다. `pipeline.py`의 내용을 <a href="https://docs.github.com/en/rest" target="_blank">GitHub REST API</a>에서 `ClickHouse/ClickHouse` 리포지토리의 이슈와 커밋을 1시간마다 로드하는 파이프라인으로 대체하십시오:
+
+    ```python
+    import dlt
+    from dlt.hub import run
+    from dlt.hub.run import trigger
+    from dlt.sources.rest_api import rest_api_source
+
+
+    @run.pipeline("github_pipeline", trigger=trigger.schedule("0 * * * *"))
+    def load_github():
+        source = rest_api_source(
+            {
+                "client": {
+                    "base_url": "https://api.github.com/repos/ClickHouse/ClickHouse/",
+                    "headers": {"Accept": "application/vnd.github+json"},
+                },
+                "resource_defaults": {"endpoint": {"params": {"per_page": 100}}},
+                "resources": [
+                    {
+                        "name": "issues",
+                        "primary_key": "id",
+                        "write_disposition": "merge",
+                        "endpoint": {
+                            "path": "issues",
+                            "params": {
+                                "state": "all",
+                                "since": {
+                                    "type": "incremental",
+                                    "cursor_path": "updated_at",
+                                    "initial_value": "2026-11-30T00:00:00Z",
+                                },
+                            },
+                        },
+                    },
+                    {
+                        "name": "commits",
+                        "primary_key": "sha",
+                        "write_disposition": "merge",
+                        "endpoint": {
+                            "path": "commits",
+                            "params": {
+                                "since": {
+                                    "type": "incremental",
+                                    "cursor_path": "commit.committer.date",
+                                    "initial_value": "2026-11-30T00:00:00Z",
+                                },
+                            },
+                        },
+                    },
+                ],
+            }
+        )
+
+        pipeline = dlt.pipeline(
+            pipeline_name="github_pipeline",
+            destination="clickhouse",
+            dataset_name="github_data",
+        )
+        print(pipeline.run(source))
+    ```
+
+    이 파이프라인은 `initial_value` 이후에 업데이트된 이슈와 커밋만 로드하며, 이후에는 실행할 때마다 마지막 커서 값부터 이어서 로드합니다. 첫 로드 규모를 작게 유지하려면 `initial_value`를 최근 날짜로 조정하십시오. GitHub API는 인증되지 않은 요청을 시간당 60회까지 허용하며, 레코드 100개로 구성된 페이지 하나가 요청 1회에 해당합니다. 자세한 내용은 <a href="https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api" target="_blank">GitHub 속도 제한</a>을 참조하십시오.
+
+    `trigger`는 cron 표현식으로 작업 일정을 지정합니다. cron, 시간 간격(intervals), 후속 작업에 대한 자세한 내용은 <a href="https://dlthub.com/docs/hub/pipeline-operations/triggers" target="_blank">트리거(triggers) 및 스케줄링</a>을 참조하십시오.
+
+    그런 다음 `__deployment__.py`의 내용을 다음으로 교체하여 파이프라인을 dltHub가 배포할 수 있는 작업으로 등록하십시오:
+
+    ```python
+    """Loads GitHub issues and commits into ClickHouse."""
+
+    from pipeline import load_github
+
+    __all__ = ["load_github"]
+    ```
+  </Step>
+
+  <Step title="dltHub에서 ClickHouse 자격 증명을 설정하십시오" id="5-set-the-clickhouse-credentials">
+    dlt는 대상 자격 증명을 환경 변수에서 읽습니다. 자격 증명은 dltHub에 <a href="https://dlthub.com/docs/hub/command-line-interface" target="_blank">워크스페이스 변수</a>로 저장하십시오. dltHub는 모든 실행에 이 변수를 주입합니다. 시크릿 값은 쓰기 전용이므로 저장한 후에는 다시 표시되지 않습니다.
+
+    ```bash
+    # REPLACE <PLACEHOLDER> VALUES
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__HOST --workspace --plain --value "<PLACEHOLDER>.clickhouse.cloud"
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__PORT --workspace --plain --value 9440
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__HTTP_PORT --workspace --plain --value 8443
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__SECURE --workspace --plain --value 1
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__DATABASE --workspace --plain --value dlt
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__USERNAME --workspace --plain --value dlt
+    uv run dlthub variable set DESTINATION__CLICKHOUSE__CREDENTIALS__PASSWORD --workspace --secret
+    ```
+
+    마지막 명령은 stdin에서 비밀번호를 읽으므로 비밀번호가 셸 이력에 남지 않습니다.
+  </Step>
+
+  <Step title="파이프라인 배포 및 실행" id="6-deploy-and-run-the-pipeline">
+    워크스페이스를 dltHub에 배포하십시오. 배포하면 코드가 동기화되고 작업이 등록되며, 1시간 간격의 실행 일정이 시작됩니다.
+
+    ```bash
+    uv run dlthub deploy
+    ```
+
+    작업을 즉시 실행하고, 완료될 때까지 로그를 실시간으로 확인하십시오:
+
+    ```bash
+    uv run dlthub run load_github -f
+    ```
+
+    <a href="https://app.dlthub.com/" target="_blank">app.dlthub.com</a>의 dltHub 웹 앱에서 해당 실행 내역과 워크스페이스를 열려면 다음 명령을 실행하십시오:
+
+    ```bash
+    uv run dlthub show
+    ```
+  </Step>
+
+  <Step title="ClickHouse의 데이터를 확인하십시오" id="7-verify-the-data">
+    웹 UI 또는 [`clickhousectl`](/ko/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) CLI를 사용하여 로드된 데이터를 확인할 수 있습니다. `clickhousectl cloud auth login`으로 한 번 인증한 후 테이블 목록을 조회하세요.
+
+    ```bash
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLES FROM dlt"
+    ```
+
+    ```response
+    github_data____dlt_loads
+    github_data____dlt_pipeline_state
+    github_data____dlt_version
+    github_data___commits
+    github_data___commits__parents
+    github_data___dlt_sentinel_table
+    github_data___issues
+    github_data___issues__assignees
+    github_data___issues__labels
+    ```
+
+    ClickHouse에는 데이터셋(dataset) 개념이 없으므로, dlt는 테이블 이름(table name) 앞에 데이터셋 이름(`github_data`)과 구분자 `___`를 접두사로 붙입니다. dlt는 중첩된 객체를 `user__login`, `commit__author__name`과 같은 컬럼으로 평탄화하고, 중첩된 리스트는 `issues__labels`, `commits__parents`와 같은 자식 테이블로 분리합니다. `_dlt_*` 테이블에는 로드, 파이프라인 상태(state), 스키마 버전(schema version)에 대한 dlt 자체 메타데이터가 저장됩니다. 자세한 내용은 dlt 문서의 <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse#datasets" target="_blank">Datasets</a>를 참조하십시오.
+
+    로드 상태와 행 수(row count)를 확인하십시오:
+
+    ```bash
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
+    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
+    ```
+
+    `status`가 `0`이면 로드가 성공적으로 완료되었다는 의미입니다.
+  </Step>
+</Steps>
+
+축하합니다! ClickHouse Cloud로 데이터를 로드하는 파이프라인을 생성하여 dltHub에 성공적으로 배포했습니다.
+
+## 다음 단계 {#next-steps}
+
+* GitHub 소스를 직접 사용하는 소스로 교체하십시오. 코딩 에이전트에게 <a href="https://dlthub.com/docs/hub/ai-harness/introduction" target="_blank">dltHub AI Harness</a>로 소스를 빌드하도록 요청하거나, dlt의 <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/rest_api/" target="_blank">`rest_api`</a>, <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/sql_database/" target="_blank">`sql_database`</a> 또는 <a href="https://dlthub.com/docs/dlt-ecosystem/verified-sources/filesystem/" target="_blank">`filesystem`</a> 소스를 사용하십시오.
+* <a href="https://dlthub.com/blog/dlthub-clickhouse-ontology-agents" target="_blank">dltHub Ontology</a>를 사용하여 데이터를 로드하는 동시에 ClickHouse 에이전트가 활용할 비즈니스 컨텍스트를 생성하십시오.
