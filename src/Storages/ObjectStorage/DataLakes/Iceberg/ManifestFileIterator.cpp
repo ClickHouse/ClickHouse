@@ -268,84 +268,83 @@ namespace
         return nullptr;
     }
 
-    /// The position in the partition record of each field of `spec_fields`, matched by field id, nullopt if absent.
-    /// Empty if the record is in the order of the spec or has no field ids, so its values are taken by position.
-    std::vector<std::optional<size_t>> getPartitionValuePositions(
-        const AvroForIcebergDeserializer & deserializer,
-        const Poco::JSON::Array::Ptr & spec_fields,
-        const IcebergPathFromMetadata & path_to_manifest_file,
-        Int32 spec_id,
-        size_t & record_fields_count)
+}
+
+std::vector<std::optional<size_t>> getPartitionValuePositions(
+    const std::optional<String> & avro_schema,
+    const Poco::JSON::Array::Ptr & spec_fields,
+    const IcebergPathFromMetadata & path_to_manifest_file,
+    Int32 spec_id,
+    size_t & record_fields_count)
+{
+    const auto throw_mismatch = [&](std::string_view reason)
     {
-        const auto throw_mismatch = [&](std::string_view reason)
-        {
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                "Manifest file '{}' has no 'partition-spec' in its Avro metadata, and its partition values cannot be matched "
-                "to the partition spec with id {} of the table metadata: {}",
-                path_to_manifest_file,
-                spec_id,
-                reason);
-        };
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "The partition values of manifest file '{}' cannot be matched to the partition spec with id {} of the table "
+            "metadata: {}",
+            path_to_manifest_file,
+            spec_id,
+            reason);
+    };
 
-        Poco::JSON::Array::Ptr record_fields;
-        if (auto avro_schema = deserializer.tryGetAvroMetadataValue(f_avro_schema))
-        {
-            Poco::JSON::Parser parser;
-            const auto root = parser.parse(*avro_schema);
-            if (root.type() == typeid(Poco::JSON::Object::Ptr))
-                record_fields = getRecordFields(
-                    getRecordFields(root.extract<Poco::JSON::Object::Ptr>()->getArray(f_fields), f_data_file), f_partition);
-        }
-        if (!record_fields)
-            throw_mismatch("its Avro schema has no 'data_file.partition' record");
-        record_fields_count = record_fields->size();
-
-        std::vector<std::optional<Int32>> record_field_ids;
-        bool record_has_field_ids = false;
-        for (UInt32 i = 0; i < record_fields->size(); ++i)
-        {
-            const auto field = record_fields->getObject(i);
-            record_field_ids.push_back(tryGetInt32Value(field, f_field_id));
-            record_has_field_ids |= field && field->has(f_field_id);
-        }
-        const auto spec_field_ids = getPartitionSpecFieldIds(spec_fields);
-
-        const auto are_complete_and_unique = [](const std::vector<std::optional<Int32>> & ids)
-        {
-            std::unordered_set<Int32> seen;
-            return std::ranges::all_of(ids, [&](const auto & id) { return id.has_value() && seen.insert(*id).second; });
-        };
-        if (!are_complete_and_unique(spec_field_ids))
-            throw_mismatch("the field ids of the partition spec are incomplete, invalid or not unique");
-        if (!record_has_field_ids && !record_field_ids.empty())
-            return {};
-        if (!are_complete_and_unique(record_field_ids))
-            throw_mismatch("the field ids of the partition record are incomplete, invalid or not unique");
-        if (record_field_ids.empty() && !spec_field_ids.empty())
-            throw_mismatch("the partition record is empty");
-
-        std::vector<std::optional<size_t>> positions(spec_field_ids.size());
-        size_t matched_fields = 0;
-        bool is_identity = spec_field_ids.size() == record_field_ids.size();
-        for (size_t i = 0; i < spec_field_ids.size(); ++i)
-        {
-            const auto it = std::ranges::find(record_field_ids, spec_field_ids[i]);
-            if (it == record_field_ids.end())
-            {
-                is_identity = false;
-                continue;
-            }
-            positions[i] = static_cast<size_t>(it - record_field_ids.begin());
-            is_identity &= *positions[i] == i;
-            ++matched_fields;
-        }
-        if (matched_fields != record_field_ids.size())
-            throw_mismatch("the partition record has a field that is not in the partition spec");
-        if (is_identity)
-            return {};
-        return positions;
+    Poco::JSON::Array::Ptr record_fields;
+    if (avro_schema)
+    {
+        Poco::JSON::Parser parser;
+        const auto root = parser.parse(*avro_schema);
+        if (root.type() == typeid(Poco::JSON::Object::Ptr))
+            record_fields = getRecordFields(
+                getRecordFields(root.extract<Poco::JSON::Object::Ptr>()->getArray(f_fields), f_data_file), f_partition);
     }
+    if (!record_fields)
+        throw_mismatch("its Avro schema has no 'data_file.partition' record");
+    record_fields_count = record_fields->size();
+
+    std::vector<std::optional<Int32>> record_field_ids;
+    bool record_has_field_ids = false;
+    for (UInt32 i = 0; i < record_fields->size(); ++i)
+    {
+        const auto field = record_fields->getObject(i);
+        record_field_ids.push_back(tryGetInt32Value(field, f_field_id));
+        record_has_field_ids |= field && field->has(f_field_id);
+    }
+    const auto spec_field_ids = getPartitionSpecFieldIds(spec_fields);
+
+    const auto are_complete_and_unique = [](const std::vector<std::optional<Int32>> & ids)
+    {
+        std::unordered_set<Int32> seen;
+        return std::ranges::all_of(ids, [&](const auto & id) { return id.has_value() && seen.insert(*id).second; });
+    };
+    if (!are_complete_and_unique(spec_field_ids))
+        throw_mismatch("the field ids of the partition spec are incomplete, invalid or not unique");
+    if (!record_has_field_ids && !record_field_ids.empty())
+        return {};
+    if (!are_complete_and_unique(record_field_ids))
+        throw_mismatch("the field ids of the partition record are incomplete, invalid or not unique");
+    if (record_field_ids.empty() && !spec_field_ids.empty())
+        throw_mismatch("the partition record is empty");
+
+    std::vector<std::optional<size_t>> positions(spec_field_ids.size());
+    size_t matched_fields = 0;
+    bool is_identity = spec_field_ids.size() == record_field_ids.size();
+    for (size_t i = 0; i < spec_field_ids.size(); ++i)
+    {
+        const auto it = std::ranges::find(record_field_ids, spec_field_ids[i]);
+        if (it == record_field_ids.end())
+        {
+            is_identity = false;
+            continue;
+        }
+        positions[i] = static_cast<size_t>(it - record_field_ids.begin());
+        is_identity &= *positions[i] == i;
+        ++matched_fields;
+    }
+    if (matched_fields != record_field_ids.size())
+        throw_mismatch("the partition record has a field that is not in the partition spec");
+    if (is_identity)
+        return {};
+    return positions;
 }
 
 std::unordered_map<Int32, DB::Range> getDataFileHyperrectangles(
@@ -552,7 +551,7 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
                 path_to_manifest_file_,
                 partition_spec_id_);
         partition_value_positions = getPartitionValuePositions(
-            *manifest_file_deserializer_, partition_specification, path_to_manifest_file_, partition_spec_id_, partition_record_fields_count);
+            manifest_file_deserializer_->tryGetAvroMetadataValue(f_avro_schema), partition_specification, path_to_manifest_file_, partition_spec_id_, partition_record_fields_count);
     }
 
     auto schema_json_string = manifest_file_deserializer_->tryGetAvroMetadataValue(f_schema);

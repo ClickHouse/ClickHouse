@@ -18,7 +18,7 @@
 
 #if USE_AVRO
 #include <GenericDatum.hh>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/Avro/AvroFileReader.h>
 #endif
 
 #if USE_PARQUET
@@ -320,33 +320,27 @@ void collectReplacedFileGroups(
 #if USE_AVRO
         /// NOLINTBEGIN(clang-analyzer-core.uninitialized.UndefReturn)
         /// A false positive on the `*std::any_cast` of `avro::GenericDatum::value`.
-        Iceberg::forEachAvroEntry(
-            instant.relative_path,
-            object_storage,
-            context,
-            "HudiMetadata",
-            [&](const avro::GenericDatum & datum)
+        Iceberg::AvroFileReader reader(instant.relative_path, object_storage, context);
+        while (reader.next())
+        {
+            const auto record = reader.getRecord();
+            if (record.isNull("partitionToReplaceFileIds"))
+                continue;
+            const auto & field = record.getRaw().field("partitionToReplaceFileIds");
+            if (field.type() != avro::AVRO_MAP)
+                throw incorrect_field();
+            for (const auto & [partition, file_ids] : field.value<avro::GenericMap>().value())
             {
-                const auto & record = datum.value<avro::GenericRecord>();
-                if (!record.hasField("partitionToReplaceFileIds"))
-                    return;
-                const auto & field = record.field("partitionToReplaceFileIds");
-                if (field.type() == avro::AVRO_NULL)
-                    return;
-                if (field.type() != avro::AVRO_MAP)
+                if (file_ids.type() != avro::AVRO_ARRAY)
                     throw incorrect_field();
-                for (const auto & [partition, file_ids] : field.value<avro::GenericMap>().value())
+                for (const auto & file_id : file_ids.value<avro::GenericArray>().value())
                 {
-                    if (file_ids.type() != avro::AVRO_ARRAY)
+                    if (file_id.type() != avro::AVRO_STRING)
                         throw incorrect_field();
-                    for (const auto & file_id : file_ids.value<avro::GenericArray>().value())
-                    {
-                        if (file_id.type() != avro::AVRO_STRING)
-                            throw incorrect_field();
-                        add(partition, file_id.value<std::string>());
-                    }
+                    add(partition, file_id.value<std::string>());
                 }
-            });
+            }
+        }
         /// NOLINTEND(clang-analyzer-core.uninitialized.UndefReturn)
 #else
         throw Exception(

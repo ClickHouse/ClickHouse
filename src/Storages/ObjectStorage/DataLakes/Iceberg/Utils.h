@@ -275,13 +275,6 @@ KeyDescription getSortingKeyDescriptionFromMetadata(
 /// Sorts the block by the key `sort_description`, appending computed key columns under names no block column has; `result_sort_description` is pointed at the sort columns.
 void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, SortDescription & result_sort_description, ContextPtr context);
 
-void forEachAvroEntry(
-    const String & filename,
-    ObjectStoragePtr object_storage,
-    ContextPtr context,
-    const String & logger_name,
-    std::function<void(const avro::GenericDatum &)> callback);
-
 /// Iceberg stores some partition values in a form that does not directly correspond to the ClickHouse
 /// type of the partition column: a decimal is an Avro `fixed` holding the two's-complement big-endian
 /// unscaled value, a `uuid` is a 16-byte big-endian `fixed`, and older ClickHouse versions wrote a

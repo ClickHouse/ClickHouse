@@ -1004,18 +1004,17 @@ static void writeDeletionVectorManifests(
     for (const auto & replaced : plan.replaced_position_delete_files)
         replaced_position_delete_files.insert(replaced->parsed_entry->file_path_key.serialize());
 
-    const Int64 new_snapshot_id = new_snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
     Int64 removed_files = 0;
     Int64 removed_rows = 0;
     for (const auto & manifest : plan.manifests_to_rewrite)
     {
         auto rewritten = rewriteDeleteManifest(
-            manifest, data_files_with_replaced_vectors, replaced_position_delete_files, new_snapshot_id, attempt.filename_generator,
-            path_resolver, table.object_storage, table.context);
+            manifest, data_files_with_replaced_vectors, replaced_position_delete_files, attempt.metadata, new_snapshot,
+            attempt.filename_generator, path_resolver, table.object_storage, table.context);
         attempt.files.push_back(path_resolver.resolve(rewritten.manifest_list_entry.path));
         removed_files += rewritten.removed_files;
         removed_rows += rewritten.removed_rows;
-        snapshot.addDeleteManifest(std::move(rewritten.manifest_list_entry));
+        snapshot.addManifest(std::move(rewritten.manifest_list_entry));
     }
 
     const Int64 replaced_files = static_cast<Int64>(plan.replaced_deletion_vectors.size() + plan.replaced_position_delete_files.size());

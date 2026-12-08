@@ -40,11 +40,13 @@ struct ManifestListEntry
     Int64 partition_spec_id = 0;
     FileContentType content_type = FileContentType::DATA;
     /// Unset to leave the `partitions` field null.
-    std::optional<ManifestPartitionSummary> partition_summary;
+    std::optional<PartitionFieldSummaries> partition_summary;
     Int64 added_files_count = 0;
     Int64 added_rows_count = 0;
     Int64 existing_files_count = 0;
     Int64 existing_rows_count = 0;
+    Int64 deleted_files_count = 0;
+    Int64 deleted_rows_count = 0;
     /// The lineage of a manifest that an earlier snapshot added; unset for the snapshot of the manifest list.
     std::optional<Int64> added_snapshot_id;
     std::optional<Int64> sequence_number;
@@ -52,23 +54,6 @@ struct ManifestListEntry
 
     /// Carries over the lineage of earlier snapshots, whose row ids are not known.
     [[nodiscard]] bool keepsLineage() const;
-};
-
-/// A delete manifest that the snapshot rewrites, which keeps some of its entries and removes others.
-struct DeleteManifestListEntry
-{
-    IcebergPathFromMetadata path;
-    Int64 length = 0;
-    Int32 partition_spec_id = 0;
-    Int32 added_files_count = 0;
-    Int32 existing_files_count = 0;
-    Int32 deleted_files_count = 0;
-    Int64 added_rows_count = 0;
-    Int64 existing_rows_count = 0;
-    Int64 deleted_rows_count = 0;
-    std::optional<Int64> min_sequence_number;
-    std::optional<ManifestPartitionSummary> partition_summary;
-    std::optional<PartitionFieldSummaries> serialized_partition_summary;
 };
 
 /// The fail points of a commit, so that every writer has its own. Null means none.
@@ -129,7 +114,6 @@ public:
 
     void addManifest(const Manifest & manifest);
     void addManifest(ManifestListEntry entry);
-    void addDeleteManifest(DeleteManifestListEntry entry);
 
     /// Also references the manifests of the parent snapshot: the ones with the serialized paths `paths`, all if unset.
     void carryOverParentManifests(std::optional<std::unordered_set<String>> paths = std::nullopt);
@@ -162,7 +146,6 @@ private:
     std::optional<GeneratedMetadataFileWithInfo> metadata_file;
     String base_catalog_metadata_location;
     std::vector<ManifestListEntry> manifests;
-    std::vector<DeleteManifestListEntry> delete_manifests;
 
     bool carry_over_parent_manifests = false;
     std::optional<std::unordered_set<String>> carried_over_parent_manifests;
