@@ -131,6 +131,9 @@ status --data-binary '/* outer /* inner */ SELECT */ INSERT INTO t_nonexistent V
 echo "writes"
 status --data-binary 'WITH y AS (SELECT 1) INSERT INTO t_nonexistent SELECT * FROM y' "$URL"
 status --data-binary 'SELECT 1 PARALLEL WITH INSERT INTO t_nonexistent VALUES (1)' "$URL"
+# `parallel` may be an ordinary name, followed by a modifier that begins with `WITH`: these are reads.
+status --data-binary 'SELECT number AS parallel FROM numbers(3) ORDER BY parallel WITH FILL' "$URL"
+status --data-binary 'SELECT number AS parallel FROM numbers(3) GROUP BY parallel WITH TOTALS' "$URL"
 status --data-binary 'WITH 1 AS y SELECT y' "$URL"
 # A `WITH` query is classified with the server's grammar: `select` and `insert` may be names in the `WITH` clause.
 status --data-binary 'WITH 1 AS select INSERT INTO t_nonexistent SELECT 1' "$URL"

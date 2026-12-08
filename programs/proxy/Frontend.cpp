@@ -183,7 +183,14 @@ String classifyQuery(std::string_view query, bool is_prefix)
         }
         else if (depth == 0 && after_parallel && is_keyword(token, "with"))
         {
-            return "other";
+            /// `parallel` may also be an ordinary identifier followed by a modifier that begins with `WITH`, such as
+            /// `ORDER BY parallel WITH FILL` or `GROUP BY parallel WITH ROLLUP`. No statement begins with these words.
+            const Token modifier = next_significant();
+            if (is_cut(modifier))
+                return "";
+            if (!is_keyword(modifier, "fill") && !is_keyword(modifier, "ties") && !is_keyword(modifier, "rollup")
+                && !is_keyword(modifier, "cube") && !is_keyword(modifier, "totals"))
+                return "other";
         }
         after_parallel = parallel;
     }
