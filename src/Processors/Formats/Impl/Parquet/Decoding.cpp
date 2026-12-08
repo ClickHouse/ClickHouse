@@ -5,6 +5,7 @@
 #include <utility>
 
 #include <base/arithmeticOverflow.h>
+#include <base/sanitizer_defs.h>
 #include <bit>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsCommon.h>
@@ -12,7 +13,10 @@
 #include <Common/StringValueFilter.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Functions/DateTimeTransforms.h>
+
+#include <Common/memcpySmall.h>
 #include <base/unaligned.h>
+#include <IO/VarInt.h>
 
 namespace DB::ErrorCodes
 {
@@ -25,6 +29,29 @@ namespace DB::ErrorCodes
 
 namespace DB::Parquet
 {
+
+template <typename Get>
+static void appendStrings(ColumnString & col, size_t n, size_t total_bytes, const char * source_end, Get && get)
+{
+    auto & chars = col.getChars();
+    auto & col_offsets = col.getOffsets();
+
+    size_t pos = chars.size();
+    const size_t old_rows = col_offsets.size();
+    chars.resize(pos + total_bytes);
+    col_offsets.resize(old_rows + n);
+    char * out = reinterpret_cast<char *>(chars.data());
+    for (size_t i = 0; i < n; ++i)
+    {
+        std::string_view s = get(i);
+        if (likely(size_t(source_end - s.data()) >= s.size() + 15))
+            memcpySmallAllowReadWriteOverflow15(out + pos, s.data(), s.size());
+        else
+            memcpy(out + pos, s.data(), s.size());
+        pos += s.size();
+        col_offsets[old_rows + i] = pos;
+    }
+}
 
 namespace
 {
@@ -381,7 +408,7 @@ struct BitPackedRLEDecoder : public PageDecoder
         {
             const size_t byte_width = (bit_width + 7) / 8;
             chassert(byte_width <= sizeof(T));
-            const T value_mask = T((1ul << bit_width) - 1);
+            const T value_mask = T((UInt64{1} << bit_width) - 1);
 
             run_length = len >> 1;
             requireRemainingBytes(byte_width);
@@ -426,7 +453,7 @@ struct BitPackedRLEDecoder : public PageDecoder
         [[maybe_unused]] size_t zeros_acc = 0;
         [[maybe_unused]] size_t filter_pos = 0;
 
-        const T value_mask = T((1ul << bit_width) - 1);
+        const T value_mask = T((UInt64{1} << bit_width) - 1);
 
         /// (Some stats from hits.parquet, in case it helps with optimization:
         ///  bit-packed runs: 64879089, total 2548822304 values (~39 values/run),
@@ -634,9 +661,7 @@ struct PlainBooleanDecoder : public PageDecoder
         bool direct = converter->isTrivial();
         if (direct)
         {
-            size_t pass_count = 0;
-            for (size_t i = 0; i < num_values; ++i)
-                pass_count += filter[filter_offset + i];
+            size_t pass_count = countBytesInFilter(filter, filter_offset, filter_offset + num_values);
             auto to_span = col.insertRawUninitialized(pass_count);
             to = to_span.data();
         }
@@ -737,11 +762,56 @@ struct PlainStringDecoder : public PageDecoder
         {
             /// Fast path for directly appending to ColumnString.
             auto & col_str = assert_cast<ColumnString &>(col);
-            size_t to_reserve = filter ? 0 : num_values;
-            for (size_t i = 0; filter && i < num_values; ++i)
-                to_reserve += filter[filter_offset + i];
-            if (!filter)
-                to_reserve = num_values;
+            if (!value_filter || !value_filter->isEnabled())
+            {
+                auto & chars = col_str.getChars();
+                auto & col_offsets = col_str.getOffsets();
+                const size_t old_bytes = chars.size();
+                const size_t old_rows = col_offsets.size();
+                size_t pos = old_bytes;
+                size_t row = old_rows;
+                chars.resize(chars.capacity());
+                col_offsets.resize(old_rows + (filter ? countBytesInFilter(filter, filter_offset, filter_offset + num_values) : num_values));
+                char * out = reinterpret_cast<char *>(chars.data());
+                for (size_t i = 0; i < num_values; ++i)
+                {
+                    if (unlikely(end - data < 4))
+                    {
+                        chars.resize(old_bytes);
+                        col_offsets.resize(old_rows);
+                        throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of page data");
+                    }
+                    UInt32 x = 0;
+                    memcpy(&x, data, 4);
+                    size_t len = 4 + size_t(x);
+                    if (unlikely(len > size_t(end - data)))
+                    {
+                        chars.resize(old_bytes);
+                        col_offsets.resize(old_rows);
+                        throw Exception(ErrorCodes::INCORRECT_DATA, "Encoded string is out of bounds");
+                    }
+                    if (!filter || filter[filter_offset + i])
+                    {
+                        if (unlikely(pos + x > chars.size()))
+                        {
+                            chars.resize(std::max(pos + x, chars.size() * 2));
+                            out = reinterpret_cast<char *>(chars.data());
+                        }
+                        if (likely(size_t(end - data) >= len + 15))
+                            memcpySmallAllowReadWriteOverflow15(out + pos, data + 4, x);
+                        else
+                            memcpy(out + pos, data + 4, x);
+                        pos += x;
+                        col_offsets[row++] = pos;
+                    }
+                    data += len;
+                }
+                chars.resize(pos);
+                col_offsets.resize(row);
+                return;
+            }
+
+            size_t to_reserve = filter ? countBytesInFilter(filter, filter_offset, filter_offset + num_values) : num_values;
             col_str.reserve(col_str.size() + to_reserve);
 
             const StringValueFilter * active_value_filter = value_filter && value_filter->isEnabled() ? value_filter : nullptr;
@@ -800,9 +870,7 @@ struct PlainStringDecoder : public PageDecoder
             if (filter)
             {
                 PaddedPODArray<char> chars_buf;
-                size_t num_pass = 0;
-                for (size_t i = 0; i < num_values; ++i)
-                    num_pass += filter[filter_offset + i];
+                size_t num_pass = countBytesInFilter(filter, filter_offset, filter_offset + num_values);
                 if (num_pass == 0)
                 {
                     skip(num_values);
@@ -852,7 +920,7 @@ struct PlainStringDecoder : public PageDecoder
 };
 
 template <typename T>
-static T identity(T x) { return x; }
+constexpr auto identity = [](T x) { return x; };
 
 struct DeltaBinaryPackedDecoder : public PageDecoder
 {
@@ -1022,9 +1090,7 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
             return;
         }
         size_t value_size = converter->input_size;
-        size_t pass_count = 0;
-        for (size_t i = 0; i < num_values; ++i)
-            pass_count += filter[filter_offset + i];
+        size_t pass_count = countBytesInFilter(filter, filter_offset, filter_offset + num_values);
         if (pass_count == 0)
         {
             skip(num_values);
@@ -1088,6 +1154,7 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
     }
 
     template <typename T, typename F>
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void decodeImpl(size_t num_values, char * out_bytes, F func)
     {
         if (total_values_remaining < num_values)
@@ -1243,9 +1310,7 @@ struct DeltaLengthByteArrayDecoder : public PageDecoder
         {
             PaddedPODArray<char> chars_buf;
             IColumn::Offsets out_offsets;
-            size_t num_pass = 0;
-            for (size_t i = 0; i < num_values; ++i)
-                num_pass += filter[filter_offset + i];
+            size_t num_pass = countBytesInFilter(filter, filter_offset, filter_offset + num_values);
             if (num_pass == 0)
             {
                 idx += num_values;
@@ -1298,18 +1363,21 @@ struct DeltaByteArrayDecoder : public PageDecoder
         , fixed_size_converter(fixed_size_converter_)
         , value_filter(value_filter_)
     {
-        for (auto * lengths : {&prefixes, &suffixes})
-        {
-            DeltaBinaryPackedDecoder decoder(std::span(data, end - data), nullptr, max_values);
-            lengths->resize(decoder.total_values_remaining);
-            decoder.decodeImpl<UInt64>(
-                decoder.total_values_remaining, reinterpret_cast<char *>(lengths->data()),
-                identity<UInt64>);
-            data = decoder.data;
-        }
+        /// Not a loop over `{&prefixes, &suffixes}`: with `-fstrict-vtable-pointers`, clang deletes the second iteration
+        /// of such a loop, see https://github.com/llvm/llvm-project/issues/247718
+        decodeLengths(prefixes, max_values);
+        decodeLengths(suffixes, max_values);
 
         if (prefixes.size() != suffixes.size())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Value count mismatch in DELTA_BYTE_ARRAY headers");
+    }
+
+    void decodeLengths(PaddedPODArray<UInt64> & lengths, size_t max_values)
+    {
+        DeltaBinaryPackedDecoder decoder(std::span(data, end - data), nullptr, max_values);
+        lengths.resize(decoder.total_values_remaining);
+        decoder.decodeImpl<UInt64>(decoder.total_values_remaining, reinterpret_cast<char *>(lengths.data()), identity<UInt64>);
+        data = decoder.data;
     }
 
     void skip(size_t num_values) override
@@ -1327,9 +1395,7 @@ struct DeltaByteArrayDecoder : public PageDecoder
             size_t pass_count = num_values;
             if (filter)
             {
-                pass_count = 0;
-                for (size_t i = 0; i < num_values; ++i)
-                    pass_count += filter[filter_offset + i];
+                pass_count = countBytesInFilter(filter, filter_offset, filter_offset + num_values);
                 if (pass_count == 0)
                 {
                     decodeImpl<true, true>(num_values, nullptr, nullptr, nullptr, 0, nullptr);
@@ -1383,9 +1449,7 @@ struct DeltaByteArrayDecoder : public PageDecoder
                     string_converter->convertColumn(std::span(reinterpret_cast<char *>(col_str->getChars().data()), col_str->getChars().size()), col_str->getOffsets().data(), /*separator_bytes*/ 0, num_values, col);
                 return;
             }
-            size_t pass_count = 0;
-            for (size_t i = 0; i < num_values; ++i)
-                pass_count += filter[filter_offset + i];
+            size_t pass_count = countBytesInFilter(filter, filter_offset, filter_offset + num_values);
             if (pass_count == 0)
             {
                 decodeImpl<true, false>(num_values, nullptr, nullptr, nullptr, 0, nullptr);
@@ -1522,9 +1586,7 @@ struct ByteStreamSplitDecoder : public PageDecoder
             decodeNoFilter(num_values, col, num_streams);
             return;
         }
-        size_t pass_count = 0;
-        for (size_t i = 0; i < num_values; ++i)
-            pass_count += filter[filter_offset + i];
+        size_t pass_count = countBytesInFilter(filter, filter_offset, filter_offset + num_values);
         if (pass_count == 0)
         {
             skip(num_values);
@@ -1770,8 +1832,8 @@ double Dictionary::getAverageValueSize() const
     switch (mode)
     {
         case Mode::FixedSize: return static_cast<double>(value_size);
-        case Mode::StringPlain: return std::max(0., double(data.size()) / static_cast<double>(std::max(offsets.size(), 1ul)) - 4);
-        case Mode::Column: return double(col->byteSize()) / static_cast<double>(std::max(col->size(), 1ul));
+        case Mode::StringPlain: return std::max(0., double(data.size()) / static_cast<double>(std::max(offsets.size(), 1uz)) - 4);
+        case Mode::Column: return double(col->byteSize()) / static_cast<double>(std::max(col->size(), 1uz));
         case Mode::Uninitialized: break;
     }
     chassert(false);
@@ -2069,14 +2131,15 @@ void Dictionary::appendIndexes(const UInt32 * indexes, size_t n, IColumn & out, 
                 accountStringValueFilterRows(n, values_replaced, bytes_skipped);
                 break;
             }
+            size_t total_bytes = 0;
             for (size_t i = 0; i < n; ++i)
+                total_bytes += offsets[indexes[i]] - offsets[ssize_t(indexes[i]) - 1] - 4;
+            appendStrings(c, n, total_bytes, data.data() + data.size(), [&](size_t i)
             {
                 UInt32 idx = indexes[i];
                 size_t start = offsets[ssize_t(idx) - 1] + 4; // offsets[-1] is ok because of padding
-                size_t len = offsets[idx] - start;
-                /// TODO [parquet]: Try optimizing short memcpy by taking advantage of padding (maybe memcpySmall.h helps). Also in PlainStringDecoder.
-                c.insertData(data.data() + start, len);
-            }
+                return std::string_view(data.data() + start, offsets[idx] - start);
+            });
             break;
         }
         case Mode::Column:
@@ -2280,7 +2343,7 @@ std::optional<Field> IntConverter::convertField(std::span<const char> data, bool
 
     /// Sign-extend.
     if (input_signed && input_size < 8 && (val >> (input_size * 8 - 1)) != 0)
-        val |= 0 - (1ul << (input_size * 8));
+        val |= common::negateIgnoreOverflow(UInt64{1} << (input_size * 8));
 
     /// A day outside the requested date type's window is saturated or rejected by the read: the former bounds
     /// nothing, the latter makes the chunk unreadable. Before the sign check, as a negative day is outside `Date` too.
@@ -2432,22 +2495,25 @@ void TrivialStringConverter::convertColumn(std::span<const char> chars, const UI
 {
     auto & col_str = assert_cast<ColumnString &>(col);
     col_str.reserve(col_str.size() + num_values);
-    chassert(chars.size() >= offsets[num_values - 1]);
+    chassert(chars.size() >= offsets[static_cast<ssize_t>(num_values) - 1]);
     if (separator_bytes == 0)
     {
         /// Can memcpy all strings in bulk.
-        col_str.getChars().insert(chars.data() + offsets[-1], chars.data() + offsets[num_values - 1]);
+        col_str.getChars().insert(chars.data() + offsets[-1], chars.data() + offsets[static_cast<ssize_t>(num_values) - 1]);
 
         auto & out_offsets = col_str.getOffsets();
-        UInt64 diff = out_offsets.back() - offsets[-1]; // (wrapping overflow is ok)
+        /// Rebase the offsets without wrap-around: `offsets[-1]` may exceed `out_offsets.back()`
+        /// when a page is split across output columns.
+        UInt64 out_base = out_offsets.back();
+        UInt64 in_base = offsets[-1];
         size_t prev_count = out_offsets.size();
         out_offsets.resize(prev_count + num_values);
         for (size_t i = 0; i < num_values; ++i)
-            out_offsets[prev_count + i] = offsets[i] + diff; // (wrapping overflow is ok)
+            out_offsets[prev_count + i] = out_base + (offsets[i] - in_base);
     }
     else
     {
-        col_str.getChars().reserve(col_str.getChars().size() + (offsets[num_values - 1] - offsets[-1]) - separator_bytes * num_values);
+        col_str.getChars().reserve(col_str.getChars().size() + (offsets[static_cast<ssize_t>(num_values) - 1] - offsets[-1]) - separator_bytes * num_values);
         for (size_t i = 0; i < num_values; ++i)
             col_str.insertData(chars.data() + offsets[ssize_t(i) - 1], offsets[i] - offsets[ssize_t(i) - 1] - separator_bytes);
     }
@@ -2472,13 +2538,26 @@ T byteswap(T x)
         {
             std::swap(x.items[0], x.items[1]);
         }
-        else
+        else if constexpr (sizeof(T) == 32)
         {
-            static_assert(sizeof(T) == 32);
             x.items[2] = std::byteswap(x.items[2]);
             x.items[3] = std::byteswap(x.items[3]);
             std::swap(x.items[0], x.items[3]);
             std::swap(x.items[1], x.items[2]);
+        }
+        else
+        {
+            static_assert(sizeof(T) == 64);
+            x.items[2] = std::byteswap(x.items[2]);
+            x.items[3] = std::byteswap(x.items[3]);
+            x.items[4] = std::byteswap(x.items[4]);
+            x.items[5] = std::byteswap(x.items[5]);
+            x.items[6] = std::byteswap(x.items[6]);
+            x.items[7] = std::byteswap(x.items[7]);
+            std::swap(x.items[0], x.items[7]);
+            std::swap(x.items[1], x.items[6]);
+            std::swap(x.items[2], x.items[5]);
+            std::swap(x.items[3], x.items[4]);
         }
     }
     return x;
@@ -2536,6 +2615,7 @@ template struct BigEndianHelper<Int32>;
 template struct BigEndianHelper<Int64>;
 template struct BigEndianHelper<Int128>;
 template struct BigEndianHelper<Int256>;
+template struct BigEndianHelper<Int512>;
 
 template <typename T>
 void BigEndianDecimalFixedSizeConverter<T>::convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
@@ -2544,6 +2624,15 @@ void BigEndianDecimalFixedSizeConverter<T>::convertColumn(std::span<const char> 
     auto to_bytes = col.insertRawUninitialized(num_values);
     chassert(to_bytes.size() == num_values * sizeof(T));
     T * to = reinterpret_cast<T *>(to_bytes.data());
+    if constexpr (sizeof(T) <= 8)
+    {
+        if (input_size == sizeof(T))
+        {
+            for (size_t i = 0; i < num_values; ++i)
+                to[i] = unalignedLoadBigEndian<T>(from_bytes + i * sizeof(T));
+            return;
+        }
+    }
     for (size_t i = 0; i < num_values; ++i)
     {
         to[i] = helper.convertPaddedValue(from_bytes);
@@ -2565,6 +2654,7 @@ template struct BigEndianDecimalFixedSizeConverter<Int32>;
 template struct BigEndianDecimalFixedSizeConverter<Int64>;
 template struct BigEndianDecimalFixedSizeConverter<Int128>;
 template struct BigEndianDecimalFixedSizeConverter<Int256>;
+template struct BigEndianDecimalFixedSizeConverter<Int512>;
 
 template <typename T>
 static T convertBigEndianDecimalWideInteger(std::span<const char> data)
@@ -2572,7 +2662,7 @@ static T convertBigEndianDecimalWideInteger(std::span<const char> data)
     if (data.empty())
         throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected empty wide-integer Decimal value");
 
-    using Unsigned = std::conditional_t<sizeof(T) == sizeof(UInt128), UInt128, UInt256>;
+    using Unsigned = make_unsigned_t<T>;
     constexpr bool is_signed = std::numeric_limits<T>::is_signed;
     const bool negative = static_cast<uint8_t>(data.front()) >= 0x80;
 
@@ -2657,6 +2747,8 @@ template struct BigEndianDecimalWideIntegerConverter<Int128>;
 template struct BigEndianDecimalWideIntegerConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerConverter<Int256>;
 template struct BigEndianDecimalWideIntegerConverter<UInt256>;
+template struct BigEndianDecimalWideIntegerConverter<Int512>;
+template struct BigEndianDecimalWideIntegerConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalWideIntegerStringConverter<T>::convertColumn(
@@ -2688,6 +2780,8 @@ template struct BigEndianDecimalWideIntegerStringConverter<Int128>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerStringConverter<Int256>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt256>;
+template struct BigEndianDecimalWideIntegerStringConverter<Int512>;
+template struct BigEndianDecimalWideIntegerStringConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const
@@ -2721,6 +2815,7 @@ template struct BigEndianDecimalStringConverter<Int32>;
 template struct BigEndianDecimalStringConverter<Int64>;
 template struct BigEndianDecimalStringConverter<Int128>;
 template struct BigEndianDecimalStringConverter<Int256>;
+template struct BigEndianDecimalStringConverter<Int512>;
 
 Int96Converter::Int96Converter()
 {
@@ -2786,7 +2881,7 @@ void GeoConverter::convertColumn(std::span<const char> chars, const UInt64 * off
     if (num_values == 0)
         return;
     col.reserve(col.size() + num_values);
-    chassert(chars.size() >= offsets[num_values - 1]);
+    chassert(chars.size() >= offsets[static_cast<ssize_t>(num_values) - 1]);
     for (ssize_t i = 0; i < ssize_t(num_values); ++i)
     {
         char * ptr = const_cast<char*>(chars.data() + offsets[i - 1]);

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <Common/Exception.h>
+#include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
@@ -12,6 +13,9 @@ namespace DB::ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int TOO_DEEP_RECURSION;
     extern const int ARGUMENT_OUT_OF_BOUND;
+    extern const int CANNOT_PARSE_NUMBER;
+    extern const int CANNOT_RESTORE_FROM_FIELD_DUMP;
+    extern const int DECIMAL_OVERFLOW;
 }
 
 using namespace DB;
@@ -491,4 +495,171 @@ GTEST_TEST(Field, RestoreFromDumpDecimalOutOfRangeScaleThrows)
     /// An in-range exponent-form scale still round-trips.
     Field restored = Field::restoreFromDump("Decimal64_'1e-5'");
     ASSERT_EQ(restored.safeGet<DecimalField<Decimal64>>().getScale(), 5u);
+}
+
+static void expectRestoreFromDumpError(const std::string & dump, int code)
+{
+    try
+    {
+        Field::restoreFromDump(dump);
+        FAIL() << "expected error " << code << " for " << dump;
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), code) << dump;
+    }
+}
+
+GTEST_TEST(Field, RestoreFromDumpDecimalExtremeExponent)
+{
+    /// Negating `INT32_MIN` must not be reached.
+    expectRestoreFromDumpError("Decimal64_'1e-2147483648'", ErrorCodes::ARGUMENT_OUT_OF_BOUND);
+    /// The exponent sum overflows `int32_t` (only digits after the point decrease it).
+    expectRestoreFromDumpError("Decimal64_'0.1e-2147483648'", ErrorCodes::CANNOT_PARSE_NUMBER);
+    /// `scaleMultiplier` saturates beyond the precision, so `1 * max` must not be accepted as the value.
+    expectRestoreFromDumpError("Decimal64_'1e100'", ErrorCodes::DECIMAL_OVERFLOW);
+    expectRestoreFromDumpError("Decimal32_'1e2147483647'", ErrorCodes::DECIMAL_OVERFLOW);
+    expectRestoreFromDumpError("Decimal256_'1e100'", ErrorCodes::DECIMAL_OVERFLOW);
+    /// No digits at all.
+    expectRestoreFromDumpError("Decimal64_'.'", ErrorCodes::CANNOT_PARSE_NUMBER);
+    expectRestoreFromDumpError("Decimal64_'-'", ErrorCodes::CANNOT_PARSE_NUMBER);
+    expectRestoreFromDumpError("Decimal64_''", ErrorCodes::CANNOT_PARSE_NUMBER);
+
+    /// The largest exponents that fit still work, and zero takes any positive exponent.
+    ASSERT_EQ(Field::restoreFromDump("Decimal64_'1e18'").safeGet<DecimalField<Decimal64>>().getValue(), Decimal64(1000000000000000000LL));
+    ASSERT_EQ(Field::restoreFromDump("Decimal64_'1e-18'").safeGet<DecimalField<Decimal64>>().getScale(), 18u);
+    ASSERT_EQ(Field::restoreFromDump("Decimal64_'0e2147483647'").safeGet<DecimalField<Decimal64>>().getValue(), Decimal64(0));
+}
+
+GTEST_TEST(Field, RestoreFromDumpDecimalMantissaOverflow)
+{
+    /// A mantissa that does not fit the native integer must not wrap (here to zero, skipping the exponent check).
+    expectRestoreFromDumpError("Decimal32_'4294967296e2147483647'", ErrorCodes::ARGUMENT_OUT_OF_BOUND);
+    expectRestoreFromDumpError("Decimal64_'18446744073709551616e2147483647'", ErrorCodes::ARGUMENT_OUT_OF_BOUND);
+    expectRestoreFromDumpError("Decimal32_'2147483648'", ErrorCodes::ARGUMENT_OUT_OF_BOUND);
+    expectRestoreFromDumpError("Decimal128_'170141183460469231731687303715884105728'", ErrorCodes::ARGUMENT_OUT_OF_BOUND);
+    expectRestoreFromDumpError("Decimal256_'-57896044618658097711785492504343953926634992332820282019728792003956564819969'", ErrorCodes::ARGUMENT_OUT_OF_BOUND);
+
+    /// The exponent must not wrap the wide types either.
+    expectRestoreFromDumpError("Decimal128_'2e38'", ErrorCodes::DECIMAL_OVERFLOW);
+    expectRestoreFromDumpError("Decimal128_'-18e37'", ErrorCodes::DECIMAL_OVERFLOW);
+    expectRestoreFromDumpError("Decimal256_'6e76'", ErrorCodes::DECIMAL_OVERFLOW);
+    expectRestoreFromDumpError("Decimal256_'-58e75'", ErrorCodes::DECIMAL_OVERFLOW);
+    ASSERT_EQ(Field::restoreFromDump("Decimal128_'17e37'").safeGet<DecimalField<Decimal128>>().getValue(), Decimal128(Int128(17) * DecimalUtils::scaleMultiplier<Int128>(37)));
+    ASSERT_EQ(Field::restoreFromDump("Decimal256_'-57e75'").safeGet<DecimalField<Decimal256>>().getValue().value, Int256(-57) * DecimalUtils::scaleMultiplier<Int256>(75));
+
+    /// The full native range and the scale (trailing zeroes) round-trip through a dump.
+    auto round_trip = []<typename T>(const DecimalField<T> & decimal)
+    {
+        const String dump = Field(decimal).dump();
+        const auto restored = Field::restoreFromDump(dump).safeGet<DecimalField<T>>();
+        EXPECT_EQ(restored.getValue(), decimal.getValue()) << dump;
+        EXPECT_EQ(restored.getScale(), decimal.getScale()) << dump;
+    };
+    round_trip(DecimalField<Decimal32>(std::numeric_limits<Int32>::max(), 0));
+    round_trip(DecimalField<Decimal32>(std::numeric_limits<Int32>::min(), 3));
+    round_trip(DecimalField<Decimal64>(std::numeric_limits<Int64>::max(), 18));
+    round_trip(DecimalField<Decimal64>(std::numeric_limits<Int64>::min(), 0));
+    round_trip(DecimalField<Decimal128>(std::numeric_limits<Int128>::max(), 38));
+    round_trip(DecimalField<Decimal128>(std::numeric_limits<Int128>::min(), 1));
+    round_trip(DecimalField<Decimal256>(std::numeric_limits<Int256>::max(), 0));
+    round_trip(DecimalField<Decimal256>(std::numeric_limits<Int256>::min(), 76));
+    round_trip(DecimalField<Decimal64>(100, 2));
+    round_trip(DecimalField<Decimal64>(100, 1));
+    round_trip(DecimalField<Decimal64>(0, 3));
+    round_trip(DecimalField<Decimal64>(-1000, 18));
+    round_trip(DecimalField<Decimal512>(Decimal512(Int512(1) << 500), 100));
+    round_trip(DecimalField<Decimal512>(Decimal512(-(Int512(1) << 400)), 0));
+
+    /// A dump with bytes after the value is refused, for every width.
+    expectRestoreFromDumpError("Decimal64_'1e1'junk", ErrorCodes::CANNOT_RESTORE_FROM_FIELD_DUMP);
+    expectRestoreFromDumpError("Decimal256_'1e1'junk", ErrorCodes::CANNOT_RESTORE_FROM_FIELD_DUMP);
+    expectRestoreFromDumpError("Decimal512_'1e1'junk", ErrorCodes::CANNOT_RESTORE_FROM_FIELD_DUMP);
+}
+
+/// The 512-bit values are stored on the heap, so that a `Field` does not grow for them.
+GTEST_TEST(Field, WideValuesAreStoredOutOfLine)
+{
+    static_assert(sizeof(Field) <= 56);
+
+    const UInt512 big = (UInt512(1) << 500) + 12345;
+    const Int512 negative = -(Int512(1) << 400);
+    const DecimalField<Decimal512> decimal(Decimal512(Int512(1) << 300), 100);
+
+    Field a = big;
+    ASSERT_EQ(a.getType(), Field::Types::UInt512);
+    ASSERT_EQ(a.safeGet<UInt512>(), big);
+
+    /// A copy has a value of its own.
+    Field b = a;
+    ASSERT_EQ(b.safeGet<UInt512>(), big);
+    b.safeGet<UInt512>() += 1;
+    ASSERT_EQ(b.safeGet<UInt512>(), big + 1);
+    ASSERT_EQ(a.safeGet<UInt512>(), big);
+
+    /// Another out-of-line type replaces the value.
+    b = negative;
+    ASSERT_EQ(b.getType(), Field::Types::Int512);
+    ASSERT_EQ(b.safeGet<Int512>(), negative);
+
+    /// A move takes over the allocation, so that it cannot throw, and leaves the source without a value.
+    const Int512 * address = &b.safeGet<Int512>();
+    Field c = std::move(b);
+    ASSERT_EQ(c.safeGet<Int512>(), negative);
+    ASSERT_EQ(&c.safeGet<Int512>(), address);
+    /// The source is a `Null` like any other: not an infinity, equal to an empty `Field`, and its copy is a `Null`.
+    /// NOLINTBEGIN(bugprone-use-after-move,hicpp-invalid-access-moved,clang-analyzer-cplusplus.Move)
+    ASSERT_TRUE(b.isNull());
+    ASSERT_FALSE(b.isPositiveInfinity());
+    ASSERT_FALSE(b.isNegativeInfinity());
+    ASSERT_TRUE(b == Field());
+    const Field copy_of_moved_from = b;
+    ASSERT_TRUE(copy_of_moved_from == Field());
+    /// NOLINTEND(bugprone-use-after-move,hicpp-invalid-access-moved,clang-analyzer-cplusplus.Move)
+
+    /// The same when the destination holds a value of another type.
+    Field moved_to = String("a string");
+    moved_to = std::move(c);
+    ASSERT_EQ(moved_to.getType(), Field::Types::Int512);
+    ASSERT_EQ(&moved_to.safeGet<Int512>(), address);
+    ASSERT_TRUE(c.isNull()); /// NOLINT(bugprone-use-after-move,hicpp-invalid-access-moved,clang-analyzer-cplusplus.Move)
+
+    /// A type stored in place replaces the value, and the other way around.
+    moved_to = String("a string longer than the small string optimization of the standard library holds");
+    ASSERT_EQ(moved_to.getType(), Field::Types::String);
+    c = std::move(moved_to);
+    ASSERT_EQ(c.getType(), Field::Types::String);
+    c = decimal;
+    ASSERT_EQ(c.getType(), Field::Types::Decimal512);
+    ASSERT_EQ(c.safeGet<DecimalField<Decimal512>>().getValue(), decimal.getValue());
+    ASSERT_EQ(c.safeGet<DecimalField<Decimal512>>().getScale(), 100u);
+
+    /// An assignment of the same type, from a value and from a `Field`.
+    a = UInt512(7);
+    ASSERT_EQ(a.safeGet<UInt512>(), UInt512(7));
+    a = Field(big);
+    ASSERT_EQ(a.safeGet<UInt512>(), big);
+    const Field & self = a;
+    a = self;
+    ASSERT_EQ(a.safeGet<UInt512>(), big);
+
+    /// A reallocation of a vector moves the values.
+    std::vector<Field> fields;
+    for (size_t i = 0; i < 100; ++i)
+        fields.emplace_back(big + i);
+    for (size_t i = 0; i < 100; ++i)
+        ASSERT_EQ(fields[i].safeGet<UInt512>(), big + i);
+
+    /// Nested in a container, which is copied and destroyed by its own code.
+    Field nested = Array{a, c, Field(negative), Field(UInt64(1))};
+    Field nested_copy = nested;
+    ASSERT_EQ(nested_copy.safeGet<Array>().size(), 4u);
+    ASSERT_TRUE(nested_copy == nested);
+    nested = Field();
+    ASSERT_EQ(nested_copy.safeGet<Array>()[2].safeGet<Int512>(), negative);
+
+    ASSERT_TRUE(Field(big) == Field(big));
+    ASSERT_TRUE(Field(UInt512(1)) < Field(UInt512(2)));
+    ASSERT_TRUE(Field(Int512(-2)) <= Field(Int512(-1)));
+    ASSERT_FALSE(Field(decimal) < Field(decimal));
 }
