@@ -2042,7 +2042,7 @@ public:
         {
             correlated_columns.leave();
         }
-        else if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->isAggregateFunction())
+        else if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->getFunctionKind() == FunctionKind::AGGREGATE)
         {
             if (!scopes.empty())
                 --scopes.back().aggregate_function_depth;
@@ -2071,7 +2071,7 @@ public:
         if (!function_node)
             return;
 
-        if (function_node->isAggregateFunction())
+        if (function_node->getFunctionKind() == FunctionKind::AGGREGATE)
         {
             if (!scopes.empty())
                 ++scopes.back().aggregate_function_depth;
