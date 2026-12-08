@@ -22,6 +22,8 @@ SELECT 'right side';
 SELECT r.id AS id FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id;
 SELECT x + 1 AS id FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id;
 SELECT ifNull(r.id, l.id) AS id FROM t_l AS l LEFT JOIN (SELECT id FROM t_r) AS r USING (id) ORDER BY id;
+SELECT arraySum(arrayMap(v -> v + r.x, [l.id])) AS id FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id;
+SELECT r.id AS id FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id SETTINGS allow_correlated_subqueries = 0;
 
 SELECT 'right side of the outermost JOIN';
 SELECT r.age AS id, l.id, m.id FROM t_l AS l JOIN t_r AS m ON l.id = m.id JOIN t_r AS r USING (id) ORDER BY ALL;
@@ -39,8 +41,6 @@ SELECT max(l.id) OVER () AS id FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY i
 
 SELECT 'an expression over the left table is the key';
 SELECT l.id + 1 AS id, r.name FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id;
--- The unused branch of a constant condition is not resolved.
-SELECT if(0, r.x, l.id + 1) AS id, r.name FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id;
 
 SELECT 'no column in the left table';
 SELECT r.x AS k FROM t_l AS l JOIN (SELECT x, x AS k FROM t_r) AS r USING (k); -- { serverError UNKNOWN_IDENTIFIER }

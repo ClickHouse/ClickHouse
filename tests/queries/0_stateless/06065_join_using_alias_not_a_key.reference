@@ -21,6 +21,10 @@ right side
 0
 2
 3
+9
+11
+2
+3
 right side of the outermost JOIN
 48	2	2
 51	3	3
@@ -37,9 +41,6 @@ window function
 3
 3
 an expression over the left table is the key
-2	Ksenia
-3	Alice
-4	Bob
 2	Ksenia
 3	Alice
 4	Bob

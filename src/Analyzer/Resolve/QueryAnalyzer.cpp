@@ -7414,7 +7414,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                                                                    const String & identifier_full_name_,
                                                                    const TableExpressionNodePtr & left_table_expression,
                                                                    const TableExpressionNodePtr & right_table_expression,
-                                                                   IdentifierResolveScope & scope_) -> QueryTreeNodePtr
+                                                                   const IdentifierResolveScope & scope_) -> QueryTreeNodePtr
         {
             const QueryNode * query_node = scope_.scope_node ? scope_.scope_node->as<QueryNode>() : nullptr;
             if (!query_node)
@@ -7424,120 +7424,83 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             if (!matched_node)
                 return nullptr;
 
+            /// A scope over one side of the JOIN. The side is already resolved (a USING list inside it holds columns, not
+            /// identifiers), so it must not be resolved again; the scope takes over what resolveQuery builds for a join tree:
+            /// the table expression data of the leaves, their aliases (a qualified matcher such as `t1.*` finds its table
+            /// only through them) and the join counters.
+            auto create_scope_over_side = [&](const std::shared_ptr<QueryNode> & subquery,
+                                              const TableExpressionNodePtr & side_join_tree,
+                                              IdentifierResolveScope * parent_scope) -> IdentifierResolveScope &
+            {
+                subquery->getJoinTreeNode() = side_join_tree;
+                IdentifierResolveScope & subquery_scope = createIdentifierResolveScope(subquery, parent_scope);
+
+                for (const auto & table_expression : extractTableExpressions(side_join_tree, true /*add_array_join*/))
+                {
+                    subquery_scope.registered_table_expression_nodes.insert(table_expression);
+                    if (table_expression->hasAlias())
+                        subquery_scope.aliases.alias_name_to_table_expression_node.emplace(table_expression->getAlias(), table_expression);
+                    if (table_expression->getNodeType() != QueryTreeNodeType::ARRAY_JOIN)
+                        subquery_scope.table_expression_node_to_data.emplace(table_expression, scope_.getTableExpressionDataOrThrow(table_expression));
+                }
+
+                for (std::vector<const IQueryTreeNode *> join_tree_nodes{side_join_tree.get()}; !join_tree_nodes.empty();)
+                {
+                    const auto * join_tree_node = join_tree_nodes.back();
+                    join_tree_nodes.pop_back();
+
+                    if (const auto * join = join_tree_node->as<JoinNode>())
+                    {
+                        ++subquery_scope.joins_count;
+                        if (join->isUsingJoinExpression())
+                            ++subquery_scope.using_joins_count;
+                        join_tree_nodes.push_back(join->getLeftTableExpressionNode().get());
+                        join_tree_nodes.push_back(join->getRightTableExpressionNode().get());
+                    }
+                    else if (const auto * cross_join = join_tree_node->as<CrossJoinNode>())
+                    {
+                        subquery_scope.joins_count += cross_join->getTableExpressions().size() - 1;
+                        for (const auto & cross_join_table_expression : cross_join->getTableExpressions())
+                            join_tree_nodes.push_back(cross_join_table_expression.get());
+                    }
+                    else if (const auto * array_join = join_tree_node->as<ArrayJoinNode>())
+                        join_tree_nodes.push_back(array_join->getTableExpressionNode().get());
+                }
+
+                return subquery_scope;
+            };
+
+            /// The right side is the parent scope of the left side. A name that the left side does not have then resolves
+            /// from the right side as an outer column, which makes the left subquery correlated, and is not an exception.
+            auto right_subquery = std::make_shared<QueryNode>(query_node->getMutableContext());
+            IdentifierResolveScope & right_subquery_scope = create_scope_over_side(right_subquery, right_table_expression, nullptr /*parent_scope*/);
+
+            /// The left subquery is never executed, so an outer column in it does not depend on the setting.
+            auto left_subquery_context = Context::createCopy(query_node->getContext());
+            left_subquery_context->setSetting("allow_correlated_subqueries", Field(true));
+
             /// The query node only scopes the resolution: identifier lookups and matchers inside the expression reach the left
             /// side through its join tree, and it names the scope in error messages.
-            auto left_subquery = std::make_shared<QueryNode>(query_node->getMutableContext());
+            auto left_subquery = std::make_shared<QueryNode>(left_subquery_context);
             left_subquery->getProjection().getNodes().push_back(matched_node->clone());
             auto subquery_join_tree = left_table_expression;
             if (subquery_join_tree->getNodeType() == QueryTreeNodeType::ARRAY_JOIN)
                 subquery_join_tree = subquery_join_tree->as<ArrayJoinNode &>().getTableExpressionNodeTyped();
-            left_subquery->getJoinTreeNode() = subquery_join_tree;
-
-            IdentifierResolveScope & left_subquery_scope = createIdentifierResolveScope(left_subquery, nullptr /*parent_scope*/);
+            IdentifierResolveScope & left_subquery_scope = create_scope_over_side(left_subquery, subquery_join_tree, &right_subquery_scope);
             /// We are using alias column mechanism for USING column from projection.
             /// It will be calculated right after reading, so column will be not nullable there, and a column of a USING key
             /// inside the left side keeps the type it is read with rather than the key's supertype, the same way as in PREWHERE.
             left_subquery_scope.join_use_nulls = false;
             left_subquery_scope.allow_resolve_from_using = false;
 
-            /// The left side is already resolved (a USING list inside it holds columns, not identifiers), so it must not be
-            /// resolved again; the scope takes over what resolveQuery builds for a join tree: the table expression data of
-            /// the leaves, their aliases (a qualified matcher such as `t1.*` finds its table only through them) and the
-            /// join counters.
-            for (const auto & table_expression : extractTableExpressions(subquery_join_tree, true /*add_array_join*/))
-            {
-                left_subquery_scope.registered_table_expression_nodes.insert(table_expression);
-                if (table_expression->hasAlias())
-                    left_subquery_scope.aliases.alias_name_to_table_expression_node.emplace(table_expression->getAlias(), table_expression);
-                if (table_expression->getNodeType() != QueryTreeNodeType::ARRAY_JOIN)
-                    left_subquery_scope.table_expression_node_to_data.emplace(table_expression, scope_.getTableExpressionDataOrThrow(table_expression));
-            }
-
-            for (std::vector<const IQueryTreeNode *> join_tree_nodes{subquery_join_tree.get()}; !join_tree_nodes.empty();)
-            {
-                const auto * join_tree_node = join_tree_nodes.back();
-                join_tree_nodes.pop_back();
-
-                if (const auto * join = join_tree_node->as<JoinNode>())
-                {
-                    ++left_subquery_scope.joins_count;
-                    if (join->isUsingJoinExpression())
-                        ++left_subquery_scope.using_joins_count;
-                    join_tree_nodes.push_back(join->getLeftTableExpressionNode().get());
-                    join_tree_nodes.push_back(join->getRightTableExpressionNode().get());
-                }
-                else if (const auto * cross_join = join_tree_node->as<CrossJoinNode>())
-                {
-                    left_subquery_scope.joins_count += cross_join->getTableExpressions().size() - 1;
-                    for (const auto & cross_join_table_expression : cross_join->getTableExpressions())
-                        join_tree_nodes.push_back(cross_join_table_expression.get());
-                }
-                else if (const auto * array_join = join_tree_node->as<ArrayJoinNode>())
-                    join_tree_nodes.push_back(array_join->getTableExpressionNode().get());
-            }
-
             auto & projection_node = left_subquery->getProjection().getNodes().front();
             QueryExpressionsAliasVisitor alias_visitor(left_subquery_scope.aliases, left_subquery_scope.context);
             alias_visitor.visit(projection_node);
-
-            /// Collects the identifiers that the resolution below must resolve from the left side.
-            /// A lambda and a subquery bind names by their own rules, so the identifiers inside them are skipped.
-            /// A condition of `if` or `multiIf` without identifiers can be a constant, and then an unused branch
-            /// is allowed to hold an unknown name, so such a function is skipped too.
-            auto collect_identifiers = [](this const auto & self, const QueryTreeNodePtr & node, QueryTreeNodes & identifiers) -> void
-            {
-                auto node_type = node->getNodeType();
-                if (node_type == QueryTreeNodeType::IDENTIFIER)
-                {
-                    identifiers.push_back(node);
-                    return;
-                }
-
-                if (node_type == QueryTreeNodeType::LAMBDA || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
-                    return;
-
-                if (const auto * function_node = node->as<FunctionNode>();
-                    function_node && (function_node->getFunctionName() == "if" || function_node->getFunctionName() == "multiIf"))
-                {
-                    QueryTreeNodes condition_identifiers;
-                    if (!function_node->getArguments().getNodes().empty())
-                        self(function_node->getArguments().getNodes().front(), condition_identifiers);
-                    if (condition_identifiers.empty())
-                        return;
-                }
-
-                for (const auto & child : node->getChildren())
-                {
-                    if (child)
-                        self(child, identifiers);
-                }
-            };
-
-            QueryTreeNodes identifiers;
-            collect_identifiers(projection_node, identifiers);
-
-            /// An expression that reads a column of the right side is not a key of the left side.
-            for (const auto & identifier_node : identifiers)
-            {
-                /// An ambiguous name is reported by the resolution below, not by this check.
-                IdentifierLookup identifier_lookup{identifier_node->as<IdentifierNode &>().getIdentifier(), IdentifierLookupContext::EXPRESSION};
-                identifier_lookup.allow_ambiguous_join_tree_identifier = true;
-
-                if (left_subquery_scope.aliases.find(identifier_lookup, ScopeAliases::FindOption::FIRST_NAME))
-                    continue;
-
-                auto left_result = identifier_resolver.tryResolveIdentifierFromJoinTree(identifier_lookup, left_subquery_scope);
-                if (left_result.resolved_identifier || left_result.ambiguous_in_join_tree)
-                    continue;
-
-                if (identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, right_table_expression, scope_).resolved_identifier)
-                    return nullptr;
-            }
-
             resolveExpressionNode(projection_node, left_subquery_scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
-            /// An aggregate function and a window function are calculated after the JOIN.
-            if (hasAggregateFunctionNodes(projection_node) || hasWindowFunctionNodes(projection_node))
+            /// Not a key of the left side: the expression reads the right side, or it has an aggregate function or a window
+            /// function, which are calculated after the JOIN.
+            if (left_subquery->isCorrelated() || hasAggregateFunctionNodes(projection_node) || hasWindowFunctionNodes(projection_node))
                 return nullptr;
 
             /// A matcher resolves into a list of columns.
