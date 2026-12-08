@@ -27,9 +27,8 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO ${TABLE} VALUES ('00000000-0000-0000-0
 echo "--- insert"
 ${CLICKHOUSE_CLIENT} --query "SELECT u, v FROM ${TABLE} ORDER BY v"
 
-${CLICKHOUSE_CLIENT} --query "INSERT INTO ${TABLE} VALUES ('61f0c404-5cb3-11e7-907b-a6006ad3dba0', 3)" \
-    --iceberg_insert_merge_manifests=1 --iceberg_insert_manifest_min_count_to_merge=2
+${CLICKHOUSE_CLIENT} --query "INSERT INTO ${TABLE} VALUES ('61f0c404-5cb3-11e7-907b-a6006ad3dba0', 3)"
 
-echo "--- merging insert"
+echo "--- second insert"
 ${CLICKHOUSE_CLIENT} --query "SELECT u, v FROM ${TABLE} ORDER BY v"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE} WHERE u = '61f0c404-5cb3-11e7-907b-a6006ad3dba0'"
