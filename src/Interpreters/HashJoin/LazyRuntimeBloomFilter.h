@@ -42,6 +42,11 @@ public:
         size_t key_position;
     };
 
+    /// `insert` takes one mutex per partition, so threads that write different partitions run in parallel. A
+    /// `SplitBlockBloomFilter` picks a block by scaling the high 32 bits of the hash to the block count. When the block
+    /// count is a multiple of `PARTITIONS`, the top 8 bits of the hash pick a partition with its own range of blocks.
+    static constexpr size_t PARTITIONS = 256;
+
     RuntimeBloomFiltersOfKeyColumns(RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<size_t> key_positions_);
 
     [[nodiscard]] const VectorWithMemoryTracking<size_t> & keyPositions() const { return key_positions; }
@@ -51,7 +56,7 @@ public:
     /// A shared filter must satisfy the strictest fill limit among its targets.
     [[nodiscard]] VectorWithMemoryTracking<Float64> maxRatiosOfSetBits(std::span<const Target> targets) const;
 
-    /// Allocate `bytes` per column. A failed allocation leaves the existing filters intact.
+    /// Allocate `bytes` per column, a multiple of `PARTITIONS` blocks. A failed allocation leaves the existing filters intact.
     void allocate(size_t bytes);
 
     /// Each caller supplies its own `sorted` scratch space and can start at a different partition to reduce lock contention.
@@ -65,7 +70,7 @@ private:
     /// Sorted `ON` clause positions, in filter order.
     const VectorWithMemoryTracking<size_t> key_positions;
     VectorWithMemoryTracking<SplitBlockBloomFilter> filters;
-    std::array<std::mutex, SplitBlockBloomFilter::PARTITIONS> partition_mutexes;
+    std::array<std::mutex, PARTITIONS> partition_mutexes;
 };
 
 /// The filters of `deferred` that the build streams registered and still leave to the join. Call after the build.

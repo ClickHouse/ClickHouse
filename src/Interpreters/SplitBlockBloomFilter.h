@@ -18,11 +18,6 @@ public:
 
     static constexpr size_t BITS_PER_KEY = 8;
 
-    /// When the block count is a multiple of `PARTITIONS`, the high hash bits assign disjoint blocks to each partition.
-    /// Writers in different partitions can then insert concurrently.
-    static constexpr size_t PARTITIONS = 256;
-    static size_t partitionOfHash(UInt64 hash) { return hash >> 56; }
-
     /// `bytes` rounded down to whole blocks, at least one.
     static size_t blocksForBytes(size_t bytes);
 

@@ -88,7 +88,13 @@ constexpr size_t MIN_BITS_PER_KEY = 8;
 /// A join on more keys keeps the filters of the build streams: the cost model was measured only on one and two keys.
 constexpr size_t MAX_KEYS = 2;
 constexpr size_t MAX_BITS_PER_KEY = 16;
-constexpr size_t FILTER_BYTES_GRANULARITY = SplitBlockBloomFilter::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
+constexpr size_t FILTER_BYTES_GRANULARITY = RuntimeBloomFiltersOfKeyColumns::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
+
+size_t partitionOfHash(UInt64 hash)
+{
+    static_assert(RuntimeBloomFiltersOfKeyColumns::PARTITIONS == 256);
+    return hash >> 56;
+}
 
 /// A block of 256 bits gets a Poisson number `k` of keys with mean `256 / bits_per_key`. A key sets one bit in each of the
 /// 8 words of its block, so a key that is not there passes if its 8 bits are set, each with probability `1 - (31/32)^k`.
@@ -252,14 +258,14 @@ void RuntimeBloomFiltersOfKeyColumns::allocate(size_t bytes)
 void RuntimeBloomFiltersOfKeyColumns::insert(
     std::span<const PaddedPODArray<UInt64>> hashes, std::span<PaddedPODArray<UInt64>> sorted, size_t first_partition)
 {
-    constexpr size_t partitions = SplitBlockBloomFilter::PARTITIONS;
+    constexpr size_t partitions = PARTITIONS;
     VectorWithMemoryTracking<std::array<size_t, partitions + 1>> starts(filters.size());
     for (size_t column = 0; column < filters.size(); ++column)
     {
         auto & column_starts = starts[column];
         column_starts.fill(0);
         for (UInt64 hash : hashes[column])
-            ++column_starts[SplitBlockBloomFilter::partitionOfHash(hash) + 1];
+            ++column_starts[partitionOfHash(hash) + 1];
         for (size_t partition = 0; partition < partitions; ++partition)
             column_starts[partition + 1] += column_starts[partition];
 
@@ -267,7 +273,7 @@ void RuntimeBloomFiltersOfKeyColumns::insert(
         std::array<size_t, partitions> positions{};
         std::copy_n(column_starts.begin(), partitions, positions.begin());
         for (UInt64 hash : hashes[column])
-            sorted[column][positions[SplitBlockBloomFilter::partitionOfHash(hash)]++] = hash;
+            sorted[column][positions[partitionOfHash(hash)]++] = hash;
     }
 
     for (size_t i = 0; i < partitions; ++i)
