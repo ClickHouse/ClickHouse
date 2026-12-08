@@ -8,7 +8,11 @@
 #
 # The same limit applies to the time the server waits for the data of an external table:
 # a client that stops sending it gets an exception instead of holding the query for `receive_timeout`,
-# also when `receive_timeout` is zero, which means no timeout, and when the client keeps sending `Ping` packets.
+# also when the client keeps sending `Ping` packets.
+#
+# A `receive_timeout` of zero is no timeout: the wait is then ended only by the limit, however long it is,
+# and without the limit the server waits until the client continues. A `receive_timeout` below the limit
+# still ends the wait.
 #
 # With `timeout_overflow_mode = 'break'` external tables are read without the limit.
 
@@ -206,6 +210,9 @@ def readResponse(s):
                 # A read from the socket inside a packet is limited by the timeout of the socket.
                 if "while reading from socket" in text:
                     return "exception SOCKET_TIMEOUT inside a packet"
+                # The wait for a packet is limited by `receive_timeout`.
+                if "while receiving data from client" in text:
+                    return "exception SOCKET_TIMEOUT between packets"
                 return "exception SOCKET_TIMEOUT"
             if code != TIMEOUT_EXCEEDED:
                 return "exception {}".format(code)
@@ -269,13 +276,51 @@ def setSessionSettings(s, settings):
     readResponse(s)
 
 
-def clientStopsBetweenPackets(session_settings=None):
+def notLongBefore(response, start, seconds):
+    """The server counts the time from a later moment than `start`, so its answer does not come before `seconds` are over.
+    Half a second of slack is for the difference between the clocks of the client and the server."""
+    if time.monotonic() - start < seconds - 0.5:
+        return response + ", long before the time is over"
+    return response
+
+
+def clientStopsBetweenPackets(session_settings=None, limit=1):
     with connect() as s:
         if session_settings:
             setSessionSettings(s, session_settings)
-        sendQuery(s, "SELECT sum(x) FROM ext SETTINGS max_execution_time = 1")
+        start = time.monotonic()
+        sendQuery(
+            s, "SELECT sum(x) FROM ext SETTINGS max_execution_time = {}".format(limit)
+        )
         # One block, and neither the rest of the table nor the empty block that ends the external data.
         sendBlock(s, "ext", [("x", "UInt64")], 1, (1).to_bytes(8, "little"))
+        return notLongBefore(readResponse(s), start, limit)
+
+
+def receiveTimeoutBelowTheLimit():
+    with connect() as s:
+        setSessionSettings(s, "receive_timeout = 1")
+        sendQuery(s, "SELECT sum(x) FROM ext SETTINGS max_execution_time = 60")
+        sendBlock(s, "ext", [("x", "UInt64")], 1, (1).to_bytes(8, "little"))
+        return readResponse(s)
+
+
+def clientContinuesAfterAPause():
+    with connect() as s:
+        setSessionSettings(s, "receive_timeout = 0, send_timeout = 0")
+        sendQuery(s, "SELECT sum(x) FROM ext SETTINGS max_execution_time = 0")
+        sendBlock(s, "ext", [("x", "UInt64")], 1, (1).to_bytes(8, "little"))
+
+        # Nothing limits the wait of the server, so it sends nothing until the client continues.
+        s.settimeout(2)
+        try:
+            return readResponse(s) + ", while the client did not continue"
+        except socket.timeout:
+            pass
+        s.settimeout(60)
+
+        sendBlock(s, "ext", [("x", "UInt64")], 1, (2).to_bytes(8, "little"))
+        sendEmptyBlock(s)
         return readResponse(s)
 
 
@@ -340,8 +385,11 @@ def main():
         zero_timeouts = "receive_timeout = 0, send_timeout = 0"
         print("between packets:", clientStopsBetweenPackets())
         print("inside a packet:", clientStopsInsideAPacket())
-        print("between packets, no socket timeouts:", clientStopsBetweenPackets(zero_timeouts))
+        # The limit is above a second: a `receive_timeout` of zero used to end the wait after about a second.
+        print("between packets, no socket timeouts:", clientStopsBetweenPackets(zero_timeouts, limit=2))
         print("inside a packet, no socket timeouts:", clientStopsInsideAPacket(zero_timeouts))
+        print("between packets, receive_timeout below the limit:", receiveTimeoutBelowTheLimit())
+        print("no socket timeouts and no limit:", clientContinuesAfterAPause())
         print("only pings:", clientSendsOnlyPings())
     else:
         print("limit in the query:", limitFromQuerySettings())

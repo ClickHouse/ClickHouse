@@ -1407,13 +1407,16 @@ static UInt64 getTimeLeftForExternalTablesOrThrow(const QueryState & state)
 
 bool TCPHandler::receivePacketsExpectData(QueryState & state)
 {
+    /// A `receive_timeout` of zero is no timeout, like it is for the socket: the wait for a packet is not limited by it.
+    /// It used to be taken as a timeout of zero seconds here, which ended the wait after about a second.
+    const bool has_receive_timeout = receive_timeout.totalMicroseconds() > 0;
+
     /// Poll interval should not be greater than receive_timeout
     constexpr UInt64 min_timeout_us = 5000; // 5 ms
-    UInt64 timeout_us = std::max(
-            min_timeout_us,
-            std::min(
-                poll_interval * 1000000,
-                static_cast<UInt64>(receive_timeout.totalMicroseconds())));
+    UInt64 timeout_us = poll_interval * 1000000;
+    if (has_receive_timeout)
+        timeout_us = std::min(timeout_us, static_cast<UInt64>(receive_timeout.totalMicroseconds()));
+    timeout_us = std::max(min_timeout_us, timeout_us);
 
     Stopwatch watch;
 
@@ -1433,6 +1436,10 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
             /// If both this limit and `receive_timeout` are over, this one is reported.
             if (state.external_tables_time_limit)
                 getTimeLeftForExternalTablesOrThrow(state);
+
+            /// Without `receive_timeout` the wait goes on until the time limit of external tables, if there is one.
+            if (!has_receive_timeout)
+                continue;
 
             size_t elapsed = size_t(watch.elapsedSeconds());
             if (elapsed > size_t(receive_timeout.totalSeconds()))
