@@ -1083,13 +1083,13 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
 {
     const auto & columns = storage_snapshot->metadata->getColumns();
 
-    /// Table should not contain time attribute system column in schema.
-    const auto time_attribute_name = getStreamColumnName(StreamColumn::TimeAttribute);
-    if (columns.has(time_attribute_name))
-        throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "Table {} has a column '{}', which is the name of the time attribute of a stream, so it cannot be read with WATERMARK",
-            storage_snapshot->storage.getStorageID().getFullNameNotQuoted(),
-            time_attribute_name);
+    /// Table should not contain stream columns in schema.
+    for (const auto & table_column : columns)
+        if (isStreamColumnName(table_column.name))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Table {} has a column '{}', which is the name of a stream column, so it cannot be read with WATERMARK",
+                storage_snapshot->storage.getStorageID().getFullNameNotQuoted(),
+                table_column.name);
 
     /// Watermark target column must exist in table.
     const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column);
