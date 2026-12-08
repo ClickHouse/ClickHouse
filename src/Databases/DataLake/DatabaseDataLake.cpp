@@ -2279,19 +2279,21 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     {
         /// A complete catalog response needs no object-storage access. Both paths use the same
         /// resolved table for its location and definition, even if the catalog name is replaced.
-        auto definition = [&]
+        auto metadata_object = [&]
         {
             if (auto properties = table_metadata.getDataLakeSpecificProperties(); properties && properties->iceberg_metadata)
-                return IcebergMetadata::getCurrentTableDefinition(
-                    properties->iceberg_metadata, context_, settings[DatabaseDataLakeSetting::iceberg_timezone_for_timestamptz]);
+                return properties->iceberg_metadata;
 
-            return getIcebergMetadata(name, context_, table_metadata, catalog, settings)->getCurrentTableDefinition(context_);
+            return getIcebergMetadata(name, context_, table_metadata, catalog, settings)->getCurrentMetadataJSON(context_);
         }();
-        columns = std::move(definition.columns);
-        if (definition.keys_representable)
+        columns = IcebergMetadata::getTableSchema(
+            metadata_object, context_, settings[DatabaseDataLakeSetting::iceberg_timezone_for_timestamptz]);
+        auto partition_by = IcebergMetadata::getPartitionKeyAST(metadata_object);
+        auto order_by = IcebergMetadata::getSortingKeyAST(metadata_object);
+        if (partition_by && order_by)
         {
-            storage->set(storage->partition_by, definition.partition_by);
-            storage->set(storage->order_by, definition.order_by);
+            storage->set(storage->partition_by, *partition_by);
+            storage->set(storage->order_by, *order_by);
         }
     }
     else if (columns.empty() && table_metadata.isDefaultReadableTable())
