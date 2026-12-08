@@ -161,6 +161,16 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
     CompressionMethod compression_method,
     const std::optional<String> & table_uuid);
 
+/// The same, in the cell of the metadata cache that holds it, or in a new cell if the cache is not used.
+IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
+    const String & metadata_file_path,
+    ObjectStoragePtr object_storage,
+    IcebergMetadataFilesCachePtr metadata_cache,
+    const ContextPtr & local_context,
+    LoggerPtr log,
+    CompressionMethod compression_method,
+    const std::optional<String> & table_uuid);
+
 String readMetadataJSONString(
     const String & metadata_file_path,
     ObjectStoragePtr object_storage,

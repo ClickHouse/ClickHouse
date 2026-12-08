@@ -2,7 +2,7 @@
 # Tags: no-fasttest
 # Tag no-fasttest: the `HMAC` function is not available in the fast test build
 
-# Some queries keep expressions in fields and not among the children of the AST: the conditions of a row policy (`USING`),
+# Some queries used to keep expressions in fields and not among the children of the AST: the conditions of a row policy (`USING`),
 # the expressions of a masking policy (`UPDATE`, `WHERE`), the function of `APPLY`, the assignments of `TTL ... GROUP BY ... SET`
 # and the codec of `TTL ... RECOMPRESS`, the `WHERE` and `LIMIT` of `SHOW` queries, the partition of `CHECK TABLE`,
 # the partitions and the settings of `BACKUP` and `RESTORE`. Such a query did not report that it has secret parts,
