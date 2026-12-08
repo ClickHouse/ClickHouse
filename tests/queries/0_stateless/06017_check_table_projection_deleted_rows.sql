@@ -193,6 +193,40 @@ CHECK TABLE t_check_proj_in SETTINGS check_query_verify_projection_deleted_rows 
 DROP TABLE t_check_proj_in;
 DROP TABLE t_check_proj_allowed;
 
+-- The projections are calculated with the context of background operations, as a mutation calculates them, so the settings of
+-- the session which runs the check do not change the result.
+SELECT 'session settings';
+
+DROP TABLE IF EXISTS t_check_proj_session;
+
+CREATE TABLE t_check_proj_session
+(
+    k UInt64,
+    v UInt64,
+    s String,
+    PROJECTION p (SELECT v WHERE toUnixTimestamp(s) = 1767225600 ORDER BY v)
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+
+-- A row for every 15 minutes from 14 hours before to 14 hours after the instant, so that exactly one row matches the `WHERE` of
+-- the projection in any time zone. The lightweight delete rebuilds the projection in the time zone of the server, and the checks
+-- below run in other time zones. The deleted row matches the `WHERE` in no time zone.
+INSERT INTO t_check_proj_session SELECT number, number, toString(toDateTime(1767225600 + (number - 56) * 900, 'UTC') + 0) FROM numbers(113)
+    UNION ALL SELECT 1000, 1000, '2000-01-01 00:00:00';
+DELETE FROM t_check_proj_session WHERE k = 1000;
+SELECT name, rows, has_lightweight_delete FROM system.parts WHERE database = currentDatabase() AND table = 't_check_proj_session' AND active;
+SET session_timezone = 'UTC';
+CHECK TABLE t_check_proj_session SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+SET session_timezone = 'Europe/Berlin';
+CHECK TABLE t_check_proj_session SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+SET session_timezone = 'Asia/Tokyo';
+CHECK TABLE t_check_proj_session SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+SET session_timezone = '';
+SELECT name, rows, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_session' AND active;
+
+DROP TABLE t_check_proj_session;
+
 -- The names of the parts of a `ReplicatedMergeTree` table depend on the block numbers it allocates, so they are not shown.
 SELECT 'replicated';
 

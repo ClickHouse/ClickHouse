@@ -2,9 +2,13 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnAggregateFunction.h>
+#include <Common/CurrentThread.h>
 #include <Common/SipHash.h>
+#include <Common/ThreadGroupSwitcher.h>
+#include <Common/ThreadStatus.h>
 #include <Core/Block.h>
 #include <Functions/FunctionFactory.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/misc.h>
 #include <Interpreters/sortBlock.h>
 #include <Parsers/ASTFunction.h>
@@ -278,6 +282,13 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
     const auto & storage = part->storage;
     const auto metadata_snapshot = storage.getInMemoryMetadataPtr(context, false);
 
+    /// The projection parts of a part with a lightweight delete mask are calculated by mutations and merges, which use the context
+    /// of background operations. The settings of the session which runs the check can change the result of a projection query,
+    /// so the projections are calculated as a mutation calculates them: with its context, which the functions get, and in its
+    /// thread group, whose query context gives the settings read from the thread, for example `session_timezone` by `DateLUT`.
+    auto calculation_context = Context::createCopy(storage.getContext()->getBackgroundContext());
+    calculation_context->makeQueryContextForMutate(*storage.getSettings());
+
     struct ProjectionToCheck
     {
         const ProjectionDescription * description;
@@ -305,7 +316,7 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             continue;
         }
 
-        if (auto reason = findNonRepeatableExpression(*projection.query_ast, context))
+        if (auto reason = findNonRepeatableExpression(*projection.query_ast, calculation_context))
         {
             appendLine(result.note, fmt::format(
                 "Projection {} of part {} could not be verified: its query {}", projection.name, part->name, *reason));
@@ -336,6 +347,11 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
     /// Calculate every projection from the rows of the parent part, with and without its lightweight delete mask.
     {
+        ThreadGroupSwitcher switcher(
+            ThreadGroup::createForMergeMutate(calculation_context, CurrentThread::getGroup()),
+            ThreadName::UNKNOWN,
+            /*allow_existing_group=*/ true);
+
         auto pipeline = readPart(storage, metadata_snapshot, part, Names(columns_to_read.begin(), columns_to_read.end()));
         PullingPipelineExecutor executor(pipeline);
         Block block;
@@ -350,8 +366,8 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
             for (auto & projection : projections)
             {
-                projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, context));
-                projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, context));
+                projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, calculation_context));
+                projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, calculation_context));
             }
             starting_offset += block.rows();
         }
