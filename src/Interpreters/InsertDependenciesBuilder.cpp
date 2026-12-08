@@ -934,6 +934,49 @@ std::vector<ViewTarget::Kind> getTimeSeriesInsertTargetKinds(
     return kinds;
 }
 
+/// The table a write into `storage` ends in: an `AliasSink` writes through a nested INSERT into the target of the
+/// alias, with the same context, so a chain of `Alias` tables is followed to the table behind it. `storage` itself
+/// has been authorized already; every following hop is authorized with `context`, as the nested INSERT does. Null if
+/// the chain cannot be resolved or the context may not insert into a table on the way: the nested INSERT fails then
+/// before writing anything.
+StoragePtr resolveAliasWriteTarget(StoragePtr storage, const ContextPtr & context)
+{
+    for (size_t depth = 0; storage && depth <= max_insert_forwarding_depth; ++depth)
+    {
+        const auto * alias = dynamic_cast<const StorageAlias *>(storage.get());
+        if (!alias)
+            return storage;
+        storage = alias->tryGetTargetTable();
+        if (storage && !canInsertIntoColumns(*storage, context, /* insert_columns= */ nullptr))
+            return nullptr;
+    }
+    return nullptr;
+}
+
+/// Registers the isolated `Too many parts` check of the branch of `view` - a materialized view whose errors are
+/// ignored - that writes into `write_target` with `context`, see `InsertStartGate::Check::enforced_by`. `enforced_here`
+/// tells whether the sink collecting the check rethrows its failure itself (`AliasSink`) or leaves it to the sink the
+/// nested INSERT creates for the view.
+void registerIsolatedViewPreWriteCheck(
+    const StoragePtr & write_target,
+    const StoragePtr & view,
+    const ContextPtr & context,
+    const InsertStartGatesPtr & gates,
+    const StorageID & forwarded_to,
+    bool enforced_here,
+    VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> & result)
+{
+    const auto * merge_tree = castStorage<MergeTreeData>(write_target, DeferredTable::Load).get();
+    if (!merge_tree)
+        return;
+
+    auto outcome = std::make_shared<InsertStartGate::DeferredOutcome>();
+    auto gate = gates->get(write_target->getStorageID(), write_target);
+    gate->addCheck({context, merge_tree->makeTooManyPartsCheck(context), /*deferred=*/ nullptr, view, outcome,
+                    /*enforced_later=*/ false, MergeTreeData::getTooManyPartsLimits(context)});
+    result.push_back({forwarded_to, std::move(gate), std::move(outcome), enforced_here});
+}
+
 /// Records the current exception, thrown while the deferred pre-write checks of a hidden write were being
 /// prepared (e.g. the definer of a view behind the forwarding sink cannot be resolved), as the outcome of a
 /// deferred check: the pipeline is still built, and the sink enforcing it rethrows the failure only before it
@@ -1002,15 +1045,12 @@ void registerHiddenDependentViewsPreWriteChecks(
             if (!target || !canInsertIntoColumns(*target, view_context, /* insert_columns= */ nullptr))
                 continue;
 
-            if (const auto * merge_tree = castStorage<MergeTreeData>(target, DeferredTable::Load).get())
-            {
-                auto outcome = std::make_shared<InsertStartGate::DeferredOutcome>();
-                auto gate = gates->get(target->getStorageID(), target);
-                gate->addCheck({view_context, merge_tree->makeTooManyPartsCheck(view_context), /*deferred=*/ nullptr, view, outcome,
-                                /*enforced_later=*/ false, MergeTreeData::getTooManyPartsLimits(view_context)});
-                /// Not enforced by the forwarding sink: the sink of the view does it.
-                result.push_back({origin.forwarded_to, std::move(gate), std::move(outcome), /* enforced_here= */ false});
-            }
+            /// Not enforced by the forwarding sink: the sink of the view does it. When the target of the view is an
+            /// `Alias`, that sink is an `AliasSink`, which observes the outcome of this check by the isolated check it
+            /// registers for the table behind the alias, see `collectHiddenPreWriteChecks`.
+            if (auto write_target = resolveAliasWriteTarget(target, view_context))
+                registerIsolatedViewPreWriteCheck(
+                    write_target, view, view_context, gates, origin.forwarded_to, /* enforced_here= */ false, result);
 
             /// The views depending on the target of the view, as in `registerHiddenPreWriteChecksImpl`. The target
             /// has been authorized with the context of the view above.
@@ -1185,8 +1225,11 @@ void registerHiddenPreWriteChecks(
 /// the tables behind the forwarding sink are followed as well: their sinks are created by the nested
 /// INSERT too. A `Distributed` sink writes into the local shards through nested INSERTs into the
 /// underlying local table in the same way.
+///
+/// `isolated_view` is the materialized view whose branch the forwarding sink writes, if its errors are ignored
+/// (`materialized_views_ignore_errors`), see `InsertStartGate::Check::isolated`.
 VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> collectHiddenPreWriteChecks(
-    const StoragePtr & storage, const ContextPtr & context, const InsertStartGatesPtr & gates)
+    const StoragePtr & storage, const ContextPtr & context, const InsertStartGatesPtr & gates, const StoragePtr & isolated_view)
 {
     VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> result;
 
@@ -1212,7 +1255,19 @@ VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> collectHiddenPreWri
     }
 
     if (const auto * alias = dynamic_cast<const StorageAlias *>(forwarding.get()))
+    {
         add_forwarded_to(alias->tryGetTargetTable(), context);
+
+        /// The sink of a view whose errors are ignored may be created by a nested INSERT after a looser sibling
+        /// branch has made the decision of the gate of the table behind the alias. The checks above are not
+        /// isolated and observe nothing then, so register the isolated check of the view: registered late, it
+        /// observes the outcome of the check registered in advance for the view (see
+        /// `registerHiddenDependentViewsPreWriteChecks`), and the `AliasSink` rethrows its failure before writing.
+        const auto write_target = isolated_view ? resolveAliasWriteTarget(forwarding, context) : nullptr;
+        if (write_target && write_target != forwarding)
+            registerIsolatedViewPreWriteCheck(
+                write_target, isolated_view, context, gates, write_target->getStorageID(), /* enforced_here= */ true, result);
+    }
     else if (const auto * buffer = dynamic_cast<const StorageBuffer *>(forwarding.get()))
     {
         const auto destination_context = buffer->getDestinationWriteContext();
@@ -3181,7 +3236,8 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
         /// A forwarding sink (`AliasSink`) threads the registry into the nested INSERT it runs, so
         /// the sinks created there share this query's gates. A no-op for the other sinks.
         sink->setInsertStartGateRegistry(insert_start_gates);
-        sink->setHiddenPreWriteChecks(collectHiddenPreWriteChecks(inner_storage, insert_context, insert_start_gates));
+        sink->setHiddenPreWriteChecks(collectHiddenPreWriteChecks(
+            inner_storage, insert_context, insert_start_gates, isolate_check ? storages.at(view_id) : StoragePtr{}));
         result.addSink(std::move(sink));
     }
 
