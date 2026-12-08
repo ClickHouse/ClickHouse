@@ -38,6 +38,8 @@
 #include <Analyzer/Resolve/ReplaceColumnsVisitor.h>
 #include <Analyzer/Resolve/TypoCorrection.h>
 
+#include <Planner/Utils.h>
+
 #include <Core/Settings.h>
 #include <fmt/ranges.h>
 #include "config.h"
@@ -499,6 +501,51 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     return result;
 }
 
+namespace
+{
+
+struct ColumnMetadataAccess
+{
+    std::shared_ptr<const AccessRights> rights;
+    String database;
+    String table;
+
+    bool isVisible(const String & column_name) const
+    {
+        return rights->isGranted(AccessType::SELECT, database, table, column_name)
+            || rights->isGranted(AccessType::SHOW_COLUMNS, database, table, column_name);
+    }
+};
+
+ColumnMetadataAccess getColumnMetadataAccess(const StorageID & storage_id, const ContextPtr & context)
+{
+    /// Probe the raw rights so that probing does not pollute `used_privileges` of the query log.
+    /// `SELECT` is checked in addition to `SHOW_COLUMNS` because the implicit `SELECT` on the
+    /// `system` and `information_schema` databases is granted after implications are derived.
+    auto access_rights = context->getAccess()->getAccessRightsWithImplicit();
+    /// The names the rights are checked against.
+    String access_database = storage_id.database_name;
+    String access_table_name = storage_id.table_name;
+#if CLICKHOUSE_CLOUD
+    /// With the log pipeline the tables backing a system log are visible as the log table itself.
+    if (context->getAccessControl().isSystemLogPipelineEnabled())
+    {
+        if (auto access_table = SharedSystemDatabase::getAccessTable(storage_id.database_name, storage_id.table_name); access_table && !access_table->second.empty())
+        {
+            access_database = String(access_table->first);
+            access_table_name = String(access_table->second);
+            /// The implicit grant of `system.user_query_log` is for the storage that filters the rows, not for a
+            /// physical table of the name: only explicit rights make its columns visible, see ContextAccess::checkAccessImpl.
+            if (access_table_name == "user_query_log" && context->getAccessControl().isUserQueryLogEnabled())
+                access_rights = context->getAccess()->getAccessRights();
+        }
+    }
+#endif
+    return {std::move(access_rights), std::move(access_database), std::move(access_table_name)};
+}
+
+}
+
 /// Resolving a table identifier through the database catalog binds it to a storage and makes the
 /// table's metadata (column names and types) part of the resolved query tree. That metadata can
 /// reach the user without the query ever being planned: for example, `EXPLAIN QUERY TREE` and
@@ -523,32 +570,10 @@ bool IdentifierResolver::hasAccessToTableMetadata(
     if (isInsertedDataOfTableFunction(storage, storage_id, context))
         return true;
 
-    /// Probe the raw rights so that probing does not pollute `used_privileges` of the query log.
-    /// `SELECT` is checked in addition to `SHOW_COLUMNS` because the implicit `SELECT` on the
-    /// `system` and `information_schema` databases is granted after implications are derived.
-    auto access_rights = context->getAccess()->getAccessRightsWithImplicit();
-    /// The names the rights are checked against.
-    String access_database = storage_id.database_name;
-    String access_table_name = storage_id.table_name;
-#if CLICKHOUSE_CLOUD
-    /// With the log pipeline the tables backing a system log are visible as the log table itself.
-    if (context->getAccessControl().isSystemLogPipelineEnabled())
-    {
-        if (auto access_table = SharedSystemDatabase::getAccessTable(storage_id.database_name, storage_id.table_name); access_table && !access_table->second.empty())
-        {
-            access_database = String(access_table->first);
-            access_table_name = String(access_table->second);
-            /// The implicit grant of `system.user_query_log` is for the storage that filters the rows, not for a
-            /// physical table of the name: only explicit rights make its columns visible, see ContextAccess::checkAccessImpl.
-            if (access_table_name == "user_query_log" && context->getAccessControl().isUserQueryLogEnabled())
-                access_rights = context->getAccess()->getAccessRights();
-        }
-    }
-#endif
+    const auto access = getColumnMetadataAccess(storage_id, context);
     auto is_visible = [&](const String & column_name)
     {
-        return access_rights->isGranted(AccessType::SELECT, access_database, access_table_name, column_name)
-            || access_rights->isGranted(AccessType::SHOW_COLUMNS, access_database, access_table_name, column_name);
+        return access.isVisible(column_name);
     };
     const auto & metadata = *storage_snapshot->metadata;
     const auto & columns = metadata.getColumns();
@@ -565,7 +590,7 @@ bool IdentifierResolver::hasAccessToTableMetadata(
         for (const auto access_type : {AccessType::SELECT, AccessType::SHOW_COLUMNS})
         {
             if (!columns.getSubcolumnsWithExplicitGrant(
-                     *access_rights, access_type, access_database, access_table_name, column.name).empty())
+                     *access.rights, access_type, access.database, access.table, column.name).empty())
                 return true;
         }
     }
@@ -590,6 +615,27 @@ void IdentifierResolver::checkAccessToTableMetadata(
     /// Report the denial through the standard check, so the message names the table, not a column.
     if (!hasAccessToTableMetadata(storage, storage_id, storage_snapshot, context))
         context->checkAccess(AccessType::SELECT, storage_id);
+}
+
+NameSet IdentifierResolver::filterVisibleColumns(
+    const StoragePtr & storage, const StorageID & storage_id, const Names & column_names, const ContextPtr & context)
+{
+    const auto access = getColumnMetadataAccess(storage_id, context);
+    Names visible;
+    for (const auto & column_name : column_names)
+        if (access.isVisible(column_name))
+            visible.push_back(column_name);
+
+    const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
+    if (!alias)
+        return NameSet(visible.begin(), visible.end());
+
+    auto result = alias->filterColumnsGrantedThroughChain(context, AccessType::SHOW_COLUMNS, visible);
+    /// What the user can read is visible too: a read decides a subcolumn on each hop of the chain separately.
+    const auto metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+    for (auto & name : getColumnsSelectableByTrivialQuery(storage, storage_id, metadata->getColumns(), context))
+        result.insert(std::move(name));
+    return result;
 }
 
 IdentifierResolveResult IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(

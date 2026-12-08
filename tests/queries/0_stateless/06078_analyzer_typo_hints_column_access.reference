@@ -1,0 +1,31 @@
+-- a column the user cannot see is not suggested
+UNKNOWN_IDENTIFIER leaked=[] hinted=0
+UNKNOWN_IDENTIFIER leaked=[] hinted=0
+UNKNOWN_IDENTIFIER leaked=[] hinted=0
+UNKNOWN_IDENTIFIER leaked=[]
+UNKNOWN_IDENTIFIER leaked=[] hinted=0
+UNKNOWN_IDENTIFIER leaked=[] hinted=0
+-- the COLUMNS matcher error does not list the columns of the table
+UNKNOWN_IDENTIFIER leaked=[] hinted=0
+UNKNOWN_IDENTIFIER leaked=[] hinted=0
+1
+-- a column the user can see, or a subquery column, is still suggested
+UNKNOWN_IDENTIFIER leaked=[] hinted=1
+UNKNOWN_IDENTIFIER leaked=[] hinted=1
+-- through an Alias, a column hidden on its target is not suggested
+UNKNOWN_IDENTIFIER leaked=[] hinted=0
+UNKNOWN_IDENTIFIER leaked=[] hinted=1
+-- through an Alias, a subcolumn the user can read is suggested, whichever hop grants it by its exact name
+UNKNOWN_IDENTIFIER leaked=[elem_a] hinted=1
+UNKNOWN_IDENTIFIER leaked=[elem_a] hinted=1
+AAA
+AAA
+-- SHOW COLUMNS on a column makes it suggested
+UNKNOWN_IDENTIFIER leaked=[secret_salary] hinted=1
+-- an internally built table keeps its hints
+hinted=1
+-- a user with full access gets the hints
+UNKNOWN_IDENTIFIER leaked=[secret_salary] hinted=1
+UNKNOWN_IDENTIFIER leaked=[elem_b] hinted=1
+-- the columns the user sees in system.columns
+public_id

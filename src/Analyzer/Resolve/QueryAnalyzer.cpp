@@ -2770,7 +2770,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
             if (!resolve_result.isResolved())
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
                         "Unknown identifier '{}' inside COLUMNS matcher. In scope {}",
-                        identifier.getFullName(), scope.dump());
+                        identifier.getFullName(), scope.scope_node->formatASTForErrorMessage());
 
             // TODO: Introduce IdentifierLookupContext::COLUMN and get rid of this check
             auto * resolved_column = resolve_result.resolved_identifier->as<ColumnNode>();

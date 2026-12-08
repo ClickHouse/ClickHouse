@@ -1,12 +1,20 @@
 #include <Analyzer/Identifier.h>
 #include <Analyzer/IQueryTreeNode.h>
+#include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
 
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
+#include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/TableExpressionData.h>
 #include <Analyzer/Resolve/TypoCorrection.h>
 
 #include <DataTypes/IDataType.h>
+
+#include <Interpreters/StorageID.h>
+
+#include <Storages/StorageDummy.h>
+
+#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -39,11 +47,35 @@ void TypoCorrection::collectTableExpressionValidIdentifiers(
     const Identifier & unresolved_identifier,
     const ITableExpressionNode & table_expression,
     const AnalysisTableExpressionData & table_expression_data,
+    const ContextPtr & context,
     std::unordered_set<Identifier> & valid_identifiers_result)
 {
-    /// Typo correction is on the error path: build the full map so we can iterate `ColumnNode`s.
-    for (const auto & [column_name, column_node] : table_expression_data.getColumnNodeMap())
+    const auto & column_node_map = table_expression_data.getColumnNodeMap();
+
+    /// Columns the user may not see are not suggested. Programmatic tables are exempt, as in the planner's access check.
+    const auto * table_node = table_expression.as<TableNode>();
+    StoragePtr storage = table_node ? table_node->getStorage() : nullptr;
+    std::optional<NameSet> visible_columns;
+    if (!table_expression_data.database_name.empty() && !typeid_cast<const StorageDummy *>(storage.get()))
     {
+        StorageID storage_id(table_expression_data.database_name, table_expression_data.table_name);
+        if (!isInsertedDataOfTableFunction(storage, storage_id, context))
+        {
+            Names column_names;
+            column_names.reserve(column_node_map.size());
+            for (const auto & [column_name, _] : column_node_map)
+                column_names.push_back(column_name);
+
+            visible_columns = IdentifierResolver::filterVisibleColumns(storage, storage_id, column_names, context);
+        }
+    }
+
+    /// Typo correction is on the error path: build the full map so we can iterate `ColumnNode`s.
+    for (const auto & [column_name, column_node] : column_node_map)
+    {
+        if (visible_columns && !visible_columns->contains(column_name))
+            continue;
+
         Identifier column_identifier(column_name);
         if (unresolved_identifier.getPartsSize() == column_identifier.getPartsSize())
             valid_identifiers_result.insert(column_identifier);
@@ -140,6 +172,7 @@ void TypoCorrection::collectScopeValidIdentifiers(
             collectTableExpressionValidIdentifiers(unresolved_identifier,
                 *table_expression,
                 table_expression_data,
+                scope.context,
                 valid_identifiers_result);
         }
     }

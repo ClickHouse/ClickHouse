@@ -6,6 +6,8 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <Interpreters/Context_fwd.h>
+
 namespace DB
 {
 
@@ -31,6 +33,7 @@ struct TypoCorrection
         const Identifier & unresolved_identifier,
         const ITableExpressionNode & table_expression,
         const AnalysisTableExpressionData & table_expression_data,
+        const ContextPtr & context,
         std::unordered_set<Identifier> & valid_identifiers_result);
 
     static void collectScopeValidIdentifiers(
