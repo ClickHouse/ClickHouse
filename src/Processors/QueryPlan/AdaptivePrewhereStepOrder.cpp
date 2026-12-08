@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 
+#include <Core/Settings.h>
 #include <DataTypes/Utils.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/logical.h>
@@ -12,12 +13,17 @@
 #include <fmt/ranges.h>
 
 #include <algorithm>
-#include <numeric>
 #include <ranges>
 #include <span>
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool adaptive_prewhere_step_order;
+    extern const SettingsBool allow_reorder_prewhere_conditions;
+}
 
 namespace
 {
@@ -27,25 +33,22 @@ bool isFunctionNamed(const ActionsDAG::Node * node, std::string_view name)
     return node->type == ActionsDAG::ActionType::FUNCTION && node->function_base && node->function_base->getName() == name;
 }
 
-/// A key that only looks up stored values, so it can't throw: a column, a safe cast of one, or a tuple of those.
-bool addKeyColumns(const ActionsDAG::Node * node, NameSet & key_columns)
+/// Whether `node` is a runtime filter key that can't throw: a column, a safe cast of one, or a tuple of those.
+bool isSafeKey(const ActionsDAG::Node * node)
 {
     node = node->getWithoutAlias();
     if (node->type == ActionsDAG::ActionType::INPUT)
-    {
-        key_columns.insert(node->result_name);
         return true;
-    }
     if ((isFunctionNamed(node, "_CAST") || isFunctionNamed(node, "CAST"))
         && canBeSafelyCast(node->children.front()->result_type, node->result_type))
-        return addKeyColumns(node->children.front(), key_columns);
-    return isFunctionNamed(node, "tuple")
-        && std::ranges::all_of(node->children, [&](const auto * child) { return addKeyColumns(child, key_columns); });
+        return isSafeKey(node->children.front());
+    return isFunctionNamed(node, "tuple") && std::ranges::all_of(node->children, isSafeKey);
 }
 
-/// Whether the condition is only a join runtime filter lookup, `__applyFilter(filter_id, key)`, alone or in the `or(..., isNull(key))`
-/// an ANTI join adds; adds the columns its key reads to `key_columns`.
-bool isRuntimeFilterLookup(const ActionsDAG::Node * condition, NameSet & key_columns)
+/// Whether the condition is a join runtime filter lookup on a key that can't throw, `__applyFilter(filter_id, key)`, alone or inside
+/// the `or(..., isNull(key))` that an ANTI join adds. `canRunOnOtherRows` rejects a lookup: `__applyFilter` doesn't say whether it can
+/// throw, which counts as it can.
+bool isRuntimeFilterLookup(const ActionsDAG::Node * condition)
 {
     const auto * node = condition->getWithoutAlias();
     if (isFunctionNamed(node, "or"))
@@ -55,7 +58,7 @@ bool isRuntimeFilterLookup(const ActionsDAG::Node * condition, NameSet & key_col
         {
             if (isFunctionNamed(child, "__applyFilter") && !filter)
                 filter = child;
-            else if (!isFunctionNamed(child, "isNull") || !addKeyColumns(child->children.front(), key_columns))
+            else if (!isFunctionNamed(child, "isNull") || !isSafeKey(child->children.front()))
                 return false;
         }
         if (!filter)
@@ -63,10 +66,11 @@ bool isRuntimeFilterLookup(const ActionsDAG::Node * condition, NameSet & key_col
         node = filter;
     }
     return isFunctionNamed(node, "__applyFilter") && node->children.size() == 2 && node->children.front()->column
-        && addKeyColumns(node->children.back(), key_columns);
+        && isSafeKey(node->children.back());
 }
 
-/// Whether the condition may run on any rows: it can't throw, and gives each row the same result whatever rows it sees.
+/// Whether the condition may run on rows that another condition would have removed: it can't throw, and its result for a row doesn't
+/// depend on the other rows of the block.
 bool canRunOnOtherRows(const ActionsDAG::Node * condition)
 {
     return prewhereConditionCannotThrow(condition) && allReachableNodes({condition}, [](const ActionsDAG::Node * node)
@@ -78,11 +82,11 @@ bool canRunOnOtherRows(const ActionsDAG::Node * condition)
     });
 }
 
-/// The columns `roots` read.
-NameSet getInputColumns(const ActionsDAG::NodeRawConstPtrs & roots)
+/// The columns `condition` reads.
+NameSet getInputColumns(const ActionsDAG::Node * condition)
 {
     NameSet columns;
-    visitReachableNodes(roots, [&](const ActionsDAG::Node * reached)
+    visitReachableNodes({condition}, [&](const ActionsDAG::Node * reached)
     {
         if (reached->type == ActionsDAG::ActionType::INPUT)
             columns.insert(reached->result_name);
@@ -91,216 +95,224 @@ NameSet getInputColumns(const ActionsDAG::NodeRawConstPtrs & roots)
     return columns;
 }
 
-struct PlannedStep : AdaptivePrewhereStepOrder::Step
-{
-    bool movable = false;
-};
-
-/// The steps of the conditions that the split runs as `step_conditions`, a step's conditions adjacent. Steps sharing a condition, an
-/// alias of an `and` the split expands, are one.
-VectorWithMemoryTracking<PlannedStep> getPlannedSteps(
-    size_t num_conditions, const AdaptivePrewhereStepOrder::StepConditions & step_conditions)
-{
-    VectorWithMemoryTracking<PlannedStep> steps;
-    size_t end = 0;
-    for (const auto & conditions : step_conditions)
-    {
-        chassert(
-            std::ranges::adjacent_find(conditions, [](size_t condition, size_t next) { return next != condition + 1; }) == conditions.end(),
-            fmt::format("Step of conditions {}", fmt::join(conditions, ", ")));
-        const size_t first = conditions.front();
-        if (first < end)
-        {
-            chassert(first + 1 == end, fmt::format("Step of conditions from {} after conditions up to {}", first, end));
-            steps.back().num_conditions = conditions.back() + 1 - steps.back().condition;
-        }
-        else
-        {
-            chassert(first == end, fmt::format("Step of conditions from {} after conditions up to {}", first, end));
-            steps.push_back({{.condition = first, .num_conditions = conditions.size()}});
-        }
-        end = conditions.back() + 1;
-    }
-    chassert(end == num_conditions, fmt::format("Steps of conditions up to {} of {}", end, num_conditions));
-    return steps;
-}
-
-UInt64 getMeasurementKeyByConditions(std::span<const ActionsDAG::Node * const> conditions)
+UInt64 getMeasurementKey(std::span<const ActionsDAG::Node * const> conditions)
 {
     SipHash hash;
     for (const auto * condition : conditions)
     {
         hash.update(condition->result_name.size());
-        hash.update(condition->result_name.data(), condition->result_name.size());
+        hash.update(condition->result_name);
     }
-    hash.update(isDynamicRuntimePrewhereFilter(conditions.front()));
     return hash.get64();
 }
 
-
-/// Whether the condition can move.
+/// Whether the condition can move: it may run on other rows, and reads only columns the file reads as stored.
 bool isConditionMovable(const ActionsDAG::Node * condition, const NameSet & columns_read_as_stored)
 {
-    /// An alias of an `and` can't move: the split may run it as steps of its conjuncts, of other keys, depending on the steps around.
+    /// An alias of an `and` stays in place: depending on the conditions around it, the split runs it as one step or as steps of its
+    /// conjuncts, so its steps and their keys would change with the order.
     if (isFunctionNamed(condition->getWithoutAlias(), "and"))
         return false;
-    NameSet columns;
-    const bool is_runtime_filter_lookup = isRuntimeFilterLookup(condition, columns);
-    const bool can_move = is_runtime_filter_lookup || canRunOnOtherRows(condition);
-    if (!is_runtime_filter_lookup)
-        columns = getInputColumns({condition});
-    return can_move && std::ranges::all_of(columns, [&](const String & column) { return columns_read_as_stored.contains(column); });
+    const bool can_move = isRuntimeFilterLookup(condition) || canRunOnOtherRows(condition);
+    return can_move
+        && std::ranges::all_of(getInputColumns(condition), [&](const String & column) { return columns_read_as_stored.contains(column); });
 }
 
-/// Whether the step of `nodes` can move: each of its conditions can.
-bool isStepMovable(std::span<const ActionsDAG::Node * const> nodes, const NameSet & columns_read_as_stored)
+/// The number of `__applyFilter` calls in `dag`.
+size_t countRuntimeFilterLookups(const ActionsDAG & dag)
 {
-    return std::ranges::all_of(
-        nodes, [&](const ActionsDAG::Node * condition) { return isConditionMovable(condition, columns_read_as_stored); });
+    return static_cast<size_t>(
+        std::ranges::count_if(dag.getNodes(), [](const ActionsDAG::Node & node) { return isFunctionNamed(&node, "__applyFilter"); }));
 }
 
-/// Whether `steps` are the `planned` steps in some order, each of the same conditions.
-bool runsPlannedSteps(const AdaptivePrewhereStepOrder::StepConditions & planned, const AdaptivePrewhereStepOrder::StepConditions & steps)
-{
-    return std::ranges::is_permutation(planned, steps, [](const auto & a, const auto & b) { return std::ranges::is_permutation(a, b); });
-}
-
-}
-
-std::optional<AdaptivePrewhereStepOrder> AdaptivePrewhereStepOrder::forConditions(
-    const ActionsDAG::NodeRawConstPtrs & conditions,
-    const StepConditions & step_conditions,
-    const NameSet & columns_read_as_stored,
-    std::shared_ptr<PrewhereStepMeasurementStore> store)
-{
-    auto steps = getPlannedSteps(conditions.size(), step_conditions);
-    for (auto & step : steps)
-    {
-        const auto nodes = std::span(conditions).subspan(step.condition, step.num_conditions);
-        step.movable = isStepMovable(nodes, columns_read_as_stored);
-        step.measurement_key = getMeasurementKeyByConditions(nodes);
-    }
-
-    VectorWithMemoryTracking<MovableSegment> segments;
-    for (const auto run : steps | std::views::chunk_by([](const auto & step, const auto & next) { return step.movable && next.movable; }))
-        if (run.size() >= 2)
-            segments.emplace_back(run.begin(), run.end());
-
-    auto segment_conditions = [](const MovableSegment & segment)
-    {
-        const size_t end = segment.back().condition + segment.back().num_conditions;
-        return fmt::format("[{}]", fmt::join(std::views::iota(segment.front().condition, end), ", "));
-    };
-    LOG_TRACE(
-        getLogger("AdaptivePrewhereStepOrder"),
-        "Movable PREWHERE conditions among {}: {}",
-        conditions.size(),
-        fmt::join(segments | std::views::transform(segment_conditions), ", "));
-    if (segments.empty())
-        return {};
-    VectorWithMemoryTracking<size_t> step_starts;
-    for (const auto & step : steps)
-        step_starts.push_back(step.condition);
-    return AdaptivePrewhereStepOrder(std::move(segments), std::move(step_starts), std::move(store));
-}
-
-AdaptivePrewhereStepOrder::AdaptivePrewhereStepOrder(
-    VectorWithMemoryTracking<MovableSegment> segments_,
-    VectorWithMemoryTracking<size_t> step_starts_,
-    std::shared_ptr<PrewhereStepMeasurementStore> store_)
-    : segments(std::move(segments_))
-    , step_starts(std::move(step_starts_))
-    , store(std::move(store_))
-{
-    chassert(store);
-    for (const auto & segment : segments)
-        planned_keys.emplace_back(std::from_range, segment | std::views::transform(&Step::measurement_key));
-}
-
-AdaptivePrewhereStepOrder::ChosenOrder AdaptivePrewhereStepOrder::chooseOrder(size_t num_conditions) const
-{
-    VectorWithMemoryTracking<size_t> order(num_conditions);
-    std::iota(order.begin(), order.end(), 0);
-    MeasurementSegments segment_keys;
-    for (size_t i = 0; i < segments.size(); ++i)
-    {
-        const auto & segment = segments[i];
-        const auto segment_order = store->chooseOrder(planned_keys[i]);
-        auto position = order.begin() + segment.front().condition;
-        auto & keys = segment_keys.emplace_back();
-        for (const size_t step : segment_order)
-        {
-            std::iota(position, position + segment[step].num_conditions, segment[step].condition);
-            position += segment[step].num_conditions;
-            keys.push_back(segment[step].measurement_key);
-        }
-    }
-    return {std::ranges::is_sorted(order) ? VectorWithMemoryTracking<size_t>{} : order, std::move(segment_keys)};
-}
-
-bool AdaptivePrewhereStepOrder::splitInOrder(
+/// Splits `prewhere_info` into steps the way `Parquet::Reader::addSteps` does: with the default `ExpressionActionsSettings`. See
+/// `tryBuildPrewhereSteps` for `step_conditions` and `step_starts`.
+bool splitIntoSteps(
     const PrewhereInfoPtr & prewhere_info,
-    const ExpressionActionsSettings & actions_settings,
-    const ActionsDAG::NodeRawConstPtrs & conditions,
-    const VectorWithMemoryTracking<size_t> & order,
     PrewhereExprInfo & prewhere,
-    StepConditions & step_conditions) const
+    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> & step_conditions,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr)
+{
+    return tryBuildPrewhereSteps(
+        prewhere_info, ExpressionActionsSettings{}, prewhere, /*force_short_circuit_execution=*/ false, /*read_ahead_columns=*/ false,
+        /*index_read_tasks=*/ nullptr, &step_conditions, step_starts);
+}
+
+}
+
+/// Each planned step's first condition starts a step (`starts`), so the split doesn't merge a moved step into a neighbor on the same
+/// columns. In `a < 90 AND b < 10 AND a != rowNumberInBlock()`, `a < 90` moved behind `b < 10` would otherwise share a step with
+/// `rowNumberInBlock()`, which would then also number the rows `a < 90` removes.
+std::optional<PrewhereExprInfo> AdaptivePrewhereStepOrder::splitInOrder(const PrewhereStepOrder & order) const
 {
     ActionsDAG::NodeMapping copies;
-    const auto prewhere_info_in_order
-        = std::make_shared<PrewhereInfo>(prewhere_info->prewhere_actions.clone(copies), prewhere_info->prewhere_column_name);
-    prewhere_info_in_order->remove_prewhere_column = prewhere_info->remove_prewhere_column;
-    prewhere_info_in_order->need_filter = prewhere_info->need_filter;
+    const auto prewhere_info_in_order = std::make_shared<PrewhereInfo>(
+        split_prewhere_info->prewhere_actions.clone(copies), split_prewhere_info->prewhere_column_name);
+    prewhere_info_in_order->need_filter = true;
 
-    /// Starting a step at each planned one, the split groups no moved step with a neighbor.
+    /// Adjacent steps can share one condition, an alias of an `and` that the split expanded into them: the planned steps of
+    /// `a < b AND (a != b AND b < 10) AS c` are {`a < b`, `c`} and {`c`}. It goes into the conjunction once, and doesn't start the
+    /// second of them: the split runs its first conjuncts in the step ahead.
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> starts;
-    for (const size_t start : step_starts)
-        starts.insert(copies.at(conditions[start]));
+    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> steps_in_order;
+    ActionsDAG::NodeRawConstPtrs conditions_in_order;
+    for (const size_t step : order)
+    {
+        const auto * last_of_step_ahead = conditions_in_order.empty() ? nullptr : conditions_in_order.back();
+        auto & conditions = steps_in_order.emplace_back();
+        for (const auto * condition : planned_steps[step])
+        {
+            conditions.push_back(copies.at(condition));
+            if (conditions_in_order.empty() || conditions_in_order.back() != conditions.back())
+                conditions_in_order.push_back(conditions.back());
+        }
+        if (conditions.front() != last_of_step_ahead)
+            starts.insert(conditions.front());
+    }
 
     auto & dag = prewhere_info_in_order->prewhere_actions;
-    ActionsDAG::NodeRawConstPtrs conditions_in_order;
-    for (const size_t condition : order)
-        conditions_in_order.push_back(copies.at(conditions[condition]));
     const auto & new_root = dag.addFunction(
-        createInternalFunctionAndOverloadResolver(), std::move(conditions_in_order), prewhere_info->prewhere_column_name);
+        createInternalFunctionAndOverloadResolver(), std::move(conditions_in_order), split_prewhere_info->prewhere_column_name);
     dag.addOrReplaceInOutputs(new_root);
-    /// Without folding, the conditions are the ones the planned split ran.
+    /// Constant folding is off, so that the conditions stay the ones the planned split ran.
     dag.removeUnusedActions(/*allow_remove_inputs=*/ false, /*allow_constant_folding=*/ false);
 
     PrewhereExprInfo prewhere_in_order;
-    StepConditions step_conditions_in_order;
-    if (!tryBuildPrewhereSteps(
-            prewhere_info_in_order,
-            actions_settings,
-            prewhere_in_order,
-            /*force_short_circuit_execution=*/ false,
-            /*read_ahead_columns=*/ false,
-            /*index_read_tasks=*/ nullptr,
-            &step_conditions_in_order,
-            &starts))
-        return false;
-    /// The split gives the conditions by their position in `order`.
-    for (auto & step : step_conditions_in_order)
-        for (auto & condition : step)
-            condition = order[condition];
-    if (!runsPlannedSteps(step_conditions, step_conditions_in_order))
-        return false;
-    prewhere = std::move(prewhere_in_order);
-    step_conditions = std::move(step_conditions_in_order);
-    return true;
+    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> split_steps;
+    if (!splitIntoSteps(prewhere_info_in_order, prewhere_in_order, split_steps, &starts) || split_steps != steps_in_order)
+        return {};
+    return prewhere_in_order;
 }
 
-std::optional<AdaptivePrewhereStepOrder::MeasuredStep>
-AdaptivePrewhereStepOrder::getMeasuredStep(size_t condition, const std::optional<ChosenOrder> & chosen_order) const
+AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::makePlan(PrewhereExprInfo prewhere, MeasuredSegments segments) const
 {
-    for (size_t i = 0; i < segments.size(); ++i)
-        for (const auto & step : segments[i])
-            if (step.condition <= condition && condition < step.condition + step.num_conditions)
-            {
-                const auto & keys = chosen_order ? chosen_order->segment_keys[i] : planned_keys[i];
-                return MeasuredStep{step.measurement_key, keys, keys.front() == step.measurement_key};
-            }
-    return {};
+    auto plan = std::make_shared<Plan>();
+    plan->prewhere = std::move(prewhere);
+    plan->segments = std::move(segments);
+    plan->measured_steps.resize(plan->prewhere.steps.size());
+    for (size_t i = 0; i < plan->segments.size(); ++i)
+    {
+        const auto & segment = plan->segments[i];
+        for (size_t j = 0; j < segment.order.size(); ++j)
+        {
+            const size_t step = segment.first_step + j;
+            plan->measured_steps[step] = MeasuredStep{
+                .measurement_key = getMeasurementKey(planned_steps[segment.first_step + segment.order[j]]),
+                .segment_idx = i,
+                .first = j == 0,
+                .last = j + 1 == segment.order.size(),
+                .runtime_filter_lookups = countRuntimeFilterLookups(plan->prewhere.steps[step]->actions->getActionsDAG())};
+        }
+    }
+    return plan;
+}
+
+std::shared_ptr<AdaptivePrewhereStepOrder>
+AdaptivePrewhereStepOrder::create(const PrewhereInfoPtr & prewhere_info, const Settings & settings)
+{
+    if (!settings[Setting::adaptive_prewhere_step_order] || !settings[Setting::allow_reorder_prewhere_conditions])
+        return nullptr;
+    return create(prewhere_info, std::make_shared<PrewhereStepMeasurementStore>());
+}
+
+std::shared_ptr<AdaptivePrewhereStepOrder>
+AdaptivePrewhereStepOrder::create(const PrewhereInfoPtr & prewhere_info, std::shared_ptr<PrewhereStepMeasurementStore> store)
+{
+    /// Split the way `Parquet::Reader::addSteps` does: only a PREWHERE that filters, on a copy.
+    if (!prewhere_info || !prewhere_info->need_filter)
+        return nullptr;
+    auto split_prewhere_info
+        = std::make_shared<PrewhereInfo>(prewhere_info->prewhere_actions.clone(), prewhere_info->prewhere_column_name);
+    split_prewhere_info->need_filter = true;
+    PrewhereExprInfo planned_prewhere;
+    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> step_conditions;
+    if (!splitIntoSteps(split_prewhere_info, planned_prewhere, step_conditions))
+        return nullptr;
+    return std::shared_ptr<AdaptivePrewhereStepOrder>(new AdaptivePrewhereStepOrder(
+        prewhere_info, std::move(split_prewhere_info), std::move(planned_prewhere), std::move(step_conditions), std::move(store)));
+}
+
+AdaptivePrewhereStepOrder::AdaptivePrewhereStepOrder(
+    PrewhereInfoPtr read_prewhere_info_,
+    PrewhereInfoPtr split_prewhere_info_,
+    PrewhereExprInfo planned_prewhere_,
+    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> planned_steps_,
+    std::shared_ptr<PrewhereStepMeasurementStore> store_)
+    : read_prewhere_info(std::move(read_prewhere_info_))
+    , split_prewhere_info(std::move(split_prewhere_info_))
+    , planned_prewhere(std::move(planned_prewhere_))
+    , planned_steps(std::move(planned_steps_))
+    , store(std::move(store_))
+{
+    chassert(store);
+}
+
+/// Holds the lock while it computes, so that files starting together don't each compute the plan.
+AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::getPlannedPlan(const NameSet & file_columns_read_as_stored)
+{
+    std::lock_guard lock(mutex);
+    if (planned)
+        return file_columns_read_as_stored == columns_read_as_stored ? planned : nullptr;
+    columns_read_as_stored = file_columns_read_as_stored;
+
+    auto is_movable = [&](const ActionsDAG::NodeRawConstPtrs & conditions)
+    {
+        return std::ranges::all_of(
+            conditions, [&](const ActionsDAG::Node * condition) { return isConditionMovable(condition, file_columns_read_as_stored); });
+    };
+    auto both_movable = [&](const auto & step, const auto & next) { return is_movable(step) && is_movable(next); };
+    MeasuredSegments segments;
+    for (const auto run : planned_steps | std::views::chunk_by(both_movable))
+    {
+        if (run.size() < 2)
+            continue;
+        const VectorWithMemoryTracking<UInt64> keys(std::from_range, run | std::views::transform(getMeasurementKey));
+        segments.push_back(
+            {static_cast<size_t>(run.begin() - planned_steps.begin()), &store->getSegment(keys),
+             PrewhereStepOrder(std::from_range, std::views::iota(size_t{0}, run.size()))});
+    }
+
+    auto segment_steps = [](const MeasuredSegment & segment)
+    {
+        return fmt::format("[{}]", fmt::join(std::views::iota(segment.first_step, segment.first_step + segment.order.size()), ", "));
+    };
+    LOG_TRACE(
+        getLogger("AdaptivePrewhereStepOrder"),
+        "Movable PREWHERE steps among {}: {}",
+        planned_steps.size(),
+        fmt::join(segments | std::views::transform(segment_steps), ", "));
+    planned = makePlan(planned_prewhere, std::move(segments));
+    return planned;
+}
+
+/// The plan of a new order is made under the lock, so that row subgroups choosing it together don't each make it.
+AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::choose()
+{
+    auto segments = planned->segments;
+    /// The order of the steps: each segment in the order `store` chooses, the others in place.
+    PrewhereStepOrder order(std::from_range, std::views::iota(size_t{0}, planned_steps.size()));
+    for (auto & segment : segments)
+    {
+        segment.order = store->chooseOrder(*segment.store_segment);
+        for (size_t j = 0; j < segment.order.size(); ++j)
+            order[segment.first_step + j] = segment.first_step + segment.order[j];
+    }
+    if (std::ranges::is_sorted(order))
+        return planned;
+
+    std::lock_guard lock(mutex);
+    auto & plan = plans[order];
+    if (!plan)
+    {
+        const auto log = getLogger("AdaptivePrewhereStepOrder");
+        auto prewhere_in_order = splitInOrder(order);
+        if (prewhere_in_order)
+            LOG_TRACE(log, "PREWHERE steps run in the order {}", fmt::join(order, ", "));
+        else
+            LOG_TRACE(log, "Cannot split the PREWHERE steps in the order {}, running the planned order", fmt::join(order, ", "));
+        plan = prewhere_in_order ? makePlan(std::move(*prewhere_in_order), std::move(segments)) : planned;
+    }
+    return plan;
 }
 
 }

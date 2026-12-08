@@ -203,6 +203,9 @@ struct FormatFilterInfo
     ContextWeakPtr context; // required only if `filter_actions_dag` is set
     FilterDAGInfoPtr row_level_filter;
     PrewhereInfoPtr prewhere_info; // assigned only if the format supports prewhere
+    /// The read's PREWHERE. Set only if `prewhere_info` is not it: this file has its own (a data lake substituted partition columns in
+    /// it) or none.
+    PrewhereInfoPtr read_prewhere_info;
 
     /// Optionally created from filter_actions_dag, if the format needs it.
     std::shared_ptr<const KeyCondition> key_condition;

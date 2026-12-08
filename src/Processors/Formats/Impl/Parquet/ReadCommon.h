@@ -14,7 +14,7 @@ using FormatFilterInfoPtr = std::shared_ptr<FormatFilterInfo>;
 class ColumnsCache;
 struct ColumnsCacheEntry;
 struct ColumnsCacheWriteBudget;
-class PrewhereStepMeasurementStore;
+class AdaptivePrewhereStepOrder;
 }
 
 namespace DB::Parquet
@@ -94,9 +94,9 @@ struct SharedResourcesExt
     size_t total_memory_low_watermark = 0;
     size_t total_memory_high_watermark = 0;
 
-    /// What the PREWHERE steps of the readers' files have cost and rejected, see `AdaptivePrewhereStepOrder.h`; null unless
-    /// `adaptive_prewhere_step_order` is on, see `makePrewhereStepMeasurementStore`.
-    std::shared_ptr<PrewhereStepMeasurementStore> prewhere_step_measurement_store;
+    /// Chooses the order of the PREWHERE steps; shared by the readers of the read's files, see `AdaptivePrewhereStepOrder.h`. Null
+    /// unless `adaptive_prewhere_step_order` is on.
+    std::shared_ptr<AdaptivePrewhereStepOrder> prewhere_step_order;
 
     struct Limits
     {

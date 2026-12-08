@@ -5,7 +5,7 @@
      - a condition that can throw between others.
      With `adaptive_prewhere_step_order`, the reader measures the conditions on the first files
      and runs them in the better order on the later ones.
-     The last queries are counterweights: written in the better order already, or with nothing to gain, they must not become slower. -->
+     The last queries are controls: already written in the better order, or with nothing to gain. They must not become slower. -->
 <test>
     <!-- One stream: the later files see what the earlier ones measured, the numbers do not depend on the runner's cores,
          and both servers write identical files. -->
@@ -65,7 +65,7 @@
     <!-- `toUInt64` of a string can throw, so no condition moves across it; the two after it, passing 50% and 3%, swap. -->
     <query>SELECT count(), sum(val) FROM file('test_parquet_prewhere_adaptive_step_order_*.parquet', Parquet) PREWHERE u4 &lt; 2 AND toUInt64(digit) &gt; 0 AND u10k_a &lt; 5000 AND u10k_b &lt; 300 SETTINGS adaptive_prewhere_step_order = {adaptive} FORMAT Null</query>
 
-    <!-- Counterweights: written in the better order already, or two conditions passing 50% each with nothing to gain. -->
+    <!-- Controls: already written in the better order, or two conditions passing 50% each, with nothing to gain. -->
     <query>SELECT count(), sum(val) FROM file('test_parquet_prewhere_adaptive_step_order_*.parquet', Parquet) PREWHERE x &lt; 3 AND s64 = concat('h', repeat('x', 63)) SETTINGS adaptive_prewhere_step_order = {adaptive} FORMAT Null</query>
     <query>SELECT count(), sum(val) FROM file('test_parquet_prewhere_adaptive_step_order_*.parquet', Parquet) PREWHERE x &lt; 3 AND u4k &lt; 2000 AND u400k &lt; 200000 SETTINGS adaptive_prewhere_step_order = {adaptive} FORMAT Null</query>
     <query>SELECT count(), sum(val) FROM file('test_parquet_prewhere_adaptive_step_order_*.parquet', Parquet) PREWHERE x &lt; 50 AND s64_50 = concat('h', repeat('x', 63)) SETTINGS adaptive_prewhere_step_order = {adaptive} FORMAT Null</query>

@@ -18,8 +18,8 @@ namespace DB
 struct IndexReadTask;
 using IndexReadTasks = std::map<String, IndexReadTask>;
 
-/// `step_conditions`, if set, gets the conditions of each step, by index in the flattened conjunction; a condition in `step_starts`
-/// starts a step.
+/// `step_conditions`, if set, receives for each step the conditions of the flattened conjunction that it runs. A condition in
+/// `step_starts` always starts a new step.
 bool tryBuildPrewhereSteps(
     PrewhereInfoPtr prewhere_info,
     const ExpressionActionsSettings & actions_settings,
@@ -27,7 +27,7 @@ bool tryBuildPrewhereSteps(
     bool force_short_circuit_execution,
     bool read_ahead_columns = false,
     const IndexReadTasks * index_read_tasks = nullptr,
-    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> * step_conditions = nullptr,
+    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> * step_conditions = nullptr,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr);
 
 /// A PREWHERE condition an optimizer synthesizes as a dynamic/runtime filter, as opposed to a part of the
@@ -46,8 +46,5 @@ bool prewhereConditionCannotThrow(const ActionsDAG::Node * condition);
 /// step mixing a user predicate with a dynamic filter cannot separate their rejections and is not attributed
 /// to PREWHERE; only an entirely user-predicate step is.
 bool prewhereIsEntirelyQueryPredicate(const ActionsDAG & prewhere_actions, const String & filter_column_name);
-
-/// Appends the conditions combined with AND into `atoms` in their written order, descending into nested AND nodes.
-void flattenConjunction(const ActionsDAG::Node * node, ActionsDAG::NodeRawConstPtrs & atoms);
 
 }

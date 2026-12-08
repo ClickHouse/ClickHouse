@@ -95,7 +95,8 @@ void ReadManager::init(
 
     row_groups_to_read = std::move(row_groups_to_read_);
     reader.prefilterAndInitRowGroups(row_groups_to_read);
-    reader.prewhere_step_measurement_store = static_cast<const SharedResourcesExt *>(parser_shared_resources->opaque.get())->prewhere_step_measurement_store;
+    const auto & shared_resources_ext = *static_cast<const SharedResourcesExt *>(parser_shared_resources->opaque.get());
+    reader.prewhere_step_order = shared_resources_ext.prewhere_step_order;
     reader.preparePrewhere();
 
     /// The row groups of other buckets of a split file are neither read nor pruned by this reader. Otherwise,
@@ -510,7 +511,7 @@ void ReadManager::addTasksToReadColumns(size_t row_group_idx, size_t row_subgrou
 
         for (size_t i = 0; i < reader.primitive_columns.size(); ++i)
         {
-            if (reader.primitive_columns[i].first_step_to_calculate != step_idx)
+            if (row_subgroup.step_plan->first_step_to_calculate[i] != step_idx)
                 continue;
 
             ColumnChunk & c = row_group.columns.at(i);
@@ -603,9 +604,11 @@ void ReadManager::finishRowSubgroupStage(size_t row_group_idx, size_t row_subgro
     {
         case ReadStage::NotStarted:
         {
+            reader.chooseStepPlan(row_subgroup);
+            const auto & steps = row_subgroup.step_plan->steps;
             /// 1 if there are prewhere steps, 0 otherwise
-            size_t first_step = reader.steps.empty() ? 0 : 1;
-            if (first_step < reader.steps.size() + 1)
+            size_t first_step = steps.empty() ? 0 : 1;
+            if (first_step < steps.size() + 1)
             {
                 addTasksToReadColumns(row_group_idx, row_subgroup_idx, ReadStage::OffsetIndex, first_step, diff);
                 return;
@@ -618,11 +621,12 @@ void ReadManager::finishRowSubgroupStage(size_t row_group_idx, size_t row_subgro
         {
             if (row_subgroup.filter.rows_pass == 0)
                 break;
-            if (step_idx > 0 && step_idx <= reader.steps.size())
+            const auto & steps = row_subgroup.step_plan->steps;
+            if (step_idx > 0 && step_idx <= steps.size())
             {
                 reader.applyPrewhereAndMeasure(row_subgroup, row_group, step_idx);
 
-                size_t next_step = (step_idx < reader.steps.size()) ? step_idx + 1 : 0;
+                size_t next_step = (step_idx < steps.size()) ? step_idx + 1 : 0;
                 if (next_step > 0)
                 {
                     /// More prewhere steps to process.
@@ -702,7 +706,8 @@ void ReadManager::finishRowSubgroupStage(size_t row_group_idx, size_t row_subgro
 
         if (next_subgroup.filter.rows_pass > 0)
         {
-            size_t first_step = reader.steps.empty() ? 0 : 1;
+            reader.chooseStepPlan(next_subgroup);
+            size_t first_step = next_subgroup.step_plan->steps.empty() ? 0 : 1;
             addTasksToReadColumns(row_group_idx, main_ptr, ReadStage::OffsetIndex, first_step, diff);
             break;
         }
@@ -1241,7 +1246,7 @@ void ReadManager::scheduleTask(Task task, bool is_first_in_group, MemoryUsageDif
             for (size_t i = 0; i < reader.primitive_columns.size(); ++i)
             {
                 const ColumnChunk & column = row_group.columns.at(i);
-                if (!column.served_from_cache || reader.primitive_columns[i].first_step_to_calculate != task.step_idx)
+                if (!column.served_from_cache || row_subgroup.step_plan->first_step_to_calculate[i] != task.step_idx)
                     continue;
                 ColumnSubchunk & subchunk = row_subgroup.columns.at(i);
                 if (subchunk.column_and_offsets_memory)
@@ -1397,7 +1402,7 @@ void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
                 RowSubgroup & row_subgroup = row_group.subgroups.at(task.row_subgroup_idx);
                 if (row_subgroup.filter.rows_pass == 0)
                     break;
-                const bool measured = task.step_idx != 0 && reader.steps.at(task.step_idx - 1).measured.has_value();
+                const bool measured = task.step_idx != 0 && row_subgroup.step_plan->steps.at(task.step_idx - 1).measured;
                 const UInt64 decode_started = measured ? clock_gettime_ns() : 0;
                 if (!column.dictionary.isInitialized() && column.dictionary_page_prefetch)
                 {

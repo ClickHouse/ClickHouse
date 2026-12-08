@@ -2,6 +2,7 @@
 
 #include <Columns/IColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Core/BlockMissingValues.h>
@@ -18,7 +19,6 @@
 #include <atomic>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <variant>
 #include <base/sanitizer_defs.h>
 
@@ -217,13 +217,10 @@ struct Reader
         /// on the same geometry, or a regular WHERE condition plus a spatial one on the same bbox
         /// column) each contribute their own KeyCondition here; a page must pass all of them.
         VectorWithMemoryTracking<ColumnIndexCondition> column_index_conditions;
+        /// For the planned order of the PREWHERE steps. A row subgroup uses `StepPlan::first_step_to_calculate` of its `step_plan`
+        /// instead.
         size_t first_step_to_calculate = 0;
         bool only_for_prewhere = false; // can remove this column after applying prewhere
-        /// Only the last prewhere step reads this column; read dictionary-encoded pages as a
-        /// `ColumnReplicated` of dictionary values, so that functions applied to it run once per value.
-        bool decode_dictionary_as_replicated = false;
-        /// A function of the last step may throw on a dictionary value, so the values that no read row references are dropped first.
-        bool last_step_can_throw = false;
 
         /// A filter extracted from a substring search condition on this column in PREWHERE.
         /// String values that do not match it are decoded as empty strings (they are guaranteed
@@ -490,6 +487,8 @@ struct Reader
         ColumnPtr column;
     };
 
+    struct StepPlan;
+
     struct RowSubgroup
     {
         /// Subgroup corresponds to range of rows [start_row_idx, start_row_idx + filter.rows_total)
@@ -511,11 +510,16 @@ struct Reader
         std::atomic<ReadStage> stage {ReadStage::NotStarted};
         std::atomic<size_t> stage_tasks_remaining {0};
 
-        /// The time the tasks of the measured PREWHERE step running now spent decoding the columns it reads first: its `read_ns`.
+        /// The time spent decoding the columns that the measured PREWHERE step now running is the first to read. Becomes the step's
+        /// `read_ns`.
         std::atomic<UInt64> step_decode_ns {0};
-        /// Whether every runtime filter lookup of the current segment's steps run so far probed its filter or skipped its block; if not,
-        /// the segment's order isn't measured on this row subgroup.
-        bool segment_probed = true;
+        /// Whether the runtime filters of every step of the current segment run so far were ready, see `applyPrewhereAndMeasure`. If
+        /// not, the segment's call isn't added for this row subgroup.
+        bool segment_filters_ready = true;
+        /// The current segment's call so far: what entered the segment, and the time of its steps run so far.
+        PrewhereOrderMeasurement segment_call;
+        /// The steps the row subgroup runs, chosen before its first step's columns are read, see `chooseStepPlan`.
+        const StepPlan * step_plan = nullptr;
     };
 
     struct RowGroup
@@ -591,14 +595,27 @@ struct Reader
 
     struct Step
     {
-        ExpressionActions actions;
+        ExpressionActionsPtr actions;
         std::optional<String> filter_column_name {};
         VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block
         VectorWithMemoryTracking<std::pair<String, size_t>> idxs_in_output_block {};
-        /// Set if the step is measured: its key and its segment's keys in `prewhere_step_measurement_store`.
-        std::optional<AdaptivePrewhereStepOrder::MeasuredStep> measured {};
-        /// The number of `__applyFilter` calls in the step's DAG, each probing its filter once per call; counted if `measured` is set.
-        size_t runtime_filter_lookups = 0;
+        /// Set if the step is in a segment; points into `StepPlan::plan`.
+        const AdaptivePrewhereStepOrder::MeasuredStep * measured = nullptr;
+    };
+
+    /// The file's steps with the PREWHERE steps in one order, and what depends on the order.
+    struct StepPlan
+    {
+        /// The shared plan that the PREWHERE steps come from; null if the reader split the PREWHERE itself.
+        AdaptivePrewhereStepOrder::PlanPtr plan;
+        VectorWithMemoryTracking<Step> steps;
+        /// By primitive column: the step that reads it first, 0 for the main step, `SIZE_MAX` if it is never decoded.
+        VectorWithMemoryTracking<size_t> first_step_to_calculate;
+        /// The column whose dictionary-encoded pages are read as a `ColumnReplicated` of dictionary values, so that functions applied to
+        /// it run once per value: one that only the last prewhere step reads. Null if there is none.
+        const PrimitiveColumnInfo * decode_dictionary_as_replicated = nullptr;
+        /// A function of the last step may throw on a dictionary value, so the values that no read row references are dropped first.
+        bool last_step_can_throw = false;
     };
 
     ReadOptions options;
@@ -645,15 +662,16 @@ struct Reader
     /// (Why not just add them to sample_block? To avoid unnecessarily applying filter to them.)
     Block extended_sample_block;
     DataTypes extended_sample_block_data_types; // = extended_sample_block.getDataTypes()
-    VectorWithMemoryTracking<Step> steps;
-    /// The segments of the planned steps, runs of two or more adjacent steps that can move, with their keys; set if there are any.
-    std::optional<AdaptivePrewhereStepOrder> adaptive_step_order;
-    /// The order `adaptive_step_order` chose, with each segment's keys in run order; set if the steps run in it. The steps' `measured`
-    /// view its keys, else those of `adaptive_step_order`.
-    std::optional<AdaptivePrewhereStepOrder::ChosenOrder> chosen_step_order;
-    /// The measurements of the PREWHERE steps, shared by the readers of one scan's files; null unless `adaptive_prewhere_step_order`
-    /// is on, see `makePrewhereStepMeasurementStore`.
-    std::shared_ptr<PrewhereStepMeasurementStore> prewhere_step_measurement_store;
+    /// The steps in the planned order of the PREWHERE steps.
+    StepPlan planned_step_plan;
+    std::mutex reordered_steps_mutex;
+    /// The steps for each other order a row subgroup ran, keyed by its plan and made on first use. `nullopt` if `addSteps` failed for
+    /// the plan: its row subgroups run `planned_step_plan`.
+    UnorderedMapWithMemoryTracking<const AdaptivePrewhereStepOrder::Plan *, std::optional<StepPlan>> reordered_steps
+        TSA_GUARDED_BY(reordered_steps_mutex);
+    /// Shared by the readers of the files of one read; this file's own if its PREWHERE differs from the read's. Null if every row
+    /// subgroup runs `planned_step_plan`.
+    std::shared_ptr<AdaptivePrewhereStepOrder> prewhere_step_order;
 
     /// Per-column KeyConditions for page-level filter push-down (column index).
     /// Stored here to keep the shared_ptrs alive, since raw pointers from them
@@ -770,20 +788,19 @@ struct Reader
     /// The offset and column indexes read from the file and validated so far, see `max_read_offset_indexes_bytes`.
     VectorWithMemoryTracking<KeptOffsetIndexes::Entry> takeReadOffsetIndexes();
     void preparePrewhere();
-    /// Whether a PREWHERE condition reading the column sees the values the file stores, decoded with nothing that can throw, whatever
-    /// rows reach it.
+    /// Fills `step_plan` with the file's steps. If `step_plan.plan` is set, the PREWHERE steps are taken from it. Returns false if the
+    /// PREWHERE isn't split into steps: there is none, or it runs as one step, as when the split's steps can't run on this file's
+    /// columns.
+    bool addSteps(StepPlan & step_plan);
+    /// Sets `step_plan.decode_dictionary_as_replicated`, `step_plan.last_step_can_throw`.
+    void chooseColumnDecodedAsReplicated(StepPlan & step_plan);
+    /// Whether the column's values come straight from the file: no default for a missing column, and no conversion that can throw. A
+    /// PREWHERE condition on such a column can run on any rows.
     bool outputColumnIsReadAsStored(size_t output_column_idx) const;
-
-    /// Splits `conditions`, those of `prewhere_info`, again with `actions_settings`, in the order `prewhere_step_measurement_store`
-    /// chooses, replacing `prewhere` and `step_conditions`, which hold the planned split. Keeps the planned split if there is no segment
-    /// of steps that can move, the order is unchanged, or the new split doesn't run the planned steps. Sets `adaptive_step_order` if there
-    /// is a segment, and `chosen_step_order` if the steps run in the new order.
-    void orderPrewhereConditions(
-        const PrewhereInfoPtr & prewhere_info,
-        const ExpressionActionsSettings & actions_settings,
-        const ActionsDAG::NodeRawConstPtrs & conditions,
-        PrewhereExprInfo & prewhere,
-        AdaptivePrewhereStepOrder::StepConditions & step_conditions);
+    /// The inputs of `dag` for which `outputColumnIsReadAsStored` holds.
+    NameSet getColumnsReadAsStored(const ActionsDAG & dag) const;
+    /// Sets `step_plan` of a row subgroup, in the order `prewhere_step_order` chooses now.
+    void chooseStepPlan(RowSubgroup & row_subgroup);
 
     /// Deserialize bf header and determine which bf blocks to read.
     void processBloomFilterHeader(ColumnChunk & column, const PrimitiveColumnInfo & column_info);
@@ -890,9 +907,10 @@ struct Reader
     void withdrawColumnsCacheWrites();
 
     void applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_group, size_t step_idx);
-    /// `applyPrewhere`, timed: adds the call of a `measured` step to `prewhere_step_measurement_store`, unless the row group is no
-    /// longer processed or a runtime filter lookup didn't probe its filter.
+    /// `applyPrewhere`, and adds what a measured step cost and rejected to the store of `prewhere_step_order`.
     void applyPrewhereAndMeasure(RowSubgroup & row_subgroup, const RowGroup & row_group, size_t step_idx);
+    void applyMeasuredPrewhereStep(
+        RowSubgroup & row_subgroup, const RowGroup & row_group, size_t step_idx, const AdaptivePrewhereStepOrder::MeasuredStep & measured);
 
 private:
     struct BloomFilterLookup : public KeyCondition::BloomFilter

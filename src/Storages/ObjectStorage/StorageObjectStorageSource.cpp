@@ -2507,6 +2507,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             }
         }
 
+        /// This file's PREWHERE differs from the read's: pass the read's too, see `FormatFilterInfo::read_prewhere_info`.
+        if (format_filter_info && filter_info && filter_info->prewhere_info != format_filter_info->prewhere_info)
+            filter_info->read_prewhere_info = format_filter_info->prewhere_info;
+
         chassert(object_info->getObjectMetadata().has_value());
 
         LOG_DEBUG(

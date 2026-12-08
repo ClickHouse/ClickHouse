@@ -7,8 +7,6 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 
-#include <numeric>
-
 
 namespace DB
 {
@@ -118,8 +116,6 @@ void fillRequiredColumns(
         node_info.may_throw = true;
 }
 
-}
-
 /// Appends the conditions combined with AND into `atoms`, descending into nested AND nodes.
 /// The order of the original conditions is preserved: `and(A, and(B, C))` yields `A, B, C`.
 /// ActionsDAG::extractConjunctionAtoms is not reused here because it walks with a stack and thus
@@ -137,15 +133,12 @@ void flattenConjunction(const ActionsDAG::Node * node, ActionsDAG::NodeRawConstP
     atoms.push_back(node);
 }
 
-namespace
-{
-
 struct ConditionGroup
 {
     ActionsDAG::NodeRawConstPtrs nodes;
     bool needs_filtered_input;
-    /// The condition of each node, by index in the flattened conjunction: an expanded alias gives its conjuncts its own.
-    VectorWithMemoryTracking<size_t> conditions;
+    /// For each node, the condition of the flattened conjunction it comes from: itself, or the alias whose `and` was expanded into it.
+    ActionsDAG::NodeRawConstPtrs conditions;
 };
 
 using NodesInfo = std::unordered_map<const ActionsDAG::Node *, NodeInfo>;
@@ -155,7 +148,7 @@ using NodesInfo = std::unordered_map<const ActionsDAG::Node *, NodeInfo>;
 void appendGroups(
     std::vector<ConditionGroup> & groups,
     const ActionsDAG::NodeRawConstPtrs & nodes,
-    const VectorWithMemoryTracking<size_t> & conditions,
+    const ActionsDAG::NodeRawConstPtrs & conditions,
     const NodesInfo & info,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr)
 {
@@ -278,7 +271,7 @@ public:
             }
 
             ActionsDAG::NodeRawConstPtrs atoms;
-            VectorWithMemoryTracking<size_t> atom_conditions;
+            ActionsDAG::NodeRawConstPtrs atom_conditions;
             for (size_t j = 0; j < group.nodes.size(); ++j)
             {
                 flatten(group.nodes[j], atoms, true);
@@ -561,7 +554,7 @@ bool tryBuildPrewhereSteps(
     bool force_short_circuit_execution,
     bool read_ahead_columns,
     const IndexReadTasks * index_read_tasks,
-    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> * step_conditions,
+    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> * step_conditions,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts)
 {
     if (!prewhere_info)
@@ -619,11 +612,10 @@ bool tryBuildPrewhereSteps(
     /// a throwing predicate over the same column adjacent, so the may_throw check below is what keeps
     /// the guard effective.
     ///
-    /// A condition in `step_starts` starts a step too, for a caller that moved conditions next to one another.
+    /// A condition in `step_starts` also starts a step: the caller reordered the conditions and
+    /// doesn't want a moved one grouped with its new neighbor.
     std::vector<ConditionGroup> condition_groups;
-    VectorWithMemoryTracking<size_t> condition_indices(condition_nodes.size());
-    std::iota(condition_indices.begin(), condition_indices.end(), 0);
-    appendGroups(condition_groups, condition_nodes, condition_indices, nodes_info, step_starts);
+    appendGroups(condition_groups, condition_nodes, condition_nodes, nodes_info, step_starts);
     splitter.splitAliases(condition_groups, nodes_info);
 
     /// For every group, the index of the group whose step reads its columns. A group that was split
@@ -790,8 +782,8 @@ bool tryBuildPrewhereSteps(
             prewhere.steps.push_back(std::make_shared<PrewhereExprStep>(std::move(new_step)));
             if (step_conditions)
             {
-                auto & step_condition_indices = step_conditions->emplace_back(condition_groups[step_index].conditions);
-                step_condition_indices.erase(std::ranges::unique(step_condition_indices).begin(), step_condition_indices.end());
+                auto & conditions = step_conditions->emplace_back(condition_groups[step_index].conditions);
+                conditions.erase(std::ranges::unique(conditions).begin(), conditions.end());
             }
         }
 

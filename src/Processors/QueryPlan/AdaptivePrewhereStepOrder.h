@@ -3,104 +3,122 @@
 #include <Core/Names.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/AdaptivePrewhereStepOrderMeasurements.h>
+#include <Storages/MergeTree/MergeTreeRangeReader.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <base/defines.h>
 #include <base/types.h>
 
 #include <memory>
+#include <mutex>
 #include <optional>
-#include <span>
 
 namespace DB
 {
 
-struct ExpressionActionsSettings;
-struct PrewhereExprInfo;
+struct Settings;
 struct PrewhereInfo;
 using PrewhereInfoPtr = std::shared_ptr<PrewhereInfo>;
 
-/// Orders the PREWHERE steps of a Parquet read per file, from what each step has cost and rejected so far in the read, as
-/// measured in `store`, which the streams of the read share. The parts:
-/// - which steps of the split of the conditions can move without changing the result, as segments of adjacent movable steps:
-///   `forConditions`;
-/// - the split of the conditions in a new order, starting a step at each planned step, and run only if it runs the planned steps:
-///   `splitInOrder`. In `a < 90 AND b < 10 AND a != rowNumberInBlock()`, `a < 90` moved last would else join the last step,
-///   which would then number the rows `a < 90` removes;
-/// - the order of a segment by the cost of each pair of its steps: `orderPrewhereSteps`, `AdaptivePrewhereStepOrderMeasurements.cpp`;
-/// - what a step and an order of a segment measure, their decay, and the trial before accept of a proposed order against the order
-///   last run: `chooseOrderByTrial`, `AdaptivePrewhereStepOrderMeasurements.cpp`;
-/// - the calls the reader measures: `Parquet::Reader::applyPrewhereAndMeasure`.
+/// Chooses the order of the PREWHERE steps of a Parquet read, per row subgroup, from what each step has cost and rejected so far.
+/// One object per read, shared by the readers of its files; a file whose PREWHERE differs from the read's has its own, see `create`.
+/// - The planned steps are the steps that `tryBuildPrewhereSteps` (the split) makes of the read's PREWHERE; their order is the
+///   planned order.
+/// - A step is movable if running it on rows that another step would have removed can't throw or change the result, see
+///   `isConditionMovable` in the `.cpp`. That depends on which columns a file reads as stored
+///   (`Parquet::Reader::outputColumnIsReadAsStored`), so it is decided for the set of such columns of the first file. A file with
+///   another set runs the planned order and isn't measured: `getPlannedPlan`.
+/// - A segment is two or more adjacent movable steps. Steps reorder only within their segment.
+/// - `store` holds the measurements of each step and picks the order of each segment: `PrewhereStepMeasurementStore::chooseOrder`.
+/// - `choose` returns the `Plan` of the picked order. A plan is made once per order and shared by the files of the read.
+/// - `Parquet::Reader::applyPrewhereAndMeasure` runs a plan's steps and adds what it measures to `store`.
 class AdaptivePrewhereStepOrder
 {
 public:
-    /// The conditions the split runs as one step.
-    /// Example:
-    ///   PREWHERE a < 90 AND a >= 5 AND b < 10
-    ///   tryBuildPrewhereSteps → step 1: a < 90 AND a >= 5   (reads a) → Step{condition = 0, num_conditions = 2, key(a < 90, a >= 5)},
-    ///                           step 2: b < 10              (reads b) → Step{condition = 2, num_conditions = 1, key(b < 10)}
-    struct Step
-    {
-        size_t condition = 0;
-        size_t num_conditions = 1;
-        UInt64 measurement_key = 0;
-    };
-    /// A run of at least two adjacent movable steps, which reorder among themselves, in the planned order.
-    using MovableSegment = VectorWithMemoryTracking<Step>;
-    /// The conditions of each step of a split, by index.
-    using StepConditions = VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>>;
-    using SegmentKeys = VectorWithMemoryTracking<UInt64>;
-    using MeasurementSegments = VectorWithMemoryTracking<SegmentKeys>;
-
-    /// A step of a segment as the reader measures it: its key, the keys of its segment in the order they run, and whether it runs first
-    /// in the segment, which counts what enters it.
+    /// What the reader needs to measure one step of a segment.
     struct MeasuredStep
     {
         UInt64 measurement_key = 0;
-        std::span<const UInt64> segment_keys;
+        /// Index in `Plan::segments`.
+        size_t segment_idx = 0;
+        /// Whether it runs first / last in its segment, in this plan's order.
         bool first = false;
+        bool last = false;
+        /// The number of `__applyFilter` calls in the step.
+        size_t runtime_filter_lookups = 0;
     };
-    /// The order of the conditions `chooseOrder` chose, and the measurement keys of each segment in the order its steps run.
-    struct ChosenOrder
+    /// A segment: two or more adjacent movable steps, which reorder only among themselves.
+    struct MeasuredSegment
     {
-        VectorWithMemoryTracking<size_t> order;
-        MeasurementSegments segment_keys;
+        /// Index of its first step in `Plan::prewhere.steps`.
+        size_t first_step = 0;
+        PrewhereStepMeasurementStore::Segment * store_segment = nullptr;
+        /// The order its steps run in, in this plan: `order[i]` is the index within the segment, in the planned order, of the step
+        /// that runs `i`-th.
+        PrewhereStepOrder order;
     };
+    using MeasuredSegments = VectorWithMemoryTracking<MeasuredSegment>;
+    /// The PREWHERE steps in one order, and what the reader measures of them. Immutable, shared by the files of the read.
+    struct Plan
+    {
+        PrewhereExprInfo prewhere;
+        MeasuredSegments segments;
+        /// For each step of `prewhere`: set if the step is in a segment.
+        VectorWithMemoryTracking<std::optional<MeasuredStep>> measured_steps;
+    };
+    using PlanPtr = std::shared_ptr<const Plan>;
 
-    static std::optional<AdaptivePrewhereStepOrder> forConditions(
-        const ActionsDAG::NodeRawConstPtrs & conditions,
-        const StepConditions & step_conditions,
-        const NameSet & columns_read_as_stored,
-        std::shared_ptr<PrewhereStepMeasurementStore> store);
+    /// For a read, with a new store. Null if `adaptive_prewhere_step_order` or `allow_reorder_prewhere_conditions` is off, and in the
+    /// cases of the overload below.
+    static std::shared_ptr<AdaptivePrewhereStepOrder> create(const PrewhereInfoPtr & prewhere_info, const Settings & settings);
+    /// For a file whose `PrewhereInfo` differs from the read's, on the read's `store`. Null if there is no PREWHERE, it doesn't filter,
+    /// or it doesn't split into steps.
+    static std::shared_ptr<AdaptivePrewhereStepOrder>
+    create(const PrewhereInfoPtr & prewhere_info, std::shared_ptr<PrewhereStepMeasurementStore> store);
 
-    /// `step_starts` are the first condition of each planned step, by index.
-    AdaptivePrewhereStepOrder(
-        VectorWithMemoryTracking<MovableSegment> segments_,
-        VectorWithMemoryTracking<size_t> step_starts_,
-        std::shared_ptr<PrewhereStepMeasurementStore> store_);
+    /// The `PrewhereInfo` this object was created from. A file with another one can't use these plans.
+    [[nodiscard]] const PrewhereInfoPtr & getPrewhereInfo() const { return read_prewhere_info; }
+    [[nodiscard]] const std::shared_ptr<PrewhereStepMeasurementStore> & getStore() const { return store; }
 
-    /// The order of all `num_conditions` conditions, each segment in the order `store` chooses, a step's conditions together, the
-    /// others in place; empty if the planned order stays.
-    [[nodiscard]] ChosenOrder chooseOrder(size_t num_conditions) const;
+    /// The plan in the planned order if the file reads exactly the read's set of PREWHERE columns as stored, null if not. The first
+    /// call sets the read's set to `file_columns_read_as_stored`. Thread-safe.
+    [[nodiscard]] PlanPtr getPlannedPlan(const NameSet & file_columns_read_as_stored);
 
-    /// Puts the `conditions` of a copy of `prewhere_info` in `order`, the order of the conditions by index, and splits them again with
-    /// `actions_settings`, as the Parquet reader does, into `prewhere` and `step_conditions`, which hold the planned split. False,
-    /// leaving the planned split, if the new one doesn't run the planned steps.
-    bool splitInOrder(
-        const PrewhereInfoPtr & prewhere_info,
-        const ExpressionActionsSettings & actions_settings,
-        const ActionsDAG::NodeRawConstPtrs & conditions,
-        const VectorWithMemoryTracking<size_t> & order,
-        PrewhereExprInfo & prewhere,
-        StepConditions & step_conditions) const;
-
-    /// The step of the condition `condition`, by its index, its segment in the order of `chosen_order`, else in the planned order; none if
-    /// it isn't in a segment. Its `segment_keys` view `chosen_order`'s keys if set, else this object's.
-    [[nodiscard]] std::optional<MeasuredStep> getMeasuredStep(size_t condition, const std::optional<ChosenOrder> & chosen_order) const;
+    /// The plan for a row subgroup, in the order `store` chooses now. Thread-safe.
+    [[nodiscard]] PlanPtr choose();
 
 private:
-    VectorWithMemoryTracking<MovableSegment> segments;
-    MeasurementSegments planned_keys;
-    VectorWithMemoryTracking<size_t> step_starts;
-    std::shared_ptr<PrewhereStepMeasurementStore> store;
+    AdaptivePrewhereStepOrder(
+        PrewhereInfoPtr read_prewhere_info_,
+        PrewhereInfoPtr split_prewhere_info_,
+        PrewhereExprInfo planned_prewhere_,
+        VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> planned_steps_,
+        std::shared_ptr<PrewhereStepMeasurementStore> store_);
+
+    /// The PREWHERE split again with the planned steps in `order`. None if that split doesn't give exactly the planned steps, in `order`.
+    [[nodiscard]] std::optional<PrewhereExprInfo> splitInOrder(const PrewhereStepOrder & order) const;
+    /// The plan of the steps `prewhere`; `segments` give the order each segment runs in.
+    [[nodiscard]] PlanPtr makePlan(PrewhereExprInfo prewhere, MeasuredSegments segments) const;
+
+    /// The `PrewhereInfo` given to `create`.
+    const PrewhereInfoPtr read_prewhere_info;
+    /// A copy of it, which the planned steps were split from.
+    const PrewhereInfoPtr split_prewhere_info;
+    const PrewhereExprInfo planned_prewhere;
+    /// For each planned step: its conditions, nodes of the DAG of `split_prewhere_info`. A hash of their names is the step's key in
+    /// `store`. `a < 90 AND a >= 5 AND b < 10` gives two steps: {a < 90, a >= 5} and {b < 10}.
+    const VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> planned_steps;
+    const std::shared_ptr<PrewhereStepMeasurementStore> store;
+
+    std::mutex mutex;
+    /// The PREWHERE columns that the first file to call `getPlannedPlan` reads as stored.
+    NameSet columns_read_as_stored TSA_GUARDED_BY(mutex);
+    /// The plan in the planned order; its `segments` are empty if no step can move. Written once, by the first `getPlannedPlan`, which
+    /// every reader calls before `choose`: so `choose` reads it without `mutex`.
+    PlanPtr planned;
+    /// The plan of each other order chosen so far, keyed by the order of all the steps. `planned` for an order that `splitInOrder`
+    /// can't make.
+    MapWithMemoryTracking<PrewhereStepOrder, PlanPtr> plans TSA_GUARDED_BY(mutex);
 };
 
 }

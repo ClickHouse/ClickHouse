@@ -1,43 +1,35 @@
 #include <Processors/QueryPlan/AdaptivePrewhereStepOrderMeasurements.h>
 
-#include <Core/Settings.h>
-#include <Common/SipHash.h>
-
-#include <algorithm>
 #include <array>
-#include <numeric>
+#include <ranges>
 
 namespace DB
 {
 
-namespace Setting
-{
-    extern const SettingsBool adaptive_prewhere_step_order;
-    extern const SettingsBool allow_reorder_prewhere_conditions;
-}
-
 namespace
 {
 
-/// Measurements decay, halved, past this many rows, so that they follow the data as it changes across the files of a read.
+/// A step's measurements are halved each time its `rows_in` passes this, so that they follow the data as it changes during a read.
 constexpr Float64 decay_past_rows = 1 << 20;
-/// A call of this many rows or more is large: a call costs about 10 µs whatever its size, so on the small blocks a step gets behind a
-/// selective one the call, not the step, sets the time per row.
+/// A call of at least this many rows is large. A call has a fixed cost of about 10 µs, which dominates the time per row of a small
+/// call, so a step's evaluation cost per row is taken from its large calls only.
 constexpr UInt64 min_rows_in_large_call = 16384;
-/// The rows in large calls a step needs for a cost per row from them, as in eight of the smallest large calls.
+/// A step's evaluation cost per row is known once its large calls add up to this many rows.
 constexpr Float64 min_total_rows_in_large_calls = 8 * min_rows_in_large_call;
-/// Fewer granules may run on the cold caches of the read's start, or all fall in one cluster of the data.
+/// A step or an order is compared only once it is measured on this many granules. Fewer may all have run on cold caches at the read's
+/// start, or come from one cluster of the data.
 constexpr Float64 min_granules_to_compare = 16;
-/// An order of a segment gives way to one measured this many times as cheap.
-constexpr Float64 max_measured_cost_ratio = 1.03;
-/// An order not run while its segment decayed this many times, about 2^23 rows entering it, is measured again.
-constexpr size_t max_decays_since_measured = 16;
+/// An order passes its trial if the current order costs at least this many times its cost per row.
+constexpr Float64 min_cost_ratio_to_accept = 1.03;
+/// An order's cost is stale once this many rows entered its segment since the order's last call, as the data changes during a read:
+/// the order goes on trial again.
+constexpr Float64 min_recheck_rows = 1 << 23;
 
-/// B swaps ahead of A when that saves 5% of the cost of the pair that depends on the order.
+/// A step moves ahead of its neighbor only if that saves 5% of the part of the pair's cost that depends on their order.
 constexpr Float64 swap_margin = 0.95;
-/// Two steps' times per row over large calls compare only if the calls of one are at most this many times as large as the other's.
+/// Two steps' costs per row are compared only if the calls of one are at most this many times as large as the other's, on average.
 constexpr Float64 max_call_size_ratio = 2;
-/// By the rows rejected, a step goes first when it rejects 10% more, or passes 10% fewer.
+/// When the costs aren't known, a step moves ahead if it rejects 10% more rows than its neighbor, or its neighbor passes 10% more.
 constexpr Float64 rejected_rows_margin = 1.1;
 
 /// Every field is a sum over the calls.
@@ -55,87 +47,123 @@ constexpr std::array measurement_fields{
 };
 static_assert(sizeof(PrewhereStepMeasurement) == measurement_fields.size() * sizeof(Float64));
 
-/// A hash of the measurement keys of a segment's steps, in their order.
-UInt64 hashKeys(std::span<const UInt64> segment_keys)
+bool hasEnoughGranules(const PrewhereStepMeasurement & step)
 {
-    return sipHash64(reinterpret_cast<const char *>(segment_keys.data()), segment_keys.size_bytes());
+    return step.granules_in >= min_granules_to_compare && step.rows_in > 0;
 }
 
-/// Order-independent: the sum of the keys.
-UInt64 hashSegment(std::span<const UInt64> segment_keys)
+bool hasLargeCalls(const PrewhereStepMeasurement & step)
 {
-    return std::accumulate(segment_keys.begin(), segment_keys.end(), UInt64{0});
+    return step.large_calls_rows_in >= min_total_rows_in_large_calls;
 }
 
-/// Adds `call` to `sum`, and halves `sum` past `decay_past_rows`; returns whether it did. Halving every sum keeps its ratios, the cost
-/// per row and the passed shares, and weighs the older blocks half.
-template <typename Measurement>
-bool addAndDecay(Measurement & sum, const Measurement & call)
+Float64 readCostPerGranule(const PrewhereStepMeasurement & step)
+{
+    return step.read_ns / step.granules_in;
+}
+
+Float64 evaluateCostPerRow(const PrewhereStepMeasurement & step)
+{
+    return step.large_calls_evaluate_ns / step.large_calls_rows_in;
+}
+
+/// The shares of the granules and rows reaching the step that it passes.
+Float64 passedGranules(const PrewhereStepMeasurement & step)
+{
+    return step.granules_out / step.granules_in;
+}
+
+Float64 passedRows(const PrewhereStepMeasurement & step)
+{
+    return step.rows_out / step.rows_in;
+}
+
+/// The share of the rows of the large calls that are in calls passing no row: the next step isn't called on those. 0 without enough
+/// large calls. Small calls aren't counted, as they pass no row far more often.
+Float64 shareInCallsPassingNone(const PrewhereStepMeasurement & step)
+{
+    return hasLargeCalls(step) ? step.large_calls_rows_in_calls_passing_none / step.large_calls_rows_in : 0;
+}
+
+bool hasEnoughGranules(const PrewhereOrderMeasurement & order)
+{
+    return order.granules_in >= min_granules_to_compare && order.rows_in > 0;
+}
+
+Float64 costPerRow(const PrewhereOrderMeasurement & order)
+{
+    return order.ns / order.rows_in;
+}
+
+/// Halving every field keeps the ratios (cost per row, shares passed) and halves the weight of the older calls.
+void addAndDecay(PrewhereStepMeasurement & sum, const PrewhereStepMeasurement & call)
 {
     sum += call;
-    const bool decays = sum.rows_in > decay_past_rows;
-    if (decays)
-        sum *= 0.5;
-    return decays;
+    if (sum.rows_in > decay_past_rows)
+        for (const auto field : measurement_fields)
+            sum.*field *= 0.5;
 }
 
-/// Whether `mover` rejects clearly more rows than `other`, each counting the rows in its large calls passing no row once more.
-/// Relative to the rows passed too, so a step rejecting 97% still yields to one rejecting 99.98%.
+void addAndDecay(PrewhereOrderMeasurement & sum, const PrewhereOrderMeasurement & call)
+{
+    sum += call;
+    if (sum.rows_in > decay_past_rows)
+        sum = {.granules_in = sum.granules_in / 2, .rows_in = sum.rows_in / 2, .ns = sum.ns / 2};
+}
+
+/// Whether `mover` rejects clearly more rows than `other`. A row in a large call that passed no row counts twice. The rows passed are
+/// compared too, so that a step rejecting 99.98% moves ahead of one rejecting 97%.
 bool rejectsClearlyMore(const PrewhereStepMeasurement & mover, const PrewhereStepMeasurement & other)
 {
-    auto rejected = [](const PrewhereStepMeasurement & step) { return 1 - step.passedRows() + step.shareInCallsPassingNone(); };
+    auto rejected = [](const PrewhereStepMeasurement & step) { return 1 - passedRows(step) + shareInCallsPassingNone(step); };
     const Float64 mover_rejected = rejected(mover);
     const Float64 other_rejected = rejected(other);
     if (mover_rejected > rejected_rows_margin * other_rejected)
         return true;
-    /// Counting its calls passing no row, `other` rejects every row, which a step on small calls, whose calls passing no row don't
-    /// count, can't beat: the rows passed alone compare.
+    /// `other` rejects every row once its calls passing no row are counted twice. A `mover` on small calls, whose such calls aren't
+    /// counted, can't reach that, so only the rows passed are compared.
     if (other_rejected >= 1)
-        return rejected_rows_margin * mover.passedRows() < other.passedRows();
+        return rejected_rows_margin * passedRows(mover) < passedRows(other);
     return rejected_rows_margin * (1 - mover_rejected) < 1 - other_rejected;
 }
 
-/// Whether the time per row over the large calls of `measurement` is known against `other`, see `movesAhead`.
+/// Whether the cost per row of `measurement` can be compared with that of `other`, see `max_call_size_ratio`.
 bool hasComparableCostPerRow(const PrewhereStepMeasurement & measurement, const PrewhereStepMeasurement & other)
 {
     /// `other` without calls yet sets no floor on call size.
     const Float64 min_average_rows_per_large_call = other.calls > 0 ? other.rows_in / other.calls / max_call_size_ratio : 0;
-    return measurement.hasLargeCalls(min_average_rows_per_large_call);
+    return hasLargeCalls(measurement) && measurement.large_calls_rows_in >= min_average_rows_per_large_call * measurement.large_calls;
 }
 
 bool movesAhead(const PrewhereStepMeasurement & mover, const PrewhereStepMeasurement & ahead)
 {
-    if (!mover.hasEnoughGranules() || !ahead.hasEnoughGranules())
+    if (!hasEnoughGranules(mover) || !hasEnoughGranules(ahead))
         return false;
-    /// A step's cost per row is known only over enough large calls, at most `max_call_size_ratio` times as small as the other step's:
-    /// its calls' fixed cost inflates its time per row on the smaller blocks behind another step. Until both are known, as of a step
-    /// on the small calls behind a selective one, the step that rejects clearly more rows, counting those in its calls passing no row,
-    /// goes first.
+    /// Without comparable costs per row, as for a step that gets small calls behind a selective one, order by the rows rejected.
     if (!hasComparableCostPerRow(mover, ahead) || !hasComparableCostPerRow(ahead, mover))
         return rejectsClearlyMore(mover, ahead);
 
-    /// Per block entering the pair: a call of the step now in front. B goes ahead of A when B's cost on what A would remove is under
-    /// 95% of A's cost on what B would remove.
-    /// - A step whose granules passed share is well below its rows passed share empties whole granules, and saves the next step's reads.
-    /// - A step's passed shares are measured behind the steps ahead of it, and are used as if independent of them.
+    /// Per block entering the pair, taken as an average call of `ahead`: `mover` goes first if its cost on what `ahead` removes is
+    /// under 95% of the cost of `ahead` on what `mover` removes. Reads are costed per granule, so a step that empties whole granules
+    /// saves the next step's reads. A step's passed shares are measured behind the steps that ran ahead of it, and used as if
+    /// independent of them.
     const Float64 granules = ahead.granules_in / ahead.calls;
     const Float64 rows = ahead.rows_in / ahead.calls;
     auto cost_on_what_it_removes = [&](const PrewhereStepMeasurement & step, const PrewhereStepMeasurement & removed_by)
     {
-        return granules * (1 - removed_by.passedGranules()) * step.readCostPerGranule()
-            + rows * (1 - removed_by.passedRows()) * step.evaluateCostPerRow();
+        return granules * (1 - passedGranules(removed_by)) * readCostPerGranule(step)
+            + rows * (1 - passedRows(removed_by)) * evaluateCostPerRow(step);
     };
     return cost_on_what_it_removes(mover, ahead) < swap_margin * cost_on_what_it_removes(ahead, mover);
 }
 
 }
 
-/// Orders a segment by swapping neighbours where `movesAhead`, as a bubble sort with at most one pass per step, as the comparisons
-/// need not be transitive.
+/// A bubble sort by `movesAhead`, limited to one pass per step: `movesAhead` need not be transitive, so an unlimited sort might not
+/// end.
 PrewhereStepOrder orderPrewhereSteps(std::span<const PrewhereStepMeasurement> steps)
 {
-    PrewhereStepOrder order(steps.size());
-    std::iota(order.begin(), order.end(), 0);
+    PrewhereStepOrder order(std::from_range, std::views::iota(size_t{0}, steps.size()));
     for (size_t pass = 0; pass < order.size(); ++pass)
     {
         bool swapped = false;
@@ -153,68 +181,23 @@ PrewhereStepOrder orderPrewhereSteps(std::span<const PrewhereStepMeasurement> st
     return order;
 }
 
-std::shared_ptr<PrewhereStepMeasurementStore> makePrewhereStepMeasurementStore(const Settings & settings)
-{
-    if (settings[Setting::adaptive_prewhere_step_order] && settings[Setting::allow_reorder_prewhere_conditions])
-        return std::make_shared<PrewhereStepMeasurementStore>();
-    return nullptr;
-}
-
 void PrewhereStepMeasurement::addCall(
     UInt64 granules_in_, UInt64 granules_out_, UInt64 rows_in_, UInt64 rows_out_, UInt64 read_ns_, UInt64 evaluate_ns)
 {
-    const auto granules = static_cast<Float64>(granules_in_);
     const auto rows = static_cast<Float64>(rows_in_);
-    const auto read_time = static_cast<Float64>(read_ns_);
-    const auto evaluate_time = static_cast<Float64>(evaluate_ns);
     const bool large = rows_in_ >= min_rows_in_large_call;
     *this += {
         .calls = 1,
-        .read_ns = read_time,
-        .granules_in = granules,
+        .read_ns = static_cast<Float64>(read_ns_),
+        .granules_in = static_cast<Float64>(granules_in_),
         .granules_out = static_cast<Float64>(granules_out_),
         .rows_in = rows,
         .rows_out = static_cast<Float64>(rows_out_),
         .large_calls = large ? 1.0 : 0.0,
         .large_calls_rows_in = large ? rows : 0,
         .large_calls_rows_in_calls_passing_none = large && rows_out_ == 0 ? rows : 0,
-        .large_calls_evaluate_ns = large ? evaluate_time : 0,
+        .large_calls_evaluate_ns = large ? static_cast<Float64>(evaluate_ns) : 0,
     };
-}
-
-bool PrewhereStepMeasurement::hasEnoughGranules() const
-{
-    return granules_in >= min_granules_to_compare && rows_in > 0;
-}
-
-bool PrewhereStepMeasurement::hasLargeCalls(Float64 min_average_rows_per_large_call) const
-{
-    return large_calls_rows_in >= min_total_rows_in_large_calls && large_calls_rows_in >= min_average_rows_per_large_call * large_calls;
-}
-
-Float64 PrewhereStepMeasurement::readCostPerGranule() const
-{
-    return read_ns / granules_in;
-}
-
-Float64 PrewhereStepMeasurement::evaluateCostPerRow() const
-{
-    return large_calls_evaluate_ns / large_calls_rows_in;
-}
-
-Float64 PrewhereStepMeasurement::passedGranules() const
-{
-    return granules_out / granules_in;
-}
-
-Float64 PrewhereStepMeasurement::passedRows() const
-{
-    return rows_out / rows_in;
-}
-
-Float64 PrewhereStepMeasurement::shareInCallsPassingNone() const
-{
-    return hasLargeCalls() ? large_calls_rows_in_calls_passing_none / large_calls_rows_in : 0;
 }
 
 PrewhereStepMeasurement & PrewhereStepMeasurement::operator+=(const PrewhereStepMeasurement & other)
@@ -222,23 +205,6 @@ PrewhereStepMeasurement & PrewhereStepMeasurement::operator+=(const PrewhereStep
     for (const auto field : measurement_fields)
         this->*field += other.*field;
     return *this;
-}
-
-PrewhereStepMeasurement & PrewhereStepMeasurement::operator*=(Float64 weight)
-{
-    for (const auto field : measurement_fields)
-        this->*field *= weight;
-    return *this;
-}
-
-bool PrewhereOrderMeasurement::hasEnoughGranules() const
-{
-    return granules_in >= min_granules_to_compare && rows_in > 0;
-}
-
-Float64 PrewhereOrderMeasurement::costPerRow() const
-{
-    return ns / rows_in;
 }
 
 PrewhereOrderMeasurement & PrewhereOrderMeasurement::operator+=(const PrewhereOrderMeasurement & other)
@@ -249,104 +215,78 @@ PrewhereOrderMeasurement & PrewhereOrderMeasurement::operator+=(const PrewhereOr
     return *this;
 }
 
-PrewhereOrderMeasurement & PrewhereOrderMeasurement::operator*=(Float64 weight)
+PrewhereStepMeasurementStore::Segment & PrewhereStepMeasurementStore::getSegment(std::span<const UInt64> planned_keys)
 {
-    granules_in *= weight;
-    rows_in *= weight;
-    ns *= weight;
-    return *this;
+    std::lock_guard lock(mutex);
+    const auto [it, inserted] = segments.try_emplace(VectorWithMemoryTracking<UInt64>(std::from_range, planned_keys));
+    auto & segment = it->second;
+    if (inserted)
+    {
+        segment.planned_keys = it->first;
+        segment.current.assign_range(std::views::iota(size_t{0}, planned_keys.size()));
+    }
+    return segment;
 }
 
 void PrewhereStepMeasurementStore::add(
     UInt64 measurement_key,
     const PrewhereStepMeasurement & step_call,
-    std::span<const UInt64> segment_keys,
-    const PrewhereOrderMeasurement & order_call)
+    Segment * segment,
+    const PrewhereStepOrder & order,
+    const PrewhereOrderMeasurement & segment_call)
 {
     std::lock_guard lock(mutex);
     addAndDecay(step_measurements[measurement_key], step_call);
-    if (!segment_keys.empty())
-        addSegment(segment_keys, order_call);
+    if (!segment)
+        return;
+    auto & cost = segment->costs[order];
+    /// A stale cost starts over, so that what the order cost long ago isn't mixed into what it costs now.
+    if (segment->isStale(cost))
+        cost.calls = {};
+    addAndDecay(cost.calls, segment_call);
+    segment->rows_in += segment_call.rows_in;
+    cost.segment_rows_in_at_last_call = segment->rows_in;
 }
 
-PrewhereStepOrder PrewhereStepMeasurementStore::chooseOrder(std::span<const UInt64> segment_keys)
+bool PrewhereStepMeasurementStore::Segment::isStale(const OrderCost & cost) const
+{
+    return rows_in - cost.segment_rows_in_at_last_call >= min_recheck_rows;
+}
+
+bool PrewhereStepMeasurementStore::Segment::isOnTrial(const OrderCost & cost) const
+{
+    return !hasEnoughGranules(cost.calls) || isStale(cost);
+}
+
+/// The model (`orderPrewhereSteps`) proposes an order from the steps' measurements. A step's cost is measured where it ran, so an
+/// order's cost is known only after the order ran: a proposal goes on trial before it becomes the current order.
+/// - An order is on trial until `min_granules_to_compare` granules of it are measured. A proposal on trial runs on every row subgroup.
+/// - It passes the trial if it is `min_cost_ratio_to_accept` times cheaper than the current order, whose cost comes from the row
+///   subgroups the current order ran on: it becomes the current order. If it fails, the current order keeps running.
+/// - A proposal that failed goes on trial again only once its cost is stale (`min_recheck_rows`); its cost then starts over.
+/// - Whenever the proposal isn't on trial, the current order gives way to the cheapest order not on trial, proposed or not, if that
+///   one is cheaper by the same ratio or the current order is itself on trial.
+PrewhereStepOrder PrewhereStepMeasurementStore::chooseOrder(Segment & segment)
 {
     std::lock_guard lock(mutex);
     VectorWithMemoryTracking<PrewhereStepMeasurement> measurements;
-    for (const auto measurement_key : segment_keys)
+    for (const auto measurement_key : segment.planned_keys)
         measurements.push_back(step_measurements[measurement_key]);
-    return chooseOrderByTrial(segment_keys, orderPrewhereSteps(measurements));
-}
+    auto proposed = orderPrewhereSteps(measurements);
 
-PrewhereStepOrder PrewhereStepMeasurementStore::SegmentOrder::stepOrder(
-    std::span<const UInt64> planned_keys, const PrewhereStepOrder & proposed) const
-{
-    PrewhereStepOrder steps;
-    for (const UInt64 key : segment_keys)
-        steps.push_back(static_cast<size_t>(std::ranges::find(planned_keys, key) - planned_keys.begin()));
-    /// Not each step once if a hash collides, of two segments or of two steps' keys: such an order runs as proposed.
-    return std::ranges::is_permutation(steps, proposed) ? steps : proposed;
-}
-
-bool PrewhereStepMeasurementStore::Segment::needsNewTrial(const SegmentOrder & order) const
-{
-    return decays - order.decays_at_add >= max_decays_since_measured;
-}
-
-bool PrewhereStepMeasurementStore::Segment::isInTrial(const SegmentOrder & order) const
-{
-    return !order.measurement.hasEnoughGranules() || needsNewTrial(order);
-}
-
-const PrewhereStepMeasurementStore::SegmentOrder * PrewhereStepMeasurementStore::Segment::cheapestMeasured() const
-{
-    const SegmentOrder * cheapest = nullptr;
-    for (const auto & [_, order] : orders)
-        if (!isInTrial(order) && (!cheapest || order.measurement.costPerRow() < cheapest->measurement.costPerRow()))
-            cheapest = &order;
-    return cheapest;
-}
-
-void PrewhereStepMeasurementStore::addSegment(std::span<const UInt64> segment_keys, const PrewhereOrderMeasurement & call)
-{
-    auto & segment = segments[hashSegment(segment_keys)];
-    auto & order = segment.orders[hashKeys(segment_keys)];
-    /// An order measured again starts over, rather than mixing what it cost long ago into what it costs now.
-    if (segment.needsNewTrial(order))
-        order.measurement = {};
-    if (order.segment_keys.empty())
-        order.segment_keys.assign(segment_keys.begin(), segment_keys.end());
-    if (addAndDecay(order.measurement, call))
-        ++segment.decays;
-    order.decays_at_add = segment.decays;
-}
-
-/// Trial before accept: an order's cost shows only when it runs, as a step costs differently in another position.
-PrewhereStepOrder PrewhereStepMeasurementStore::chooseOrderByTrial(std::span<const UInt64> segment_keys, PrewhereStepOrder proposed)
-{
-    VectorWithMemoryTracking<UInt64> proposed_keys;
-    for (const size_t step : proposed)
-        proposed_keys.push_back(segment_keys[step]);
-
-    auto & segment = segments[hashSegment(segment_keys)];
-    auto & proposal = segment.orders[hashKeys(proposed_keys)];
-    /// In trial: the proposal runs until `min_granules_to_compare` granules have entered it, and again once its cost is stale.
-    if (segment.isInTrial(proposal))
+    auto & costs = segment.costs;
+    const auto proposal = costs.try_emplace(proposed).first;
+    if (segment.isOnTrial(proposal->second))
         return proposed;
 
-    /// No current order out of trial to compare with: the proposal becomes it.
-    if (!segment.last_run || segment.isInTrial(*segment.last_run))
-        segment.last_run = &proposal;
-    auto clearly_cheaper = [&](const SegmentOrder & order)
-    { return max_measured_cost_ratio * order.measurement.costPerRow() <= segment.last_run->measurement.costPerRow(); };
-    /// Accepted: the proposal is cheaper than the current order by `max_measured_cost_ratio`.
-    if (clearly_cheaper(proposal))
-        segment.last_run = &proposal;
-    /// Not accepted, but the cheapest order out of trial is cheaper by `max_measured_cost_ratio`: it becomes the current order.
-    else if (const auto * cheapest = segment.cheapestMeasured(); clearly_cheaper(*cheapest))
-        segment.last_run = cheapest;
-    /// Otherwise the current order keeps running.
-    return segment.last_run->stepOrder(segment_keys, proposed);
+    auto cheapest = proposal;
+    for (auto order = costs.begin(); order != costs.end(); ++order)
+        if (!segment.isOnTrial(order->second) && costPerRow(order->second.calls) < costPerRow(cheapest->second.calls))
+            cheapest = order;
+    const auto & current = costs[segment.current];
+    if (segment.isOnTrial(current) || min_cost_ratio_to_accept * costPerRow(cheapest->second.calls) <= costPerRow(current.calls))
+        segment.current = cheapest->first;
+    return segment.current;
 }
 
 }
