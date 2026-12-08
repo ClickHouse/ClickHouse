@@ -3758,7 +3758,7 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
 
     std::optional<MaterializedColumnDependencies> dependencies;
     if (!ttl_columns.empty())
-        dependencies.emplace(columns, defaults_context);
+        dependencies.emplace(table_metadata->getColumns(), defaults_context);
 
     std::erase_if(positions, [&](size_t i)
     {

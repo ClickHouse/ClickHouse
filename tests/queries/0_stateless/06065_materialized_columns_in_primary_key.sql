@@ -123,6 +123,14 @@ INSERT INTO t_mat_pk_projection_ttl_group_by (k, x, d) VALUES (1, 6, '2000-01-01
 OPTIMIZE TABLE t_mat_pk_projection_ttl_group_by FINAL;
 SELECT count() FROM t_mat_pk_projection_ttl_group_by WHERE x >= 10 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
+-- The projection has the MATERIALIZED columns of the chain, but not the TTL column they read. The TTL keeps the key column `m2` stale.
+DROP TABLE IF EXISTS t_mat_pk_projection_ttl_chain;
+CREATE TABLE t_mat_pk_projection_ttl_chain (k UInt64, d DateTime, x UInt64 TTL d + INTERVAL 1 DAY, m1 UInt64 MATERIALIZED intDiv(x, 10), m2 UInt64 MATERIALIZED m1 * 2, PROJECTION p (SELECT k, m1, m2 ORDER BY m2)) ENGINE = MergeTree ORDER BY (m2, k) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_projection_ttl_chain (k, d, x) VALUES (1, '2000-01-01 00:00:00', 25);
+INSERT INTO t_mat_pk_projection_ttl_chain (k, d, x) VALUES (2, '2100-01-01 00:00:00', 35);
+OPTIMIZE TABLE t_mat_pk_projection_ttl_chain FINAL;
+SELECT k FROM t_mat_pk_projection_ttl_chain WHERE m1 = 0 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
 -- A function gated by a setting is made with the setting on, as when a read fills a column from its default.
 DROP TABLE IF EXISTS t_mat_pk_gated;
 SET allow_deprecated_error_prone_window_functions = 1;
@@ -189,6 +197,7 @@ DROP TABLE t_mat_pk_ephemeral;
 DROP TABLE t_mat_pk_projection;
 DROP TABLE t_mat_pk_projection_column_ttl;
 DROP TABLE t_mat_pk_projection_ttl_group_by;
+DROP TABLE t_mat_pk_projection_ttl_chain;
 DROP TABLE t_mat_pk_gated;
 DROP TABLE t_mat_pk_lambda;
 DROP TABLE t_mat_pk_ai;
