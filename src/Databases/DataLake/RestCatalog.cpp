@@ -275,6 +275,9 @@ std::string RestCatalog::Config::toString() const
     if (!default_base_location.empty())
         wb << "default_base_location: " << default_base_location << ", ";
 
+    if (!uri.empty())
+        wb << "uri: " << uri.string() << ", ";
+
     return wb.str();
 }
 
@@ -370,7 +373,18 @@ RestCatalog::Config RestCatalog::loadConfig(const CatalogState & catalog_state, 
         const auto database_uri = DB::parseURI(base_url.string());
         if (override_uri.getScheme() == database_uri.getScheme() && override_uri.getHost() == database_uri.getHost()
             && override_uri.getPort() == database_uri.getPort())
+        {
             result.uri = correctAPIURI(uri);
+        }
+        else
+        {
+            LOG_WARNING(
+                log,
+                "Ignoring `uri` '{}' in the `overrides` of the catalog configuration: it is not on the scheme, host and port "
+                "of the database URL '{}'",
+                uri,
+                base_url.string());
+        }
     }
 
     auto warn_if_unknown = [&](std::string_view section, const std::string & mode)
