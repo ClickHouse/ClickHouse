@@ -102,17 +102,16 @@ private:
             if (!bitset)
                 throwCannotAllocate();
 
+            /// The word being filled is stored on every step and reset without a branch: a branch on the change
+            /// of the word is taken at a position that depends on the data, and is mispredicted for irregular row ids.
             size_t word_index = window[0] >> 6;
             UInt64 word = 0;
             for (size_t i = 0; i < window_size; ++i)
             {
-                if (window[i] >> 6 != word_index)
-                {
-                    bitset->words[word_index] = word;
-                    word_index = window[i] >> 6;
-                    word = 0;
-                }
-                word |= UInt64(1) << (window[i] & 63);
+                const size_t next_word_index = window[i] >> 6;
+                bitset->words[word_index] = word;
+                word = (next_word_index == word_index ? word : 0) | (UInt64(1) << (window[i] & 63));
+                word_index = next_word_index;
             }
             bitset->words[word_index] = word;
             bitset->cardinality = static_cast<int32_t>(window_size);
