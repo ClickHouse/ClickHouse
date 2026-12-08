@@ -113,9 +113,8 @@ namespace
         if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
         {
             const auto & column_array = assert_cast<const ColumnArray &>(column);
-            const auto & offsets = column_array.getOffsets();
-            const size_t begin = offsets[row - 1];
-            const size_t end = offsets[row];
+            const size_t begin = column_array.getOffset(row);
+            const size_t end = begin + column_array.getSize(row);
             Array result;
             result.reserve(end - begin);
             for (size_t i = begin; i < end; ++i)
