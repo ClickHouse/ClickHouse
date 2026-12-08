@@ -1,4 +1,6 @@
 #include <Core/Settings.h>
+#include <AggregateFunctions/IAggregateFunction.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -170,6 +172,27 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
         validate_callback(*type_to_check);
 }
 
+void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings)
+{
+    forEachInTypeTree(*type, [&](const IDataType & data_type)
+    {
+        if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&data_type))
+            aggregate_function_type->getFunction()->checkAllowedBySettings(settings);
+    });
+}
+
+void markContextForStoredDefinition(const ContextMutablePtr & context)
+{
+    context->setCheckAggregateFunctionsAgainstSettings(false);
+}
+
+ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context)
+{
+    auto stored_context = Context::createCopy(context);
+    markContextForStoredDefinition(stored_context);
+    return stored_context;
+}
+
 /** Note on `uuid_type_version`: a structure string is reparsed on every execution of the definition that holds it,
   * so resolving a bare `UUID` here through the session setting would let an already persisted definition (a view,
   * a `CREATE TABLE ... AS` a table function) change its column types whenever the setting - or its default -
@@ -200,7 +223,12 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
         /*check_defaults_over_virtual_columns=*/true, /*materialize_uuid_type_version=*/false);
     auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
     for (const auto & [name, type] : columns.getAll())
+    {
         validateDataType(type, validation_settings);
+        /// Persistent table functions reparse their structure without a query context or as a stored definition, it was validated on creation.
+        if (context->shouldCheckAggregateFunctionsAgainstSettings())
+            validateAggregateFunctionTypes(type, context->getSettingsRef());
+    }
     return columns;
 }
 
@@ -241,7 +269,11 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
             /*check_defaults_over_virtual_columns=*/true, /*materialize_uuid_type_version=*/false);
         auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
         for (const auto & [name, type] : columns.getAll())
+        {
             validateDataType(type, validation_settings);
+            if (context->shouldCheckAggregateFunctionsAgainstSettings())
+                validateAggregateFunctionTypes(type, context->getSettingsRef());
+        }
         return true;
     }
     catch (...)

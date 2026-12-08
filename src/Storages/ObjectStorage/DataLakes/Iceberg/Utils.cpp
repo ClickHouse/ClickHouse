@@ -16,6 +16,7 @@
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <IO/CompressionMethod.h>
+#include <IO/ReadBufferFromString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -30,7 +31,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 #include <base/getThreadId.h>
 #include <base/types.h>
-#include <boost/algorithm/string/trim.hpp>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -41,6 +41,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Stopwatch.h>
 #include <Common/quoteString.h>
 #include <Core/ColumnWithTypeAndName.h>
@@ -229,23 +230,6 @@ static std::optional<String> metadataPointerTargetName(const String & pointer_co
         return "v" + pointer_content + ".metadata.json";
     String named = pointer_content.ends_with(".metadata.json") ? pointer_content : pointer_content + ".metadata.json";
     return String(std::filesystem::path(named).filename());
-}
-
-/// Parse an all-digit version string into Int32, mapping overflow/garbage to BAD_ARGUMENTS.
-/// std::stoi throws std::out_of_range for values above INT_MAX, which would surface as an
-/// opaque STD_EXCEPTION (see issue #109612) instead of a clean BAD_ARGUMENTS.
-static Int32 parseMetadataVersion(const String & version_str, const String & file_name)
-{
-    Int32 version = 0;
-    const char * begin = version_str.data();
-    const char * end = begin + version_str.size();
-    auto [ptr, ec] = std::from_chars(begin, end, version);
-    if (ec != std::errc{} || ptr != end)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Bad metadata file name: '{}'. Version number is not a valid 32-bit integer",
-            file_name);
-    return version;
 }
 
 /// The version a metadata file name carries: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
@@ -497,26 +481,46 @@ bool tryWriteVersionHintFile(
         std::string version_hint_value;
         std::string etag;
         std::string write_if_none_match = "*";
-        Int32 old_version = 0;
+        Int32 old_version = -1;
 
         /// first, let's resolve an existing hint and the version it points to
-        if (object_storage->exists(object_info))
+        try
         {
-            auto [object_data, object_metadata] = object_storage->readSmallObjectAndGetObjectMetadata(object_info, context->getReadSettings(), MAX_HINT_FILE_SIZE);
-            version_hint_value = object_data;
-            boost::algorithm::trim(version_hint_value);
-            etag = object_metadata.etag;
-            write_if_none_match.clear();
-        }
-        else if (!create)
-            return true;
+            if (object_storage->exists(object_info))
+            {
+                auto [object_data, object_metadata] = object_storage->readSmallObjectAndGetObjectMetadata(object_info, context->getReadSettings(), MAX_HINT_FILE_SIZE);
+                /// As the readers take it: `readString` stops at the first tab or line feed, and nothing is trimmed.
+                ReadBufferFromString object_data_buf(object_data);
+                readString(version_hint_value, object_data_buf);
+                etag = object_metadata.etag;
+                write_if_none_match.clear();
+            }
+            else if (!create)
+                return true;
 
-        if (!version_hint_value.empty())
+            /// A hint that names no version cannot be ahead of this commit, so it is overwritten.
+            if (auto target = metadataPointerTargetName(version_hint_value))
+            {
+                /// The name of a temporary file starts with a UUID, whose first group can be all digits.
+                auto version = isTemporaryMetadataFile(*target) ? std::nullopt : tryGetMetadataFileVersion(*target);
+                if (version)
+                    old_version = *version;
+                else
+                    LOG_WARNING(
+                        getLogger("IcebergWrites"),
+                        "Version hint {} holds '{}', which names no metadata file version, so it is overwritten with version {}",
+                        storage_version_hint_path,
+                        version_hint_value,
+                        metadata_file_info.version);
+            }
+        }
+        catch (...)
         {
-            if (std::all_of(version_hint_value.begin(), version_hint_value.end(), isdigit))
-                old_version = parseMetadataVersion(version_hint_value, version_hint_value);
-            else
-                old_version = getMetadataFileAndVersion(version_hint_value).version;
+            /// A hint that cannot be read is not overwritten: without its ETag the write cannot be conditional.
+            LockMemoryExceptionInThread lock(VariableContext::Global);
+            tryLogCurrentException(
+                getLogger("IcebergWrites"), fmt::format("Cannot read version hint {}", storage_version_hint_path), LogsLevel::warning);
+            return false;
         }
 
         /// second, let's check exit conditions on the hint's state
@@ -765,8 +769,8 @@ bool commitMetadataFile(
     {
         LOG_WARNING(
             log,
-            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it see an older version "
-            "until the next commit",
+            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it do not see this commit "
+            "until the hint is advanced",
             metadata_file_info.path,
             metadata_file_info.version);
     }
