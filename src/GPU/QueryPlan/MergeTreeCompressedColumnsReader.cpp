@@ -9,6 +9,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 
 #include <city.h>
@@ -40,6 +41,7 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
         const MarkRanges & mark_ranges,
         std::optional<size_t> element_size_)
         : stream(openStream(data_part, column_, settings, mark_ranges, which_ == Stream::Sizes ? stringSizesPath() : ISerialization::SubstreamPath{}))
+        , mark_column(markColumnOf(data_part, column_))
         , name(column_.name)
         , part_name(data_part.name)
         , column_index(column_index_)
@@ -53,6 +55,8 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
     }
 
     std::unique_ptr<MergeTreeReaderStream> stream;
+    /// The column of the marks of the stream: of a compact part, where the column is among those of `data.bin`.
+    const size_t mark_column;
     const String name;
     const String part_name;
     const size_t column_index;
@@ -110,7 +114,7 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
         done = false;
         range_bytes = num_rows * element_size.value_or(0);
         stream->adjustRightMark(right_mark);
-        const MarkInCompressedFile begin = stream->getMark(range.begin);
+        const MarkInCompressedFile begin = stream->getMark(range.begin, mark_column);
         bytes_to_skip = begin.offset_in_decompressed_block;
 
         /// A range right after the last one goes on from where the stream is, so that what it prefetched is kept.
@@ -127,7 +131,7 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
 
         range_end.reset();
         if (!element_size && range.end < marks_count)
-            range_end = stream->getMark(range.end);
+            range_end = stream->getMark(range.end, mark_column);
     }
 
     /// Its next block of the range, none if the range keeps nothing of it.
@@ -231,7 +235,7 @@ MergeTreeCompressedColumnsReader::MergeTreeCompressedColumnsReader(
     const MergeTreeReaderSettings & settings,
     const MarkRanges & ranges_)
     : part(part_)
-    , ranges(ranges_)
+    , ranges(part_.getType() == MergeTreeDataPartType::Compact ? granulesOf(ranges_) : ranges_)
     , prefetches(part_.isStoredOnRemoteDisk() && settings.read_settings.remote_fs_settings.prefetch)
 {
     for (size_t i = 0; i < columns.size(); ++i)
@@ -259,6 +263,9 @@ MergeTreeCompressedColumnsReader::MergeTreeCompressedColumnsReader(
                 part.name,
                 ISerialization::kindStackToString(kinds));
 
+        if (part.getType() == MergeTreeDataPartType::Compact && isString(*column.type))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of compact part {} is a string, which is read on the GPU only of wide parts", column.name, part.name);
+
         if (!isString(*column.type))
         {
             streams.push_back(std::make_unique<ColumnStream>(part, column, i, Stream::Values, settings, ranges, column.type->getSizeOfValueInMemory()));
@@ -272,6 +279,27 @@ MergeTreeCompressedColumnsReader::MergeTreeCompressedColumnsReader(
 
 MergeTreeCompressedColumnsReader::~MergeTreeCompressedColumnsReader() = default;
 
+MarkRanges MergeTreeCompressedColumnsReader::granulesOf(const MarkRanges & ranges)
+{
+    MarkRanges granules;
+    for (const auto & range : ranges)
+        for (size_t mark = range.begin; mark < range.end; ++mark)
+            granules.emplace_back(mark, mark + 1);
+    return granules;
+}
+
+size_t MergeTreeCompressedColumnsReader::markColumnOf(const IMergeTreeDataPart & part, const NameAndTypePair & column)
+{
+    if (part.getType() != MergeTreeDataPartType::Compact)
+        return 0;
+    const auto position = part.getColumnPosition(column.name);
+    if (!position)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Compact part {} has no column {}", part.name, column.name);
+    if (part.index_granularity_info.mark_type.with_substreams)
+        return part.getColumnsSubstreams().getFirstSubstreamPosition(*position);
+    return *position;
+}
+
 std::unique_ptr<MergeTreeReaderStream> MergeTreeCompressedColumnsReader::openStream(
     const IMergeTreeDataPart & part,
     const NameAndTypePair & column,
@@ -279,6 +307,47 @@ std::unique_ptr<MergeTreeReaderStream> MergeTreeCompressedColumnsReader::openStr
     const MarkRanges & ranges,
     const ISerialization::SubstreamPath & substream_path)
 {
+    const size_t marks_count = part.getMarksCount();
+    /// The marks of every stream load at once in the background, as `MergeTreeReaderWide` loads them, rather than one
+    /// stream after another, a round trip each on a remote disk, once the first range is started.
+    auto * load_marks_threadpool = settings.load_marks_asynchronously ? &part.storage.getContext()->getLoadMarksThreadpool() : nullptr;
+    const auto part_info = std::make_shared<LoadedMergeTreeDataPartInfoForReader>(part.shared_from_this(), std::make_shared<AlterConversions>());
+
+    if (part.getType() == MergeTreeDataPartType::Compact)
+    {
+        /// Every column is in `data.bin`, a granule after another, each column of a granule after another, and a mark
+        /// of each of them.
+        const size_t num_columns_in_mark = part.index_granularity_info.mark_type.with_substreams
+            ? part.getColumnsSubstreams().getTotalSubstreams()
+            : part.getColumns().size();
+        auto marks_loader = std::make_shared<MergeTreeMarksLoader>(
+            part_info,
+            part.storage.getContext()->getMarkCache().get(),
+            part.index_granularity_info.getMarksFilePath(MergeTreeDataPartCompact::DATA_FILE_NAME),
+            marks_count,
+            part.index_granularity_info,
+            settings.save_marks_in_cache,
+            settings.read_settings,
+            load_marks_threadpool,
+            num_columns_in_mark,
+            settings.use_streaming_marks_compression);
+        marks_loader->startAsyncLoad();
+
+        return std::make_unique<MergeTreeReaderStreamOneOfMultipleColumns>(
+            markColumnOf(part, column),
+            part.getDataPartStoragePtr(),
+            MergeTreeDataPartCompact::DATA_FILE_NAME,
+            MergeTreeDataPartCompact::DATA_FILE_EXTENSION,
+            marks_count,
+            ranges,
+            settings,
+            /*uncompressed_cache=*/ nullptr,
+            part.getFileSizeOrZero(MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION),
+            std::move(marks_loader),
+            ReadBufferFromFileBase::ProfileCallback{},
+            CLOCK_MONOTONIC_COARSE);
+    }
+
     chassert(part.getType() == MergeTreeDataPartType::Wide);
 
     const auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
@@ -286,12 +355,8 @@ std::unique_ptr<MergeTreeReaderStream> MergeTreeCompressedColumnsReader::openStr
     if (!stream_name)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} has no file for a stream of column {}", part.name, column.name);
 
-    const size_t marks_count = part.getMarksCount();
-    /// The marks of every stream load at once in the background, as `MergeTreeReaderWide` loads them, rather than one
-    /// stream after another, a round trip each on a remote disk, once the first range is started.
-    auto * load_marks_threadpool = settings.load_marks_asynchronously ? &part.storage.getContext()->getLoadMarksThreadpool() : nullptr;
     auto marks_loader = std::make_shared<MergeTreeMarksLoader>(
-        std::make_shared<LoadedMergeTreeDataPartInfoForReader>(part.shared_from_this(), std::make_shared<AlterConversions>()),
+        part_info,
         part.storage.getContext()->getMarkCache().get(),
         part.index_granularity_info.getMarksFilePath(*stream_name),
         marks_count,

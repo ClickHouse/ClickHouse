@@ -711,8 +711,8 @@ std::optional<RangesInDataParts> matchParts(
         if (part->rows_count == 0)
             continue;
 
-        if (part->getType() != MergeTreeDataPartType::Wide)
-            GPU_COMPRESSED_REFUSE("a part that is not wide");
+        if (part->getType() != MergeTreeDataPartType::Wide && part->getType() != MergeTreeDataPartType::Compact)
+            GPU_COMPRESSED_REFUSE("a part that is neither wide nor compact");
 
         if (!part->default_codec || !GPU::codecOf(part->default_codec->getMethodByte()))
             GPU_COMPRESSED_REFUSE("a part written with a codec the device cannot expand");
@@ -744,6 +744,8 @@ std::optional<RangesInDataParts> matchParts(
 
         for (const auto & column : columns)
         {
+            if (part->getType() == MergeTreeDataPartType::Compact && GPU::isStringKey(*column.type))
+                GPU_COMPRESSED_REFUSE("a string column of a compact part");
             if (!part_stores(column))
                 GPU_COMPRESSED_REFUSE("a part that does not store a column read with the table's type and the default serialization");
             if (!part_stores_sizes(column))
