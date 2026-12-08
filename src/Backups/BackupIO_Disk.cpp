@@ -46,7 +46,7 @@ std::unique_ptr<ReadBufferFromFileBase> BackupReaderDisk::readFile(const String 
 
 std::unique_ptr<ReadBufferFromFileBase> BackupReaderDisk::readFileForPackedMember(const String & file_name)
 {
-    return disk->readFile(root_path / file_name, PackedFilesReader::disableDirectIOAndMmap(read_settings));
+    return disk->readFile(pathToGenericString(root_path / pathFromString(file_name)), PackedFilesReader::disableDirectIOAndMmap(read_settings));
 }
 
 bool BackupReaderDisk::isRemote() const

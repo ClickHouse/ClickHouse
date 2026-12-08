@@ -1584,13 +1584,6 @@ void BackupImpl::loadPackIndexes()
     {
         const String pack_object = getBackupPackObjectName(pack_id);
 
-        if (!reader->fileExists(pack_object))
-            throw Exception(
-                ErrorCodes::BACKUP_DAMAGED,
-                "Backup {}: pack object {} is missing",
-                backup_name_for_logging,
-                quoteString(pack_object));
-
         const UInt64 pack_object_size = reader->getFileSize(pack_object);
         if (!pack_downloads.slots.empty())
             pack_downloads.slots[pack_id].size = pack_object_size;
