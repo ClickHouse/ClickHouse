@@ -355,6 +355,23 @@ public:
         }
     }
 
+    /// Calls `callback` with the dictionary positions of all rows, as the `PaddedPODArray` of the index type
+    /// of the column, and returns its result. A loop over the rows then reads the positions without a switch
+    /// on the index type for every row, as `getIndexAt` needs.
+    template <typename Callback>
+    decltype(auto) callWithIndexes(Callback && callback) const
+    {
+        const IColumn & indexes = getIndexes();
+        switch (idx.getSizeOfIndexType())
+        {
+            case sizeof(UInt8): return callback(assert_cast<const ColumnUInt8 &>(indexes).getData());
+            case sizeof(UInt16): return callback(assert_cast<const ColumnUInt16 &>(indexes).getData());
+            case sizeof(UInt32): return callback(assert_cast<const ColumnUInt32 &>(indexes).getData());
+            case sizeof(UInt64): return callback(assert_cast<const ColumnUInt64 &>(indexes).getData());
+            default: throwUnexpectedLowCardinalityIndexType(idx.getSizeOfIndexType());
+        }
+    }
+
     /// The distinct dictionary positions used by rows [offset, offset + limit) of
     /// getIndexes(), in unspecified order. Requires offset + limit <= getIndexes().size().
     PaddedPODArray<UInt64> getDistinctIndexes(size_t offset, size_t limit) const;
