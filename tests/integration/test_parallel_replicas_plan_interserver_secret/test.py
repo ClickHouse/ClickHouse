@@ -66,6 +66,8 @@ def test_plan_fragment_over_cluster_without_secret():
         settings={**PLAN_BASED_SETTINGS, "cluster_for_parallel_replicas": "without_secret"},
     )
     assert "SUPPORT_IS_DISABLED" in error
+    # The replica names what a plan fragment of parallel replicas needs.
+    assert "A plan fragment of parallel replicas is accepted only from a server of a cluster with a `secret`" in error
 
 
 def test_plan_from_client():
@@ -74,3 +76,4 @@ def test_plan_from_client():
         settings={"serialize_query_plan": 1},
     )
     assert "SUPPORT_IS_DISABLED" in error
+    assert "Reading of QueryPlan packet from a client is disabled" in error
